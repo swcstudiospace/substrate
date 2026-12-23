@@ -1,19 +1,19 @@
 {
-  "briefHash": "bf23d49e680de2ebf46af3dd78d29dd8018151a5f2fc0f9d87b7f676484f6eb7",
+  "briefHash": "0072040e3cfa7aaf89446b22f3bef05f4472563d8be7fcf78575a10e34a93584",
   "verdict": {
-    "briefHash": "bf23d49e680de2ebf46af3dd78d29dd8018151a5f2fc0f9d87b7f676484f6eb7",
+    "briefHash": "0072040e3cfa7aaf89446b22f3bef05f4472563d8be7fcf78575a10e34a93584",
     "repo": "swcstudiospace/substrate",
     "pr": 381,
-    "headSha": "f0382197e301a4fadf0051f9fbf16d1e85bc84ea",
+    "headSha": "481440af1bacd7835cb175177fa1df8a698a598a",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,12 +22,36 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 381,
+        "headSha": "481440af1bacd7835cb175177fa1df8a698a598a",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/planning/steering.ts",
+          "lineStart": 753,
+          "side": "RIGHT"
+        },
+        "title": "Truncated read-back pages bypass the throttle indefinitely, and combined with the sweeper running expireStale on a short cadence this turns the capped DB poll into a per-pass durable-log scan under at",
+        "body": "Truncated read-back pages bypass the throttle indefinitely, and combined with the sweeper running expireStale on a short cadence this turns the capped DB poll into a per-pass durable-log scan under attacker-controlled backlog growth.\n\nChain: 1) An authorized but malicious/compromised agent (or any principal able to enqueue steering directives) queues >STEERING_READ_BACK_LIMIT (100) open directives that remain queued/not-yet-acknowledged, filling the oldest page. 2) Each expireStale pass reads that page; because it is truncated and cursorAfter yields a strictly advancing cursor, readBackCursor becomes non-null. 3) The throttle guard only applies when after===null (no cursor); with a cursor set, every subsequent pass is exempt and performs another readOpenDirectives DB round-trip plus doRestore filtering under the single inbox lock, regardless of STEERING_READ_BACK_INTERVAL_MS/TTL cap. 4) The attacker keeps the backlog >100 (queueing more as earlier ones expire/get acked, or leaving held/not-due entries that are filtered out but still count toward truncation/cursor advance), so the walk never completes (readBackCursor never reset to null) and lastReadBackMs is updated without ever throttling the next page. 5) Result: the 60s-class expiry sweeper (SteeringExpirySweeper in steering-delivery.ts) now hits the durable log on every pass instead of at most once per min(10min,TTL), under the inbox lock, degrading/contending all steering enqueue/ack operations — a lock-held DB DoS the throttle was explicitly added to prevent, reachable only by composing the cursor-exemption with the truncated/held-page behaviour.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: incumbent shadow findings list truncated-page throttle bypass in steering.ts, and the test suite pins reads on consecutive passes (expireStale at T+TTL and T+TTL+1) when truncated, confirming the exemption is by design in code and tests\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "1 parts across 3 files"
+        "detail": "2 parts across 4 files"
       },
       {
         "stage": "ember",
@@ -42,7 +66,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +76,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (3 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +185,17 @@
         }
       ]
     },
-    "synthesisAt": 1798016460115,
-    "signature": "c8ae475f2c075cd7b8913544fbfda1958944b45865be9e654a31499637e6f5c9"
+    "synthesisAt": 1798016756912,
+    "signature": "2cf9a7b3d74c6b44d1a64ee8244921f6f87d4927a00845497ba8743adb6ad310"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -181,13 +205,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 2,
-    "openMinors": 2,
+    "openMinors": 4,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,22 +229,26 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (3 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/planning/steering.ts|security|Truncated read-back pages bypass the throttle indefinitely, and combined with the sweeper running expireStale on a short"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter only rejects a cursor equal to the previous one, not one before it. A sink that ignores `after` and returns ",
-      "packages/mcp-server/src/planning/steering.ts|correctness|readBackOpenDirectives claims it never throws, but only the sink call is wrapped. If a sink resolves to null, a non-obje",
-      "packages/mcp-server/src/planning/steering.ts|runtime|On a truncated page that successfully advances the cursor, lastReadBackMs is deliberately not set, so the throttle never",
-      "packages/mcp-server/src/planning/steering.ts|security|Truncated read-back pages bypass the read-back throttle: when a page is truncated and the cursor advances, lastReadBackM"
+      "packages/mcp-server/src/planning/steering.ts|correctness|In readBackOpenDirectives the only try/catch wraps the sink call. Subsequent unvalidated-container accesses can throw an",
+      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter returns null immediately when the last sound entry is at-or-before the previous cursor, without scanning ear",
+      "packages/mcp-server/src/planning/steering.ts|runtime|The throttle exemption for an in-progress walk (`after === null` check) means a truncated walk reads one page per expire",
+      "packages/mcp-server/src/planning/steering.ts|runtime|readBackOpenDirectives still sets lastReadBackMs on a successful truncated page that advances the cursor (this.lastReadB",
+      "packages/mcp-server/src/planning/steering.ts|security|SteeringExpirySweeper/SteeringInbox.readBackOpenDirectives + timestamped audit: a stranded due directive is closed audit",
+      "packages/mcp-server/src/planning/steering.ts|security|readBackOpenDirectives throttle-bypass on truncated advancing pages composed with audit-before-removal: truncated succes"
     ]
   },
   "perLens": [
@@ -247,9 +275,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -261,7 +289,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-381-f0382197e301",
+    "runId": "ci-swcstudiospace/substrate-381-481440af1bac",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

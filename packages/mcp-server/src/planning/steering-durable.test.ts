@@ -752,15 +752,18 @@ describe("acknowledgement deadline", () => {
 		const first = await inbox.expireStale(T0 + TTL);
 		expect(first).toMatchObject({ expired: [], readBackTruncated: true });
 
-		const second = await inbox.expireStale(T0 + TTL + 1);
+		// The next page is paced by the read-back interval (here the TTL), not read on the very next pass.
+		await inbox.expireStale(T0 + TTL + 1);
+		expect(reads).toHaveLength(1);
+		const second = await inbox.expireStale(T0 + 2 * TTL);
 		expect(second).toMatchObject({ expired: ["d-2"], readBackTruncated: false });
 		// d-3 is open but not yet due, so the read-back leaves it with whichever process queued it.
 		expect(inbox.get("d-3")).toBeNull();
 		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: { createdAtMs: 1_000, directiveId: "d-1" } }]);
 
-		await inbox.expireStale(T0 + TTL + 2);
-		expect(reads).toHaveLength(2);
 		await inbox.expireStale(T0 + 2 * TTL + 1);
+		expect(reads).toHaveLength(2);
+		await inbox.expireStale(T0 + 3 * TTL);
 		expect(reads).toHaveLength(3);
 		expect(reads[2]).toEqual({ limit: STEERING_READ_BACK_LIMIT });
 	});
@@ -783,7 +786,7 @@ describe("acknowledgement deadline", () => {
 		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
 
 		expect(await inbox.expireStale(T0 + TTL)).toMatchObject({ expired: [], readBackTruncated: true });
-		expect(await inbox.expireStale(T0 + TTL + 1)).toMatchObject({ expired: ["d-2"], readBackTruncated: false });
+		expect(await inbox.expireStale(T0 + 2 * TTL)).toMatchObject({ expired: ["d-2"], readBackTruncated: false });
 		expect(reads[1]).toEqual({ limit: STEERING_READ_BACK_LIMIT, after: { createdAtMs: 1_000, directiveId: "d-1" } });
 	});
 
@@ -805,10 +808,10 @@ describe("acknowledgement deadline", () => {
 		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
 
 		expect(await inbox.expireStale(T0 + TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: null });
-		expect(await inbox.expireStale(T0 + TTL + 1)).toMatchObject({ readBackTruncated: true, readBackErrorCode: STEERING_READ_BACK_NO_CURSOR_CODE });
-		await inbox.expireStale(T0 + TTL + 2);
-		expect(reads).toHaveLength(2);
+		expect(await inbox.expireStale(T0 + 2 * TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: STEERING_READ_BACK_NO_CURSOR_CODE });
 		await inbox.expireStale(T0 + 2 * TTL + 1);
+		expect(reads).toHaveLength(2);
+		await inbox.expireStale(T0 + 3 * TTL);
 		const cursor = { createdAtMs: 1_000, directiveId: "d-1" };
 		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }]);
 	});
@@ -827,8 +830,8 @@ describe("acknowledgement deadline", () => {
 		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
 
 		expect(await inbox.expireStale(T0 + TTL)).toMatchObject({ readBackErrorCode: null });
-		expect(await inbox.expireStale(T0 + TTL + 1)).toMatchObject({ readBackTruncated: true, readBackErrorCode: STEERING_READ_BACK_NO_CURSOR_CODE });
-		await inbox.expireStale(T0 + 2 * TTL + 1);
+		expect(await inbox.expireStale(T0 + 2 * TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: STEERING_READ_BACK_NO_CURSOR_CODE });
+		await inbox.expireStale(T0 + 3 * TTL);
 		const cursor = { createdAtMs: 1_000, directiveId: "d-1" };
 		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }]);
 	});
@@ -850,10 +853,10 @@ describe("acknowledgement deadline", () => {
 		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
 		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
 		expect(await inbox.expireStale(T0 + TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: null });
-		expect(await inbox.expireStale(T0 + TTL + 1)).toMatchObject({ readBackTruncated: true, readBackErrorCode: STEERING_READ_BACK_NO_CURSOR_CODE });
-		await inbox.expireStale(T0 + TTL + 2);
-		expect(reads).toHaveLength(2);
+		expect(await inbox.expireStale(T0 + 2 * TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: STEERING_READ_BACK_NO_CURSOR_CODE });
 		await inbox.expireStale(T0 + 2 * TTL + 1);
+		expect(reads).toHaveLength(2);
+		await inbox.expireStale(T0 + 3 * TTL);
 		const cursor = { createdAtMs: 1_000, directiveId: "d-1" };
 		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }]);
 	});
