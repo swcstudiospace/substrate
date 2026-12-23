@@ -88,6 +88,8 @@ export interface LoopStateHistoryEntry {
 	schema_version: string;
 	correlation_id: string;
 	idempotency_key: string;
+	/** The source event's evidence refs, threaded from the projection input (Wave 4 continuum hook). Absent on legacy material. */
+	evidence_refs?: string[];
 	provenance: LoopProvenanceValue;
 }
 
@@ -265,6 +267,7 @@ function normaliseHistoryEntry(raw: Record<string, unknown>): LoopStateHistoryEn
 		schema_version: typeof raw["schema_version"] === "string" ? raw["schema_version"] : provenance !== "legacy" ? provenance.schema_version : "",
 		correlation_id: typeof raw["correlation_id"] === "string" ? raw["correlation_id"] : provenance !== "legacy" ? provenance.correlation_id : "",
 		idempotency_key: typeof raw["idempotency_key"] === "string" ? raw["idempotency_key"] : "",
+		evidence_refs: Array.isArray(raw["evidence_refs"]) ? (raw["evidence_refs"] as unknown[]).filter((v): v is string => typeof v === "string") : [],
 		provenance,
 	};
 }
@@ -491,6 +494,7 @@ export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, pr
 			schema_version: event.schema_version,
 			correlation_id: event.correlation_id,
 			idempotency_key: event.idempotency_key,
+			evidence_refs: event.evidence_refs ?? [],
 			provenance,
 		};
 		let keys = historyKeys.get(key);
@@ -636,6 +640,39 @@ export async function applyLoopGraphDelta(store: LoopGraphStore, delta: LoopGrap
 			for (const edge of loopbacks) {
 				await store.insertGraphEdge({ graph_id: graphId, from_node: edge.from, to_node: edge.to, kind: "loopback", count: edge.count });
 			}
+		}
+	}
+	// Wave 4 continuum mirror hook (additive, flag-gated, fail-soft): after
+	// the store write completes, when SUBSTRATE_CONTINUUM_ADAPTER=1, mirror
+	// each node's state-history entries into the continuum via the adapter.
+	// Any failure is swallowed here (and inside the adapter, which queues to
+	// its outbox): the projection write above is never affected.
+	if (process.env.SUBSTRATE_CONTINUUM_ADAPTER === "1") {
+		try {
+			const { isEnabled, initContinuumAdapter, mirrorLoopTransition } = await import("./loop-continuum-adapter.ts");
+			if (isEnabled()) {
+				initContinuumAdapter();
+				for (const node of delta.nodes) {
+					for (const entry of node.stateHistory) {
+						try {
+							mirrorLoopTransition({
+								graph_id: node.graphId,
+								node_id: node.id,
+								from_state: entry.from,
+								to_state: entry.to,
+								phase: entry.phase ?? undefined,
+								correlation_id: entry.correlation_id,
+								actor: "substrate-gspl",
+								evidence_refs: entry.evidence_refs ?? [],
+							});
+						} catch {
+							// fail-soft: one bad entry never blocks the others
+						}
+					}
+				}
+			}
+		} catch {
+			// fail-soft: the mirror is advisory until the loop retires (strangler rule)
 		}
 	}
 	return { graphIds, nodes: delta.nodes.length, dependsEdges, loopbackEdges };
