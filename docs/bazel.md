@@ -86,10 +86,12 @@ lockfile is stale.
 
 ## CI
 
-The Bazel CI workflow is introduced estate-wide by the programme's CI wave; until it lands, the legacy CI
-is the covering gate. When it lands it will check out with `persist-credentials: false`, set up Bazel with
-a pinned `bazel-contrib/setup-bazel`, check the lockfile, then run `bazel build //... --config=ci` and
-`bazel test //... --config=ci`, with actions pinned to full commit SHAs.
+`.github/workflows/bazel.yml` runs on pushes to `main` and on pull requests from this repository, on the
+runner named by the `CI_RUNNER` variable. It checks out with `persist-credentials: false`, sets up Bazel with
+a pinned `bazel-contrib/setup-bazel` and the same Bun as `ci.yml`, checks the lockfile, then runs
+`bazel build //... --config=ci` and `bazel test //... --config=ci --test_env=PATH` (the wrapped suites find
+`bun` on `PATH`). The `ci` config limits local test jobs to 3. Actions are pinned to full commit SHAs. The
+legacy CI workflow still runs beside it.
 
 ## Status
 

@@ -32,7 +32,12 @@ filegroup(
             "bazel-substrate/**",
             ".git/**",
         ],
-    ),
+    ) + [
+        "//bazel:bun_tree_part",
+        "//packages/dispatcher:bun_tree_part",
+        "//packages/miner:bun_tree_part",
+        "//tools/anda-contract:bun_tree_part",
+    ],
 )
 
 # One wrapped suite per Bun workspace package (plus scripts/, infra/ and

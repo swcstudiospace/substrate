@@ -25,7 +25,9 @@ WORK="$TEST_TMPDIR/bun-suite-$(echo "$SCOPE" | tr / -)"
 mkdir -p "$WORK"
 # Copy the runfiles tree (workspace-relative paths) into the writable workdir.
 SRC_ROOT="$TEST_SRCDIR/$TEST_WORKSPACE"
-(cd "$SRC_ROOT" && tar --exclude=node_modules -cf - .) | (cd "$WORK" && tar -xf -)
+# -h follows the runfiles symlinks: bun rejects a frozen install when the
+# workspace's package.json files are links back into the source tree.
+(cd "$SRC_ROOT" && tar --exclude=node_modules -chf - .) | (cd "$WORK" && tar -xf -)
 cd "$WORK"
 bun install --frozen-lockfile >/dev/null
 exec bun test "$SCOPE"
