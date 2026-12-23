@@ -38,7 +38,7 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		if (down.some((s) => !upTargets.has(TARGET.exec(s)?.[1]))) return `${id}: a down statement must name a table its up statement changed`;
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
 		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (/^ALTER\b/i.test(s) && ([...s.matchAll(/\bADD\s+(?:COLUMN|INDEX)\b/gi)].length !== 1 || /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s))))) return `${id}: an expand may only add`;
-		const alterClauseCount = (s: string): number => /^ALTER\b/i.test(s) ? [...s.matchAll(/\b(?:ADD|DROP|MODIFY|RENAME|CLEAR)\s+(?:COLUMN|INDEX)\b|^ALTER TABLE \S+\s+(?:UPDATE|DELETE)\b|,\s*(?:ADD|DROP|MODIFY|RENAME|CLEAR|UPDATE|DELETE)\b/gi)].length : 1;
+		const alterClauseCount = (s: string): number => /^ALTER\b/i.test(s) ? [...s.matchAll(/^ALTER TABLE \S+\s+(?:ADD|DROP|MODIFY|RENAME|CLEAR|UPDATE|DELETE)\b|,\s*(?:ADD|DROP|MODIFY|RENAME|CLEAR|UPDATE|DELETE)\b/gi)].length : 1;
 		if ([...up, ...down].some((s) => alterClauseCount(s) > 1)) return `${id}: one clause per ALTER statement`;
 		// A CREATE TABLE IF NOT EXISTS silently shadows a pre-existing table and its DROP down would destroy it and its data; an expand CREATE must fail loudly on a pre-existing table, and its down must be a plain DROP.
 		if (phase === "expand" && up.some((s) => /^CREATE TABLE IF NOT EXISTS\b/i.test(s))) return `${id}: an expand CREATE TABLE must not use IF NOT EXISTS (a pre-existing table would be shadowed and its down would destroy it)`;
