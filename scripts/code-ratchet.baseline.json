@@ -9,6 +9,7 @@
 		"empty_catch": 0,
 		"console_calls": 0,
 		"process_exit_non_entrypoint": 0,
-		"json_parse_casts": 49
+		"json_parse_casts": 49,
+		"oversized_files": 14
 	}
 }

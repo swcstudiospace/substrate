@@ -54,6 +54,12 @@ function fixture(files: Record<string, string>): string {
 }
 
 describe("explicit_any", () => {
+	test("counts a file longer than the limit once, and only past it", () => {
+		expect(counted("oversized_files", "const a = 1;\n".repeat(1501))).toBe(1);
+		expect(counted("oversized_files", "const a = 1;\n".repeat(1500))).toBe(0);
+		expect(counted("oversized_files", "// no code\n".repeat(2000))).toBe(1);
+	});
+
 	test("counts every explicit any type once", () => {
 		expect(counted("explicit_any", "const a: any = 1;")).toBe(1);
 		expect(counted("explicit_any", "const a = b as any;")).toBe(1);

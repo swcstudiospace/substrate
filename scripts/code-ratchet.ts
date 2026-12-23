@@ -40,6 +40,7 @@
  *   console_calls                console.log/error/warn/info/debug calls in packages/<pkg>/.../src
  *   process_exit_non_entrypoint  process.exit(...) calls in a file that is not a CLI entrypoint
  *   json_parse_casts             `JSON.parse(...) as <Type>` for any type except unknown and const
+ *   oversized_files              a file longer than 1500 lines: no new ones, and the baseline falls as they split
  *
  * A CLI entrypoint is a file that has a shebang, uses import.meta.main,
  * carries a line comment consisting of the word ratchet-entrypoint (on its own
@@ -65,7 +66,11 @@ export const COUNTER_NAMES = [
 	"console_calls",
 	"process_exit_non_entrypoint",
 	"json_parse_casts",
+	"oversized_files",
 ] as const;
+
+/** A file longer than this counts towards `oversized_files`. */
+export const OVERSIZED_LINES = 1500;
 
 export type CounterName = (typeof COUNTER_NAMES)[number];
 export type CounterSet = Record<CounterName, number>;
@@ -255,8 +260,11 @@ export function isEntrypoint(relativePath: string, text: string): boolean {
  * A file whose text holds none of the substrings any counter needs is not parsed at all.
  */
 export function countFile(relativePath: string, text: string): CounterSet {
-	if (!COUNTER_HINTS.some((hint) => text.includes(hint))) return emptyCounterSet();
-	return analyze(relativePath, text).counters;
+	const counters = COUNTER_HINTS.some((hint) => text.includes(hint)) ? analyze(relativePath, text).counters : emptyCounterSet();
+	let newlines = 0;
+	for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) newlines += 1;
+	counters.oversized_files = newlines > OVERSIZED_LINES ? 1 : 0;
+	return counters;
 }
 
 function isMissingEntry(error: unknown): boolean {
