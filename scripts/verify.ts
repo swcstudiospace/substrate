@@ -160,12 +160,32 @@ export function parseLintCounts(output: string): LintCounts {
 	return { warnings: read("warning"), infos: read("info") };
 }
 
-/** A reminder when tests were skipped because no scratch database was configured; null otherwise. */
+/**
+ * The environment variables that gate live suites, with the suites each one
+ * explains. A suite skips cleanly when its gate is unset (`describe.skip`);
+ * the note below names every unset gate so a skip is summarised, never
+ * silently counted as a pass. Blank counts as unset: the live suites trim
+ * the value before they decide to skip.
+ */
+export const SKIP_GATE_ENV_VARS: readonly string[] = [
+	"SUBSTRATE_TEST_PG_URL",
+	"SUBSTRATE_TEST_NATS_URL",
+	"SUBSTRATE_CONFORMANCE_REDIS_URL",
+	"SUBSTRATE_CONFORMANCE_DRAGONFLY_URL",
+	"SUBSTRATE_REHEARSAL_NAME",
+];
+
+/**
+ * A reminder naming the unset gate env var(s) that explain skipped tests;
+ * null when nothing skipped or every gate is set. Skips from non-env guards
+ * (a missing binary, running as root) are not named here — they carry no
+ * gate variable — but the counts line still prints the skip total.
+ */
 export function skipNote(counts: TestCounts | null, env: Readonly<Record<string, string | undefined>>): string | null {
 	if (counts === null || counts.skip === 0) return null;
-	// The live suites trim the variable before they decide to skip, so a blank value counts as unset.
-	if (env.SUBSTRATE_TEST_PG_URL?.trim()) return null;
-	return `${counts.skip} tests skipped because SUBSTRATE_TEST_PG_URL is unset; CI runs them against a scratch Postgres (see docs/ci.md).`;
+	const unset = SKIP_GATE_ENV_VARS.filter((name) => !env[name]?.trim());
+	if (unset.length === 0) return null;
+	return `${counts.skip} tests skipped; unset gate env var(s) that explain skips: ${unset.join(", ")} (a skip is not a pass; CI runs the live suites against a scratch Postgres — see docs/ci.md).`;
 }
 
 /** The last `count` non-empty lines of `output`, indented for display under a failed step. */

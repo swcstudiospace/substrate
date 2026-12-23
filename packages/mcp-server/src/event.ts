@@ -9,6 +9,9 @@ import { randomUUID } from "node:crypto";
 import { merkleRootHex, type GraphHeadRecord } from "@substrate/ledger";
 import { z } from "zod";
 import { redact, redactValue } from "./redact.ts";
+// phase-G5:begin
+import { withSeq } from "./event-seq.ts";
+// phase-G5:end
 import { EVENT_KINDS, SURFACES, type EventInput, type SubstrateEvent } from "./types.ts";
 
 /**
@@ -24,6 +27,54 @@ export function canonicalJson(value: unknown): string {
 	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
+// phase-E1:begin
+/** Payload key stamped at ingest when typed-field promotion ran; readers derive typed fields only when it is present, so pre-promotion rows hash and read exactly as before. */
+export const TYPED_FIELDS_MARKER = "_typed_v2";
+
+/** `SUBSTRATE_EVENT_TYPED_FIELDS`: `on` enables typed-field promotion at ingest; anything else is off. */
+export function eventTypedFieldsFromEnv(raw: string | undefined): boolean {
+	return (raw?.trim().toLowerCase() ?? "") === "on";
+}
+
+export interface TypedEventFields {
+	action?: string;
+	outcome?: string;
+	item?: string;
+	phase_id?: string;
+	parent_node_id?: string;
+	trace_id?: string;
+	span_id?: string;
+}
+
+/**
+ * The typed v2 fields of an event: explicit input values win, then payload values, then the identity-spine
+ * fallbacks (trace = graph, span = node). Values are cleaned (redacted, bounded) exactly as stored fields are,
+ * so the same payload derives the same fields at write and at read. Non-strings and empties are omitted.
+ */
+export function typedFieldsOf(payload: Record<string, unknown>, explicit: Partial<Record<keyof TypedEventFields, unknown>>, graphId: string | null, nodeId: string | null): TypedEventFields {
+	const pickFirst = (limit: number, ...candidates: readonly unknown[]): string | undefined => {
+		for (const candidate of candidates) {
+			if (typeof candidate !== "string") continue;
+			const cleaned = clean(candidate, limit);
+			if (cleaned !== null) return cleaned;
+		}
+		return undefined;
+	};
+	const fields: TypedEventFields = {};
+	const put = (key: keyof TypedEventFields, value: string | undefined): void => {
+		if (value !== undefined) fields[key] = value;
+	};
+	put("action", pickFirst(128, explicit.action, payload["action"]));
+	put("outcome", pickFirst(64, explicit.outcome, payload["outcome"]));
+	put("item", pickFirst(256, explicit.item, payload["item"]));
+	put("phase_id", pickFirst(128, explicit.phase_id, payload["phase_id"], payload["phase"]));
+	put("parent_node_id", pickFirst(200, explicit.parent_node_id, payload["parent_node_id"]));
+	put("trace_id", pickFirst(128, explicit.trace_id, payload["trace_id"], graphId ?? undefined));
+	put("span_id", pickFirst(128, explicit.span_id, payload["span_id"], nodeId ?? undefined));
+	return fields;
+}
+// phase-E1:end
+
 export function sha256Hex(input: string): string {
 	return new Bun.CryptoHasher("sha256").update(input).digest("hex");
 }
@@ -36,6 +87,41 @@ export function sha256Hex(input: string): string {
 export function eventHash(event: Omit<SubstrateEvent, "hash">): string {
 	return sha256Hex(canonicalJson(event));
 }
+
+// phase-G4:begin
+/** What `normalizeEvent` may be asked beyond the envelope: the session sequence number (G5) and a deterministic id (G4). */
+export interface NormalizeExtras {
+	seq?: number;
+	deterministicId?: boolean;
+	// phase-E1:begin
+	/** Phase 1 (E1/E2/E5): promote typed fields from the redacted payload and stamp the `_typed_v2` marker. */
+	typedFields?: boolean;
+	// phase-E1:end
+	// phase-G16:begin
+	/** G16: an id the caller derived (a batch's per-position id); wins over both the random and the deterministic form. */
+	id?: string;
+	// phase-G16:end
+}
+
+/**
+ * G4: an event id derived from what the event is instead of drawn at random, so the same event is the same id wherever and however often it is
+ * built. A keyed event (idempotency key present) takes its id from the surface, the session and the key alone: a replay of it, at any chain
+ * position and time, names the row that already holds it, so the write path can look it up by id. An unkeyed event takes its id from the
+ * digest of the rest of its envelope, `prev` and `ts` included, which is the same digest the chain hashes: the same event object (a parked
+ * retry, a collector replaying with its own `ts`) is the same id, and a consumer can drop a redelivery by id. 32 hex characters, like the
+ * random form.
+ */
+export function deriveEventId(body: Omit<SubstrateEvent, "hash" | "id">, key: string | null): string {
+	const digest = key === null ? sha256Hex(canonicalJson(["evt-id/c1", body])) : sha256Hex(canonicalJson(["evt-id/k1", body.surface, body.session_id, key]));
+	return `evt_${digest.slice(0, 32)}`;
+}
+// phase-G4:end
+// phase-G16:begin
+/** G16: the id of the event at `index` of a batch, from the surface, the session and the batch key: a replay of the whole batch names the rows the first attempt wrote. */
+export function deriveBatchEventId(surface: string, sessionId: string | null, batchKey: string, index: number): string {
+	return `evt_${sha256Hex(canonicalJson(["evt-id/b1", surface, sessionId, batchKey, index])).slice(0, 32)}`;
+}
+// phase-G16:end
 
 function isSurface(value: string): value is SubstrateEvent["surface"] {
 	return (SURFACES as readonly string[]).includes(value);
@@ -180,7 +266,7 @@ export const MAX_PAYLOAD_BYTES = 16_000;
 function clean(value: string | null | undefined, limit: number): string | null {
 	if (value === undefined || value === null) return null;
 	const redacted = redact(value).slice(0, limit);
-	return redacted.length > 0 ? redacted : null;
+	return redacted.trim().length > 0 ? redacted : null;
 }
 
 /**
@@ -431,7 +517,10 @@ export function loopTransitionOrdering(event: SubstrateEvent): LoopTransitionOrd
  * or a session id is agent-supplied too, and there is no second chance once a
  * row is in an append-only log.
  */
-export function normalizeEvent(input: EventInput, prev: string | null, idempotency?: EventIdempotency): SubstrateEvent {
+export function normalizeEvent(input: EventInput, prev: string | null, idempotency?: EventIdempotency, extras: NormalizeExtras = {}): SubstrateEvent {
+	// phase-G5:begin
+	const { seq } = extras;
+	// phase-G5:end
 	if (!input || typeof input !== "object") throw new InvalidEventError("event must be an object");
 	if (typeof input.surface !== "string" || !isSurface(input.surface)) {
 		throw new InvalidEventError(`unknown surface: ${String(input.surface)}`);
@@ -450,8 +539,9 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 	const ts = input.ts ? new Date(input.ts) : new Date();
 	if (Number.isNaN(ts.getTime())) throw new InvalidEventError(`invalid ts: ${String(input.ts)}`);
 
-	const unhashed: Omit<SubstrateEvent, "hash"> = {
-		id: `evt_${randomUUID().replace(/-/g, "")}`,
+	// phase-G4:begin
+	const body: Omit<SubstrateEvent, "hash" | "id"> = {
+		// phase-G4:end
 		ts: ts.toISOString(),
 		surface: input.surface,
 		session_id: normalizeIdentifier(input.session_id),
@@ -468,9 +558,39 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 		actor: input.actor === "human" ? "human" : "agent",
 		kind: input.kind,
 		summary: clean(input.summary, MAX_SUMMARY) ?? "",
-		payload: normalizedPayload(input, idempotency),
+		// phase-G5:begin
+		payload: seq === undefined ? normalizedPayload(input, idempotency) : withSeq(normalizedPayload(input, idempotency), seq),
+		// phase-G5:end
 		prev,
 	};
+	// phase-G4:begin
+	// phase-E1:begin
+	const typed: TypedEventFields = extras.typedFields === true ? typedFieldsOf(body.payload, input, body.graph_id, body.node_id) : {};
+	// Deterministic ids come from the pre-promotion body plus the caller's explicit typed inputs, never from the promoted shape:
+	// the same input replays to the same id whether promotion is on or off, and (no explicit fields sent) to the pre-v2 id.
+	// Cleaned exactly as the stored typed fields are (typedFieldsOf with no payload/fallbacks): redacted, bounded, empties omitted.
+	// Ids therefore dedupe inputs that differ only beyond the bound, in a redacted portion, or by an empty explicit field.
+	const explicitIdFields: TypedEventFields = typedFieldsOf({}, input, null, null);
+	const idBody = { ...body, ...explicitIdFields };
+	if (extras.typedFields === true) {
+		// Write back only into payload keys that are absent, or that an explicit input won (cleaned non-null, as typedFieldsOf decides):
+		// a payload-derived typed value is bounded for its top-level field and must not truncate the caller's payload value.
+		const payloadWriteback: TypedEventFields = {};
+		for (const [key, value] of Object.entries(typed) as [keyof TypedEventFields, string][]) {
+			const payloadIsObject = body.payload !== null && typeof body.payload === "object";
+			if (!payloadIsObject || !Object.hasOwn(body.payload, key) || explicitIdFields[key] !== undefined) payloadWriteback[key] = value;
+		}
+		body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...payloadWriteback };
+	} else if (body.payload !== null && typeof body.payload === "object" && !Array.isArray(body.payload) && Object.hasOwn(body.payload, TYPED_FIELDS_MARKER)) {
+		// Reserved key: a caller-supplied marker must never survive promotion-off ingest, or readers would derive fields that were never hashed.
+		const { [TYPED_FIELDS_MARKER]: _forged, ...rest } = body.payload;
+		body.payload = rest;
+	}
+	const promotedBody: Omit<SubstrateEvent, "hash" | "id"> = extras.typedFields === true ? { ...body, ...typed } : body;
+	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(idBody, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
+	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...promotedBody };
+	// phase-E1:end
+	// phase-G4:end
 
 	return { ...unhashed, hash: eventHash(unhashed) };
 }
@@ -635,6 +755,16 @@ export function compareToAnchoredHead(events: readonly ChainLink[], leaves: read
 	const extras = events.filter((event) => !committed.has(event.id)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 	const extra = inChainOrder(extras)[0];
 	return extra === undefined ? { ok: true } : { ok: false, kind: "first-differing", eventId: extra.id };
+}
+
+/**
+ * SPE-51559: an htil-bus emission written before the bus carried a session (payload runtime `htil-bus`, no session, no predecessor). Such events were
+ * emitted unchained by design, so a graph holding more than one of them has several prev-null heads in its session-less bucket and chain verification
+ * failed at the second head although nothing was altered. They are checked one by one for content (their own hash) and reported as `unchained`, never
+ * folded into a chain they were never part of. Anything else without a session still verifies as a chain.
+ */
+export function isUnchainedHtilEmission(event: Pick<SubstrateEvent, "session_id" | "prev" | "payload">): boolean {
+	return !event.session_id && event.prev === null && event.payload?.runtime === "htil-bus";
 }
 
 /**

@@ -22,6 +22,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// recorded before they run, like `graph_register`.
 	"htil_ask",
 	"htil_answer",
+	// F19 (SPE-51527): an escalation changes a question's severity and who may answer it, and the sweep changes every overdue question: recorded before they run, like `htil_answer`.
+	"htil_escalate",
+	"htil_sweep",
 	// FSM Program SB-3: conformance writes change the shared verdict record other programs read, so they are
 	// recorded before they run, like `htil_ask`.
 	"conformance_submit",
@@ -69,6 +72,44 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F14 (SPE-51519): the memory scope status names registered scopes, owners, banks and grants, and a grant
 	// changes who may read or write another surface's memories — both operator-only, both recorded before they run.
 	"memory_scope_status",
+	// F18 (SPE-51532): a section write is a governed memory write, a read is gated like a memory read; both recorded before they run.
+	"planning_section_write",
+	"planning_section_read",
+	// F22 (SPE-51540): publishing stores a submission, a verdict and a pin; recorded before it runs. fsm_contract_status is a read below.
+	"fsm_contract_publish",
+	// F34 (SPE-51552): declaring a crew writes graph nodes and edges; recorded before it runs. crew_status is a read below.
+	"crew_declare",
+	// F21 (SPE-51539): a read of a loop's resumable state; inspection only, like `graph_get`.
+	"graph_resume",
+	// F22 (SPE-51540): a read of a table's publication status; inspection only.
+	"fsm_contract_status",
+	// F34 (SPE-51552): a read of a crew's phases, holders and seams; inspection only, like `graph_get`.
+	"crew_status",
+	// F23 (SPE-51541): a read of whether a lease is still current; inspection only, like `graph_get`.
+	"graph_fence",
+	// F8 (SPE-51536): an operator forget (plan reads memory, commit tombstones it); both recorded before they run.
+	"memory_forget_plan",
+	"memory_forget_commit",
+	// F4 (SPE-51529): an acknowledgement is a signed ledger note by the receiver; recorded before it runs.
+	"coord_handoff_ack",
+	// F12 (SPE-51530): a put stores shared bytes, a get and a list read them; all recorded before they run.
+	"artefact_put",
+	"artefact_get",
+	"artefact_list",
+	// F16 (SPE-51531): a grant opens an owner's skills to another surface, a borrow delivers them, and the status names the grants: all recorded before they run, like `memory_scope_grant`.
+	"skill_lend_grant",
+	"skill_lend_status",
+	"skill_borrow",
+	// F13 (SPE-51525): a shadow read exposes another session's recorded activity and a grant opens that door, so both are recorded before they run, like `memory_scope_grant`.
+	"session_shadow_grant",
+	"session_shadow_read",
+	// F11 (SPE-51524): a message writes into another session's inbox and a read receipt is evidence the sender relies on, so both are recorded before they run.
+	"steering_message",
+	"steering_mark_read",
+	// F24 (SPE-51542): staging writes a directive meant for another session's inbox, a seam hands it over and a cancel withdraws it, so each is recorded before it runs.
+	"steering_phase_queue",
+	"steering_phase_seam",
+	"steering_phase_cancel",
 	"memory_scope_grant",
 	"cross_repo_compensate",
 	// Phase 76: dead letters. The list reads another session's parked event content and the replay writes it to the ledger, both operator-only, so an unrecorded call is refused — like `repo_scope_status`, not a turn-blocking read.
@@ -137,12 +178,102 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// Phase 68 (FLEET-02): the worktree registry read, as an MCP tool and the `GET /worktrees` route under one name. Inspection only.
 	"worktree_list",
 	// Phase 83 (E1): the live-session registry read. Inspection only, and a failed read degrades to last-known instead of refusing.
+	// F1 (SPE-51522): presence is advisory. Publishing costs one in-process board entry and who is a read, so neither may stop a turn on an unwritable audit file.
+	"presence_publish",
+	"presence_who",
+	// F7 (SPE-51535): a read of a graph's recorded transitions folded to a cut; inspection only, like `graph_get`.
+	"graph_state_as_of",
+	// F11 (SPE-51524): the receipt trail of one message is a read of its own chain, like `steering_list`.
+	"steering_receipts",
+	// F24 (SPE-51542): the staged-directive list is a metadata read of the caller's own session, like `steering_list`.
+	"steering_phase_list",
+	// F15 (SPE-51526): a subscription is advisory and in-process, so an unwritable audit file must not refuse it; the set is trailed on the ledger as a note.
+	"memory_subscribe",
 	"session_registry",
 	// Phase 103 (F4): the multi-worktree session snapshot read. Inspection only; refused scopes and stale sources degrade, never throw.
 	"session_snapshot",
+	// F37 (SPE-51555): a read-only search over memory, like `memory_recall`.
+	"phase_find",
+	// F5 (SPE-51533): filing and ruling are governed memory writes and a listing is gated like a memory read; all recorded before they run.
+	"court_file",
+	"court_rule",
+	"court_cases",
+	// F2 (SPE-51528): a post and a close are governed memory writes and a read is gated like a memory read; all recorded before they run.
+	"blackboard_post",
+	"blackboard_read",
+	"blackboard_close",
+	// F6 (SPE-51534): reads the operator-declared capability registry and ranks surfaces; inspection only, like `session_snapshot`.
+	"capability_route",
 	// The one write that is fail-open on purpose: an event costs a line in the trail,
 	// and refusing the turn over it would make a substrate outage an outage of the host.
 	"events_emit",
+	// G16 (SPE-52833): a batch is the same write as `events_emit`, fail-open for the same hook-budget reason.
+	"events_emit_batch",
+	// G12 (SPE-52829): an attestation is a bounded read plus an HMAC; it fails open like `events_query`.
+	"events_attest",
+	// G11 (SPE-52828): the registry listing is static data; it fails open.
+	"events_schemas",
+	// G1/G2 (SPE-52818, SPE-52819): the status is a counters read; the reconcile is an operator sweep that only announces ids. Both fail open.
+	// G18 (SPE-52835): a plan is a bounded census read of the ledger that changes nothing; it fails open.
+	"retention_plan",
+	// G8 (SPE-52825): a bounded read of the ring plus a scoped ledger read; it fails open like `events_query`.
+	"events_stream_read",
+	"events_outbox_status",
+	"events_outbox_reconcile",
+	// G14 (SPE-52831): an acknowledgement is one ledger note, and its read is a bounded read of one chain; both fail open like `events_emit`.
+	"events_ack",
+	"events_acks",
+	// G6 (SPE-52823): registering or retiring a consumer is one ledger note and its list a bounded read of one chain; all three fail open like `events_emit`.
+	// G15 (SPE-52832): a lease note is a bounded append on the lease's own chain; it fails open like `consumer_register`.
+	// J1 (SPE-51538, SPE-51543, SPE-51558): a bounded ledger read; loop_health may write one idempotent advice note. Both fail open.
+	// J2 (SPE-51553): a budget note is a bounded append; the status is a bounded ledger read that may write one idempotent advice note. Both fail open.
+	// J4 (SPE-51544): a record is a bounded append on its own chain; a trace is a bounded read. Both fail open.
+	"verdict_record",
+	"verdict_trace",
+	// J5 (SPE-51548): a precedent read is a bounded index read; a record is a bounded append. Both fail open.
+	"gate_precedent",
+	"gate_precedent_record",
+	// J6 (SPE-51551): a record is a bounded append; the advice is a bounded read. Both fail open.
+	"diff_risk_record",
+	"diff_risk",
+	// J7 (SPE-51550): a record is a bounded append; preflight and the library are bounded reads. All fail open.
+	"failure_record",
+	"failure_preflight",
+	"failure_library",
+	// J8 (SPE-51549): phase entry is a bounded read. Fails open.
+	"phase_entry",
+	// J10 (SPE-51545): a membership is a bounded append; the frontier is a bounded read. Both fail open.
+	"programme_member",
+	"programme_frontier",
+	// J9 (SPE-51545): a declaration is a bounded append; the read is bounded. Both fail open.
+	"loop_dependency_declare",
+	"loop_dependencies",
+	// J11 (SPE-51556): publish and instantiate are bounded writes; list and get are bounded reads. All fail open.
+	"subgraph_publish",
+	"subgraph_list",
+	"subgraph_get",
+	"subgraph_instantiate",
+	"loop_budget_set",
+	"loop_budget",
+	// J3 (SPE-51547): a bounded ledger read; it fails open.
+	"loop_replay",
+	"loop_health",
+	"loop_observatory",
+	"aggregate_lease",
+	"consumer_register",
+	"consumer_retire",
+	"consumer_list",
+	// G17 (SPE-52834): lag is two bounded counts per consumer; it fails open like `consumer_list`.
+	"consumer_lag",
+	// G19 (SPE-52836): a drill status is a read of in-process results; a drill run is an operator's bounded diff that writes at most one warning note. Both fail open.
+	"drill_status",
+	"drill_run",
+	// G7 (SPE-52824): a checkpoint, a resume and a reset are one note or one bounded read of the consumer's own chain; all fail open like `events_emit`.
+	"consumer_checkpoint",
+	"consumer_resume",
+	"consumer_reset",
+	// G10 (SPE-52827): onboarding reads a graph and writes one checkpoint note; it fails open like `consumer_checkpoint`.
+	"consumer_onboard",
 	// REST routes, named as `server.ts` audits them.
 	"brief",
 	"events",

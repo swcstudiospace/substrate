@@ -1222,6 +1222,9 @@ export function createHttpServer(
 					planes,
 					admission: admissionSlo,
 					docs,
+					// phase-G20:begin
+					publishing: observability.evaluatePublishing(),
+					// phase-G20:end
 					surfaces,
 					capacity,
 					served,
@@ -1419,7 +1422,7 @@ export function createHttpServer(
 						surface: attribution.surface,
 					} as Parameters<Substrate["emit"]>[0],
 					{
-						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1" }),
+						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1", gate: true }),
 						writers: loopFanoutStubWriters,
 					},
 				);
@@ -1699,6 +1702,8 @@ export function createHttpServer(
 					notes: typeof body.notes === "string" ? body.notes : null,
 					handover_lease_id: typeof body.lease_id === "string" ? body.lease_id : null,
 					release_lease: body.release_lease === true,
+					// Handoff v2 (F4): passed through so that, with SUBSTRATE_HANDOFF_V2 off, the service refuses them as coord_handoff does rather than dropping them.
+					...(body.decisions !== undefined || body.open_threads !== undefined ? { v2: { decisions: body.decisions, open_threads: body.open_threads } } : {}),
 				});
 				// 503 when the ledger did not take it, matching /events: the packet is
 				// still returned, because an unstorable handoff is better handed to the

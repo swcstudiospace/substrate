@@ -1,0 +1,30 @@
+[Unit]
+Description=EmbedStandby bridge dev endpoint (Option A; loopback, Serve-fronted)
+Documentation=https://github.com/swcstudiospace/kanbanos/blob/main/specs/muse-bridge.md
+After=network-online.target
+Wants=network-online.target
+# Dev endpoint for the Muse link bridge rotation (wss://vps...:443/bridge/v1
+# via Tailscale Serve --set-path=/bridge). The upgrade is bare; link.hello
+# auth is validated against BEARER_TOKEN_FILE. Kill-switch drill:
+# BRIDGE_KILL_SWITCH=1 in the environment refuses every hello (1008).
+
+[Service]
+Type=simple
+Environment=BEARER_TOKEN_FILE=/etc/substrate/bridge-token
+Environment=BRIDGE_STRIP_PREFIX=/bridge
+ExecStart=/usr/bin/python3 %h/src/repos/kanbanos/connectors/substrate/infra/vps/embed-standby/standby.py --host 127.0.0.1 --port 3458 --bridge-only
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=embed-bridge
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=default.target

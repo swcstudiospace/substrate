@@ -1,11 +1,29 @@
 # Data planes — three databases, three applications
 
-**Revised:** 2026-09-30. Supersedes the "Data" section of `.planning/PROJECT.md` and the Phase 5 / 7 / 8 goals in `.planning/ROADMAP.md` where they disagree; those phases are re-planned against this document, not silently edited.  
+**Revised:** 2026-12-22. Supersedes the "Data" section of `.planning/PROJECT.md` and the Phase 5 / 7 / 8 goals in `.planning/ROADMAP.md` where they disagree; those phases are re-planned against this document, not silently edited. The 2026-09-30 "six services" table below is superseded row-by-row by the v1.19 phase 138 reconciliation table that follows the 2026-12-21 note.
 **Owner decisions carried forward:** 2026-09-26 (Dragonfly is a cache, not a queue), 2026-09-30 (Hindsight replaces Agentmemory; Railway services are reached over Tailscale; the Programming Desk consumes the planes through a gateway on the VPS).
 
 Notion and Linear stay the source of truth for intent; GitHub for the change. Caches and derived views are rebuildable, but the event ledger and durable coordination/security records are not disposable copies. No store alone establishes a claim of “done.”
 
 **Reconciled 2026-10-26 (milestone v1.6); statements (1) and (2) updated 2026-10-28 (Run 11, operator-run).** Four statements below are a plan or a correction, not the earlier live estate, and are marked where they occur. (1) LightRAG is deployed. On 2026-10-26 no LightRAG service existed in any Railway project (read through the Railway API); on 2026-10-28 LightRAG v1.5.7, its pgvector Postgres and the LLM bypass service were deployed to the Agent Substrate Railway project, the smoke run passed in naive mode, and production was cut over to release `5cf930a0` with `SUBSTRATE_DOCS_BACKEND=lightrag`. The earlier 2026-10-26 statement that the deploy, ingest and cutover were operator-gated (phase 46) described a plan and is superseded. Graph and hybrid retrieval wait on the operator's decision on a real LLM; until then LightRAG answers in naive mode only. The hosting decision is in [runbooks/lightrag-storage-topology.md](runbooks/lightrag-storage-topology.md). (2) LightRAG is the docs backend; retired (superseded by LightRAG) had no fallback. An unset `LIGHTRAG_URL` leaves the docs plane unconfigured: search degrades and ingest refuses. (3) The index holds no hypertables (the Index row below, measured 2026-10-13), and the desk's own tables are not in this repository. (4) GreptimeDB is the append-only event ledger, a record of what agents did and not a derived copy. [adr/0004-store-roles.md](adr/0004-store-roles.md) records each store's role. Phase 71 adds the separately retained live-session security authority described below; its implementation is not a new deployment claim.
+**Reconciled 2026-12-21 (Substrate 50 Phase 0, ADR 0024):** the `substrate-prod-*` data containers (Databend, TimescaleDB index, GreptimeDB, Dragonfly, LightRAG, Hindsight, TEI, Anda) run on the VPS, not on Railway. The Railway control-plane section below describes `railway_*` MCP tooling for the separate Railway estate; substrate plane reachability is loopback/VPS-local.
+
+**Reconciled 2026-12-22 (v1.19 phase 138, XFD-95):** every plane below is on main today; live promotion state is as recorded in the catalogue inventory (`.planning/issue-programming/cross-resource-fabric-100.md` §1, host read-back 2026-12-21) and this document's dated sections. Planes from unmerged v1.19 phases are not listed as fact here.
+
+| Plane | Implementation on main | Env (names only) | Status today |
+|---|---|---|---|
+| GreptimeDB (ledger/events) | `substrate-mcp` ledger plane | `GREPTIME_URL`, `GREPTIME_USER`, `GREPTIME_PASSWORD`, `GREPTIME_DB` | Deployed (VPS; ADR 0012 standby) |
+| TimescaleDB (index/coordination) | Postgres index plane | `SUBSTRATE_PG_URL` | Deployed as the index; hypertable features unused |
+| DragonflyDB (cache) | `cache.ts` behind the `SUBSTRATE_DRAGONFLY_GATE` config gate; production cache endpoint is the co-located loopback redis (see Current wiring) | `DRAGONFLY_URL`, `SUBSTRATE_DRAGONFLY_GATE`, `SUBSTRATE_CACHE` | Implemented; gate default off, so gate-dependent paths stay off |
+| Hindsight (memory/recall) | `planes/hindsight.ts` | `HINDSIGHT_URL`, `HINDSIGHT_API_KEY` | Deployed |
+| LightRAG (documents) | `planes/lightrag.ts` | `LIGHTRAG_URL`, `LIGHTRAG_API_KEY`, `SUBSTRATE_DOCS_BACKEND`, `SUBSTRATE_LIGHTRAG_QUERY_MODE` | Deployed (naive mode; graph/hybrid await an operator LLM decision) |
+| TEI (embeddings) | `planes/tei.ts` behind `embed.ts` | `TEI_URL`, `TEI_API_KEY` | Read only when `TEI_URL` is set |
+| Anda (cognition) | `planes/anda.ts` | `SUBSTRATE_ANDA` | Deployed (sidecars running, 2026-12-21 read-back) — supersedes the "Not deployed" row below |
+| Databend (derived warehouse) | `planes/databend.ts` | `DATABEND_URL`, `DATABEND_USER`, `DATABEND_PASSWORD`, `SUBSTRATE_DATABEND_DB` | Deployed, derived only and fail-open (see the Databend section below) |
+| NATS JetStream (events) | `planes/nats.ts` | `SUBSTRATE_NATS`, `SUBSTRATE_NATS_URL`, `SUBSTRATE_FABRIC_OUTBOX` | Implemented default-off; no substrate broker wired yet |
+| Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | Implemented default-off; live promotion pending |
+| Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | Implemented default-off; live promotion pending |
+| ClickHouse (derived analytics) | `planes/clickhouse.ts` | `SUBSTRATE_CLICKHOUSE`, `SUBSTRATE_CLICKHOUSE_URL` | Implemented default-off; live promotion pending |
 
 ## The six services and where they live
 

@@ -2230,6 +2230,14 @@ export class IndexStore implements MemoryStore {
 		return { ...view, removed };
 	}
 
+	/** J1: the graphs touched since `sinceMs`, newest first (graph id and repository only); a read of `graph_index`, no migration. */
+	async recentGraphs(sinceMs: number, limit: number): Promise<Array<{ graph_id: string; repo: string | null }>> {
+		return this.plane("graph.recent", async () => {
+			const rows = (await this.sql`select graph_id, repo from graph_index where updated >= ${new Date(sinceMs)} order by updated desc limit ${Math.min(Math.max(1, Math.floor(limit)), 500)}`) as Array<{ graph_id: string; repo: string | null }>;
+			return rows.map((row) => ({ graph_id: row.graph_id, repo: row.repo }));
+		});
+	}
+
 	async getGraph(graphId: string): Promise<GraphView | null> {
 		return this.plane("graph.get", async () => {
 			const rows = (await this.sql`select * from graph_index where graph_id = ${graphId}`) as GraphIndexRow[];
@@ -3372,6 +3380,30 @@ export class IndexStore implements MemoryStore {
 			return { entries: rows.slice(0, limit).map((row) => toMemoryEntry(row)), truncated: rows.length > limit };
 		});
 	}
+
+	// phase-F15:begin
+	/**
+	 * F15 (SPE-51526): the live (not superseded) entries written to any of `scopes` after `afterIso`, newest first, bounded. The
+	 * digest's read: one query, no session or graph filter, and the caller filters each row by its own subscription and grants.
+	 */
+	async memoryEntriesInScopesSince(scopes: readonly string[], afterIso: string, limit: number): Promise<MemoryEntry[]> {
+		if (scopes.length === 0) return [];
+		const afterMs = Date.parse(afterIso);
+		if (Number.isNaN(afterMs)) throw new Error(`memoryEntriesInScopesSince: "${afterIso.slice(0, 40)}" is not an instant`);
+		if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("memoryEntriesInScopesSince: limit must be an integer from 1 to 1000");
+		const after = new Date(afterMs).toISOString();
+		return this.plane("memory.digest.select", async () => {
+			const rows = (await this.sql`
+				select * from memory_entries
+				where scope in ${this.sql([...scopes])}
+				  and superseded_by is null
+				  and date_trunc('milliseconds', created) > ${after}::timestamptz
+				order by created desc, id asc
+				limit ${limit}`) as Array<Record<string, unknown>>;
+			return rows.map((row) => toMemoryEntry(row));
+		});
+	}
+	// phase-F15:end
 
 	/**
 	 * C12: every memory entry in id order, bounded. The capsule export reads

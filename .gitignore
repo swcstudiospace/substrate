@@ -46,3 +46,6 @@ venv/
 
 # Substrate runtime state (per-machine, regenerated)
 .lightrag_ingest_state.json
+
+# Generated CI review output, never source
+.muse-review-artifacts/

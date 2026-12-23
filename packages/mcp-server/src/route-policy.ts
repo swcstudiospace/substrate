@@ -60,6 +60,97 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	memory_receipt_verify: GATED("memoryReceiptVerify: the entry's repository must be granted to the reader (canRead) before its content or receipt verdict is returned"),
 	session_context: GATED("scopedRepoRefusal: the named repository must be granted"),
 	events_emit: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
+	// phase-G16:begin
+	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),
+	// phase-G16:end
+	// phase-G12:begin
+	// phase-G11:begin
+	events_schemas: GATED("describeSchemas: the registry's ids, versions, digests and JSON Schemas; no event content"),
+	// phase-G11:end
+	events_attest: GATED("attestEvents: every event must exist and, under scoping, its repository must be granted; any refusal about an id answers the same not-found and signs nothing"),
+	// phase-G12:end
+	// phase-G1:begin
+	// phase-G18:begin
+	retention_plan: GATED("retentionPlanReply: operators only; counts and ages per event kind, never an event; plan-only, nothing is moved or deleted"),
+	// phase-G18:end
+	// phase-G8:begin
+	events_stream_read: GATED("readEventStream: each ring entry is an id; the event is resolved through the ledger and an event whose repository the caller may not see is dropped from the answer"),
+	// phase-G8:end
+	events_outbox_status: GATED("eventOutboxStats: counters and ids only, never an event"),
+	events_outbox_reconcile: GATED("reconcileEventOutbox: operators only; it announces event ids and nothing else"),
+	// phase-G1:end
+	// phase-G14:begin
+	events_ack: GATED("ackEvent: the acknowledged event must exist and, under scoping, its repository must be granted; every refusal about the event answers the same not-found"),
+	events_acks: GATED("eventAcks: the event must exist and, under scoping, its repository must be granted; every refusal answers the same not-found"),
+	// phase-G14:end
+	// phase-G6:begin
+	// phase-J4:begin
+	verdict_record: GATED("verdictRecordReply: a node naming a graph or a PR needs that graph's or PR's repository granted; attributed to the caller's surface"),
+	verdict_trace: GATED("verdictTraceReply: nodes of a repository the caller is not granted are left out of the trace"),
+	// phase-J4:end
+	// phase-J5:begin
+	gate_precedent: GATED("gatePrecedentReply: only rulings of a graph whose repository the caller is granted are considered"),
+	gate_precedent_record: GATED("gatePrecedentRecordReply: the graph's repository must be granted and every cited ruling visible to the caller"),
+	// phase-J5:end
+	// phase-J6:begin
+	diff_risk_record: GATED("diffRiskRecordReply: a repository named must be granted; attributed to the caller's surface"),
+	diff_risk: GATED("diffRiskReply: only observations of granted repositories (or of none) are counted"),
+	// phase-J6:end
+	// phase-J7:begin
+	failure_record: GATED("failureRecordReply: a graph named must have its repository granted; attributed to the caller's surface"),
+	failure_preflight: GATED("failurePreflightReply: records of a graph the caller is not granted are left out"),
+	failure_library: GATED("failureLibraryReply: records of a graph the caller is not granted are left out"),
+	// phase-J7:end
+	// phase-J8:begin
+	phase_entry: GATED("phaseEntryReply: the graph's repository must be granted; similar phases and failure patterns of graphs the caller is not granted are left out"),
+	// phase-J8:end
+	// phase-J10:begin
+	programme_member: GATED("programmeMemberReply: both graphs' repositories must be granted"),
+	programme_frontier: GATED("programmeFrontierReply: the programme's repository must be granted; members the caller is not granted are counted, not named"),
+	// phase-J10:end
+	// phase-J9:begin
+	loop_dependency_declare: GATED("loopDependencyDeclareReply: both loops' repositories must be granted"),
+	loop_dependencies: GATED("loopDependenciesReply: the loop's repository must be granted; dependencies on loops the caller is not granted are counted, not named"),
+	// phase-J9:end
+	// phase-J11:begin
+	subgraph_publish: GATED("subgraphPublishReply: the graph's repository must be granted; only a converged loop publishes"),
+	subgraph_list: GATED("subgraphListReply: entries of repositories the caller is not granted are counted, not named"),
+	subgraph_get: GATED("subgraphGetReply: an entry of a repository the caller is not granted reads as not found"),
+	subgraph_instantiate: GATED("subgraphInstantiateReply: the target repository must be granted"),
+	// phase-J11:end
+	// phase-J2:begin
+	loop_budget_set: GATED("loopBudgetSetReply: the graph's repository must be granted; the note is attributed to the caller's surface"),
+	loop_budget: GATED("loopBudgetReply: the graph's repository must be granted before its spend is read"),
+	// phase-J2:end
+	// phase-J3:begin
+	loop_replay: GATED("loopReplayReply: the graph's repository must be granted before its transitions are read"),
+	// phase-J3:end
+	// phase-J1:begin
+	loop_health: GATED("loopHealthReply: the graph's repository must be granted before its events are read"),
+	loop_observatory: GATED("loopObservatoryReply: only loops of a repository the caller is granted are counted"),
+	// phase-J1:end
+	// phase-G15:begin
+	aggregate_lease: GATED("aggregateLeaseReply: the holder is the authenticated surface; a lease is taken and kept only by that surface, and expires on its own"),
+	// phase-G15:end
+	consumer_register: GATED("registerConsumer: the programme must be a registered programme board scope and the caller its owner, a surface granted on its board, or an operator"),
+	consumer_retire: GATED("retireConsumer: the consumer's own surface, or an operator naming it; any other caller gets not-found"),
+	consumer_list: GATED("listConsumers: names, programmes and purposes only, never an event"),
+	// phase-G6:end
+	// phase-G17:begin
+	consumer_lag: GATED("consumerLagReply: the consumer's own surface, or an operator for any; names and counts only, never an event"),
+	// phase-G17:end
+	// phase-G19:begin
+	drill_status: GATED("drillStatus: drill names, counts and refs (node, session and consumer names) only, never an event"),
+	drill_run: GATED("runDrills: operators only; a drill reads derived state against the ledger and writes at most a divergence warning"),
+	// phase-G19:end
+	// phase-G7:begin
+	consumer_checkpoint: GATED("checkpointConsumer: only the consumer's own surface, and only for a registered, active consumer"),
+	consumer_resume: GATED("resumeConsumer: the consumer's own surface, or an operator naming it; any other caller gets not-found"),
+	consumer_reset: GATED("resetConsumer: operators only"),
+	// phase-G7:end
+	// phase-G10:begin
+	consumer_onboard: GATED("onboardConsumer: the consumer's own surface for a registered, active consumer; the graph's repository must be granted before its state is read"),
+	// phase-G10:end
 	events_query: GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),
 	graph_get: GATED("scopedGraphRefusal: the graph's repository must be granted before its content is read"),
 	graph_register: GATED("scopedWriteRefusal: the named repository must be granted, and an existing graph must belong to it"),
@@ -71,6 +162,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	docs_search: GATED("scopedDocsRefusal: refused to a scoped caller, since the docs corpus spans every repository"),
 	docs_lightrag_query: GATED("scopedDocsRefusal: refused to a scoped caller, since the LightRAG corpus spans every repository"),
 	worktree_list: GATED("listWorktrees: a named repository must be granted; otherwise the store reads granted rows only"),
+	// phase-F1:begin
+	presence_publish: GATED("presencePublish: the named repository must be granted to the caller's surface; the entry is keyed by the authenticated surface"),
+	presence_who: GATED("presenceWho: a named repository must be granted; otherwise granted repositories only"),
+	// phase-F1:end
 	session_registry: GATED("sessionRegistrySnapshot: a named repository must be granted; otherwise granted rows only"),
 	coord_drift_scan: GATED("scopedDriftScan: the repository and any path must be granted"),
 	coord_handoff: GATED("scopedWriteRefusal: the named repository and any named graph's repository must be granted and agree"),
@@ -82,6 +177,78 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	cross_repo_status: GATED("crossRepoStatusReply: the operation is returned only when every repository it names is granted to the caller's surface and session"),
 	cross_repo_compensate: GATED("crossRepoCompensateReply: operator only, refused to a non-operator before the store is read; every repository the operation names must be granted to the caller's surface and listed in its session allowlist"),
 	repo_scope_status: GATED("repoScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registries, grants and allowlist presence only"),
+	// phase-F15:begin
+	memory_subscribe: GATED("memorySubscribe: a surface acts only on its own subscriptions; a repo: scope needs the repository granted, and any registered scope needs read access under the memory-scope registry"),
+	// phase-F15:end
+	// phase-F13:begin
+	session_shadow_grant: GATED("sessionShadowGrant: operator only, refused to a non-operator before anything is written"),
+	session_shadow_read: GATED("sessionShadowRead: the target must be live in the caller's own repository-scoped registry view and shadow-granted; every refusal answers the same not-found"),
+	// phase-F13:end
+	// phase-F11:begin
+	steering_message: GATED("steeringMessage: the sender's own session must be live in a repository granted to its surface, and the target live in that same repository; every refusal about the target answers the same not-found"),
+	steering_mark_read: GATED("steeringMarkRead: the recipient proves its own session binding; the directive must be an agent message queued to that session"),
+	steering_receipts: GATED("steeringReceipts: the sender (proved by its own session binding) or an operator only; any other caller gets not-found"),
+	// phase-F11:end
+	// phase-F24:begin
+	steering_phase_queue: GATED("steeringPhaseQueue: an agent author proves its own live session in a granted repository, an operator names a granted repository; the target must be live there and every refusal about the target answers the same not-found; a graph precondition must be in the same repository"),
+	steering_phase_seam: GATED("steeringPhaseSeam: only the target session itself, proved by its own session binding, can declare a seam; anyone else gets not-found"),
+	steering_phase_list: GATED("steeringPhaseList: only the target session's owner (own binding) or an operator; metadata only, never a body"),
+	steering_phase_cancel: GATED("steeringPhaseCancel: the staging author (proved by its own session) or an operator only; any other caller gets not-found"),
+	// phase-F24:end
+	// phase-F37:begin
+	phase_find: GATED("phaseFind: scopedRepoRefusal, the F14 read gate on a named scope, and memoryReplyInGrant on the search; labels never decide access"),
+	// phase-F37:end
+	// phase-F5:begin
+	court_file: GATED("courtFile: the F14 memory-scope gate (write) on the case's scope; every ref must name something the caller may read, else not-found"),
+	court_rule: GATED("courtRule: operator-only, refused before anything is read or written; compare-and-set on the case so only one ruling lands"),
+	court_cases: GATED("courtCases: the F14 memory-scope gate (read) on the scope the cases live at"),
+	// phase-F5:end
+	// phase-F2:begin
+	blackboard_post: GATED("blackboardPost: the F14 memory-scope gate (write) on a registered programme scope, then the memory write gate; closed boards take no posts"),
+	blackboard_read: GATED("blackboardRead: the F14 memory-scope gate (read); an unregistered or non-programme scope is not-found"),
+	blackboard_close: GATED("blackboardClose: the board's owner or an operator only, refused before anything is written; the destination write rides the memory gate"),
+	// phase-F2:end
+	// phase-F6:begin
+	capability_route: GATED("capabilityRoute: reads the operator-declared registry only; no repository or scoped data is returned"),
+	// phase-F6:end
+	// phase-F18:begin
+	planning_section_write: GATED("planningSectionWrite: the F14 memory-scope gate (write) plus the memory write gate's RBAC; compare-and-set on the section's version"),
+	planning_section_read: GATED("planningSectionRead: the F14 memory-scope gate (read) on the scope the section lives at"),
+	// phase-F18:end
+	// phase-F21:begin
+	graph_resume: GATED("graphResume: the graph's repository must be granted (scopedGraphRefusal); ids, states, phases and transition numbers only"),
+	// phase-F21:end
+	// phase-F22:begin
+	fsm_contract_publish: GATED("fsmContractPublish: operator-only, refused before anything is stored"),
+	fsm_contract_status: GATED("fsmContractStatus: ids, digests and counts of a table the operator named or bound; no repository content"),
+	// phase-F22:end
+	// phase-F34:begin
+	crew_status: GATED("crewStatus: the graph's repository must be granted (scopedGraphRefusal); never returns a lease id"),
+	crew_declare: GATED("crewDeclare: scopedWriteRefusal on the graph; edges are checked for cycles before anything is written"),
+	// phase-F34:end
+	// phase-F23:begin
+	graph_fence: GATED("graphFence: the graph's repository must be granted (scopedGraphRefusal); a read that never returns a lease id"),
+	// phase-F23:end
+	// phase-F8:begin
+	memory_forget_plan: GATED("memoryForgetPlan: operator-only, refused before any entry is read; read-only"),
+	memory_forget_commit: GATED("memoryForgetCommit: operator-only, refused before any entry is read; the plan digest must match or nothing is forgotten"),
+	// phase-F8:end
+	// phase-F4:begin
+	coord_handoff_ack: GATED("handoffAck: after the authentication check, the graph's repository must be granted (scopedGraphRefusal); the packet must verify and name the caller as its receiver (surface, and session when the packet names one), every other case answers not-found"),
+	// phase-F4:end
+	// phase-F12:begin
+	artefact_put: GATED("artefactPut: the F14 memory-scope gate (write) on the target scope before anything is stored"),
+	artefact_get: GATED("artefactGet: the F14 memory-scope gate (read); a digest the scope does not hold is not-found whichever scope holds it"),
+	artefact_list: GATED("artefactList: the F14 memory-scope gate (read); manifests only, never bytes"),
+	// phase-F12:end
+	// phase-F16:begin
+	skill_lend_grant: GATED("skillLendGrant: operator only, refused to a non-operator before anything is written"),
+	skill_lend_status: GATED("skillLendStatus: operator only; names grants and refusal counts, never a skill's text"),
+	skill_borrow: GATED("skillBorrow: closed until the owner's grant; every refusal about the owner or the skill answers the same not-found"),
+	// phase-F16:end
+	// phase-F7:begin
+	graph_state_as_of: GATED("graph_state_as_of: the graph's repository must be granted to the caller's surface (scopedGraphRefusal), and the ledger read is repository-scoped"),
+	// phase-F7:end
 	memory_scope_status: GATED("memoryScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registered scopes, owners, banks and grants only"),
 	memory_scope_grant: GATED("memoryScopeGrant: operator only, refused to a non-operator before anything is written; a grant for an unregistered scope is refused and writes nothing"),
 	railway_cost: GLOBAL("read-only cost of the configured Railway projects; no repository content"),

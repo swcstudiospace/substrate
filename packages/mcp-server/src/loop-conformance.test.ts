@@ -150,6 +150,34 @@ describe("submission intake + hosted evaluation (SB-3.2/SB-3.3)", () => {
 		expect(records.filter((record) => record.action === "loop.conformance.submit").length).toBe(1);
 	});
 
+	test("verdict counts aggregate per submitting surface, and a submission naming no surface is not counted", async () => {
+		const { conformance } = await makeHosted();
+		const anonymous = await conformance.submitTable({ project: "claude-ultrathink", table_name: "loop-contract", contract_id: "loop-contract", table_version: "1", table: UT_LOOP_CONTRACT });
+		await conformance.evaluate(anonymous.submission_id, CORPUS_REF);
+		const muse = await conformance.submitTable({
+			project: "agent-substrate",
+			table_name: "loop-phase-states",
+			contract_id: "loop-contract",
+			table_version: "1",
+			table: substrateMappedTable(),
+			submitted_by: "muse",
+		});
+		await conformance.evaluate(muse.submission_id, CORPUS_REF);
+		expect(await conformance.verdictCountsBySubmitter()).toEqual([{ submitted_by: "muse", pass: 0, fail: 1 }]);
+	});
+
+	test("a submission evaluated again counts once, by its latest verdict", async () => {
+		const driver = new InMemoryConformanceDriver();
+		await driver.insertSubmission({ submission_id: "sub-1", project: "p", table_name: "t", contract_id: "loop-contract", table_version: "1", table_digest: "d", table_body: {}, notes: [], submitted_by: "muse", created_at: "2026-01-01T00:00:00.000Z" });
+		const verdict = (verdict_id: string, outcome: "pass" | "fail", evaluated_at: string) => ({ verdict_id, submission_id: "sub-1", corpus_contract_id: "loop-contract", corpus_version: 1, corpus_digest: "c", outcome, walks_total: 1, walks_passed: outcome === "pass" ? 1 : 0, failing_walks: [], evaluated_at, created_at: evaluated_at });
+		await driver.insertVerdict(verdict("verd-a", "fail", "2026-01-01T00:00:01.000Z"));
+		await driver.insertVerdict(verdict("verd-c", "pass", "2026-01-01T00:00:03.000Z"));
+		await driver.insertVerdict(verdict("verd-b", "pass", "2026-01-01T00:00:02.000Z"));
+		expect(await driver.countVerdictsBySubmitter()).toEqual([{ submitted_by: "muse", pass: 1, fail: 0 }]);
+		await driver.insertVerdict(verdict("verd-d", "fail", "2026-01-01T00:00:04.000Z"));
+		expect(await driver.countVerdictsBySubmitter()).toEqual([{ submitted_by: "muse", pass: 0, fail: 1 }]);
+	});
+
 	test("a table whose declared digest does not recompute is refused digest_mismatch, nothing stored", async () => {
 		const { conformance } = await makeHosted();
 		const tampered = { ...UT_LOOP_CONTRACT, transitions: [] };

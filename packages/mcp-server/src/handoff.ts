@@ -46,6 +46,11 @@ const MAX_FILES = 40;
 const MAX_DOD = 24;
 const MAX_BLOCKERS = 16;
 const MAX_NOTES = 1200;
+// phase-F4:begin
+const MAX_DECISIONS = 16;
+const MAX_THREADS = 16;
+const MAX_RECEIPTS = 8;
+// phase-F4:end
 
 /**
  * The byte budget a signed packet has to fit in.
@@ -135,7 +140,15 @@ export interface HandoffPacket {
 	handover_lease_id?: string | null;
 	notes: string | null;
 	/** What had to be trimmed to fit the payload budget. Absent when nothing was. */
-	truncated?: { files?: number; dod?: number; blockers?: number; notes?: true };
+	truncated?: { files?: number; dod?: number; blockers?: number; notes?: true; decisions?: number; open_threads?: number };
+	// phase-F4:begin
+	/**
+	 * Handoff v2 (F4, SPE-51529), present only on a packet written with `SUBSTRATE_HANDOFF_V2` on, and covered by the signature like every other field.
+	 * `decisions` and `open_threads` are the sender's own account (caller-supplied, redacted, capped). `receipts` are ledger event ids the SUBSTRATE read from the
+	 * sender's session, newest first: evidence the receiver can look up, never taken from the caller. A v1 packet has no `v2`, so its signature is unchanged.
+	 */
+	v2?: { decisions: string[]; open_threads: string[]; receipts: string[] };
+	// phase-F4:end
 	/** Null when no signing key is configured. */
 	signature: HandoffSignature | null;
 }
@@ -158,6 +171,10 @@ export interface HandoffInput {
 	notes?: string | null | undefined;
 	ts?: string | undefined;
 	handoff_id?: string | undefined;
+	// phase-F4:begin
+	/** F4: the v2 block. `receipts` is read by the substrate, never taken from the caller. Absent builds a v1 packet. */
+	v2?: { decisions?: unknown; open_threads?: unknown; receipts?: readonly string[] } | undefined;
+	// phase-F4:end
 }
 
 export class InvalidHandoffError extends Error {}
@@ -237,6 +254,18 @@ function fitPacket(packet: HandoffPacket): HandoffPacket {
 		out.notes = null;
 		truncated.notes = true;
 	}
+	// phase-F4:begin
+	if (out.v2 !== undefined) {
+		const v2 = { ...out.v2 };
+		for (const field of ["open_threads", "decisions"] as const) {
+			while (packetBytes({ ...out, v2 }) > MAX_PACKET_BYTES && v2[field].length > 0) {
+				v2[field] = v2[field].slice(0, -1);
+				truncated[field] = (truncated[field] ?? 0) + 1;
+			}
+		}
+		out.v2 = v2;
+	}
+	// phase-F4:end
 	for (const field of ["files", "blockers", "dod"] as const) {
 		while (packetBytes(out) > MAX_PACKET_BYTES && out[field].length > 0) {
 			out[field] = out[field].slice(0, -1);
@@ -270,6 +299,12 @@ export function buildHandoff(input: HandoffInput): HandoffPacket {
 	const dod = lines(input.dod, MAX_DOD);
 	const blockers = lines(input.blockers, MAX_BLOCKERS);
 	const truncated: NonNullable<HandoffPacket["truncated"]> = {};
+	// phase-F4:begin
+	const decisions = input.v2 === undefined ? null : lines(input.v2.decisions, MAX_DECISIONS);
+	const threads = input.v2 === undefined ? null : lines(input.v2.open_threads, MAX_THREADS);
+	if (decisions?.dropped) truncated.decisions = decisions.dropped;
+	if (threads?.dropped) truncated.open_threads = threads.dropped;
+	// phase-F4:end
 	if (files.dropped) truncated.files = files.dropped;
 	if (dod.dropped) truncated.dod = dod.dropped;
 	if (blockers.dropped) truncated.blockers = blockers.dropped;
@@ -292,6 +327,11 @@ export function buildHandoff(input: HandoffInput): HandoffPacket {
 		prev_event_hash: line(input.prev_event_hash, MAX_LINE),
 		lease_handover: line(input.handover_lease_id, MAX_LINE) !== null,
 		notes: line(input.notes, MAX_NOTES),
+		// phase-F4:begin
+		...(input.v2 === undefined || decisions === null || threads === null
+			? {}
+			: { v2: { decisions: decisions.kept, open_threads: threads.kept, receipts: (input.v2.receipts ?? []).filter((id) => /^[A-Za-z0-9_.:-]{1,128}$/.test(id)).slice(0, MAX_RECEIPTS) } }),
+		// phase-F4:end
 		...(Object.keys(truncated).length > 0 ? { truncated } : {}),
 		signature: null,
 	};
@@ -299,8 +339,14 @@ export function buildHandoff(input: HandoffInput): HandoffPacket {
 	return fitPacket(packet);
 }
 
-/** The bytes a signature covers: the whole packet, with only `value` removed. */
-function signingInput(packet: HandoffPacket, header: Omit<HandoffSignature, "value">): string {
+/**
+ * The bytes a signature covers: the whole body, with only `value` removed.
+ *
+ * Generic over the signed body (F17): a handoff packet is one body, an
+ * identity attestation is another, and the one signer covers both — the
+ * canonicalisation is the body's own fields, whatever they are.
+ */
+function signingInput<T extends { signature: HandoffSignature | null }>(packet: T, header: Omit<HandoffSignature, "value">): string {
 	return canonicalJson({ ...packet, signature: header });
 }
 
@@ -316,7 +362,7 @@ export interface SigningKey {
  * moving it, and the key id is too, so a verifier cannot be pointed at a
  * different key than the signer used.
  */
-export function signHandoff(packet: HandoffPacket, signer: SigningKey | null, now = new Date()): HandoffPacket {
+export function signHandoff<T extends { signature: HandoffSignature | null }>(packet: T, signer: SigningKey | null, now = new Date()): T {
 	if (!signer) return { ...packet, signature: null };
 	const header = { alg: HANDOFF_ALG, key_id: signer.key_id, signed_at: now.toISOString() } as const;
 	const value = createHmac("sha256", signer.key).update(signingInput(packet, header)).digest("hex");
@@ -430,6 +476,13 @@ export function isStoredHandoff(value: unknown): value is HandoffPacket {
 	if (!isStringList(storedField(value, "dod"), MAX_DOD)) return false;
 	if (!isStringList(storedField(value, "blockers"), MAX_BLOCKERS)) return false;
 	if (!isStoredParty(storedField(value, "from")) || !isStoredParty(storedField(value, "to"))) return false;
+	// phase-F4:begin
+	const v2 = storedField(value, "v2");
+	if (v2 !== undefined) {
+		if (v2 === null || typeof v2 !== "object" || Array.isArray(v2)) return false;
+		if (!isStringList(storedField(v2, "decisions"), MAX_DECISIONS) || !isStringList(storedField(v2, "open_threads"), MAX_THREADS) || !isStringList(storedField(v2, "receipts"), MAX_RECEIPTS)) return false;
+	}
+	// phase-F4:end
 	const notes = storedField(value, "notes");
 	if (notes !== undefined && notes !== null && (typeof notes !== "string" || notes.length > MAX_NOTES)) return false;
 	const signature = storedField(value, "signature");

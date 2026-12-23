@@ -1,0 +1,10 @@
+# Diff-risk memory (J6: F33)
+
+Substrate 40 Phase 6. A record of which change shapes drew gate failures, served at dispatch so the runner can route gate strictness. `SUBSTRATE_DIFF_RISK=on` registers `diff_risk_record` and `diff_risk`. Off by default; no migration.
+
+- **A shape, not a diff.** A change is reduced to its size (changed lines: xs up to 10, s 50, m 200, l 800, xl), its width (1, 2-5, 6-20, 21+ files) and the risk classes it touches: `migration`, `ci`, `deps`, `config`, and the all-files classes `docs-only` and `tests-only`. The shape key is `size|width|classes`; the coarse key drops the width. Paths are never stored.
+- **`diff_risk_record {ref, gate, outcome, files, repo?, reason?}`**: one gate run on one change. The first outcome per change and gate is the observation (did this change draw a failure at its first submission); a retry of the same gate on the same change is a no-op. One reserved `diff.risk.record` note on the chain `diff-risk`, attributed to the caller's surface; a repository named must be granted.
+- **`diff_risk {files, gate?, repo?}`** at dispatch: the shape's failure rate (exact, and by size and classes), the baseline over every observation, the lift, the breakdown by gate and a strictness advice. **`strict`** needs at least 8 observations, a failure rate of at least 30 % and at least 1.5x the baseline; **`relaxed`** at most half a real (non-zero) baseline; **`insufficient`** below 8 observations (no recommendation); otherwise **`normal`**. The advice rests on the exact shape when it has 8 observations, else on size and classes alone, and says which (`basis`).
+- The newest 500 gate runs are read. Under repository scope only observations of granted repositories (or of none) count; `repo` narrows to one.
+
+Not covered: the shape is coarse on purpose, so it cannot see *what* a change did; a shape's rate is correlational (a risky shape may fail because of who wrote it); no decay beyond the 500-run window; not exercised against a live ledger. The Core consumer that routes gate strictness from the advice is a separate gsd-pstack PR.

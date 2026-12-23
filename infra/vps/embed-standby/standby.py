@@ -24,11 +24,21 @@ Run:
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import math
+import os
+import socket
 import socketserver
+import struct
 import sys
+import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlsplit
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 DIM = 384
@@ -38,6 +48,461 @@ MAX_TEXTS_PER_CALL = 4096
 # is one warm copy, no per-request model work.
 EMBEDDER = None  # fastembed.TextEmbedding, set by load_model()
 MODEL_NAME = DEFAULT_MODEL
+
+# Bearer-token gate (production deploys set BEARER_TOKEN_FILE). Read once
+# at startup from BEARER_TOKEN_FILE (preferred) or the
+# BEARER_TOKEN environment variable. Empty/unset = open (loopback use).
+# Served behind  (tailnet TLS) in production, so every
+# remote route requires the token there. Never logged.
+def _load_bearer_token() -> str:
+    # LINK_TOKEN_FILE is the cross-platform name (desktop installs on
+    # macOS/Windows/Linux/VPS all use it); BEARER_TOKEN_FILE is the legacy
+    # fallback for existing Mac/VPS embeds deploys.
+    path = os.environ.get("LINK_TOKEN_FILE", "") or os.environ.get("BEARER_TOKEN_FILE", "")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return "".join(fh.read().split())
+        except OSError as exc:
+            # Graceful degradation (pre-existing behaviour): a configured
+            # but not-yet-created token file on a fresh install must not
+            # crash-loop the process under launchd/systemd KeepAlive.
+            # Warn (path/error only, never the token) and fall back to
+            # BEARER_TOKEN, or '' (hellos refused) when that is unset too.
+            print(f"warning: cannot read token file {path!r}: {exc.strerror or exc}; falling back to BEARER_TOKEN", file=sys.stderr, flush=True)
+    return "".join(os.environ.get("BEARER_TOKEN", "").split())
+
+BEARER_TOKEN = _load_bearer_token()
+_STARTED_AT = time.time()
+
+# Muse bridge endpoint (Option A): the /bridge/v1 WebSocket upgrade carries
+# NO credential by design; the pairing token is validated in the first text
+# frame (link.hello, token in its "auth" field) against the same loaded
+# token above. See specs/muse-bridge.md "Live hello-world".
+BRIDGE_PATH = "/bridge/v1"
+BRIDGE_SUBPROTOCOL = "kanbanos-bridge.v1"
+
+# Live greeted bridge socket + pending dispatch replies (see _bridge_dispatch).
+_BRIDGE_STATE_LOCK = threading.Lock()
+_BRIDGE_LIVE: dict = {"wfile": None, "send_lock": None, "sock": None, "generation": 0}
+_BRIDGE_PENDING: dict = {}
+# Locks whose writer timed out/raised mid-frame: the connection is dead
+# (socket shut down), so no later writer may reuse the lock and split the
+# abandoned writer's frame. Held by identity; locks are per-connection.
+# Every access is under _BRIDGE_STATE_LOCK, and entries are pruned when
+# the owning connection's writer is finished (disconnect cleanup, the
+# release-after-worker daemon, or the sender that poisoned it once its
+# own worker is finished) so a long-lived process cannot accumulate
+# locks without bound. A sender must never prune poison it did not lay
+# (poisoned-check and success returns): that would resurrect a dead
+# connection's lock for later writers on the same connection.
+_BRIDGE_POISONED_LOCKS: set = set()
+
+# One bound shared by the read and send sides: a frame the reader
+# accepts must always be sendable back (e.g. as a pong), never rejected
+# by a second, divergent literal on the write side.
+WS_MAX_FRAME_BYTES = 1_048_576
+
+
+def _is_lock_poisoned(send_lock) -> bool:
+    with _BRIDGE_STATE_LOCK:
+        return send_lock in _BRIDGE_POISONED_LOCKS
+
+
+def _discard_poisoned_lock(send_lock) -> None:
+    with _BRIDGE_STATE_LOCK:
+        _BRIDGE_POISONED_LOCKS.discard(send_lock)
+
+# A dispatch.result reply is echoed back to the dispatch caller, so it is
+# validated and bounded here rather than passed through verbatim: only the
+# reply fields the bridge is expected to send, with bounded text.
+BRIDGE_REPLY_MAX_BYTES = 65536
+BRIDGE_PROMPT_MAX_BYTES = BRIDGE_REPLY_MAX_BYTES
+_BRIDGE_REPLY_KEYS = {"type", "id", "text", "ok"}
+
+
+def _bridge_dispatch_timeout_s() -> float:
+    try:
+        value = float(os.environ.get("BRIDGE_DISPATCH_TIMEOUT_S", "30"))
+    except (TypeError, ValueError):
+        return 30.0
+    # 0/negative/non-finite would make Event.wait return immediately and
+    # spuriously 504 every dispatch; fall back to the sane default. A huge
+    # value is clamped so a misconfigured env cannot hang the handler
+    # thread indefinitely.
+    if not math.isfinite(value) or value <= 0:
+        return 30.0
+    return min(value, 120.0)
+
+
+def _bridge_send_timeout_s() -> float:
+    try:
+        value = float(os.environ.get("BRIDGE_SEND_TIMEOUT_S", "5"))
+    except (TypeError, ValueError):
+        return 5.0
+    if not math.isfinite(value):
+        return 5.0
+    return min(30.0, max(0.1, value))
+
+
+def _bridge_reply_valid(msg) -> bool:
+    """Fail closed on dispatch.result shapes outside the expected reply.
+
+    Rejects extra fields (e.g. error/status the reply must never dictate),
+    a missing/non-string id or text, and oversize text.
+    """
+    if not isinstance(msg, dict) or set(msg) - _BRIDGE_REPLY_KEYS:
+        return False
+    if msg.get("type") != "link.dispatch.result":
+        return False
+    dispatch_id = msg.get("id")
+    if not isinstance(dispatch_id, str) or not dispatch_id or len(dispatch_id) > 64:
+        return False
+    text = msg.get("text")
+    # Empty/whitespace-only text is a failed/empty bridge response, not a
+    # successful dispatch: reject it (incl. ok:true replies carrying no
+    # meaningful content) so the caller gets 502 instead of a 200.
+    if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > BRIDGE_REPLY_MAX_BYTES:
+        return False
+    # Reject C0 controls (except whitespace that may legitimately appear
+    # in reply prose) and DEL: a reply that smuggles them is not plain text.
+    if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F for c in text):
+        return False
+    # ok must be present and boolean: a reply omitting ok is not a
+    # well-formed success/failure signal, whatever text it carries.
+    return isinstance(msg.get("ok"), bool)
+
+
+def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=None):
+    """_send_frame_with_timeout plus the worker on the timeout path.
+
+    Returns (sent, worker): worker is the (possibly still running)
+    writer thread when the write timed out, else None. Callers holding
+    send_lock must not release it while that worker may still be writing.
+    """
+    errors: list = []
+    done = threading.Event()
+    aborted = threading.Event()
+
+    def _run() -> None:
+        try:
+            _ws_send_frame(wfile, opcode, payload)
+        except BaseException as exc:  # propagated on the calling thread
+            errors.append(exc)
+            if aborted.is_set():  # caller already gave up: do not drop silently
+                print(f"bridge send abandoned writer failed: {type(exc).__name__}", flush=True)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    if done.wait(_bridge_send_timeout_s()):
+        if errors:
+            raise errors[0]
+        return True, None
+    aborted.set()
+    shutdown = getattr(sock, "shutdown", None)
+    if shutdown is not None:
+        try:
+            shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass
+    worker.join(timeout=0.25)
+    return False, worker
+
+
+def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> bool:
+    """Run _ws_send_frame bounded by _bridge_send_timeout_s().
+
+    The write runs on a daemon worker waited on with that timeout, so the
+    write itself (not just lock acquisition) is bounded: a stuck/full
+    socket buffer cannot hold send_lock indefinitely. The shared socket
+    timeout is never mutated — shortening it for a write would let the
+    reader's next recv inherit the short timeout and spuriously
+    disconnect. On timeout the socket is shut down to unblock a real
+    stuck writer, and False is returned; an abandoned fake writer is a
+    daemon thread. OSError from the write propagates to the caller.
+    """
+    sent, _worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
+    return sent
+
+
+def _poison_bridge_connection(wfile, send_lock, sock=None) -> None:
+    """Mark this connection dead after a mid-frame timeout/error.
+
+    Best-effort shuts down sock (when given) to unblock a writer stuck
+    on a full socket buffer and wake the reader. Poisons send_lock (no
+    later writer may reuse it and interleave a second frame into the
+    abandoned writer's), clears the live registration if it is still
+    this connection/generation, and fails its pending dispatches
+    promptly. Caller must not hold the state lock.
+    """
+    shutdown = getattr(sock, "shutdown", None)
+    if shutdown is not None:
+        try:
+            shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass
+    with _BRIDGE_STATE_LOCK:
+        _BRIDGE_POISONED_LOCKS.add(send_lock)
+        if _BRIDGE_LIVE.get("wfile") is wfile and _BRIDGE_LIVE.get("send_lock") is send_lock:
+            _BRIDGE_LIVE["wfile"] = None
+            _BRIDGE_LIVE["send_lock"] = None
+            _BRIDGE_LIVE["sock"] = None
+            _BRIDGE_LIVE["generation"] = _BRIDGE_LIVE.get("generation", 0) + 1
+        for pending_id, pending_slot in list(_BRIDGE_PENDING.items()):
+            if pending_slot.get("wfile") is wfile:
+                del _BRIDGE_PENDING[pending_id]
+                if pending_slot.get("reply") is None and not pending_slot.get("invalid"):
+                    pending_slot["failed"] = True
+                pending_slot["event"].set()
+
+
+def _release_lock_after_worker(worker, send_lock) -> None:
+    def _release() -> None:
+        worker.join()
+        try:
+            send_lock.release()
+        except RuntimeError:
+            pass
+        # Writer is finished and the lock is released: prune the poison
+        # entry so dead connections cannot accumulate locks forever.
+        _discard_poisoned_lock(send_lock)
+
+    threading.Thread(target=_release, daemon=True).start()
+
+
+def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) -> bool:
+    """Send one frame under send_lock, bounding acquisition and the write.
+
+    Both are bounded by _bridge_send_timeout_s(): on lock-acquisition or
+    write timeout return False instead of queueing behind (or becoming) a
+    stuck writer holding send_lock. OSError from the write propagates to
+    the caller. See _send_frame_with_timeout for why the socket timeout
+    is never mutated.
+
+    On a write timeout the lock is NOT simply released: the abandoned
+    worker may still be inside _ws_send_frame, so releasing would let a
+    later writer interleave a second frame into its write. Instead the
+    connection is poisoned (later sends fail fast, never write), the
+    live registration is cleared and pendings failed, and lock release
+    is transferred to a daemon that joins the worker first. Acquisition
+    timeout alone does not poison: the holder may be a healthy writer.
+    """
+    if _is_lock_poisoned(send_lock):
+        return False
+    deadline = time.monotonic() + _bridge_send_timeout_s()
+    # Back off the poison re-check (which takes _BRIDGE_STATE_LOCK) instead
+    # of polling it every 50ms: under a stuck writer, many waiters spinning
+    # on the global lock could starve reader/disconnect cleanup needing it.
+    # Poison still fails a waiter promptly (<=0.5s), bounded by deadline.
+    poll_s = 0.05
+    while True:
+        if _is_lock_poisoned(send_lock):
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if send_lock.acquire(timeout=min(poll_s, remaining)):
+            break
+        poll_s = min(poll_s * 2, 0.5)
+    transferred = False
+    # Prune in the finally ONLY poison this call laid once its own
+    # worker is finished. The poisoned-check and success returns must
+    # not prune: poison there was laid by another thread (possibly
+    # while an abandoned writer still owns the lock), and discarding
+    # it would let a later writer on this connection resurrect the
+    # dead lock and interleave with that writer. Disconnect cleanup
+    # and the release daemon prune those entries once safe.
+    discard_poison = False
+    try:
+        if _is_lock_poisoned(send_lock):
+            return False
+        try:
+            sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
+        except BaseException:
+            try:
+                _poison_bridge_connection(wfile, send_lock, sock)
+                discard_poison = True  # worker finished synchronously
+            except BaseException:
+                pass
+            raise
+        if not sent:
+            # Claim lock ownership BEFORE poisoning or probing the worker:
+            # whatever happens below, the finally block must not release
+            # send_lock while the abandoned worker may still be writing.
+            transferred = True
+            poisoned_ok = False
+            try:
+                _poison_bridge_connection(wfile, send_lock, sock)
+                poisoned_ok = True
+            except BaseException:
+                pass
+            if worker is not None and worker.is_alive():
+                _release_lock_after_worker(worker, send_lock)
+            else:
+                transferred = False  # worker finished; finally releases
+                discard_poison = poisoned_ok
+            return False
+        return True
+    finally:
+        if not transferred:
+            send_lock.release()
+            if discard_poison:
+                _discard_poisoned_lock(send_lock)
+
+
+def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
+    """Send link.dispatch to the greeted Muse bridge and wait for its reply.
+
+    Clean-path prompt injection (loopback listener): the reply is a
+    link.dispatch.result frame carrying the same (unguessable) id, received
+    on the very connection the dispatch was sent to; anything else stays
+    link.received. The bridge connection itself was authenticated at hello,
+    so type + id + originating connection authenticate the reply.
+    Returns (http_status, payload) for the POST /bridge/dispatch route.
+    """
+    if not isinstance(prompt, str) or not prompt.strip():
+        return 400, {"error": "prompt required"}
+    if len(prompt.encode("utf-8")) > BRIDGE_PROMPT_MAX_BYTES:
+        return 400, {"error": "prompt too large"}
+    with _BRIDGE_STATE_LOCK:
+        wfile = _BRIDGE_LIVE.get("wfile")
+        send_lock = _BRIDGE_LIVE.get("send_lock")
+        sock = _BRIDGE_LIVE.get("sock")
+        generation = _BRIDGE_LIVE.get("generation", 0)
+        if wfile is None or send_lock is None:
+            return 503, {"error": "no live bridge"}
+        dispatch_id = uuid.uuid4().hex
+        slot = {
+            "event": threading.Event(),
+            "reply": None,
+            "failed": False,
+            "invalid": False,
+            "wfile": wfile,
+            "generation": generation,
+        }
+        _BRIDGE_PENDING[dispatch_id] = slot
+    frame = json.dumps({"type": "link.dispatch", "id": dispatch_id, "prompt": prompt}).encode("utf-8")
+
+    def _fail_pending_locked() -> None:
+        # Caller holds _BRIDGE_STATE_LOCK. Never mark a slot failed when a
+        # reply was already stored; clear the live registration only if it
+        # is still this connection/generation (never a newer hello's).
+        _BRIDGE_PENDING.pop(dispatch_id, None)
+        if slot.get("reply") is None and not slot.get("invalid"):
+            slot["failed"] = True
+        slot["event"].set()
+        if (
+            _BRIDGE_LIVE.get("wfile") is wfile
+            and _BRIDGE_LIVE.get("generation", 0) == generation
+        ):
+            _BRIDGE_LIVE["wfile"] = None
+            _BRIDGE_LIVE["send_lock"] = None
+            _BRIDGE_LIVE["sock"] = None
+            _BRIDGE_LIVE["generation"] = generation + 1
+
+    # Identity/generation check is brief and under the state lock; the send
+    # itself runs outside it, so a stuck writer cannot stall registration,
+    # reply correlation, or disconnect cleanup behind the send timeouts.
+    with _BRIDGE_STATE_LOCK:
+        if (
+            _BRIDGE_LIVE.get("wfile") is not wfile
+            or _BRIDGE_LIVE.get("generation", 0) != generation
+        ):
+            _fail_pending_locked()
+            return 503, {"error": "no live bridge"}
+    try:
+        sent = _try_send_frame(wfile, send_lock, 0x1, frame, sock)
+    except OSError:
+        with _BRIDGE_STATE_LOCK:
+            _fail_pending_locked()
+        return 503, {"error": "bridge write failed"}
+    if not sent:  # send_lock held by a stuck writer: fail fast, never hang
+        with _BRIDGE_STATE_LOCK:
+            _fail_pending_locked()
+        return 503, {"error": "bridge write failed"}
+    slot["event"].wait(_bridge_dispatch_timeout_s())
+    with _BRIDGE_STATE_LOCK:
+        _BRIDGE_PENDING.pop(dispatch_id, None)
+        reply = slot["reply"]
+        failed = slot["failed"]
+        invalid = slot["invalid"]
+        # Poison may have landed after this slot was popped from
+        # _BRIDGE_PENDING (so its pending sweep no longer sees it);
+        # re-check under the same lock that guards the poison set.
+        if reply is None and not invalid and send_lock in _BRIDGE_POISONED_LOCKS:
+            failed = True
+    if reply is not None:
+        if reply.get("ok") is False:
+            return 502, {"ok": False, "error": "bridge dispatch failed", "id": dispatch_id, "reply": reply}
+        # Defense in depth (validation already rejects these): never
+        # surface an empty/whitespace-only reply as a successful dispatch.
+        reply_text = reply.get("text")
+        if not isinstance(reply_text, str) or not reply_text.strip():
+            return 502, {"error": "invalid bridge reply"}
+        return 200, {"ok": True, "id": dispatch_id, "reply": reply}
+    if invalid:
+        return 502, {"error": "invalid bridge reply"}
+    if failed:
+        return 503, {"error": "no live bridge"}
+    return 504, {"error": "dispatch timeout"}
+
+
+def _bridge_killed() -> bool:
+    # Kill-switch drill: when set, every hello is refused (still 1008 generic).
+    return os.environ.get("BRIDGE_KILL_SWITCH", "").strip() == "1"
+
+
+def _ws_accept_key(key: str) -> str:
+    digest = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def _ws_read_frame(rfile):
+    """Read one client frame -> (fin, opcode, payload), or None on EOF/oversize."""
+    header = rfile.read(2)
+    if len(header) < 2:
+        return None
+    fin = bool(header[0] & 0x80)
+    opcode = header[0] & 0x0F
+    masked = bool(header[1] & 0x80)
+    length = header[1] & 0x7F
+    if length == 126:
+        raw = rfile.read(2)
+        if len(raw) < 2:
+            return None
+        length = struct.unpack("!H", raw)[0]
+    elif length == 127:
+        raw = rfile.read(8)
+        if len(raw) < 8:
+            return None
+        length = struct.unpack("!Q", raw)[0]
+    if length > WS_MAX_FRAME_BYTES:
+        return None
+    mask_key = rfile.read(4) if masked else b""
+    if masked and len(mask_key) < 4:
+        return None
+    payload = rfile.read(length) if length else b""
+    if len(payload) < length:
+        return None
+    if masked:
+        payload = bytes(byte ^ mask_key[i % 4] for i, byte in enumerate(payload))
+    return fin, opcode, payload
+
+
+def _ws_send_frame(wfile, opcode: int, payload: bytes) -> None:
+    if len(payload) > WS_MAX_FRAME_BYTES:
+        raise OSError("frame too large")
+    header = bytes([0x80 | opcode])
+    if len(payload) < 126:
+        header += bytes([len(payload)])
+    elif len(payload) < 65536:
+        header += bytes([126]) + struct.pack("!H", len(payload))
+    else:
+        header += bytes([127]) + struct.pack("!Q", len(payload))
+    wfile.write(header + payload)
+    wfile.flush()
 
 
 def load_model(model_name: str):  # pragma: no cover - exercised by live run
@@ -120,8 +585,325 @@ class StandbyHandler(BaseHTTPRequestHandler):
             return None, f"invalid JSON: {exc}"
 
     # -- routes ----------------------------------------------------------
+    def _authorized(self) -> bool:
+        if not BEARER_TOKEN:
+            return True
+        presented = self.headers.get("Authorization") or ""
+        return hmac.compare_digest(presented, "Bearer " + BEARER_TOKEN)
+
+    def _deny(self) -> None:
+        self._send_json(401, {"error": "unauthorized"})
+
+    def _bridge_path(self) -> bool:
+        path = self.path.split("?", 1)[0]
+        if path == BRIDGE_PATH:
+            return True
+        # Tailscale Serve --set-path strips the matched prefix before
+        # proxying (the VPS dev mapping /bridge -> loopback), so the
+        # backend then sees /v1. BRIDGE_STRIP_PREFIX names that prefix.
+        strip = os.environ.get("BRIDGE_STRIP_PREFIX", "").strip()
+        return bool(strip) and path == BRIDGE_PATH.removeprefix(strip)
+
+    def _bridge_hello_ok(self, text: bytes) -> bool:
+        if _bridge_killed() or not BEARER_TOKEN:
+            return False
+        try:
+            msg = json.loads(text.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return False
+        if not isinstance(msg, dict) or msg.get("type") != "link.hello":
+            return False
+        presented = msg.get("auth")
+        if not isinstance(presented, str):
+            return False
+        return hmac.compare_digest(presented.strip(), BEARER_TOKEN)
+
+    def _handle_bridge_ws(self) -> None:
+        key = self.headers.get("Sec-WebSocket-Key") or ""
+        if not key:
+            self._send_json(400, {"error": "missing Sec-WebSocket-Key"})
+            return
+        # Option A: the upgrade itself is exempt from every credential check.
+        offered = [part.strip() for part in (self.headers.get("Sec-WebSocket-Protocol") or "").split(",")]
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", _ws_accept_key(key))
+        if BRIDGE_SUBPROTOCOL in offered:
+            self.send_header("Sec-WebSocket-Protocol", BRIDGE_SUBPROTOCOL)
+        self.end_headers()
+        self.wfile.flush()
+        # The socket now speaks WebSocket frames, not HTTP: never let the
+        # handler loop re-parse leftover frame bytes as a next request.
+        self.close_connection = True
+        # Idle-socket timeout must strictly exceed the longest dispatch
+        # wait. Both were hard-coded/derived at 30 s, so a bridge silent
+        # for >30 s while generating a reply (no interim frame) was
+        # reaped here before its reply could arrive, and env-raised
+        # dispatch timeouts (>30 s, up to 120 s) were unreachable.
+        # _bridge_dispatch_timeout_s() is already validated/clamped
+        # (default 30 s); the +30 s margin also covers the ~26 s
+        # link.ping cadence plus jitter on an idle link.
+        try:
+            self.connection.settimeout(_bridge_dispatch_timeout_s() + 30.0)
+        except OSError:
+            pass
+        fragments = bytearray()
+        greeted = False
+        # One lock per connection, created once and reused for every send on
+        # it (hello ack, ping pong, link.received, and — via _BRIDGE_LIVE —
+        # dispatch), so concurrent writers can never split a frame.
+        send_lock = threading.Lock()
+        try:
+            while True:
+                frame = _ws_read_frame(self.rfile)
+                if frame is None:
+                    return
+                fin, opcode, payload = frame
+                if opcode == 0x8:  # close: echo code (if any) and end
+                    # Type-only log (existing discipline: never payloads):
+                    # distinguishes a peer-initiated close (rotation)
+                    # from a listener-side socket-timeout reap in journals.
+                    print("bridge close received", flush=True)
+                    # Best-effort echo: retry on lock timeout so brief
+                    # contention with a normal writer does not silently
+                    # drop the close frame; still bounded, then cleanup.
+                    for _attempt in range(3):
+                        try:
+                            if _try_send_frame(self.wfile, send_lock, 0x8, payload[:2], self.connection):
+                                break
+                        except OSError:
+                            break
+                    return
+                if opcode == 0x9:  # ping -> pong
+                    # Pong is best-effort: on lock contention / bounded
+                    # timeout drop it and keep reading (like link.received
+                    # below) instead of tearing down the sole greeted
+                    # connection over transient contention with a healthy
+                    # dispatch writer. Real write errors raise OSError;
+                    # a poisoned/shutdown socket surfaces on the next
+                    # read and the finally block fails pendings.
+                    try:
+                        _try_send_frame(self.wfile, send_lock, 0xA, payload, self.connection)
+                    except OSError:
+                        return
+                    continue
+                if opcode == 0xA:  # pong: ignore
+                    continue
+                if opcode not in (0x1, 0x0):  # text / continuation only
+                    continue
+                # Bound the reassembled message, not just each frame: many
+                # in-limit fragments must not accumulate past WS_MAX_FRAME_BYTES
+                # before json.loads ever sees the raw text.
+                if len(fragments) + len(payload) > WS_MAX_FRAME_BYTES:
+                    return
+                fragments.extend(payload)
+                if not fin:
+                    continue
+                text = bytes(fragments)
+                fragments.clear()
+                # Peek-parse only pre-greeting: post-greet frames are parsed
+                # once below, and a stray/replayed link.hello is an ordinary
+                # frame — never a re-auth trigger that can tear down the
+                # live registration (or make this sole reader abort itself
+                # contending for send_lock) mid-connection.
+                if not greeted:
+                    greeted = True
+                    if not self._bridge_hello_ok(text):
+                        # Generic refusal: never echo the presented token.
+                        print(
+                            "bridge hello refused" + (" (kill-switch active)" if _bridge_killed() else ""),
+                            flush=True,
+                        )
+                        # Locked like every other send on this connection:
+                        # an unlocked close could split a dispatch frame.
+                        for _attempt in range(3):
+                            try:
+                                if _try_send_frame(
+                                    self.wfile,
+                                    send_lock,
+                                    0x8,
+                                    struct.pack("!H", 1008) + b"unauthorized",
+                                    self.connection,
+                                ):
+                                    break
+                            except OSError:
+                                break
+                        return
+                    print("bridge hello accepted", flush=True)
+                    # Hold this connection's send_lock across registration
+                    # and the ack: a dispatch may snapshot the live state as
+                    # soon as it is registered, but it must acquire this
+                    # same lock to write, so the ack always reaches the
+                    # bridge before any link.dispatch. The ack write itself
+                    # is timeout-bounded like every other writer (F-1).
+                    if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
+                        return
+                    ack_lock_transferred = False
+                    # Same prune rule as _try_send_frame: only poison
+                    # this ack laid with its worker finished may be
+                    # pruned here; success must not discard poison
+                    # laid externally mid-ack.
+                    ack_discard_poison = False
+                    try:
+                        with _BRIDGE_STATE_LOCK:
+                            if _BRIDGE_LIVE.get("wfile") is not self.wfile:
+                                _BRIDGE_LIVE["generation"] = _BRIDGE_LIVE.get("generation", 0) + 1
+                                _BRIDGE_LIVE["wfile"] = self.wfile
+                                _BRIDGE_LIVE["send_lock"] = send_lock
+                                _BRIDGE_LIVE["sock"] = self.connection
+                            else:
+                                # Repeat hello: repair live state to this
+                                # connection's single lock instead of swapping.
+                                _BRIDGE_LIVE["send_lock"] = send_lock
+                                _BRIDGE_LIVE["sock"] = self.connection
+                        try:
+                            ack_sent, ack_worker = _send_frame_with_timeout_worker(
+                                self.wfile,
+                                0x1,
+                                json.dumps(
+                                    {"type": "link.hello.ack", "accepted": True, "protocol": BRIDGE_SUBPROTOCOL}
+                                ).encode("utf-8"),
+                                self.connection,
+                            )
+                        except BaseException:
+                            # Poison + clear live/fail pendings promptly;
+                            # the outer finally cleanup is idempotent.
+                            try:
+                                _poison_bridge_connection(self.wfile, send_lock, self.connection)
+                                ack_discard_poison = True  # worker finished synchronously
+                            except BaseException:
+                                pass
+                            raise
+                        if not ack_sent:
+                            # Ack timed out: a dispatch may already have
+                            # snapshotted this registration and be blocked
+                            # on send_lock. Poisoning fails it fast (its
+                            # acquire poll observes the poison), clears the
+                            # live registration, and a still-running ack
+                            # writer keeps the lock until it stops. Claim
+                            # ownership before poisoning/probing the worker
+                            # so the finally cannot release under it.
+                            ack_lock_transferred = True
+                            poisoned_ok = False
+                            try:
+                                _poison_bridge_connection(self.wfile, send_lock, self.connection)
+                                poisoned_ok = True
+                            except BaseException:
+                                pass
+                            if ack_worker is not None and ack_worker.is_alive():
+                                _release_lock_after_worker(ack_worker, send_lock)
+                            else:
+                                ack_lock_transferred = False
+                                ack_discard_poison = poisoned_ok
+                            return
+                    except OSError:
+                        return
+                    finally:
+                        if not ack_lock_transferred:
+                            send_lock.release()
+                            if ack_discard_poison:
+                                _discard_poisoned_lock(send_lock)
+                    continue
+                # Log frame type only — never payloads or presented auth values.
+                msg = None
+                try:
+                    msg = json.loads(text.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    print("bridge frame unparsed", flush=True)
+                else:
+                    frame_type = msg.get("type") if isinstance(msg, dict) else None
+                    print(
+                        f"bridge frame type={frame_type}" if isinstance(frame_type, str) else "bridge frame unparsed",
+                        flush=True,
+                    )
+                    if frame_type == "link.sync":
+                        # Handshake diagnostics: field names only, never values.
+                        print(f"bridge sync keys={sorted(msg.keys())}", flush=True)
+                        items = msg.get("dispatches")
+                        if isinstance(items, list):
+                            first_keys = sorted(items[0].keys()) if items and isinstance(items[0], dict) else []
+                            print(f"bridge sync dispatches={len(items)} item_keys={first_keys}", flush=True)
+                # Correlate only a well-typed dispatch.result for a pending id
+                # on this connection; pop+store+signal under the state lock so
+                # the timeout path sees the reply atomically. A result on any
+                # other connection, or an invalid/oversize result on this one,
+                # never satisfies the dispatch as a reply. Other frames keep
+                # prior behavior (link.received) and never satisfy a dispatch.
+                consumed = False
+                if (
+                    isinstance(msg, dict)
+                    and msg.get("type") == "link.dispatch.result"
+                    and isinstance(msg.get("id"), str)
+                ):
+                    with _BRIDGE_STATE_LOCK:
+                        candidate = _BRIDGE_PENDING.get(msg["id"])
+                        if candidate is not None and candidate.get("wfile") is self.wfile:
+                            _BRIDGE_PENDING.pop(msg["id"], None)
+                            # Single size bound: _bridge_reply_valid caps the
+                            # text field; the raw frame legitimately exceeds
+                            # BRIDGE_REPLY_MAX_BYTES by its JSON overhead.
+                            if _bridge_reply_valid(msg):
+                                candidate["reply"] = dict(msg)
+                            else:
+                                candidate["invalid"] = True
+                            candidate["event"].set()
+                            consumed = True
+                    if consumed:
+                        print(f"bridge dispatch reply id={msg['id']}", flush=True)
+                if not consumed:
+                    try:
+                        sent = _try_send_frame(
+                            self.wfile, send_lock, 0x1, b'{"type":"link.received","accepted":true}', self.connection
+                        )
+                    except OSError:
+                        return
+                    # link.received is a best-effort ack: on send_lock
+                    # timeout drop it and keep reading instead of this sole
+                    # reader aborting a live connection on writer contention.
+        except OSError:
+            return
+        finally:
+            # No send_lock taken here: disconnect cleanup must proceed even
+            # while a writer is stuck holding it (bounded by _try_send_frame).
+            with _BRIDGE_STATE_LOCK:
+                if _BRIDGE_LIVE.get("wfile") is self.wfile:
+                    _BRIDGE_LIVE["wfile"] = None
+                    _BRIDGE_LIVE["send_lock"] = None
+                    _BRIDGE_LIVE["sock"] = None
+                    _BRIDGE_LIVE["generation"] = _BRIDGE_LIVE.get("generation", 0) + 1
+                for pending_id, pending_slot in list(_BRIDGE_PENDING.items()):
+                    if pending_slot.get("wfile") is self.wfile:
+                        del _BRIDGE_PENDING[pending_id]
+                        if pending_slot.get("reply") is None and not pending_slot.get("invalid"):
+                            pending_slot["failed"] = True
+                        pending_slot["event"].set()
+                # Prune this connection's poison entry unless a transferred
+                # writer still holds the lock (its release daemon prunes).
+                if not send_lock.locked():
+                    _BRIDGE_POISONED_LOCKS.discard(send_lock)
+            print("bridge disconnect", flush=True)
+
     def do_GET(self) -> None:
-        if self.path == "/health":
+        if self._bridge_path():
+            if (self.headers.get("Upgrade") or "").lower() == "websocket":
+                self._handle_bridge_ws()
+            else:
+                self._send_json(426, {"error": "websocket required"})
+            return
+        if not self._authorized():
+            self._deny()
+            return
+        if urlsplit(self.path).path in ("/bridge/health", "/bridge/health/"):
+            with _BRIDGE_STATE_LOCK:
+                live = _BRIDGE_LIVE.get("wfile") is not None
+            self._send_json(200, {
+                "status": "ok",
+                "live_bridge": live,
+                "uptime_s": int(time.time() - _STARTED_AT),
+                "version": "embed-standby-bridge/1",
+            })
+        elif self.path == "/health":
             self._send_empty_ok()
         elif self.path == "/info":
             # The fields the substrate-mcp client reads: model_id (pin check)
@@ -149,12 +931,32 @@ class StandbyHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
-        if self.path == "/v1/embeddings":
+        if not self._authorized():
+            self._deny()
+            return
+        if self.path == "/bridge/dispatch":
+            self._post_bridge_dispatch()
+        elif self.path == "/v1/embeddings":
             self._post_openai()
         elif self.path == "/embed":
             self._post_native()
         else:
             self._send_json(404, {"error": "not found"})
+
+    def _post_bridge_dispatch(self) -> None:
+        body, error = self._read_json()
+        if error:
+            self._send_json(400, {"error": error})
+            return
+        prompt = body.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            self._send_json(400, {"error": "prompt required"})
+            return
+        if len(prompt.encode("utf-8")) > BRIDGE_PROMPT_MAX_BYTES:
+            self._send_json(400, {"error": "prompt too large"})
+            return
+        status, payload = _bridge_dispatch(prompt)
+        self._send_json(status, payload)
 
     def _post_openai(self) -> None:
         body, error = self._read_json()
@@ -199,12 +1001,16 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1", help="bind host (staging: loopback only)")
     parser.add_argument("--port", type=int, default=18080, help="bind port")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="fastembed model name")
+    parser.add_argument("--bridge-only", action="store_true", help="serve only /bridge/v1 (skip model load)")
     args = parser.parse_args()
 
-    MODEL_NAME = args.model
-    print(f"loading model {MODEL_NAME} (first start downloads it)...", flush=True)
-    EMBEDDER = load_model(MODEL_NAME)
-    print(f"ready http://{args.host}:{args.port} model={MODEL_NAME} dim={DIM}", flush=True)
+    if args.bridge_only:
+        print(f"ready http://{args.host}:{args.port} bridge-only path={BRIDGE_PATH}", flush=True)
+    else:
+        MODEL_NAME = args.model
+        print(f"loading model {MODEL_NAME} (first start downloads it)...", flush=True)
+        EMBEDDER = load_model(MODEL_NAME)
+        print(f"ready http://{args.host}:{args.port} model={MODEL_NAME} dim={DIM}", flush=True)
 
     with ThreadingHTTPServer((args.host, args.port), StandbyHandler) as server:
         try:

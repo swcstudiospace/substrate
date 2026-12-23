@@ -13,6 +13,9 @@ import { sessionStateForAcknowledgement, type SessionStatePort, type SteeringAck
 import { errnoCode } from "./index.ts";
 // phase-114b: the attention id prefix, so an acknowledgement can name an attention item as derived.
 import { ATTENTION_DIRECTIVE_PREFIX } from "../anda-attention.ts";
+// phase-F3:begin
+import { MEMORY_PUSH_PREFIX } from "../memory-push.ts";
+// phase-F3:end
 import type { SteeringDurableReplies, SteeringKeyedQueueSaved } from "./steering-store.ts";
 import type { SteeringKeyedRequest } from "./steering.ts";
 import { STEERING_ACTIONS, STEERING_BODY_MAX, STEERING_OUTCOMES, STEERING_PRIORITIES, type SteeringAckReason, type SteeringClock, type SteeringConfigError, type SteeringDirective, type SteeringError, type SteeringInbox, type SteeringOutcome } from "./steering.ts";
@@ -137,6 +140,26 @@ export class LiveSessionBoundary {
   if (!found.ok) return null;
   return found.snapshot.ownerSurface === caller.surface ? found.snapshot.ownerSurface : null;
  }
+ // phase-F11:begin
+ /** F11 (SPE-51524): the caller's own live session, proven by its binding: its owner surface (always the caller) and the repository it is live in; null when the binding does not resolve or belongs to another surface. */
+ async resolveOwnSession(caller: LiveSessionCaller, sessionId: string, sessionBinding?: string): Promise<{ ownerSurface: string; repoId: string; state: string } | null> {
+  if (this.deps.authority === null || caller.surface === null) return null;
+  const access: LiveSessionAccess = { caller: { surface: caller.surface, isOperator: caller.isOperator }, sessionId, ...(sessionBinding === undefined ? {} : { sessionBinding }) };
+  const found = await this.read(access, "private-read");
+  if (!found.ok || found.snapshot.ownerSurface !== caller.surface) return null;
+  return { ownerSurface: found.snapshot.ownerSurface, repoId: found.snapshot.session.repo_id, state: found.snapshot.session.state };
+ }
+ /** F11: the public metadata of a session live in `repoId`, or null when it is not (or the authority cannot say). Proof-free: it names the session's surface and nothing private. */
+ async liveSessionIn(repoId: string, sessionId: string): Promise<{ surface: string } | null> {
+  if (this.deps.authority === null) return null;
+  try {
+   const listed = await this.deps.authority.listMetadata({ repoId, limit: 200 });
+   if (!listed.ok) return null;
+   const found = listed.sessions.find((session) => session.session_id === sessionId);
+   return found === undefined ? null : { surface: found.surface };
+  } catch { return null; }
+ }
+ // phase-F11:end
  private remember(value: CheckedCall): PreparedLiveCall { const token = Object.freeze({}) as PreparedLiveCall; this.prepared.set(token, value); return token; }
  checked(prepared: PreparedLiveCall): { access: LiveSessionAccess; snapshot: LiveSessionSnapshot } | null {
   const value = this.prepared.get(prepared); if (!value) throw new LiveSessionBoundaryError(liveSessionNotFound());
@@ -206,6 +229,38 @@ async function enqueueDirective(wiring: SteeringWiring, inbox: SteeringInbox, su
  if (!result.ok) return { reply: { status: "refused", error: result.error }, freshlyQueued: false };
  return { reply: { status: "queued", directive_id: result.value.directive.id, target_session_id: result.value.directive.targetSessionId, queued_at_ms: result.value.queuedAtMs }, freshlyQueued: true };
 }
+// phase-F11:begin
+/**
+ * F11 (SPE-51524): queues one agent-authored message to a session the caller does not own. The inbox is the authority on everything about the
+ * message itself: the agent principal allowlist, annotate and redirect only, the byte cap, the hazard filter and the per-session rate limit. The
+ * caller proved its own session (`resolveOwnSession`) and the target is live in the same repository; this function only enqueues, as `principal`.
+ */
+export async function enqueueAgentMessage(wiring: SteeringWiring, principal: string, input: { target_session_id: string; action: "annotate" | "redirect"; body: string }): Promise<SteeringWriteResult> {
+ const failure = settingsFailure(wiring); if (failure) return failure;
+ const inbox = wiring.inbox; if (inbox === null) return { status: "not-configured" } as SteeringWriteResult;
+ const queued = await enqueueDirective(wiring, inbox, principal, { target_session_id: input.target_session_id, action: input.action, priority: "normal", body: input.body, conflicts_with_active_plan: false }, wiring.newDirectiveId?.() ?? randomUUID(), undefined, { principalId: principal, kind: "agent" });
+ if (queued.freshlyQueued && queued.reply.status === "queued") {
+  try { await wiring.onQueued?.(queued.reply.directive_id); } catch { /* The message stands without its wake-up: the session sees it on its next poll. */ }
+ }
+ return queued.reply;
+}
+// phase-F11:end
+// phase-F24:begin
+/**
+ * F24 (SPE-51542): hands a staged phase directive to the inbox at the seam, under the id it was staged with, so a second hand-over is the
+ * inbox's own `duplicate-directive`. The inbox stays the authority on the directive: allowlists, agent kinds, byte cap, hazard filter and rate
+ * limit are applied now, to the author as it is now.
+ */
+export async function enqueueStagedDirective(wiring: SteeringWiring, input: { id: string; author: { principalId: string; kind: "human" | "agent" }; target_session_id: string; action: "annotate" | "redirect" | "pause"; priority: "low" | "normal" | "high"; body: string }): Promise<SteeringWriteResult> {
+ const failure = settingsFailure(wiring); if (failure) return failure;
+ const inbox = wiring.inbox; if (inbox === null) return { status: "not-configured" } as SteeringWriteResult;
+ const queued = await enqueueDirective(wiring, inbox, input.author.principalId, { target_session_id: input.target_session_id, action: input.action, priority: input.priority, body: input.body, conflicts_with_active_plan: false }, input.id, undefined, input.author);
+ if (queued.freshlyQueued && queued.reply.status === "queued") {
+  try { await wiring.onQueued?.(queued.reply.directive_id); } catch { /* The directive stands without its wake-up: the session sees it on its next poll. */ }
+ }
+ return queued.reply;
+}
+// phase-F24:end
 /**
  * A keyed queue (D77-04, L77-03): the directive the key names is replayed when its request fingerprint matches, and the first
  * application carries its sequence. The inbox holds it while it is open; the durable log answers for it after a restart, open or
@@ -349,6 +404,9 @@ export async function acknowledgeSteeringWithState(
 ): Promise<SteeringAcknowledgeReply> {
 	// phase-114b: an attention item is derived from the Nexus and has no inbox record, so the boundary cannot resolve it. Refused here with the reason, before any session read.
 	if (typeof input.directive_id !== "string" || input.directive_id.length === 0) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["directive_id must be a non-empty string"] } };
+	// phase-F3:begin
+	if (input.directive_id.startsWith(MEMORY_PUSH_PREFIX)) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["pushed memory is derived context and clears when the session's focus moves on"] } };
+	// phase-F3:end
 	if (input.directive_id.startsWith(ATTENTION_DIRECTIVE_PREFIX)) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["attention items are derived and clear when their condition clears"] } };
 	try {
 		return await wiring.executeLiveCall<SteeringAcknowledgeReply>({

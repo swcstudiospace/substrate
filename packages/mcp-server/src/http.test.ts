@@ -183,6 +183,7 @@ describe("GET /slo lists the per-plane objectives", () => {
 			breached: string[];
 			planes: Array<{ id: string; plane: string; status: string; target: number }>;
 			docs: Array<{ id: string; status: string; statement: string }>;
+			publishing: Array<{ id: string; status: string; window: string; budget: unknown }>;
 			surfaces: Array<{ id: string; surface: string; status: string; samples: number }>;
 		};
 		expect(body.planes.map((entry) => entry.id)).toEqual([
@@ -204,6 +205,8 @@ describe("GET /slo lists the per-plane objectives", () => {
 		expect(body.docs.map((entry) => entry.id)).toEqual(["docs.search.p95"]);
 		expect(body.docs[0]?.status).toBe("insufficient-data");
 		expect(body.docs[0]?.statement).toContain("<= 2000 ms");
+		// The publishing objective (G20) rides beside them too: report-only, insufficient-data with no budget until enough events.
+		expect(body.publishing).toEqual([expect.objectContaining({ id: "publish.within", status: "insufficient-data", window: "process-lifetime", budget: null })]);
 		const docsTuned = await start({ SUBSTRATE_SLO_DOCS_SEARCH_P95_MS: "1000" });
 		const docsTunedBody = (await (await fetch(`${docsTuned.base}/slo`)).json()) as { docs: Array<{ statement: string }> };
 		expect(docsTunedBody.docs[0]?.statement).toContain("<= 1000 ms");

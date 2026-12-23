@@ -15,6 +15,9 @@ import { LATENCY_BUCKETS_MS, MetricRegistry, cleanAttributes } from "./metrics.t
 export const METRIC = {
 	briefDuration: "substrate.brief.duration",
 	emitDuration: "substrate.emit.duration",
+	// phase-G20:begin
+	publishDuration: "substrate.publish.duration",
+	// phase-G20:end
 	emitTotal: "substrate.emit.total",
 	requestDuration: "substrate.request.duration",
 	requestTotal: "substrate.request.total",
@@ -123,6 +126,11 @@ export type CitationProvenance = (typeof CITATION_PROVENANCES)[number];
  * both.
  */
 export const DOCS_LATENCY_BUCKETS_MS: readonly number[] = [25, 50, 100, 200, 400, 800, 1000, 2000, 4000, 8000];
+
+// phase-G20:begin
+/** The publishing histogram's own edges, so the 5,000 ms objective is an exact edge (the shared latency buckets have none between 3,200 and 8,000). */
+export const PUBLISH_LATENCY_BUCKETS_MS: readonly number[] = [50, 100, 250, 500, 1000, 2500, 5000, 10_000];
+// phase-G20:end
 
 /** One finished docs search, as the service measured it around the cache wrapper. */
 export interface DocsSearchSample {
@@ -284,6 +292,9 @@ export class SubstrateInstruments {
 
 	readonly briefDuration: Histogram;
 	readonly emitDuration: Histogram;
+	// phase-G20:begin
+	readonly publishDuration: Histogram;
+	// phase-G20:end
 	readonly requestDuration: Histogram;
 	readonly emitTotal: Counter;
 	readonly requestTotal: Counter;
@@ -326,6 +337,13 @@ export class SubstrateInstruments {
 			...ms,
 			description: "Time to normalise, chain and append one event.",
 		});
+		// phase-G20:begin
+		this.publishDuration = registry.histogram(METRIC.publishDuration, {
+			unit: "ms",
+			bounds: PUBLISH_LATENCY_BUCKETS_MS,
+			description: "Time from the start of an emit to the event being stored in the ledger, stored events only (a refused event is counted in substrate.emit.total outcome=dropped). The publishing SLO subject.",
+		});
+		// phase-G20:end
 		this.requestDuration = registry.histogram(METRIC.requestDuration, {
 			...ms,
 			description: "Time to serve one substrate-mcp request, by route.",
@@ -482,6 +500,9 @@ export class SubstrateInstruments {
 	}): void {
 		const attributes = cleanAttributes({ surface: sample.surface, graph_id: sample.graph_id, kind: sample.kind });
 		this.emitDuration.record(sample.durationMs, attributes);
+		// phase-G20:begin
+		if (sample.stored) this.publishDuration.record(sample.durationMs, {});
+		// phase-G20:end
 		this.emitTotal.add(1, { ...attributes, outcome: sample.stored ? "stored" : "dropped" });
 		this.recordUsage({ surface: sample.surface, graph_id: sample.graph_id, payload: sample.payload });
 	}
