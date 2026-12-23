@@ -325,6 +325,47 @@ Rollback: set the plane's mode to `off` and restart. Nothing else changes; deriv
 Live tests run only when `SUBSTRATE_TEST_QDRANT_URL`, `SUBSTRATE_TEST_REDPANDA_PROXY_URL` or `SUBSTRATE_TEST_CLICKHOUSE_URL` is
 set. They did not run in this phase.
 
+## Hosted read copies (v1.19 phase 131)
+
+All off by default; off opens no connection and leaves every answer and status byte as it was. No hosted store is a system of
+record. See ADR 0027. There is no account yet, so none of this has run against a real cloud.
+
+| Flag | Default | Allowed | Off or unset behavior |
+|---|---|---|---|
+| `SUBSTRATE_DB_CLOUD_SUFFIXES` | unset | comma-separated domain suffixes, two labels or more | No endpoint is `cloud-tls`; the endpoint policy is what it was. |
+| `SUBSTRATE_INDEX_CLOUD_URL` | unset | a Postgres URL that forces TLS under a listed suffix, or loopback | Every index read is local. |
+| `SUBSTRATE_DATABEND` | `off` | `off`, `shadow`, `enforce` | The hosted warehouse twin is never contacted. `shadow`: the sync may write it. `enforce`: reads try it first. |
+| `DATABEND_CLOUD_URL`, `DATABEND_CLOUD_USER`, `DATABEND_CLOUD_PASSWORD` | unset | an `https://` URL under a listed suffix, or loopback | Required while `SUBSTRATE_DATABEND` is not `off`. |
+| `SUBSTRATE_DRAGONFLY_GATE` | `off` | `off`, `enforce` | No boot check. `enforce` refuses boot unless the cache proves it keeps counters. |
+| `SUBSTRATE_SPACETIME` | `off` | `off` | The spike runs on a fixture only. |
+
+**Endpoint classes.** `loopback`, `proxy`, `cloud-tls`, `direct`. Under a listed suffix, a plaintext URL refuses boot, and so does
+`GREPTIME_URL` or `SUBSTRATE_PG_URL`: those stores are authoritative and stay local. `DRAGONFLY_URL` and `DATABEND_URL` may be
+`cloud-tls`. A hosted endpoint only ever sits in front of a local one (ADR 0027): a `cloud-tls` `DRAGONFLY_URL` serves the read-through
+cache alone, so presence, event-bus hints and the event stream stay unwired, and a `cloud-tls` `DATABEND_URL` fails the
+`databend-endpoint-private` compliance check.
+
+**Placement.** `placeRoute` in `dataplane-router.ts` decides which store a read tries first.
+
+| Residency | Classes | Cloud store that may go first |
+|---|---|---|
+| `local-only` | `ledger`, `index`, `coordination`, `vector-recall`, `cdc-stream`, `event-queue`, `presence` | none |
+| `derived-cloud-ok` (reads only) | `index-read`, `telemetry-olap`, `cache` | `timescaledb-cloud`, `databend-cloud`, `dragonfly-cloud` |
+| `cloud-ok` (reads and writes) | none today | none |
+
+**When a hosted store is down.** The first read waits out its deadline and is answered locally; later reads go straight to the local
+store while one background probe every 30 s looks for its return. `fabric_status` then carries a `cloud` list, one row per
+configured hosted store: `{resource, endpointClass, state, mode, reason}` with `state` in `unknown`, `ok`, `degraded` and `reason`
+in `not-probed`, `timeout`, `error`, `breaker-open`. A row holds no host, user or credential.
+
+**Boot exit codes for the counter gate.** 78 when the cache reports a policy that evicts counters (the unit stays down); 75 when it did
+not answer or reported none (the unit retries).
+
+**Records.** `bun scripts/cloud-latency-baseline.ts` writes `docs/cloud-latency-baseline.json` from loopback stores only;
+`bun scripts/spacetime-spike.ts` writes `docs/spacetimedb-spike.json`. Hosted figures in both are unmeasured.
+
+Rollback: unset the URL or set the mode to `off`, and restart. Nothing needs copying back.
+
 ## v1.18 recall, cognition and analytics (phases 120-122)
 
 All off by default; off is byte-identical. See ADR 0023.

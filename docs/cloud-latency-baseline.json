@@ -1,0 +1,99 @@
+{
+	"version": 1,
+	"capturedOn": "2026-12-22",
+	"generatedBy": "bun scripts/cloud-latency-baseline.ts --postgres URL --dragonfly URL --databend URL --write",
+	"samplesPerPlane": {
+		"postgres": 200,
+		"dragonfly": 200,
+		"databend": 200
+	},
+	"notes": [
+		"Loopback rows are scratch containers on one host with one trivial read per sample; they are a floor, not a production reading.",
+		"No cloud account exists and no cloud call was made: every cloud-tls row and every cost is unmeasured.",
+		"Thresholds are proposals for the owner."
+	],
+	"rows": [
+		{
+			"plane": "postgres",
+			"endpointClass": "loopback",
+			"status": "measured",
+			"p50Ms": 0.227,
+			"p95Ms": 0.291,
+			"monthlyUsd": null
+		},
+		{
+			"plane": "dragonfly",
+			"endpointClass": "loopback",
+			"status": "measured",
+			"p50Ms": 0.148,
+			"p95Ms": 0.186,
+			"monthlyUsd": null
+		},
+		{
+			"plane": "databend",
+			"endpointClass": "loopback",
+			"status": "measured",
+			"p50Ms": 10.248,
+			"p95Ms": 12.762,
+			"monthlyUsd": null
+		},
+		{
+			"plane": "timescaledb-cloud",
+			"endpointClass": "cloud-tls",
+			"status": "unmeasured",
+			"p50Ms": null,
+			"p95Ms": null,
+			"monthlyUsd": null
+		},
+		{
+			"plane": "dragonfly-cloud",
+			"endpointClass": "cloud-tls",
+			"status": "unmeasured",
+			"p50Ms": null,
+			"p95Ms": null,
+			"monthlyUsd": null
+		},
+		{
+			"plane": "databend-cloud",
+			"endpointClass": "cloud-tls",
+			"status": "unmeasured",
+			"p50Ms": null,
+			"p95Ms": null,
+			"monthlyUsd": null
+		},
+		{
+			"plane": "spacetimedb-cloud",
+			"endpointClass": "cloud-tls",
+			"status": "unmeasured",
+			"p50Ms": null,
+			"p95Ms": null,
+			"monthlyUsd": null
+		}
+	],
+	"decisions": [
+		{
+			"store": "timescaledb-cloud",
+			"goWhenP50AtMostMs": 50,
+			"why": "one list read ahead of local graph reads on an operator report",
+			"verdict": "undecided"
+		},
+		{
+			"store": "dragonfly-cloud",
+			"goWhenP50AtMostMs": 5,
+			"why": "a cache command has 250 ms at most, and a brief issues several; the idle Railway instance measured 180-310 ms and was unusable",
+			"verdict": "undecided"
+		},
+		{
+			"store": "databend-cloud",
+			"goWhenP50AtMostMs": 500,
+			"why": "warehouse reads are reports with a 4000 ms timeout",
+			"verdict": "undecided"
+		},
+		{
+			"store": "spacetimedb-cloud",
+			"goWhenP50AtMostMs": 50,
+			"why": "a presence heartbeat must stay invisible to the session that sends it",
+			"verdict": "undecided"
+		}
+	]
+}

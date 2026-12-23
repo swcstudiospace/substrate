@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import recordedDdl from "./databend-ddl.recorded.json";
 import { REDACTED } from "../packages/mcp-server/src/redact.ts";
 import { andaFormationDeadFromLine, andaFormationFromJournals, andaFormationQueueFromLine, andaFsmSnapshotFromHealth, andaFsmTransitionFromLine, andaRelationFromDocument, andaSalienceFromLine, andaSettlementFromPayload, bumpWarehouseGeneration, cacheKeyClassOf, cacheSnapshotRowsFromKeys, readAllPages, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRelationsSource, readCacheSnapshotSource, readDlqSource, readFsmTransitionJournalSource, readFormationQueueJournalSource, readSalienceJournalSource, syncDlqFromLine } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import {
@@ -23,7 +24,10 @@ import {
 	buildSchemaSql,
 	cacheSnapshotWarehouseRow,
 	contentHashOf,
+	databendCloudConfigFromEnv,
 	databendConfigFromEnv,
+	diffSchemaDdl,
+	schemaStatements,
 	escapeSqlString,
 	eventWarehouseRow,
 	graphEdgeWarehouseRow,
@@ -270,12 +274,12 @@ describe("toIsoTimestamp", () => {
 
 describe("parseSyncArgs", () => {
 	test("defaults to files, live, limit 500, prune off", () => {
-		expect(parseSyncArgs([])).toEqual({ source: "files", dryRun: false, limit: 500, help: false, pruneOlderThanDays: null, apply: false });
+		expect(parseSyncArgs([])).toEqual({ target: "local", source: "files", dryRun: false, limit: 500, help: false, pruneOlderThanDays: null, apply: false });
 	});
 
 	test("parses = and space forms for --source and --limit, plus --dry-run", () => {
-		expect(parseSyncArgs(["--source=memory", "--dry-run", "--limit=7"])).toEqual({ source: "memory", dryRun: true, limit: 7, help: false, pruneOlderThanDays: null, apply: false });
-		expect(parseSyncArgs(["--source", "events", "--limit", "9"])).toEqual({ source: "events", dryRun: false, limit: 9, help: false, pruneOlderThanDays: null, apply: false });
+		expect(parseSyncArgs(["--source=memory", "--dry-run", "--limit=7"])).toEqual({ target: "local", source: "memory", dryRun: true, limit: 7, help: false, pruneOlderThanDays: null, apply: false });
+		expect(parseSyncArgs(["--source", "events", "--limit", "9"])).toEqual({ target: "local", source: "events", dryRun: false, limit: 9, help: false, pruneOlderThanDays: null, apply: false });
 		expect(parseSyncArgs(["--source=all", "--help"]).help).toBe(true);
 	});
 
@@ -819,5 +823,98 @@ describe("Phase 1 warehouse contract — D1 coverage drift, D2 pagination, D5 fo
 		const row = andaFormationWarehouseRow({ entry_id: "e1", state: "formed", attempts: 2.9, updated_at: "2026-01-01T00:02:00Z" }, "2026-01-02T00:00:00.000Z");
 		expect(row).toMatchObject({ entry_id: "e1", state: "formed", attempts: 2, updated_at: "2026-01-01T00:02:00.000Z" });
 		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+});
+
+describe("--target cloud (XFD-25)", () => {
+	const SCRIPT = join(import.meta.dir, "databend-sync.ts");
+
+	/** Runs the script with only the given environment, against two counting loopback servers. */
+	async function run(args: string[], env: (cloud: string) => Record<string, string>) {
+		const bodies: { local: string[]; cloud: string[] } = { local: [], cloud: [] };
+		const serve = (into: string[]) =>
+			Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				fetch: async (request) => {
+					into.push(await request.text());
+					return Response.json({ state: "Succeeded", schema: [], data: [], error: null });
+				},
+			});
+		const local = serve(bodies.local);
+		const cloud = serve(bodies.cloud);
+		const dir = mkdtempSync(join(tmpdir(), "xfd131-sync-"));
+		try {
+			const child = Bun.spawn([process.execPath, "--no-env-file", SCRIPT, ...args], {
+				env: { PATH: process.env.PATH ?? "", HOME: dir, SUBSTRATE_AGENT_SKILLS_ROOT: dir, SUBSTRATE_DATABEND_DLQ_PATH: join(dir, "dlq.jsonl"), DATABEND_URL: `http://127.0.0.1:${local.port}`, ...env(`http://127.0.0.1:${cloud.port}`) },
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+			return { code, stdout, stderr, bodies };
+		} finally {
+			local.stop(true);
+			cloud.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	test("--dry-run lists every warehouse statement for cloud and sends nothing to either warehouse", async () => {
+		const { code, stdout, bodies } = await run(["--target=cloud", "--dry-run", "--source=dlq"], (url) => ({ DATABEND_CLOUD_URL: url }));
+		expect(code).toBe(0);
+		expect(bodies).toEqual({ local: [], cloud: [] });
+		const summary: { target: string; ddl: { statement: string; target: string; recorded: string }[] } = JSON.parse(stdout);
+		expect(summary.target).toBe("cloud");
+		expect(summary.ddl.every((row) => row.recorded === "same")).toBe(true);
+		expect(summary.ddl.filter((row) => row.recorded !== "removed").map((row) => row.statement)).toEqual(schemaStatements().map((row) => row.statement));
+		const listed = summary.ddl.map((row) => row.statement).join("\n");
+		for (const name of new Set(buildSchemaSql("d").join("\n").match(/\bwh_\w+/g))) expect(listed).toContain(name);
+		expect(summary.ddl.every((row) => row.target === "cloud")).toBe(true);
+	}, 30_000);
+
+	test("the diff against the recorded DDL marks what changed, what is new and what is gone", () => {
+		const current = schemaStatements();
+		expect(new Set(current.map((row) => row.statement)).size).toBe(current.length);
+		expect(Object.keys(recordedDdl).length).toBeGreaterThan(50);
+		// Built from the committed recorded file, not from schemaStatements(): a stale or incomplete file must fail here.
+		const recorded: Record<string, string> = { ...recordedDdl };
+		expect(new Set(Object.keys(recorded))).toEqual(new Set(current.map((row) => row.statement)));
+		expect(diffSchemaDdl(current, recorded).every((row) => row.recorded === "same")).toBe(true);
+		recorded["create table wh_events"] = "0";
+		delete recorded["create view wh_v_steering"];
+		recorded["create table wh_retired"] = "1";
+		expect(diffSchemaDdl(current, recorded).filter((row) => row.recorded !== "same")).toEqual([
+			{ statement: "create table wh_events", target: "cloud", recorded: "changed" },
+			{ statement: "create view wh_v_steering", target: "cloud", recorded: "new" },
+			{ statement: "create table wh_retired", target: "cloud", recorded: "removed" },
+		]);
+	});
+
+	test("a real cloud run is refused while the flag is off, before any request", async () => {
+		const { code, stderr, bodies } = await run(["--target=cloud", "--source=dlq"], (url) => ({ DATABEND_CLOUD_URL: url }));
+		expect(code).toBe(2);
+		expect(stderr).toContain("SUBSTRATE_DATABEND");
+		expect(bodies).toEqual({ local: [], cloud: [] });
+	}, 30_000);
+
+	test("with the flag on, a local twin gets the schema and the local warehouse gets nothing", async () => {
+		const { code, bodies } = await run(["--target=cloud", "--source=dlq"], (url) => ({ DATABEND_CLOUD_URL: url, SUBSTRATE_DATABEND: "shadow" }));
+		expect(code).toBe(0);
+		expect(bodies.local).toEqual([]);
+		expect(bodies.cloud.filter((body) => body.includes("CREATE ")).length).toBeGreaterThan(50);
+	}, 30_000);
+
+	test("the default target is untouched: no target key and no plan in the summary", async () => {
+		const { stdout, bodies } = await run(["--dry-run", "--source=dlq"], () => ({}));
+		expect(Object.keys(JSON.parse(stdout))).toEqual(["source", "seen", "written", "skipped", "failed", "dryRun", "details"]);
+		expect(bodies).toEqual({ local: [], cloud: [] });
+	}, 30_000);
+
+	test("arguments and the twin's reach", () => {
+		expect(parseSyncArgs(["--target", "cloud"]).target).toBe("cloud");
+		expect(() => parseSyncArgs(["--target=elsewhere"])).toThrow("local|cloud");
+		const env = { SUBSTRATE_DATABEND: "shadow", DATABEND_CLOUD_USER: "sync", SUBSTRATE_DB_CLOUD_SUFFIXES: "cloud.invalid" };
+		expect(databendCloudConfigFromEnv({ ...env, DATABEND_CLOUD_URL: "https://t.cloud.invalid/" })).toMatchObject({ url: "https://t.cloud.invalid", user: "sync", database: "substrate_warehouse" });
+		expect(() => databendCloudConfigFromEnv({ ...env, DATABEND_CLOUD_URL: "http://t.cloud.invalid" })).toThrow("DATABEND_CLOUD_URL");
 	});
 });

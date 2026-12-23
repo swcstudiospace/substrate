@@ -991,10 +991,11 @@ describe("the same answer with the cache off, on and broken", () => {
 
 	test("a refused redis URL leaves the cache off with a reason and answers uncached", async () => {
 		const refused = loadConfig({ DRAGONFLY_URL: "redis://user:pass@cache.example.com:6379/0" });
-		expect(refused.dragonflyRefused).toContain("cache.example.com");
+		expect(refused.dragonflyRefused).toContain("DRAGONFLY_URL");
 		const cache = createReadThroughCache(refused);
 		expect(cache.health().enabled).toBe(false);
-		expect(cache.health().reason).toContain("cache.example.com");
+		expect(cache.health().reason).toContain("DRAGONFLY_URL");
+		expect(cache.health().reason).not.toContain("cache.example.com");
 		const entries = [{ id: "mem-1", text: "the lease is fenced" }];
 		const index = { searchMemory: async () => entries };
 		const substrate = new Substrate(loadConfig({}), { index: index as never, greptime: null, cache, steering: { history: null, liveSessions: null } });
