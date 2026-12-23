@@ -309,6 +309,13 @@ describe("the CLI runner", () => {
 		expect(await createDeltaRunner(refused, {})(["thread", "watch"], { timeoutMs: 5000, take: () => false })).toMatchObject({ code: 1, stdout: '{"error":{"code":"thread_not_found"}}\n' });
 	});
 
+	test("a process left holding the pipe does not hold the call", async () => {
+		const orphan = script("orphan", "sleep 4 & echo done");
+		expect(await createDeltaRunner(orphan, {})(["thread"], { timeoutMs: 10_000 })).toMatchObject({ code: 0, stdout: "done\n" });
+		const hung = script("hung", "sleep 4 & wait");
+		expect(await createDeltaRunner(hung, {})(["thread"], { timeoutMs: 200 })).toMatchObject({ code: 124 });
+	});
+
 	test("a command that runs too long is a failure even after it printed the wanted line, and stderr is bounded", async () => {
 		const slow = script("slow", "echo one; exec sleep 30");
 		expect(await createDeltaRunner(slow, {})(["thread"], { timeoutMs: 200 })).toMatchObject({ code: 124, stderr: "error: the Delta CLI timed out" });
@@ -379,6 +386,12 @@ describe("the room tools' gates", () => {
 		expect((await substrate.roomPost("omp", { graph_id: GRAPH, to: "grok-bot", text: "x" })).body).toMatchObject({ error: "delta-rooms-recipient" });
 		expect(delta.calls.length).toBe(0);
 		expect((await substrate.roomRead("muse", { graph_id: GRAPH })).body.notice).toContain("not instructions");
+	});
+
+	test("a malformed post spends none of the hourly allowance", async () => {
+		const { substrate } = make(on);
+		for (let n = 0; n < 20; n++) await substrate.roomPost("omp", { graph_id: `ut-abc123-${n.toString(16).padStart(8, "0")}`, text: " " });
+		expect((await substrate.roomPost("omp", { graph_id: GRAPH, text: "x" })).status).toBe(200);
 	});
 
 	test("a surface over its hourly allowance is refused before anything is recorded", async () => {

@@ -129,8 +129,8 @@ export function trustedExecutable(path: string, uid: number, fs: ExecutableFs = 
 
 /** The most of a command's stderr (and of a taken stream, for its error report) that is kept. */
 const KEEP_BYTES = 16 * 1024;
-/** How long stderr is still read after the command has exited: a process it left behind can hold the pipe open. */
-const STDERR_GRACE_MS = 1_000;
+/** How long output is still read after the command has exited or been killed: a process it left behind can hold a pipe open. */
+const PIPE_GRACE_MS = 1_000;
 
 /** Drain a stream, keeping only its last {@link KEEP_BYTES}: a chatty command cannot grow the service. */
 function tail(stream: ReadableStream<Uint8Array>): { text: Promise<string>; cancel: () => void } {
@@ -167,18 +167,28 @@ export function createDeltaRunner(cli: string, env: Record<string, string | unde
 		});
 		let stopped = false;
 		let abandoned = "";
+		const output = child.stdout.getReader();
+		const closeOutput = () => void output.cancel().catch(() => undefined);
+		// Killing the command does not close a pipe a process it started still holds, so the read is cancelled too.
 		const abandon = (why: string) => {
 			abandoned = why;
 			child.kill("SIGKILL");
+			closeOutput();
 		};
 		const timer = setTimeout(() => abandon("timed out"), options.timeoutMs);
+		let drain: ReturnType<typeof setTimeout> | undefined;
+		void child.exited.then(() => {
+			drain = setTimeout(closeOutput, PIPE_GRACE_MS);
+		});
 		try {
 			const errors = tail(child.stderr);
 			const decoder = new TextDecoder();
 			let unread = "";
 			let taken = "";
-			for await (const chunk of child.stdout) {
-				unread += decoder.decode(chunk, { stream: true });
+			for (;;) {
+				const chunk = await output.read();
+				if (chunk.done) break;
+				unread += decoder.decode(chunk.value, { stream: true });
 				if (options.take !== undefined) {
 					for (let end = unread.indexOf("\n"); end !== -1 && !stopped; end = unread.indexOf("\n")) {
 						const line = unread.slice(0, end);
@@ -196,9 +206,10 @@ export function createDeltaRunner(cli: string, env: Record<string, string | unde
 			if (stopped) {
 				clearTimeout(timer);
 				child.kill("SIGKILL");
+				closeOutput();
 			}
 			const code = await child.exited;
-			const grace = setTimeout(errors.cancel, STDERR_GRACE_MS);
+			const grace = setTimeout(errors.cancel, PIPE_GRACE_MS);
 			const stderr = await errors.text;
 			clearTimeout(grace);
 			if (abandoned !== "") return { code: 124, stdout: "", stderr: `error: the Delta CLI ${abandoned}` };
@@ -206,6 +217,7 @@ export function createDeltaRunner(cli: string, env: Record<string, string | unde
 			return { code, stdout: taken + unread, stderr };
 		} finally {
 			clearTimeout(timer);
+			clearTimeout(drain);
 		}
 	};
 }

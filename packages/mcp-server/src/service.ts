@@ -11368,8 +11368,13 @@ export class Substrate {
 			}
 			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces);
 		}
-		if (!this.rooms.admit(rawGraphId, callerSurface)) return refuse(429, "delta-rooms-rate", `a surface may use the rooms of at most ${DELTA_ROOM_TASKS_PER_HOUR} tasks an hour`);
 		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
+	}
+
+	/** The hourly allowance, charged only once a call is otherwise good: a malformed one spends nothing. */
+	private roomAllowance({ rooms, surface, graphId }: { rooms: DeltaRooms; surface: Surface; graphId: string }): { status: number; body: Record<string, unknown> } | null {
+		if (rooms.admit(graphId, surface)) return null;
+		return { status: 429, body: { ok: false, error: "delta-rooms-rate", problem: `a surface may use the rooms of at most ${DELTA_ROOM_TASKS_PER_HOUR} tasks an hour` } };
 	}
 
 	private async roomReply(work: () => Promise<Record<string, unknown>>): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -11385,6 +11390,8 @@ export class Substrate {
 	async roomOpen(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		const gate = this.roomGate(callerSurface, input.graph_id, "write", "room_open");
 		if (!("rooms" in gate)) return gate;
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
 		return this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
 	}
 
@@ -11402,6 +11409,8 @@ export class Substrate {
 		if (trimmed.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
 		if (to !== null && !this.config.deltaRooms.surfaces.includes(to)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface is not in SUBSTRATE_DELTA_SURFACES" } };
 		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
 		const text = redact(trimmed);
 		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: "room.post", to: to ?? "room", text } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
@@ -11415,6 +11424,8 @@ export class Substrate {
 	async roomRead(callerSurface: Surface | null, input: { graph_id?: unknown; source?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		const gate = this.roomGate(callerSurface, input.graph_id, "read", "room_read");
 		if (!("rooms" in gate)) return gate;
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
 		const source = input.source === "room" ? "room" : "inbox";
 		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
 		return this.roomReply(async () => {
