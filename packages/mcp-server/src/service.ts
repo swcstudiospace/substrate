@@ -4871,7 +4871,7 @@ export class Substrate {
 
 	// phase-J1:begin
 	private static readonly LOOP_HEALTH_PAGE = 5;
-	/** The most ledger pages one continuum fold reads; beyond it the graph's history is reported truncated. */
+	/** The most counted (transition) rows one continuum fold reads; beyond it the graph's history is reported truncated. Non-transition events do not count toward it. */
 	private static readonly CONTINUUM_PAGES = 40;
 
 	/** Every event of a graph, oldest first, read in keyset pages (at most five of {@link MAX_QUERY_LIMIT}); `truncated` when the graph holds more. */
@@ -4889,7 +4889,9 @@ export class Substrate {
 		let after: { ts: string; id: string } | undefined;
 		let rawAfter: { ts: string; id: string } | undefined;
 		for (let page = 0; ; page++) {
-			if (page >= pages) break;
+			// With a counted predicate the cap bounds counted rows, not raw pages: keep paging past
+			// non-counted padding until the counted cap is exceeded or the match is exhausted.
+			if (countTowardCap === undefined && page >= pages) break;
 			const rows = await greptime.queryEvents({ match, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
 			for (const row of rows) { const event = rowToEvent(row); events.push(event); if (countTowardCap?.(event)) counted += 1; }
 			if (countTowardCap !== undefined && counted > cap) return { events, truncated: true };

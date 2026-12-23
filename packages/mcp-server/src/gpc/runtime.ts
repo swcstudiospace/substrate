@@ -93,7 +93,7 @@ export function attemptSpans(fold: GpcNodeFold, fresh: ReadonlySet<string>): Spa
 			if (fresh.has(record.id) && Number.isFinite(Date.parse(start.at)) && Number.isFinite(Date.parse(record.at))) {
 				spans.push({
 					traceId: hex(`gpc:${fold.graph_id}`, 32),
-					spanId: hex(`gpc:${record.id}`, 16),
+					spanId: hex(`gpc:${record.id}:${attempt}:${start.at}:${record.at}`, 16),
 					parentSpanId: null,
 					name: "gpc.phase_attempt",
 					kind: SPAN_KIND.internal,

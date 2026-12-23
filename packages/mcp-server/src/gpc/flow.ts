@@ -43,7 +43,7 @@ export function createGpcFlow(plane: () => NatsPlane | null): GpcFlow {
 				const payload = { v: 1, graph_id: record.graph_id, node_id: record.node_id, node_seq: record.node_seq, event: record.event, from: record.from_state, to: record.to_state, origin: record.origin, evidence_ref: record.evidence_ref, at: record.at, source_key: record.source_key };
 				// No in-process sent cache: a message lost or superseded after publish must be republishable on the next sync/resync.
 				// The dedupe key carries graph, id and node_seq, so a shifted republication (same id, new seq) is not deduped away.
-				const sent = await nats.publish(gpcSubject(record.graph_id, record.node_id), payload, { dedupeKey: `gpc:${record.graph_id}:${record.id}:${record.node_seq}:${record.to_state}` });
+				const sent = await nats.publish(gpcSubject(record.graph_id, record.node_id), payload, { dedupeKey: `gpc:${record.graph_id}:${record.node_id}:${record.id}:${record.node_seq}:${record.to_state}` });
 				if (!sent.ok) return { ok: false, reason: sent.reason };
 			}
 			return { ok: true, value: undefined };

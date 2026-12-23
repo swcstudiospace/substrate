@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { foldNode, GPC_STATE_MAP, type GpcTransition, orderTransitions } from "./machine.ts";
+import { foldGraph, foldNode, GPC_STATE_MAP, type GpcTransition, orderTransitions, transitionFromPayload } from "./machine.ts";
 
 let serial = 0;
 function t(seq: number, from: string, to: string, evidence: string[] = []): GpcTransition {
@@ -93,6 +93,33 @@ describe("foldNode", () => {
 		expect(new Set(result.records.map((record) => record.id)).size).toBe(result.records.length);
 		expect(result.refusals).toMatchObject([{ code: "unrecordable" }]);
 		expect(result.state).toBe("active");
+	});
+
+	test("a fresh held history uses HOLD or BLOCK by its from_state, and a graph_id needing normalization still folds", () => {
+		expect(events(fold([t(1, "paused_user_choice", "PHASE_EXECUTING")]))).toEqual(["ACTIVATE", "HOLD", "RESUME"]);
+		expect(events(fold([t(1, "held", "PHASE_EXECUTING")]))).toEqual(["ACTIVATE", "HOLD", "RESUME"]);
+		expect(events(fold([t(1, "PHASE_BLOCKED", "PHASE_EXECUTING")]))).toEqual(["ACTIVATE", "BLOCK", "RESUME"]);
+		const padded = { ...t(1, "PHASE_QUEUED", "PHASE_EXECUTING"), graph_id: " g " };
+		const folded = foldNode("g", "n", [padded], new Set());
+		expect(folded.refusals).toEqual([]);
+		expect(folded.records).toHaveLength(1);
+	});
+
+	test("the same key reused across two nodes records distinct node-scoped ids", () => {
+		const base = t(1, "PHASE_QUEUED", "PHASE_EXECUTING");
+		const folds = foldGraph("g", [{ ...base, node_id: "n1" }, { ...base, node_id: "n2" }], new Set());
+		const ids = [...folds.values()].flatMap((fold) => fold.records.map((record) => record.id));
+		expect(ids).toHaveLength(2);
+		expect(new Set(ids).size).toBe(2);
+		expect([...folds.values()].every((fold) => fold.records.length === 1 && fold.refusals.length === 0)).toBe(true);
+	});
+
+	test("a fractional or unsafe seq is unrecordable, not folded or carried", () => {
+		const bad = { ...t(1, "PHASE_QUEUED", "PHASE_EXECUTING"), seq: 1.5 };
+		const result = foldNode("g", "n", [bad], new Set());
+		expect(result.records).toEqual([]);
+		expect(result.refusals).toMatchObject([{ code: "unrecordable" }]);
+		expect(transitionFromPayload({ action: "loop.transition", idempotency_key: "k", graph_id: "g", node_id: "n", from_state: "PHASE_QUEUED", to_state: "PHASE_EXECUTING", actor: "a", evidence_refs: [], wall_ts: new Date(0).toISOString(), seq: 2 ** 53 })).toBeNull();
 	});
 
 	test("a history that starts mid-lifecycle is rebuilt from where it starts", () => {

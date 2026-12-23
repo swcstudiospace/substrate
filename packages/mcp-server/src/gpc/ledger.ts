@@ -77,6 +77,9 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		ensure,
 		async append(records) {
 			if (records.length === 0) return { ok: true, value: [] };
+			for (const record of records) {
+				if (!Number.isSafeInteger(record.seq) || !Number.isSafeInteger(record.node_seq)) return { ok: false, reason: `ledger record ${record.id} has a non-safe-integer seq/node_seq and cannot be written as BIGINT` };
+			}
 			const prepared = await ensure();
 			if (!prepared.ok) return prepared;
 			const CHUNK = 200;

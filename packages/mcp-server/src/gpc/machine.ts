@@ -4,6 +4,7 @@
  * append-only and never rewritten. A node's kernel state is derived here and nowhere else. Pure.
  */
 import { createPhaseNode, type PhaseEvent, type PhaseNode, type PhaseState } from "@continuum/kernel";
+import { normalizeIdentifier } from "../event.ts";
 import { EVENT_REF } from "./evidence.ts";
 
 /** Loop and swarm state vocabularies to kernel states (wave-4 contract 1.0.0). */
@@ -54,7 +55,7 @@ export interface GpcTransition {
 }
 
 export interface GpcRecord {
-	/** `<transition key>#<step>`: one transition can take several kernel edges. */
+	/** `<graph>/<node>/<transition key>#<step>`: node-scoped, so one key reused across nodes cannot collide. */
 	id: string;
 	graph_id: string;
 	node_id: string;
@@ -112,7 +113,7 @@ export function transitionFromPayload(payload: unknown): GpcTransition | null {
 	const refs = record["evidence_refs"];
 	const seq = record["seq"];
 	if (key === null || graph === null || node === null || from === null || to === null || actor === null || at === null) return null;
-	if (!Array.isArray(refs) || typeof seq !== "number") return null;
+	if (!Array.isArray(refs) || typeof seq !== "number" || !Number.isSafeInteger(seq)) return null;
 	return { key, graph_id: graph, node_id: node, from_state: from, to_state: to, actor, evidence_refs: refs.filter((ref): ref is string => typeof ref === "string"), wall_ts: at, seq };
 }
 
@@ -202,7 +203,7 @@ function preamble(from: PhaseState, transition: GpcTransition): Step[] {
 	// A hold entered by answering a gate "no" (failed/gaps_found) came from the gate, not from active work:
 	// reconstruct activate -> gate -> reject so its origin is gated and a later resume-to-gate is not lost.
 	if (from === "held" && REJECTING.has(transition.from_state)) return [activate, { event: { type: "GATE", at, question: "human_needed" } }, { event: { type: "GATE_REJECT", at, reason: `${transition.from_state} before the first recorded transition` } }];
-	if (from === "held") return [activate, { event: { type: "BLOCK", at, reason: "held before the first recorded transition" } }];
+	if (from === "held") return [activate, { event: { type: BLOCKING.has(transition.from_state) ? "BLOCK" : "HOLD", at, reason: "held before the first recorded transition" } }];
 	return [];
 }
 
@@ -234,7 +235,7 @@ export class GpcNodeFolder {
 				const taken = node.send(event);
 				if (taken === null) throw new Error(`gpc: kernel refused a planned ${event.type} from ${node.state()} (${transition.key})`);
 				this.records.push({
-					id: `${this.graphId}/${transition.key}#${step}`,
+					id: `${this.graphId}/${this.nodeId}/${transition.key}#${step}`,
 					graph_id: this.graphId,
 					node_id: this.nodeId,
 					node_seq: this.records.length + 1,
@@ -250,8 +251,12 @@ export class GpcNodeFolder {
 			}
 		};
 		const refuse = (code: GpcRefusalCode, detail: string) => this.refusals.push({ code, key: transition.key, from_state: transition.from_state, to_state: transition.to_state, detail });
-		if (transition.graph_id !== this.graphId) {
+		if ((normalizeIdentifier(transition.graph_id) ?? transition.graph_id) !== (normalizeIdentifier(this.graphId) ?? this.graphId)) {
 			refuse("graph-mismatch", `transition belongs to graph ${transition.graph_id}, not ${this.graphId}`);
+			return this.refusals.slice(before);
+		}
+		if (!Number.isSafeInteger(transition.seq)) {
+			refuse("unrecordable", `seq ${transition.seq} is not a safe integer and cannot be recorded as BIGINT`);
 			return this.refusals.slice(before);
 		}
 		const signature = JSON.stringify([transition.graph_id, transition.node_id, transition.from_state, transition.to_state, transition.actor, transition.wall_ts, transition.seq, transition.evidence_refs]);
