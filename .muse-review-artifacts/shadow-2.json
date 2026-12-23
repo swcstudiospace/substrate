@@ -1,10 +1,10 @@
 {
-  "briefHash": "a94581e502b439e55cfab8097ae2d70888102f041b38551261b41b78d2b05407",
+  "briefHash": "2efea52025ddd32dadf088f9ec0f154c4609d0ef267e6db33f2e70060a4b8f8c",
   "verdict": {
-    "briefHash": "a94581e502b439e55cfab8097ae2d70888102f041b38551261b41b78d2b05407",
+    "briefHash": "2efea52025ddd32dadf088f9ec0f154c4609d0ef267e6db33f2e70060a4b8f8c",
     "repo": "swcstudiospace/substrate",
     "pr": 381,
-    "headSha": "aa0200de675aed38bd4b5227bd6c581b8e81a840",
+    "headSha": "6674f95cbc461876e1ba211304523d925f869efd",
     "round": 2,
     "score": {
       "score": 4,
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1798017339613,
-    "signature": "aa1a6f203671f5b5ebc14203758a94cc248a2f93ba9fc9756adc05ecda332228"
+    "synthesisAt": 1798018590990,
+    "signature": "244532afac38c4900dbb14f154603f0ced33a78b880f03044e9f5a42c7c80737"
   },
   "panelScore": {
     "score": 4,
@@ -181,12 +181,12 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
+    "openMajors": 3,
     "openMinors": 3,
-    "openNits": 1,
+    "openNits": 0,
     "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
@@ -217,14 +217,12 @@
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering.ts|correctness|Any truncated-but-advancing page sets lastReadBackMs=nowMs and the next page is only read after min(10min, ttlMs). With ",
-      "packages/mcp-server/src/planning/steering.ts|correctness|Filter drops entries already in this.records and not-yet-due entries, then cursorAfter scans ALL entries including alrea",
-      "packages/mcp-server/src/planning/steering.ts|correctness|Negative queuedAtMs is accepted by the filter (Number.isSafeInteger only). nowMs - queuedAtMs >= ttlMs is then trivially",
-      "packages/mcp-server/src/planning/steering.ts|correctness|On truncated page with next===null, report.truncated=true and errorCode=READ_BACK_NO_CURSOR, cursor reset to null, but l",
-      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter picks the maximum (createdAtMs, directiveId) over the whole page, not the last entry in the sink's order. If",
-      "packages/mcp-server/src/planning/steering.ts|runtime|Throttle check `last !== null && nowMs - last < Math.min(...)`: if nowMs < last (clock backwards), nowMs-last is negativ",
-      "packages/mcp-server/src/planning/steering.ts|runtime|readBackOpenDirectives is called before collecting due records, and doRestore inside it mutates this.records. doRestore ",
-      "packages/mcp-server/src/planning/steering.ts|security|Security: read-back entries are offered to doRestore which re-validates, but filter uses wellFormedDirectiveId/entryQueu"
+      "packages/mcp-server/src/planning/steering.ts|correctness|Throttle guard 'if (last !== null && nowMs >= last && nowMs - last < Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs)) re",
+      "packages/mcp-server/src/planning/steering.ts|correctness|applyReadBack calls doRestore on filtered entries under the lock, but doRestore also loads entries that are due; doExpir",
+      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter requires entryQueuedAtMs(entry)!==null in addition to a well-formed id and createdAtMs, so a page whose last",
+      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter returns the last cursor-valid entry in returned order, but only rejects it when it is <= previous. If a sink",
+      "packages/mcp-server/src/planning/steering.ts|correctness|fetchReadBack reserves lastReadBackMs=nowMs before the await but captures readBackCursor outside the lock, while a concu",
+      "packages/mcp-server/src/planning/steering.ts|runtime|expireWithReadBack fetches outside the lock using this.readBackCursor captured at fetch start, but fetchReadBack sets la"
     ]
   },
   "perLens": [
@@ -265,7 +263,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-381-aa0200de675a",
+    "runId": "ci-swcstudiospace/substrate-381-6674f95cbc46",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

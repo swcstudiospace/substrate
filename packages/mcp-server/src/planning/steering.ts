@@ -257,11 +257,11 @@ export interface SteeringOpenReadCursor {
 	directiveId: string;
 }
 
-/** One read-back fetch, taken outside the inbox lock and applied under it by `applyReadBack`. */
+/** One read-back fetch, taken outside the inbox lock and applied under it by `applyReadBack`. `generation` reserves the fetch: only the newest reservation may move the cursor. */
 type ReadBackFetch =
 	| { kind: "skip" }
-	| { kind: "error"; errorCode: string | null }
-	| { kind: "page"; entries: readonly unknown[]; truncated: boolean; after: SteeringOpenReadCursor | null };
+	| { kind: "error"; errorCode: string | null; generation: number }
+	| { kind: "page"; entries: readonly unknown[]; truncated: boolean; after: SteeringOpenReadCursor | null; generation: number };
 
 /** The append-only history port (the `HistorySink` shape of phase 52, typed for steering entries). */
 export interface SteeringHistorySink {
@@ -423,6 +423,10 @@ export class SteeringInbox {
 	private lastReadBackMs: number | null = null;
 	/** Where the next read-back page starts: after the last directive of a truncated page. Null reads from the oldest. */
 	private readBackCursor: SteeringOpenReadCursor | null = null;
+	/** Reservation counter for read-back fetches in flight outside the lock. A fetch applies its cursor only while it is still the newest reservation, so a slow fetch cannot regress a cursor a newer fetch advanced (or clear it in its error path). */
+	private readBackGeneration = 0;
+	/** The monotonic `lastReadBackMs` watermark whose one backwards-step allowance a stepped-back clock has already spent, or null. */
+	private readBackBackwardsConsumedForMs: number | null = null;
 	/** Sessions whose durable maximum has been consulted, so the lookup runs once per session per inbox. */
 	private readonly durableSeeded = new Set<string>();
 	/** Legacy rows restored so far by this inbox; each takes the next value above {@link LEGACY_SEQUENCE_FLOOR}. */
@@ -798,36 +802,54 @@ export class SteeringInbox {
 		const last = this.lastReadBackMs;
 		// The interval paces every read-back — starting a walk, each next page of an in-progress walk, and a
 		// stalled walk alike — so a truncated or non-advancing page cannot turn the sweep into a read loop. A
-		// backwards clock step (`nowMs < last`) counts as the interval elapsed: waiting for the clock to catch up
-		// past `last + interval` would delay closing stranded directives by the size of the step beyond their
-		// deadline. The slot is reserved before the await, synchronously, so concurrent passes share one read.
-		if (last !== null && nowMs >= last && nowMs - last < Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs)) return { kind: "skip" };
-		this.lastReadBackMs = nowMs;
+		// backwards clock step (`nowMs < last`) counts as the interval elapsed once per watermark: waiting for
+		// the clock to catch up past `last + interval` would delay closing stranded directives by the size of
+		// the step beyond their deadline. The watermark itself never moves backwards — lowering it would let
+		// every later pass at the restored time read again (and an oscillating clock read on every pass) — so
+		// after the one stepped-back read, throttling resumes against the watermark until a pass is
+		// at least `last + interval`; further stepped-back passes for the same watermark are skipped. The slot
+		// and the generation are reserved before the await, synchronously, so concurrent passes share one read
+		// and only the newest reservation may move the cursor when it applies.
+		const intervalMs = Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs);
+		if (last !== null && nowMs >= last && nowMs - last < intervalMs) return { kind: "skip" };
+		if (last !== null && nowMs < last && this.readBackBackwardsConsumedForMs === last) return { kind: "skip" };
+		if (last === null || nowMs >= last) {
+			this.lastReadBackMs = nowMs;
+			this.readBackBackwardsConsumedForMs = null;
+		} else {
+			this.readBackBackwardsConsumedForMs = last;
+		}
+		const generation = ++this.readBackGeneration;
 		let result: SteeringOpenReadResult;
 		try {
 			result = await read.call(this.deps.history, { limit: STEERING_READ_BACK_LIMIT, ...(after === null ? {} : { after }) });
 		} catch (cause) {
-			return { kind: "error", errorCode: errnoCode(cause) };
+			return { kind: "error", errorCode: errnoCode(cause), generation };
 		}
 		try {
 			const raw = result as unknown as { ok?: unknown; value?: unknown; error?: unknown } | null;
-			if (typeof raw !== "object" || raw === null || (raw.ok !== true && raw.ok !== false)) return { kind: "error", errorCode: "UNKNOWN" };
+			if (typeof raw !== "object" || raw === null || (raw.ok !== true && raw.ok !== false)) return { kind: "error", errorCode: "UNKNOWN", generation };
 			if (!raw.ok) {
 				const code = errnoCode(raw.error);
-				return { kind: "error", errorCode: code === STEERING_READ_UNAVAILABLE_CODE ? null : code };
+				return { kind: "error", errorCode: code === STEERING_READ_UNAVAILABLE_CODE ? null : code, generation };
 			}
 			const container = raw.value as { entries?: unknown; truncated?: unknown } | null;
-			if (typeof container !== "object" || container === null || !Array.isArray(container.entries)) return { kind: "error", errorCode: "UNKNOWN" };
-			return { kind: "page", entries: container.entries, truncated: container.truncated === true, after };
+			if (typeof container !== "object" || container === null || !Array.isArray(container.entries)) return { kind: "error", errorCode: "UNKNOWN", generation };
+			return { kind: "page", entries: container.entries, truncated: container.truncated === true, after, generation };
 		} catch {
-			return { kind: "error", errorCode: "UNKNOWN" };
+			return { kind: "error", errorCode: "UNKNOWN", generation };
 		}
 	}
 
 	/** Applies a fetched page under the inbox lock. Never throws. */
 	private applyReadBack(fetched: ReadBackFetch, nowMs: number, ttlMs: number): { truncated: boolean; errorCode: string | null } {
 		if (fetched.kind === "skip") return { truncated: false, errorCode: null };
+		// A fetch superseded by a newer reservation while it was in flight outside the lock is stale: it must
+		// not regress or clear a cursor the newer fetch advanced. A stale page's due entries are still offered
+		// below (idempotent, `records.has`-filtered); only its cursor/error effects are dropped.
+		const stale = fetched.generation !== this.readBackGeneration;
 		if (fetched.kind === "error") {
+			if (stale) return { truncated: false, errorCode: null };
 			// Restart the next walk from the oldest rather than resuming mid-walk after an interval in which
 			// earlier pages may have changed (rows inserted, acked, or fixed); re-reading them is idempotent.
 			this.readBackCursor = null;
@@ -846,6 +868,7 @@ export class SteeringInbox {
 					return id !== null && !this.records.has(id) && queuedAtMs !== null && nowMs - queuedAtMs >= ttlMs;
 				}),
 			);
+			if (stale) return { truncated: false, errorCode: null };
 			if (!truncated) {
 				this.readBackCursor = null;
 				return { truncated, errorCode: null };
@@ -1143,25 +1166,32 @@ function entryQueuedAtMs(entry: unknown): number | null {
 }
 
 /**
- * The cursor of the last entry in returned order that names a cursor (a well-formed id, a non-negative integer
- * creation time, and a non-negative queue time), or null when no such entry advances past `previous`. It is the
- * last such entry, never the maximum over the page: starting the next page after the maximum would skip rows the
- * sink ordered after this page's last row but before the maximum, which were in neither page. The last-entry
- * cursor can only re-read rows an unordered sink placed earlier in the page, never skip a row beyond it. This
- * relies on the read port's contract (see {@link SteeringHistorySink.readOpenDirectives}) to return entries in
- * `(createdAtMs, directiveId)` order; the last-entry rule keeps the walk skip-free even if a sink breaks it.
+ * The cursor of the last entry in returned order that names a cursor (a well-formed id and a non-negative
+ * integer creation time), or null when no such entry advances past `previous`. Queue time is deliberately
+ * not required: it is not part of the `(createdAtMs, id)` cursor order, so a negative/missing `queuedAtMs`
+ * row (which the restore filter rightly never offers) must still let the walk advance past it instead of
+ * stalling the whole head page. It is the last such entry, never the maximum over the page: starting the
+ * next page after the maximum would skip rows the sink ordered after this page's last row but before the
+ * maximum, which were in neither page. The last-entry cursor can only re-read rows an unordered sink placed
+ * earlier in the page. That holds only for a sink that honoured `previous`: if any cursor-valid entry is
+ * at or before `previous`, the sink demonstrably ignored the cursor, so the gap between `previous` and the
+ * last entry may hide omitted rows — advancing would skip them silently, so null (stall-and-restart,
+ * reported) is returned instead. A sink that returns a purely disjoint page ahead of `previous` with no
+ * re-offered row is indistinguishable from a compliant one; the port contract forbids it.
  */
 function cursorAfter(entries: readonly unknown[], previous: SteeringOpenReadCursor | null): SteeringOpenReadCursor | null {
 	let last: SteeringOpenReadCursor | null = null;
 	for (const entry of entries) {
 		try {
 			const directiveId = wellFormedDirectiveId(entry);
-			if (directiveId === null || entryQueuedAtMs(entry) === null || typeof entry !== "object" || entry === null || !("directive" in entry)) continue;
+			if (directiveId === null || typeof entry !== "object" || entry === null || !("directive" in entry)) continue;
 			const { directive } = entry;
 			if (typeof directive !== "object" || directive === null || !("createdAtMs" in directive)) continue;
 			const { createdAtMs } = directive;
 			if (typeof createdAtMs !== "number" || !Number.isSafeInteger(createdAtMs) || createdAtMs < 0) continue;
-			last = { createdAtMs, directiveId };
+			const cursor = { createdAtMs, directiveId };
+			if (previous !== null && (cursor.createdAtMs < previous.createdAtMs || (cursor.createdAtMs === previous.createdAtMs && cursor.directiveId <= previous.directiveId))) return null;
+			last = cursor;
 		} catch {
 			continue;
 		}
