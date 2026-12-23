@@ -46,6 +46,13 @@ describe("ClickHouse migrations (XFD-64)", () => {
 		expect(migrationProblem([{ id: "0002-dropidx", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX idx_intent`], down: [idxUp] }])).toBeNull();
 		expect(migrationProblem([{ id: "0002-droptab", phase: "contract", up: [`DROP TABLE substrate_inv`], down: [`ALTER TABLE substrate_inv ADD COLUMN x String`] }])).toContain("dropped table must be re-created by the down");
 	});
+	test("a multi-clause ALTER in a contract up or any down is refused, and every clause is checked", () => {
+		const t = RECALL_EVENTS_TABLE;
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DROP COLUMN a, DROP COLUMN b`], down: [`ALTER TABLE ${t} ADD COLUMN a String`] }])).not.toBeNull();
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DROP COLUMN a, DROP COLUMN b`], down: [`ALTER TABLE ${t} ADD COLUMN a String`, `ALTER TABLE ${t} ADD COLUMN b String`] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} DROP COLUMN intent, DROP COLUMN hybrid`] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`, `ALTER TABLE ${t} ADD COLUMN extra String`], down: [`ALTER TABLE ${t} DROP COLUMN intent, DROP COLUMN extra`] }])).toContain("one clause");
+	});
 	test("the runbook an operator applies holds each shipped statement", () => {
 		const runbook = readFileSync(new URL("../../../docs/runbooks/clickhouse-telemetry.md", import.meta.url), "utf8");
 		for (const { id, up, down } of CLICKHOUSE_MIGRATIONS) for (const text of [id, ...up, ...down]) expect(runbook).toContain(text);

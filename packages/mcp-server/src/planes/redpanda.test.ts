@@ -201,6 +201,19 @@ describe("live adapter and start", () => {
 		expect(await port.poll("g", ["fabric-x"], 10, 100)).toEqual([]);
 		expect(creates).toBe(2);
 	});
+	test("a non-JSON 200 or a fetch TypeError on poll replaces the instance", async () => {
+		for (const failRecords of [() => new Response("not json", { status: 200 }), () => { throw new TypeError("fetch failed"); }]) {
+			let creates = 0, failed = false;
+			const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => {
+				if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${creates}` }); }
+				if (url.includes("/records")) { if (!failed) { failed = true; return failRecords(); } return Response.json([]); }
+				return new Response(null, { status: 204 });
+			}) as unknown as typeof fetch);
+			await expect(port.poll("g", ["fabric-x"], 10, 100)).rejects.toThrow();
+			expect(await port.poll("g", ["fabric-x"], 10, 100)).toEqual([]);
+			expect(creates).toBe(2);
+		}
+	});
 	test("a non-2xx response is a port failure", async () => {
 		const port = createRedpandaPort("http://127.0.0.1:8082", (async () => new Response("", { status: 500 })) as unknown as typeof fetch);
 		await expect(port.probe()).rejects.toThrow();
