@@ -16,6 +16,7 @@ import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { CognitionStats } from "../cognition-runtime.ts";
 import type { AnalyticsStats } from "../extra-planes-analytics.ts";
 import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
+import type { LagSources, PlaneLagRow } from "./lag.ts";
 import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 import type { ShowbackRow } from "./governance.ts";
 
@@ -447,6 +448,8 @@ export interface FabricSources {
 	fabricOutbox?(): Promise<OutboxLagReading>;
 	/** The last verified ledger archive period (v1.17 MF5). Absent: no `archive` row is served. */
 	archiveRead?(): Promise<ArchiveRead | null>;
+	/** One lag reader per configured derived plane (XFD-32). Absent, or empty: no `lag` rows are served. */
+	planeLag?(): LagSources;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
 	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. A `null` map reads not gathered, like an absent source: no `planes`/`showback` rows are served. Only a returned map (even `{}`) counts as gathered. */

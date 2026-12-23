@@ -31,6 +31,9 @@ import {
 	type PlaneSample,
 	type RecallPrefetchResult,
 	type ServedTokenTool,
+	type ConsistencySloResult,
+	type PlaneSloResult,
+	evaluateConsistencySlos,
 } from "@substrate/observability";
 import { CORRELATION_ID_PATTERN } from "./loop-event.ts";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
@@ -2245,6 +2248,11 @@ export class Substrate {
 	readonly outboxShedGate = new OutboxShedGate();
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
+	/** XFD-40: mismatch and lag counters per data class, for this process's lifetime. */
+	private readonly consistency = new ConsistencyTally();
+	/** XFD-40: `/slo` must not pay a live Databend/outbox read per request; lag is sampled at most once a minute, single-flight. */
+	private consistencyLagAt = 0;
+	private consistencyLagFlight: Promise<void> | null = null;
 	/** v1.18 phase 120: hybrid recall, rerank, expansion, semantic cache, negative memory, explain. Null with every switch off. */
 	private recallEnhancer: RecallEnhanceRuntime | null = null;
 	/** v1.18 phase 121: bank classification, consolidation, plan hint, calibration, reinforcement. Null with every switch off. */
@@ -4482,6 +4490,7 @@ export class Substrate {
 			const positions = await greptime.eventIdsAfter(cursor, Math.min(options.limit ?? SWEEP_BATCH, SWEEP_BATCH));
 			const ids = positions.map((position) => position.id);
 			const plan = planSweep(ids, await outbox.existing(ids.map((id) => eventDedupeKey(id))));
+			this.consistency.observeRows("event-queue", plan.examined, plan.missing.length);
 			let repaired = 0;
 			let failed = 0;
 			if (plan.missing.length > 0) {
@@ -8619,6 +8628,33 @@ export class Substrate {
 		return { pending: lag.pending, oldestCreatedAt: lag.oldestCreatedAt === null ? null : new Date(lag.oldestCreatedAt).toISOString(), relayDrained: relay.drained };
 	}
 
+	/** XFD-32: one freshness reader per configured derived plane. Databend's is its last finished sync run; the rest answer from memory and the outbox. */
+	private planeLagSources(): LagSources {
+		const databend = this.databendClient;
+		return {
+			...(databend.configured ? { databend: () => warehouseFreshAt(databend) } : {}),
+			...(this.extraPlanes?.lagSources(async () => outboxFreshAt(await this.fabricOutboxLag(), Date.now())) ?? {}),
+		};
+	}
+
+	/** XFD-40: the consistency budgets `GET /slo` serves. Lag is sampled at most once a minute (single-flight, shared across reads), never a live read per request. */
+	async consistencySlos(planes: readonly PlaneSloResult[]): Promise<ConsistencySloResult[]> {
+		if (Date.now() - this.consistencyLagAt >= 60_000) {
+			this.consistencyLagFlight ??= (async () => {
+				try {
+					this.consistency.observeLag(await gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }));
+				} catch {
+					// Report-only read: a failed sampling serves the last counters, never a 500.
+				} finally {
+					this.consistencyLagAt = Date.now();
+					this.consistencyLagFlight = null;
+				}
+			})();
+		}
+		if (this.consistencyLagFlight !== null) await this.consistencyLagFlight;
+		return evaluateConsistencySlos(this.consistency.counts(), planes);
+	}
+
 	/** Records a successful archive verification so the fabric's archiveRead reports it. Called with the verified period and its timestamp. */
 	recordArchiveVerified(period: string, verifiedAt: string): void {
 		this.lastArchiveVerified = { period, verifiedAt };
@@ -8709,6 +8745,9 @@ export class Substrate {
 			const line = { schema: report.schema, generated_at: report.generated_at, clean: report.clean, counts: report.counts, truncated: report.truncated, unchecked_layers: report.unchecked_layers, first: report.first };
 			// Report-only and in memory: the last run's verdict for `/healthz.reconcile`, copied so the report can't be mutated through it.
 			this.reconcileLast = { lastRunAt: report.generated_at, clean: report.clean, counts: { ...report.counts }, truncated: { ...report.truncated }, unchecked_layers: [...report.unchecked_layers] };
+			const drifted = (comparison: string): number => report.findings.filter((finding) => finding.comparison === comparison).length;
+			this.consistency.observeRows("ledger", (report.counts["index.memory_rows"] ?? 0) + (report.counts["index.holds"] ?? 0), drifted("memory") + drifted("lease"));
+			this.consistency.observeRows("cache", report.counts["cache.gen:graph"] ?? 0, drifted("generation"));
 			process.stdout.write(`[substrate] reconcile ${JSON.stringify(line)}\n`);
 		} catch (cause) {
 			process.stderr.write(`[substrate] reconcile: run failed — ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
@@ -16789,6 +16828,7 @@ export class Substrate {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
 			archiveRead: async () => this.lastArchiveVerified,
+			planeLag: () => this.planeLagSources(),
 			...(this.extraPlanes !== null ? { analyticsStats: () => this.extraPlanes?.analytics.stats() ?? null } : {}),
 			...(this.cognition !== null ? { cognitionStats: () => this.cognition?.stats() ?? null } : {}),
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
