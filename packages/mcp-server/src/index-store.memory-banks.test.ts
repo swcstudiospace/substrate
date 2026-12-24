@@ -6,6 +6,7 @@
 import { SQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { IndexStore } from "./index-store.ts";
+import { linkBanks, MAX_EDGES_PER_BANK, type BankPolicy } from "./memory-banks.ts";
 import { defined } from "./test-support.ts";
 
 const PG_URL = process.env.SUBSTRATE_TEST_PG_URL?.trim();
@@ -38,8 +39,9 @@ describeLive("memory banks in the index", () => {
 	test("banks, readers and edges round-trip", async () => {
 		const bank = { bank: `${RUN}-b`, kind: "topic" as const, repo: null, mission: null, readers: ["omp", "muse"], created_by: "omp" };
 		const edge = { from_bank: `${RUN}-a`, to_bank: bank.bank, kind: "informs" as const, weight: 0.5, evidence_ref: null, created_by: "omp", by_operator: false };
-		const write = { create: [bank], check: () => null, updates: [], edge };
+		const write = { create: [bank], updates: [], edge };
 		await index.writeMemoryBankLink(write);
+		// A bank already registered keeps its owner.
 		await index.writeMemoryBankLink({ ...write, create: [{ ...bank, created_by: "muse" }], updates: [{ bank: bank.bank, mission: "m" }] });
 		expect(await index.readMemoryBanks([bank.bank])).toMatchObject([{ ...bank, mission: "m" }]);
 		await index.writeMemoryBankLink({ ...write, updates: [], edge: { ...edge, weight: 0.7, by_operator: true } });
@@ -56,13 +58,26 @@ describeLive("memory banks in the index", () => {
 		expect(await index.listMemoryBankEdges([edge.from_bank, bank.bank], 10)).toMatchObject([{ weight: 0.7 }]);
 	});
 
-	test("a refused link leaves no bank and no edge", async () => {
-		const bank = { bank: `${RUN}-c`, kind: "topic" as const, repo: null, mission: null, readers: ["omp"], created_by: "omp" };
-		const refusal = { ok: false as const, reason: "not-owner" as const, problem: "taken" };
-		const edge = { from_bank: bank.bank, to_bank: `${RUN}-d`, kind: "informs" as const, weight: 1, evidence_ref: null, created_by: "omp", by_operator: false };
-		expect(await index.writeMemoryBankLink({ create: [bank], check: () => refusal, updates: [], edge })).toEqual(refusal);
-		expect(await index.readMemoryBanks([bank.bank])).toEqual([]);
-		expect(await index.memoryBankNeighbours([bank.bank], "omp")).toEqual([]);
-		expect(await raw`select 1 from memory_bank_edges where from_bank = ${bank.bank}`).toHaveLength(0);
+	test("concurrent links never take a bank past its edge limit, and a refused one writes nothing", async () => {
+		const policy: BankPolicy = { mode: "enforce", grants: [], prefix: "sub-", fanout: [] };
+		const operator = { writer: "omp", isOperator: true };
+		const from = `${RUN}-full`;
+		const link = (to_bank: string, weight: number) => linkBanks(index, policy, operator, { from_bank: from, to_bank, kind: "informs", weight });
+		const targets = Array.from({ length: MAX_EDGES_PER_BANK + 8 }, (_, n) => `${RUN}-t${n}`);
+		const replies = await Promise.all(targets.map((to) => link(to, 0.5)));
+		const refused = targets.filter((_, n) => !replies[n]?.ok);
+		expect(refused).toHaveLength(8);
+		expect(replies.filter((reply) => !reply.ok && reply.reason === "edge-limit")).toHaveLength(8);
+		expect(await index.readMemoryBanks(refused)).toEqual([]);
+		expect(await raw`select 1 from memory_bank_edges where from_bank = ${from}`).toHaveLength(MAX_EDGES_PER_BANK);
+		// An edge already there is still updated at the limit.
+		const kept = targets.find((to) => !refused.includes(to));
+		expect((await link(defined(kept, "a linked target"), 0.9)).ok).toBe(true);
+		// Rows that arrived without a link do not widen what one recall reads.
+		for (const to of refused) {
+			await raw`insert into memory_banks (bank, kind, readers, created_by) values (${to}, 'topic', array['omp'], 'omp')`;
+			await raw`insert into memory_bank_edges (from_bank, to_bank, kind, created_by) values (${from}, ${to}, 'informs', 'omp')`;
+		}
+		expect(await index.memoryBankNeighbours([from], "omp")).toHaveLength(MAX_EDGES_PER_BANK);
 	});
 });

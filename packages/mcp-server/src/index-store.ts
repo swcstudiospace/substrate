@@ -28,7 +28,7 @@ import {
 	type SweepStatement,
 } from "./index-sweep.ts";
 import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, type ColumnType } from "./index-archive-spec.ts";
-import type { BankEdgeKind, BankKind, BankNeighbourRow, BankRefusal, MemoryBank, MemoryBankEdge, MemoryBankLinkWrite } from "./memory-banks.ts";
+import { MAX_EDGES_PER_BANK, type BankEdgeKind, type BankKind, type BankNeighbourRow, type MemoryBank, type MemoryBankEdge, type MemoryBankLinkWrite } from "./memory-banks.ts";
 import { grantedToCaller, memoryExpiry, memoryGraphId, needsReverification, type GraphLifetime } from "./memory-policy.ts";
 import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
 import {
@@ -3722,43 +3722,39 @@ export class IndexStore implements MemoryStore {
 		return rows.map(toMemoryBank); // An empty `readers` arrives as `[]`: nobody reads the bank over an edge.
 	}
 
-	async writeMemoryBankLink(write: MemoryBankLinkWrite): Promise<BankRefusal | null> {
-		// Every transaction takes bank rows in name order, so two opposite links cannot deadlock.
-		const rollback = new Error("memory bank link refused");
-		let refusal: BankRefusal | null = null;
-		try {
-			await this.sql.begin(async (tx: SQL) => {
-				for (const bank of [...write.create].sort((a, b) => a.bank.localeCompare(b.bank))) {
-					// An insert that meets a concurrent one waits for its commit, so the read below sees the owner.
-					await tx`
-						insert into memory_banks (bank, kind, repo, mission, readers, created_by)
-						values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, array(select jsonb_array_elements_text(${JSON.stringify(bank.readers)}::text::jsonb)), ${bank.created_by})
-						on conflict (bank) do nothing`;
-				}
-				const { edge } = write;
-				const rows = (await tx`
-					select bank, kind, repo, mission, array_to_json(readers)::text as readers, created_by, created_at
-					from memory_banks where bank in ${tx([edge.from_bank, edge.to_bank])}`) as Array<Record<string, unknown>>;
-				refusal = write.check(new Map(rows.map((row) => [String(row.bank), toMemoryBank(row)])));
-				if (refusal !== null) throw rollback;
-				for (const patch of [...write.updates].sort((a, b) => a.bank.localeCompare(b.bank))) {
-					const readers = patch.readers === undefined ? null : JSON.stringify(patch.readers);
-					await tx`
-						update memory_banks set
-							readers = case when ${readers}::text is null then readers else array(select jsonb_array_elements_text(${readers}::text::jsonb)) end,
-							mission = coalesce(${patch.mission ?? null}::text, mission)
-						where bank = ${patch.bank}`;
-				}
+	async writeMemoryBankLink(write: MemoryBankLinkWrite): Promise<boolean> {
+		const { edge } = write;
+		return this.sql.begin(async (tx: SQL) => {
+			// Links out of one bank take turns, so the count below holds until commit: under READ COMMITTED the statement after
+			// the lock sees what the previous holder wrote. Taken before any row lock, so it cannot close a deadlock cycle.
+			await tx`select pg_advisory_xact_lock(hashtextextended(${`memory-bank-edges:${edge.from_bank}`}::text, 0))`;
+			const [held] = (await tx`
+				select count(*)::int as edges, coalesce(bool_or(to_bank = ${edge.to_bank} and kind = ${edge.kind}), false) as present
+				from memory_bank_edges where from_bank = ${edge.from_bank}`) as Array<{ edges: number; present: boolean }>;
+			if (held !== undefined && !held.present && held.edges >= MAX_EDGES_PER_BANK) return false;
+			// Every transaction takes bank rows in name order, so two opposite links cannot deadlock.
+			for (const bank of [...write.create].sort((a, b) => a.bank.localeCompare(b.bank))) {
 				await tx`
-					insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by, by_operator)
-					values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by}, ${edge.by_operator})
-					on conflict (from_bank, to_bank, kind) do update
-					set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by, by_operator = excluded.by_operator`;
-			});
-		} catch (cause) {
-			if (cause !== rollback) throw cause;
-		}
-		return refusal;
+					insert into memory_banks (bank, kind, repo, mission, readers, created_by)
+					values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, array(select jsonb_array_elements_text(${JSON.stringify(bank.readers)}::text::jsonb)), ${bank.created_by})
+					on conflict (bank) do nothing`;
+			}
+			// Each column is set from the row as it is when locked, never from an earlier read.
+			for (const patch of [...write.updates].sort((a, b) => a.bank.localeCompare(b.bank))) {
+				const readers = patch.readers === undefined ? null : JSON.stringify(patch.readers);
+				await tx`
+					update memory_banks set
+						readers = case when ${readers}::text is null then readers else array(select jsonb_array_elements_text(${readers}::text::jsonb)) end,
+						mission = coalesce(${patch.mission ?? null}::text, mission)
+					where bank = ${patch.bank}`;
+			}
+			await tx`
+				insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by, by_operator)
+				values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by}, ${edge.by_operator})
+				on conflict (from_bank, to_bank, kind) do update
+				set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by, by_operator = excluded.by_operator`;
+			return true;
+		});
 	}
 
 	async listMemoryBanks(reader: string | null, limit: number, after = ""): Promise<MemoryBank[]> {
@@ -3789,8 +3785,9 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
-	 * The outgoing edges of `from` whose registered target bank lists `reader`, heaviest first. No row limit: recall
-	 * filters further (repository grant, operator-only banks), and a cap ahead of that would hide qualifying edges.
+	 * The outgoing edges of `from` whose registered target bank lists `reader`, heaviest first, at most
+	 * {@link MAX_EDGES_PER_BANK} per bank of `from`. No bank is linked past that, so the limit hides no edge a link wrote;
+	 * it bounds the read should rows arrive another way.
 	 */
 	async memoryBankNeighbours(from: readonly string[], reader: string): Promise<BankNeighbourRow[]> {
 		if (from.length === 0) return [];
@@ -3798,7 +3795,8 @@ export class IndexStore implements MemoryStore {
 			select e.from_bank, e.to_bank, e.kind, e.weight::float8 as weight, e.by_operator, b.kind as bank_kind, b.repo, array_to_json(b.readers)::text as readers
 			from memory_bank_edges e join memory_banks b on b.bank = e.to_bank
 			where e.from_bank in ${this.sql([...from])} and (${reader}::text = any(b.readers) or '*' = any(b.readers))
-			order by e.weight desc, e.to_bank`) as Array<Record<string, unknown>>;
+			order by e.weight desc, e.to_bank
+			limit ${MAX_EDGES_PER_BANK * from.length}`) as Array<Record<string, unknown>>;
 		return rows.map((row) => ({
 			from_bank: String(row.from_bank),
 			to_bank: String(row.to_bank),

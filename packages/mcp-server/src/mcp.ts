@@ -1055,7 +1055,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			description:
 				"Record a directed edge between memory banks (sub-<surface>, sub-repo-<owner>--<name>, sub-topic-<slug>): under " +
 				"HINDSIGHT_BANK_TOPOLOGY=enforce a recall that reads `from_bank` also reads `to_bank`, one hop, when `to_bank` lists the caller " +
-				"as a reader. Only the owner of `from_bank` may link from it, and only a bank's owner sets its readers. Needs a memory write " +
+				"as a reader. Only the owner of `from_bank` may link from it, and only a bank's owner sets its readers; only an operator registers " +
+				"a repo or topic bank, and a bank has at most 32 links out. Needs a memory write " +
 				"grant; refused `bank-topology-disabled` while the flag is off. A refusal writes nothing.",
 			inputSchema: {
 				from_bank: z.string().max(MAX_BANK_NAME),

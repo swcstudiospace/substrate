@@ -20,22 +20,15 @@ class Store implements MemoryBankStore {
 	async readMemoryBanks(names: readonly string[]) {
 		return names.flatMap((name) => this.banks.get(name) ?? []);
 	}
-	/** A registration that lands between `linkBanks` reading the banks and writing them. */
-	concurrent?: MemoryBank;
 	async writeMemoryBankLink(write: MemoryBankLinkWrite) {
-		if (this.concurrent !== undefined) this.banks.set(this.concurrent.bank, this.concurrent);
-		const next = new Map(this.banks);
-		for (const bank of write.create) if (!next.has(bank.bank)) next.set(bank.bank, { ...bank, created_at: "" });
-		const refusal = write.check(next);
-		if (refusal !== null) return refusal;
+		for (const bank of write.create) if (!this.banks.has(bank.bank)) this.banks.set(bank.bank, { ...bank, created_at: "" });
 		for (const { bank: name, ...patch } of write.updates) {
-			const bank = next.get(name);
-			if (bank !== undefined) next.set(name, { ...bank, ...patch });
+			const bank = this.banks.get(name);
+			if (bank !== undefined) this.banks.set(name, { ...bank, ...patch });
 		}
-		for (const [name, bank] of next) this.banks.set(name, bank);
 		const { edge } = write;
 		this.edges.set(`${edge.from_bank} ${edge.to_bank} ${edge.kind}`, { ...edge, created_at: "" });
-		return null;
+		return true;
 	}
 	async listMemoryBanks(reader: string | null, limit: number, after = "") {
 		return [...this.banks.values()]
@@ -57,6 +50,8 @@ class Store implements MemoryBankStore {
 const POLICY: BankPolicy = { mode: "enforce", grants: [], prefix: "sub-", fanout: [] };
 const OMP = { writer: "omp", isOperator: false };
 const MUSE = { writer: "muse", isOperator: false };
+/** An operator acting as omp: the repo and topic banks it registers are omp's. */
+const ADMIN = { writer: "omp", isOperator: true };
 
 const link = (store: Store, caller: typeof OMP, input: Omit<BankLinkInput, "kind"> & { kind?: BankLinkInput["kind"] }) =>
 	linkBanks(store, POLICY, caller, { kind: "informs", ...input });
@@ -126,7 +121,7 @@ describe("linkBanks", () => {
 
 	test("only the owner links from a bank or sets its readers", async () => {
 		const store = new Store();
-		expect((await link(store, OMP, { from_bank: "sub-topic-a", to_bank: "sub-topic-b" })).ok).toBe(true);
+		expect((await link(store, ADMIN, { from_bank: "sub-topic-a", to_bank: "sub-topic-b" })).ok).toBe(true);
 		for (const input of [
 			{ from_bank: "sub-omp", to_bank: "sub-topic-c" },
 			{ from_bank: "sub-topic-a", to_bank: "sub-topic-c" },
@@ -150,14 +145,20 @@ describe("linkBanks", () => {
 		expect(reply).toMatchObject({ ok: false, reason: "repo-not-granted" });
 	});
 
-	test("losing a first registration refuses the link and writes nothing", async () => {
-		const taken: MemoryBank = { bank: "sub-topic-b", kind: "topic", repo: null, mission: null, readers: ["muse"], created_by: "muse", created_at: "" };
+	test("only an operator registers a repo or topic bank", async () => {
 		const store = new Store();
-		store.concurrent = taken;
-		const reply = await link(store, OMP, { from_bank: "sub-topic-a", to_bank: "sub-topic-b", from_readers: ["*"], to_readers: ["omp"] });
-		expect(reply).toMatchObject({ ok: false, reason: "not-owner" });
-		expect([...store.banks.values()]).toEqual([taken]);
-		expect(store.edges.size).toBe(0);
+		for (const input of [
+			{ from_bank: "sub-topic-releases", to_bank: "sub-omp" },
+			{ from_bank: "sub-repo-acme--web", to_bank: "sub-omp" },
+			{ from_bank: "sub-omp", to_bank: "sub-topic-releases", to_readers: ["*"] },
+			{ from_bank: "sub-omp", to_bank: "sub-repo-acme--web", mission: "mine" },
+		]) {
+			expect(await link(store, OMP, input)).toMatchObject({ ok: false, reason: "not-owner" });
+		}
+		expect(store.banks.size + store.edges.size).toBe(0);
+		// A link to the unregistered name is stored, and still claims nothing.
+		expect((await link(store, OMP, { from_bank: "sub-omp", to_bank: "sub-topic-releases" })).ok).toBe(true);
+		expect(store.banks.has("sub-topic-releases")).toBe(false);
 	});
 
 	test("only an operator links from, or sets the readers of, a bank every recall reads", async () => {
@@ -176,8 +177,8 @@ describe("linkBanks", () => {
 
 	test("list shows a non-operator only the banks it owns or may read, and the edges between them", async () => {
 		const store = new Store();
-		await link(store, OMP, { from_bank: "sub-omp", to_bank: "sub-topic-private" });
-		await link(store, OMP, { from_bank: "sub-omp", to_bank: "sub-topic-shared", to_readers: ["omp", "muse"] });
+		await link(store, ADMIN, { from_bank: "sub-omp", to_bank: "sub-topic-private" });
+		await link(store, ADMIN, { from_bank: "sub-omp", to_bank: "sub-topic-shared", to_readers: ["omp", "muse"] });
 		const seen = await listTopology(store, POLICY, MUSE);
 		expect(seen.ok && seen.banks.map((bank) => bank.bank)).toEqual(["sub-topic-shared"]);
 		expect(seen.ok && seen.edges).toEqual([]);
@@ -215,8 +216,9 @@ describe("topology bounds and claims", () => {
 
 	test("an edge written before a bank entered the fan-out is followed only if an operator wrote it", async () => {
 		const store = new Store();
-		await link(store, OMP, { from_bank: "sub-topic-shared", to_bank: "sub-topic-planted", to_readers: ["*"] });
-		await linkBanks(store, POLICY, { ...MUSE, isOperator: true }, { from_bank: "sub-topic-shared", to_bank: "sub-topic-vetted", kind: "informs", to_readers: ["*"] });
+		await link(store, ADMIN, { from_bank: "sub-topic-shared", to_bank: "sub-topic-vetted", to_readers: ["*"] });
+		await link(store, ADMIN, { from_bank: "sub-omp", to_bank: "sub-topic-planted", to_readers: ["*"] });
+		await link(store, OMP, { from_bank: "sub-topic-shared", to_bank: "sub-topic-planted" });
 		const fake = fakeWith(["sub-topic-shared", "sub-topic-planted", "sub-topic-vetted"]);
 		const reply = await recallMemories(
 			{ config: { url: "http://hindsight.test", apiKey: "k", bankPrefix: "sub-" }, banks: ["sub-topic-shared"], fetchImpl: fake.fetch, topology: { mode: "enforce", neighbours: store.neighbours } },
@@ -226,9 +228,9 @@ describe("topology bounds and claims", () => {
 		expect(banksOf(reply)).toEqual(["sub-topic-shared", "sub-topic-vetted"]);
 	});
 
-	test("an operator closes a squatted bank to edges; a token without a surface cannot", async () => {
+	test("an operator closes a bank to edges; a token without a surface cannot", async () => {
 		const store = new Store();
-		await link(store, OMP, { from_bank: "sub-topic-a", to_bank: "sub-topic-b", to_readers: ["*"] });
+		await link(store, ADMIN, { from_bank: "sub-topic-a", to_bank: "sub-topic-b", to_readers: ["*"] });
 		const close = { from_bank: "sub-muse", to_bank: "sub-topic-b", kind: "informs" as const, to_readers: [] };
 		expect(await linkBanks(store, POLICY, { writer: "unknown", isOperator: true }, close)).toMatchObject({ ok: false, reason: "not-granted" });
 		expect((await linkBanks(store, POLICY, { ...MUSE, isOperator: true }, close)).ok).toBe(true);
@@ -262,7 +264,7 @@ describe("topology bounds and claims", () => {
 describe("recall along bank edges", () => {
 	async function linked(): Promise<{ store: Store; fake: HindsightFake }> {
 		const store = new Store();
-		await link(store, OMP, { from_bank: "sub-omp", to_bank: "sub-topic-a", kind: "depends_on" });
+		await link(store, ADMIN, { from_bank: "sub-omp", to_bank: "sub-topic-a", kind: "depends_on" });
 		return { store, fake: fakeWith(["sub-omp", "sub-topic-a"]) };
 	}
 
@@ -289,26 +291,26 @@ describe("recall along bank edges", () => {
 	test("enforce adds a bank only for a listed reader", async () => {
 		const store = new Store();
 		await link(store, MUSE, { from_bank: "sub-muse", to_bank: "sub-omp" });
-		await link(store, OMP, { from_bank: "sub-topic-a", to_bank: "sub-omp" });
+		await link(store, ADMIN, { from_bank: "sub-topic-a", to_bank: "sub-omp" });
 		const fake = fakeWith(["sub-muse", "sub-omp"]);
 		const topology = { mode: "enforce" as const, neighbours: store.neighbours };
 		expect(banksOf(await recall(fake, "muse", topology))).toEqual(["sub-muse"]);
-		await link(store, OMP, { from_bank: "sub-topic-a", to_bank: "sub-omp", to_readers: ["muse"] });
+		await link(store, ADMIN, { from_bank: "sub-topic-a", to_bank: "sub-omp", to_readers: ["muse"] });
 		expect(banksOf(await recall(fake, "muse", topology))).toEqual(["sub-muse", "sub-omp"]);
 	});
 
 	test("enforce adds at most 4 banks, heaviest first, one hop", async () => {
 		const store = new Store();
 		const names = [1, 2, 3, 4, 5].map((n) => `sub-topic-t${n}`);
-		for (const [index, to_bank] of names.entries()) await link(store, OMP, { from_bank: "sub-omp", to_bank, weight: (index + 1) / 10 });
-		await link(store, OMP, { from_bank: "sub-topic-t5", to_bank: "sub-topic-far" });
+		for (const [index, to_bank] of names.entries()) await link(store, ADMIN, { from_bank: "sub-omp", to_bank, weight: (index + 1) / 10 });
+		await link(store, ADMIN, { from_bank: "sub-topic-t5", to_bank: "sub-topic-far" });
 		const reply = await recall(fakeWith(["sub-omp", ...names, "sub-topic-far"]), "omp", { mode: "enforce", neighbours: store.neighbours });
 		expect(banksOf(reply)).toEqual(["sub-omp", "sub-topic-t2", "sub-topic-t3", "sub-topic-t4", "sub-topic-t5"]);
 	});
 
 	test("a guest surface gets no neighbour bank even when readers allow everyone", async () => {
 		const store = new Store();
-		await link(store, OMP, { from_bank: "sub-topic-a", to_bank: "sub-topic-b", to_readers: ["*"] });
+		await link(store, ADMIN, { from_bank: "sub-topic-a", to_bank: "sub-topic-b", to_readers: ["*"] });
 		const fake = fakeWith(["sub-topic-a", "sub-topic-b"]);
 		const reply = await recallMemories(
 			{ config: { url: "http://hindsight.test", apiKey: "k", bankPrefix: "sub-" }, banks: ["sub-topic-a"], fetchImpl: fake.fetch, topology: { mode: "enforce", neighbours: store.neighbours } },
