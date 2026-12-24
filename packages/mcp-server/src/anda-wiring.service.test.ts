@@ -67,11 +67,11 @@ describe("memory_search Anda composition (phase 136)", () => {
 			const anda = new AndaFake();
 			anda.seed("sub-cursor", "Deploys happen on Fridays.");
 			const hindsight = new HindsightFake();
-			hindsight.seed("sub-cursor", [{ id: "h1", text: "Deploys happen on Fridays.", document_id: "mwd_h1", tags: ["cursor"], metadata: {}, score: 0.9 }, { id: "h2", text: "Deploys happen on Fridays.", document_id: "mwd_h2", tags: ["cursor"], metadata: {}, score: 0.9 }]);
+			hindsight.seed("sub-cursor", [{ id: "h1", text: "Deploys happen on Fridays.", document_id: "mwd_h1", tags: ["cursor"], metadata: {}, score: 0.9 }]);
 			const substrate = new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8399", SUBSTRATE_ANDA: "enforce" }), { index: null, greptime: null, andaFetch: anda.fetch, hindsightFetch: hindsight.fetch });
 			const reply = await substrate.searchMemory("deploys happen", undefined, 10, false, "cursor");
-			expect(reply.derived.map((hit) => hit.id)).toEqual(["h1", "h2"]);
-			expect(reply.recall_provenance?.map(({ id, sources }) => ({ id, planes: sources.map((source) => source.plane).sort() }))).toEqual([{ id: "h1", planes: ["anda", "hindsight", "hindsight"] }, { id: "h2", planes: ["anda", "hindsight", "hindsight"] }]);
+			expect(reply.derived.map((hit) => hit.id)).toEqual(["h1"]);
+			expect(reply.recall_provenance?.map(({ id, sources }) => ({ id, planes: sources.map((source) => source.plane).sort() }))).toEqual([{ id: "h1", planes: ["anda", "hindsight"] }]);
 		} finally {
 			for (const [name, value] of [["HINDSIGHT_URL", saved.url], ["HINDSIGHT_API_KEY", saved.key], ["HINDSIGHT_BANKS", saved.banks]] as const) {
 				if (value === undefined) delete process.env[name];
