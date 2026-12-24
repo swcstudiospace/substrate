@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { AndaFake } from "./anda-fake.ts";
+import { loadConfig } from "./config.ts";
+import { Substrate } from "./service.ts";
 import {
 	evaluateGoldenRecall,
 	GOLDEN_RECALL_FIXTURES,
@@ -238,5 +241,18 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		const port = portServing(() => ["noise-1", "noise-2", "noise-3", "noise-4", "noise-5", "idx-deploy-freeze"]);
 		const report = await evaluateGoldenRecall(port, {}, FIXTURES, 5);
 		expect(report.perPlane.find((tally) => tally.plane === "index")?.hits).toBe(0);
+	});
+});
+
+describe("the eval over the substrate's plane ports (XFD-79)", () => {
+	test("asks the Nexus through the canary port, reports a drop below baseline, and skips the planes with no port", async () => {
+		const anda = new AndaFake();
+		anda.seed("sub-cursor", "Deploys happen on Fridays.");
+		const substrate = new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8399", SUBSTRATE_ANDA: "shadow" }), { index: null, greptime: null, andaFetch: anda.fetch });
+		const report = await substrate.goldenRecallEval([{ query: "deploys happen", expected: { anda: ["no-such-concept"], index: ["i-1"], greptime: ["g-1"] } }], { anda: 1 }, "cursor");
+		expect(anda.requests.some((request) => request.path === "/kip")).toBe(true);
+		expect(report.perPlane.find((tally) => tally.plane === "anda")).toMatchObject({ queries: 1, expected: 1, hits: 0 });
+		expect(report.findings.map((finding) => finding.plane)).toEqual(["anda"]);
+		expect(report.skippedPlanes).toEqual(["index", "greptime"]);
 	});
 });

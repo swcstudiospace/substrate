@@ -298,6 +298,7 @@ import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
 import { CANARY_INTERVAL_MS, CANARY_PLANE_DEADLINE_MS, andaPlanePort, type GoldenCanaryOutcome, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
 import { loadGoldenSet } from "./canary-golden-set.ts";
 import { type CanaryPlane, type CanaryPlanePort, startCanaryTimer } from "./canary-golden.ts";
+import { evaluateGoldenRecall, type GoldenEvalReport, type GoldenPlane, type GoldenRecallFixture } from "./golden-recall-eval.ts";
 import { type LessonDeps, type LessonsMode, writeLaneLesson } from "./lessons.ts";
 // phase-113c:begin
 import { runContradictionPass } from "./memory-contradiction.ts";
@@ -6925,6 +6926,19 @@ export class Substrate {
 						  return outcome.chunks;
 					  }),
 		};
+	}
+
+	/**
+	 * XFD-79: the golden-question eval over the canary's plane ports. The index and greptime legs have no port and are
+	 * reported as skipped. Report-only: a regression is a finding, never an error.
+	 */
+	goldenRecallEval(fixtures: readonly GoldenRecallFixture[], baseline: Readonly<Partial<Record<GoldenPlane, number>>>, surface: string | null): Promise<GoldenEvalReport> {
+		const planes = this.canaryPlanes(surface);
+		const topIds = async (plane: GoldenPlane, query: string, k: number): Promise<readonly string[]> => {
+			if (plane === "index" || plane === "greptime") throw new Error(`golden recall: no port for ${plane}`);
+			return planes[plane].topIds(query, k);
+		};
+		return evaluateGoldenRecall({ topIds }, baseline, fixtures);
 	}
 
 	/** Arms the nightly canary when the flag is on and a golden-set file is configured. The timer is unref'd and a tick never overlaps a run. */
