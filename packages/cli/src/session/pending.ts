@@ -432,18 +432,19 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 	let stopped = false;
 	for (const queued of listing.items) {
 		let item = queued;
+		let heldOriginal: PendingRollback | undefined;
+		if (stopped) {
+			outcome.skipped++;
+			continue;
+		}
 		if (item.kind === "rollback" && item.held !== undefined) {
 			if (params.resumeHeld !== true) {
 				outcome.held.push({ id: item.id, reason: item.held });
 				continue;
 			}
-			// Every path below that keeps the record rewrites it from `item`, so the hold ends once it is sent.
+			heldOriginal = item;
 			const { held: _held, ...resumed } = item;
 			item = { ...resumed, plane_retries: 0 };
-		}
-		if (stopped) {
-			outcome.skipped++;
-			continue;
 		}
 		if (item.kind === "rollback" && item.restoring === true) {
 			// Its restore has not finished (or crashed): telling the ledger now could record a rollback the files never took.
@@ -518,6 +519,11 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 						...(held === undefined ? {} : { held }),
 					});
 				} catch {
+					if (heldOriginal !== undefined) {
+						outcome.held.push({ id: item.id, reason: heldOriginal.held as string });
+						outcome.warnings.push(`plane-pending bookkeeping for rollback ${item.id} could not be persisted; the record remains held`);
+						continue;
+					}
 					// Bookkeeping only: the record is intact and the next sync sends the commit again.
 				}
 				if (held !== undefined) {
@@ -535,7 +541,7 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 			outcome.delivered.push({ kind: item.kind, id: item.id, event_id: eventId });
 			continue;
 		}
-		noteAttempt(dir, item, failure);
+		noteAttempt(dir, heldOriginal ?? item, failure);
 		outcome.failed.push({ kind: item.kind, id: item.id, code: failure.code, message: failure.message, retryable: failure.retryable });
 		if (isUnreachable(failure)) stopped = true;
 	}

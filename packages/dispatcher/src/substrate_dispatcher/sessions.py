@@ -147,7 +147,11 @@ def _valid_vm_record(record: object) -> bool:
     claim_session = record.get("claim_session")
     if claim_session is not None and not isinstance(claim_session, str):
         return False
-    if not isinstance(record.get("held", ""), str):
+    held = record.get("held")
+    if held is not None and not (isinstance(held, str) and held):
+        return False
+    next_probe = record.get("next_probe_at")
+    if next_probe is not None and not isinstance(next_probe, (int, float)):
         return False
     prior = record.get("prior_claim_sessions", [])
     return isinstance(prior, list) and all(isinstance(sid, str) for sid in prior)
@@ -275,7 +279,10 @@ class SessionRegistry:
             self._log("vm_tasks.json corrupt; starting with no VM task records")
             return
         for record in records.values():
-            self._vm_tasks[_vm_key(record["graph_id"], record["node_id"])] = record
+            key = _vm_key(record["graph_id"], record["node_id"])
+            self._vm_tasks[key] = record
+            if record.get("next_probe_at") is not None:
+                self._vm_next_probe[key] = float(record["next_probe_at"])
 
     def _save_vm_tasks(self) -> None:
         """Atomically persist the VM task records (0600); a failed save can leave a stale record."""
@@ -416,10 +423,12 @@ class SessionRegistry:
             issue_id, graph_id, node_id = record["issue_id"], record["graph_id"], record["node_id"]
             if key in live_keys or issue_id in self._sessions:
                 continue
-            if len(self._sessions) >= self.max_sessions:
+            if "held" in record:
+                if now < self._vm_next_probe.get(key, now):
+                    continue
+                # Held records take no slot: probe even at capacity; conversion below checks slots.
+            elif len(self._sessions) >= self.max_sessions:
                 return
-            if "held" in record and now < self._vm_next_probe.get(key, now):
-                continue
             try:
                 status = self._host.status(graph_id, node_id)
             except HostRefused:
@@ -435,9 +444,21 @@ class SessionRegistry:
                     )
                     self._put_vm_record(record)
                 self._vm_next_probe[key] = now + HELD_PROBE_INTERVAL_S
+                record["next_probe_at"] = self._vm_next_probe[key]
+                if self._vm_tasks_path is not None:
+                    self._put_vm_record(record)
                 continue
             self._vm_failures.pop(key, None)
             self._vm_next_probe.pop(key, None)
+            if status is None and "held" in record and now - record["started_at"] < PENDING_GRACE_S:
+                held_reason = record["held"]
+                self._vm_next_probe[key] = now + HELD_PROBE_INTERVAL_S
+                record["next_probe_at"] = self._vm_next_probe[key]
+                if self._vm_tasks_path is not None:
+                    self._put_vm_record(record)
+                self._log(f"{record['identifier']}: substrate-host answered for held VM task {graph_id}/{node_id} but has no task yet; keeping it held ({held_reason})")
+                continue
+            record.pop("next_probe_at", None)
             if record.pop("held", None) is not None:
                 self._log(f"{record['identifier']}: substrate-host answered for held VM task {graph_id}/{node_id}")
                 self._put_vm_record(record)
@@ -453,6 +474,12 @@ class SessionRegistry:
                     f"{graph_id}/{node_id}; dropping its record"
                 )
                 self._forget_vm_task(issue_id)
+                continue
+            if len(self._sessions) >= self.max_sessions:
+                self._vm_next_probe[key] = now + HELD_PROBE_INTERVAL_S
+                record["next_probe_at"] = self._vm_next_probe[key]
+                if self._vm_tasks_path is not None:
+                    self._put_vm_record(record)
                 continue
             # launch_state stays None: the node's state at launch was never recorded.
             self._sessions[issue_id] = Session(
