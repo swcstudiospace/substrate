@@ -9,6 +9,7 @@ import {
 	exportRecallProvenance,
 	recallContentHash,
 	recallRefsOfHits,
+	type ProvenanceableHit,
 	withAsOfProvenanceExport,
 	withProvenanceExport,
 	RECALL_PROVENANCE_MAX_SOURCES,
@@ -54,14 +55,14 @@ describe("XFD-80 provenance export for memory answers", () => {
 	test("F-3: a hit missing bank maps to an invalid source (never a default plane); an index-plane hit exports as index", () => {
 		for (const noBank of [{ id: "i1", text: "index text" }, { bank: undefined, id: "i1", text: "index text" }, { bank: "", id: "i1", text: "index text" }]) {
 			expect(exportRecallProvenance(recallRefsOfHits([noBank] as never))).toMatchObject({ ok: false, reason: "invalid" });
-			expect(withProvenanceExport({ results: [noBank] as never }, true).provenance_export).toMatchObject({ ok: false, reason: "invalid" });
+			expect(withProvenanceExport({ results: [noBank] as unknown as ProvenanceableHit[] }, true).provenance_export).toMatchObject({ ok: false, reason: "invalid" });
 		}
 		expect(withProvenanceExport({ results: [{ bank: "index", id: "e1", text: "index text" }] }, true).provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1" }] });
 		// F-1: withProvenanceExport routes an answered as-of reply by shape to the items export.
-		const routed = withProvenanceExport({ state: "answered", items: [{ plane: "index", id: "e1", text: "then text" }] } as never, true);
+		const routed = withProvenanceExport({ state: "answered", items: [{ plane: "index", id: "e1", text: "then text" }] } as unknown as { results: ProvenanceableHit[] }, true);
 		expect(routed.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1" }] });
 		// F-3: an answered shape with a stray results array still routes by state to items; a refusal carrying items/results is never augmented.
-		const stray = withProvenanceExport({ state: "answered", items: [{ plane: "index", id: "e1", text: "then text" }], results: [{ bank: "hindsight", id: "x1", text: "stray" }] } as never, true);
+		const stray = withProvenanceExport({ state: "answered", items: [{ plane: "index", id: "e1", text: "then text" }], results: [{ bank: "hindsight", id: "x1", text: "stray" }] } as unknown as { results: ProvenanceableHit[] }, true);
 		expect(stray.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1" }] });
 		for (const refusal of [{ state: "refused", reason: "chain-broken", items: [{ plane: "index", id: "e1", text: "then text" }] }, { state: "rejected", reason: "as-of-disabled" }, { state: "unavailable", reason: "down", results: [] }]) {
 			expect(withProvenanceExport(refusal as never, true)).not.toHaveProperty("provenance_export");
@@ -215,7 +216,7 @@ describe("memory_recall export_provenance (XFD-80)", () => {
 			expect(exported.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "sub-cursor", id: "h1", hash: recallContentHash("fence the lease") }] });
 			// F-1: a refused as-of (flag off here) is an error status, never 200, and gains no provenance_export; a non-string as_of is refused the same way instead of falling through to live recall.
 			for (const body of [{ query: "lease", as_of: "2026-01-01T00:00:00Z", export_provenance: true }, { query: "lease", as_of: 123 }]) {
-				const resp = await fetch(url, { method: "POST", headers: { authorization: "Bearer [REDACTED]", "content-type": "application/json" }, body: JSON.stringify(body) });
+				const resp = await fetch(url, { method: "POST", headers: { authorization: "Bearer tok-cursor", "content-type": "application/json" }, body: JSON.stringify(body) });
 				expect(resp.status).toBe(400);
 				const refused = (await resp.json()) as Record<string, unknown>;
 				expect(refused).toMatchObject({ state: "rejected" });

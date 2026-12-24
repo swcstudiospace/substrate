@@ -261,6 +261,6 @@ describe("the eval over the substrate's plane ports (XFD-79)", () => {
 		expect(anda.requests.some((request) => request.method === "POST" && request.path === "/kip")).toBe(true);
 		expect(hitReport.perPlane.find((tally) => tally.plane === "anda")).toMatchObject({ queries: 1, expected: 1, hits: 1 });
 		expect(hitReport.findings).toEqual([]);
-		expect(hitReport.skippedPlanes).toEqual(["index", "greptime"]);
+		expect(hitReport.skippedPlanes).toEqual([]);
 	});
 });

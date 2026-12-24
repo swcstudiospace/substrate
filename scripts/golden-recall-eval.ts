@@ -16,7 +16,7 @@ import { loadConfig } from "../packages/mcp-server/src/config.ts";
 import { GOLDEN_PLANES, type GoldenPlane, type GoldenRecallFixture } from "../packages/mcp-server/src/golden-recall-eval.ts";
 import { Substrate } from "../packages/mcp-server/src/service.ts";
 
-const usage = (problem: string): never => {
+const usage: (problem: string) => never = (problem) => {
 	console.error(`golden-recall-eval: ${problem}\nusage: bun scripts/golden-recall-eval.ts --twin --fixtures <file.json> [--baseline <file.json>] [--surface <surface>]`);
 	process.exit(2);
 };

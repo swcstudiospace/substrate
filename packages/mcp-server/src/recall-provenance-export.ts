@@ -147,7 +147,7 @@ export function withProvenanceExport<R extends { results: readonly Provenanceabl
 	// Guard on success only: a reply carrying a state is an as-of reply, and only an answered one is augmented — a refusal (rejected/refused/unavailable) passes through unchanged, even if it happens to carry items or results.
 	if ("state" in candidate) {
 		if (candidate.state !== "answered") return reply;
-		return withAsOfProvenanceExport(reply as unknown as { items: readonly AsOfProvenanceableItem[] }, wanted) as R & { provenance_export?: RecallProvenanceExport };
+		return withAsOfProvenanceExport(reply as unknown as { items: readonly AsOfProvenanceableItem[] }, wanted) as unknown as R & { provenance_export?: RecallProvenanceExport };
 	}
 	// Live replies carry no state: only a results array is a success to augment; anything else is left unchanged rather than gaining a synthetic export on an error reply.
 	if (!Array.isArray(candidate.results)) return reply;
