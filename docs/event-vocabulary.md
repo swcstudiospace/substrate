@@ -530,6 +530,15 @@ All four are reserved (`RESERVED_NOTE_ACTIONS`): only the service writes them fo
 - `room.wake` (kind `note`): notices queued for a post's recipients. Payload: `action`, `to`, `sessions`, `directive_ids` and, when some were not queued, `refused`.
 - `room.message` (kind `note`): one message a read took from a thread, once, on the chain `room-msg:<thread id>`. Payload: `action`, `graph_id`, `thread_id`, `message_id`, `from`, `to`, `sent_at`. Nothing of the text.
 
+## Huddles (v1.20, behind `SUBSTRATE_HUDDLE`)
+
+All four are reserved. They are service notes on the chain `huddle:<graph_id>` and hold no words. See [delta-rooms.md](delta-rooms.md#huddles).
+
+- `huddle.opened` (kind `note`): `huddle_id`, `graph_id`, `opened_by`, `participants`, `opened_at`, `deadline_at`, `max_turns`.
+- `huddle.turn` (kind `note`): `huddle_id`, `turn`, `by`.
+- `huddle.held` (kind `note`): `huddle_id`, `reason` (`deadline` or `turn-limit`).
+- `huddle.closed` (kind `note`): `huddle_id`, `closed_by`, `closed_at`.
+
 ## Agent message receipts (Substrate 40 F11, SPE-51524)
 
 An agent-to-agent message (`steering_message`, behind `SUBSTRATE_STEERING_MESSAGING`) is a steering directive; its receipts are three notes on the message's own session chain, `steering-msg:<directive id>`, so each message's trail verifies as its own chain. No new `EVENT_KIND`. All three are reserved (`RESERVED_NOTE_ACTIONS`): a sender relies on them, so `events_emit` and `POST /events` refuse them and only the service writes them.

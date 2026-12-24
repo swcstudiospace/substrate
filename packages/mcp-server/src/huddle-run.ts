@@ -1,0 +1,167 @@
+/**
+ * Running a huddle (v1.20 HC-31 to HC-33) over ports: the task's huddle notes, delivery through the task's room, and memory. The service supplies the
+ * ports and has already decided that the caller may use the room.
+ *
+ * One move per task at a time (HC-32): a second turn waits for the first to be noted and delivered, so turns never overtake each other. A move is
+ * noted before anything is sent, so a failure can only waste a turn, never add one.
+ */
+import { randomBytes } from "node:crypto";
+import {
+	foldHuddle,
+	HUDDLE_CLOSED_ACTION,
+	HUDDLE_HELD_ACTION,
+	HUDDLE_OPENED_ACTION,
+	HUDDLE_TURN_ACTION,
+	type Huddle,
+	type HuddleNote,
+	huddleAsOf,
+	huddleDue,
+} from "./huddle.ts";
+
+export interface HuddleReply {
+	status: number;
+	body: Record<string, unknown>;
+}
+
+export interface HuddlePorts {
+	/** The task's huddle notes, or null when the ledger cannot say. */
+	notes(graphId: string): Promise<HuddleNote[] | null>;
+	/** Appends one note and answers its event id, or null when it was not stored. */
+	note(graphId: string, summary: string, payload: Record<string, unknown>): Promise<string | null>;
+	/** Sends `words` through the room as `from`, to one inbox or to the room, noticing only `wake`. */
+	post(graphId: string, from: string, to: string | null, words: string, wake: readonly string[]): Promise<HuddleReply>;
+	/** The room's thread id, or null when Delta cannot say. */
+	thread(graphId: string, surface: string): Promise<string | null>;
+	/** Keeps the summary as task memory and answers what became of it. */
+	remember(graphId: string, surface: string, huddleId: string, summary: string, sourceEvent: string): Promise<string>;
+}
+
+const refuse = (status: number, error: string, problem: string, more: Record<string, unknown> = {}): HuddleReply => ({ status, body: { ok: false, error, problem, ...more } });
+const unreadable = () => refuse(503, "huddle-unreadable", "the ledger could not say what the task's huddle is, so nothing was changed");
+const unrecorded = () => refuse(503, "huddle-unrecorded", "the ledger did not store the move, so it was not made");
+
+export class HuddleRunner {
+	private readonly lanes = new Map<string, Promise<unknown>>();
+
+	constructor(
+		private readonly ports: HuddlePorts,
+		private readonly now: () => number = Date.now,
+		private readonly newId: () => string = () => `hd-${randomBytes(4).toString("hex")}`,
+	) {}
+
+	private lane<T>(graphId: string, work: () => Promise<T>): Promise<T> {
+		const result = (this.lanes.get(graphId) ?? Promise.resolve()).then(work);
+		const settled = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		this.lanes.set(graphId, settled);
+		void settled.then(() => {
+			if (this.lanes.get(graphId) === settled) this.lanes.delete(graphId);
+		});
+		return result;
+	}
+
+	private async current(graphId: string): Promise<{ huddle: Huddle | null } | null> {
+		const notes = await this.ports.notes(graphId);
+		return notes === null ? null : { huddle: foldHuddle(notes) };
+	}
+
+	/** The named huddle for `surface`, or why it cannot be moved. */
+	private async mine(graphId: string, huddleId: string, surface: string): Promise<{ huddle: Huddle } | HuddleReply> {
+		const read = await this.current(graphId);
+		if (read === null) return unreadable();
+		const { huddle } = read;
+		if (huddle === null || huddle.huddle_id !== huddleId) return refuse(404, "huddle-unknown", "that is not the task's current huddle");
+		if (!huddle.participants.includes(surface)) return refuse(403, "huddle-not-participant", "this surface is not in the huddle");
+		if (huddle.state === "landed") return refuse(409, "huddle-closed", "the huddle is closed");
+		return { huddle };
+	}
+
+	/** Notes that a huddle reached a limit. The huddle reads as held either way, so a note the ledger refuses is left for the next move. */
+	private async hold(huddle: Huddle, reason: "deadline" | "turn-limit"): Promise<void> {
+		await this.ports.note(huddle.graph_id, `huddle ${huddle.huddle_id}: held, ${reason}`, { action: HUDDLE_HELD_ACTION, huddle_id: huddle.huddle_id, reason }).catch(() => null);
+	}
+
+	open(input: { graphId: string; surface: string; question: string; participants: readonly string[]; minutes: number; turns: number }): Promise<HuddleReply> {
+		const { graphId, surface, question, participants, minutes, turns } = input;
+		return this.lane(graphId, async () => {
+			const read = await this.current(graphId);
+			if (read === null) return unreadable();
+			const before = read.huddle;
+			if (before !== null && before.state === "active") {
+				const due = huddleDue(before, this.now());
+				if (due === null) return refuse(409, "huddle-open", "the task already has an open huddle", { huddle_id: before.huddle_id });
+				await this.hold(before, due);
+			}
+			const id = this.newId();
+			const openedAt = this.now();
+			const deadline = new Date(openedAt + minutes * 60_000).toISOString();
+			const everyone = [...new Set([surface, ...participants])];
+			const event = await this.ports.note(graphId, `huddle ${id}: opened by ${surface}`, {
+				action: HUDDLE_OPENED_ACTION,
+				huddle_id: id,
+				graph_id: graphId,
+				opened_by: surface,
+				participants: everyone,
+				opened_at: new Date(openedAt).toISOString(),
+				deadline_at: deadline,
+				max_turns: turns,
+			});
+			if (event === null) return unrecorded();
+			const others = everyone.filter((name) => name !== surface);
+			const words = `Huddle ${id} opened by ${surface} with ${others.join(", ")}, until ${deadline}, at most ${turns} turns. Speak with huddle_say (graph_id ${graphId}, huddle_id ${id}).\n\n${question}`;
+			const sent = await this.ports.post(graphId, surface, null, words, others);
+			return { status: 200, body: { ok: true, huddle_id: id, graph_id: graphId, participants: everyone, deadline_at: deadline, max_turns: turns, delivered: sent.status === 200, ...(sent.status === 200 ? { woken: sent.body["woken"] } : { reason: sent.body["reason"] ?? sent.body["error"] }) } };
+		});
+	}
+
+	say(input: { graphId: string; surface: string; huddleId: string; words: string }): Promise<HuddleReply> {
+		const { graphId, surface, huddleId, words } = input;
+		return this.lane(graphId, async () => {
+			const found = await this.mine(graphId, huddleId, surface);
+			if (!("huddle" in found)) return found;
+			const { huddle } = found;
+			const due = huddleDue(huddle, this.now());
+			if (due !== null) await this.hold(huddle, due);
+			const reason = due ?? (huddle.state === "held" ? huddle.held_reason : null);
+			if (reason !== null) return refuse(409, "huddle-held", `the huddle is held (${reason}): close it with huddle_close`, { reason });
+			const turn = huddle.turns + 1;
+			if ((await this.ports.note(graphId, `huddle ${huddleId}: turn ${turn} by ${surface}`, { action: HUDDLE_TURN_ACTION, huddle_id: huddleId, turn, by: surface })) === null) return unrecorded();
+			const sent = await this.ports.post(graphId, surface, null, `Huddle ${huddleId}, turn ${turn} of ${huddle.max_turns}:\n\n${words}`, huddle.participants.filter((name) => name !== surface));
+			if (sent.status !== 200) return { status: sent.status, body: { ...sent.body, turn, turns_left: huddle.max_turns - turn } };
+			return { status: 200, body: { ok: true, huddle_id: huddleId, turn, turns_left: huddle.max_turns - turn, woken: sent.body["woken"] } };
+		});
+	}
+
+	close(input: { graphId: string; surface: string; huddleId: string; summary: string }): Promise<HuddleReply> {
+		const { graphId, surface, huddleId, summary } = input;
+		return this.lane(graphId, async () => {
+			const found = await this.mine(graphId, huddleId, surface);
+			if (!("huddle" in found)) return found;
+			const huddle = huddleAsOf(found.huddle, this.now());
+			// While it runs, ending it is the opener's call; once held, any participant may, so an absent opener strands nothing.
+			if (huddle.state === "active" && huddle.opened_by !== surface) return refuse(403, "huddle-not-opener", `only ${huddle.opened_by} may close the huddle while it is open`);
+			const due = huddleDue(found.huddle, this.now());
+			if (due !== null) await this.hold(found.huddle, due);
+			const event = await this.ports.note(graphId, `huddle ${huddleId}: closed by ${surface}`, { action: HUDDLE_CLOSED_ACTION, huddle_id: huddleId, closed_by: surface, closed_at: new Date(this.now()).toISOString() });
+			if (event === null) return unrecorded();
+			const thread = await this.ports.thread(graphId, surface).catch(() => null);
+			const why = huddle.held_reason === null ? "" : ` after it was held (${huddle.held_reason})`;
+			const words = `Huddle ${huddleId} closed by ${surface}${why}.${thread === null ? "" : ` The exchange is in Delta thread ${thread}.`}\n\nSummary:\n${summary}`;
+			const missed: string[] = [];
+			for (const name of huddle.participants.filter((participant) => participant !== surface)) {
+				const sent = await this.ports.post(graphId, surface, name, words, [name]);
+				if (sent.status !== 200) missed.push(name);
+			}
+			const memory = await this.ports.remember(graphId, surface, huddleId, words, event).catch(() => "failed");
+			return { status: 200, body: { ok: true, huddle_id: huddleId, state: "landed", thread_id: thread, missed, memory } };
+		});
+	}
+
+	async status(graphId: string): Promise<HuddleReply> {
+		const read = await this.current(graphId);
+		if (read === null) return unreadable();
+		return { status: 200, body: { ok: true, graph_id: graphId, huddle: read.huddle === null ? null : huddleAsOf(read.huddle, this.now()) } };
+	}
+}

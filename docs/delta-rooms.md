@@ -9,6 +9,7 @@ the conversation only. Off by default.
 | `SUBSTRATE_DELTA_ORG` | none | The Delta organization that owns the threads (`delta org list`) |
 | `SUBSTRATE_DELTA_SURFACES` | none | The surfaces that may use rooms and be sent to, separated by commas (`omp,muse`). Unknown names are ignored; with none, nobody may |
 | `SUBSTRATE_DELTA_CLI` | none | Absolute path to the Delta CLI |
+| `SUBSTRATE_HUDDLE` | off | `on`: the four huddle tools work (they also need rooms on). Anything else: they answer `huddle-disabled` |
 
 ## What a room is
 
@@ -41,6 +42,30 @@ messaging is off, and when queuing took longer than 2 seconds (no more notices a
   limits and audit apply. One post notices at most 8 sessions, the most recently updated first, and a session that has not acknowledged the last
   notice from the same sender about the same task gets no second one. The notice names both the inbox and the room.
 - **Never blocks the post.** The reply waits at most 2 seconds for the notices. If nobody can be woken the message is still delivered. What was queued or refused is recorded as `room.wake` on the ledger.
+
+## Huddles
+
+A huddle is one question to named surfaces, with a deadline and a turn limit, that ends in a summary. It runs in the task's room, behind
+`SUBSTRATE_HUDDLE=on`.
+
+| Tool | What it does |
+| --- | --- |
+| `huddle_open { graph_id, question, surfaces?, minutes?, turns? }` | Posts the question to the room and notices the others once. `surfaces`: every surface that may use the room, when omitted. `minutes`: 1 to 240 (30). `turns`: 1 to 40 (12) |
+| `huddle_say { graph_id, huddle_id, text }` | One turn, posted to the room; the other participants are noticed |
+| `huddle_close { graph_id, huddle_id, summary }` | Sends the summary and the room's thread id to each other participant's inbox, and keeps it as `graph:<id>` task memory |
+| `huddle_status { graph_id }` | The task's newest huddle, or null |
+
+- **States.** A huddle is a Graph Phase Continuum node ([ADR 0028](adr/0028-graph-phase-continuum.md)): `active`, then `held` at its deadline or turn
+  limit, then `landed` when closed. The kernel phase machine decides which moves are legal whatever `SUBSTRATE_GPC` says. A held huddle takes no turn,
+  says why, and never restarts. There is no timer: a limit is applied by the next call, and `huddle_status` shows it before then.
+- **One at a time.** A task has one open huddle; a new one can be opened once the last is closed or held. Turns are taken one at a time: a second turn
+  waits for the first to be noted and delivered.
+- **Who.** Only participants speak. While it is active only the opener may close it; once held, any participant may.
+- **Record.** The huddle's moves are notes on the chain `huddle:<graph_id>` and hold no words. The words are room posts, recorded and scoped as
+  [below](#what-leaves-this-host). It is not written as `loop.transition`, so it does not appear in the task's loop views or in `graph_continuum`.
+- **Failures.** A move is noted before anything is sent; if the ledger does not store it, nothing is sent. A turn Delta then fails to deliver still
+  counts. A question that could not be delivered leaves the huddle open (`delivered: false`) for its opener to close. `huddle_close` reports the surfaces the summary did not reach (`missed`) and what became of the memory write (`memory`: `kept`, or the
+  write's outcome).
 
 ## Trust
 

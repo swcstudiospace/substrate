@@ -1,0 +1,138 @@
+/**
+ * A huddle (v1.20 HC-30 to HC-33): a bounded conversation in a task's Delta room, with a question, named surfaces, a deadline and a turn limit, that
+ * ends in a summary. It is a Graph Phase Continuum node (ADR 0028): `active` while it runs, `held` once its deadline or turn limit is reached,
+ * `landed` when it is closed. The kernel phase machine decides which moves are legal, whatever `SUBSTRATE_GPC` is set to. It never restarts itself.
+ *
+ * Its history is its own ledger notes, one chain per Graph ID, not `loop.transition` events: a huddle is not a phase of the task's work and must not
+ * show up in the task's loop views. The notes hold no words; the words are room posts.
+ *
+ * One huddle per task at a time, so the newest notes always hold the whole of the current one.
+ *
+ * Pure: reading, writing and delivering are the service's.
+ */
+import { createPhaseNode } from "@continuum/kernel";
+
+export type HuddleMode = "off" | "on";
+
+/** `SUBSTRATE_HUDDLE`: off unless `on` (case- and space-insensitive). */
+export function parseHuddleMode(raw: string | undefined): HuddleMode {
+	return raw?.trim().toLowerCase() === "on" ? "on" : "off";
+}
+
+export const HUDDLE_OPENED_ACTION = "huddle.opened";
+export const HUDDLE_TURN_ACTION = "huddle.turn";
+export const HUDDLE_HELD_ACTION = "huddle.held";
+export const HUDDLE_CLOSED_ACTION = "huddle.closed";
+
+export const HUDDLE_MINUTES_DEFAULT = 30;
+export const HUDDLE_MINUTES_MAX = 240;
+export const HUDDLE_TURNS_DEFAULT = 12;
+export const HUDDLE_TURNS_MAX = 40;
+/** The most of a question, turn or summary: a room message less the line the service puts above it. */
+export const HUDDLE_TEXT_MAX = 3600;
+/** Notes read back from a task's chain: several times what one huddle can write. */
+export const HUDDLE_RECORDS_MAX = 200;
+
+/** The ledger session that holds one task's huddle notes. */
+export function huddleSession(graphId: string): string {
+	return `huddle:${graphId}`;
+}
+
+export type HeldReason = "deadline" | "turn-limit";
+
+export interface Huddle {
+	huddle_id: string;
+	graph_id: string;
+	opened_by: string;
+	/** Every surface that may speak, the opener included. */
+	participants: string[];
+	opened_at: string;
+	deadline_at: string;
+	max_turns: number;
+	turns: number;
+	state: "active" | "held" | "landed";
+	/** Why it is or was held; null when it never was. */
+	held_reason: HeldReason | null;
+	closed_by: string | null;
+}
+
+/** A ledger note as the fold reads it. */
+export interface HuddleNote {
+	id: string;
+	payload?: Record<string, unknown> | undefined;
+}
+
+const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+
+function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state" | "held_reason" | "closed_by"> | null {
+	const id = text(payload["huddle_id"]);
+	const graph = text(payload["graph_id"]);
+	const by = text(payload["opened_by"]);
+	const at = text(payload["opened_at"]);
+	const deadline = text(payload["deadline_at"]);
+	const participants = payload["participants"];
+	const max = payload["max_turns"];
+	if (id === null || graph === null || by === null || at === null || deadline === null || Number.isNaN(Date.parse(at)) || Number.isNaN(Date.parse(deadline))) return null;
+	if (!Array.isArray(participants) || typeof max !== "number") return null;
+	return { huddle_id: id, graph_id: graph, opened_by: by, participants: participants.filter((name): name is string => typeof name === "string"), opened_at: at, deadline_at: deadline, max_turns: max };
+}
+
+/**
+ * The task's newest huddle as its notes tell it, or null when there is none. The order the notes are given in does not matter. A note whose move the
+ * kernel refuses (a second close, a hold after a close) changes nothing.
+ */
+export function foldHuddle(notes: readonly HuddleNote[]): Huddle | null {
+	let found: ReturnType<typeof opened> = null;
+	let openedEvent = "";
+	for (const note of notes) {
+		if (note.payload?.["action"] !== HUDDLE_OPENED_ACTION) continue;
+		const next = opened(note.payload);
+		if (next !== null && (found === null || next.opened_at > found.opened_at)) {
+			found = next;
+			openedEvent = note.id;
+		}
+	}
+	if (found === null) return null;
+	const mine = notes.filter((note) => note.payload?.["huddle_id"] === found.huddle_id);
+	const of = (action: string) => mine.filter((note) => note.payload?.["action"] === action);
+	const held = of(HUDDLE_HELD_ACTION)[0];
+	const closed = of(HUDDLE_CLOSED_ACTION)[0];
+
+	const node = createPhaseNode({ nodeId: `${found.graph_id}/${found.huddle_id}`, title: found.huddle_id, owner: found.graph_id });
+	node.send({ type: "ACTIVATE", at: found.opened_at });
+	const heldReason = held?.payload?.["reason"] === "turn-limit" ? "turn-limit" : held === undefined ? null : "deadline";
+	if (heldReason !== null) node.send({ type: "HOLD", at: found.deadline_at, reason: heldReason });
+	if (closed !== undefined) {
+		const at = text(closed.payload?.["closed_at"]) ?? found.deadline_at;
+		// A held huddle is closed by an explicit call, not restarted: the resume and the landing are one move.
+		if (node.state() === "held") node.send({ type: "RESUME", at });
+		node.send({ type: "LAND", at, evidenceRef: `event:${openedEvent}` });
+	}
+	const state = node.state();
+	return {
+		...found,
+		turns: of(HUDDLE_TURN_ACTION).length,
+		state: state === "landed" || state === "held" ? state : "active",
+		held_reason: heldReason,
+		closed_by: state === "landed" ? text(closed?.payload?.["closed_by"]) : null,
+	};
+}
+
+/** Why an active huddle must now be held, or null. */
+export function huddleDue(huddle: Huddle, now: number): HeldReason | null {
+	if (huddle.state !== "active") return null;
+	if (now >= Date.parse(huddle.deadline_at)) return "deadline";
+	return huddle.turns >= huddle.max_turns ? "turn-limit" : null;
+}
+
+/** The huddle as it stands at `now`: one past its limits reads as held whether or not a note says so yet. */
+export function huddleAsOf(huddle: Huddle, now: number): Huddle {
+	const due = huddleDue(huddle, now);
+	return due === null ? huddle : { ...huddle, state: "held", held_reason: due };
+}
+
+/** A count in `[1, max]` from a caller's value, or the default when none was given; null when the value is not one. */
+export function huddleCount(value: unknown, fallback: number, max: number): number | null {
+	if (value === undefined || value === null) return fallback;
+	return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max ? value : null;
+}
