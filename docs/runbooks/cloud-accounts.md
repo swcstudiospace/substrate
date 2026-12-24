@@ -118,7 +118,9 @@ Set `SUBSTRATE_SUPERSET_BROWSER_SIGNIN=on` and restart. Open `https://<substrate
 2. On the Superset host set `SUPERSET_REDIS_URL=redis://redis:6379/0`, then `docker compose -f infra/superset/compose.yaml --profile alerts up -d --build`.
 3. In Superset, on an alert, add a **Webhook** recipient: `https://superset:<the secret>@<substrate origin>/superset/alert`. Send it as text.
 
-The secret opens that one route. Superset stores it in the recipient and writes the URL to its own log, so treat both as secret, and rotate by changing the variable and the recipient.
+The secret opens that one route. Superset stores it in the recipient and writes the URL to its own log, so treat both as secret, and rotate by changing the variable and the recipient. Anyone who reads it can post alerts from anywhere that reaches the route: if the proxy in front of substrate can filter by source address, accept `POST /superset/alert` only from the Superset host.
+
+The alert Redis has no password. It sits on an internal network that only the worker and beat join; keep the web service and anything else off it.
 
 Check: let an alert fire. Superset's report log shows success (substrate answered 202), and one `fabric.alert.superset.fired` event is published. Without credentials the route still answers 401:
 

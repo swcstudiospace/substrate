@@ -132,6 +132,7 @@ export async function databendManifest(databend: Databend, period: string): Prom
  */
 export async function icebergManifest(lake: Pick<Lakehouse, "batches">, period: string): Promise<ManifestRead> {
 	if (!(await lakehouseDays(lake)).has(period)) return { state: "failed", reason: "the day is not in ledger_periods" };
+	// The day prefix below is exact: `decodeParquet` answers a `timestamptz` as an ISO-8601 UTC string, never a Date or an epoch.
 	const rows: ManifestRow[] = [];
 	for await (const batch of lake.batches(LEDGER_EVENTS)) {
 		for (const row of batch) {

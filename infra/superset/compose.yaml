@@ -51,20 +51,35 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 256m
+    # The broker takes no password: only the worker and beat share its network, so the web tier cannot reach it.
+    networks: [broker]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
   worker:
     <<: *superset
     profiles: [alerts]
     command: ["celery", "--app=superset.tasks.celery_app:app", "worker", "--concurrency=2"]
-    depends_on: [redis]
+    depends_on: &broker-ready
+      redis:
+        condition: service_healthy
+    networks: &broker-and-egress [default, broker]
     restart: "no"
 
   beat:
     <<: *superset
     profiles: [alerts]
     command: ["celery", "--app=superset.tasks.celery_app:app", "beat", "--schedule=/tmp/celerybeat-schedule", "--pidfile=/tmp/celerybeat.pid"]
-    depends_on: [redis]
+    depends_on: *broker-ready
+    networks: *broker-and-egress
     restart: "no"
+
+networks:
+  broker:
+    internal: true
 
 volumes:
   superset_home:

@@ -941,7 +941,9 @@ export function createHttpServer(
 		}
 		const authorization = effectiveAuthorization(config.superset, req.method, url.pathname, req.headers.authorization);
 		const surface: Surface | null = surfaceForToken(config, authorization);
-		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route.
+		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route. It passes the public
+		// edge on purpose: the twin is another host and Superset can sign in only from the URL. A holder of that secret can publish a
+		// numbers-only alert event and nothing more; docs/runbooks/cloud-accounts.md says where to narrow who can reach the route.
 		const supersetWebhook = isSupersetWebhook(config.superset, req.method, url.pathname, req.headers.authorization);
 		if (offersBrowserSignIn(config.superset, req.method, url.pathname) && surface === null) res.setHeader("www-authenticate", BASIC_CHALLENGE);
 		// What the transport establishes about the caller, before any request body is

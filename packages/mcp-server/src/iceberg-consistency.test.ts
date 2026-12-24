@@ -1,5 +1,7 @@
 /** XFD-31, XFD-36 and XFD-39 over the lakehouse: the live Iceberg leg and its backfill, on a fake catalog and an in-memory bucket. */
 import { describe, expect, test } from "bun:test";
+import { loadConfig } from "./config.ts";
+import { openStores } from "./cross-resource-run.ts";
 import { databendManifest, icebergBackfill, icebergManifest, readManifests } from "./fabric/consistency-live.ts";
 import { runBackfill } from "./fabric/backfill.ts";
 import { type ManifestRead, tripleCheck, verifyManifests } from "./fabric/manifest.ts";
@@ -80,6 +82,29 @@ describe("the Iceberg backfill (XFD-39)", () => {
 		const s = await setup();
 		for (const key of s.bucket.map.keys()) if (key.includes("blobs/")) s.bucket.map.set(key, new TextEncoder().encode("{}"));
 		expect(await runBackfill("iceberg", icebergBackfill(s.archive, s.lake, RANGE, memory()), { apply: true })).toMatchObject({ stopped: "plane-failed", written: 0 });
+	});
+});
+
+describe("check:resources over an unusable Iceberg setting", () => {
+	const bad = `not-a-url-${crypto.randomUUID()}`;
+	const env = { SUBSTRATE_ICEBERG: "shadow", SUBSTRATE_ICEBERG_CATALOG_URL: bad };
+
+	test("a bad catalog URL fails the Iceberg leg and backfill by variable name, not the whole run", async () => {
+		const opened = openStores(loadConfig({}), env);
+		const { iceberg, databend } = await opened.stores.manifests(DAY);
+		expect(iceberg).toMatchObject({ state: "failed", reason: expect.stringContaining("SUBSTRATE_ICEBERG_CATALOG_URL") });
+		expect(JSON.stringify(iceberg)).not.toContain(bad);
+		expect(databend.state).toBe("off");
+		const request = { plane: "iceberg", apply: false, batch: undefined, maxRows: undefined, cursorFile: null } as const;
+		expect(await opened.stores.backfill({ ...request, range: RANGE })).toContain("SUBSTRATE_ICEBERG_CATALOG_URL");
+		await opened.close();
+	});
+
+	test("a ranged plane without its range is refused, never filled into Qdrant", async () => {
+		const opened = openStores(loadConfig({}), env);
+		const answer = await opened.stores.backfill({ plane: "iceberg", range: null, apply: false, batch: undefined, maxRows: undefined, cursorFile: null });
+		expect(answer).toBe("iceberg backfill needs a day range");
+		await opened.close();
 	});
 });
 

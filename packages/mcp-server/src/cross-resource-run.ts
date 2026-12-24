@@ -24,7 +24,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { SQL } from "bun";
 import { z } from "zod";
-import { loadConfig, type SubstrateConfig } from "./config.ts";
+import { ConfigError, loadConfig, type SubstrateConfig } from "./config.ts";
 import { EXIT, type TickResult } from "./cross-layer-reconcile-run.ts";
 import type { NoteWriter } from "./cross-layer-reconcile.ts";
 import { directNoteWriter } from "./direct-note-writer.ts";
@@ -51,13 +51,14 @@ import {
 import { type ManifestReads, type ManifestReport, type TripleReport, tripleCheck, verifyManifests } from "./fabric/manifest.ts";
 import { type PresenceProbe, sampleParity, verifyForget } from "./fabric/presence.ts";
 import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
-import { openLakehouse } from "./iceberg-lakehouse-open.ts";
+import { type OpenedLakehouse, openLakehouse } from "./iceberg-lakehouse-open.ts";
 import { IndexStore } from "./index-store.ts";
 import { dayStartMs } from "./ledger-period-archive.ts";
 import { forgetMarker } from "./memory-forget.ts";
 import { createDatabendClient } from "./planes/databend.ts";
 import { hindsightFromEnv } from "./planes/hindsight.ts";
 import { createLightragBulkPlane } from "./planes/lightrag-bulk.ts";
+import { PlaneConfigError } from "./planes/plane-kit.ts";
 import { createTeiClient } from "./planes/tei.ts";
 import { redact } from "./redact.ts";
 import { isRemoteTeiGateOn } from "./remote-tei-route.ts";
@@ -306,8 +307,19 @@ export async function runConsistency(args: Exclude<ConsistencyArgs, { command: "
 	};
 }
 
+/** {@link openLakehouse} for a check: a bad setting is answered like a missing one, so it fails the Iceberg leg alone. */
+function lakehouseFor(env: Record<string, string | undefined>): OpenedLakehouse | string | null {
+	try {
+		return openLakehouse(env);
+	} catch (cause) {
+		// Both name the variable and never its value.
+		if (cause instanceof PlaneConfigError || cause instanceof ConfigError) return cause.message;
+		throw cause;
+	}
+}
+
 /** The live stores of `config`. `close` releases whatever a command opened. */
-function openStores(config: SubstrateConfig, env: Record<string, string | undefined>): { stores: ConsistencyStores; close(): Promise<void> } {
+export function openStores(config: SubstrateConfig, env: Record<string, string | undefined>): { stores: ConsistencyStores; close(): Promise<void> } {
 	const closers: Array<() => Promise<unknown>> = [];
 	const greptime = config.greptime === null ? null : new GreptimeClient(config.greptime, { ledger: config.ledger });
 	const databend = createDatabendClient(config.databend);
@@ -341,7 +353,7 @@ function openStores(config: SubstrateConfig, env: Record<string, string | undefi
 				closers.push(() => ledger.close());
 				timescale = { sql, ledger };
 			}
-			const lakehouse = openLakehouse(env);
+			const lakehouse = lakehouseFor(env);
 			const iceberg =
 				lakehouse === null
 					? undefined
@@ -379,12 +391,14 @@ function openStores(config: SubstrateConfig, env: Record<string, string | undefi
 				return runBackfill(plane, databendBackfill(greptime, databend, range, cursor), { apply, batch, maxRows });
 			}
 			if (plane === "iceberg" && range !== null) {
-				const lakehouse = openLakehouse(env);
+				const lakehouse = lakehouseFor(env);
 				if (lakehouse === null) return "SUBSTRATE_ICEBERG is off";
 				if (typeof lakehouse === "string") return lakehouse;
 				if (apply && !lakehouse.commit) return "--apply needs SUBSTRATE_ICEBERG=enforce";
 				return runBackfill(plane, icebergBackfill(lakehouse.archive, lakehouse.lake, range, cursor), { apply, batch, maxRows });
 			}
+			// Only Qdrant is filled from the index. A ranged plane that arrives without its range must not fill Qdrant instead.
+			if (plane !== "qdrant") return `${plane} backfill needs a day range`;
 			const index = openIndex();
 			if (index === null) return "SUBSTRATE_PG_URL is not set";
 			const { qdrant } = await openPlanes();
