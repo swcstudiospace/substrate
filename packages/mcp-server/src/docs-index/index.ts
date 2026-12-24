@@ -20,8 +20,11 @@ export const DOC_INDEX_SEARCH_LIMIT = 10;
 export const QUERY_EMBED_TIMEOUT_MS = 3000;
 /** How long one page's chunks may take to embed. */
 export const PAGE_EMBED_TIMEOUT_MS = 120_000;
-/** Chunks embedded per call, so a large page does not hold the embedding service for its whole length at once. */
-const EMBED_BATCH = 32;
+/**
+ * Chunks embedded per request. Small, so a query waits behind one short request while a backfill runs: on a loaded CPU host a
+ * request of 32 long chunks held the embedding service past the query budget.
+ */
+const EMBED_BATCH = 8;
 const REASON_CAP = 200;
 
 /** What the index embeds through; the TEI client and the cached embedding service both fit. */
