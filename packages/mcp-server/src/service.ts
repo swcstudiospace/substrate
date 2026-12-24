@@ -127,7 +127,7 @@ import {
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
 import { fileStateIngestStore, ingestStateReflectDocument } from "./state-ingest.ts";
-import { StateReflectQueue } from "./state-reflect-queue.ts";
+import { StateReflectQueue, stateReflectDocumentName } from "./state-reflect-queue.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
@@ -349,7 +349,7 @@ import {
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
 import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
-import { documentName, lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
+import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
 import type { ClassVerdict } from "./memory-class.ts";
@@ -14603,7 +14603,7 @@ export class Substrate {
 			}
 			stateQueue.add({
 				// Its own name per checkout and path: two phases' SUMMARY files, or the docs ingest's copy, never collide.
-				name: `state-reflect:${documentName(planningPageKey(event.lineage.graph_id, event.path))}`,
+				name: stateReflectDocumentName(planningPageKey(event.lineage.graph_id, event.path)),
 				content: event.body,
 				source_url: page.source_url,
 				commit: event.lineage.commit,
@@ -14620,8 +14620,9 @@ export class Substrate {
 				},
 			});
 		}
-		await stateQueue?.flush();
-			if (ingestOk) this.lastStateReflectAtMs = Date.now();
+		const reflected = (await stateQueue?.flush()) ?? true;
+			// The freshness gauge advances only when the docs plane holds the reflect documents too.
+			if (ingestOk && reflected) this.lastStateReflectAtMs = Date.now();
 		this.lastPlanningHash = planningContentHash(pages);
 		this.lastPlanningChangedCount = trigger.paths.length;
 		await this.emit({
@@ -14643,18 +14644,19 @@ export class Substrate {
 
 	/**
 	 * The STATE reflect queue, or null without a LightRAG config or a docs state file (there is then nowhere durable to
-	 * record an ingest). The ingest store is the sibling of the docs state file.
+	 * record an ingest). The ingest store is the sibling of the docs state file. Config is read at each ingest.
 	 */
 	private stateReflectQueue(): StateReflectQueue | null {
-		const { lightrag, docsStateFile } = this.config;
-		if (lightrag === null || docsStateFile === null) return null;
-		if (this.stateReflectPending === null) {
-			const store = fileStateIngestStore(docsStateFile.replace(/[^/]+$/, ".lightrag_ingest_state.json"));
-			this.stateReflectPending = new StateReflectQueue(
-				(doc) => ingestStateReflectDocument(lightrag, doc, this.lightragFetch, store),
-				(line) => process.stderr.write(redact(line)),
-			);
-		}
+		if (this.config.lightrag === null || this.config.docsStateFile === null) return null;
+		this.stateReflectPending ??= new StateReflectQueue(
+			async (doc) => {
+				const { lightrag, docsStateFile } = this.config;
+				if (lightrag === null || docsStateFile === null) return { ok: false, reason: "state-ingest: the docs plane is no longer configured", last_good: null };
+				const store = fileStateIngestStore(docsStateFile.replace(/[^/]+$/, ".lightrag_ingest_state.json"));
+				return ingestStateReflectDocument(lightrag, doc, this.lightragFetch, store);
+			},
+			(line) => process.stderr.write(redact(line)),
+		);
 		return this.stateReflectPending;
 	}
 

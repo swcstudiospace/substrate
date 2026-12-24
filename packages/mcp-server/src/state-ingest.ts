@@ -165,6 +165,10 @@ export async function ingestStateReflectDocument(
 				const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
 				// `deleteDocuments` answers retryable only when the whole pipeline is busy.
 				if (!removed.ok) return fail(`state-ingest 409 delete-first failed: ${removed.reason}`, removed.retryable, removed.retryable);
+				// The delete runs in the pipeline: give it the chance to finish before the upload, which would 409 again.
+				await pollParseStatus(config, { dataset_id: "", document_id: found.id }, fetchImpl, {
+					...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
+				});
 				uploaded = await upload();
 			}
 			// A delete is accepted before it finishes (`deletion_started`), and a listing can trail the conflict.

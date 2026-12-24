@@ -137,6 +137,33 @@ describe("ingestStateReflectDocument", () => {
 		expect(store.current.last_good_state_reflect?.track_id).toBe("trk-2");
 	});
 
+	test("a name with colons is stored and found as sent, so a 409 finds its own copy", async () => {
+		const name = "state-reflect:checkout-a:.planning__STATE.md:0123456789abcdef";
+		const sources: string[] = [];
+		const deleted: string[] = [];
+		const fetch = fakeFetch(
+			{
+				"/documents/text": (_url, init) => {
+					sources.push((JSON.parse(String(init?.body)) as { file_source: string }).file_source);
+					return sources.length === 1 ? Response.json({ detail: "same name" }, { status: 409 }) : Response.json({ status: "success", track_id: "trk-3" });
+				},
+				"/documents/paginated": listing([{ id: "doc-named", file_path: name }]),
+				"/documents/delete_document": (_url, init) => {
+					deleted.push(...(JSON.parse(String(init?.body)) as { doc_ids: string[] }).doc_ids);
+					return Response.json({ status: "deletion_started" });
+				},
+				"/documents/track_status/trk-3": okTrack(["doc-3"]),
+				"/documents/scan": okScan,
+				"/documents/pipeline_status": idlePipeline,
+			},
+			[],
+		);
+		const outcome = await ingestStateReflectDocument(CONFIG, doc({ name }), fetch, memoryStore(), opts);
+		expect(outcome.ok).toBe(true);
+		expect(sources).toEqual([name, name]);
+		expect(deleted).toEqual(["doc-named"]);
+	});
+
 	test("409 while the pipeline is busy deletes nothing more and is retryable", async () => {
 		const calls: string[] = [];
 		const fetch = fakeFetch(

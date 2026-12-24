@@ -1,7 +1,7 @@
 /** The STATE reflect queue: what the docs plane cannot take yet waits, and every drop is logged. */
 import { describe, expect, test } from "bun:test";
 import type { StateIngestOutcome, StateReflectDocument } from "./state-ingest.ts";
-import { STATE_REFLECT_MAX_ATTEMPTS, STATE_REFLECT_QUEUE_MAX, STATE_REFLECT_RETRY_MS, StateReflectQueue } from "./state-reflect-queue.ts";
+import { STATE_REFLECT_MAX_ATTEMPTS, STATE_REFLECT_QUEUE_MAX, STATE_REFLECT_RETRY_MS, StateReflectQueue, stateReflectDocumentName } from "./state-reflect-queue.ts";
 
 function doc(name: string, content = "body"): StateReflectDocument {
 	return {
@@ -53,6 +53,55 @@ describe("StateReflectQueue", () => {
 		await queue.flush();
 		expect(sent).toEqual(["a", "b"]);
 		expect(queue.size).toBe(1);
+	});
+
+	test("adding a waiting document again keeps its retry gap, and a changed one is sent once it is due", async () => {
+		const sent: string[] = [];
+		let clock = 0;
+		const queue = new StateReflectQueue(async (d) => {
+			sent.push(d.content);
+			return STALLED;
+		}, () => {}, () => clock);
+		queue.add(doc("a", "one"));
+		await queue.flush();
+		queue.add(doc("a", "one"));
+		queue.add(doc("a", "two"));
+		await queue.flush();
+		expect(sent).toEqual(["one"]);
+		clock = STATE_REFLECT_RETRY_MS;
+		await queue.flush();
+		expect(sent).toEqual(["one", "two"]);
+	});
+
+	test("a version replaced while in flight is not charged to the newer one", async () => {
+		const lines: string[] = [];
+		const sent: string[] = [];
+		const queue: StateReflectQueue = new StateReflectQueue(async (d) => {
+			sent.push(d.content);
+			if (d.content === "old") {
+				queue.add(doc("a", "new"));
+				return STALLED;
+			}
+			return OK;
+		}, (line) => lines.push(line));
+		queue.add(doc("a", "old"));
+		expect(await queue.flush()).toBe(false);
+		expect(await queue.flush()).toBe(true);
+		expect(sent).toEqual(["old", "new"]);
+		expect(lines).toEqual([]);
+	});
+
+	test("a path cannot start a log line of its own", async () => {
+		const lines: string[] = [];
+		const queue = new StateReflectQueue(async () => ({ ok: false, reason: "no\r\nforged", last_good: null }), (line) => lines.push(line));
+		queue.add(doc("a\n[substrate] forged"));
+		await queue.flush();
+		expect(lines).toEqual(["[substrate] state reflect failed a [substrate] forged — no forged\n"]);
+	});
+
+	test("paths that flatten alike still have different document names", () => {
+		expect(stateReflectDocumentName("c:.planning/phases/a/b/1-SUMMARY.md")).not.toBe(stateReflectDocumentName("c:.planning/phases/a__b/1-SUMMARY.md"));
+		expect(stateReflectDocumentName("c:.planning/STATE.md")).toMatch(/^state-reflect:c:\.planning__STATE\.md:[0-9a-f]{16}$/);
 	});
 
 	test("a newer version replaces the one waiting", async () => {
