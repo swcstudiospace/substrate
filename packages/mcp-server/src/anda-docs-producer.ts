@@ -146,9 +146,12 @@ export async function runDocRefreshPollOnce(deps: DocRefreshCycleDeps): Promise<
 	const cycle = await runDocRefreshPollCycle({ ...deps, coalescer, refresher });
 	if (cycle.held) return cycle;
 	let flushed: RefreshOutcome[];
+	const pendingFlush = coalescer.flush();
 	try {
-		flushed = await refresher.refreshDue(coalescer.flush());
+		flushed = await refresher.refreshDue(pendingFlush);
 	} catch (cause) {
+		// flush() already cleared the coalescer: re-observe so a transient held-file failure cannot lose these docs.
+		for (const event of pendingFlush) coalescer.observe(event);
 		(deps.report ?? stderrReport)(`doc-refresh: drain failed: ${cause instanceof Error ? cause.message : String(cause)}`);
 		return { ...cycle, held: true };
 	}

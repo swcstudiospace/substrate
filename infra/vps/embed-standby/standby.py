@@ -38,7 +38,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 DIM = 384
@@ -330,7 +330,7 @@ def _record_event(msg: dict, wfile) -> None:
             _finish_event_buffer_locked(buf, status)
             # A handoff with no accepted buffer (restored after a restart, or
             # evicted) ends on the live bridge's word.
-            if dispatch_id not in _BRIDGE_EVENT_BUFFERS and _BRIDGE_LIVE.get("wfile") is wfile:
+            if dispatch_id not in _BRIDGE_EVENT_BUFFERS:
                 _drop_driver_handoff_locked(dispatch_id)
 
 
@@ -423,7 +423,11 @@ def _driver_claim_ttl_s() -> float:
 
 
 def _driver_handoff_held(handoff: dict) -> bool:
-    return bool(handoff.get("claimed")) and time.time() - handoff.get("claimed_at", 0) > _driver_claim_ttl_s()
+    claimed_at = handoff.get("claimed_at")
+    # Missing/zero/invalid claimed_at (pre-TTL files): age unknown, not held.
+    if not handoff.get("claimed") or not isinstance(claimed_at, (int, float)) or claimed_at <= 0:
+        return False
+    return time.time() - claimed_at > _driver_claim_ttl_s()
 
 
 def _driver_handoff_path(dispatch_id: str) -> str:
@@ -457,11 +461,12 @@ def _load_driver_handoffs(directory: str) -> None:
     except FileNotFoundError:
         names = []
     except OSError as exc:
-        # A state dir that is a regular file or unreadable must not stop
-        # the bridge starting (main() calls this before serving): degrade
-        # like a skipped handoff file below, in memory only from here.
+        # Unreadable state dir: stay memory-only; do NOT set _DRIVER_STATE_DIR
+        # (below) so later saves/drops cannot repeatedly fail against it.
         print(f"bridge driver handoff directory {directory!r} skipped: {exc.strerror or exc}", flush=True)
-        names = []
+        with _BRIDGE_STATE_LOCK:
+            _DRIVER_STATE_DIR = None
+        return
     for name in names:
         if not name.endswith(".json"):
             continue
@@ -471,6 +476,12 @@ def _load_driver_handoffs(directory: str) -> None:
             loaded.append((float(handoff["handed_off_at"]), str(handoff["dispatch_id"]), handoff))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"bridge driver handoff file {name} skipped: {type(exc).__name__}", flush=True)
+            # Quarantine corrupt files so they cannot reappear as a split-brain
+            # handoff on the next restart while invisible during this run.
+            try:
+                os.replace(os.path.join(directory, name), os.path.join(directory, name + ".corrupt"))
+            except OSError:
+                pass
     with _BRIDGE_STATE_LOCK:
         _DRIVER_STATE_DIR = directory
         for _at, dispatch_id, handoff in sorted(loaded, key=lambda item: item[:2]):
@@ -739,7 +750,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
             return 503, {"error": "no live bridge"}
         # Refused before the bridge sees it: no accepted handoff is ever dropped.
         if ((tool_surface or "").strip().lower() == "kanbanos"
-                and len(_DRIVER_HANDOFFS) >= BRIDGE_DRIVER_HANDOFFS_MAX):
+                and sum(1 for h in _DRIVER_HANDOFFS.values() if not _driver_handoff_held(h)) >= BRIDGE_DRIVER_HANDOFFS_MAX):
             return 503, {"error": "driver handoff queue full"}
         invoke_id = str(uuid.uuid4())
         correlation_id = (correlation_id or "").strip() or f"kb-{invoke_id[:12]}"
@@ -1626,7 +1637,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
             return
         status, result_body = _bridge_invoke(path, invoke_body)
         if not _invoke_refused(status, result_body):
-            _, dispatch_id, action = [seg for seg in path.split("/") if seg]
+            segments = [unquote(seg) for seg in path.split("/") if seg]
+            if len(segments) != 3:
+                self._send_json(200, {"status": status, "body": result_body})
+                return
+            _, dispatch_id, action = segments
             with _BRIDGE_STATE_LOCK:
                 handoff = _DRIVER_HANDOFFS.get(dispatch_id)
                 if action == "complete":

@@ -2387,6 +2387,8 @@ export class Substrate {
 	/** Phase 76: the ledger event buffer (parked events awaiting retry) and the dead-letter store (events that never reached the ledger). */
 	private readonly eventBuffer: EventBuffer;
 	private readonly deadLetters: DeadLetterStore;
+	/** Sessions with a settle pass in flight (F-12 re-entrancy guard). */
+	private readonly settlingSessions = new Set<string>();
 	/** Phase 85 (E4/E7): the TTL'd delegation queue and the per-worktree leader fence, both in-process, audited through the ledger. */
 	private readonly delegationQueue = new DelegationQueue();
 	private readonly leaderFence = new LeaderFence();
@@ -9413,8 +9415,14 @@ export class Substrate {
 		if (this.planes.gate("greptime").breaker?.state() === "open") return;
 		// A pass already in flight can hold the drain for one call per session. Parking is always safe here: a write that
 		// parks lands behind the session's tip, so skipping the settle never reorders an event.
-		const budget = greptime.timeoutMs > 0 ? greptime.timeoutMs : DEFAULT_TIMEOUT_MS;
-		await settledWithin(this.eventBuffer.drainSession(session, (event) => this.deliverBufferedEvent(greptime, event)), budget);
+		if (this.settlingSessions.has(session)) return; // re-entrant settle (e.g. via deliverBufferedEvent) would recurse/reorder
+		this.settlingSessions.add(session);
+		try {
+			const budget = greptime.timeoutMs > 0 ? greptime.timeoutMs : DEFAULT_TIMEOUT_MS;
+			await settledWithin(this.eventBuffer.drainSession(session, (event) => this.deliverBufferedEvent(greptime, event)), budget);
+		} finally {
+			this.settlingSessions.delete(session);
+		}
 	}
 
 	/**
