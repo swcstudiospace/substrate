@@ -289,6 +289,20 @@ describe("the sweep fails open per hour", () => {
 	});
 });
 
+describe("chain B's head with no devnet head", () => {
+	test("agreeing with a tampered Greptime, it does not remove the ledger-to-ledger alert", async () => {
+		const reads: HeadReads = { greptime: async () => OTHER, timescale: async () => ROOT, devnet: async () => null, evm: async () => OTHER };
+		const result = await run(detector({ reads }));
+		expect(result.divergences.map((d) => d.kind)).toEqual(["timescale", "greptime-timescale"]);
+	});
+
+	test("still flags two ledgers that agree with each other but not with it", async () => {
+		const reads: HeadReads = { greptime: async () => OTHER, timescale: async () => OTHER, devnet: async () => null, evm: async () => ROOT };
+		const result = await run(detector({ reads }));
+		expect(result.divergences.map((d) => d.kind)).toEqual(["greptime", "timescale"]);
+	});
+});
+
 describe("the three heads from the ledgers", () => {
 	const root = merkleRootHex([LEAF_A, LEAF_B]);
 	const anchored = formatMemo({ periodStartMs: H, rootHex: root, count: 2 });

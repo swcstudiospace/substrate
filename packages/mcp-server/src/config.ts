@@ -19,7 +19,8 @@ import { loadSpacetimeSettings, type SpacetimeSettings } from "./planes/spacetim
 import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
 import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { assertDevnetRpcUrl, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type SignerSet } from "@substrate/ledger";
+import { assertDevnetRpcUrl, assertEvmRpcUrl, CAST_DEFAULT, EVM_NETWORKS, isEvmAddress, isEvmHash, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type EvmNetwork, type SignerSet } from "@substrate/ledger";
+import type { EvmAnchorConfig } from "./evm-anchor.ts";
 import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
 import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type BreakerSettings } from "@substrate/observability";
 import { loadBriefProfileConfig, type BriefProfileConfig } from "./brief-profile.ts";
@@ -901,6 +902,8 @@ export interface SubstrateConfig {
 		signerSet: SignerSet | null;
 		signerSetProblem: string | null;
 	};
+	/** Chain B of the two-chain anchor (`SUBSTRATE_EVM_ANCHOR`); null when it is off, and then no EVM I/O happens anywhere. */
+	evmAnchor: EvmAnchorConfig | null;
 	/**
 	 * Whole-verify devnet budget in milliseconds (D28-18).
 	 *
@@ -1517,6 +1520,59 @@ function readSkills(env: Record<string, string | undefined>): SubstrateConfig["s
 	}
 	return { repo, remoteUrl, stateDir, gh, problem };
 }
+function isEvmNetwork(name: string): name is EvmNetwork {
+	return Object.hasOwn(EVM_NETWORKS, name);
+}
+
+/**
+ * Chain B of the two-chain anchor. Off (null) unless `SUBSTRATE_EVM_ANCHOR` is on. Never throws: anything refused sets
+ * `problem` (variable names and rules, never values) and chain B is then not touched. An unreadable quorum is 2, the stricter.
+ */
+function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig | null {
+	if (!/^(1|true|yes|on)$/i.test(env.SUBSTRATE_EVM_ANCHOR?.trim() ?? "")) return null;
+	const problems: string[] = [];
+	const named = env.SUBSTRATE_EVM_ANCHOR_NETWORK?.trim().toLowerCase() || "amoy";
+	const network: EvmNetwork = isEvmNetwork(named) ? named : "amoy";
+	if (network !== named) problems.push("SUBSTRATE_EVM_ANCHOR_NETWORK must be amoy, sepolia or expchain");
+	const preset = EVM_NETWORKS[network];
+	const rpcUrl = env.SUBSTRATE_EVM_RPC_URL?.trim() || preset.rpcUrl;
+	try {
+		assertEvmRpcUrl(rpcUrl);
+	} catch (cause) {
+		problems.push(`SUBSTRATE_EVM_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
+	}
+	const witnessRpcUrl = env.SUBSTRATE_EVM_WITNESS_RPC_URL?.trim() || null;
+	if (witnessRpcUrl !== null) {
+		try {
+			assertEvmRpcUrl(witnessRpcUrl);
+			// The same host twice is one source, not a witness.
+			if (URL.canParse(rpcUrl) && new URL(witnessRpcUrl).hostname === new URL(rpcUrl).hostname) problems.push("SUBSTRATE_EVM_WITNESS_RPC_URL must name another host than the primary RPC URL");
+		} catch (cause) {
+			problems.push(`SUBSTRATE_EVM_WITNESS_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
+		}
+	}
+	const genesis = env.SUBSTRATE_EVM_GENESIS?.trim().toLowerCase() || preset.genesisHash;
+	const genesisHash = genesis !== null && isEvmHash(genesis) ? genesis : null;
+	if (genesisHash === null) problems.push(`SUBSTRATE_EVM_GENESIS must be the 0x genesis block hash of ${network}`);
+	const listed = (env.SUBSTRATE_EVM_ANCHOR_ADDRESS ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry !== "");
+	if (listed.length === 0 || !listed.every(isEvmAddress)) problems.push("SUBSTRATE_EVM_ANCHOR_ADDRESS must be one or more 0x addresses, comma-separated");
+	const quorum = env.SUBSTRATE_ANCHOR_QUORUM?.trim() || "1";
+	if (quorum !== "1" && quorum !== "2") problems.push("SUBSTRATE_ANCHOR_QUORUM must be 1 or 2");
+	return {
+		network,
+		chainId: preset.chainId,
+		genesisHash,
+		rpcUrl,
+		witnessRpcUrl,
+		addresses: listed.filter(isEvmAddress),
+		keystorePath: env.SUBSTRATE_EVM_KEYSTORE?.trim() || null,
+		passwordFile: env.SUBSTRATE_EVM_PASSWORD_FILE?.trim() || null,
+		cast: env.SUBSTRATE_EVM_CAST?.trim() || CAST_DEFAULT,
+		quorum: quorum === "1" ? 1 : 2,
+		problem: problems.length === 0 ? null : problems.join("; "),
+	};
+}
+
 /**
  * The anchor job's devnet identity, in the `loadConfig` trim-or-default style.
  *
@@ -1920,6 +1976,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		desktopIgnored: desktopNames.filter((name) => !isKnownDesktopSurface(name)),
 		desktopDirRejected: desktopDirRaw !== "" && !desktopDirRaw.startsWith("/") ? desktopDirRaw : null,
 		solana: readSolana(env),
+		evmAnchor: readEvmAnchor(env),
 		verifyTimeoutMs: Number.isFinite(Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS)) && Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS) > 0
 			? Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS)
 			: 30_000,
@@ -3441,6 +3498,9 @@ export function configWarnings(config: SubstrateConfig): string[] {
 	// Before the early return too: a refused RPC URL stops anchoring and verify on every deployment.
 	if (config.solana.problem) {
 		warnings.push(`anchoring and the verify read-back are refused until SOLANA_RPC_URL is fixed: ${config.solana.problem}`);
+	}
+	if (config.evmAnchor !== null && config.evmAnchor.problem !== null) {
+		warnings.push(`chain B anchoring is not used until its configuration is fixed: ${config.evmAnchor.problem}`);
 	}
 	// Named by variable, rule and field path only: the value never reaches the log.
 	if (config.solana.signerSetProblem !== null) {
