@@ -2285,7 +2285,7 @@ export class Substrate {
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
-	/** XFD-10: the operator's subject-registry snapshot, when SUBSTRATE_FABRIC_REGISTRY_FILE is set and the dataplane runs. */
+	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
 	private subjectRegistry: SubjectRegistryCache | null = null;
 	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
 	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
@@ -8490,12 +8490,13 @@ export class Substrate {
 	}
 
 	/**
-	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off returns at once and dials nothing. The relay
+	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off dials nothing and starts no plane, but a
+	 * configured subject-registry snapshot still loads (XFD-10): only an unset file falls back to static. The relay
 	 * starts only when SUBSTRATE_FABRIC_OUTBOX is on as well. A mode other than off with no `servers` rejects: a configuration error.
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
-		if (this.natsMode === "off") return;
 		await this.startSubjectRegistry();
+		if (this.natsMode === "off") return;
 		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
@@ -8783,6 +8784,7 @@ export class Substrate {
 		this.sequenceGapTimer = null;
 		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
 		this.subjectRegistryTimer = null;
+		this.subjectRegistry = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
 		if (this.canaryTimer !== null) this.canaryTimer.stop();

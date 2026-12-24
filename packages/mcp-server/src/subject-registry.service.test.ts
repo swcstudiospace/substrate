@@ -47,6 +47,31 @@ describe("the subject-registry snapshot (XFD-10)", () => {
 		}
 	});
 
+	test("SUBSTRATE_NATS=off still loads the snapshot, and stop reverts to static (F-1/F-3)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "registry-"));
+		const added = "fabric.zz.probe.sent";
+		const path = join(dir, "registry.json");
+		writeFileSync(path, JSON.stringify({ version: FABRIC_SUBJECTS_VERSION, entries: [...FABRIC_SUBJECTS, { subject: added, class: "derived", legacy: false, summary: "added by the snapshot" }] }));
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "off", SUBSTRATE_FABRIC_REGISTRY_FILE: path }), { index: null, greptime: null });
+		try {
+			await substrate.startFabricDataplane(null);
+			substrate.outboxShedGate.observe({ depth: 1_000_000 });
+			expect(substrate.fabricSources().subjectRegistry?.()).toMatchObject({ source: "snapshot", status: "ok", fallback: null });
+			expect(substrate.outboxShedGate.admits(added)).toBe(false);
+			// F-2: a null nats snapshot (plane not yet running) still carries the registry field.
+			const notStarted = await gatherFabricFacts({ ...substrate.fabricSources(), natsSnapshot: () => null });
+			expect(notStarted.nats).toMatchObject({ state: "unknown", registry: { source: "snapshot", fallback: null } });
+			const noSource = await gatherFabricFacts({ ...substrate.fabricSources(), natsSnapshot: undefined });
+			expect(noSource.nats).toMatchObject({ state: "unknown", registry: { source: "snapshot", fallback: null } });
+			await substrate.stopFabricDataplane();
+			expect(substrate.fabricSources().subjectRegistry?.()).toBeNull();
+			expect(substrate.outboxShedGate.admits(added)).toBe(true);
+		} finally {
+			await substrate.stopFabricDataplane();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("an otherwise ok nats row reads degraded while the static registry stands in", () => {
 		const probed = { mode: "enforce" as const, probe: "ok" as const, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 };
 		const view = { entries: FABRIC_SUBJECTS, version: FABRIC_SUBJECTS_VERSION, source: "static" as const, status: "degraded" as const, fallback: "stale" as const };
