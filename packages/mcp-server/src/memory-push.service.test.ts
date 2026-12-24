@@ -9,7 +9,7 @@ import { HindsightFake } from "./hindsight-fake.ts";
 import { loadConfig } from "./config.ts";
 import { clearEnsuredBanks } from "./planes/hindsight.ts";
 import { createTestLiveSessionAuthority, issueLiveSession, type TestLiveSessionAuthority } from "./planning/live-session.test-support.ts";
-import { SteeringAuditSink, type SteeringAuditReadSql, type SteeringAuditSql, type SteeringAuditRow, type SteeringKeyedAckSaved, type SteeringKeyedQueueSaved, type SteeringSavedRow, type SteeringSessionRow, type SteeringStoredAckRow, type SteeringStoredDirectiveRow } from "./planning/steering-store.ts";
+import { SteeringAuditSink, type OrderedEventRow, type SteeringAuditReadSql, type SteeringAuditSql, type SteeringAuditRow, type SteeringKeyedAckSaved, type SteeringKeyedQueueSaved, type SteeringSavedRow, type SteeringSessionRow, type SteeringStoredAckRow, type SteeringStoredDirectiveRow } from "./planning/steering-store.ts";
 import { acknowledgeSteeringWithState } from "./planning/steering-tools.ts";
 import { Substrate } from "./service.ts";
 
@@ -18,7 +18,10 @@ const OPERATOR = { surface: "omp", isOperator: true } as const;
 const SECRET = `ghp_${"a".repeat(40)}`;
 
 class EmptySteeringSql implements SteeringAuditSql, SteeringAuditReadSql {
-	async insertAbsent(_row: SteeringAuditRow, _event: unknown): Promise<boolean> {
+	readonly events: OrderedEventRow[] = [];
+	async insertAbsent(_row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
+		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
+		this.events.push({ ...event });
 		return true;
 	}
 	async savedRow(_directiveId: string, _transition: SteeringAuditRow["transition"]): Promise<SteeringSavedRow | null> {

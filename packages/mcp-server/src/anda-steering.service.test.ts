@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { AndaFake } from "./anda-fake.ts";
 import { loadConfig } from "./config.ts";
 import { createTestLiveSessionAuthority, issueLiveSession, type TestLiveSessionAuthority } from "./planning/live-session.test-support.ts";
-import { SteeringAuditSink, type SteeringAuditReadSql, type SteeringAuditSql, type SteeringSavedRow, type SteeringStoredAckRow, type SteeringStoredDirectiveRow, type SteeringKeyedAckSaved, type SteeringKeyedQueueSaved, type SteeringSessionRow, type SteeringAuditRow } from "./planning/steering-store.ts";
+import { SteeringAuditSink, type OrderedEventRow, type SteeringAuditReadSql, type SteeringAuditSql, type SteeringSavedRow, type SteeringStoredAckRow, type SteeringStoredDirectiveRow, type SteeringKeyedAckSaved, type SteeringKeyedQueueSaved, type SteeringSessionRow, type SteeringAuditRow } from "./planning/steering-store.ts";
 import { acknowledgeSteeringWithState } from "./planning/steering-tools.ts";
 import { Substrate } from "./service.ts";
 
@@ -17,7 +17,10 @@ const OWNER_SPACE = "sub-omp";
 
 /** An audit store that holds no rows: every insert lands, every read is empty. The inbox answers with nothing queued. */
 class EmptySteeringSql implements SteeringAuditSql, SteeringAuditReadSql {
-	async insertAbsent(_row: SteeringAuditRow, _event: unknown): Promise<boolean> {
+	readonly events: OrderedEventRow[] = [];
+	async insertAbsent(_row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
+		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
+		this.events.push({ ...event });
 		return true;
 	}
 	async savedRow(_directiveId: string, _transition: SteeringAuditRow["transition"]): Promise<SteeringSavedRow | null> {

@@ -53,19 +53,15 @@ class FakeAuditSql implements SteeringAuditSql {
 		const stagedEvent = { ...event };
 		// Mid-transaction failure after the first insert: the staged row is discarded, never committed.
 		if (this.failEvent !== null) throw this.failEvent;
-		// An eventId already held with a different payload is a collision between distinct rows, never a
-		// silent dedup: refuse before committing either half, so a regression in orderedEventOf cannot hide.
-		const held = this.events.find((saved) => saved.eventId === stagedEvent.eventId);
-		if (
-			held !== undefined &&
-			(held.kind !== stagedEvent.kind || held.surface !== stagedEvent.surface || held.graphId !== stagedEvent.graphId || held.seq !== stagedEvent.seq || held.occurredAt.getTime() !== stagedEvent.occurredAt.getTime())
-		) {
+		// Mirrors the Bun adapter: an eventId already held when this call writes a new audit row is a
+		// collision (legacy/manual row), never a silent dedup. Refuse before committing either half.
+		if (this.events.some((saved) => saved.eventId === stagedEvent.eventId)) {
 			throw new Error(`ordered event id collision: ${stagedEvent.eventId}`);
 		}
 		// Commit both halves together.
 		this.saved.set(key, stagedSaved);
 		this.rows.push(stagedRow);
-		if (held === undefined) this.events.push(stagedEvent);
+		this.events.push(stagedEvent);
 		if (this.loseReplyAfterCommit) {
 			if (this.readBackDownAfterCommit) this.failReadBack = Object.assign(new Error("read-back reset"), { code: "ECONNRESET" });
 			throw Object.assign(new Error("reply lost after commit"), { code: "ECONNRESET" });
@@ -254,11 +250,12 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(2_000),
 		};
 		const event: OrderedEventRow = { eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) };
-		const fakeAdapter = (auditWritten: number) => {
+		const fakeAdapter = (auditWritten: number, eventWritten = 1) => {
 			const statements: string[] = [];
 			const tx = (async (strings: TemplateStringsArray) => {
 				const text = strings.join(" ");
 				statements.push(text);
+				if (text.includes("ordered_event_log")) return Array.from({ length: eventWritten }, () => ({ event_id: 1 }));
 				return text.includes("planning_steering_audit") ? Array.from({ length: auditWritten }, () => ({ id: 1 })) : [];
 			}) as unknown as SQL;
 			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
@@ -272,6 +269,10 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		const wrote = fakeAdapter(1);
 		await expect(wrote.port.insertAbsent(row, event)).resolves.toBe(true);
 		expect(wrote.statements.some((s) => s.includes("ordered_event_log"))).toBe(true);
+
+		// A pre-existing event_id fails the write instead of committing the audit row eventless.
+		const collide = fakeAdapter(1, 0);
+		await expect(collide.port.insertAbsent(row, event)).rejects.toThrow("ordered event id collision");
 
 		// Transactional fake: begin stages statements and discards them when the callback throws,
 		// so a successful audit insert followed by a failing event insert rolls the audit row back.
@@ -352,6 +353,9 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			"steering:4:1:a:acknowledged",
 			"steering:3:d-1:queued",
 		]);
+		// The prefix counts code points: "a😀" is 2 code points but 3 UTF-16 code units.
+		await sink.append(queuedEntry({ id: "a😀" }));
+		expect(sql.events.at(-1)?.eventId).toBe("steering:2:a😀:queued");
 		expect(new Set(sql.events.map((e) => e.eventId)).size).toBe(sql.events.length);
 	});
 
@@ -407,18 +411,8 @@ describe("SteeringAuditSink: the ordered event log", () => {
 
 	test("a port without the atomic writer is refused at construction, not silently skipped", async () => {
 		expect(() => new SteeringAuditSink({} as SteeringAuditSql)).toThrow(TypeError);
-		// A legacy one-argument writer cannot write the ordered-event half: refused at construction.
-		const legacy: SteeringAuditSql = {
-			async insertAbsent(row) {
-				void row;
-				return true;
-			},
-			async savedRow() {
-				return null;
-			},
-			async insertSessionOutcome() {},
-		};
-		expect(() => new SteeringAuditSink(legacy)).toThrow(TypeError);
+		// Arity is not inspected (Function.length drops for wrappers/rest/defaults): the two-argument
+		// atomic write is the SteeringAuditSql type contract, verified below by the event arriving.
 		// A two-argument port is wired up only on the promise it writes both halves: it must receive the event.
 		const rows: SteeringAuditRow[] = [];
 		const events: OrderedEventRow[] = [];

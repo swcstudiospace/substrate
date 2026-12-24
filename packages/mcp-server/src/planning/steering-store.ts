@@ -21,7 +21,8 @@
  *   are one atomic write ({@link SteeringAuditSql.insertAbsent}, a single transaction in the Bun adapter):
  *   either both land or neither does, so a crash or a lost reply can never leave a durable audit row with
  *   no event. The event id is a length-prefixed derivation of `(directive_id, transition)`, so a directive
- *   id containing `:` cannot forge another directive's event id. Structural fields only — no body, no
+ *   id containing `:` cannot forge another directive's event id. The prefix counts Unicode code points
+ *   (not UTF-16 code units or UTF-8 bytes), so consumers must parse it by code point. Structural fields only — no body, no
  *   payload text (the F5 rule for that table).
  * - No environment reads by the sink. The SQL port is injected. The one env reader here,
  *   {@link steeringAuditTableEnabled}, is called by configuration, never by the sink.
@@ -308,9 +309,10 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 		private readonly sql: SteeringAuditSql,
 		private readonly reads: SteeringAuditReadSql | null = null,
 	) {
-		// Arity matters, not just typeof: a legacy one-argument writer cannot write the ordered-event half
-		// of the atomic pair, so wiring it up would silently drop every event. Refuse it here.
-		if (typeof sql?.insertAbsent !== "function" || sql.insertAbsent.length < 2) throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
+		// Only presence is checked at runtime. The two-argument atomic write is the `SteeringAuditSql`
+		// type contract; `Function.length` is not a capability check (wrappers, rest args and default
+		// parameters change it), so arity is deliberately not inspected here.
+		if (typeof sql?.insertAbsent !== "function") throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
 	}
 
 	/** The port method `SteeringInbox` calls. A failed write throws a {@link SteeringAuditFailure}. */
@@ -508,10 +510,14 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 				// payload must never add an orphan event to a write the caller reports as AUDIT_CONFLICT.
 				// `seq` is NOT NULL with no null meaning; -1 stores "no sequence" without colliding with 0 or any real sequence (>=1).
 				if (written.length === 1) {
-					await tx`
+					const eventWritten = await tx`
 						insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
 						values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${event.seq ?? -1}, ${event.occurredAt})
-						on conflict (event_id) do nothing`;
+						on conflict (event_id) do nothing
+						returning event_id`;
+					// A pre-existing event_id (legacy/manual row) must fail the transaction, not commit the
+					// audit row eventless: throwing here rolls both halves back.
+					if (eventWritten.length !== 1) throw new Error(`ordered event id collision: ${event.eventId}`);
 				}
 				return written.length === 1;
 			});
@@ -905,7 +911,9 @@ export function steeringAuditTableEnabled(env: Readonly<Record<string, string | 
 /**
  * The ordered event a saved audit row names. The id length-prefixes the directive id
  * (`steering:<len>:<directiveId>:<transition>`), so an id containing `:` can never collide with another
- * (id, transition) pair the way plain concatenation could. `surface` keeps its two sources in distinct
+ * (id, transition) pair the way plain concatenation could. `<len>` counts Unicode code points
+ * (`[...directiveId].length`), not UTF-16 code units (`String.length`, which counts astral characters
+ * twice) or UTF-8 bytes, so a consumer must parse the prefix by code point. `surface` keeps its two sources in distinct
  * namespaces: a caller-supplied idempotency surface is claimed, not authenticated, so it is stored as
  * `keyed:<surface>`, never bare; an unkeyed queued row's authenticated author kind is `author:<kind>`;
  * an unkeyed acknowledgement carries neither and is `steering`. `seq` is the queued row's delivery
@@ -917,7 +925,7 @@ function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
 	// column existed): -1/0 would collide with the "no sequence" sentinel the event log stores for null.
 	if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 	return {
-		eventId: `steering:${row.directiveId.length}:${row.directiveId}:${row.transition}`,
+		eventId: `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}`,
 		kind: `steering.${row.transition}`,
 		surface: row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering",
 		graphId: row.targetSessionId,
