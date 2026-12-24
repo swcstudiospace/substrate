@@ -133,12 +133,23 @@ describe("denials (XFD-84)", () => {
 		}
 	});
 
-	test("the records are capped, so an unauthenticated flood cannot grow the chain without bound", async () => {
+	test("each route is capped, says when it is, and a flood of one never hides the other", async () => {
 		const { url, observability } = await start(twin().env);
 		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
-		await until(() => observability.audit.recent().length >= 30);
+		await fetch(`${url}/superset/alert`, alert);
+		const reasons = (tool: string) => observability.audit.recent().filter((record) => record.tool === tool).map((record) => record.reason);
+		await until(() => reasons("superset_alert").length >= 1);
 		await Bun.sleep(30);
-		expect(observability.audit.recent().filter((record) => record.tool === "superset_view")).toHaveLength(30);
+		expect(reasons("superset_view")).toHaveLength(31);
+		expect(reasons("superset_view").at(-1)).toContain("limit reached");
+		expect(reasons("superset_alert")).toEqual(["unauthenticated"]);
+	});
+
+	test("with Superset off, a refused call leaves no record", async () => {
+		const { url, observability } = await start(TOKENS);
+		expect((await fetch(`${url}/superset/view?dashboard=ledger`)).status).toBe(401);
+		await Bun.sleep(30);
+		expect(observability.audit.recent()).toEqual([]);
 	});
 
 	test("a wrong method leaves no record, and a hung audit chain does not delay the 401", async () => {

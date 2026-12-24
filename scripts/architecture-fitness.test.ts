@@ -944,9 +944,16 @@ function treePathsNamed(dir: string, fileName: string, out: string[], seen: Set<
 function manifestPaths(dir: string, out: string[]): string[] {
 	return treePathsNamed(dir, "package.json", out);
 }
-/** Markers that a file implements the DataPlane contract (planes/plane-kit.ts): a class, or an object or factory body
- * annotated `: DataPlane`. A value merely typed against it (`const plane: DataPlane = build()`) is a consumer. */
-const PLANE_IMPL_MARKERS = [/\bimplements\s+DataPlane\b/, /\bextends\s+PlaneCore\b/, /:\s*DataPlane\s*(?:=\s*)?\{/];
+/** Markers that a file implements the DataPlane contract (planes/plane-kit.ts): a class, an annotated object, a
+ * function or arrow returning one, or an object asserted to be one. A value merely typed against it
+ * (`const plane: DataPlane = build()`, an interface member) is a consumer. */
+const PLANE_IMPL_MARKERS = [
+	/\bimplements\s+DataPlane\b/,
+	/\bextends\s+PlaneCore\b/,
+	/:\s*DataPlane\s*=\s*\{/,
+	/\)\s*:\s*DataPlane\s*(?:\{|=>)/,
+	/\b(?:satisfies|as)\s+DataPlane\b/,
+];
 
 function implementsDataPlane(path: string): boolean {
 	const text = readFileSync(path, "utf8");
@@ -1038,8 +1045,9 @@ describe("architecture fitness", () => {
 		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/milvus.ts", true)).toBe(false);
 		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", false)).toBe(false);
 		const marked = (source: string): boolean => PLANE_IMPL_MARKERS.some((marker) => marker.test(source));
-		expect(["class A implements DataPlane {", "class B extends PlaneCore {", "export const c: DataPlane = {", "function make(): DataPlane {"].map(marked)).toEqual([true, true, true, true]);
-		expect(["const plane: DataPlane = buildPlane();", "interface Door { plane: DataPlane }"].map(marked)).toEqual([false, false]);
+		const implementations = ["class A implements DataPlane {", "class B extends PlaneCore {", "export const c: DataPlane = {", "function make(): DataPlane {", "export const make = (): DataPlane => ({", "return { name } satisfies DataPlane;", "return raw as DataPlane;"];
+		expect(implementations.filter((source) => !marked(source))).toEqual([]);
+		expect(["const plane: DataPlane = buildPlane();", "interface Door { plane: DataPlane; open(): DataPlane }"].filter(marked)).toEqual([]);
 		const found: string[] = [];
 		for (const file of files) {
 			const rel = relPath(file);

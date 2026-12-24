@@ -877,20 +877,22 @@ export function createHttpServer(
 	let healthFlight: Promise<HealthMemo> | null = null;
 	// uplift-4 S6: `/slo/history` answers, 15 s per validated request, one read per key in flight.
 	const historyMemo = new MetricHistoryMemo(now);
-	// XFD-84: a denied `/superset/*` call leaves a `denied` audit record, at most 30 a minute because an
-	// unauthenticated caller triggers it; past that the audit metric still counts each one. The append is not awaited,
-	// so a slow or hung audit chain never delays the 401.
-	let supersetDenials = { since: 0, written: 0 };
+	// XFD-84: a denied `/superset/*` call leaves a `denied` audit record. An unauthenticated caller triggers it, so each
+	// route keeps at most 30 in any 60 seconds, then one saying later ones are only counted (in the audit metric). The
+	// append is not awaited, so a slow or hung audit chain never delays the 401.
+	const supersetDenialTimes: Record<"superset_view" | "superset_alert", number[]> = { superset_view: [], superset_alert: [] };
 	const recordSupersetDenial = (tool: "superset_view" | "superset_alert"): void => {
 		const at = now();
-		if (at - supersetDenials.since >= 60_000) supersetDenials = { since: at, written: 0 };
-		if (supersetDenials.written >= SUPERSET_DENIAL_RECORDS_PER_MINUTE) {
+		const recent = supersetDenialTimes[tool];
+		while ((recent[0] ?? at) <= at - 60_000) recent.shift();
+		if (recent.length > SUPERSET_DENIAL_RECORDS_PER_MINUTE) {
 			observability.instruments.recordAudit({ decision: "denied", written: false });
 			return;
 		}
-		supersetDenials.written += 1;
+		recent.push(at);
+		const reason = recent.length > SUPERSET_DENIAL_RECORDS_PER_MINUTE ? "unauthenticated; limit reached, later denials are counted only" : "unauthenticated";
 		void observability.audit
-			.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: "unauthenticated", args: {} })
+			.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason, args: {} })
 			.then(
 				(appended) => appended.written,
 				() => false,
@@ -1027,7 +1029,8 @@ export function createHttpServer(
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
 			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
-			if (supersetTool !== undefined) recordSupersetDenial(supersetTool);
+			// Off, the routes do not exist (404 to a known caller), so there is nothing to record a denial of.
+			if (supersetTool !== undefined && substrate.superset !== null) recordSupersetDenial(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
 		}
