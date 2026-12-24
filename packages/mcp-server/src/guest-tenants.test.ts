@@ -80,6 +80,8 @@ describe("guest tenant configuration", () => {
 			{ SUBSTRATE_GUEST_TENANTS: "friend:omp" },
 			{ SUBSTRATE_GUEST_TENANTS: "friend:guest-99" },
 			{ SUBSTRATE_GUEST_TENANTS: "friend:guest-01;acme:guest-01" },
+			{ SUBSTRATE_GUEST_TENANTS: "friend:guest-01,guest-01" },
+			{ ...TENANTS, SUBSTRATE_GUEST_SHARED_GRAPHS: `friend:${SHARED};friend:${PRIVATE}` },
 			{ SUBSTRATE_GUEST_TENANTS: "fr-iend:guest-01" },
 			{ SUBSTRATE_GUEST_TENANTS: "friend" },
 			{ SUBSTRATE_GUEST_RETIRED_SEATS: "omp" },
@@ -353,6 +355,29 @@ describe("guest rooms", () => {
 		expect((await substrate.roomPost("guest-01", { graph_id: SHARED, text: "hello" })).body.woken).toBeUndefined();
 		const closed = await substrate.huddleClose("guest-01", { graph_id: SHARED, huddle_id: open.body.huddle_id, summary: "agreed" });
 		expect(closed.body).toMatchObject({ state: "landed", memory: "skipped-guest" });
+	});
+
+	test("a tenant works on its own graph through the MCP tools, and ours get no inbox there", async () => {
+		const own = "guest-friend-plan";
+		const { substrate, delta, ledger } = make();
+		const first = await mcpClient(substrate, "guest-01");
+		const second = await mcpClient(substrate, "guest-02");
+		const ok = async (client: Client, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+			const reply = await call(client, name, args);
+			expect([name, reply.isError, reply.isError ? reply.text : ""]).toEqual([name, false, ""]);
+			return JSON.parse(reply.text) as Record<string, unknown>;
+		};
+		await ok(first, "room_open", { graph_id: own });
+		await ok(first, "room_post", { graph_id: own, to: "guest-02", text: "hello" });
+		expect(await ok(second, "room_read", { graph_id: own })).toMatchObject({ messages: [{ from: "guest-01" }] });
+		const open = await ok(first, "huddle_open", { graph_id: own, question: "who takes the parser?" });
+		expect(open.participants).toEqual(["guest-01", "guest-02"]);
+		await ok(second, "huddle_say", { graph_id: own, huddle_id: open.huddle_id, text: "I do" });
+		await ok(first, "huddle_status", { graph_id: own });
+		await ok(first, "huddle_close", { graph_id: own, huddle_id: open.huddle_id, summary: "guest-02 takes it" });
+		await ok(first, "events_emit", { kind: "note", summary: "planned", graph_id: own });
+		expect(ledger.events.at(-1)).toMatchObject({ surface: "guest-01", graph_id: own });
+		expect(delta.calls.some((made) => made.args.includes(`agent:${own}:omp`) || made.args.includes(`agent:${own}:muse`))).toBe(false);
 	});
 
 	test("every guest surface has a token variable the config accepts", () => {

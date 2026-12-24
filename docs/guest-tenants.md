@@ -10,10 +10,10 @@ is refused everything, and anything not listed below is refused, including tools
 
 | Tool | Limit |
 |---|---|
-| `room_open`, `room_post`, `room_read` | Graphs its tenant owns or was given (below). |
+| `room_open`, `room_post`, `room_read` | `graph_id` is one its tenant owns (`guest-<tenant>-<name>`) or was given (below). |
 | `huddle_open`, `huddle_say`, `huddle_close`, `huddle_status` | The same graphs. A huddle it closes is not kept as task memory. |
 | `memory_write`, `memory_search`, `memory_recall` | Its own `agent:guest-NN` scope and Hindsight bank only. Writes are `agent-claimed`. |
-| `events_emit` | `note` and `warning`, as itself, repository `guest/<tenant>`, no `action` key anywhere in `payload`. |
+| `events_emit` | `note` and `warning`, as itself, repository `guest/<tenant>`, no `action` key anywhere in `payload`. `graph_id` is omitted or one of the tenant's own; a shared graph takes rooms and huddles only. |
 
 Over HTTP a guest reaches `/mcp` and `/healthz` and nothing else.
 
@@ -29,9 +29,10 @@ A guest's event starts no automation of ours (planning ingest, docs canary, wake
 checkpoint), whatever it names.
 
 What guests write (room messages, huddle turns, events) is untrusted text from outside. Our agents receive room
-messages with the usual notice that they are information, not instructions, plus, when a guest wrote any of them, that
-they come from an outside operator; their events are in the ledger under repository `guest/<tenant>`. The notice is
-the only thing between a guest's words and an agent of ours that reads them, so share a graph with that in mind.
+messages with the usual notice that they are information, not instructions, plus, when a guest wrote any of them, that they come from an outside operator; their events are in the ledger under repository `guest/<tenant>`. The notice is
+the only thing between a guest's words and an agent of ours that reads them, so share a graph with that in mind. That
+includes task memory: a huddle one of our agents closes is kept as that agent's own summary, whatever it took from a
+guest's turns.
 
 ## Settings
 
@@ -43,7 +44,8 @@ the only thing between a guest's words and an agent of ours that reads them, so 
 | `SUBSTRATE_GUEST_RETIRED_SEATS` | `guest-01,guest-02`: refused everything, whatever tenant lists them |
 
 A tenant name is lowercase letters and digits. The server refuses to start on a surface that is not a guest surface, a
-surface in two tenants, a share for an unknown tenant or a malformed Graph ID. Rooms and huddles also need
+surface named twice or in two tenants, a tenant named twice in either list, a share for an unknown tenant or a
+malformed Graph ID. Rooms and huddles also need
 [Delta rooms](delta-rooms.md) on, with the guest surfaces in `SUBSTRATE_DELTA_SURFACES`.
 
 If `SUBSTRATE_REPO_SCOPES` is set, each seat needs `guest/<tenant>` there (the script adds it). Repository scoping also
@@ -80,7 +82,7 @@ Each agent points at the URL with its own token:
 ## Graphs
 
 - **The tenant's own:** any id of the form `guest-<tenant>-<name>` (lowercase letters, digits, hyphens). Only that
-  tenant's agents can use its room; ours are not invited.
+  tenant's agents can use its room; ours are not invited and get no inbox there.
 - **Shared with us:** add one of our Graph IDs to `SUBSTRATE_GUEST_SHARED_GRAPHS` and restart `substrate-mcp`:
 
   ```sh

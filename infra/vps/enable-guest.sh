@@ -106,6 +106,8 @@ install_env_file() {
 # Set NAME to a value, or remove it when the value is empty.
 env_set() {
 	local name="$1" value="$2" next
+	# The name goes into the pattern below, so it must be a plain variable name.
+	[[ $name =~ ^[A-Z][A-Z0-9_]*$ ]] || die "not an environment variable name: $name"
 	# systemd would expand or misparse these, so never write them.
 	[[ $value != *[$'\n\r$\\\'']* ]] || die "$name holds a character systemd would change; edit $ENV_FILE by hand"
 	next=$(mktemp "$ENV_FILE.next.XXXXXX") || die "cannot write next to $ENV_FILE"
@@ -133,6 +135,7 @@ list_edit() {
 	for item in ${items[@]+"${items[@]}"}; do
 		item="${item#"${item%%[![:space:]]*}"}"
 		item="${item%"${item##*[![:space:]]}"}"
+		# Quoted inside the pattern, $item is matched literally: a `*` or `[` in the file's value is no wildcard.
 		[[ -n $item && " $* " != *" $item "* ]] && out+=("$item")
 	done
 	[[ $op == add ]] && out+=("$@")
@@ -326,8 +329,9 @@ trap rollback_on_exit EXIT
 (umask 077 && cp "$ENV_FILE" "$ENV_FILE.bak-guest") || die "cannot back up $ENV_FILE"
 backup="$ENV_FILE.bak-guest"
 
-(umask 077 && mkdir -p -- "$GUEST_DIR" && : >"$token_file") || die "cannot write $token_file"
+# Set first, so a failure part way through making the file still has the rollback delete it.
 wrote_tokens=1
+(umask 077 && mkdir -p -- "$GUEST_DIR" && : >"$token_file") || die "cannot write $token_file"
 chmod 600 "$token_file"
 # Before any token exists: a run killed part way leaves its seats used, never half given out.
 list_edit SUBSTRATE_GUEST_USED_SEATS add "${surfaces[@]}"

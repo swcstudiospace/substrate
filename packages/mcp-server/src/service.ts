@@ -8038,7 +8038,9 @@ export class Substrate {
 	/** A guest's `memory_search`: the index rows of its own agent scope in its tenant's repository, and nothing derived. */
 	async guestMemorySearch(surface: GuestSurface, tenant: string, query: string, limit?: number): Promise<MemorySearchReply> {
 		const scope = `agent:${surface}`;
-		const entries = this.index === null ? [] : await this.index.searchMemory(query, scope, Math.max(1, Math.min(limit ?? 20, 100)), false, this.memoryRead(surface, false, guestRepo(tenant)));
+		// The MCP schema already holds `limit` to an integer 1..100; an in-process caller's NaN or fraction must not reach the index either.
+		const rows = limit === undefined || !Number.isFinite(limit) ? 20 : Math.max(1, Math.min(Math.trunc(limit), 100));
+		const entries = this.index === null ? [] : await this.index.searchMemory(query, scope, rows, false, this.memoryRead(surface, false, guestRepo(tenant)));
 		return { entries: entries.filter((entry) => entry.scope === scope), derived: [], degraded: this.index === null, notice: UNTRUSTED_MEMORY_NOTICE };
 	}
 
@@ -8046,19 +8048,16 @@ export class Substrate {
 	async guestMemoryRecall(surface: GuestSurface, tenant: string, query: string): Promise<RecallReply> {
 		const config = this.config.vmGuest ? null : hindsightFromEnv();
 		const repo = guestRepo(tenant);
-		const shared = await recallMemories(
-			{ config, banks: null, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, budgetMs: this.config.hindsightBudgets.recallBudgetMs },
-			query,
-			surface,
-			repo,
-		);
+		// The shared composition's reply is never passed on, whole or spread: each field below is written here, its reason
+		// text replaced, and its hits are filtered whether or not a config exists (no config means no bank, so no hit).
 		const bank = config === null ? null : bankForSurface(config, surface);
-		// Built field by field: nothing else the shared recall answers with, its reason text included, reaches a guest.
+		const deps = { config, banks: null, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, budgetMs: this.config.hindsightBudgets.recallBudgetMs };
+		const composed = await recallMemories(deps, query, surface, repo);
 		return {
-			results: shared.results.filter((hit) => hit.bank === bank && hit.scope === `agent:${surface}` && hit.repo === repo),
-			degraded: shared.degraded,
+			results: composed.results.filter((hit) => bank !== null && hit.bank === bank && hit.scope === `agent:${surface}` && hit.repo === repo),
+			degraded: composed.degraded,
 			notice: UNTRUSTED_MEMORY_NOTICE,
-			...(shared.reason === undefined ? {} : { reason: config === null ? "recall is not available" : "recall is degraded" }),
+			...(composed.reason === undefined ? {} : { reason: config === null ? "recall is not available" : "recall is degraded" }),
 		};
 	}
 
@@ -11543,7 +11542,7 @@ export class Substrate {
 		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
 		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
 		const guest = isGuestSurface(callerSurface);
-		if (typeof rawGraphId !== "string" || !(GRAPH_ID_PATTERN.test(rawGraphId) || (guest && guestGraphOwner(rawGraphId) !== null))) return refuse(400, "delta-rooms-invalid", "graph_id must look like ut-<ts36>-<8hex>");
+		if (typeof rawGraphId !== "string" || !(GRAPH_ID_PATTERN.test(rawGraphId) || (guest && guestGraphOwner(rawGraphId) !== null))) return refuse(400, "delta-rooms-invalid", guest ? "graph_id must look like ut-<ts36>-<8hex> or guest-<tenant>-<name>" : "graph_id must look like ut-<ts36>-<8hex>");
 		if (surfaces.length > 0 && !surfaces.includes(callerSurface)) return refuse(403, "delta-rooms-surface", "this surface is not in SUBSTRATE_DELTA_SURFACES");
 		if (guest && !mayUseGraphRoom(this.config.guests, callerSurface, rawGraphId)) return refuse(403, "delta-rooms-guest", "a guest may use its own tenant's graphs and the graphs shared with it");
 		// Who may use a task's room is who may use the task's memory scope (F14): an unregistered `graph:<id>` is open, a registered one is its owner's and grantees'.
@@ -11555,7 +11554,7 @@ export class Substrate {
 				const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
 				if ("distrust" in checked) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`);
 			}
-			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, (graphId, surface) => !isGuestSurface(surface) || mayUseGraphRoom(this.config.guests, surface, graphId));
+			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
 		}
 		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
 	}
@@ -11824,7 +11823,9 @@ export class Substrate {
 			},
 			thread: async (graphId, surface) => (await this.rooms?.open(graphId, surface))?.room ?? null,
 			remember: async (graphId, surface, huddleId, summary, sourceEvent) => {
-				// A guest writes its own agent scope only, so a huddle it closes is not kept as the task's memory.
+				// A guest writes its own agent scope only, so a huddle it closes is not kept as the task's memory. One of ours
+				// that closes a huddle a guest spoke in keeps the summary it wrote itself, under its own name: no guest turn is
+				// copied in, and what it read of them came with the outside-operator notice (docs/guest-tenants.md).
 				if (isGuestSurface(surface)) return "skipped-guest";
 				const written = await this.writeMemory({ scope: `graph:${graphId}`, kind: "fact", text: redact(summary), subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, idempotency_key: `huddle:${graphId}:${huddleId}`, writer: surface }, surface);
 				if (written.outcome !== "accepted") return written.outcome;

@@ -55,7 +55,7 @@ export function parseGuestTenants(env: Record<string, string | undefined>): { ok
 		for (const surface of surfaces) {
 			if (!isGuestSurface(surface)) return problem(`SUBSTRATE_GUEST_TENANTS names a surface that is not one of ${GUEST_SURFACES[0]} to ${GUEST_SURFACES.at(-1)}`);
 			const holder = tenantOf.get(surface);
-			if (holder !== undefined && holder !== tenant) return problem("SUBSTRATE_GUEST_TENANTS gives one surface to two tenants");
+			if (holder !== undefined) return problem(holder === tenant ? "SUBSTRATE_GUEST_TENANTS names a surface twice" : "SUBSTRATE_GUEST_TENANTS gives one surface to two tenants");
 			tenantOf.set(surface, tenant);
 		}
 	}
@@ -65,7 +65,8 @@ export function parseGuestTenants(env: Record<string, string | undefined>): { ok
 	for (const [tenant, ids] of graphs) {
 		if (!names.has(tenant)) return problem("SUBSTRATE_GUEST_SHARED_GRAPHS names a tenant SUBSTRATE_GUEST_TENANTS does not");
 		if (!ids.every((id) => GRAPH_ID_PATTERN.test(id))) return problem("SUBSTRATE_GUEST_SHARED_GRAPHS holds a value that is not a Graph ID (ut-<ts36>-<8hex>)");
-		shared.set(tenant, new Set([...(shared.get(tenant) ?? []), ...ids]));
+		if (shared.has(tenant)) return problem("SUBSTRATE_GUEST_SHARED_GRAPHS names a tenant twice");
+		shared.set(tenant, new Set(ids));
 	}
 	for (const part of (env.SUBSTRATE_GUEST_RETIRED_SEATS ?? "").split(",")) {
 		const surface = part.trim();
@@ -130,7 +131,7 @@ export function guestRefusal(reason: GuestReason, problem: string): GuestRefusal
 
 const unassigned = () => guestRefusal("guest-unassigned", "this guest surface is in no tenant of SUBSTRATE_GUEST_TENANTS");
 
-/** Why a guest's HTTP request is refused, or null. */
+/** Why a guest's HTTP request is refused, or null. What it sends to /mcp is judged by `guestMcpRefusal`: exact method names, notifications included. */
 export function guestRouteRefusal(guests: GuestTenants, surface: GuestSurface, pathname: string): GuestRefusal | null {
 	if (!guests.tenantOf.has(surface)) return unassigned();
 	return GUEST_ROUTES.has(pathname) ? null : guestRefusal("guest-route", "a guest may request /mcp and /healthz only");
@@ -227,7 +228,9 @@ export function guestCall(surface: GuestSurface, tenant: string, tool: string, a
 	}
 	if (!EVENT_KINDS_OPEN.has(given.kind)) return refuse("a guest may emit note and warning events only");
 	if (given.actor !== undefined && given.actor !== "agent") return refuse("a guest's events are an agent's");
-	if (given.graph_id !== undefined && (typeof given.graph_id !== "string" || guestGraphOwner(given.graph_id) !== tenant)) return refuse(`graph_id must be omitted or start with guest-${tenant}-`);
+	// An event goes on the tenant's own graphs only, the ids `mayUseGraphRoom` gives it as owner. A shared graph is one of
+	// ours: sharing it grants its rooms and huddles, never a place in its event trail.
+	if (given.graph_id !== undefined && (typeof given.graph_id !== "string" || guestGraphOwner(given.graph_id) !== tenant)) return refuse(`graph_id must be omitted or one of your tenant's own, guest-${tenant}-<name>`);
 	// Readers trust a note by its payload.action, so a guest's payload is a plain object that names none at any depth.
 	if (given.payload !== undefined && (!isRecord(given.payload) || namesAction(given.payload))) return refuse("a guest's payload is an object that names no action");
 	return { ok: true, args: { ...given, ...session, surface, repo } };
