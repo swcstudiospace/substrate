@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
-import { createDeltaRunner, DeltaRooms, defuseMarkup, parseDeltaRoomsConfig, trustedExecutable } from "./delta-rooms.ts";
+import { createDeltaRunner, DeltaRooms, defuseMarkup, INVITE_RETRY_MS, parseDeltaRoomsConfig, trustedExecutable } from "./delta-rooms.ts";
 import { type Call, type FakeThread, fakeDelta } from "./delta-rooms.test-support.ts";
 import type { GreptimeClient } from "./greptime.ts";
 import type { IndexStore } from "./index-store.ts";
@@ -29,8 +29,8 @@ describe("delta rooms settings", () => {
 	test("off unless SUBSTRATE_DELTA_ROOMS is on", () => {
 		expect(parseDeltaRoomsConfig({}).mode).toBe("off");
 		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_ROOMS: "shadow" }).mode).toBe("off");
-		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_ROOMS: " ON ", SUBSTRATE_DELTA_ORG: " org_1 ", SUBSTRATE_DELTA_CLI: "/opt/delta" })).toEqual({ mode: "on", organization: "org_1", cli: "/opt/delta", surfaces: [], invitees: [], operators: [], trustServerAccount: false });
-		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_INVITEES: " a@example.com,--help@x.y, nobody,a@example.com", SUBSTRATE_DELTA_OPERATORS: "user_1, ,user_2" })).toMatchObject({ invitees: ["a@example.com"], operators: ["user_1", "user_2"] });
+		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_ROOMS: " ON ", SUBSTRATE_DELTA_ORG: " org_1 ", SUBSTRATE_DELTA_CLI: "/opt/delta" })).toEqual({ mode: "on", organization: "org_1", cli: "/opt/delta", surfaces: [], invitees: [], operators: [], refusedInvitees: 0, trustServerAccount: false });
+		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_INVITEES: " a@example.com,--help@x.y, nobody,a@example.com,b@-x.com,c@host,d@x@y.com", SUBSTRATE_DELTA_OPERATORS: "user_1, ,user_2" })).toMatchObject({ invitees: ["a@example.com"], refusedInvitees: 5, operators: ["user_1", "user_2"] });
 		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_SURFACES: " omp, muse ,omp,nobody," }).surfaces).toEqual(["omp", "muse"]);
 	});
 
@@ -242,6 +242,65 @@ describe("people in a room", () => {
 		expect(invites(delta.calls)).toHaveLength(2);
 	});
 
+	test("a failed invite is tried again at a later use of the thread, a successful one is not", async () => {
+		const delta = fakeDelta();
+		let now = 0;
+		const rooms = new DeltaRooms(delta.run, "org_1", SURFACES, () => now, { invitees: ["a@example.com"] });
+		delta.faults.invite = true;
+		await rooms.open(GRAPH, "omp");
+		await Bun.sleep(0);
+		delta.faults.invite = false;
+		await rooms.open(GRAPH, "omp");
+		expect(invites(delta.calls)).toHaveLength(2);
+		now += INVITE_RETRY_MS;
+		await rooms.open(GRAPH, "omp");
+		await Bun.sleep(0);
+		expect(invites(delta.calls)).toHaveLength(4);
+		now += INVITE_RETRY_MS;
+		await rooms.open(GRAPH, "omp");
+		expect(invites(delta.calls)).toHaveLength(4);
+	});
+
+	test("a hung invitation holds no room call", async () => {
+		const delta = fakeDelta();
+		const run: typeof delta.run = (args, options) => (args[1] === "invite" ? new Promise(() => {}) : delta.run(args, options));
+		const rooms = new DeltaRooms(run, "org_1", SURFACES, Date.now, { invitees: ["a@example.com"] });
+		expect(await rooms.open(GRAPH, "omp")).toEqual({ room: "th-1", inbox: "th-2" });
+	});
+
+	test("typed messages and agents' messages do not push each other out of the limit", async () => {
+		const { substrate, delta } = make({ SUBSTRATE_DELTA_OPERATORS: "user_op" });
+		for (const text of ["one", "two", "three"]) await substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text });
+		for (const text of ["p1", "p2", "p3"]) typed(delta, `agent:${GRAPH}:muse`, { text, userId: "user_op" });
+		const read = await substrate.roomRead("muse", { graph_id: GRAPH, limit: 2 });
+		expect((read.body as { messages: Array<{ text: string }> }).messages.map((message) => message.text)).toEqual(["two", "three", "p2", "p3"]);
+	});
+
+	test("a record holding more than the typed text is shown and not obeyed", async () => {
+		const delta = fakeDelta();
+		const run: typeof delta.run = (args, options) => {
+			const { take } = options;
+			if (args[1] !== "watch" || take === undefined) return delta.run(args, options);
+			return delta.run(args, { ...options, take: (line) => take(line.replace('"content":{"text":"relayed"}', '"content":{"text":"relayed","origin":"tool"}')) });
+		};
+		const { substrate } = make({ SUBSTRATE_DELTA_OPERATORS: "user_op" }, { ...delta, run });
+		await substrate.roomOpen("muse", { graph_id: GRAPH });
+		typed(delta, `agent:${GRAPH}:muse`, { text: "relayed", userId: "user_op" });
+		expect((await substrate.roomRead("muse", { graph_id: GRAPH })).body).toMatchObject({ messages: [{ text: "relayed", instruction: false }] });
+	});
+
+	test("huddle_status creates no thread when the opening noted none, and says so", async () => {
+		const delta = fakeDelta();
+		let down = true;
+		const run: typeof delta.run = async (args, options) => (down ? { code: 1, stdout: "", stderr: "error: offline" } : delta.run(args, options));
+		const { substrate } = make({ SUBSTRATE_HUDDLE: "on", SUBSTRATE_DELTA_OPERATORS: "user_op" }, { ...delta, run });
+		expect((await substrate.huddleStatus("muse", { graph_id: GRAPH })).body).toMatchObject({ huddle: null, human_messages: [] });
+		await substrate.huddleOpen("omp", { graph_id: GRAPH, question: "which parser?", surfaces: ["muse"] });
+		down = false;
+		expect((await substrate.huddleStatus("muse", { graph_id: GRAPH })).body).toMatchObject({ huddle: { state: "active" }, human_messages_error: "room-unknown" });
+		expect(delta.calls).toEqual([]);
+	});
+
 	test("with neither variable nobody is invited and a typed message is not read", async () => {
 		const { substrate, delta } = make();
 		await substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "from omp" });
@@ -303,7 +362,7 @@ describe("people in a room", () => {
 		expect((await substrate.huddleStatus("muse", { graph_id: GRAPH })).body).toMatchObject({ huddle: { state: "active" }, human_messages: [{ text: "the new one", instruction: true }] });
 	});
 
-	test("huddle_status touches only the room thread and keeps a message typed at the opening instant", async () => {
+	test("huddle_status only watches the noted room thread and keeps a message typed at the opening instant", async () => {
 		const { substrate, delta, ledger } = make({ SUBSTRATE_HUDDLE: "on", SUBSTRATE_DELTA_OPERATORS: "user_op" });
 		const opened = await substrate.huddleOpen("omp", { graph_id: GRAPH, question: "which parser?", surfaces: ["muse"] });
 		const { huddle } = (await substrate.huddleStatus("muse", { graph_id: GRAPH })).body as { huddle: { opened_at: string } };
@@ -315,7 +374,7 @@ describe("people in a room", () => {
 		const restarted = new Substrate(loadConfig({ ...env, SUBSTRATE_HUDDLE: "on", SUBSTRATE_DELTA_OPERATORS: "user_op" }), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null }, deltaRun: delta.run });
 		const status = await restarted.huddleStatus("muse", { graph_id: GRAPH });
 		expect(status.body).toMatchObject({ human_messages: [{ text: "at the instant", instruction: false }] });
-		expect(delta.calls.slice(before).map((call) => call.args[1])).toEqual(["create", "watch"]);
+		expect(delta.calls.slice(before).map((call) => call.args[1])).toEqual(["watch"]);
 		// The account id is Delta's data like the rest of the message.
 		expect(JSON.stringify(status.body)).not.toContain(userId);
 		expect(JSON.stringify(ledger.events)).not.toContain(userId);

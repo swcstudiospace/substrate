@@ -18,7 +18,10 @@ export const ROOM_WAKE_ACTION = "room.wake";
 export const ROOM_RECORD_BUDGET_MS = 2000;
 /** Threads whose recorded ids are remembered; the least recently read goes first. */
 export const ROOM_RECORD_THREADS_MAX = 500;
-/** Notes read back from a thread's chain: far more than can have been written since the note of any message among the 50 newest a read can return. */
+/**
+ * Notes read back from a thread's chain: far more than one read returns (50 from agents and 50 typed by people). Only after a restart, and only for
+ * a message followed by more than this many notes, could it be noted twice.
+ */
 export const ROOM_RECORD_IDS_MAX = 500;
 
 /** The payload of a `room.message` note. */

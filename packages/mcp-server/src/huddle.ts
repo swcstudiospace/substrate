@@ -49,6 +49,8 @@ export interface Huddle {
 	opened_at: string;
 	deadline_at: string;
 	max_turns: number;
+	/** The Delta thread of the task's room as it was when the huddle opened; null when Delta could not say. */
+	room_thread: string | null;
 	turns: number;
 	state: "active" | "held" | "landed";
 	/** Why it is or was held; null when it never was. */
@@ -78,7 +80,7 @@ function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state
 	if (!Array.isArray(participants) || typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > HUDDLE_TURNS_MAX) return null;
 	const names = participants.filter((name): name is string => typeof name === "string");
 	if (!names.includes(by)) return null;
-	return { huddle_id: id, graph_id: graph, opened_by: by, participants: names, opened_at: at, deadline_at: deadline, max_turns: max };
+	return { huddle_id: id, graph_id: graph, opened_by: by, participants: names, opened_at: at, deadline_at: deadline, max_turns: max, room_thread: text(payload["room_thread"]) };
 }
 
 /**

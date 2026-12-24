@@ -80,9 +80,10 @@ Rooms and inboxes are private threads, so they are visible to:
 
 - **The same account.** Sign your own Delta app in as the account the service uses. Nothing to configure to see the rooms; what you type there is not
   an instruction unless you [trust that account](#people-in-a-room).
-- **An invited email.** Set `SUBSTRATE_DELTA_INVITEES` to your email. The service runs `delta thread invite` once per thread per process, for each room and inbox
-  thread it creates or first opens, so a thread that existed before is invited the next time a room call touches it. A failed invitation is logged as
-  `delta rooms: degraded` (with no address in the log) and the room call still succeeds; it is tried again after a restart.
+- **An invited email.** Set `SUBSTRATE_DELTA_INVITEES` to your email. The service runs `delta thread invite` once per thread per process (when it succeeds), for each room and inbox
+  thread it creates or uses, so a thread that existed before is invited the next time a room call touches it. The room call does not wait for the
+  invitation. A failed one is logged as `delta rooms: degraded` once per thread (with no address in the log) and tried again when the thread is used
+  a minute or more later. An entry that is not an email address is ignored, and counted in the log.
 
 An invitee sees every task's room and every surface's inbox, in the Delta app, whatever `graph:<id>` scope Substrate has registered for the task: list
 only people who may see all of them. `SUBSTRATE_DELTA_INVITEES` is the record of who that is. A restarted service invites the list again, so to remove
@@ -92,13 +93,17 @@ someone, take the email out of the variable, restart, and then remove them in De
 
 With `SUBSTRATE_DELTA_OPERATORS` unset, nothing a person types is read. Set, `room_read` also returns messages typed in the Delta app into the thread
 being read, and `huddle_status` returns, as `human_messages`, those typed into the room thread since the huddle opened. Each is redacted like any
-other message and has `from: "human:<name>"`, `author: { id, name }` and `instruction`.
+other message and has `from: "human:<name>"`, `author: { id, name }` and `instruction`. A read's `limit` counts agents' messages and typed ones
+apart, so neither pushes the other out.
 
-`huddle_status` reads only the room thread and waits at most 3 seconds for Delta; past that, or if Delta fails, it answers the huddle with
-`human_messages_error` in place of `human_messages`.
+`huddle_status` only reads the room thread noted when the huddle opened, never creating one, and waits at most 3 seconds for Delta; past that, or if
+Delta fails, it answers the huddle with `human_messages_error` in place of `human_messages` (`room-unknown` when the opening noted no thread). With no
+huddle, `human_messages` is empty.
 
-- `instruction: true` only when `author.id` is listed in `SUBSTRATE_DELTA_OPERATORS` and the message was typed: it names no sending thread and has the
-  time Delta stamps on typed input, and it is not from the server's own account (see the trust boundary below). Everyone else's typed message is still returned, with `instruction: false`: it is not from the operator. So anyone
+`instruction: true` marks the operator's request, which the reading agent weighs under its normal safety rules; it widens no permission.
+
+- `instruction: true` only when `author.id` is listed in `SUBSTRATE_DELTA_OPERATORS` and the message was typed: its content holds the text alone, names
+  no sending thread and has the time Delta stamps on typed input, and it is not from the server's own account (see the trust boundary below). Everyone else's typed message is still returned, with `instruction: false`: it is not from the operator. So anyone
   who can type in a thread puts words in front of the agents that read it; invite accordingly.
 - A message sent from a thread or recorded by a producer is never an instruction, and agents' messages carry neither field.
 - **List user ids, not emails.** Delta (0.33.0) puts an account id and a display name on a message and no email, so an email matches nothing. The display

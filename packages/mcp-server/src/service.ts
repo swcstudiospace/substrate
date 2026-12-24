@@ -11767,22 +11767,27 @@ export class Substrate {
 		if (!("rooms" in gate)) return gate;
 		const reply = await this.huddles.status(gate.graphId);
 		const huddle = reply.body["huddle"];
-		if (this.config.deltaRooms.operators.length === 0 || typeof huddle !== "object" || huddle === null || !("opened_at" in huddle) || typeof huddle.opened_at !== "string") return reply;
+		// With operators listed, every answered status says either what people typed or why it cannot.
+		if (this.config.deltaRooms.operators.length === 0 || reply.status !== 200) return reply;
+		if (typeof huddle !== "object" || huddle === null || !("opened_at" in huddle) || typeof huddle.opened_at !== "string") return { status: 200, body: { ...reply.body, human_messages: [] } };
+		// Only the room noted at the opening is read: a status poll never creates a thread.
+		const room = "room_thread" in huddle && typeof huddle.room_thread === "string" ? huddle.room_thread : null;
+		if (room === null) return { status: 200, body: { ...reply.body, human_messages_error: "room-unknown" } };
 		// What people typed into the room since the huddle opened. The huddle's state is answered whether or not Delta can be read, and a poll waits
 		// for Delta at most HUDDLE_TYPED_BUDGET_MS.
 		const since = Date.parse(huddle.opened_at);
 		const typed = await this.roomReply(async () => {
 			const deadline = sharedDeadline(HUDDLE_TYPED_BUDGET_MS, "huddle typed messages");
 			try {
-				const history = await deadline.race(gate.rooms.typedInRoom(gate.graphId, since, DELTA_ROOM_READ_MAX));
+				const history = await deadline.race(gate.rooms.typedInRoom(room, since, DELTA_ROOM_READ_MAX));
 				return { human_messages: await this.deliverRoomMessages(gate.graphId, history, "room"), notice: DELTA_ROOM_PEOPLE_NOTICE };
 			} finally {
 				deadline.clear();
 			}
 		});
 		const { ok: _, ...people } = typed.body;
-		// `roomReply` puts a `reason` on every refusal, a missed deadline included.
-		return { status: reply.status, body: { ...reply.body, ...(typed.status === 200 ? people : { human_messages_error: typed.body["reason"] }) } };
+		// The fallback keeps a failed read visible even if a refusal ever came without a `reason`.
+		return { status: reply.status, body: { ...reply.body, ...(typed.status === 200 ? people : { human_messages_error: typed.body["reason"] ?? "delta-unavailable" }) } };
 	}
 
 	private huddlePorts(): HuddlePorts {
