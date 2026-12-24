@@ -3,7 +3,7 @@
  * ports and has already decided that the caller may use the room.
  *
  * One move per task at a time (HC-32): a second turn waits for the first to be noted and delivered, so turns never overtake each other. A move is
- * noted before anything is sent, so a failure can only waste a turn, never add one.
+ * noted before anything is sent, so a failure can only waste a turn, never add one. The order is kept inside one process, which is what runs a ledger.
  */
 import { randomBytes } from "node:crypto";
 import {
@@ -46,7 +46,7 @@ export class HuddleRunner {
 	constructor(
 		private readonly ports: HuddlePorts,
 		private readonly now: () => number = Date.now,
-		private readonly newId: () => string = () => `hd-${randomBytes(4).toString("hex")}`,
+		private readonly newId: () => string = () => `hd-${randomBytes(8).toString("hex")}`,
 	) {}
 
 	private lane<T>(graphId: string, work: () => Promise<T>): Promise<T> {
@@ -68,13 +68,14 @@ export class HuddleRunner {
 	}
 
 	/** The named huddle for `surface`, or why it cannot be moved. */
-	private async mine(graphId: string, huddleId: string, surface: string): Promise<{ huddle: Huddle } | HuddleReply> {
+	private async mine(graphId: string, huddleId: string, surface: string, closing = false): Promise<{ huddle: Huddle } | HuddleReply> {
 		const read = await this.current(graphId);
 		if (read === null) return unreadable();
 		const { huddle } = read;
 		if (huddle === null || huddle.huddle_id !== huddleId) return refuse(404, "huddle-unknown", "that is not the task's current huddle");
 		if (!huddle.participants.includes(surface)) return refuse(403, "huddle-not-participant", "this surface is not in the huddle");
-		if (huddle.state === "landed") return refuse(409, "huddle-closed", "the huddle is closed");
+		// Whoever closed it may close it again: that sends the summary once more, which is how a send that was missed or cut short is made good.
+		if (huddle.state === "landed" && !(closing && huddle.closed_by === surface)) return refuse(409, "huddle-closed", "the huddle is closed");
 		return { huddle };
 	}
 
@@ -137,18 +138,21 @@ export class HuddleRunner {
 	close(input: { graphId: string; surface: string; huddleId: string; summary: string }): Promise<HuddleReply> {
 		const { graphId, surface, huddleId, summary } = input;
 		return this.lane(graphId, async () => {
-			const found = await this.mine(graphId, huddleId, surface);
+			const found = await this.mine(graphId, huddleId, surface, true);
 			if (!("huddle" in found)) return found;
 			const huddle = huddleAsOf(found.huddle, this.now());
 			// While it runs, ending it is the opener's call; once held, any participant may, so an absent opener strands nothing.
 			if (huddle.state === "active" && huddle.opened_by !== surface) return refuse(403, "huddle-not-opener", `only ${huddle.opened_by} may close the huddle while it is open`);
-			const due = huddleDue(found.huddle, this.now());
-			if (due !== null) await this.hold(found.huddle, due);
-			const event = await this.ports.note(graphId, `huddle ${huddleId}: closed by ${surface}`, { action: HUDDLE_CLOSED_ACTION, huddle_id: huddleId, closed_by: surface, closed_at: new Date(this.now()).toISOString() });
-			if (event === null) return unrecorded();
+			let event = huddle.closed_event;
+			if (event === null) {
+				const due = huddleDue(found.huddle, this.now());
+				if (due !== null) await this.hold(found.huddle, due);
+				event = await this.ports.note(graphId, `huddle ${huddleId}: closed by ${surface}`, { action: HUDDLE_CLOSED_ACTION, huddle_id: huddleId, closed_by: surface, closed_at: new Date(this.now()).toISOString() });
+				if (event === null) return unrecorded();
+			}
 			const thread = await this.ports.thread(graphId, surface).catch(() => null);
 			const why = huddle.held_reason === null ? "" : ` after it was held (${huddle.held_reason})`;
-			const words = `Huddle ${huddleId} closed by ${surface}${why}.${thread === null ? "" : ` The exchange is in Delta thread ${thread}.`}\n\nSummary:\n${summary}`;
+			const words = `Huddle ${huddleId} closed by ${surface}${why}.${thread === null ? "" : ` The exchange is in Delta thread ${thread}.`}\n\nSummary, in ${surface}'s own words:\n${summary}`;
 			const missed: string[] = [];
 			for (const name of huddle.participants.filter((participant) => participant !== surface)) {
 				const sent = await this.ports.post(graphId, surface, name, words, [name]);

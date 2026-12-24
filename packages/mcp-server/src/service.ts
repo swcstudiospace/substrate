@@ -11660,6 +11660,8 @@ export class Substrate {
 		if (this.config.huddle === "off") return { status: 503, body: { ok: false, error: "huddle-disabled", problem: "huddles are off: set SUBSTRATE_HUDDLE=on" } };
 		const gate = this.roomGate(callerSurface, rawGraphId, access, route);
 		if (!("rooms" in gate)) return gate;
+		// A participant reads as well as writes: the same check the others are held to when they are asked.
+		if (this.memoryScopeGate("room_post", gate.surface, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "this surface may not read this task's room" } };
 		return this.roomAllowance(gate) ?? gate;
 	}
 
@@ -11737,7 +11739,8 @@ export class Substrate {
 			thread: async (graphId, surface) => (await this.rooms?.open(graphId, surface))?.room ?? null,
 			remember: async (graphId, surface, huddleId, summary, sourceEvent) => {
 				const written = await this.writeMemory({ scope: `graph:${graphId}`, kind: "fact", text: redact(summary), subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, idempotency_key: `huddle:${graphId}:${huddleId}`, writer: surface }, surface);
-				return written.outcome === "accepted" && written.verified_persisted ? "kept" : written.outcome;
+				if (written.outcome !== "accepted") return written.outcome;
+				return written.verified_persisted ? "kept" : "unverified";
 			},
 		};
 	}

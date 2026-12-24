@@ -60,12 +60,16 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
   says why, and never restarts. There is no timer: a limit is applied by the next call, and `huddle_status` shows it before then.
 - **One at a time.** A task has one open huddle; a new one can be opened once the last is closed or held. Turns are taken one at a time: a second turn
   waits for the first to be noted and delivered.
-- **Who.** Only participants speak. While it is active only the opener may close it; once held, any participant may.
+- **Who.** Only participants speak, and each call is checked against the surface's current room access, so a surface removed since the opening can
+  no longer speak or read. While it is active only the opener may close it; once held, any participant may. The summary is sent and kept as the
+  closer's own words, not as something the others agreed.
 - **Record.** The huddle's moves are notes on the chain `huddle:<graph_id>` and hold no words. The words are room posts, recorded and scoped as
   [below](#what-leaves-this-host). It is not written as `loop.transition`, so it does not appear in the task's loop views or in `graph_continuum`.
 - **Failures.** A move is noted before anything is sent; if the ledger does not store it, nothing is sent. A turn Delta then fails to deliver still
   counts. A question that could not be delivered leaves the huddle open (`delivered: false`) for its opener to close. `huddle_close` reports the surfaces the summary did not reach (`missed`) and what became of the memory write (`memory`: `kept`, or the
-  write's outcome).
+  write's outcome). The surface that closed it may call `huddle_close` again to send the summary and write the memory once more, so a send that
+  was missed or cut short can be made good; a participant may then receive it twice.
+- **One process.** The one-at-a-time order is kept inside the service process that writes the ledger; two processes on one ledger are not ordered.
 
 ## Trust
 

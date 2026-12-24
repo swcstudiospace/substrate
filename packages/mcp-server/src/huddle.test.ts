@@ -43,11 +43,16 @@ describe("a huddle's states", () => {
 	test("folds opened, held and closed, whatever order the notes come in", () => {
 		expect(foldHuddle([])).toBeNull();
 		expect(foldHuddle([opening()])).toMatchObject({ state: "active", turns: 0, held_reason: null });
-		const held = [move(HUDDLE_HELD_ACTION, { reason: "turn-limit" }), move(HUDDLE_TURN_ACTION), opening()];
+		const held = [move(HUDDLE_HELD_ACTION, { reason: "turn-limit" }), move(HUDDLE_TURN_ACTION, { turn: 1 }), opening()];
 		expect(foldHuddle(held)).toMatchObject({ state: "held", turns: 1, held_reason: "turn-limit" });
 		const closed = move(HUDDLE_CLOSED_ACTION, { closed_by: "muse", closed_at: new Date(AT + MINUTE).toISOString() });
 		expect(foldHuddle([closed, ...held])).toMatchObject({ state: "landed", closed_by: "muse", held_reason: "turn-limit" });
 		expect(foldHuddle([opening(), closed])).toMatchObject({ state: "landed", closed_by: "muse", held_reason: null });
+	});
+
+	test("a note stored twice is one turn, and a malformed opening is no huddle", () => {
+		expect(foldHuddle([opening(), move(HUDDLE_TURN_ACTION, { turn: 1 }), move(HUDDLE_TURN_ACTION, { turn: 1 })])).toMatchObject({ turns: 1, state: "active" });
+		for (const bad of [{ max_turns: 0 }, { max_turns: 41 }, { max_turns: 1.5 }, { participants: ["muse"] }]) expect(foldHuddle([opening(bad)])).toBeNull();
 	});
 
 	test("only the newest huddle is read, and only its own notes", () => {
@@ -149,9 +154,28 @@ describe("running a huddle", () => {
 		expect((await h.close("omp")).body).toMatchObject({ ok: true, missed: [] });
 		expect(h.posts.slice(1).map((post) => [post.to, post.wake])).toEqual([["muse", ["muse"]], ["claude-code", ["claude-code"]]]);
 		expect(h.posts[1]?.words).toContain("Delta thread th-room");
-		expect(await h.close("omp")).toMatchObject({ status: 409, body: { error: "huddle-closed" } });
+		expect(await h.close("muse")).toMatchObject({ status: 409, body: { error: "huddle-closed" } });
 		expect(await h.say("muse", "one more")).toMatchObject({ status: 409 });
 		expect((await h.open()).body).toMatchObject({ huddle_id: "hd-2" });
+	});
+
+	test("a participant may close one that is past its limit before anything noted it", async () => {
+		const h = harness();
+		await h.open();
+		h.tick(30 * MINUTE);
+		expect((await h.close("claude-code")).body).toMatchObject({ state: "landed" });
+		expect(h.notes.map((note) => note.payload?.["action"])).toEqual([HUDDLE_OPENED_ACTION, HUDDLE_HELD_ACTION, HUDDLE_CLOSED_ACTION]);
+		expect(h.memories[0]).toContain("in claude-code's own words");
+	});
+
+	test("the closer may close again to make a missed summary good, with one closing note", async () => {
+		const h = harness();
+		await h.open();
+		h.faults.post = true;
+		expect((await h.close("omp")).body).toMatchObject({ missed: ["muse", "claude-code"] });
+		h.faults.post = false;
+		expect((await h.close("omp")).body).toMatchObject({ state: "landed", missed: [] });
+		expect(h.notes.filter((note) => note.payload?.["action"] === HUDDLE_CLOSED_ACTION)).toHaveLength(1);
 	});
 
 	test("a huddle left past its deadline is held when the next one opens", async () => {
@@ -217,6 +241,20 @@ describe("the huddle tools", () => {
 		const before = sends();
 		expect((await scoped.huddleClose("omp", { graph_id: GRAPH, huddle_id: opened.body["huddle_id"], summary: "done" })).body).toMatchObject({ state: "landed", missed: ["muse"] });
 		expect(sends()).toBe(before);
+	});
+
+	test("a surface taken out of the list after the opening can neither speak nor read, and the longest words fit a room message", async () => {
+		const ledger = new FakeLedger();
+		const delta = fakeDelta();
+		const first = make({}, ledger, delta).substrate;
+		const opened = await first.huddleOpen("omp", { graph_id: GRAPH, question: "q".repeat(3600), turns: 40 });
+		const id = opened.body["huddle_id"];
+		expect((await first.huddleClose("muse", { graph_id: GRAPH, huddle_id: id, summary: "mine" })).body).toMatchObject({ error: "huddle-not-opener" });
+		const later = make({ SUBSTRATE_DELTA_SURFACES: "omp,muse" }, ledger, delta).substrate;
+		expect((await later.huddleSay("grok-bot", { graph_id: GRAPH, huddle_id: id, text: "still here" })).status).toBe(403);
+		expect((await later.roomRead("grok-bot", { graph_id: GRAPH, source: "room" })).status).toBe(403);
+		expect((await later.huddleClose("omp", { graph_id: GRAPH, huddle_id: id, summary: "s".repeat(3600) })).body).toMatchObject({ missed: ["grok-bot"] });
+		for (const call of delta.calls.filter((sent) => sent.args[1] === "send")) expect(call.stdin?.length ?? 0).toBeLessThanOrEqual(4000);
 	});
 
 	test("a huddle runs from question to summary, survives a restart, and keeps its words out of its notes", async () => {

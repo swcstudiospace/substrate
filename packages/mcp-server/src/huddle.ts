@@ -54,6 +54,8 @@ export interface Huddle {
 	/** Why it is or was held; null when it never was. */
 	held_reason: HeldReason | null;
 	closed_by: string | null;
+	/** The id of the note that closed it, the source its summary is kept under; null while open. */
+	closed_event: string | null;
 }
 
 /** A ledger note as the fold reads it. */
@@ -64,7 +66,7 @@ export interface HuddleNote {
 
 const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 
-function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state" | "held_reason" | "closed_by"> | null {
+function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state" | "held_reason" | "closed_by" | "closed_event"> | null {
 	const id = text(payload["huddle_id"]);
 	const graph = text(payload["graph_id"]);
 	const by = text(payload["opened_by"]);
@@ -73,8 +75,10 @@ function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state
 	const participants = payload["participants"];
 	const max = payload["max_turns"];
 	if (id === null || graph === null || by === null || at === null || deadline === null || Number.isNaN(Date.parse(at)) || Number.isNaN(Date.parse(deadline))) return null;
-	if (!Array.isArray(participants) || typeof max !== "number") return null;
-	return { huddle_id: id, graph_id: graph, opened_by: by, participants: participants.filter((name): name is string => typeof name === "string"), opened_at: at, deadline_at: deadline, max_turns: max };
+	if (!Array.isArray(participants) || typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > HUDDLE_TURNS_MAX) return null;
+	const names = participants.filter((name): name is string => typeof name === "string");
+	if (!names.includes(by)) return null;
+	return { huddle_id: id, graph_id: graph, opened_by: by, participants: names, opened_at: at, deadline_at: deadline, max_turns: max };
 }
 
 /**
@@ -111,10 +115,12 @@ export function foldHuddle(notes: readonly HuddleNote[]): Huddle | null {
 	const state = node.state();
 	return {
 		...found,
-		turns: of(HUDDLE_TURN_ACTION).length,
+		// By number, so a note stored twice is one turn.
+		turns: new Set(of(HUDDLE_TURN_ACTION).map((note) => note.payload?.["turn"])).size,
 		state: state === "landed" || state === "held" ? state : "active",
 		held_reason: heldReason,
 		closed_by: state === "landed" ? text(closed?.payload?.["closed_by"]) : null,
+		closed_event: state === "landed" ? (closed?.id ?? null) : null,
 	};
 }
 
