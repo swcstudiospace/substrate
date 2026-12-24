@@ -284,7 +284,7 @@ const plainValue = (value: unknown, depth = 0, budget: { remaining: number } = {
 			const plainKey = plain(key, 4_096);
 			if (seen.has(plainKey)) throw new RangeError("server value has colliding keys");
 			seen.add(plainKey);
-			spend(plainKey.length);
+			spend(key.length);
 			return [plainKey, plainValue(entry, depth + 1, budget)];
 		}));
 	}

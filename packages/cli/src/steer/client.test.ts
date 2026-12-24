@@ -487,12 +487,12 @@ test("lifecycle timestamps cannot smuggle credentials through permissive Date.pa
 
 test("loopback http spellings are allowed for /mcp and off-loopback http is refused before fetch", async () => {
 	const okBody = (): Response => Response.json({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-1", to_session_id: OTHER_LIVE_ID } } });
-	for (const url of ["http://127.1:7410", "http://0x7f000001:7410", "http://2130706433:7410", "http://0177.0.0.1:7410", "http://[::1]:7410", "http://[0:0:0:0:0:0:0:1]:7410", "http://[::ffff:127.0.0.1]:7410", "http://[::ffff:7f00:0001]:7410", "http://[0:0:0:0:0:ffff:127.0.0.1]:7410"]) {
+	for (const url of ["http://127.1:7410", "http://0x7f000001:7410", "http://2130706433:7410", "http://0177.0.0.1:7410", "http://[::1]:7410", "http://[0:0:0:0:0:0:0:1]:7410", "http://[::ffff:127.0.0.1]:7410", "http://[::ffff:7f00:0001]:7410", "http://[0:0:0:0:0:ffff:127.0.0.1]:7410", "http://[0:0:0:0:0:ffff:7f00:0001]:7410", "http://[::ffff:7f01:0001]:7410"]) {
 		const client = createSteerClient({ url, token: BEARER, fetch: async () => okBody() });
 		expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: true });
 	}
 	// Named http hosts (incl. localhost) are refused: a DNS pre-check cannot bind fetch()'s resolution (rebinding).
-	for (const url of ["http://128.0.0.1:7410", "http://localhost.evil.com:7410", "http://2130706433.evil.com:7410", "http://localhost:7410", "http://localhost.:7410", "http://LOCALHOST:7410", "http://[::ffff:127.1]:7410", "http://[::ffff:128.0.0.1]:7410"]) {
+	for (const url of ["http://128.0.0.1:7410", "http://localhost.evil.com:7410", "http://2130706433.evil.com:7410", "http://localhost:7410", "http://localhost.:7410", "http://LOCALHOST:7410", "http://[::ffff:127.1]:7410", "http://[::ffff:128.0.0.1]:7410", "http://[0:0:0:0:0:ffff:128.0.0.1]:7410", "http://[::1%25lo]:7410"]) {
 		let called = false;
 		const client = createSteerClient({ url, token: BEARER, fetch: async () => { called = true; return okBody(); } });
 		expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: false, code: "unreachable" });
@@ -538,4 +538,15 @@ test("the /mcp tool call never follows a redirect with the session binding", asy
 	expect(redirects).toEqual(["manual"]);
 	expect(result).toMatchObject({ ok: false, code: "bad-response", status: 307 });
 	expect(JSON.stringify(result)).not.toContain(PROOF);
+});
+
+test("REST exchange never follows a redirect with the bearer or session-binding header", async () => {
+	const redirects: Array<RequestRedirect | undefined> = [];
+	const client = createSteerClient({ url: "https://steer.example", token: BEARER, fetch: async (_url, init) => {
+		redirects.push(init.redirect);
+		return new Response(null, { status: 307, headers: { location: "http://127.0.0.1:7410/steering/sessions" } });
+	} });
+	expect(await client.sessions({})).toMatchObject({ ok: false, code: "refused", status: 307 });
+	expect(await client.directives({ sessionId: LIVE_ID, sessionBinding: PROOF })).toMatchObject({ ok: false, code: "refused", status: 307 });
+	expect(redirects).toEqual(["manual", "manual"]);
 });

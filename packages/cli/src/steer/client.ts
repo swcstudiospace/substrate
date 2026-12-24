@@ -446,19 +446,44 @@ function parseIpv4Form(host: string): number | undefined {
 	return address;
 }
 /**
- * Loopbackhood by the WHATWG URL parser fetch itself uses, never a hand-rolled expansion: canonicalise
- * `[host]` through `new URL` (which rejects shorthand dotted tails and rewrites mapped forms to hex
- * groups), then accept only `::1` and the IPv4-mapped form of 127/8 (`::ffff:7fxx:xxxx`).
+ * Loopbackhood for an IPv6 hostname `new URL(base)` already accepted: expand it here instead of trusting a
+ * runtime to canonicalise dotted or expanded forms to `::ffff:7fxx:xxxx`. A dotted tail goes through
+ * `parseIpv4Form`, so full and shorthand quads (`127.0.0.1`, `127.1`) are both read as 32-bit addresses;
+ * zone ids fail closed. Accept only `::1` and the IPv4-mapped form of 127/8.
  */
-function isLoopbackIpv6(host: string): boolean {
-	let canon: string;
-	try {
-		canon = new URL(`http://[${host}]/`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-	} catch { return false; }
-	if (canon.includes(".")) return false;
-	if (canon === "::1") return true;
-	const mapped = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(canon);
-	return mapped !== null && (Number.parseInt(mapped[1] as string, 16) >>> 8) === 0x7f;
+function isLoopbackIpv6(rawHost: string): boolean {
+	let host = rawHost.toLowerCase();
+	if (host.includes("%")) return false;
+	if (host.includes(".")) {
+		const colon = host.lastIndexOf(":");
+		const v4 = colon < 0 ? undefined : parseIpv4Form(host.slice(colon + 1));
+		if (v4 === undefined) return false;
+		host = `${host.slice(0, colon + 1)}${(v4 >>> 16).toString(16)}:${(v4 & 0xffff).toString(16)}`;
+	}
+	let groups: number[];
+	const compressed = host.indexOf("::");
+	const parseGroups = (text: string): number[] | undefined => {
+		if (text.length === 0) return [];
+		const out: number[] = [];
+		for (const part of text.split(":")) {
+			if (!/^[0-9a-f]{1,4}$/.test(part)) return undefined;
+			out.push(Number.parseInt(part, 16));
+		}
+		return out;
+	};
+	if (compressed >= 0) {
+		if (host.indexOf("::", compressed + 2) >= 0) return false;
+		const head = parseGroups(host.slice(0, compressed));
+		const tail = parseGroups(host.slice(compressed + 2));
+		if (head === undefined || tail === undefined || head.length + tail.length > 7) return false;
+		groups = [...head, ...Array.from({ length: 8 - head.length - tail.length }, () => 0), ...tail];
+	} else {
+		const parsed = parseGroups(host);
+		if (parsed === undefined || parsed.length !== 8) return false;
+		groups = parsed;
+	}
+	const mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
+	return (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) || (mapped && ((groups[6] as number) >>> 8) === 0x7f);
 }
 const responseTooLarge = (): Error => Object.assign(new Error("response too large"), { name: "ResponseTooLarge" });
 /** Bytes are capped while streaming (a char is at most 4 UTF-8 bytes), so an unbounded body is cancelled, never buffered whole. */
@@ -467,7 +492,11 @@ async function readBoundedText(response: Response): Promise<string> {
 	const declared = Number(response.headers?.get?.("content-length"));
 	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) throw responseTooLarge();
 	const body = (response as Response).body as ReadableStream<Uint8Array> | null;
-	if (body === null || typeof body.getReader !== "function") {
+	// A null body is an empty answer (204): never call the unbounded `text()` fallback for it. A non-null body
+	// without `getReader` (a polyfill/test double) has no streaming cap available, so `text()` is the only read;
+	// the declared-length check above and the length check below still bound what is accepted.
+	if (body === null) return "";
+	if (typeof body.getReader !== "function") {
 		const text = await response.text();
 		if (text.length > MAX_RESPONSE_CHARS) throw responseTooLarge();
 		return text;
@@ -484,9 +513,8 @@ async function readBoundedText(response: Response): Promise<string> {
 			if (bytes > MAX_RESPONSE_BYTES) { try { await reader.cancel(); } catch { /* already failing */ } throw responseTooLarge(); }
 			chunks.push(decoder.decode(value, { stream: true }));
 		}
-	} catch (cause) {
-		if ((cause as Error)?.name !== "ResponseTooLarge") { try { reader.releaseLock(); } catch { /* locked by cancel */ } }
-		throw cause;
+	} finally {
+		try { reader.releaseLock(); } catch { /* already released or cancelled */ }
 	}
 	chunks.push(decoder.decode());
 	const text = chunks.join("");
@@ -517,6 +545,8 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 				},
 				...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				signal: signalFor(requestTimeoutMs),
+				// Never follow a redirect with the bearer or session-binding header: a 3xx lands as a refused read/write below.
+				redirect: "manual",
 			});
 		} catch (cause) {
 			const name = cause instanceof Error ? cause.name : "";
