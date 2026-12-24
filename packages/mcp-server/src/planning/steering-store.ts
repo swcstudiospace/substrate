@@ -17,6 +17,12 @@
  * - Tamper-evident. `payload_sha256` is the SHA-256 of the canonical JSON of the stored fields.
  * - Never swallowed. A failed write returns a typed error carrying the driver's code (or `AUDIT_CONFLICT`).
  *   `append` throws that same error, so `SteeringInbox` reports `audit-unavailable` with the code.
+ * - Ordered. A transition whose audit row is durable also lands its ordered-event hint in
+ *   `ordered_event_log` (migration 52, F5) when the port carries the writer: the event id is derived from
+ *   `(directive_id, transition)`, so the hint is exactly as idempotent as the row it mirrors. A failed hint
+ *   write fails the record with the driver's code, like a failed audit write: the inbox's retry is
+ *   idempotent on both keys, so the pair converges instead of silently diverging. Structural fields only —
+ *   no body, no payload text (the F5 rule for that table).
  * - No environment reads by the sink. The SQL port is injected. The one env reader here,
  *   {@link steeringAuditTableEnabled}, is called by configuration, never by the sink.
  * - The log is also the durable directive store. {@link SteeringAuditSink.readOpenDirectives} and
@@ -88,6 +94,20 @@ export interface SteeringSavedRow {
 	recordedAt: Date;
 }
 
+/**
+ * One ordered event hint as the event log stores it (migration 52). Structural fields only: the steering
+ * transition's kind, the surface or principal class the audit row already carries, the target session as the
+ * graph, and the directive's delivery sequence (0 when the transition carries none, the column's default).
+ */
+export interface OrderedEventRow {
+	eventId: string;
+	kind: string;
+	surface: string;
+	graphId: string;
+	seq: number;
+	occurredAt: Date;
+}
+
 /** A session-state result as the movement table stores it (migration 45). `sessionState` is null for `unchanged`. */
 export interface SteeringSessionRow {
 	directiveId: string;
@@ -139,6 +159,13 @@ export interface SteeringAuditSql {
 	savedRow(directiveId: string, transition: SteeringAuditTransition): Promise<SteeringSavedRow | null>;
 	/** Inserts the session-state result of an acknowledgement (migration 45). A repeat for one directive is a no-op. Rejects with the driver's error. */
 	insertSessionOutcome(row: SteeringSessionRow): Promise<void>;
+	/**
+	 * Inserts one ordered event hint unless its `event_id` already holds a row, so a replayed transition
+	 * never duplicates its event. Optional, like the read port's per-session floors: a port without it
+	 * writes audit rows only, and the sink's records stand exactly as before. The Bun adapter carries it,
+	 * so a wired sink always writes the hint. Rejects with the driver's error.
+	 */
+	insertOrderedEvent?(event: OrderedEventRow): Promise<void>;
 }
 
 /** Bounds for a read page. The sink asks the port for one more row than `limit` to learn whether the page was cut. */
@@ -417,6 +444,13 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 		} catch (cause) {
 			return { ok: false, error: new SteeringAuditError(errnoCode(cause), cause) };
 		}
+		const result = await this.writeAuditRow(row);
+		if (!result.ok) return result;
+		return this.appendOrderedEvent(row, result);
+	}
+
+	/** The audit row itself: insert, or the saved row when the key already holds this payload. */
+	private async writeAuditRow(row: SteeringAuditRow): Promise<SteeringAuditResult> {
 		try {
 			if (await this.sql.insertAbsent(row)) return { ok: true, value: { inserted: true } };
 			const stored = await this.sql.savedRow(row.directiveId, row.transition);
@@ -424,6 +458,24 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 			return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
 		} catch (cause) {
 			return this.recoverOrFail(row, cause);
+		}
+	}
+
+	/**
+	 * The ordered-event hint of a transition whose audit row is durable. It runs on every successful record,
+	 * a fresh insert and a same-payload repeat alike: a first attempt that died between the two writes is
+	 * completed by its retry, and the event's own key makes the repeat a no-op. A port without the writer
+	 * leaves the result exactly as it was. A failed hint write is the record's failure, with the driver's
+	 * code: the transition is retried, and both keys are idempotent, so the retry converges.
+	 */
+	private async appendOrderedEvent(row: SteeringAuditRow, result: SteeringAuditResult): Promise<SteeringAuditResult> {
+		const insert = this.sql.insertOrderedEvent;
+		if (insert === undefined) return result;
+		try {
+			await insert.call(this.sql, orderedEventOf(row));
+			return result;
+		} catch (cause) {
+			return { ok: false, error: new SteeringAuditError(errnoCode(cause), cause) };
 		}
 	}
 
@@ -478,6 +530,12 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 				insert into planning_steering_movements (directive_id, session_status, session_state, refusal_reason, checkpoint_hint, recorded_at)
 				values (${row.directiveId}, ${row.sessionStatus}, ${row.sessionState}, ${row.refusalReason}, ${row.checkpointHint}, ${row.recordedAt})
 				on conflict (directive_id) do nothing`;
+		},
+		async insertOrderedEvent(event: OrderedEventRow): Promise<void> {
+			await sql`
+				insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
+				values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${event.seq}, ${event.occurredAt})
+				on conflict (event_id) do nothing`;
 		},
 	};
 }
@@ -849,6 +907,25 @@ function sessionOutcomeOf(status: string | null, state: string | null, reason: s
 /** `SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE`: on or 1/true/yes creates the audit table at `migrate()`. Anything else is off. */
 export function steeringAuditTableEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
 	return /^(1|true|yes|on)$/i.test(env[STEERING_AUDIT_TABLE_ENV]?.trim() ?? "");
+}
+
+/**
+ * The ordered event a saved audit row names. The id is derived deterministically from the row's own key, so
+ * a replay writes the same event and the log's primary key absorbs it. `surface` is what the row already
+ * carries: the caller surface of a keyed transition, else the author's principal class, else the steering
+ * surface itself (an unkeyed acknowledgement row carries neither). `seq` is the queued row's delivery
+ * sequence; an acknowledgement carries none and takes the column's default 0. No body or payload text: the
+ * event log stores structural fields only.
+ */
+function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
+	return {
+		eventId: `steering:${row.directiveId}:${row.transition}`,
+		kind: `steering.${row.transition}`,
+		surface: row.idempotencySurface ?? row.authorKind ?? "steering",
+		graphId: row.targetSessionId,
+		seq: row.deliverySequence ?? 0,
+		occurredAt: row.recordedAt,
+	};
 }
 
 function toAuditRow(entry: SteeringAuditEntry): SteeringAuditRow {

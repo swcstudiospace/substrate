@@ -9,6 +9,7 @@ import {
 	SteeringAuditConflictError,
 	SteeringAuditError,
 	SteeringAuditSink,
+	type OrderedEventRow,
 	type SteeringAuditRow,
 	type SteeringAuditSql,
 	type SteeringAuditTransition,
@@ -28,8 +29,10 @@ const SECRET = "ghp_" + "c".repeat(36);
 class FakeAuditSql implements SteeringAuditSql {
 	readonly rows: SteeringAuditRow[] = [];
 	readonly sessions: SteeringSessionRow[] = [];
+	readonly events: OrderedEventRow[] = [];
 	failWith: unknown = null;
 	failInsert: unknown = null;
+	failEvent: unknown = null;
 	loseReplyAfterCommit = false;
 	failReadBack: unknown = null;
 	readBackDownAfterCommit = false;
@@ -58,6 +61,13 @@ class FakeAuditSql implements SteeringAuditSql {
 	async insertSessionOutcome(row: SteeringSessionRow): Promise<void> {
 		if (this.failWith !== null) throw this.failWith;
 		if (!this.sessions.some((saved) => saved.directiveId === row.directiveId)) this.sessions.push({ ...row });
+	}
+
+	/** Honours the event log's `event_id` primary key: a repeat of the same event is a no-op. */
+	async insertOrderedEvent(event: OrderedEventRow): Promise<void> {
+		if (this.failWith !== null) throw this.failWith;
+		if (this.failEvent !== null) throw this.failEvent;
+		if (!this.events.some((saved) => saved.eventId === event.eventId)) this.events.push({ ...event });
 	}
 }
 
@@ -147,6 +157,123 @@ describe("SteeringAuditSink: idempotent appends", () => {
 			action: null,
 			targetSessionId: WORKER,
 		});
+	});
+});
+
+describe("SteeringAuditSink: the ordered event log", () => {
+	test("a queued transition lands one ordered event naming the row's own fields", async () => {
+		const sql = new FakeAuditSql();
+		const sink = new SteeringAuditSink(sql);
+
+		const result = await sink.record({ event: "queued", atMs: 2_000, directive: directive(), deliverySequence: 3 });
+
+		expect(result).toEqual({ ok: true, value: { inserted: true } });
+		expect(sql.events).toEqual([
+			{
+				eventId: "steering:d-1:queued",
+				kind: "steering.queued",
+				surface: "human",
+				graphId: WORKER,
+				seq: 3,
+				occurredAt: new Date(2_000),
+			},
+		]);
+	});
+
+	test("a keyed transition's event surface is the caller surface the row stores", async () => {
+		const sql = new FakeAuditSql();
+		const sink = new SteeringAuditSink(sql);
+
+		await sink.append({
+			event: "queued",
+			atMs: 2_000,
+			directive: directive(),
+			deliverySequence: 1,
+			idempotency: { surface: "mcp", key: "queue-key-1", fingerprint: "f".repeat(64) },
+		});
+
+		expect(sql.events).toHaveLength(1);
+		expect(sql.events[0]).toMatchObject({ eventId: "steering:d-1:queued", surface: "mcp", seq: 1 });
+	});
+
+	test("an acknowledged transition lands its own event, with no sequence and the steering surface", async () => {
+		const sql = new FakeAuditSql();
+		const sink = new SteeringAuditSink(sql);
+
+		await sink.append(queuedEntry());
+		await sink.append(acknowledgedEntry("applied", true));
+
+		expect(sql.events.map((event) => event.eventId)).toEqual(["steering:d-1:queued", "steering:d-1:acknowledged"]);
+		expect(sql.events[1]).toMatchObject({ kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: 0 });
+		expect(sql.events[1]?.occurredAt.getTime()).toBe(3_000);
+	});
+
+	test("a repeated write of the same payload lands no second event", async () => {
+		const sql = new FakeAuditSql();
+
+		await new SteeringAuditSink(sql).record(queuedEntry());
+		const second = await new SteeringAuditSink(sql).record(queuedEntry());
+
+		expect(second).toEqual({ ok: true, value: { inserted: false } });
+		expect(sql.rows).toHaveLength(1);
+		expect(sql.events).toHaveLength(1);
+	});
+
+	test("a conflicting payload lands no event for the refused write", async () => {
+		const sql = new FakeAuditSql();
+		await new SteeringAuditSink(sql).append(queuedEntry());
+
+		const result = await new SteeringAuditSink(sql).record(queuedEntry({ body: "A different instruction." }));
+
+		expect(result.ok).toBe(false);
+		expect(sql.events).toHaveLength(1);
+	});
+
+	test("a failed event write fails the record with the driver's code, and the retry converges on one event", async () => {
+		const sql = new FakeAuditSql();
+		sql.failEvent = Object.assign(new Error("connection reset by peer"), { code: "ECONNRESET" });
+		const sink = new SteeringAuditSink(sql);
+
+		const failed = await sink.record(queuedEntry());
+
+		expect(failed.ok).toBe(false);
+		if (failed.ok) return;
+		expect(failed.error).toBeInstanceOf(SteeringAuditError);
+		expect(failed.error.code).toBe("ECONNRESET");
+		// The audit row is durable; only the hint is missing, and the record says so instead of hiding it.
+		expect(sql.rows).toHaveLength(1);
+		expect(sql.events).toHaveLength(0);
+
+		sql.failEvent = null;
+		const retried = await sink.record(queuedEntry());
+
+		expect(retried).toEqual({ ok: true, value: { inserted: false } });
+		expect(sql.rows).toHaveLength(1);
+		expect(sql.events).toHaveLength(1);
+		expect(sql.events[0]?.eventId).toBe("steering:d-1:queued");
+	});
+
+	test("a port without the event writer records exactly as before", async () => {
+		const rows: SteeringAuditRow[] = [];
+		const saved = new Map<string, SteeringSavedRow>();
+		const port: SteeringAuditSql = {
+			async insertAbsent(row) {
+				const key = keyOf(row.directiveId, row.transition);
+				if (saved.has(key)) return false;
+				saved.set(key, { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt });
+				rows.push({ ...row });
+				return true;
+			},
+			async savedRow(directiveId, transition) {
+				return saved.get(keyOf(directiveId, transition)) ?? null;
+			},
+			async insertSessionOutcome() {},
+		};
+
+		const result = await new SteeringAuditSink(port).record(queuedEntry());
+
+		expect(result).toEqual({ ok: true, value: { inserted: true } });
+		expect(rows).toHaveLength(1);
 	});
 });
 
