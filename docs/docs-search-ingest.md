@@ -6,7 +6,7 @@ substrate only. There is exactly one door: `substrate-mcp`
 appears in any agent config, and no package outside `mcp-server` imports
 the client — `store-lock.test.ts` fails the build on either.
 
-LightRAG is the docs backend; retired (superseded by LightRAG) had no fallback that calls the retired plane.
+LightRAG is the default docs backend. The [document index](#document-index) replaces it where `SUBSTRATE_DOCS_BACKEND=index`.
 
 ## Reference
 
@@ -116,9 +116,28 @@ degraded reply is never stored, nor (uplift-3 N5) a partially served one
 with `degraded_datasets`; a cache hit makes no plane call and emits
 no `note`.
 
+## Document index
+
+`SUBSTRATE_DOCS_BACKEND=index` serves the docs plane from the substrate's own Postgres and TEI (ADR 0029): `docs_search`,
+`docs_ingest`, the planning refresh, `docs_lightrag_query` and the documents leg of memory recall. It needs `SUBSTRATE_PG_URL`
+(a server with the `pgvector` extension) and `TEI_URL` serving a 384-wide model. Migration step 70 creates the two tables at boot.
+No language model is called.
+
+### Cutover
+
+1. Deploy, set `SUBSTRATE_DOCS_BACKEND=index`, restart. The planning refresh re-ingests every `.planning/` page of
+   `SUBSTRATE_PLANNING_ROOTS` once; list every checkout whose planning you want searchable there.
+2. Fill the rest of the knowledge base: `substrate docs ingest-all` (a dry run first; it skips `.planning/milestones/`, which
+   the planning refresh covers for the listed checkouts).
+3. Check `docs_search` answers with `backend: "index"` and no `degraded_datasets`.
+4. Only then stop LightRAG. Rolling back is setting the variable to `lightrag` and restarting; the index tables stay unused.
+
+After changing the embedding model, run `substrate docs ingest-all`: a page it sends whose vectors came from another model is
+embedded again. A search compares only vectors of the model now serving, so until then older pages match by words alone.
+
 ## Hybrid retrieval and context augmentation
 
-The docs plane is LightRAG, chosen by `resolveDocsBackend` in `packages/mcp-server/src/config.ts`: `SUBSTRATE_DOCS_BACKEND` must be `lightrag` when set; otherwise a set `LIGHTRAG_URL` selects LightRAG and an unset one leaves the plane unconfigured (search degrades, ingest refuses). `lightragFromEnv` in the same file reads `LIGHTRAG_URL` and the optional `LIGHTRAG_API_KEY`. Production has served docs from LightRAG since the cutover of 2026-10-28 (`SUBSTRATE_DOCS_BACKEND=lightrag`, naive query mode until the operator decides on a real LLM).
+The docs plane is LightRAG, chosen by `resolveDocsBackend` in `packages/mcp-server/src/config.ts`: `SUBSTRATE_DOCS_BACKEND` is `lightrag` (the default) or `index`; on `lightrag` a set `LIGHTRAG_URL` configures the plane and an unset one leaves it unconfigured (search degrades, ingest refuses). `lightragFromEnv` in the same file reads `LIGHTRAG_URL` and the optional `LIGHTRAG_API_KEY`. Production has served docs from LightRAG since the cutover of 2026-10-28 (`SUBSTRATE_DOCS_BACKEND=lightrag`, naive query mode until the operator decides on a real LLM).
 
 ### LightRAG query
 

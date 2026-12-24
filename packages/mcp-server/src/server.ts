@@ -2259,7 +2259,7 @@ export function createHttpServer(
 				try {
 					ragMachine.transition("STEERING", `lightrag_query:${config.docsBackend}`);
 					const lightrag = config.lightrag;
-					if (lightrag === null) {
+					if (!substrate.docsBackendReady()) {
 						ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:unconfigured");
 						const degraded = await hindsightRagFallback(
 							substrate,
@@ -2286,12 +2286,14 @@ export function createHttpServer(
 						if (answered.ok) {
 							const state = ragMachine.recordSuccess("lightrag_query:served", report);
 							const result = {
-								backend: "lightrag" as const,
+								backend: config.docsBackend,
 								chunks: answered.chunks,
 								graph: ragGraphCounts(answered.chunks, entityList, relationList),
 								state,
+								...(answered.partial === undefined ? {} : { degraded: true as const, reason: answered.partial }),
 							};
-							setCachedRagResult(key, result);
+							// A partial answer is not kept for replay: the next call may have the whole ranking.
+							if (answered.partial === undefined) setCachedRagResult(key, result);
 							sendJson(res, 200, withLightragNotice(result));
 							return;
 						}
@@ -2386,7 +2388,7 @@ export function createHttpServer(
 				// publication, same as an ingest nobody recorded.
 				if (!(await auditedRest(res, observability, surface, "docs_ingest", fields))) return;
 				// The selected plane decides: a LightRAG deployment with lightrag unset still refreshes.
-				if (config.docsBackend === "lightrag" ? config.lightrag === null : config.lightrag === null) {
+				if (!substrate.docsBackendReady()) {
 					// The null-block idiom: no docs plane is configured, so the trigger
 					// asks for nothing that exists — answered quietly, no plane call made.
 					sendJson(res, 200, { ok: true, dataset, noop: true, reason: "docs-plane-unconfigured" });

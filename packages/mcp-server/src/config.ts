@@ -193,8 +193,8 @@ function parseDodGateTimeoutMs(raw: string | undefined): number {
 	return Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : DEFAULT_DOD_GATE_TIMEOUT_MS;
 }
 
-/** The docs plane that serves `docs_search` / `docs_ingest`. Always LightRAG. */
-export const DOCS_BACKENDS = ["lightrag"] as const;
+/** The docs planes that can serve `docs_search` / `docs_ingest`: LightRAG, or the document index in the substrate's own Postgres (ADR 0029). */
+export const DOCS_BACKENDS = ["lightrag", "index"] as const;
 export type DocsBackend = (typeof DOCS_BACKENDS)[number];
 
 /**
@@ -452,16 +452,14 @@ export function embedCacheFromEnv(env: Record<string, string | undefined> = proc
 }
 
 /**
- * Which docs plane serves this process. Always LightRAG.
- *
- * An explicit `SUBSTRATE_DOCS_BACKEND` other than `lightrag` (case-insensitive)
- * is rejected and still resolves to lightrag. Unset is lightrag with no rejection.
+ * Which docs plane serves this process: `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`, case-insensitive), `lightrag` when unset.
+ * Any other value is rejected and resolves to `lightrag`.
  */
 export function resolveDocsBackend(env: Record<string, string | undefined> = process.env): { backend: DocsBackend; rejected: string | null } {
 	const raw = env.SUBSTRATE_DOCS_BACKEND?.trim();
 	if (!raw) return { backend: "lightrag", rejected: null };
-	if (raw.toLowerCase() === "lightrag") return { backend: "lightrag", rejected: null };
-	return { backend: "lightrag", rejected: raw };
+	const wanted = DOCS_BACKENDS.find((backend) => backend === raw.toLowerCase());
+	return wanted === undefined ? { backend: "lightrag", rejected: raw } : { backend: wanted, rejected: null };
 }
 
 /** Default ms between LightRAG planning polls (SPE-19385). */
@@ -606,8 +604,7 @@ export interface SubstrateConfig {
 	/**
 	 * Which docs plane serves `docs_search` / `docs_ingest` (LightRAG cutover).
 	 *
-	 * From `SUBSTRATE_DOCS_BACKEND` when set, else from reach: a `LIGHTRAG_URL`
-	 * means lightrag, otherwise lightrag (`resolveDocsBackend`).
+	 * From `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`), `lightrag` when unset (`resolveDocsBackend`).
 	 */
 	docsBackend: DocsBackend;
 	/**

@@ -69,6 +69,7 @@ import { LoopConformance, PostgresConformanceDriver, type ConformanceOptions } f
 import { LoopTrain, PostgresTrainDriver, type LoopTrainOptions } from "./loop-train.ts";
 import { LoopCorpus, PostgresCorpusDriver } from "./loop-corpus.ts";
 import { bunPlanningHashStore, type PlanningHashStore } from "./planning-hash-store.ts";
+import { bunDocIndexStore, type DocIndexStore } from "./docs-index/store.ts";
 import { bunReflectStore, type ReflectStore } from "./corpus/reflect-store.ts";
 import {
 	DEFAULT_LEASE_TTL_SECONDS,
@@ -383,12 +384,12 @@ export const FIRST_REVERSIBLE_VERSION = 33;
  * A migration that runs only when its named opt-in is on. While the opt-in is off, `migrate()` neither runs
  * nor ledgers the step, so turning the opt-in on later applies it on the next boot.
  */
-export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts";
+export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts" | "doc-index";
 
 /** Which opt-in migrations run. A missing key is off. */
 export type MigrationOptIns = Readonly<Partial<Record<MigrationOptIn, boolean>>>;
 
-const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false };
+const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false, "doc-index": false };
 
 /**
  * Boot DDL in application order. Versions are contiguous and never renumbered:
@@ -1660,6 +1661,44 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			)`,
 	},
 	// phase-116c:end
+	// ADR 0029: the document index, the docs plane kept in this database (SUBSTRATE_DOCS_BACKEND=index). Opt-in, so a deployment on
+	// another docs backend never needs the pgvector extension. Both tables are derived from the repositories and rebuilt by re-ingest.
+	{
+		version: 70,
+		name: "doc_index",
+		phase: "expand",
+		optIn: "doc-index",
+		down: `drop table if exists doc_index_chunks; drop table if exists doc_index_documents`,
+		sql: `
+			create extension if not exists vector;
+			create table if not exists doc_index_documents (
+				dataset     text not null,
+				source_url  text not null,
+				document_id text not null unique,
+				title       text not null,
+				commit_sha  text,
+				sha256      text not null,
+				version     int not null check (version > 0),
+				model       text not null,
+				chunk_count int not null check (chunk_count >= 0),
+				updated_at  timestamptz not null default now(),
+				primary key (dataset, source_url)
+			);
+			create table if not exists doc_index_chunks (
+				document_id  text not null references doc_index_documents (document_id) on delete cascade,
+				ordinal      int not null,
+				dataset      text not null,
+				title        text not null,
+				heading_path text not null,
+				content      text not null,
+				embedding    vector(384) not null,
+				tsv          tsvector generated always as (to_tsvector('english', title || ' ' || heading_path || ' ' || content)) stored,
+				primary key (document_id, ordinal)
+			);
+			create index if not exists doc_index_chunks_tsv_idx on doc_index_chunks using gin (tsv);
+			create index if not exists doc_index_chunks_dataset_idx on doc_index_chunks (dataset);
+			create index if not exists doc_index_chunks_embedding_idx on doc_index_chunks using hnsw (embedding vector_cosine_ops)`,
+	},
  ];
 
 /**
@@ -2030,6 +2069,11 @@ export class IndexStore implements MemoryStore {
 	planningHashStore(destination: string): PlanningHashStore {
 		const sql = this.sql;
 		return bunPlanningHashStore((strings, ...values) => sql(strings, ...values), destination);
+	}
+
+	/** The document index over this store's pool (ADR 0029). It only builds the store; its tables exist after migration step 70. */
+	docIndexStore(): DocIndexStore {
+		return bunDocIndexStore(this.sql);
 	}
 
 	/**

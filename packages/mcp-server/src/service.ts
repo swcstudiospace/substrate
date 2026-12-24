@@ -91,7 +91,6 @@ import {
 	latestVersionFor,
 	lightragSearchDatasets,
 	noteSkillsSyncFastForward,
-	pinsFromVersions,
 	pinsByName,
 	recordVersion,
 	recordTrigger,
@@ -351,7 +350,7 @@ import {
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
 import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
-import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
+import { LIGHTRAG_SNIPPET_CAP, lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
 import type { ClassVerdict } from "./memory-class.ts";
@@ -429,6 +428,9 @@ import { corpusGapsReply, corpusReflectReply, docsFeedbackReply, type FeedbackSt
 import { RETRIEVAL_SWEEP_BATCH, type ReflectStore } from "./corpus/reflect-store.ts";
 import { RETRIEVAL_SWEEP_INTERVAL_MS, RetrievalRecorder, retrievalRowOf, sweepExpiredRetrievals, type RecorderCounters } from "./corpus/telemetry.ts";
 import { CorpusSloState, DOCS_CANARY_ACTION, DOCS_CANARY_SURFACE, type CorpusRefresh } from "./corpus/slo.ts";
+import { createDocsIndex, type DocsIndex } from "./docs-index/index.ts";
+import { datasetsByOrigin, recallDatasets } from "./docs-index/repo-datasets.ts";
+import type { DocIndexStore } from "./docs-index/store.ts";
 import { memoryPlanningHashStore, planningDestinationKey, planningPageKey, type PlanningHashStore } from "./planning-hash-store.ts";
 import { RailwayClient } from "./railway.ts";
 import { nodePlanningFs } from "./planning/fs.ts";
@@ -2399,6 +2401,10 @@ export class Substrate {
 	private eventDrainClosed = false;
 	/** Source-URL ingest records for hash idempotency, held for the process lifetime. */
 	private docsIngestSeen = new Map<string, IngestRecord>();
+	/** The document index (ADR 0029), when it is the docs backend and there is a database to keep it in; else null. */
+	private docsIndex: DocsIndex | null = null;
+	/** Each planning checkout's origin repository to its datasets, for recall on the document index; read once, at first use. */
+	private recallOrigins: Promise<ReadonlyMap<string, readonly string[]>> | null = null;
 	/** In-flight page uploads by record key, tagged with the uploading sha. */
 	private docsIngestFlight = new Map<string, { task: Promise<PageSettlement>; sha: string }>();
 	/** Ingest-record hydration from the state file; awaited once per process. */
@@ -2524,6 +2530,8 @@ export class Substrate {
 		readonly config: SubstrateConfig,
 		stores?: {
 			index?: IndexStore | null;
+			/** Tests inject the document index's store (ADR 0029); production builds it over the index's Postgres. */
+			docIndex?: DocIndexStore | null;
 			/** Phase 68: the worktree registry store. Absent builds it from the index. */
 			worktrees?: WorktreeRegistryStore | null;
 			greptime?: GreptimeClient | null;
@@ -2647,6 +2655,8 @@ export class Substrate {
 								"steering-audit": config.steeringAuditTable,
 								"steering-sessions": config.steeringSessionsTable,
 								"memory-receipts": config.memoryReceipts,
+								// ADR 0029: the document index's tables (and pgvector) exist only when it is the docs backend.
+								"doc-index": config.docsBackend === "index",
 							},
 							// uplift-3 N4: the mode is config, the count goes to the observer.
 							memoryExpiry: {
@@ -2949,6 +2959,12 @@ export class Substrate {
 			cacheEnabled: config.embedCache.enabled,
 			ttlS: config.embedCache.ttlS,
 		});
+		if (config.docsBackend === "index") {
+			const store = stores?.docIndex !== undefined ? stores.docIndex : (this.index?.docIndexStore?.() ?? null);
+			// Passages go to the embedding service directly: a backfill's vectors would push query vectors out of the cache.
+			this.docsIndex = store === null ? null : createDocsIndex({ store, passages: this.teiClient, queries: this.embeddings });
+			if (this.docsIndex === null) process.stderr.write("[substrate] SUBSTRATE_DOCS_BACKEND=index needs SUBSTRATE_PG_URL: docs search and ingest are unavailable\n");
+		}
 		this.eventBus = stores?.eventBus !== undefined ? stores.eventBus() : productionEventBus(config);
 		// Phase 52 (SOTA-08): the planning reads and the observer share one filesystem and one presence store. Presence rides the cache endpoint; with none, the sessions read says so.
 		const planningDeps = stores?.planning ?? {};
@@ -7248,7 +7264,7 @@ export class Substrate {
 					this.routedRecall({ query }, surface, this.config.hindsightBudgets.searchRecallBudgetMs, callerRepo, mix),
 				]);
 				const merged = mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
-				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, skipped, ...(limit !== undefined ? { limit } : {}) });
+				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, skipped, ...(typeof callerRepo === "string" ? { repo: callerRepo } : {}), ...(limit !== undefined ? { limit } : {}) });
 				// phase-113g:begin
 				const withGreptime = await this.withGreptimeLeg(query, surface, mix, withAnda);
 				// phase-113g:end
@@ -7399,7 +7415,7 @@ export class Substrate {
 	 */
 	private async andaRecallHook(
 		merged: MergedMemoryResults,
-		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; limit?: number; mix?: RecallSourceMix | null; skipped: RecallRoute["skipped"] },
+		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; repo?: string; limit?: number; mix?: RecallSourceMix | null; skipped: RecallRoute["skipped"] },
 	): Promise<MergedMemoryResults> {
 		const wiring = this.andaWiring;
 		// phase-113b: a zero Anda share calls no composition; a null mix (flag off) changes nothing.
@@ -7415,7 +7431,7 @@ export class Substrate {
 					// No per-hit lagMs here: a document's `created` age is not plane sync lag, so deriving lag from it would down-weight old-but-valid entries. Plane lag, when a plane reports it, arrives via `planeLagMs`.
 					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id, id: entry.id })),
 					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank, id: hit.entry_id ?? hit.id })),
-					lightragSearch: (query, limit) => this.routedLightragHits(query, limit, context.mix ?? null),
+					lightragSearch: (query, limit) => this.routedLightragHits(query, limit, context.mix ?? null, context.repo),
 				},
 			});
 			if (outcome === null || !wiring.recallServes) return merged;
@@ -7429,7 +7445,9 @@ export class Substrate {
 				const key = normalizeRecallText(hit.text);
 				if (servedTexts.has(key)) continue;
 				servedTexts.add(key);
-				extra.push({ bank: hit.source, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
+				// On the document index the documents leg is not LightRAG: name it for what it is.
+				const bank = hit.source === "lightrag" && this.config.docsBackend === "index" ? "docs" : hit.source;
+				extra.push({ bank, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
 			}
 			// XFD-77: a hit served from the index or Hindsight that other planes also returned keeps their provenance.
 			// It rides beside the hits, so the authoritative entries are passed through untouched. The match key is the
@@ -7637,10 +7655,10 @@ export class Substrate {
 	}
 
 	/** MF7: the LightRAG leg of the composed recall, sized by its share; a zero share is not called. */
-	private routedLightragHits(query: string, limit: number, mix: RecallSourceMix | null): Promise<SourceHit[]> {
-		if (mix === null) return this.andaLightragHits(query, limit);
+	private routedLightragHits(query: string, limit: number, mix: RecallSourceMix | null, repo?: string): Promise<SourceHit[]> {
+		if (mix === null) return this.andaLightragHits(query, limit, repo);
 		if (mix.lightrag === 0) return Promise.resolve([]);
-		return this.andaLightragHits(query, shareLimit(mix.lightrag, limit));
+		return this.andaLightragHits(query, shareLimit(mix.lightrag, limit), repo);
 	}
 
 	/**
@@ -7670,13 +7688,40 @@ export class Substrate {
 	}
 	// phase-113b:end
 
-	/** The LightRAG leg of one composed recall: the docs plane's own query door, adapted to source hits. An unconfigured plane answers empty, never a failure. */
-	private async andaLightragHits(query: string, limit: number): Promise<SourceHit[]> {
+	/** The documents leg of one composed recall: the docs plane's own query door, adapted to source hits. An unconfigured plane answers empty, never a failure. */
+	private async andaLightragHits(query: string, limit: number, repo?: string): Promise<SourceHit[]> {
+		if (this.config.docsBackend === "index") return this.indexHits(query, limit, repo);
 		const lightrag = this.config.lightrag;
 		if (lightrag === null) return [];
 		const outcome = await this.lightragQuery(lightrag, { question: query, topK: Math.min(limit, MAX_LIGHTRAG_TOP_K) });
 		if (!outcome.ok) throw new Error(outcome.reason);
 		return outcome.chunks.map((chunk): SourceHit => ({ source: "lightrag", concept: chunk.title, text: chunk.content, score: chunk.score, provenance: chunk.sourceUrl }));
+	}
+
+	/**
+	 * The documents leg over the document index (ADR 0029), in the caller's repository when it is a dataset (`recallDatasets`). It keeps the `lightrag` source name,
+	 * which the composer's deadlines, mix weights and parity rows are keyed by. Under repository scoping it is empty: a
+	 * document hit carries no repository to filter on, the same rule `docs_search` applies.
+	 */
+	private async indexHits(query: string, limit: number, repo?: string): Promise<SourceHit[]> {
+		const index = this.docsIndex;
+		if (index === null || this.config.repoScope.enforced) return [];
+		this.recallOrigins ??= datasetsByOrigin(this.config.planningCheckouts, this.docsRegistry, nodePlanningFs()).catch((cause: unknown) => {
+			// Read again at the next recall rather than keep a failure for the life of the process.
+			this.recallOrigins = null;
+			throw cause;
+		});
+		const datasets = recallDatasets(await this.knownDocsDatasets(), repo, await this.recallOrigins);
+		if (datasets.length === 0) return [];
+		const answered = await index.retrieve(query, datasets, limit);
+		if (!answered.ok) throw new Error(answered.reason);
+		return answered.chunks.map((chunk): SourceHit => ({
+			source: "lightrag",
+			concept: redact(chunk.document_name),
+			text: redact(chunk.content),
+			score: chunk.score ?? 0,
+			provenance: chunk.source_url === undefined ? null : redact(chunk.source_url),
+		}));
 	}
 
 	/**
@@ -13588,7 +13633,7 @@ export class Substrate {
 		const repoId = normalizeRepoId(typeof input.repo_id === "string" ? input.repo_id : checked?.snapshot.session.repo_id ?? null);
 		const planningHash = checked === null && typeof input.planning_hash === "string" && input.planning_hash.trim().length > 0 ? input.planning_hash.trim() : null;
 		await this.hydrateDocsSeen();
-		const pins = this.config.docsBackend === "lightrag" ? pinsByName(this.docsVersions, names, this.config.docsBackend) : pinsFromVersions(this.docsVersions, this.config.docsBackend);
+		const pins = pinsByName(this.docsVersions, names, this.config.docsBackend);
 		const degradedDatasets = isSyncLive(this.docsSkillsSync) && !this.docsSkillsRefreshFailed ? [] : ["agent-skills"];
 		const load = (): Promise<SearchReply> => {
 			noteLoaded();
@@ -13615,6 +13660,7 @@ export class Substrate {
 					retrieval: this.config.docsRetrieval,
 					provenanceOf: (documentId) => documentProvenance(this.docsIngestSeen, documentId),
 					lightragRecords: this.docsIngestSeen,
+					...(this.docsIndex === null ? {} : { indexRetrieve: ((index: DocsIndex) => (query: string, datasets: readonly string[]) => index.retrieve(query, datasets))(this.docsIndex) }),
 					budgetMs: this.config.docsSearchBudgetMs,
 					breakerState: () => this.planes.gate("lightrag").breaker?.state() ?? "closed",
 					lightragBreakerState: () => this.planes.gate("lightrag").breaker?.state() ?? "closed",
@@ -13650,7 +13696,7 @@ export class Substrate {
 		// reach the plane, or a cached reply would clear ERROR without the plane answering. A refused search (`cooling`)
 		// keeps the cache: a reply cached for its question is served, and a miss runs `load`, which answers from
 		// Hindsight on the cooling path, so LightRAG is not asked.
-		const configured = this.config.lightrag !== null;
+		const configured = this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
 		const served = prepared !== undefined || typeof input.steering === "string" || question.trim().length === 0 || !configured || input.probe === true ? await load() : await cached();
 		// The re-rank reads the answer after the cache, per call, so the stored answer never carries it and a manifest change shows at once.
 		const reflected = await this.reflectAnswer(served);
@@ -14512,6 +14558,7 @@ export class Substrate {
 			knownDatasets: await this.knownDocsDatasets(),
 			backend: this.config.docsBackend,
 			lightragConfig: this.config.lightrag,
+			...(this.docsIndex === null ? {} : { documentIndex: this.docsIndex }),
 			roots: roots ?? this.config.docsIngestRoots,
 			vmGuest: this.config.vmGuest,
 			seen: this.docsIngestSeen,
@@ -14582,7 +14629,7 @@ export class Substrate {
 			commit: fields.commit,
 			content_sha256: fields.content_sha256,
 			ingested_at: new Date().toISOString(),
-			backend: "lightrag",
+			backend: this.config.docsBackend,
 		};
 		recordVersion(this.docsVersions, version);
 		await this.emit({
@@ -14590,7 +14637,7 @@ export class Substrate {
 			kind: "note",
 			summary: `docs dataset ${fields.dataset} refreshed to ${version.version}`,
 			session_id: `docs-refresh:${version.version}`,
-			payload: { action: "docs.ingest", backend: "lightrag", dataset_id: fields.dataset, version: version.version, commit: fields.commit, content_sha256: fields.content_sha256 },
+			payload: { action: "docs.ingest", backend: this.config.docsBackend, dataset_id: fields.dataset, version: version.version, commit: fields.commit, content_sha256: fields.content_sha256 },
 		});
 		await this.persistDocsSeen();
 		await this.cache.bump(DOCS_GENERATION_KEY);
@@ -14754,12 +14801,17 @@ export class Substrate {
 	}
 
 	/**
-	 * Whether the planning pass runs: the LightRAG plane only, and not while `SUBSTRATE_PLANNING_PASS=off`. The boot pass, the
+	 * Whether the planning pass runs: a configured docs backend, and not while `SUBSTRATE_PLANNING_PASS=off`. The boot pass, the
 	 * poll timer and the planning events all answer through here, and `requestPlanningRefresh` is reached only from them, so
 	 * with the switch off none of them reads `.planning/` for LightRAG or writes to it.
 	 */
 	private planningEnabled(): boolean {
-		return this.config.docsBackend === "lightrag" && this.config.lightrag !== null && this.config.planningPassOn;
+		return this.docsBackendReady() && this.config.planningPassOn;
+	}
+
+	/** Whether the selected docs backend is configured: LightRAG, or the document index. */
+	docsBackendReady(): boolean {
+		return this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
 	}
 
 	/**
@@ -14927,7 +14979,8 @@ export class Substrate {
 		// store is the sibling of the docs state file; without a LightRAG config or
 		// that file there is nowhere durable to record them, so the flush is a no-op.
 		// Each flush is fail-open: one refusal is logged and the pass continues.
-		const stateIngestStore = this.config.lightrag !== null && this.config.docsStateFile !== null
+		// LightRAG only: the document index holds the changed STATE and SUMMARY pages themselves.
+		const stateIngestStore = this.config.docsBackend === "lightrag" && this.config.lightrag !== null && this.config.docsStateFile !== null
 			? fileStateIngestStore(this.config.docsStateFile.replace(/[^/]+$/, ".lightrag_ingest_state.json"))
 			: null;
 		for (const event of stateReflect) {
@@ -15034,7 +15087,8 @@ export class Substrate {
 	 */
 	private planningHashStore(): PlanningHashStore | null {
 		if (!this.config.planningHashStore) return null;
-		const url = this.config.lightrag?.url ?? "";
+		// The stored hashes are per destination: moving to the document index re-ingests every planning page once.
+		const url = this.config.docsBackend === "index" ? "doc-index:v1" : (this.config.lightrag?.url ?? "");
 		this.planningHashStoreCache ??= this.planningHashSeam ?? this.index?.planningHashStore(planningDestinationKey(url)) ?? memoryPlanningHashStore();
 		return this.planningHashStoreCache;
 	}
@@ -17113,10 +17167,33 @@ export class Substrate {
 	 * process's gated fetch, so the plane's circuit breaker sees every call and the mode, top-k clamp and timeout are the
 	 * same as `docs_search`'s. Never throws; a refusal or failure is the reason.
 	 */
-	lightragQuery(lightrag: LightragConfig, input: { question: string; mode?: LightragQueryMode; topK?: number }): Promise<LightragToolOutcome> {
+	lightragQuery(lightrag: LightragConfig | null, input: { question: string; mode?: LightragQueryMode; topK?: number }): Promise<LightragToolOutcome> {
+		if (this.config.docsBackend === "index") return this.indexToolQuery(input);
+		if (lightrag === null) return Promise.resolve({ ok: false, reason: "lightrag-not-configured" });
 		return queryForTool(lightrag, input, this.lightragFetch, undefined, (provenance) => {
 			this.lastLightragProvenance = provenance;
 		});
+	}
+
+	/** `docs_lightrag_query` while the document index is the docs backend: same reply shape, no graph, so the mode is `naive`. */
+	private async indexToolQuery(input: { question: string; topK?: number }): Promise<LightragToolOutcome> {
+		const index = this.docsIndex;
+		if (index === null) return { ok: false, reason: "doc-index-not-configured" };
+		const asked = input.topK !== undefined && Number.isFinite(input.topK) ? Math.trunc(input.topK) : MAX_LIGHTRAG_TOP_K;
+		const limit = Math.max(1, Math.min(asked, MAX_LIGHTRAG_TOP_K));
+		const answered = await index.retrieve(input.question, await this.knownDocsDatasets(), limit);
+		if (!answered.ok) return answered;
+		return {
+			ok: true,
+			mode: "naive",
+			...(answered.lexicalOnly === undefined ? {} : { partial: `lexical only: ${answered.lexicalOnly}` }),
+			chunks: answered.chunks.map((chunk) => ({
+				title: redact(chunk.document_name),
+				content: redact(chunk.content).slice(0, LIGHTRAG_SNIPPET_CAP),
+				score: chunk.score ?? 0,
+				sourceUrl: chunk.source_url ?? "",
+			})),
+		};
 	}
 
 	/**
