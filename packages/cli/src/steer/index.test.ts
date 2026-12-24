@@ -1665,6 +1665,61 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(r.out).toEqual([]);
 	});
 
+	test("SSE without a space or with CRLF, after a preamble line, still carries the reply", async () => {
+		const r = rig();
+		retain(r);
+		const result = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] };
+		r.reply = () => new Response(`started\r\ndata:${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\r\n\r\n`);
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "é".repeat(513))).toBe(EXIT_DONE);
+	});
+
+	test("a bare JSON-RPC error names its code, never its message, and is a refusal", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: `${PROOF} token-for-default` } })}\n\n`);
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(r.err)).toContain("-32602");
+		expect(text(r.err)).not.toContain(PROOF);
+		expect(text(r.err)).not.toContain("token-for-default");
+	});
+
+	test("isError with empty content, a non-object result, and a 5xx typed refusal are not misdiagnosed", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({}, true);
+		// rpc({}) puts an empty-ish text body; use a truly empty content reply instead
+		r.reply = () => json({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [] } });
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(r.err)).toContain("no detail");
+		expect(text(r.err)).not.toContain("SUBSTRATE_STEERING_MESSAGING on?");
+
+		const bad = rig();
+		retain(bad);
+		bad.reply = () => json({ jsonrpc: "2.0", id: 1, result: "oops" });
+		expect(await steer(bad, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+
+		const five = rig();
+		retain(five);
+		const refusedResult = { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "steering-messaging.disabled" }) }] };
+		five.reply = () => json({ jsonrpc: "2.0", id: 1, result: refusedResult }, 500);
+		expect(await steer(five, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(five.err)).toContain("steering-messaging.disabled");
+	});
+
+	test("a mismatched recipient or an empty/wrong receipt is not success", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({ ok: true, directive_id: "d-7", to_session_id: LIVE_ID });
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
+		for (const receipt of [{}, [], { directive_id: "d-8" }]) {
+			const each = rig();
+			retain(each);
+			each.reply = () => rpc({ ok: true, receipt });
+			expect(await steer(each, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+			expect(each.out).toEqual([]);
+		}
+	});
+
 	test("without the session's binding record nothing is sent", async () => {
 		const r = rig();
 		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
@@ -1677,7 +1732,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		for (const argv of [
 			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "pause", "--body", "x"],
 			["message", "--session", LIVE_ID, "--action", "annotate", "--body", "x"],
-			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "é".repeat(513)],
+			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x".repeat(1_025)],
 			["message", "--session", LIVE_ID, "--to", "sess-1", "--action", "annotate", "--body", "x"],
 			["receipts", "--session", LIVE_ID],
 			["mark-read", "d-7"],

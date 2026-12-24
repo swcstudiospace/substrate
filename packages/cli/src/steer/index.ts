@@ -108,8 +108,8 @@ const VALUE_FLAGS: readonly string[] = ["repo", "limit", "session", "binding-fil
 /** Agent-to-agent messaging: the caller proves its own live session, so each needs a live handle and its binding. */
 const AGENT_MESSAGING: readonly Sub[] = ["message", "receipts", "mark-read"];
 const AGENT_MESSAGE_ACTIONS: readonly string[] = ["annotate", "redirect"];
-/** The server counts a message body in bytes. */
-const MAX_AGENT_BODY_BYTES = 1_024;
+/** The server counts a message body in characters (`body.length`, capped in its input schema and inbox); the CLI enforces the same limit on the trimmed body it sends. */
+const MAX_AGENT_BODY_CHARS = 1_024;
 const ALLOWED: Record<Sub, readonly string[]> = {
 	open: ["repo", "binding-file", "json", "surface"],
 	heartbeat: ["session", "binding-file", "json", "surface"],
@@ -204,7 +204,7 @@ function validate(parsed: ParsedSteer): string | undefined {
 		if (action === undefined || !AGENT_MESSAGE_ACTIONS.includes(action)) return `message needs --action ${AGENT_MESSAGE_ACTIONS.join("|")}`;
 		const body = flag(parsed, "body");
 		if (body === undefined || body.trim().length === 0) return "message needs --body TEXT";
-		if (new TextEncoder().encode(body.trim()).length > MAX_AGENT_BODY_BYTES) return `--body is at most ${MAX_AGENT_BODY_BYTES} bytes`;
+		if (body.trim().length > MAX_AGENT_BODY_CHARS) return `--body is at most ${MAX_AGENT_BODY_CHARS} characters`;
 	}
 
 	if (sub === "queue") {
@@ -427,9 +427,9 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			if (!result.ok) return failed(result);
 			const { directive_id: sent, to_session_id: to, receipt } = result.value;
 			const complete = parsed.sub === "message"
-				? typeof sent === "string" && typeof to === "string"
+				? typeof sent === "string" && sent.length > 0 && to === flag(parsed, "to")
 				: parsed.sub === "receipts"
-					? typeof receipt === "object" && receipt !== null
+					? typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) && (receipt as Record<string, unknown>).directive_id === directiveId
 					: sent === directiveId;
 			if (!complete) return failed({ ok: false, code: "bad-response", message: "the server answered ok without the reply's fields" });
 			if (json) jsonLine(result.value);
