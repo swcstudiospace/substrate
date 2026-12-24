@@ -1244,6 +1244,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_MEMORY_PUSH", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: no memory is pushed into a live session's directives, and directive reads are unchanged", readBy: "mcp-server/config.ts, mcp-server/memory-push.ts", documented: false, doc: "docs/live-steering.md" },
 	// phase-F3:end
 	{ name: "SUBSTRATE_ANDA_PLAYBOOK", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: no lane playbook is tallied and no playbook hint line is briefed", readBy: "mcp-server/config.ts", documented: false },
+	{ name: "SUBSTRATE_ANDA_EXACT_READ", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: the Nexus port's exactRead (MF16 verification) answers not-configured and no point read reaches the Nexus; on needs the Nexus configured with SUBSTRATE_ANDA or a per-feature mode not off", readBy: "mcp-server/config.ts", documented: true, doc: "docs/anda-brain.md" },
 	// phase-117c:begin
 	{ name: "SUBSTRATE_LESSONS", kind: "mode", plane: "index", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: nothing is read or written; shadow distills and scores each lesson and records what would be written, writing nothing; enforce writes each lesson through the governed gate, superseding a standing lesson under the same subject instead of duplicating it (MF30)", readBy: "mcp-server/lessons.ts, mcp-server/config.ts", documented: false },
 	// phase-117c:end

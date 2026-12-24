@@ -112,6 +112,14 @@ export interface ForgetOutput {
 	dryRun: boolean;
 }
 
+/** One assertion as the nexus holds it now: its current words, verbatim, and the concept they belong to. */
+export interface ExactAssertion {
+	assertionId: string;
+	text: string;
+	/** The element's name when it has one, else its id (the {@link RecallHit.concept} rule). */
+	concept: string;
+}
+
 /** The kinds of thing the nexus asks a surface to attend to. Closed. */
 export const ATTENTION_KINDS = ["commitment", "watch"] as const;
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
@@ -175,6 +183,12 @@ export interface NexusPort {
 	maintain(space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>>;
 	/** Export the space's digest: the digest text and its length in bytes. Never rejects. */
 	exportDigest(space: string): Promise<NexusResult<{ digest: string; bytes: number }>>;
+	/**
+	 * Fetch one assertion by its stable id, verbatim: a verification read (MF16), not a recall leg. Off
+	 * (`SUBSTRATE_ANDA_EXACT_READ`) answers `not-configured`; a blank or unreadable id, or a space the
+	 * caller may not name, `input-refused`; an element the space does not hold, `unavailable`. Never rejects.
+	 */
+	exactRead(space: string, assertionId: string): Promise<NexusResult<ExactAssertion>>;
 }
 
 /** The one space every surface may read and write. */
