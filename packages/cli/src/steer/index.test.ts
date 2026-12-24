@@ -1770,7 +1770,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		retain(internal);
 		internal.reply = () => json({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "boom" } }, 500);
 		expect(await steer(internal, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
-		expect(text(internal.err)).toContain("was failed (JSON-RPC error -32603)");
+		expect(text(internal.err)).toContain("failed (JSON-RPC error -32603)");
 		const missing = rig();
 		retain(missing);
 		missing.reply = () => json({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: "route missing" }] } }, 404);
