@@ -57,7 +57,7 @@ describe("ledger events", () => {
 	test("an event answers its named facts and none of the rest of its payload", async () => {
 		const made = substrate();
 		made.queryEvents = async () => ({
-			events: [{ id: "e1", ts: "2026-03-01T00:00:00.000Z", surface: "grok", session_id: "s", graph_id: null, node_id: null, linear_identifier: null, step: null, repo: "o/r", branch: null, actor: "agent", kind: "tool.call", summary: "read", hash: "h", prev: null, payload: { tool: "read", outcome: "success", duration_ms: 12, private_note: "x" } }],
+			events: [{ id: "e1", ts: "2026-03-01T00:00:00.000Z", surface: "grok-build", session_id: "s", graph_id: null, node_id: null, linear_identifier: null, step: null, repo: "o/r", branch: null, actor: "agent", kind: "tool.call", summary: "read", hash: "h", prev: null, payload: { tool: "read", outcome: "success", duration_ms: 12, private_note: "x" } }],
 			count: 1,
 			truncated: true,
 		});
@@ -65,7 +65,7 @@ describe("ledger events", () => {
 		expect(read).toEqual({
 			ok: true,
 			partial: "window-full",
-			data: [{ ts: "2026-03-01T00:00:00.000Z", surface: "grok", kind: "tool.call", session_id: "s", graph_id: null, node_id: null, repo: "o/r", summary: "read", action: null, outcome: "success", tool: "read", duration_ms: 12, recall5: null }],
+			data: [{ ts: "2026-03-01T00:00:00.000Z", surface: "grok-build", kind: "tool.call", session_id: "s", graph_id: null, node_id: null, repo: "o/r", summary: "read", action: null, outcome: "success", tool: "read", duration_ms: 12, recall5: null }],
 		});
 	});
 
