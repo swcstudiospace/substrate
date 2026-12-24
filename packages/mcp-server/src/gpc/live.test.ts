@@ -76,13 +76,14 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			// outright, so a regression in UNIQUE enforcement cannot hide behind a branch that passes either way.
 			const shown = await client.query(`SHOW CREATE TABLE ${database}.continuum_transitions`, 30_000);
 			expect(shown.ok).toBe(true);
-			const hasUnique = shown.ok && JSON.stringify(shown.value).includes("UNIQUE KEY");
+			const showText = shown.ok ? shown.value.flatMap((row) => Object.values(row).map(String)).join(" ").toUpperCase().replace(/[`"]/g, "").replace(/\s+/g, " ") : "";
+			const hasUnique = showText.includes("UNIQUE KEY");
 			// A raced duplicate differing only in to_state: on a plain store it lands and must dedup to the
 			// max to_state ("landed"); on a UNIQUE store the insert is refused and the head is unchanged.
 			const lit = (value: string) => `'${escapeDatabendString(value)}'`;
 			// A legacy seq-less live table has no seq column to name: build the dup INSERT to match the table.
 			const seqCols = await client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = '${database}' AND table_name = 'continuum_transitions' AND column_name = 'seq'`, 30_000);
-			const liveHasSeq = seqCols.ok && JSON.stringify(seqCols.value).includes("seq");
+			const liveHasSeq = seqCols.ok && seqCols.value.some((row) => String(row["column_name"] ?? Object.values(row)[0] ?? "") === "seq");
 			const dup = await client.query(`INSERT INTO ${database}.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at${liveHasSeq ? ", seq" : ""}) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, 'raced', 1, 'ACTIVATE', 'proposed', 'landed', NULL, NULL, ${lit(raced.at)}, ${lit(raced.source_key)}, '2026-12-23T00:00:00.000Z'${liveHasSeq ? `, ${raced.seq ?? 0}` : ""})`, 30_000);
 			expect(dup.ok).toBe(!hasUnique);
 			const afterDup = await ledger.heads(`${RUN}.g/1`);
@@ -110,9 +111,9 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await rawInsert(client, [tuple(rec.id, "ut-g/1", "plain", "active", rec.at, rec.source_key, rec.seq ?? 0)])).ok).toBe(true);
 		const rec2: GpcRecord = { ...record("plain2", 1, "active"), id: "ut-plain-2#0", graph_id: "ut-g/1", at: "2026-12-23T00:00:00.000Z", source_key: "ut-a", seq: 0 };
 		expect((await ledger.append([rec2])).ok).toBe(true);
-		expect((await rawInsert(client, [tuple(rec2.id, "ut-g/1", "plain2winner", "held", "2026-12-22T00:00:00.000Z", "ut-a", 1)])).ok).toBe(true);
+		expect((await rawInsert(client, [tuple(rec2.id, "ut-g/1", "plain2", "held", "2026-12-22T00:00:00.000Z", "ut-a", 1)])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1");
-		expect(heads.ok && [...heads.value].sort()).toEqual([["plain", { node_seq: 1, state: "active" }], ["plain2winner", { node_seq: 1, state: "held" }]]);
+		expect(heads.ok && byNode(heads.value)).toEqual([["plain", { node_seq: 1, state: "active" }], ["plain2", { node_seq: 1, state: "held" }]]);
 	});
 
 	test("a non-parser UNIQUE create failure does not fall back to the plain table", async () => {
@@ -136,7 +137,7 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		const legacy = (id: string, to: GpcRecord["to_state"], at: string, sourceKey: string, seq: number): GpcRecord => ({ ...record("legacy", 1, to), id, graph_id: "ut-g/1", at, source_key: sourceKey, seq });
 		expect((await ledger.append([legacy("ut-legacy-1#0", "landed", "2026-12-22T00:00:00.000Z", "ut-a", 9), legacy("ut-legacy-2#0", "held", "2026-12-23T00:00:00.000Z", "ut-b", 0)])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1", { ensure: false });
-		expect(heads.ok && [...heads.value].sort()).toEqual([["legacy", { node_seq: 2, state: "held" }]]);
+		expect(heads.ok && byNode(heads.value)).toEqual([["legacy", { node_seq: 2, state: "held" }]]);
 		expect(databend.statements.some((s) => s.includes("arg_max(to_state, tuple(at, source_key, id, to_state))"))).toBe(true);
 	});
 
@@ -148,10 +149,24 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		// Same id, seq, at and source_key; only to_state (and thus the winning node) differs.
 		expect((await rawInsert(client, [
 			tuple("ut-tie-1#0", "ut-g/1", "tieA", "held", "2026-12-23T00:00:00.000Z", "ut-a", 0),
-			tuple("ut-tie-1#0", "ut-g/1", "tieB", "landed", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-tie-1#0", "ut-g/1", "tieA", "landed", "2026-12-23T00:00:00.000Z", "ut-a", 0),
 		])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1");
-		expect(heads.ok && [...heads.value].sort()).toEqual([["tieB", { node_seq: 1, state: "landed" }]]);
+		expect(heads.ok && byNode(heads.value)).toEqual([["tieA", { node_seq: 1, state: "landed" }]]);
+	});
+
+	test("duplicates of one id under different nodes in one graph fail heads instead of reassigning the node", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect((await rawInsert(client, [
+			tuple("ut-conflict-1#0", "ut-g/1", "nodeA", "held", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-conflict-1#0", "ut-g/1", "nodeB", "landed", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+		])).ok).toBe(true);
+		const conflicted = await ledger.heads("ut-g/1");
+		expect(conflicted.ok).toBe(false);
+		if (!conflicted.ok) expect(conflicted.reason).toContain("multiple nodes");
 	});
 
 	test("an external rows delete drops only the last insert; earlier plain duplicates persist and dedup", async () => {
@@ -165,7 +180,7 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		])).ok).toBe(true);
 		databend.rows.delete("ut-del-1#0");
 		const heads = await ledger.heads("ut-g/1");
-		expect(heads.ok && [...heads.value].sort()).toEqual([["delA", { node_seq: 1, state: "held" }]]);
+		expect(heads.ok && byNode(heads.value)).toEqual([["delA", { node_seq: 1, state: "held" }]]);
 	});
 
 	test("a duplicate under another graph does not suppress this graph's row", async () => {
@@ -179,9 +194,9 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 			tuple("ut-x-1#0", "ut-other/1", "theirs", "landed", "2026-12-24T00:00:00.000Z", "ut-a", 9),
 		])).ok).toBe(true);
 		const mine = await ledger.heads("ut-g/1");
-		expect(mine.ok && [...mine.value].sort()).toEqual([["mine", { node_seq: 1, state: "active" }]]);
+		expect(mine.ok && byNode(mine.value)).toEqual([["mine", { node_seq: 1, state: "active" }]]);
 		const theirs = await ledger.heads("ut-other/1");
-		expect(theirs.ok && [...theirs.value].sort()).toEqual([["theirs", { node_seq: 1, state: "landed" }]]);
+		expect(theirs.ok && byNode(theirs.value)).toEqual([["theirs", { node_seq: 1, state: "landed" }]]);
 	});
 
 	test("a transient bad-response on the UNIQUE create is retried as UNIQUE, never downgraded to plain", async () => {

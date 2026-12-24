@@ -40,14 +40,19 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		const lastIndexById = new Map<string, number>();
 		inserted.forEach((entry, index) => lastIndexById.set(entry.id, index));
 		const out: Array<{ id: string; row: FakeRow }> = [];
+		const lasts: Array<{ id: string; row: FakeRow }> = [];
 		inserted.forEach((entry, index) => {
 			if (index !== lastIndexById.get(entry.id)) {
 				out.push(entry);
 				return;
 			}
 			const current = rows.get(entry.id);
-			if (current !== undefined) out.push({ id: entry.id, row: current });
+			if (current !== undefined) lasts.push({ id: entry.id, row: current });
 		});
+		// Last inserts (shown as the current `rows` value, tamper included) sit after earlier duplicates,
+		// so on a full-key tie the last-writer view wins the strict-> dedup below only via the >= tie rule
+		// there; a tampered strictly-smaller key still loses to an earlier landed row, as on a real store.
+		out.push(...lasts);
 		for (const [id, row] of rows) if (!lastIndexById.has(id)) out.push({ id, row });
 		return out;
 	};
@@ -77,6 +82,16 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		if (sql.includes("information_schema.columns")) return reply(["column_name"], options.alterFails === true ? [] : [["seq"]]);
 		if (sql.includes("information_schema.tables")) return reply(["table_name"], tableExists ? [["continuum_transitions"]] : []);
 		if (options.alterFails === true && sql.startsWith("ALTER TABLE")) return failed("alter table refused");
+		if (sql.includes("count(DISTINCT node_id)")) {
+			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
+			const nodesById = new Map<string, Set<string>>();
+			for (const { id, row } of effective()) {
+				if (row.graph_id !== graph) continue;
+				if (!nodesById.has(id)) nodesById.set(id, new Set());
+				nodesById.get(id)?.add(row.node_id);
+			}
+			return reply(["id"], [...nodesById].filter(([, nodes]) => nodes.size > 1).map(([id]) => [id]));
+		}
 		if (sql.startsWith("SELECT id")) return reply(["id", "graph_id"], effective().filter(({ id }) => sql.includes(`'${id}'`)).map(({ id, row }) => [id, row.graph_id]));
 		if (sql.startsWith("INSERT INTO")) {
 			tableExists = true;
@@ -93,7 +108,10 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			const staged: Array<{ id: string; row: FakeRow }> = [];
 			for (const match of parsed) {
 				const [, id = "", graph_id = "", node_id = "", seq = "0", to_state = "", at = "", source_key = "", writer_seq = "0"] = match;
-				if (uniqueId && (rows.has(id) || staged.some((entry) => entry.id === id))) return failed(`duplicate entry '${id}' for UNIQUE KEY (id)`);
+				// Store truth for UNIQUE enforcement is `inserted`, not the `rows` tamper view: an external
+				// rows.delete must not licence a re-insert live would refuse, and a rows.set seed that was
+				// never inserted must not refuse a legitimate first insert.
+				if (uniqueId && (inserted.some((entry) => entry.id === id) || staged.some((entry) => entry.id === id))) return failed(`duplicate entry '${id}' for UNIQUE KEY (id)`);
 				staged.push({ id, row: { graph_id, node_id, node_seq: Number(seq), to_state, at, source_key, seq: Number(writer_seq) } });
 			}
 			for (const { id, row } of staged) {
@@ -120,7 +138,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 				if (row.graph_id !== graph) continue;
 				const key = keyOf(id, row);
 				const current = byId.get(id);
-				if (current === undefined || key > current.key) byId.set(id, { id, row, key });
+				if (current === undefined || key >= current.key) byId.set(id, { id, row, key });
 			}
 			const heads = new Map<string, { count: number; key: string; to_state: string }>();
 			for (const { row, key } of byId.values()) {
