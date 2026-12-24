@@ -11861,12 +11861,17 @@ export class Substrate {
 		return sent;
 	}
 
-	/**
-	 * Whether a task's words have restricted readers. Resolved as {@link memoryScopeGate} resolves `graph:<id>`: the canonical form,
-	 * looked up exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
-	 */
+	/** Whether a task's words have restricted readers, resolved as {@link restrictedScope} does for `graph:<id>`. */
 	private taskScopeGoverned(graphId: string): boolean {
-		const scope = canonicalMemoryScope(`graph:${graphId}`);
+		return this.restrictedScope(`graph:${graphId}`);
+	}
+
+	/**
+	 * Whether a scope has restricted readers. Resolved as {@link memoryScopeGate} resolves it: the canonical form, looked up
+	 * exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
+	 */
+	private restrictedScope(raw: string): boolean {
+		const scope = canonicalMemoryScope(raw);
 		return scope === null || isGovernedScope(this.memoryScopeState(), scope);
 	}
 
@@ -12163,7 +12168,7 @@ export class Substrate {
 				// that would widen who reads it: a task with restricted readers, a guest's graph, or a repository unknown or not the closer's.
 				if (!this.config.huddleRecall || this.taskScopeGoverned(graphId) || guestGraphOwner(graphId) !== null) return kept;
 				const repo = await repoOf(graphId);
-				if (repo === "" || !authorizeRepo(this.config.repoScope, surface as Surface, repo).ok) return kept;
+				if (repo === "" || this.restrictedScope(`repo:${repo}`) || !authorizeRepo(this.config.repoScope, surface as Surface, repo).ok) return kept;
 				const durable = await keep({ ...fact, scope: `repo:${repo}`, repo, ttl: "permanent", text: redact(`Graph ${graphId}. ${summary}`), idempotency_key: `huddle-recall:${graphId}:${huddleId}` });
 				return kept === "kept" ? durable : kept;
 			},

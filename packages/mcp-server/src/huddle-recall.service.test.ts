@@ -82,6 +82,12 @@ describeLive("a huddle summary in later recall (HC-40)", () => {
 		expect(await h.scopes()).toEqual([`graph:${h.graphId}`]);
 	});
 
+	test("a repository whose scope is registered keeps the graph copy only", async () => {
+		const h = await closed("regrepo", { env: () => ({ SUBSTRATE_MEMORY_SCOPE_REGISTRY: JSON.stringify({ [`repo:${REPO}`]: { kind: "repo", owner: "omp" } }) }) });
+		expect(await h.scopes()).toEqual([`graph:${h.graphId}`]);
+		expect(h.body["memory"]).toBe("kept");
+	});
+
 	test("a task with no known repository keeps its summary at the graph", async () => {
 		const h = await closed("norepo", { repo: null });
 		expect(await h.scopes()).toEqual([`graph:${h.graphId}`]);
