@@ -708,6 +708,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"memory_write",
 	"memory_search",
 	"memory_recall",
+	"memory_bank_link",
+	"memory_bank_list",
 	"memory_pending",
 	"memory_verify",
 	"memory_provenance",

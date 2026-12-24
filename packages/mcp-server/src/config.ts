@@ -7,6 +7,7 @@
  */
 import { type AnalyticsSettings, loadAnalyticsSettings } from "./analytics-settings.ts";
 import { type CognitionSettings, loadCognitionSettings } from "./cognition-settings.ts";
+import type { BankTopologyMode } from "./memory-banks.ts";
 import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
 import { loadCloudPlaneSettings, type CloudPlaneSettings } from "./planes/cloud-settings.ts";
@@ -954,6 +955,8 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	/** `HINDSIGHT_BANK_TOPOLOGY`: one-hop recall along memory bank edges. `shadow` only counts what `enforce` would add. Off by default. */
+	bankTopology: BankTopologyMode;
 	// phase-F37:begin
 	/** F37 (SPE-51555): semantic phase retrieval. Off by default (`SUBSTRATE_PHASE_RETRIEVAL`). */
 	phaseRetrieval: boolean;
@@ -1776,6 +1779,11 @@ export function loadRagMachineSettings(env: Record<string, string | undefined> =
 	};
 }
 
+function bankTopologyMode(value: string | undefined): BankTopologyMode {
+	const mode = value?.trim().toLowerCase();
+	return mode === "shadow" || mode === "enforce" ? mode : "off";
+}
+
 /** XFD-76 boot gate: `loadConfig` already refuses `enforce` without a recorded row; this re-checks a hand-built config at boot (index.ts) and wraps the refusal as a {@link ConfigError}. */
 export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallGreptimeMode" | "recallGreptimeEvidence">, env: Record<string, string | undefined> = process.env): void {
 	try {
@@ -1924,6 +1932,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		bankTopology: bankTopologyMode(env.HINDSIGHT_BANK_TOPOLOGY),
 		// phase-F37:begin
 		phaseRetrieval: (env.SUBSTRATE_PHASE_RETRIEVAL?.trim().toLowerCase() ?? "") === "on",
 		// phase-F37:end

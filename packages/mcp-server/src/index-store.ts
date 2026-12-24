@@ -28,6 +28,7 @@ import {
 	type SweepStatement,
 } from "./index-sweep.ts";
 import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, type ColumnType } from "./index-archive-spec.ts";
+import type { BankEdgeKind, BankKind, BankNeighbourRow, MemoryBank, MemoryBankEdge } from "./memory-banks.ts";
 import { grantedToCaller, memoryExpiry, memoryGraphId, needsReverification, type GraphLifetime } from "./memory-policy.ts";
 import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
 import {
@@ -1699,7 +1700,51 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			create index if not exists doc_index_chunks_dataset_idx on doc_index_chunks (dataset);
 			create index if not exists doc_index_chunks_embedding_idx on doc_index_chunks using hnsw (embedding vector_cosine_ops)`,
 	},
+	// Distributed memory banks and the directed edges between them (HINDSIGHT_BANK_TOPOLOGY). Additive and unconditional.
+	{
+		version: 71,
+		name: "memory_banks",
+		phase: "expand",
+		down: `drop table if exists memory_bank_edges; drop table if exists memory_banks`,
+		sql: `
+			create table if not exists memory_banks (
+				bank       text primary key,
+				kind       text not null check (kind in ('surface', 'repo', 'topic')),
+				repo       text,
+				mission    text,
+				readers    text[] not null default '{}',
+				created_by text not null,
+				created_at timestamptz not null default now()
+			);
+			create table if not exists memory_bank_edges (
+				from_bank    text not null,
+				to_bank      text not null,
+				kind         text not null check (kind in ('derives_from', 'depends_on', 'same_repo', 'same_topic', 'supersedes', 'informs')),
+				weight       double precision not null default 1 check (weight >= 0 and weight <= 1),
+				evidence_ref text,
+				created_by   text not null,
+				created_at   timestamptz not null default now(),
+				primary key (from_bank, to_bank, kind)
+			)`,
+	},
  ];
+
+/** `memory_banks.readers` travels as a comma list; a surface name holds no comma. */
+function splitReaders(value: unknown): string[] {
+	return typeof value === "string" && value !== "" ? value.split(",") : [];
+}
+
+function toMemoryBank(row: Record<string, unknown>): MemoryBank {
+	return {
+		bank: String(row.bank),
+		kind: row.kind as BankKind,
+		repo: row.repo === null ? null : String(row.repo),
+		mission: row.mission === null ? null : String(row.mission),
+		readers: splitReaders(row.readers),
+		created_by: String(row.created_by),
+		created_at: new Date(row.created_at as string | Date).toISOString(),
+	};
+}
 
 /**
  * Drops the index `name` only when it is INVALID. A valid index is left alone. The name is an identifier from a migration step, and it
@@ -3663,6 +3708,80 @@ export class IndexStore implements MemoryStore {
 				truncated: rows.length > limit,
 			};
 		});
+	}
+
+	// ── Distributed memory banks and their edges (HINDSIGHT_BANK_TOPOLOGY) ──
+
+	async readMemoryBanks(banks: readonly string[]): Promise<MemoryBank[]> {
+		if (banks.length === 0) return [];
+		const rows = (await this.sql`
+			select bank, kind, repo, mission, array_to_string(readers, ',') as readers, created_by, created_at
+			from memory_banks where bank in ${this.sql([...banks])}`) as Array<Record<string, unknown>>;
+		return rows.map(toMemoryBank);
+	}
+
+	async createMemoryBank(bank: Omit<MemoryBank, "created_at">): Promise<void> {
+		await this.sql`
+			insert into memory_banks (bank, kind, repo, mission, readers, created_by)
+			values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, string_to_array(${bank.readers.join(",")}, ','), ${bank.created_by})
+			on conflict (bank) do nothing`;
+	}
+
+	async updateMemoryBank(bank: string, patch: { readers?: string[]; mission?: string }): Promise<void> {
+		await this.sql`
+			update memory_banks set
+				readers = coalesce(string_to_array(${patch.readers?.join(",") ?? null}::text, ','), readers),
+				mission = coalesce(${patch.mission ?? null}::text, mission)
+			where bank = ${bank}`;
+	}
+
+	async upsertMemoryBankEdge(edge: Omit<MemoryBankEdge, "created_at">): Promise<void> {
+		await this.sql`
+			insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by)
+			values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by})
+			on conflict (from_bank, to_bank, kind) do update
+			set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by`;
+	}
+
+	async listMemoryBanks(): Promise<MemoryBank[]> {
+		const rows = (await this.sql`
+			select bank, kind, repo, mission, array_to_string(readers, ',') as readers, created_by, created_at
+			from memory_banks order by bank limit 500`) as Array<Record<string, unknown>>;
+		return rows.map(toMemoryBank);
+	}
+
+	async listMemoryBankEdges(): Promise<MemoryBankEdge[]> {
+		const rows = (await this.sql`
+			select from_bank, to_bank, kind, weight::float8 as weight, evidence_ref, created_by, created_at
+			from memory_bank_edges order by from_bank, to_bank, kind limit 2000`) as Array<Record<string, unknown>>;
+		return rows.map((row) => ({
+			from_bank: String(row.from_bank),
+			to_bank: String(row.to_bank),
+			kind: row.kind as BankEdgeKind,
+			weight: Number(row.weight),
+			evidence_ref: row.evidence_ref === null ? null : String(row.evidence_ref),
+			created_by: String(row.created_by),
+			created_at: new Date(row.created_at as string | Date).toISOString(),
+		}));
+	}
+
+	/** The outgoing edges of `from` whose target bank is registered, heaviest first. */
+	async memoryBankNeighbours(from: readonly string[]): Promise<BankNeighbourRow[]> {
+		if (from.length === 0) return [];
+		const rows = (await this.sql`
+			select e.from_bank, e.to_bank, e.kind, e.weight::float8 as weight, b.kind as bank_kind, b.repo, array_to_string(b.readers, ',') as readers
+			from memory_bank_edges e join memory_banks b on b.bank = e.to_bank
+			where e.from_bank in ${this.sql([...from])}
+			order by e.weight desc, e.to_bank limit 200`) as Array<Record<string, unknown>>;
+		return rows.map((row) => ({
+			from_bank: String(row.from_bank),
+			to_bank: String(row.to_bank),
+			kind: row.kind as BankEdgeKind,
+			weight: Number(row.weight),
+			bank_kind: row.bank_kind as BankKind,
+			repo: row.repo === null ? null : String(row.repo),
+			readers: splitReaders(row.readers),
+		}));
 	}
 
 	/**
