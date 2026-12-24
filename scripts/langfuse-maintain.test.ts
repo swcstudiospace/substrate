@@ -54,7 +54,12 @@ function harness(fixture: Fixture, env: Record<string, string | undefined> = ENV
 			if (method !== "GET") return Response.json({});
 			if (parsed.pathname === "/api/public/traces") return list(fixture.traces ?? []);
 			if (parsed.pathname.startsWith("/api/public/traces/")) return Response.json({ input: '{"password":"hunter2","q":"hi"}', output: "boom" });
-			if (parsed.pathname.endsWith("/observations")) return list(fixture.observations?.(parsed.searchParams) ?? []);
+			if (parsed.pathname.endsWith("/observations")) {
+				const rows = fixture.observations?.(parsed.searchParams) ?? [];
+				// Like Observations v2, which returns tags only in the trace_context field group.
+				const untagged = parsed.pathname.includes("/v2/") && !parsed.searchParams.get("fields")?.split(",").includes("trace_context");
+				return list(untagged ? rows.map(({ tags, ...row }) => row) : rows);
+			}
 			if (parsed.pathname === "/api/public/dataset-items") return list(fixture.items ?? []);
 			if (parsed.pathname.startsWith("/api/public/v2/datasets/")) return new Response("{}", { status: 404 });
 			if (parsed.pathname.endsWith("/metrics")) return Response.json({ data: [] });
@@ -166,6 +171,13 @@ describe("score", () => {
 			{ id: hashedId("score", "new-trace", "maint.error_free"), traceId: "new-trace", name: "maint.error_free", value: 0, dataType: "BOOLEAN", timestamp: RECENT },
 		]);
 		expect(hashedId("score", "other", "maint.has_output")).not.toBe(hashedId("score", "new-trace", "maint.has_output"));
+	});
+
+	test("--max-traces bounds the traces scored, each with both scores", async () => {
+		const run = harness({ traces: [trace("first", RECENT), trace("second", RECENT)] });
+		expect(await main(["score", "--apply", "--max-traces", "1"], run.io)).toBe(0);
+		expect(run.writes().map((call) => Object(call.body).traceId)).toEqual(["first", "first"]);
+		expect(run.events[0]).toMatchObject({ payload: { score: { traces: 1, written: 2 } } });
 	});
 });
 

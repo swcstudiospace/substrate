@@ -21,7 +21,7 @@ export const TASKS = ["health", "score", "curate", "prompts", "cost", "prune"] a
 export type Task = (typeof TASKS)[number];
 
 export const USAGE = `usage: bun scripts/langfuse-maintain.ts [${TASKS.join("|")} ...] [--apply | --apply-if-enabled] [--json]
-  [--retention-days 90] [--max-delete 500] [--since-hours 24] [--max-scores 500] [--max-items 50] [--dataset substrate-maint-failures]
+  [--retention-days 90] [--max-delete 500] [--since-hours 24] [--max-traces 500] [--max-items 50] [--dataset substrate-maint-failures]
 needs LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY`;
 
 export const KEEP_TAG = "keep";
@@ -44,7 +44,7 @@ export interface MaintainOptions {
 	retentionDays: number;
 	maxDelete: number;
 	sinceHours: number;
-	maxScores: number;
+	maxTraces: number;
 	maxItems: number;
 	dataset: string;
 }
@@ -124,6 +124,7 @@ async function scanTraces(run: Run, from: Date | null, to: Date, withOutput: boo
 /** Trace id to its number of ERROR observations since `from`. */
 async function scanErrors(run: Run, from: Date): Promise<{ errors: Map<string, number>; truncated: boolean }> {
 	const errors = new Map<string, number>();
+	// Observation routes name the window fromStartTime/toStartTime on v1 and v2 alike; only the v1 *trace* list uses fromTimestamp.
 	const query: Record<string, string> = { level: "ERROR", fromStartTime: from.toISOString(), toStartTime: run.now.toISOString(), limit: run.v4 ? "500" : "100" };
 	const { truncated } = await run.client.scan(
 		run.v4 ? "/api/public/v2/observations" : "/api/public/observations",
@@ -162,7 +163,7 @@ async function scoreTask(run: Run): Promise<ScoreReport> {
 	const traces = new Map<string, TraceRow>();
 	await scanTraces(run, from, new Date(run.now.getTime() - SETTLE_MS), true, (trace) => {
 		if (!traces.has(trace.id)) traces.set(trace.id, trace);
-		return traces.size < run.options.maxScores;
+		return traces.size < run.options.maxTraces;
 	});
 	const failing = traces.size === 0 ? null : await scanErrors(run, from);
 	const errorsTruncated = failing?.truncated ?? false;
@@ -271,12 +272,13 @@ async function promptsTask(run: Run): Promise<PromptReport> {
 	const report: PromptReport = { total: 0, noProductionLabel: [], stale: [], manyVersions: [] };
 	const staleBefore = run.now.getTime() - STALE_PROMPT_DAYS * DAY_MS;
 	// v2 is served by both majors; v4 deprecates it in favour of v3/prompts for the next major.
+	// Unlike v3/prompts it is page-numbered (meta.totalPages) and returns one row per prompt name, with `versions` listing its version numbers.
 	await run.client.scan("/api/public/v2/prompts", { limit: "100" }, (prompt) => {
 		const name = redact(text(prompt.name));
 		report.total += 1;
 		if (!strings(prompt.labels).includes("production")) report.noProductionLabel.push(name);
 		if (Date.parse(text(prompt.lastUpdatedAt)) < staleBefore) report.stale.push(name);
-		if (Array.isArray(prompt.versions) && prompt.versions.length > MANY_VERSIONS) report.manyVersions.push(name);
+		if (Array.isArray(prompt.versions) && prompt.versions.length > MANY_VERSIONS) report.manyVersions.push(name); // PromptMeta.versions: number[], one row per name
 		return true;
 	});
 	return report;
@@ -333,6 +335,7 @@ async function keptTraceIds(run: Run): Promise<Set<string>> {
 	const filter = JSON.stringify([{ type: "arrayOptions", column: "tags", operator: "any of", value: [KEEP_TAG] }]);
 	const { truncated } = await run.client.scan(
 		"/api/public/v2/observations",
+		// Observations v2 returns `tags` (the trace's) in the trace_context group, not in basic.
 		{ filter, fields: "core,trace_context", limit: "1000" },
 		(row) => {
 			if (strings(row.tags).includes(KEEP_TAG)) ids.add(text(row.traceId));
@@ -466,7 +469,7 @@ export function parseMaintainArgs(argv: readonly string[], env: Record<string, s
 			"retention-days": { type: "string", default: "90" },
 			"max-delete": { type: "string", default: "500" },
 			"since-hours": { type: "string", default: "24" },
-			"max-scores": { type: "string", default: "500" },
+			"max-traces": { type: "string", default: "500" },
 			"max-items": { type: "string", default: "50" },
 			dataset: { type: "string", default: "substrate-maint-failures" },
 		},
@@ -481,7 +484,7 @@ export function parseMaintainArgs(argv: readonly string[], env: Record<string, s
 		retentionDays: positive("retention-days", values["retention-days"]),
 		maxDelete: positive("max-delete", values["max-delete"]),
 		sinceHours: positive("since-hours", values["since-hours"]),
-		maxScores: positive("max-scores", values["max-scores"]),
+		maxTraces: positive("max-traces", values["max-traces"]),
 		maxItems: positive("max-items", values["max-items"]),
 		dataset: values.dataset,
 	};

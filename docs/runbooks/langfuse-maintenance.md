@@ -17,7 +17,7 @@ With no task named, all run in this order.
 
 Prune never deletes a trace tagged `keep` or referenced by a dataset item. If it cannot read all of either set, it deletes nothing. Langfuse deletes asynchronously (typically within 15 minutes) and a deletion cannot be undone.
 
-Defaults: `--retention-days 90`, `--max-delete 500`, `--since-hours 24`, `--max-scores 500`, `--max-items 50`, `--dataset substrate-maint-failures`.
+Defaults: `--retention-days 90`, `--max-delete 500`, `--since-hours 24`, `--max-traces 500` (traces scored, up to two scores each), `--max-items 50`, `--dataset substrate-maint-failures`.
 
 Each run posts one event to Substrate (`action: langfuse.maintenance`) with counts and ids, never trace text or prompt names; it is a `warning` when a task failed or cost is anomalous. Prompt names appear only in the job's own output.
 
