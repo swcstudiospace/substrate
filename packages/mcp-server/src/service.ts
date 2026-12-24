@@ -5513,18 +5513,24 @@ export class Substrate {
 	// insights:begin
 	/** The read ports the insight crossovers (docs/insights.md) need beyond the public tool replies. Each applies the same repository grant its tool applies. */
 
-	/** Graphs touched in the last `days` whose repository `surface` is granted, newest first, at most `limit`. */
-	async insightGraphs(surface: Surface, days: number, limit: number): Promise<InsightRead<Array<{ graph_id: string; repo: string }>>> {
+	/**
+	 * Graphs touched in the last `days` whose repository `surface` is granted (and is `named`, when given), newest first, at most
+	 * `limit`. Only the newest 200 graphs are looked at: fewer than `limit` out of a full window is reported as partial.
+	 */
+	async insightGraphs(surface: Surface, days: number, limit: number, named?: string): Promise<InsightRead<Array<{ graph_id: string; repo: string }>>> {
 		const index = this.index;
 		if (index === null) return { ok: false, reason: "index-not-configured" };
 		const out: Array<{ graph_id: string; repo: string }> = [];
-		for (const graph of await this.recentGraphsPlaced(index, Date.now() - days * 86_400_000, 200)) {
+		const recent = await this.recentGraphsPlaced(index, Date.now() - days * 86_400_000, 200);
+		const only = named?.toLowerCase();
+		for (const graph of recent) {
 			const repo = scopeRepoId(graph.repo);
+			if (only !== undefined && repo.toLowerCase() !== only) continue;
 			if (this.config.repoScope.enforced && !authorizeRepo(this.config.repoScope, surface, repo).ok) continue;
 			out.push({ graph_id: graph.graph_id, repo });
 			if (out.length >= limit) break;
 		}
-		return { ok: true, data: out };
+		return { ok: true, data: out, ...(recent.length >= 200 && out.length < limit ? { partial: "newest-200-graphs-only" } : {}) };
 	}
 
 	/** Every verdict node `surface` may see, from one bounded fold of the provenance chain. */

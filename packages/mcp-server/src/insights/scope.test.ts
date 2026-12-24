@@ -38,6 +38,44 @@ describe("source grants", () => {
 		expect(await sources.verdicts()).toEqual({ ok: false, reason: "timeout" });
 	});
 
+	test("handoff acknowledgements of an ungranted graph are refused without reading the ledger", async () => {
+		const made = substrate({ SUBSTRATE_REPO_SCOPES: JSON.stringify({ omp: ["o/granted"] }) });
+		let reads = 0;
+		made.queryEvents = async () => {
+			reads += 1;
+			return { events: [], count: 0, truncated: false };
+		};
+		const sources = substrateSources(made, { surface: "omp", isOperator: false });
+		expect(await sources.handoffAcks("g-unknown")).toEqual({ ok: false, reason: "repo-not-granted" });
+		expect(reads).toBe(0);
+	});
+
+	test("a read made of several requests starts no further one after the deadline", async () => {
+		const made = substrate();
+		const deadline = new AbortController();
+		made.searchMemoryPage = async () => {
+			deadline.abort();
+			return { entries: [entry({ text: "about F-1" })], next: null };
+		};
+		let traced = 0;
+		made.memoryProvenance = async () => {
+			traced += 1;
+			throw new Error("traced after the deadline");
+		};
+		const sources = substrateSources(made, { surface: "omp", isOperator: false }, deadline.signal);
+		expect(await sources.memoryTrail("F-1", undefined)).toEqual({ ok: false, reason: "timeout" });
+		expect(traced).toBe(0);
+	});
+
+	test("a repository's graphs looked for in a full window are reported as partial", async () => {
+		const made = substrate();
+		const recent = Array.from({ length: 200 }, (_, i) => ({ graph_id: `g${i}`, repo: "o/busy" }));
+		Object.defineProperty(made, "index", { value: { recentGraphs: async () => recent } });
+		const sources = substrateSources(made, { surface: "omp", isOperator: false });
+		expect(await sources.graphs("o/quiet", 5)).toEqual({ ok: true, data: [], partial: "newest-200-graphs-only" });
+		expect(await sources.graphs("o/busy", 1)).toEqual({ ok: true, data: [{ graph_id: "g0", repo: "o/busy" }] });
+	});
+
 	test("memory that does not name the finding is not attributed to it", async () => {
 		const made = substrate({}, [entry({ text: "about F-10 and F-1.2" })]);
 		const sources = substrateSources(made, { surface: "omp", isOperator: false });

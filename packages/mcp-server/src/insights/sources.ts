@@ -171,18 +171,24 @@ function fromReply<T>(reply: Reply, schema: z.ZodType<T>): Loaded<T> {
 }
 
 /**
- * Runs one read under {@link SOURCE_TIMEOUT_MS}; a throw or a timeout is a typed absence. The race does not cancel a read already in
- * flight (the store clients bound their own requests); a run past its deadline starts no further one (see `substrateSources`).
- * A thrown message is redacted before it becomes a reason.
+ * Runs one read under {@link SOURCE_TIMEOUT_MS}; a throw or a timeout is a typed absence. The race does not cancel a request already
+ * in flight (the store clients bound their own), but `read` gets a signal that aborts on this timeout or on `deadline`, so a read
+ * made of several requests starts no further one. A thrown message is redacted before it becomes a reason.
  */
-export async function settle<T>(read: () => Promise<Loaded<T>>, timeoutMs: number = SOURCE_TIMEOUT_MS): Promise<Loaded<T>> {
+export async function settle<T>(read: (stop: AbortSignal) => Promise<Loaded<T>>, timeoutMs: number = SOURCE_TIMEOUT_MS, deadline?: AbortSignal): Promise<Loaded<T>> {
+	const expired = new AbortController();
+	const stop = deadline === undefined ? expired.signal : AbortSignal.any([deadline, expired.signal]);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<Loaded<T>>((resolve) => {
-		timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), timeoutMs);
+		timer = setTimeout(() => {
+			expired.abort();
+			resolve({ ok: false, reason: "timeout" });
+		}, timeoutMs);
 	});
 	try {
-		return await Promise.race([read(), late]);
+		return await Promise.race([read(stop), late]);
 	} catch (cause) {
+		if (stop.aborted) return { ok: false, reason: "timeout" };
 		return { ok: false, reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 120) };
 	} finally {
 		clearTimeout(timer);
@@ -198,7 +204,7 @@ export function namesRef(text: string, ref: string): boolean {
 export function substrateSources(host: InsightHost, caller: InsightCaller & { surface: Surface }, deadline?: AbortSignal): InsightSources {
 	const { surface } = caller;
 	const who = { surface };
-	const bounded = <T>(read: () => Promise<Loaded<T>>): Promise<Loaded<T>> => (deadline?.aborted === true ? Promise.resolve({ ok: false, reason: "timeout" }) : settle(read));
+	const bounded = <T>(read: (stop: AbortSignal) => Promise<Loaded<T>>): Promise<Loaded<T>> => (deadline?.aborted === true ? Promise.resolve({ ok: false, reason: "timeout" }) : settle(read, SOURCE_TIMEOUT_MS, deadline));
 	const events = async (query: EventQueryInput): Promise<Loaded<EventQueryResult>> => {
 		const result = await host.queryEvents({ ...query, include_payload: true });
 		if (result.error !== undefined) return { ok: false, reason: "ledger-unavailable" };
@@ -206,12 +212,7 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 	};
 	return {
 		repoRefusal: async (repo) => ((await host.scopedRepoRefusal("insight_run", surface, repo, true)) === null ? null : "repo-not-granted"),
-		graphs: (repo, limit) =>
-			bounded(async () => {
-				const read = await host.insightGraphs(surface, 30, repo === undefined ? limit : 200);
-				if (!read.ok || repo === undefined) return read;
-				return { ok: true, data: read.data.filter((graph) => graph.repo.toLowerCase() === repo.toLowerCase()).slice(0, limit) };
-			}),
+		graphs: (repo, limit) => bounded(() => host.insightGraphs(surface, 30, limit, repo)),
 		loopHealth: (graphId) =>
 			bounded(async () => {
 				const read = fromReply(await host.loopHealthReply(who, { graph_id: graphId }), healthBody);
@@ -236,15 +237,18 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return forecast.state === "unavailable" ? { ok: false, reason: "clickhouse-unavailable" } : { ok: true, data: forecast };
 			}),
 		handoffs: (graphId) =>
-			bounded(async () => {
+			bounded(async (stop) => {
 				if ((await host.scopedGraphRefusal("insight_run", surface, graphId)) !== null) return { ok: false, reason: "repo-not-granted" };
+				stop.throwIfAborted();
 				const read = await host.recentHandoffsForGraph(graphId);
 				if (!read.ok) return { ok: false, reason: "ledger-unavailable" };
 				const data = read.entries.flatMap(({ packet, verdict }) => (verdict.ok ? [{ handoff_id: packet.handoff_id, from: packet.from.surface, to: packet.to.surface, ts: packet.ts }] : []));
 				return { ok: true, data, ...(read.cut ? { partial: "window-full" } : {}) };
 			}),
 		handoffAcks: (graphId) =>
-			bounded(async () => {
+			bounded(async (stop) => {
+				if ((await host.scopedGraphRefusal("insight_run", surface, graphId)) !== null) return { ok: false, reason: "repo-not-granted" };
+				stop.throwIfAborted();
 				const read = await events({ graph_id: graphId, kind: "note", order: "desc", limit: 200 });
 				if (!read.ok) return read;
 				const data = read.data.events.flatMap((event) => {
@@ -268,15 +272,16 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ...read, data: data.slice(0, limit) };
 			}),
 		steeringTrail: (directiveId) =>
-			bounded(async () => {
+			bounded(async (stop) => {
 				const read = fromReply(await host.steeringReceipts(caller, { directive_id: directiveId }), trailBody);
 				if (!read.ok) return read;
+				stop.throwIfAborted();
 				const { repo, ...trail } = read.data.receipt;
 				if ((await host.scopedRepoRefusal("insight_run", surface, repo, true)) !== null) return { ok: false, reason: "repo-not-granted" }; // `surface` is never null here: runInsight refuses an unauthenticated caller before any port is built.
 				return { ok: true, data: trail };
 			}),
 		sessionNodeEvents: (sessionId, since) =>
-			bounded(async () => {
+			bounded(async (stop) => {
 				const read = await events({ session_id: sessionId, since, order: "asc", limit: 100 });
 				if (!read.ok) return read;
 				const granted = new Map<string, boolean>();
@@ -285,6 +290,7 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 					if (!event.graph_id || !event.node_id) continue;
 					let allowed = granted.get(event.graph_id);
 					if (allowed === undefined) {
+						stop.throwIfAborted();
 						allowed = (await host.scopedGraphRefusal("insight_run", surface, event.graph_id)) === null;
 						granted.set(event.graph_id, allowed);
 					}
@@ -293,24 +299,27 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ...read, data };
 			}),
 		courtCases: (scope) =>
-			bounded(async () => {
+			bounded(async (stop) => {
 				// The court applies only the memory-scope gate, so a scope naming a repository or a graph also needs that repository granted.
 				const named = canonicalMemoryScope(scope) ?? "";
 				const refused =
 					(named.startsWith("repo:") && (await host.scopedRepoRefusal("insight_run", surface, named.slice("repo:".length), true)) !== null) ||
 					(named.startsWith("graph:") && (await host.scopedGraphRefusal("insight_run", surface, named.slice("graph:".length))) !== null);
 				if (refused) return { ok: false, reason: "repo-not-granted" };
+				stop.throwIfAborted();
 				const read = fromReply(await host.courtCases(surface, { scope }), courtBody);
 				if (!read.ok) return read;
 				return { ok: true, data: read.data.cases.map((found) => ({ case_id: found.case_id, status: found.status, question: found.question, ruling: found.ruling?.outcome ?? null })) };
 			}),
 		openQuestions: () => bounded(() => host.insightOpenQuestions(surface)),
 		memoryTrail: (ref, repo) =>
-			bounded(async () => {
+			bounded(async (stop) => {
 				// A text search ranks loosely, so only an entry that names the ref is attributed to it.
 				const page = await host.searchMemoryPage({ query: ref, limit: 10, ...(repo === undefined ? {} : { repo }) }, surface);
+				stop.throwIfAborted();
 				const entry = (await host.memoryReplyInGrant(page, surface)).entries.find((found) => namesRef(`${found.subject ?? ""}\n${found.text}`, ref));
 				if (entry === undefined) return page.degraded ? { ok: false, reason: page.reason ?? "memory-degraded" } : { ok: true, data: null };
+				stop.throwIfAborted();
 				// `isOperator` is what the transport established for this request or MCP connection; no argument sets it.
 				const trail = await host.memoryProvenance(entry.id, { surface, repo: entry.repo ?? repo, isOperator: caller.isOperator });
 				return { ok: true, data: { id: entry.id, hops: trail.chain.length, dangling: trail.dangling.length } };
