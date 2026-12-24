@@ -13,6 +13,7 @@
  */
 import { DeliverPolicy, jetstream } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
+import { natsConnectOptions } from "../planes/nats.ts";
 import { FABRIC_STREAM_NAME } from "../planes/nats-stream.ts";
 import { subjectFamily } from "./subjects.ts";
 
@@ -70,12 +71,14 @@ export async function planReplay(range: { from: number; to: number }, read: Stre
 }
 
 /** The live reader over an ordered consumer (`consumers.get` with options creates one; it is ephemeral and needs no cleanup). Stops at `to`, or after `idleMs` with nothing new. */
-export function natsStreamReader(options: { servers: string; idleMs?: number; connectTimeoutMs?: number }): StreamReader {
+/** `stream` is the stream the plane uses: FABRIC, or an operator's shared stream that captures `fabric.>`. */
+export function natsStreamReader(options: { servers: string; stream?: string | undefined; idleMs?: number; connectTimeoutMs?: number }): StreamReader {
 	return async function* read(from: number, to: number): AsyncIterable<StreamMessage> {
 		assertReplayRange(from, to);
-		const nc = await connect({ servers: options.servers, timeout: options.connectTimeoutMs ?? 5_000 });
+		// The same credential handling as the plane: a token or user in the URL is passed as an option.
+		const nc = await connect({ ...natsConnectOptions(options.servers), timeout: options.connectTimeoutMs ?? 5_000 });
 		try {
-			const consumer = await jetstream(nc).consumers.get(FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from });
+			const consumer = await jetstream(nc).consumers.get(options.stream ?? FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from });
 			let lastSeq = from - 1;
 			let consecutiveEmpty = 0;
 			while (true) {

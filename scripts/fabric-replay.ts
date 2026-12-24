@@ -57,7 +57,7 @@ if (servers === undefined || servers.trim() === "") {
 	process.exit(2);
 }
 try {
-	const report = await planReplay({ from: args.from, to: args.to }, natsStreamReader({ servers }));
+	const report = await planReplay({ from: args.from, to: args.to }, natsStreamReader({ servers, stream: process.env.SUBSTRATE_NATS_STREAM?.trim() || undefined }));
 	if (args.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 	else {
 		process.stdout.write(`dry run: sequences ${report.from}..${report.to}, ${report.total} messages, ${report.missing} missing, nothing published\n`);

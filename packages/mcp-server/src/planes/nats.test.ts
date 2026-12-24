@@ -233,6 +233,8 @@ if (LIVE_URL === undefined || LIVE_URL === "") {
 			if (!pulled.ok || pulled.outcome !== "pulled") throw new Error("pull did not return messages");
 			expect(pulled.messages.map((message) => message.payload)).toEqual(['{"n":1}']);
 			for (const message of pulled.messages) await message.ack();
+			// Reads the configured stream, so a shared stream (SUBSTRATE_TEST_NATS_STREAM) answers too.
+			expect(await plane.lastOnSubject(subject)).toEqual({ ok: true, value: '{"n":1}' });
 		} finally {
 			await jsm.consumers.delete(stream, marker).catch(() => undefined);
 			await port.close();
