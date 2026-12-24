@@ -719,6 +719,50 @@ describe("TaskService phases and repropose", () => {
 		expect(transitions(h).map((t) => t.seq)).toEqual([1, 1]);
 	});
 
+	test("a landing whose transition is refused is retried citing the same receipt", async () => {
+		const h = harness({
+			graphNode: { claimed_by: null, claim_session: null, state: "completed" },
+			emits: [{ stored: true }, { stored: true }, { stored: false, error: "ledger down" }],
+		});
+		await h.service.openTask(openBody());
+		await h.settlePrompt("end_turn");
+		await h.service.flushTransitions(GID, NID);
+		const actions = h.named("events_emit").map((c) => (c.args[0] as { payload: { action: string } }).payload.action);
+		expect(actions.filter((action) => action === "host.task.landed")).toHaveLength(1);
+		const landings = transitions(h).filter((t) => t.to_state === "passed");
+		expect(landings).toHaveLength(2);
+		expect(landings[1]?.evidence_refs).toEqual(landings[0]?.evidence_refs ?? []);
+		expect(h.store.get(GID, NID)?.outbox).toEqual([]);
+	});
+
+	test("a held task found completed leaves its hold through proposed before landing", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const h = harness({ store, graphNode: { claimed_by: null, claim_session: null, state: "completed" } });
+		expect((await h.service.repropose(GID, NID)).status).toBe(409);
+		await h.service.flushTransitions(GID, NID);
+		expect(edges(h)).toEqual(["held->PHASE_QUEUED", "PHASE_QUEUED->executing", "executing->passed"]);
+	});
+
+	test("a transition queued by an earlier process is sent at boot with its own seq", async () => {
+		const store = new MemoryTaskStore();
+		store.save(
+			taskRecord({
+				turn_in_flight: false,
+				released: true,
+				phase: "held",
+				hold_reason: "lease lost",
+				transition_seq: 2,
+				outbox: [{ seq: 2, from: "active", to: "held", at: "2026-09-25T12:00:01.000Z", reason: "lease lost" }],
+			}),
+		);
+		const h = harness({ store });
+		await h.service.resumeInterrupted();
+		await h.service.flushTransitions(GID, NID);
+		expect(transitions(h).map((t) => t.seq)).toEqual([2]);
+		expect(store.get(GID, NID)?.outbox).toEqual([]);
+	});
+
 	test("repropose runs a held task as a new attempt with its own prompt key and keeps the old outcome", async () => {
 		const h = harness();
 		await h.service.openTask(openBody());

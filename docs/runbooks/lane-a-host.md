@@ -106,8 +106,9 @@ Logs report presence only (`lease persisted …: yes`, `heartbeat ok/refused`) �
 1. SIGTERM/SIGINT → `beginShutdown()` → in-flight prompt rejections keep their records in flight; heartbeat ticks stop.
 2. Records (`<storage>/tasks`, 0600 JSON) and leases (`<storage>/leases`, 0600) survive under the unit's `StateDirectory=substrate`.
 3. Boot runs `resumeInterrupted()` once: per interrupted task (`turn_in_flight`, still claimed, not finished) — re-establish the model route, heartbeat-or-reclaim the persisted lease, then send exactly one continuation keyed `<gid>:<nid>:resume:<n>`.
-4. A task whose route and heartbeat both fail is marked failed on its own; the others still resume. Stale approvals move to `stale_approvals`.
+4. A task whose model route or lease fails is held and released on its own; the others still resume. Stale approvals move to `stale_approvals`.
 5. One attempt gets at most 3 continuations. At the limit the task is held and released, and no prompt is sent.
+6. A second boot without new work sends zero new prompts (no replay).
 
 ## Held tasks and repropose
 
@@ -123,7 +124,6 @@ curl -s -X POST -H "Authorization: Bearer $SUBSTRATE_HOST_API_TOKEN" -H 'content
 It answers 202 when the new attempt is prompted, 404 for an unknown task, 409 when the task is not held or its node is already completed, and 502 when the launch fails.
 
 Phase changes are recorded as `loop.transition` events. One the ledger does not accept stays in the record's `outbox` and is sent again on the next change or restart.
-5. A second boot without new work sends zero new prompts (no replay).
 
 ## Restarts
 

@@ -61,8 +61,8 @@ export type SeededFile = { path: string; sha256: string; bytes: number };
  */
 export type TaskPhase = "proposed" | "active" | "gated" | "held" | "landed";
 
-/** A phase edge not yet accepted by the event ledger. */
-export type PendingTransition = { seq: number; from: TaskPhase; to: TaskPhase; at: string; reason: string };
+/** A phase edge not yet accepted by the event ledger; `receipt` is a landing's stored evidence event, kept so a retry cites it again. */
+export type PendingTransition = { seq: number; from: TaskPhase; to: TaskPhase; at: string; reason: string; receipt?: string };
 
 /** An earlier attempt of the same node, kept when a held task is reproposed. */
 export type ArchivedAttempt = Pick<
@@ -1227,8 +1227,12 @@ export class TaskService {
 		const from = record.phase ?? "proposed";
 		const to = phaseOf(record);
 		if (from !== to) {
-			// Only an active node can land.
-			if (to === "landed" && from !== "active") this.queueTransition(record, from, "active", "completed");
+			// Only an active node can land. A hold taken at a gate cannot resume into active work (ADR 0028), so a held
+			// task leaves its hold through `proposed`.
+			if (to === "landed" && from !== "active") {
+				if (from === "held") this.queueTransition(record, from, "proposed", "completed");
+				this.queueTransition(record, from === "held" ? "proposed" : from, "active", "completed");
+			}
 			this.queueTransition(record, to === "landed" ? "active" : from, to, record.hold_reason ?? record.landed_evidence ?? to);
 			record.phase = to;
 		}
@@ -1256,7 +1260,16 @@ export class TaskService {
 			const evidence: string[] = [];
 			if (item.to === "landed") {
 				// A landing cites a stored event of this graph.
-				const receipt = await this.emit({ ...base, summary: `host task ${nodeId} completed`, payload: { action: "host.task.landed", evidence: item.reason } });
+				let receipt = item.receipt;
+				if (!receipt) {
+					receipt = await this.emit({ ...base, summary: `host task ${nodeId} completed`, payload: { action: "host.task.landed", evidence: item.reason } });
+					const stored = this.deps.store.get(graphId, nodeId);
+					const pending = stored?.outbox?.find((entry) => entry.seq === item.seq);
+					if (stored && pending) {
+						pending.receipt = receipt;
+						this.deps.store.save(stored);
+					}
+				}
 				evidence.push(`event:${receipt}`);
 			}
 			await this.emit({
