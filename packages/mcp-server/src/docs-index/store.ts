@@ -315,10 +315,11 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 			return { documents: Number(rows[0]?.documents ?? 0), chunks: Number(rows[0]?.chunks ?? 0) };
 		},
 
-		async remove(documentIds) {
-			if (documentIds.length === 0) return;
-			// The chunks go with their document (`on delete cascade`).
-			await sql`delete from doc_index_documents where document_id in ${sql([...documentIds])}`;
+		async remove(ids) {
+			if (ids.length === 0) return;
+			// One bind for any number of ids (an `in` list takes one per id, and Postgres caps a statement at 65535), and still one
+			// statement, so it removes all or none. The chunks go with their document (`on delete cascade`).
+			await sql`delete from doc_index_documents where document_id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb))`;
 		},
 
 		async has(documentId) {

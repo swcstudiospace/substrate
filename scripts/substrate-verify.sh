@@ -48,8 +48,8 @@ for arg in "$@"; do
 done
 
 # A name nothing checks (a typo, or a removed service such as lightrag) must not pass with zero checks.
-read -r -d '' -a SELECTED <<<"$ONLY" || true
-if [ "${#SELECTED[@]}" -eq 0 ]; then
+IFS=$', \t\n' read -r -d '' -a SELECTED <<<"$ONLY" || true # commas too: SUBSTRATE_SERVICES takes the --only form
+if [ "${#SELECTED[@]}" -eq 0 ]; then # nothing but separators, e.g. `--only=`
   echo "no service selected (want one of: $ALL_SERVICES)" >&2; exit 2
 fi
 for name in "${SELECTED[@]}"; do

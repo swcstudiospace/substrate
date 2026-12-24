@@ -6,6 +6,7 @@
  * {@link DocsChunk} shape the docs plane serves. Nothing here throws for a store or embedding failure: each is a reason.
  */
 import { createHash } from "node:crypto";
+import { CORPUS_DATASET, CORPUS_NAME_PREFIX } from "@substrate/corpus";
 import { redact } from "../redact.ts";
 import type { DocsChunk } from "../planes/docs-wire.ts";
 import type { TeiEmbedOptions } from "../planes/tei.ts";
@@ -55,7 +56,7 @@ export interface DocIndexPage {
 	commit: string | null;
 	sha256: string;
 	version: number;
-	/** The id to keep the page under; derived from the dataset and URL when omitted. */
+	/** The id to keep the page under (a corpus page's name); derived from the dataset and URL when omitted. */
 	documentId?: string;
 }
 
@@ -106,6 +107,8 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 		// A page with no text is still the newest version of its URL: it replaces the old chunks and stays findable by name.
 		if (chunks.length === 0) chunks.push({ headingPath: "", content: page.title });
 		if (chunks.length > MAX_CHUNKS_PER_DOCUMENT) return { ok: false, reason: `doc index: page has more than ${MAX_CHUNKS_PER_DOCUMENT} chunks` };
+		// A caller's id is what `remove` and `has` act on, so only the corpus plane may choose one, inside its own namespace.
+		if (page.documentId !== undefined && !(page.dataset === CORPUS_DATASET && page.documentId.startsWith(CORPUS_NAME_PREFIX))) return { ok: false, reason: "doc index: only a corpus page may name its document id" };
 		const documentId = page.documentId ?? docIndexDocumentId(page.dataset, page.sourceUrl);
 		const inputs = chunks.map((chunk) => `${page.title}\n${chunk.headingPath}\n\n${chunk.content}`);
 		const vectors: Float32Array[] = [];

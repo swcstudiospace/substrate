@@ -192,7 +192,8 @@ export async function corpusPlanReply(deps: CorpusServiceDeps, raw: unknown, sur
 		// Rows are read for the repositories the entries name (to tell an add from a change or an update) and those the coverage
 		// lists (the only ones a row may be tombstoned in); the planner still tombstones only covered (repo, source) pairs.
 		const rows = await store.rowsForRepos(planRepos(entries, scope));
-		const plan = planCorpus(entries, scope, rows, deps.plane?.holdsDocument?.bind(deps.plane));
+		const holds = deps.plane?.holdsDocument?.bind(deps.plane); // Bound: a plane may implement it as a method that reads `this`.
+		const plan = planCorpus(entries, scope, rows, holds);
 		return { ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, items: plan.items, counts: plan.counts, manifestVersion: await store.manifestVersion() } };
 	} catch {
 		return refusal(503, "corpus.index-unavailable");

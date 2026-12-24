@@ -35,13 +35,16 @@ shopt -s nullglob
 changed=0
 for path in "$UNIT_DIR"/*lightrag* "$UNIT_DIR"/*ragflow*; do
 	name=${path##*/}
-	case "$name" in
+	case "$name" in # `disable` drops a unit's .wants links; any other name (a backup, a .conf) is reported and left.
 	*.service | *.timer | *.socket)
 		run systemctl disable --now "$name"
 		run rm -f -- "$path"
 		;;
 	*.service.d | *.timer.d | *.socket.d) run rm -rf -- "$path" ;;
-	*) continue ;;
+	*)
+		printf 'left in place: %s\n' "$path"
+		continue
+		;;
 	esac
 	changed=1
 done
@@ -49,17 +52,17 @@ done
 if [[ $changed == 1 ]]; then
 	run systemctl daemon-reload
 fi
-
+# `rm` is given no trailing slash, so it never follows a link: a linked unit or drop-in directory loses the link only.
 if command -v docker >/dev/null 2>&1; then
 	containers=$(docker ps -a --format '{{.Names}}')
-	for name in $containers; do
+	while IFS= read -r name; do
 		case "$name" in
 		*lightrag* | *ragflow*)
 			run docker update --restart=no "$name"
 			run docker stop "$name"
 			;;
 		esac
-	done
+	done <<<"$containers"
 fi
 
 cat <<'MSG'

@@ -50,7 +50,7 @@ TIMESCALE_IMAGE="${TIMESCALE_IMAGE:-timescale/timescaledb:2.15.3-pg16}"
 GREPTIME_IMAGE="${GREPTIME_IMAGE:-greptime/greptimedb:v1.1.4}"
 DRAGONFLY_IMAGE="${DRAGONFLY_IMAGE:-docker.dragonflydb.io/dragonflydb/dragonfly:v2.1}"
 HINDSIGHT_IMAGE="${HINDSIGHT_IMAGE:-hindsight-api:0.9.1}"
-TEI_IMAGE="${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu}"
+TEI_IMAGE="${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu}" # also embeds for SUBSTRATE_DOCS_BACKEND=index; an old LightRAG data volume is never deleted here
 TEI_MODEL="${TEI_MODEL:-BAAI/bge-small-en-v1.5}"
 
 valid_service() {

@@ -52,7 +52,7 @@
  * assumes.
  */
 
-export const CHAOS_PLANES = ["greptime", "index", "hindsight", "cache"] as const;
+export const CHAOS_PLANES = ["greptime", "index", "hindsight", "cache"] as const; // LightRAG is retired: `--plane lightrag` is refused as usage, on purpose.
 export type ChaosPlane = (typeof CHAOS_PLANES)[number];
 
 /** `--plane <name>` or `--plane=<name>`; the ledger when absent. Anything else is a usage error. */

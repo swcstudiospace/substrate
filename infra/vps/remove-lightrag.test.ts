@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -50,6 +50,16 @@ describe("remove-lightrag.sh", () => {
 		expect(existsSync(join(units, "substrate-prod-lightrag.service.d"))).toBe(false);
 		expect(existsSync(join(units, "substrate-corpus-sync.timer"))).toBe(true);
 		expect(existsSync(join(units, "substrate-mcp.service"))).toBe(true);
+	});
+
+	test("removes a linked drop-in directory without touching what it points at", () => {
+		const shared = join(base, "shared");
+		mkdirSync(shared);
+		writeFileSync(join(shared, "10-env.conf"), "");
+		symlinkSync(shared, join(units, "ragflow.service.d"));
+		expect(run().code).toBe(0);
+		expect(existsSync(join(units, "ragflow.service.d"))).toBe(false);
+		expect(existsSync(join(shared, "10-env.conf"))).toBe(true);
 	});
 
 	test("a second run succeeds with nothing left to remove", () => {

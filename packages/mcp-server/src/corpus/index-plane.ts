@@ -9,7 +9,8 @@ import { createHash } from "node:crypto";
 import { CORPUS_DATASET, CORPUS_NAME_PREFIX, parseCorpusDocumentName, sourceUrl } from "@substrate/corpus";
 import type { DocsIndex } from "../docs-index/index.ts";
 import { pageTitle } from "../docs-index/ingest.ts";
-import { BULK_LIST_MAX_PAGES, BULK_LIST_PAGE_SIZE, type BulkDocumentOutcome, type BulkTextDocument, type LightragBulkPlane } from "../planes/lightrag-bulk.ts";
+import type { BulkDocumentOutcome, BulkTextDocument, LightragBulkPlane } from "../planes/lightrag-bulk.ts";
+import { RECONCILE_MAX_ROWS } from "./reconcile.ts";
 
 export function createDocIndexBulkPlane(index: DocsIndex): LightragBulkPlane {
 	const { store } = index;
@@ -27,7 +28,7 @@ export function createDocIndexBulkPlane(index: DocsIndex): LightragBulkPlane {
 		const stored = await index.write({
 			dataset: CORPUS_DATASET,
 			documentId: name,
-			sourceUrl: url,
+			sourceUrl: url, // One writer: ingests run one at a time (`ingestCorpus`'s lock) and `put` replaces a page in one transaction, so the version read above is not raced.
 			title: pageTitle(body, `${named.repo}:${named.path}`),
 			body,
 			commit: named.commit ?? null,
@@ -56,9 +57,9 @@ export function createDocIndexBulkPlane(index: DocsIndex): LightragBulkPlane {
 			}
 		},
 		async listDocuments() {
-			// Capped like the LightRAG listing. A cut listing is reported `truncated`, and reconcile looks each row it does not
-			// list up by id (`lookupDocument`) before requeueing it, so ids past the cap are not taken for lost.
-			const limit = BULK_LIST_MAX_PAGES * BULK_LIST_PAGE_SIZE;
+			// One query, so the cap is the most rows a reconcile reads. A cut listing is reported `truncated`, and reconcile then
+			// judges no row missing (`diffPlane`): a cap below the manifest's size would hide every lost document.
+			const limit = RECONCILE_MAX_ROWS;
 			try {
 				const ids = await store.documentIds(CORPUS_NAME_PREFIX, limit + 1);
 				return { ok: true, documents: ids.slice(0, limit).map((id) => ({ id, name: id })), otherDocumentIds: [], truncated: ids.length > limit };

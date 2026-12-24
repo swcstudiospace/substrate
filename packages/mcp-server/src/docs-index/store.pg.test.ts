@@ -66,6 +66,16 @@ describe.skipIf(!url)("bunDocIndexStore", () => {
 		expect(await store.search({ question: "the of and", vector: null, model: null, datasets: [run], limit: 5 })).toEqual([]);
 	});
 
+	test("removes the named pages in one statement, however many ids it is given", async () => {
+		await store.put(document("gone.md", ["to be removed"]));
+		await store.put(document("kept.md", ["to be kept"]));
+		// More ids than one statement can bind one by one.
+		const unknown = Array.from({ length: 70_000 }, (_, i) => `idx-${run}-unknown-${i}`);
+		await store.remove([...unknown, `idx-${run}-gone.md`]);
+		expect(await store.has(`idx-${run}-gone.md`)).toBe(false);
+		expect(await store.has(`idx-${run}-kept.md`)).toBe(true);
+	});
+
 	test("compares vectors of its own model only", async () => {
 		const hits = await store.search({ question: "zzzz", vector: fakeVector("lease"), model: "another-model", datasets: [run], limit: 5 });
 		expect(hits).toEqual([]);

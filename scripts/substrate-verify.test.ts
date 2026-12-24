@@ -15,10 +15,15 @@ describe("substrate-verify.sh service selection", () => {
 		["--only=tei,lightrag", ""],
 		["--only=", ""],
 		["", "timescale lightrag"],
+		["", "timescale,lightrag"],
 	])("exits 2 and checks nothing for %p with SUBSTRATE_SERVICES=%p", (flag, services) => {
 		const result = verify(flag === "" ? [] : [flag], services);
 		expect(result.status).toBe(2);
 		expect(result.stdout).toBe("");
 		expect(result.stderr).toContain("want one of:");
+	});
+
+	test("reads a comma-separated SUBSTRATE_SERVICES as separate names", () => {
+		expect(verify([], "tei,lightrag").stderr).toContain("unknown service: lightrag ");
 	});
 });

@@ -6,10 +6,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { CORPUS_PROTOCOL, type CorpusDocument } from "@substrate/corpus";
 import { loadConfig } from "../config.ts";
-import { fakeVector } from "../docs-index/fake-embedder.ts";
+import { fakeEmbedder, fakeVector } from "../docs-index/fake-embedder.ts";
+import { createDocsIndex } from "../docs-index/index.ts";
 import { memoryDocIndexStore } from "../docs-index/store.ts";
 import { normalizeEvent } from "../event.ts";
 import { Substrate } from "../service.ts";
+import { createDocIndexBulkPlane } from "./index-plane.ts";
 import { entryOf, FakePlane, FakeStore, makeDocument, makeRow } from "./testkit.ts";
 
 const REPO = "acme/atlas";
@@ -118,6 +120,14 @@ describe("corpus sweeps on the document index", () => {
 });
 
 describe("the manifest and the document index agree on a document", () => {
+	test("a corpus larger than the LightRAG listing cap is listed whole, so reconcile can judge missing rows", async () => {
+		const ids = Array.from({ length: 50_001 }, (_, i) => `corpus:${i}`);
+		const embedder = fakeEmbedder();
+		const store = { ...memoryDocIndexStore(), documentIds: async (_prefix: string, limit: number) => ids.slice(0, limit) };
+		const listing = await createDocIndexBulkPlane(createDocsIndex({ store, passages: embedder, queries: embedder })).listDocuments();
+		expect(listing.ok && [listing.documents.length, listing.truncated]).toEqual([50_001, false]);
+	});
+
 	test("a moved document leaves only its new path, under the id the manifest records", async () => {
 		const { manifest, docIndex, sweep, found } = harness();
 		await sweep([lease]);
