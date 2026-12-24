@@ -2,6 +2,14 @@
 
 Shipped changes, newest first. Each entry names the switch or command an operator uses. Commit hashes give the detail.
 
+## 2026-12-24
+
+### Dependency advisories: `basic-ftp` and `drizzle-orm` overridden
+
+- `basic-ftp` is held at 6.2.6 (GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr) and `drizzle-orm` at 0.45.4 (GHSA-gpj5-g38j-94v9), by `overrides` in the root `package.json` (`bun.lock`) and in `packages/host/package.json` (its npm lock). Both sit outside what their dependents declare, so drop an override once the dependent accepts the fixed version itself. `bun test scripts/dependency-overrides.test.ts` loads each through its dependent, uses it, and holds the two lockfiles to the same version.
+- `fast-uri`, `hono`, `@hono/node-server`, `ip-address` and `semver` moved to patched releases within their declared ranges.
+- Their two accepted risks are removed from `.github/audit-accepted-risk.json`. `extract-zip` and `@mariozechner/pi-coding-agent` stay accepted: no patched release exists. Check with `bun scripts/audit-gate.ts`.
+
 ## 2026-11-14
 
 ### Claim refused while a prerequisite is open (SPE-5717)
