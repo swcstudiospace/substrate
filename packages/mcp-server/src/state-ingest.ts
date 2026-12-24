@@ -3,9 +3,10 @@
  *
  * One STATE/SUMMARY document goes through the existing LightRAG client
  * (`uploadDocument` → `resolveDocumentIds` → `scanDocuments` + `pollParseStatus`;
- * a 409 same-name conflict retries once after an explicit delete of the
- * previous last-good doc ids — the delete-first path the client already owns,
- * not a new route). Success records `last_good_state_reflect` plus a freshness
+ * a 409 same-name conflict deletes the document stored under this same name,
+ * never another page's, and uploads once more). A conflict that cannot be
+ * cleared yet (busy pipeline, delete still running, listing unreadable) is
+ * `retryable`, so the caller keeps the document for a later pass. Success records `last_good_state_reflect` plus a freshness
  * timestamp; failure keeps last-good, stamps `last_attempt` with the reason
  * (never a secret), and returns `{ ok: false, reason, last_good }` — it never
  * throws into an agent turn and never fails silently.
@@ -19,6 +20,7 @@ import { dirname } from "node:path";
 import type { LightragConfig } from "./config.ts";
 import {
 	deleteDocuments,
+	findDocumentIdByName,
 	LIGHTRAG_SAME_NAME_CONFLICT,
 	pollParseStatus,
 	resolveDocumentIds,
@@ -60,7 +62,7 @@ export interface StateReflectDocument {
 
 export type StateIngestOutcome =
 	| { ok: true; track_id: string; doc_ids: string[] }
-	| { ok: false; reason: string; last_good: LastGoodStateReflect | null };
+	| { ok: false; reason: string; last_good: LastGoodStateReflect | null; retryable?: true };
 
 /** Injected durability: load is fail-open (missing/corrupt reads as empty). */
 export interface StateIngestStore {
@@ -120,8 +122,8 @@ function cleanReason(reason: string): string {
 
 /**
  * Ingest one STATE/SUMMARY document cache-aside. Order: T0 provenance first
- * (fail-closed: no upload without it), upload, 409 → delete last-good ids and
- * upload once more, resolve doc ids, scan + poll. Every exit stamps
+ * (fail-closed: no upload without it), upload, 409 → delete this name's document
+ * and upload once more, resolve doc ids, scan + poll. Every exit stamps
  * `last_attempt`; only a full pass replaces last-good. Never throws.
  */
 export async function ingestStateReflectDocument(
@@ -133,11 +135,11 @@ export async function ingestStateReflectDocument(
 ): Promise<StateIngestOutcome> {
 	const nowMs = opts.nowMs ?? Date.now;
 	const stamp = (): string => new Date(nowMs()).toISOString();
-	const fail = async (reason: string): Promise<StateIngestOutcome> => {
+	const fail = async (reason: string, retryable?: boolean): Promise<StateIngestOutcome> => {
 		const file = await store.load().catch(() => emptyStateIngestFile());
 		const next: StateIngestFile = { ...file, last_attempt: { at: stamp(), ok: false, reason: cleanReason(reason) } };
 		await store.save(next).catch(() => {});
-		return { ok: false, reason: cleanReason(reason), last_good: file.last_good_state_reflect };
+		return { ok: false, reason: cleanReason(reason), last_good: file.last_good_state_reflect, ...(retryable === true ? { retryable } : {}) };
 	};
 	try {
 		const proven = validateT0Provenance("context", doc.provenance);
@@ -146,30 +148,25 @@ export async function ingestStateReflectDocument(
 			return fail("state-ingest refused: document needs a non-blank name and content");
 		}
 		const timeoutMs = opts.timeoutMs ?? 8000;
-		const first = await uploadDocument(
-			config,
-			{ name: doc.name, content: doc.content, metadata: { source_url: doc.source_url, commit: doc.commit, heading_path: "" } },
-			fetchImpl,
-			timeoutMs,
-		);
-		let uploaded = first;
+		const upload = () =>
+			uploadDocument(
+				config,
+				{ name: doc.name, content: doc.content, metadata: { source_url: doc.source_url, commit: doc.commit, heading_path: "" } },
+				fetchImpl,
+				timeoutMs,
+			);
+		let uploaded = await upload();
 		if (!uploaded.ok && uploaded.conflict === true) {
-			const prior = (await store.load().catch(() => emptyStateIngestFile())).last_good_state_reflect;
-			if (prior !== null && prior.doc_ids.length > 0) {
-				const removed = await deleteDocuments(config, "", prior.doc_ids, fetchImpl, timeoutMs);
-				if (removed.ok) {
-					uploaded = await uploadDocument(
-						config,
-						{ name: doc.name, content: doc.content, metadata: { source_url: doc.source_url, commit: doc.commit, heading_path: "" } },
-						fetchImpl,
-						timeoutMs,
-					);
-				} else {
-					return fail(`state-ingest 409 delete-first failed: ${removed.reason}`);
-				}
-			} else {
-				return fail(`state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT} with no prior doc ids to delete`);
+			// Only the document under this name may go: the last-good ids can belong to a different page.
+			const found = await findDocumentIdByName(config, doc.name, fetchImpl, timeoutMs);
+			if (!found.ok) return fail(`state-ingest 409 lookup failed: ${found.reason}`, true);
+			if (found.id !== null) {
+				const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
+				if (!removed.ok) return fail(`state-ingest 409 delete-first failed: ${removed.reason}`, removed.retryable);
+				uploaded = await upload();
 			}
+			// A delete is accepted before it finishes (`deletion_started`), and a listing can trail the conflict.
+			if (!uploaded.ok && uploaded.conflict === true) return fail(`state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}; the old copy is not gone yet`, true);
 		}
 		if (!uploaded.ok) return fail(`state-ingest upload failed: ${uploaded.reason}`);
 		const tracked = await resolveDocumentIds(config, uploaded.track_id, fetchImpl, {

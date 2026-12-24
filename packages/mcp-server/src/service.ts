@@ -127,6 +127,7 @@ import {
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
 import { fileStateIngestStore, ingestStateReflectDocument } from "./state-ingest.ts";
+import { StateReflectQueue } from "./state-reflect-queue.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
@@ -348,7 +349,7 @@ import {
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
 import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
-import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
+import { documentName, lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
 import type { ClassVerdict } from "./memory-class.ts";
@@ -2406,6 +2407,7 @@ export class Substrate {
 	private planningDirty = false;
 	/** Phase 100 (F1): epoch ms of the last planning pass that ingested without failure; null until one completes. Feeds the `state_freshness_lag_seconds` gauge. */
 	private lastStateReflectAtMs: number | null = null;
+	private stateReflectPending: StateReflectQueue | null = null;
 	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
 	private lastStateFreshness: StateFreshnessReading = { lagSeconds: null, stale: false, reason: "unknown: no freshness read yet" };
 	/** G49: reduced stamp of the last verifyGraph verdict in this process (real-clock ms + ok/trusted only, never the full verdict). In-memory only: a restart resets it to null, which the fabric reads as never verified. Stamped with Date.now(), not opts.now, because the fabric ages the stamp against the real now() — a test-injected clock would corrupt that age. */
@@ -14518,7 +14520,11 @@ export class Substrate {
 			await this.loadPlanningHashes();
 		const trigger = planningIngestTrigger(pages, this.planningHashes, roots);
 		process.stderr.write(`[substrate] planning refresh (${reason}): scanned ${pages.length} page(s), triggered=${trigger.triggered ? "yes" : "no"}, reason=${trigger.reason}, changed=${trigger.keys.length}\n`);
-		if (!trigger.triggered) return;
+		if (!trigger.triggered) {
+			// Nothing changed, but a reflect document may still be waiting for the plane.
+			await this.stateReflectQueue()?.flush();
+			return;
+		}
 			const pending = new Set(trigger.keys);
 			const hashes = this.planningHashes ?? new Map<string, string>();
 			this.planningHashes = hashes;
@@ -14585,45 +14591,36 @@ export class Substrate {
 			// Phase 100 (F1): STATE.md writes and SUMMARY transitions in this pass emit reflect events carrying run lineage.
 			// Fail-open: a builder refusal is logged and the pass (and its note) continues.
 			const stateReflect = this.buildStateReflectEvents(pages, pending, registry.datasetOf, reason);
-		// Flush this pass's reflect events through the cache-aside STATE ingester, so
-		// the events on the note are also the documents the docs plane holds. The
-		// store is the sibling of the docs state file; without a LightRAG config or
-		// that file there is nowhere durable to record them, so the flush is a no-op.
-		// Each flush is fail-open: one refusal is logged and the pass continues.
-		const stateIngestStore = this.config.lightrag !== null && this.config.docsStateFile !== null
-			? fileStateIngestStore(this.config.docsStateFile.replace(/[^/]+$/, ".lightrag_ingest_state.json"))
-			: null;
+		// Queue this pass's reflect events for the cache-aside STATE ingester, so the events on the note are also the
+		// documents the docs plane holds. One the plane cannot take yet waits in the queue for a later pass.
+		const stateQueue = this.stateReflectQueue();
 		for (const event of stateReflect) {
-			const lightrag = this.config.lightrag;
 			const page = pages.find((candidate) => candidate.checkout === event.lineage.graph_id && candidate.path === event.path);
-			if (stateIngestStore === null || lightrag === null || page === undefined) continue;
+			if (stateQueue === null || page === undefined) continue;
 			if (page.source_url === undefined) {
 				process.stderr.write(`[substrate] state reflect skipped ${event.path} — no source_url\n`);
 				continue;
 			}
-			try {
-				const outcome = await ingestStateReflectDocument(lightrag, {
-					name: event.path.split("/").pop() ?? event.path,
-					content: event.body,
-					source_url: page.source_url,
-					commit: event.lineage.commit,
-					graph_id: event.lineage.graph_id,
-					phase: event.lineage.phase,
-					// The same provenance buildStateReflectEvents validated for kind `context`.
-					provenance: {
-						worktree: this.config.planningCheckouts.find((checkout) => checkout.key === event.lineage.graph_id)?.root ?? event.lineage.graph_id,
-						project: registry.datasetOf.get(event.lineage.graph_id) ?? event.lineage.graph_id,
-						agent: "substrate",
-						session: "planning-refresh",
-						event: reason,
-						content_hash: event.lineage.commit,
-					},
-				}, this.lightragFetch, stateIngestStore);
-				if (!outcome.ok) process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${outcome.reason}\n`);
-			} catch (cause) {
-				process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}\n`);
-			}
+			stateQueue.add({
+				// Its own name per checkout and path: two phases' SUMMARY files, or the docs ingest's copy, never collide.
+				name: `state-reflect:${documentName(planningPageKey(event.lineage.graph_id, event.path))}`,
+				content: event.body,
+				source_url: page.source_url,
+				commit: event.lineage.commit,
+				graph_id: event.lineage.graph_id,
+				phase: event.lineage.phase,
+				// The same provenance buildStateReflectEvents validated for kind `context`.
+				provenance: {
+					worktree: this.config.planningCheckouts.find((checkout) => checkout.key === event.lineage.graph_id)?.root ?? event.lineage.graph_id,
+					project: registry.datasetOf.get(event.lineage.graph_id) ?? event.lineage.graph_id,
+					agent: "substrate",
+					session: "planning-refresh",
+					event: reason,
+					content_hash: event.lineage.commit,
+				},
+			});
 		}
+		await stateQueue?.flush();
 			if (ingestOk) this.lastStateReflectAtMs = Date.now();
 		this.lastPlanningHash = planningContentHash(pages);
 		this.lastPlanningChangedCount = trigger.paths.length;
@@ -14642,6 +14639,23 @@ export class Substrate {
 		} catch (cause) {
 			process.stderr.write(`[substrate] planning refresh failed — ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}\n`);
 		}
+	}
+
+	/**
+	 * The STATE reflect queue, or null without a LightRAG config or a docs state file (there is then nowhere durable to
+	 * record an ingest). The ingest store is the sibling of the docs state file.
+	 */
+	private stateReflectQueue(): StateReflectQueue | null {
+		const { lightrag, docsStateFile } = this.config;
+		if (lightrag === null || docsStateFile === null) return null;
+		if (this.stateReflectPending === null) {
+			const store = fileStateIngestStore(docsStateFile.replace(/[^/]+$/, ".lightrag_ingest_state.json"));
+			this.stateReflectPending = new StateReflectQueue(
+				(doc) => ingestStateReflectDocument(lightrag, doc, this.lightragFetch, store),
+				(line) => process.stderr.write(redact(line)),
+			);
+		}
+		return this.stateReflectPending;
 	}
 
 	/**
