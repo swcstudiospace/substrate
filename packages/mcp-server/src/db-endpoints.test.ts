@@ -6,6 +6,7 @@
  * names SUBSTRATE_DB_PROXY_ALLOW and never echoes the entry.
  */
 import { describe, expect, test } from "bun:test";
+import { SQL } from "bun";
 import { loadConfig } from "./config.ts";
 import { type DbPlane, type EndpointClass, classifyEndpoint, cloudEndpoint, hasEndpointTarget, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback } from "./db-endpoints.ts";
 
@@ -194,6 +195,15 @@ describe("the cloud-tls class (XFD-21)", () => {
 			["postgres", "postgres://a.db.example.test/x?sslmode=disable", "plaintext", "direct"],
 			["postgres", "postgres://a.db.example.test/x?sslmode=require&sslmode=disable", "plaintext", "direct"],
 			["postgres", "postgres://a.db.example.test/x?sslmode=require&ssl-mode=disable", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?ssl-mode=verify-full", "tls", "cloud-tls"],
+			["postgres", "postgres://a.db.example.test/x?ssl_mode=verify-full", "tls", "cloud-tls"],
+			["postgres", "postgres://a.db.example.test/x?SSLMODE=require", "tls", "cloud-tls"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=VERIFY-FULL", "tls", "cloud-tls"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=verify-full&sslmode=verify-full", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?ssl--mode=require", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?s_s_l_m_o_d_e=require", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode_=require", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmod-e=require", "plaintext", "direct"],
 			["postgres", "postgres://a.db.example.test/x?sslmode=require&host=elsewhere.test", "plaintext", "direct"],
 			["dragonfly", "rediss://db.example.test:6385", "tls", "cloud-tls"],
 			["dragonfly", "redis://db.example.test:6385", "plaintext", "direct"],
@@ -269,5 +279,21 @@ describe("the PGSERVICE refusal (config.ts)", () => {
 			// With no suffix listed nothing changes, so a stray libpq service env var cannot refuse an existing boot.
 			expect(loadConfig({ SUBSTRATE_PG_URL: pg, ...service })).toBeDefined();
 		}
+	});
+});
+
+describe("the runtime's Postgres client agrees with the TLS check", () => {
+	const options = (query: string) => new SQL(`postgres://u:p@db.example.test:5432/x${query}`).options as unknown as { sslMode: number; hostname: string };
+
+	test("every accepted sslmode spelling is read as verify-full", () => {
+		const verifyFull = options("?sslmode=verify-full").sslMode;
+		expect(verifyFull).not.toBe(options("?sslmode=require").sslMode);
+		for (const query of ["?ssl-mode=verify-full", "?ssl_mode=verify-full", "?SSLMODE=verify-full", "?sslmode=VERIFY-FULL"]) {
+			expect(options(query).sslMode).toBe(verifyFull);
+		}
+	});
+
+	test("a host query parameter does not retarget a loopback URL", () => {
+		expect((new SQL("postgres://u:p@127.0.0.1:5432/x?host=db.example.test").options as unknown as { hostname: string }).hostname).toBe("127.0.0.1");
 	});
 });

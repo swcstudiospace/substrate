@@ -4,6 +4,12 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-24
 
+### Stricter hosted endpoints (SWC-673, breaking for some configurations)
+
+- `SUBSTRATE_INDEX_CLOUD_URL` on a hosted host needs `sslmode=verify-full`. `require` and `verify-ca` now refuse boot.
+- A plaintext `TEI_URL` or Anda URL under a suffix in `SUBSTRATE_DB_CLOUD_SUFFIXES` now refuses boot in every endpoint policy. Use `https`, or take the host out of the list.
+- Databend queries fail with `bad-response` on a redirect. Point `DATABEND_URL` at the final endpoint.
+
 ### Dependency advisories: `basic-ftp` and `drizzle-orm` overridden
 
 - `basic-ftp` is held at 6.2.6 (GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr) and `drizzle-orm` at 0.45.4 (GHSA-gpj5-g38j-94v9), by `overrides` in the root `package.json` (`bun.lock`) and in `packages/host/package.json` (its npm lock). Both sit outside what their dependents declare, so drop an override once the dependent accepts the fixed version itself. `bun test scripts/dependency-overrides.test.ts` loads each through its dependent, uses it, and holds the two lockfiles to the same version.

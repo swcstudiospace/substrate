@@ -84,6 +84,30 @@ function sqlOf(call: Call): string {
 }
 
 describe("probe", () => {
+	test("a redirect on the first request or on a later page is refused by the runtime's fetch and reads as bad-response", async () => {
+		let followed = 0;
+		let firstRedirects = true;
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch: (request) => {
+				const { pathname } = new URL(request.url);
+				if (pathname === "/elsewhere") followed += 1;
+				if (pathname === "/v1/query/" && !firstRedirects) return Response.json({ id: "q1", state: "Running", schema: [{ name: "version", type: "String" }], data: [], next_uri: "/v1/query/q1/page/1", error: null });
+				return new Response("", { status: 307, headers: { location: "/elsewhere" } });
+			},
+		});
+		try {
+			const client = createDatabendClient({ ...CONFIG, url: `http://127.0.0.1:${server.port}` }, {});
+			expect(await client.query("SELECT 1")).toEqual({ ok: false, reason: "bad-response" });
+			firstRedirects = false;
+			expect(await client.query("SELECT 1")).toEqual({ ok: false, reason: "bad-response" });
+			expect(followed).toBe(0);
+		} finally {
+			server.stop(true);
+		}
+	});
+
 	test("ok: version and latency are answered, cached for the snapshot, and sent with Basic auth", async () => {
 		const fake = fakeDatabend([queryResponse(["version"], [["1.2.881"]])]);
 		const { client } = clientFor(CONFIG, fake.fetch);
