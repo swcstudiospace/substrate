@@ -29,7 +29,7 @@ export interface GpcLedger {
 
 const COLUMNS = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", "seq"] as const;
 
-function literal(value: string | number | null): string {
+export function literal(value: string | number | null): string {
 	if (value === null) return "NULL";
 	return typeof value === "number" ? String(Math.trunc(value)) : `'${escapeDatabendString(value)}'`;
 }
@@ -52,7 +52,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			const uuid = globalThis.crypto?.randomUUID?.();
 			if (typeof uuid === "string") {
 				const hex = uuid.replace(/-/g, "");
-				if (/^[0-9A-Za-z]+$/.test(hex)) return hex;
+				if (/^[0-9a-f]{32}$/i.test(hex)) return hex.toLowerCase();
 			}
 		} catch {
 			// Fall through to getRandomValues below.
@@ -135,14 +135,14 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				if (uniqSuffix === null) return unique;
 				const uniqProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${uniqSuffix}`;
 				const probeUnique = await run(`CREATE TABLE ${uniqProbe} (${columns}, UNIQUE KEY (id)) ENGINE = Fuse`);
-				await run(`DROP TABLE IF EXISTS ${uniqProbe}`);
+				if (probeUnique.ok) await run(`DROP TABLE IF EXISTS ${uniqProbe}`);
 				if (probeUnique.ok) return unique;
 				if (probeUnique.reason !== "bad-response") return unique;
 				const plainSuffix = randomHex(8);
 				if (plainSuffix === null) return unique;
 				const plainProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${plainSuffix}`;
 				const probePlain = await run(`CREATE TABLE ${plainProbe} (${columns}) ENGINE = Fuse`);
-				await run(`DROP TABLE IF EXISTS ${plainProbe}`);
+				if (probePlain.ok) await run(`DROP TABLE IF EXISTS ${plainProbe}`);
 				if (!probePlain.ok) return unique;
 			}
 			const existing = await run(`SELECT table_name FROM information_schema.tables WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
@@ -237,9 +237,9 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			if (fresh.length === 0) return { ok: true, value: [] };
 			const at = now().toISOString();
 			// A legacy seq-less store (ALTER refused in ensure) has no seq column to name: omit it, as pre-seq appends did.
-			const insertWithSeq = (withSeq: boolean) => {
+			const insertWithSeq = (withSeq: boolean, toInsert: readonly GpcRecord[] = fresh) => {
 				const insertColumns = withSeq ? COLUMNS : COLUMNS.slice(0, -1);
-				const tuples = fresh.map((r) => {
+				const tuples = toInsert.map((r) => {
 					const values: Array<string | number | null> = [r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at];
 					if (withSeq) values.push(r.seq ?? 0);
 					return `(${values.map(literal).join(", ")})`;
@@ -247,6 +247,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				return run(`INSERT INTO ${table} (${insertColumns.join(", ")}) VALUES ${tuples.join(", ")}`);
 			};
 			let written = await insertWithSeq(await currentHasSeq());
+			let retried: readonly GpcRecord[] | null = null;
 			if (!written.ok && hasSeq !== false && (written.reason === "bad-response" || hasSeq === null)) {
 				// Seq-ness may be stale/unknown (e.g. the column is absent despite ensure): only retry
 				// seq-less after probing information_schema.columns and finding no seq, mirroring heads.
@@ -260,12 +261,19 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 					// commit): re-SELECT before the seq-less retry settles it instead of duplicating rows
 					// on a plain table (heads dedup would mask, not undo, the second landing).
 					const settled = await selectKnown();
-					if (settled.ok && fresh.every((record) => settled.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: true, value: [] };
-					written = await insertWithSeq(false);
+					if (!settled.ok) return written;
+					const settledGraph = new Map(settled.value.map((row) => [String(row["id"]), String(row["graph_id"])]));
+					for (const record of fresh) {
+						const owner = settledGraph.get(record.id);
+						if (owner !== undefined && owner !== record.graph_id) return { ok: false, reason: `ledger id ${record.id} is already stored under graph ${owner}` };
+					}
+					if (fresh.every((record) => settledGraph.has(record.id))) return { ok: true, value: [] };
+					retried = fresh.filter((record) => !settledGraph.has(record.id));
+					written = await insertWithSeq(false, retried);
 					if (!written.ok) hasSeq = null;
 				} else if (probe.ok) hasSeq = true;
 			}
-			if (written.ok) return { ok: true, value: fresh.map((record) => record.id) };
+			if (written.ok) return { ok: true, value: (retried ?? fresh).map((record) => record.id) };
 			// A peer publisher won the race and this INSERT was refused: settled only if every fresh id is now
 			// stored under this record's own graph.
 			const raced = await selectKnown();

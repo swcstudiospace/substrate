@@ -26,8 +26,20 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	// view existing tests read and mutate.
 	const inserted: Array<{ id: string; row: FakeRow }> = [];
 	const statements: string[] = [];
-	/** `seqDropped` models a peer dropping/recreating the table seq-less after ensure confirmed seq. */
-	const state = { down: false, seqDropped: false };
+	let columnList = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", "seq"].filter((column) => !(options.missingColumns ?? []).includes(column) && !(options.alterFails === true && column === "seq"));
+	let seqDroppedValue = false;
+	/** `seqDropped` models a peer dropping/recreating the table seq-less after ensure confirmed seq; clearing it models the peer re-adding seq. Both mutate the generic column list. */
+	const state = {
+		down: false,
+		get seqDropped() {
+			return seqDroppedValue;
+		},
+		set seqDropped(value: boolean) {
+			seqDroppedValue = value;
+			if (value) columnList = columnList.filter((column) => column !== "seq");
+			else if (!(options.missingColumns ?? []).includes("seq") && options.alterFails !== true && !columnList.includes("seq")) columnList = [...columnList, "seq"];
+		},
+	};
 	let uniqueId = false;
 	let tableExists = false;
 	let ledgerDropped = false;
@@ -41,8 +53,8 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	// The effective rows in global insertion order: every inserted tuple (duplicates included on a plain
 	// table), with the *last* insert of an id shown in its original position as the current `rows` value
 	// — so an existing test's external `rows.set` tamper on that id is what reads see at that slot. An
-	// external delete drops only that last insert (the `rows` view); earlier duplicates persist, as
-	// landed rows do. An externally seeded id (never inserted) appends at the end, in `rows` order.
+	// external delete hides every insert of that id in this view (no resurrection of earlier duplicates).
+	// An externally seeded id (never inserted) appends at the end, in `rows` order.
 	// This is a fake-only tamper view for tests that mutate `rows` directly — a real plain Fuse table
 	// has no position-preserving view of external edits, so do not read live behavior into it.
 	// Heads dedup below is strict (`>`): position never decides a full-key tie, seeded rows included —
@@ -53,7 +65,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		const out: Array<{ id: string; row: FakeRow }> = [];
 		inserted.forEach((entry, index) => {
 			if (index !== lastIndexById.get(entry.id)) {
-				out.push(entry);
+				if (rows.has(entry.id)) out.push(entry);
 				return;
 			}
 			const current = rows.get(entry.id);
@@ -84,10 +96,17 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			const segments: string[] = [];
 			let seg = "";
 			let quote = "";
-			for (const ch of sql.slice(prefix.length)) {
+			const rest = sql.slice(prefix.length);
+			for (let i = 0; i < rest.length; i++) {
+				const ch = rest[i] as string;
 				if (quote !== "") {
-					if (ch === quote) quote = "";
-					else seg += ch;
+					if (ch === "\\" && i + 1 < rest.length) seg += rest[++i];
+					else if (ch === quote) {
+						if (rest[i + 1] === quote) {
+							seg += quote;
+							i++;
+						} else quote = "";
+					} else seg += ch;
 				} else if (ch === '"' || ch === "`") quote = ch;
 				else if (ch === ".") {
 					segments.push(seg);
@@ -126,7 +145,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			ledgerDropped = false;
 		}
 		if (sql.includes("information_schema.columns")) {
-			const all = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", ...(options.alterFails === true || state.seqDropped ? [] : ["seq"])].filter((column) => !(options.missingColumns ?? []).includes(column));
+			const all = [...columnList];
 			const only = /column_name = '([^']*)'/.exec(sql)?.[1];
 			return reply(["column_name"], (only === undefined ? all : all.filter((column) => column === only)).map((column) => [column]));
 		}
@@ -135,6 +154,10 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			return reply(["table_name"], tableExists ? [["continuum_transitions"]] : []);
 		}
 		if (options.alterFails === true && sql.startsWith("ALTER TABLE")) return failed("alter table refused");
+		if (sql.startsWith("ALTER TABLE") && /\bADD COLUMN\b/i.test(sql) && /\bseq\b/i.test(sql) && !columnList.includes("seq")) {
+			columnList = [...columnList, "seq"];
+			seqDroppedValue = false;
+		}
 		if (sql.includes("count(DISTINCT node_id)") && !sql.includes("GROUP BY node_id")) {
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
 			const nodesById = new Map<string, Set<string>>();
@@ -153,7 +176,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			tableExists = true;
 			// A legacy seq-less store (alterFails) has no seq column: an INSERT naming it is refused, as live.
 			const insertColumns = /INSERT INTO [^ (]+ \(([^)]*)\) VALUES/.exec(sql)?.[1] ?? "";
-			if ((options.alterFails === true || state.seqDropped) && insertColumns.split(",").some((column) => column.trim() === "seq")) return failed("unknown column seq");
+			if (!columnList.includes("seq") && insertColumns.split(",").some((column) => column.trim() === "seq")) return failed("unknown column seq");
 			// The trailing seq is optional: a legacy seq-less append omits the column (and its value).
 			const parsed = [...sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '(?:[^']*)'(?:, (\d+))?\)/g)];
 			// Atomic, and that is all this fake claims: with UNIQUE KEY (id) a duplicate (already stored, or
@@ -182,7 +205,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 				headsBadResponses -= 1;
 				return failed("transient bad-response");
 			}
-			if ((options.alterFails === true || state.seqDropped) && withSeq) return failed("unknown column seq");
+			if (!columnList.includes("seq") && withSeq) return failed("unknown column seq");
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
 			// Mirrors the ledger's single tuple(...) arg_max key: the head ordering, then to_state and
 			// node_id (graph_id is not keyed on — the filter above already restricts to one graph), so a
