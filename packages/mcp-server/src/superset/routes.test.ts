@@ -17,11 +17,15 @@ afterAll(() => {
 	for (const close of closing) close();
 });
 
-async function start(env: Record<string, string | undefined>) {
+async function until(predicate: () => boolean): Promise<void> {
+	for (let i = 0; i < 200 && !predicate(); i++) await Bun.sleep(5);
+}
+
+async function start(env: Record<string, string | undefined>, nowFn?: () => number) {
 	const config = loadConfig(env);
 	const observability = createObservability(config, env);
 	const substrate = new Substrate(config, { index: null, greptime: null }, observability.observer);
-	const server = createHttpServer(substrate, config, observability);
+	const server = createHttpServer(substrate, config, observability, nowFn ? { now: nowFn } : {});
 	const listening = Promise.withResolvers<void>();
 	server.listen(0, "127.0.0.1", () => listening.resolve());
 	await listening.promise;
@@ -120,6 +124,7 @@ describe("denials (XFD-84)", () => {
 			const { url, observability } = await start({ ...twin().env, ...extra });
 			expect((await fetch(`${url}/superset/view?dashboard=ledger`)).status).toBe(401);
 			expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: "Bearer tok-nobody" } })).status).toBe(401);
+			await until(() => observability.audit.recent().length >= 2);
 			expect(observability.audit.recent().map(({ tool, decision, surface, reason }) => ({ tool, decision, surface, reason }))).toEqual([
 				{ tool: "superset_view", decision: "denied", surface: "unknown", reason: "unauthenticated" },
 				{ tool: "superset_alert", decision: "denied", surface: "unknown", reason: "unauthenticated" },
@@ -130,7 +135,33 @@ describe("denials (XFD-84)", () => {
 	test("the records are capped, so an unauthenticated flood cannot grow the chain without bound", async () => {
 		const { url, observability } = await start(twin().env);
 		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
+		await until(() => observability.audit.recent().filter((record) => record.tool === "superset_view").length >= 30);
 		expect(observability.audit.recent().filter((record) => record.tool === "superset_view")).toHaveLength(30);
+	});
+
+	test("suppressed denials are flushed on window rollover, and exactly one record lands per request", async () => {
+		let at = Date.now();
+		const { url, observability } = await start({ ...twin().env, SUBSTRATE_ALLOW_ANONYMOUS: "1" }, () => at);
+		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
+		await until(() => observability.audit.recent().length >= 30);
+		at += 60_000;
+		await fetch(`${url}/superset/view?dashboard=ledger`);
+		await until(() => observability.audit.recent().length >= 32);
+		const records = observability.audit.recent().filter((record) => record.tool === "superset_view");
+		expect(records).toHaveLength(32);
+		expect(records.some((record) => (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
+	});
+
+	test("a hung audit append does not delay the 401", async () => {
+		const { url, observability } = await start(twin().env);
+		const original = observability.audit.append.bind(observability.audit);
+		observability.audit.append = (() => new Promise(() => undefined)) as typeof observability.audit.append;
+		const outcome = await Promise.race([
+			fetch(`${url}/superset/view?dashboard=ledger`).then((response) => response.status),
+			Bun.sleep(2_000).then(() => 0),
+		]);
+		observability.audit.append = original;
+		expect(outcome).toBe(401);
 	});
 });
 

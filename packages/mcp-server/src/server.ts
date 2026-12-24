@@ -878,23 +878,58 @@ export function createHttpServer(
 	// uplift-4 S6: `/slo/history` answers, 15 s per validated request, one read per key in flight.
 	const historyMemo = new MetricHistoryMemo(now);
 	// XFD-84: a denied `/superset/*` call leaves a `denied` record. The count is capped per minute because an
-	// unauthenticated caller can trigger it; the next record carries how many were suppressed.
-	let supersetDenials = { since: 0, written: 0, suppressed: 0 };
-	const recordSupersetDenial = async (tool: "superset_view" | "superset_alert"): Promise<void> => {
-		const at = now();
-		if (at - supersetDenials.since >= 60_000) supersetDenials = { since: at, written: 0, suppressed: supersetDenials.suppressed };
+	// unauthenticated caller can trigger it; suppressed denials are flushed as their own summary record on
+	// window rollover (by the next denial or by the expiry timer), never lost when a flood stops.
+	// Reservation is synchronous; the append is queued fire-and-forget so a slow/hung audit never delays the 401.
+	let supersetDenials = { since: 0, written: 0, suppressed: 0, tool: "superset_view" as "superset_view" | "superset_alert" };
+	let supersetDenialQueue: Promise<void> = Promise.resolve();
+	let supersetDenialTimer: ReturnType<typeof setTimeout> | null = null;
+	const appendSupersetDenial = (tool: "superset_view" | "superset_alert", suppressed: number): void => {
+		supersetDenialQueue = supersetDenialQueue
+			.then(async () => {
+				const written = await observability.audit
+					.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: "unauthenticated", args: suppressed > 0 ? { suppressed } : {} })
+					.then((appended) => appended.written)
+					.catch(() => false);
+				observability.instruments.recordAudit({ decision: "denied", written });
+			})
+			.catch(() => undefined);
+		void supersetDenialQueue;
+	};
+	const flushSuppressedOnRollover = (): void => {
+		if (supersetDenials.suppressed === 0) return;
+		supersetDenials.written += 1;
+		const suppressed = supersetDenials.suppressed;
+		supersetDenials.suppressed = 0;
+		appendSupersetDenial(supersetDenials.tool, suppressed);
+	};
+	const rollSupersetDenialWindow = (at: number): void => {
+		if (at - supersetDenials.since < 60_000) return;
+		supersetDenials = { since: at, written: 0, suppressed: supersetDenials.suppressed, tool: supersetDenials.tool };
+		flushSuppressedOnRollover();
+	};
+	const scheduleSupersetDenialFlush = (): void => {
+		if (supersetDenialTimer !== null) return;
+		const delay = Math.max(0, supersetDenials.since + 60_000 - now());
+		supersetDenialTimer = setTimeout(() => {
+			supersetDenialTimer = null;
+			rollSupersetDenialWindow(now());
+		}, delay);
+		supersetDenialTimer.unref?.();
+	};
+	const recordSupersetDenial = (tool: "superset_view" | "superset_alert"): void => {
+		rollSupersetDenialWindow(now());
 		if (supersetDenials.written >= SUPERSET_DENIAL_RECORDS_PER_MINUTE) {
 			supersetDenials.suppressed += 1;
+			supersetDenials.tool = tool;
+			scheduleSupersetDenialFlush();
 			return;
 		}
 		supersetDenials.written += 1;
-		const { suppressed } = supersetDenials;
+		supersetDenials.tool = tool;
+		const suppressed = supersetDenials.suppressed;
 		supersetDenials.suppressed = 0;
-		const written = await observability.audit
-			.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: "unauthenticated", args: suppressed > 0 ? { suppressed } : {} })
-			.then((appended) => appended.written)
-			.catch(() => false);
-		observability.instruments.recordAudit({ decision: "denied", written });
+		appendSupersetDenial(tool, suppressed);
 	};
 	// uplift-3 N3: the bucket per surface × class, on the cache plane. The
 	// decision is recorded through the same observer the service reports to.
@@ -961,6 +996,15 @@ export function createHttpServer(
 		const claim = { surface: "none" };
 		// Set when the request is answered as the host's own liveness probe.
 		let selfProbe = false;
+		// Exactly one Superset denial record per request: the early 401 filter and
+		// the route handlers are mutually exclusive today (the filter returns), and
+		// this guard keeps it so if either path changes.
+		let supersetDenialRecorded = false;
+		const recordDenialOnce = (tool: "superset_view" | "superset_alert"): void => {
+			if (supersetDenialRecorded) return;
+			supersetDenialRecorded = true;
+			recordSupersetDenial(tool);
+		};
 		res.on("close", () => {
 			span.setAttribute("http.response.status_code", res.statusCode);
 			if (res.statusCode >= 500) span.fail(`HTTP ${res.statusCode}`);
@@ -1026,7 +1070,7 @@ export function createHttpServer(
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
 			const supersetTool = SUPERSET_AUDIT_TOOLS[url.pathname];
-			if (supersetTool !== undefined) await recordSupersetDenial(supersetTool);
+			if (supersetTool !== undefined) recordDenialOnce(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
 		}
@@ -1279,13 +1323,13 @@ export function createHttpServer(
 			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
 			if (req.method === "POST" && url.pathname === "/superset/alert") {
 				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
-				if (answer.status === 401) await recordSupersetDenial("superset_alert");
+				if (answer.status === 401) recordDenialOnce("superset_alert");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/superset/view") {
 				const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
-				if (answer.status === 401) await recordSupersetDenial("superset_view");
+				if (answer.status === 401) recordDenialOnce("superset_view");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
