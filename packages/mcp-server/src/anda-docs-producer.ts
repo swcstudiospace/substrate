@@ -3,8 +3,8 @@
  *
  * One cycle polls Greptime `agent_events` forward from the durable cursor ({@link pollAgentEvents}), observes the
  * file/change events into a {@link DebounceCoalescer}, and refreshes whatever is due through the injected F1
- * writer ({@link DocRefresher} over `executeIngest`, adapted to one doc by the CLI), dead-lettering spent docs
- * into the service's phase-76 store. The cycle is registered as the {@link DOC_REFRESH_JOB_NAME} job at one
+ * writer ({@link DocRefresher} over `executeIngest`, adapted to one doc by the CLI), holding spent docs in a
+ * durable {@link HeldDocStore} until a later change or {@link retryHeldDocs} refreshes them. The cycle is registered as the {@link DOC_REFRESH_JOB_NAME} job at one
  * debounce window per poll, and only when an ingest is injected: the mcp-server cannot import the CLI's writer,
  * so the injection is the cross-package seam (the CLI's `substrate docs doc-refresh` builds it; a host may too).
  *
@@ -23,10 +23,10 @@
  * public `formDocEvent` seam for a future references-bearing caller.
  *
  * A cycle never rejects, as the sleep tick never does: ingest failures end as refresher outcomes, and an
- * unexpected failure is reported once and answered as a held cycle.
+ * unexpected failure (a held file that cannot be written among them) is reported once and answered as a held
+ * cycle with the cursor unchanged.
  */
 import type { JobRegistration, JobScheduler } from "./anda-sleep.ts";
-import type { DeadLetterStore } from "./event-dead-letter.ts";
 import {
 	DebounceCoalescer,
 	DocRefresher,
@@ -34,7 +34,9 @@ import {
 	pollAgentEvents,
 	storeCursor,
 	type GreptimeQuery,
+	type HeldDocStore,
 	type IngestFn,
+	type RefreshOutcome,
 } from "./planes/doc-refresh.ts";
 import { redact } from "./redact.ts";
 
@@ -52,25 +54,25 @@ export interface DocRefreshPollOutcome {
 	events: number;
 	/** Due docs the refresher re-ingested. */
 	refreshed: number;
-	/** Due docs that spent their budget and were dead-lettered. */
+	/** Due docs that spent their budget and are now held. */
 	deadLettered: number;
 	/** The durable cursor after the cycle: the value stored, or the loaded cursor when nothing advanced. */
 	cursor: number;
 }
 
-/** One cycle's dependencies: the Greptime read, the cursor file, the injected writer and the DLQ store. */
+/** One cycle's dependencies: the Greptime read, the cursor file, the injected writer and the held-doc store. */
 export interface DocRefreshCycleDeps {
 	query: GreptimeQuery;
 	cursorPath: string;
 	ingest: IngestFn;
-	deadLetter: DeadLetterStore;
+	held: HeldDocStore;
 	/** The clock, in ms since the epoch, for the coalescer's windows. Omitted: `Date.now`. */
 	now?: () => number;
 	/** Where an unexpected cycle failure is reported. Omitted: stderr, redacted. */
 	report?: (line: string) => void;
 	/** Test seam: the coalescer the cycles observe into. A caller that runs many cycles (the service) passes one persistent instance. Omitted: a fresh one per call. */
 	coalescer?: DebounceCoalescer;
-	/** Test seam: the refresher due items are refreshed through. Omitted: one built from `ingest` and `deadLetter`. */
+	/** Test seam: the refresher due items are refreshed through. Omitted: one built from `ingest` and `held`. */
 	refresher?: DocRefresher;
 }
 
@@ -88,6 +90,15 @@ function coalescerOf(deps: DocRefreshCycleDeps): DebounceCoalescer {
 	return deps.coalescer ?? new DebounceCoalescer(deps.now === undefined ? {} : { now: deps.now });
 }
 
+function refresherOf(deps: DocRefreshCycleDeps): DocRefresher {
+	return deps.refresher ?? new DocRefresher({ ingest: deps.ingest, held: deps.held });
+}
+
+/** Try every held doc again, on demand: a success releases it, a spent budget holds it anew. The cursor does not move. */
+export function retryHeldDocs(deps: DocRefreshCycleDeps): Promise<RefreshOutcome[]> {
+	return refresherOf(deps).refreshDue(deps.held.list().map(({ docKey, cursor }) => ({ docKey, cursor })));
+}
+
 /**
  * One poll cycle: load the cursor, poll, observe, refresh what is due, store the cursor under the no-loss rule.
  * Never rejects. A held poll reports through `pollAgentEvents`' own line and answers `held` with the loaded
@@ -95,7 +106,7 @@ function coalescerOf(deps: DocRefreshCycleDeps): DebounceCoalescer {
  */
 export async function runDocRefreshPollCycle(deps: DocRefreshCycleDeps): Promise<DocRefreshPollOutcome> {
 	const coalescer = coalescerOf(deps);
-	const refresher = deps.refresher ?? new DocRefresher({ ingest: deps.ingest, deadLetter: deps.deadLetter });
+	const refresher = refresherOf(deps);
 	let since = 0;
 	try {
 		since = loadCursor(deps.cursorPath);
@@ -131,10 +142,16 @@ export async function runDocRefreshPollCycle(deps: DocRefreshCycleDeps): Promise
  */
 export async function runDocRefreshPollOnce(deps: DocRefreshCycleDeps): Promise<DocRefreshPollOutcome> {
 	const coalescer = coalescerOf(deps);
-	const refresher = deps.refresher ?? new DocRefresher({ ingest: deps.ingest, deadLetter: deps.deadLetter });
+	const refresher = refresherOf(deps);
 	const cycle = await runDocRefreshPollCycle({ ...deps, coalescer, refresher });
 	if (cycle.held) return cycle;
-	const flushed = await refresher.refreshDue(coalescer.flush());
+	let flushed: RefreshOutcome[];
+	try {
+		flushed = await refresher.refreshDue(coalescer.flush());
+	} catch (cause) {
+		(deps.report ?? stderrReport)(`doc-refresh: drain failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+		return { ...cycle, held: true };
+	}
 	if (flushed.length === 0) return cycle;
 	let cursor = loadCursor(deps.cursorPath);
 	for (const outcome of flushed) if (outcome.cursor > cursor) cursor = outcome.cursor;
@@ -158,7 +175,7 @@ export async function runDocRefreshPollOnce(deps: DocRefreshCycleDeps): Promise<
 export function registerDocRefreshProducer(enabled: boolean, deps: DocRefreshProducerDeps): JobRegistration | null {
 	if (!enabled) return null;
 	const coalescer = coalescerOf(deps);
-	const refresher = deps.refresher ?? new DocRefresher({ ingest: deps.ingest, deadLetter: deps.deadLetter });
+	const refresher = refresherOf(deps);
 	const cycle: DocRefreshCycleDeps = { ...deps, coalescer, refresher };
 	let running: Promise<void> | null = null;
 	const tick = async (): Promise<void> => {

@@ -334,8 +334,8 @@ describe("G41-G44: event buffer and DLQ visibility suggestions", () => {
 		const found = suggest(healthyFacts({ docRefreshDeadLetterDepth: 4 })).find((s) => s.id === "doc-refresh-dlq-parked");
 		expect(found?.resource).toBe("corpus");
 		expect(found?.severity).toBe("attention");
-		expect(found?.evidence).toBe("4 doc-refresh failure(s) dead-lettered");
-		expect(found?.action).toContain("doc-refresh replay");
+		expect(found?.evidence).toBe("4 doc-refresh failure(s) held");
+		expect(found?.action).toContain("doc-refresh --retry-held");
 		expect(ids(healthyFacts({ docRefreshDeadLetterDepth: 0 }))).toEqual([]);
 		expect(ids(healthyFacts())).toEqual([]);
 	});

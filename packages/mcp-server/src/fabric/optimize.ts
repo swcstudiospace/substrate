@@ -366,13 +366,13 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
-	// G44: doc-refresh failures parked in their own dead-letter store. Depth stays 0 until a DocRefresher is wired into the store.
+	// G44: docs the doc-refresh producer holds after spending their attempts. Depth stays 0 until the producer is wired.
 	if (facts.docRefreshDeadLetterDepth !== undefined && facts.docRefreshDeadLetterDepth > 0) {
 		found.push({
 			id: "doc-refresh-dlq-parked",
 			resource: "corpus",
-			action: "Doc-refresh failures are parked in the doc-refresh dead-letter store. Fix the refresh cause, then replay them with a doc-refresh replay.",
-			evidence: `${facts.docRefreshDeadLetterDepth} doc-refresh failure(s) dead-lettered`,
+			action: "Doc refreshes are held in doc-refresh-held.json beside the cursor. Fix the refresh cause, then run `substrate docs doc-refresh --retry-held`.",
+			evidence: `${facts.docRefreshDeadLetterDepth} doc-refresh failure(s) held`,
 			severity: "attention",
 		});
 	}

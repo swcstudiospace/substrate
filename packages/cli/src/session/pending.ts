@@ -15,6 +15,9 @@
  * checkpoint id and seq, or the rollback id. An item is removed only after the server acknowledges it.
  * A rollback commit queued without a plan digest (the server was never reached, so no plan existed)
  * is planned first at replay time to obtain one.
+ *
+ * An item that cannot make progress on its own is HELD, never removed: it stays in the journal, a plain
+ * replay skips it, and only an explicit replay with `retryHeld` sends it again.
  */
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -40,8 +43,13 @@ export const MAX_PENDING_ITEMS = 500;
 export const MAX_PENDING_BYTES = 64 * 1024;
 const MAX_ERROR_CHARS = 300;
 const MAX_ATTEMPTS = 1_000_000;
-/** Times `sync` sends a recorded commit again while the server still reports pending plane deletes, before it gives up and says so. */
+/** Times `sync` sends a recorded commit again while the server still reports pending plane deletes, before the item is held. */
 export const MAX_PLANE_RETRIES = 5;
+/** Consecutive non-retryable answers after which an item is held. */
+export const MAX_REFUSALS = 5;
+/** Why an item is held: the server kept reporting pending plane deletes, or kept refusing it with a non-retryable error. */
+export const HELD_REASONS = ["plane-pending", "refused"] as const;
+export type HeldReason = (typeof HELD_REASONS)[number];
 
 export type PendingKind = "checkpoint" | "rollback";
 export type CheckpointRecord = Omit<CheckpointPayload, "action">;
@@ -54,6 +62,10 @@ interface PendingBase {
 	queued_at: string;
 	attempts: number;
 	last_error?: string;
+	/** Consecutive non-retryable answers; cleared by a retryable one. */
+	refusals?: number;
+	/** Set once the item is held: only a replay with `retryHeld` sends it again. */
+	held?: HeldReason;
 }
 
 /** `id` is the checkpoint id. Replay sends the same `ckpt_id` and `seq`, so the ledger key is unchanged. */
@@ -78,7 +90,7 @@ export interface PendingRollback extends PendingBase {
 	/**
 	 * Present once the server RECORDED this rollback but answered that its Hindsight deletes are still pending
 	 * (`memory.plane_pending`): the record is kept so `sync` sends the same commit again, which is the only thing that makes the server
-	 * retry them. The value is how many times it has been sent again since. At {@link MAX_PLANE_RETRIES} the record is dropped with a warning.
+	 * retry them. The value is how many times it has been sent again since. At {@link MAX_PLANE_RETRIES} the record is held with a warning.
 	 */
 	plane_retries?: number;
 }
@@ -143,6 +155,11 @@ function isoTime(value: unknown, path: string): string {
 	return raw;
 }
 
+function heldReason(value: unknown): HeldReason {
+	if (!(HELD_REASONS as readonly unknown[]).includes(value)) fail("held is not a known reason");
+	return value as HeldReason;
+}
+
 function parseBase(value: Rec): PendingBase {
 	return {
 		version: 1,
@@ -151,6 +168,8 @@ function parseBase(value: Rec): PendingBase {
 		queued_at: isoTime(value.queued_at, "queued_at"),
 		attempts: count(value.attempts, "attempts", MAX_ATTEMPTS),
 		...(value.last_error === undefined ? {} : { last_error: text(value.last_error, "last_error", MAX_ERROR_CHARS) }),
+		...(value.refusals === undefined ? {} : { refusals: count(value.refusals, "refusals", MAX_REFUSALS) }),
+		...(value.held === undefined ? {} : { held: heldReason(value.held) }),
 	};
 }
 
@@ -194,7 +213,7 @@ export function parsePendingItem(value: unknown): PendingItem {
 	const item = rec(value, "item");
 	if (item.version !== 1) fail("version must be 1");
 	if (item.kind === "checkpoint") {
-		exactKeys(item, "item", ["version", "kind", "id", "session_id", "surface", "queued_at", "attempts", "record"], ["last_error"]);
+		exactKeys(item, "item", ["version", "kind", "id", "session_id", "surface", "queued_at", "attempts", "record"], ["last_error", "refusals", "held"]);
 		const id = text(item.id, "id", 64);
 		if (!CKPT_ID_PATTERN.test(id)) fail("id is not a checkpoint id");
 		let record: CheckpointRecord;
@@ -209,7 +228,7 @@ export function parsePendingItem(value: unknown): PendingItem {
 		return { ...parseBase(item), kind: "checkpoint", id, record };
 	}
 	if (item.kind === "rollback") {
-		exactKeys(item, "item", ["version", "kind", "id", "session_id", "surface", "queued_at", "attempts", "commit"], ["last_error", "restoring", "plane_retries"]);
+		exactKeys(item, "item", ["version", "kind", "id", "session_id", "surface", "queued_at", "attempts", "commit"], ["last_error", "refusals", "held", "restoring", "plane_retries"]);
 		const id = text(item.id, "id", 64);
 		if (!ROLLBACK_ID_PATTERN.test(id)) fail("id is not a rollback id");
 		if (item.restoring !== undefined && item.restoring !== true) fail("restoring must be true when present");
@@ -384,11 +403,13 @@ export interface ReplayOutcome {
 	/** Items not attempted because an earlier call showed the server unreachable. */
 	skipped: number;
 	corrupt: CorruptPending[];
+	/** Items held in the journal: skipped by this replay, or held by it. */
+	held: Array<{ kind: PendingKind; id: string; reason: HeldReason }>;
 	/** Items left in the journal after this replay. */
 	remaining: number;
-	/** Rollbacks the server recorded whose Hindsight deletes are still pending: kept in the journal, sent again by the next sync (bounded). */
+	/** Rollbacks the server recorded whose Hindsight deletes are still pending: kept in the journal, sent again by the next sync (bounded, then held). */
 	plane_pending: Array<{ id: string; event_id: string; retries: number }>;
-	/** Named conditions the operator must see: a rollback whose pending plane deletes were given up on. */
+	/** Named conditions the operator must see: an item this replay held. */
 	warnings: string[];
 }
 
@@ -396,28 +417,54 @@ export interface ReplayParams {
 	dir: string;
 	/** The client for one surface: the bearer is per surface. */
 	clientFor: (surface: string) => RollbackServerClient;
+	/** Send held items again, with a fresh budget. */
+	retryHeld?: boolean;
 }
 
-function noteAttempt(dir: string, item: PendingItem, error: { code: string; message: string }): void {
+/** Record a failed send. Returns true when this failure holds the item. */
+function noteAttempt(dir: string, item: PendingItem, error: { code: string; message: string; retryable: boolean }): boolean {
 	const lastError = redact(`${error.code}: ${error.message}`).slice(0, MAX_ERROR_CHARS);
+	const refusals = error.retryable ? 0 : Math.min((item.refusals ?? 0) + 1, MAX_REFUSALS);
+	const hold = refusals >= MAX_REFUSALS;
+	const { refusals: _counted, ...rest } = item;
 	try {
-		writePending(dir, { ...item, attempts: Math.min(item.attempts + 1, MAX_ATTEMPTS), last_error: lastError });
+		writePending(dir, {
+			...rest,
+			attempts: Math.min(item.attempts + 1, MAX_ATTEMPTS),
+			last_error: lastError,
+			...(refusals === 0 ? {} : { refusals }),
+			...(hold ? { held: "refused" as const } : {}),
+		});
 	} catch {
 		// Bookkeeping only: the item itself is intact and is retried on the next sync, so a failed note changes nothing.
+		return false;
 	}
+	return hold;
+}
+
+/** A held item as a retry starts it: no hold, no refusal count, a fresh plane budget. */
+function released(item: PendingItem): PendingItem {
+	const { held: _held, refusals: _refusals, ...rest } = item;
+	return rest.kind === "rollback" && rest.plane_retries !== undefined ? { ...rest, plane_retries: 0 } : rest;
 }
 
 /**
  * Deliver every pending item once, checkpoints before rollbacks (a commit names its checkpoints). An
  * item is removed only after the server acknowledges it; a failure leaves it in place with its attempt
  * count. The first unreachable answer stops the run, so a down server costs one timeout, not one per item.
+ * Held items are skipped unless `retryHeld` is set.
  */
 export async function replayPending(params: ReplayParams): Promise<ReplayOutcome> {
 	const { dir } = params;
 	const listing = listPending(dir);
-	const outcome: ReplayOutcome = { delivered: [], failed: [], skipped: 0, corrupt: listing.corrupt, remaining: 0, plane_pending: [], warnings: [] };
+	const outcome: ReplayOutcome = { delivered: [], failed: [], skipped: 0, corrupt: listing.corrupt, held: [], remaining: 0, plane_pending: [], warnings: [] };
 	let stopped = false;
-	for (const item of listing.items) {
+	for (const listed of listing.items) {
+		if (listed.held !== undefined && params.retryHeld !== true) {
+			outcome.held.push({ kind: listed.kind, id: listed.id, reason: listed.held });
+			continue;
+		}
+		const item = listed.held === undefined ? listed : released(listed);
 		if (stopped) {
 			outcome.skipped++;
 			continue;
@@ -484,18 +531,26 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 				// The server recorded the rollback but its Hindsight deletes are not done, and it retries them only when it is sent this same
 				// commit again: the record stays (a bounded number of times) instead of being treated as delivered.
 				const retries = item.plane_retries === undefined ? 0 : item.plane_retries + 1;
-				if (retries >= MAX_PLANE_RETRIES) {
-					removePending(dir, item.kind, item.id);
-					outcome.warnings.push(
-						`plane-pending-exhausted: rollback ${item.id} is recorded (event ${eventId}) but the server still reports its Hindsight deletes pending after ${MAX_PLANE_RETRIES} retries; the pending record was dropped, so nothing retries them from this worktree: ask the operator to check the Hindsight plane`,
-					);
-					continue;
-				}
+				const hold = retries >= MAX_PLANE_RETRIES;
+				const { refusals: _refusals, ...kept } = item;
 				try {
 					// The digest the server accepted is kept, so an offline rollback (queued with a null digest) re-sends the very commit it recorded.
-					writePending(dir, { ...item, commit: { ...item.commit, plan_digest: acceptedDigest ?? item.commit.plan_digest }, plane_retries: retries, last_error: "plane-pending: the rollback is recorded; its Hindsight deletes are pending" });
+					writePending(dir, {
+						...kept,
+						commit: { ...item.commit, plan_digest: acceptedDigest ?? item.commit.plan_digest },
+						plane_retries: retries,
+						last_error: "plane-pending: the rollback is recorded; its Hindsight deletes are pending",
+						...(hold ? { held: "plane-pending" as const } : {}),
+					});
 				} catch {
 					// Bookkeeping only: the record is intact and the next sync sends the commit again.
+				}
+				if (hold) {
+					outcome.held.push({ kind: item.kind, id: item.id, reason: "plane-pending" });
+					outcome.warnings.push(
+						`plane-pending-held: rollback ${item.id} is recorded (event ${eventId}) but the server still reports its Hindsight deletes pending after ${MAX_PLANE_RETRIES} retries; the record is held: ask the operator to check the Hindsight plane, then run \`substrate session sync --retry-held\``,
+					);
+					continue;
 				}
 				outcome.plane_pending.push({ id: item.id, event_id: eventId, retries });
 				if (item.plane_retries === undefined) outcome.delivered.push({ kind: item.kind, id: item.id, event_id: eventId });
@@ -505,7 +560,10 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 			outcome.delivered.push({ kind: item.kind, id: item.id, event_id: eventId });
 			continue;
 		}
-		noteAttempt(dir, item, failure);
+		if (noteAttempt(dir, item, failure)) {
+			outcome.held.push({ kind: item.kind, id: item.id, reason: "refused" });
+			outcome.warnings.push(`refused-held: ${item.kind} ${item.id} was refused ${MAX_REFUSALS} times (${failure.code}); the record is held: fix the cause, then run \`substrate session sync --retry-held\``);
+		}
 		outcome.failed.push({ kind: item.kind, id: item.id, code: failure.code, message: failure.message, retryable: failure.retryable });
 		if (isUnreachable(failure)) stopped = true;
 	}

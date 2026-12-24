@@ -1,27 +1,28 @@
 /**
  * The doc-refresh producer (v1.17 phase 114, MF14): registration is inert when disabled, a cycle polls the
  * Greptime rows into refreshes through the injected ingest, a held poll leaves the cursor untouched, a spent
- * doc dead-letters with its replay fields while the cursor still advances, and the no-loss rule never stores
+ * doc is held durably (and retried on demand) before the cursor advances, and the no-loss rule never stores
  * a cursor past an event still pending in the coalescer. Runs against recording fakes and a temp cursor file;
  * no Greptime, no network.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	DOC_REFRESH_JOB_NAME,
 	DOC_REFRESH_POLL_INTERVAL_MS,
 	registerDocRefreshProducer,
+	retryHeldDocs,
 	runDocRefreshPollCycle,
 	runDocRefreshPollOnce,
 	type DocRefreshCycleDeps,
 } from "./anda-docs-producer.ts";
 import type { JobRegistration, JobScheduler } from "./anda-sleep.ts";
-import { DeadLetterStore } from "./event-dead-letter.ts";
 import {
 	DebounceCoalescer,
 	DocRefresher,
+	HeldDocStore,
 	loadCursor,
 	storeCursor,
 	type GreptimeQuery,
@@ -39,8 +40,12 @@ function queryOf(rows: Array<Record<string, unknown>>, seenSince?: number[]): Gr
 	};
 }
 
-function fastRefresher(ingest: DocRefreshCycleDeps["ingest"], deadLetter: DeadLetterStore): DocRefresher {
-	return new DocRefresher({ ingest, deadLetter, maxAttempts: 2, backoff: { base: 0, cap: 0 }, sleep: async () => {}, random: () => 0 });
+function tempHeld(): HeldDocStore {
+	return new HeldDocStore(join(mkdtempSync(join(tmpdir(), "mf14-held-")), "held.json"));
+}
+
+function fastRefresher(ingest: DocRefreshCycleDeps["ingest"], held: HeldDocStore): DocRefresher {
+	return new DocRefresher({ ingest, held, maxAttempts: 2, backoff: { base: 0, cap: 0 }, sleep: async () => {}, random: () => 0 });
 }
 
 function tempCursorPath(): string {
@@ -63,7 +68,7 @@ describe("doc-refresh producer registration (phase 114, MF14)", () => {
 			query: queryOf([]),
 			cursorPath: tempCursorPath(),
 			ingest: async () => {},
-			deadLetter: new DeadLetterStore(),
+			held: tempHeld(),
 		});
 		expect(registration).toBeNull();
 		expect(scheduler.registrations).toEqual([]);
@@ -76,7 +81,7 @@ describe("doc-refresh producer registration (phase 114, MF14)", () => {
 			query: queryOf([]),
 			cursorPath: tempCursorPath(),
 			ingest: async () => {},
-			deadLetter: new DeadLetterStore(),
+			held: tempHeld(),
 		});
 		expect(registration).not.toBeNull();
 		expect(scheduler.registrations).toEqual([{ name: DOC_REFRESH_JOB_NAME, intervalMs: DOC_REFRESH_POLL_INTERVAL_MS }]);
@@ -93,7 +98,7 @@ describe("doc-refresh poll cycle (phase 114, MF14)", () => {
 			ingest: async (plan) => {
 				plans.push(plan);
 			},
-			deadLetter: new DeadLetterStore(),
+			held: tempHeld(),
 			coalescer: new DebounceCoalescer({ windowMs: 0 }),
 		});
 		expect(outcome).toEqual({ held: false, events: 2, refreshed: 2, deadLettered: 0, cursor: 11 });
@@ -113,7 +118,7 @@ describe("doc-refresh poll cycle (phase 114, MF14)", () => {
 			ingest: async () => {
 				ingestCalls += 1;
 			},
-			deadLetter: new DeadLetterStore(),
+			held: tempHeld(),
 			coalescer: new DebounceCoalescer({ windowMs: 0 }),
 		});
 		expect(outcome).toEqual({ held: true, events: 0, refreshed: 0, deadLettered: 0, cursor: 7 });
@@ -121,9 +126,36 @@ describe("doc-refresh poll cycle (phase 114, MF14)", () => {
 		expect(loadCursor(cursorPath)).toBe(7);
 	});
 
-	test("a failing ingest dead-letters after its budget, the record carries the replay fields, and the cursor still advances", async () => {
+	test("a failing ingest holds the doc, the cursor advances past it, and a retry releases it", async () => {
 		const cursorPath = tempCursorPath();
-		const deadLetter = new DeadLetterStore();
+		const held = tempHeld();
+		let down = true;
+		const ingest = async (): Promise<void> => {
+			if (down) throw new Error("plane refused");
+		};
+		const deps: DocRefreshCycleDeps = {
+			query: queryOf([row(10)]),
+			cursorPath,
+			ingest,
+			held,
+			coalescer: new DebounceCoalescer({ windowMs: 0 }),
+			refresher: fastRefresher(ingest, held),
+		};
+		const outcome = await runDocRefreshPollCycle(deps);
+		expect(outcome).toEqual({ held: false, events: 1, refreshed: 0, deadLettered: 1, cursor: 10 });
+		expect(held.list()).toMatchObject([{ docKey: "substrate:docs/runbook.md", cursor: 10, attempts: 2 }]);
+		expect(loadCursor(cursorPath)).toBe(10);
+
+		down = false;
+		expect(await retryHeldDocs(deps)).toMatchObject([{ docKey: "substrate:docs/runbook.md", outcome: "refreshed" }]);
+		expect(held.list()).toEqual([]);
+	});
+
+	test("a doc that cannot be held keeps the cursor where it was", async () => {
+		const cursorPath = tempCursorPath();
+		storeCursor(cursorPath, 5);
+		const held = tempHeld();
+		writeFileSync(held.path, "not json");
 		const failing = async (): Promise<void> => {
 			throw new Error("plane refused");
 		};
@@ -131,17 +163,13 @@ describe("doc-refresh poll cycle (phase 114, MF14)", () => {
 			query: queryOf([row(10)]),
 			cursorPath,
 			ingest: failing,
-			deadLetter,
+			held,
 			coalescer: new DebounceCoalescer({ windowMs: 0 }),
-			refresher: fastRefresher(failing, deadLetter),
+			refresher: fastRefresher(failing, held),
+			report: () => {},
 		});
-		expect(outcome).toEqual({ held: false, events: 1, refreshed: 0, deadLettered: 1, cursor: 10 });
-		expect(deadLetter.depth()).toBe(1);
-		const record = deadLetter.records()[0];
-		expect(record?.reason).toBe("exhausted");
-		expect(record?.event.id).toBe("doc-refresh:substrate:docs/runbook.md:10");
-		expect(record?.event.payload).toMatchObject({ docKey: "substrate:docs/runbook.md", cursor: 10, attempts: 2 });
-		expect(loadCursor(cursorPath)).toBe(10);
+		expect(outcome).toEqual({ held: true, events: 0, refreshed: 0, deadLettered: 0, cursor: 5 });
+		expect(loadCursor(cursorPath)).toBe(5);
 	});
 
 	test("no-loss: the stored cursor never passes an event still pending, and a later cycle delivers it", async () => {
@@ -156,7 +184,7 @@ describe("doc-refresh poll cycle (phase 114, MF14)", () => {
 			ingest: async (plan) => {
 				plans.push(plan);
 			},
-			deadLetter: new DeadLetterStore(),
+			held: tempHeld(),
 			coalescer,
 		};
 		const first = await runDocRefreshPollCycle(deps);
@@ -178,7 +206,7 @@ describe("doc-refresh poll cycle (phase 114, MF14)", () => {
 			query: queryOf([row(10)], seenSince),
 			cursorPath,
 			ingest: async () => {},
-			deadLetter: new DeadLetterStore(),
+			held: tempHeld(),
 			coalescer: new DebounceCoalescer({ windowMs: 0 }),
 		};
 		await runDocRefreshPollCycle(deps);
@@ -195,7 +223,7 @@ describe("doc-refresh poll cycle (phase 114, MF14)", () => {
 			ingest: async (plan) => {
 				plans.push(plan);
 			},
-			deadLetter: new DeadLetterStore(),
+			held: tempHeld(),
 		});
 		expect(outcome).toEqual({ held: false, events: 1, refreshed: 1, deadLettered: 0, cursor: 10 });
 		expect(plans.map((plan) => plan.docKey)).toEqual(["substrate:docs/runbook.md"]);
