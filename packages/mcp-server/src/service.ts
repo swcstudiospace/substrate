@@ -11454,7 +11454,7 @@ export class Substrate {
 		if (over !== null) return over;
 		const text = redact(trimmed);
 		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
-		const words = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { chars: text.length, text_sha256: createHash("sha256").update(text).digest("hex") } : { text };
+		const words = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { withheld: "registered-scope" } : { text };
 		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...words } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
 		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
@@ -11551,12 +11551,14 @@ export class Substrate {
 		});
 	}
 
-	/** v1.20 HC-11: notes what a read delivered. Never throws and waits at most {@link ROOM_RECORD_BUDGET_MS}: the messages are returned either way. */
+	/** v1.20 HC-11: notes what a read delivered. Never throws and waits at most {@link ROOM_RECORD_BUDGET_MS}: the messages are returned either way, and what was not noted in time is noted by a later read. */
 	private async recordRoomMessages(graphId: string, threadId: string, to: string, messages: readonly RoomMessage[]): Promise<void> {
+		const cutoff = new AbortController();
 		const deadline = sharedDeadline(ROOM_RECORD_BUDGET_MS, "room record");
 		try {
-			await deadline.race(this.roomRecorder.record(graphId, threadId, to, messages));
+			await deadline.race(this.roomRecorder.record(graphId, threadId, to, messages, cutoff.signal));
 		} catch (cause) {
+			cutoff.abort();
 			process.stderr.write(`[substrate] room record not finished: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
 		} finally {
 			deadline.clear();

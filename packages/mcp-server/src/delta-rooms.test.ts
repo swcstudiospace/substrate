@@ -14,7 +14,7 @@ import type { IndexStore } from "./index-store.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
 import { STEERING_AGENT_PRINCIPALS_ENV } from "./planning/steering.ts";
 import type { LiveSessionAuthority } from "./planning/steering-sessions-store.ts";
-import { ROOM_MESSAGE_ACTION } from "./room-record.ts";
+import { ROOM_MESSAGE_ACTION, RoomRecorder } from "./room-record.ts";
 import { ROOM_WAKE_SESSIONS_MAX, roomNotice, roomWakeTargets } from "./room-wake.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
@@ -35,6 +35,8 @@ interface FakeThread {
 	name: string;
 	/** Lose the first item of the history. */
 	hole?: boolean;
+	/** Give the second item no predecessor. */
+	orphan?: boolean;
 }
 
 /** What Delta 0.33.0 does to a message before framing it. */
@@ -93,7 +95,7 @@ function fakeDelta() {
 			const holed = byId.get(id)?.hole === true;
 			const items = (byId.get(id)?.delivered ?? []).slice(holed ? 1 : 0).map((message, index) => ({
 				type: "item",
-				item: { id: `${id}-i${index + (holed ? 1 : 0)}`, after_id: index + (holed ? 1 : 0) === 0 ? null : `${id}-i${index + (holed ? 1 : 0) - 1}`, created_at: 1_800_000_000_000 + index, kind: "cross_agent_message", content: { sender: message.sender, text: `Received agent message: ${message.sender}\n<agent-message from="${message.sender}" sender_id="${message.senderId}">\n${escapeAsDelta(message.text)}\n</agent-message>` } },
+				item: { id: `${id}-i${index + (holed ? 1 : 0)}`, after_id: index + (holed ? 1 : 0) === 0 || (byId.get(id)?.orphan === true && index === 1) ? null : `${id}-i${index + (holed ? 1 : 0) - 1}`, created_at: 1_800_000_000_000 + index, kind: "cross_agent_message", content: { sender: message.sender, text: `Received agent message: ${message.sender}\n<agent-message from="${message.sender}" sender_id="${message.senderId}">\n${escapeAsDelta(message.text)}\n</agent-message>` } },
 			}));
 			const tail = { id: `${id}-tail`, after_id: items.at(-1)?.item.id ?? null, kind: "agent_message", content: {} };
 			const stream = ok({ type: "ready" }, ...items, { type: "item", item: tail }, { type: "live" });
@@ -564,14 +566,14 @@ describe("the record of what a room delivered", () => {
 	});
 	const notes = (ledger: FakeLedger) => ledger.byAction(ROOM_MESSAGE_ACTION);
 
-	test("a read notes each message once, with who, where and a digest, and never the words", async () => {
+	test("a read notes each message once, with who and where, and nothing of the words", async () => {
 		const { substrate, ledger } = make();
 		await substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "the parser is yours" });
 		const first = await substrate.roomRead("muse", { graph_id: GRAPH });
 		await substrate.roomRead("muse", { graph_id: GRAPH });
 		const [message] = (first.body as { messages: Array<{ message_id: string; sent_at: string }> }).messages;
 		expect(notes(ledger)).toHaveLength(1);
-		expect(notes(ledger)[0]?.payload).toMatchObject({ graph_id: GRAPH, from: "omp", to: "muse", message_id: message?.message_id, sent_at: message?.sent_at, chars: 19 });
+		expect(notes(ledger)[0]?.payload).toMatchObject({ graph_id: GRAPH, from: "omp", to: "muse", message_id: message?.message_id, sent_at: message?.sent_at });
 		expect(notes(ledger)[0]?.session_id).toStartWith("room-msg:");
 		expect(JSON.stringify(notes(ledger)[0])).not.toContain("parser");
 	});
@@ -615,8 +617,36 @@ describe("the record of what a room delivered", () => {
 		const registry = JSON.stringify({ [`graph:${GRAPH}`]: { kind: "programme", owner: "omp" } });
 		const { substrate, ledger } = make({ SUBSTRATE_MEMORY_SCOPE_REGISTRY: registry });
 		expect((await substrate.roomPost("omp", { graph_id: GRAPH, text: "the launch date is secret" })).status).toBe(200);
-		expect(ledger.byAction("room.post")[0]?.payload).toMatchObject({ chars: 25 });
+		expect(ledger.byAction("room.post")[0]?.payload).toMatchObject({ withheld: "registered-scope" });
+		expect(JSON.stringify(ledger.events)).not.toContain("sha256");
 		expect(JSON.stringify(ledger.events)).not.toContain("launch date");
+	});
+
+	test("a later item with no predecessor is a hole too", async () => {
+		const delta = fakeDelta();
+		const { substrate } = make({}, new FakeLedger(), delta);
+		await substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "one" });
+		await substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "two" });
+		for (const thread of delta.byId.values()) if (thread.delivered.length === 2) thread.orphan = true;
+		expect((await substrate.roomRead("muse", { graph_id: GRAPH })).body).toMatchObject({ ok: false, reason: "delta-history-gap" });
+	});
+
+	test("a read that stops waiting appends nothing more, and a later one finishes the note", async () => {
+		const appended: string[] = [];
+		const cutoff = new AbortController();
+		const recorder = new RoomRecorder({
+			recorded: async () => [...appended],
+			append: async (_session, delivery) => {
+				appended.push(delivery.message_id);
+				cutoff.abort();
+				return true;
+			},
+		});
+		const messages = ["a", "b"].map((id) => ({ id, from: "omp", text: id, sent_at: null }));
+		await recorder.record(GRAPH, "th-1", "muse", messages, cutoff.signal);
+		expect(appended).toEqual(["a"]);
+		await recorder.record(GRAPH, "th-1", "muse", messages);
+		expect(appended).toEqual(["a", "b"]);
 	});
 
 	test("a history with a hole in it is an error, never a short answer", async () => {

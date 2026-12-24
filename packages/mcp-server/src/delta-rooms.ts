@@ -311,12 +311,13 @@ function roomMessage(line: Json | undefined, inboxes: ReadonlyMap<string, string
 }
 
 /**
- * Whether a `thread watch` item follows on from what the stream has already given. Delta (0.33.0) names each item's predecessor in `after_id`, so an
- * item without an id, or one naming a predecessor not yet seen, means part of the history is missing. Records the item's id in `seen`.
+ * Whether a `thread watch` item follows on from what the stream has already given. Delta (0.33.0) names each item's predecessor in `after_id` and
+ * only the first item has none, so an item without an id, a later one without a predecessor, or one naming a predecessor not yet seen means part of
+ * the history is missing. Records the item's id in `seen`.
  */
 function follows(item: Json, seen: Set<string>): boolean {
 	if (typeof item.id !== "string" || item.id === "") return false;
-	const whole = typeof item.after_id !== "string" || seen.has(item.after_id);
+	const whole = typeof item.after_id === "string" ? seen.has(item.after_id) : (item.after_id === undefined || item.after_id === null) && seen.size === 0;
 	seen.add(item.id);
 	return whole;
 }
