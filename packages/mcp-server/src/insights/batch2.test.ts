@@ -122,6 +122,8 @@ describe("batch 2 insights", () => {
 		const blind = await answer("worktree-conflict-forecast", { liveSessions: () => ok({ entries: [session("s1", { worktree_path: "/w/x" }), session("s2", { worktree_path: "/w/x" })], conflicts: [] }), worktrees: () => gone("registry-off") });
 		expect(blind.state).toBe("partial");
 		expect(blind.rows[0]).toMatchObject({ overlap: "same-worktree", branches: null, dirty_worktrees: null });
+		const half = await answer("worktree-conflict-forecast", { liveSessions: () => ok({ entries: [session("s1", { worktree_path: "/w/x" }), session("s2", { repo: null, worktree_path: "/w/x" })], conflicts: [] }), worktrees: () => gone("registry-off") });
+		expect(half.rows[0]).toMatchObject({ repo: "o/r", overlap: "same-worktree", sessions: "s1, s2" });
 	});
 
 	test("fleet utilisation joins sessions, presence and events per surface", async () => {

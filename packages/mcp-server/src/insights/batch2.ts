@@ -373,9 +373,14 @@ const worktreeConflictForecast: Insight = {
 		if (sessions === null) return reads.unavailable(columns);
 		const worktrees = reads.take("worktrees", listed);
 		const byPath = new Map((worktrees ?? []).map((worktree) => [worktree.path, worktree]));
+		// A checkout one session names a repository for is that repository for the others in it too, registry or not.
+		const repoByPath = new Map((worktrees ?? []).map((worktree) => [worktree.path, worktree.repo]));
+		for (const entry of sessions.entries) {
+			if (entry.repo !== null && entry.worktree_path !== null && !repoByPath.has(entry.worktree_path)) repoByPath.set(entry.worktree_path, entry.repo);
+		}
 		const touched = new Map<string, { repo: string | null; file: string; entries: typeof sessions.entries }>();
 		for (const entry of sessions.entries) {
-			const repo = entry.repo ?? (entry.worktree_path === null ? null : (byPath.get(entry.worktree_path)?.repo ?? null));
+			const repo = entry.repo ?? (entry.worktree_path === null ? null : (repoByPath.get(entry.worktree_path) ?? null));
 			// A file name means nothing without the checkout or repository it belongs to.
 			const home = repo ?? entry.worktree_path;
 			if (home === null) continue;
