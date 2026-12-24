@@ -1187,7 +1187,7 @@ async function loadSubjectSnapshot(path: string): Promise<SubjectRegistrySnapsho
 		const info = await handle.stat();
 		const ownerOk = info.uid === 0 || info.uid === process.getuid?.();
 		if (!info.isFile() || info.size > SUBJECT_REGISTRY_MAX_BYTES || (info.mode & 0o002) !== 0 || !ownerOk) throw new Error("subject registry snapshot refused");
-		return JSON.parse(await handle.readFile("utf8")) as SubjectRegistrySnapshot;
+		return await Bun.file(handle.fd).json();
 	} finally {
 		await handle.close();
 	}
