@@ -1,0 +1,47 @@
+# substrate-openwiki-ingest.service sandbox drop-in. AN EXAMPLE: the `.example` suffix keeps it out of every `*.conf`
+# reader, and nothing in this repo installs it. See docs/runbooks/vps-hardening.md for the class rationale.
+#
+# sandbox-class: A
+# exposure-ceiling: 5.0
+#
+# Class A: it writes only its state directory (mirror, staged tree, watermark), so the filesystem is read-only and /root
+# is read-only (the bun binary and the git credential are only read). Same directives as the doc-watch sweep drop-in.
+#
+# Verify first (transient unit, nothing installed):
+#   systemd-run --pipe --wait --collect \
+#     -p ProtectSystem=strict \
+#     -p ProtectHome=read-only \
+#     -p ProtectKernelModules=true \
+#     -p ProtectKernelLogs=true \
+#     -p ProtectClock=true \
+#     -p ProtectHostname=true \
+#     -p LockPersonality=true \
+#     -p RestrictRealtime=true \
+#     -p RestrictSUIDSGID=true \
+#     -p RestrictNamespaces=true \
+#     -p SystemCallArchitectures=native \
+#     -p 'CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE' \
+#     -p StateDirectory=u5-sandbox-test \
+#     /bin/sh -c '! test -w /root && test -w /var/lib/u5-sandbox-test'
+# Then remove the throwaway directory: rm -rf /var/lib/u5-sandbox-test
+#
+# Install:
+#   install -d -m 0755 /etc/systemd/system/substrate-openwiki-ingest.service.d
+#   install -m 0644 infra/vps/substrate-openwiki-ingest.service.d/30-sandbox.conf.example \
+#     /etc/systemd/system/substrate-openwiki-ingest.service.d/30-sandbox.conf
+#   systemctl daemon-reload
+# Rollback: remove that file and `systemctl daemon-reload`.
+
+[Service]
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
