@@ -4,7 +4,7 @@
  * fixture; the assertions check header presence and the `Bearer ` scheme only.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -111,20 +111,6 @@ describe("substrate proxy", () => {
 		try {
 			const path = join(dir, "proxy-key");
 			const key = loadProxyKey(path);
-			expect(loadProxyKey(path)).toBe(key);
-			expect(statSync(path).mode & 0o777).toBe(0o600);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	test("an unusable stored key is regenerated once and then stable", () => {
-		const dir = mkdtempSync(join(tmpdir(), "proxy-key-"));
-		try {
-			const path = join(dir, "proxy-key");
-			writeFileSync(path, "truncated", { mode: 0o600 });
-			const key = loadProxyKey(path);
-			expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
 			expect(loadProxyKey(path)).toBe(key);
 			expect(statSync(path).mode & 0o777).toBe(0o600);
 		} finally {

@@ -106,18 +106,8 @@ export function holdReason(record: Pick<TaskRecord, "phase_history">): string | 
 function transition(record: TaskRecord, event: PhaseEvent): boolean {
 	const node = createPhaseNode({ nodeId: record.node_id, title: record.identifier, owner: "substrate-host" });
 	if (!node.send({ type: "ACTIVATE", at: record.opened_at })) return false;
-	// Replay the stored history faithfully (event, timestamp, hold reason) so the node is in
-	// the true state — e.g. held -> RESUME -> active — before the new event is applied; only
-	// the new event's transition is appended.
-	for (const entry of record.phase_history ?? []) {
-		const replayed: PhaseEvent | null =
-			entry.event === "HOLD"
-				? { type: "HOLD", at: entry.at, reason: entry.note ?? "held" }
-				: entry.event === "RESUME"
-					? { type: "RESUME", at: entry.at }
-					: null;
-		if (replayed === null || !node.send(replayed)) return false;
-	}
+	const held = holdReason(record);
+	if (held !== null && !node.send({ type: "HOLD", at: event.at, reason: held })) return false;
 	const next = node.send(event);
 	if (!next) return false;
 	record.phase_history = [...(record.phase_history ?? []), next];
@@ -1080,14 +1070,6 @@ export class TaskService {
 	private async hold(graphId: string, nodeId: string, reason: string): Promise<void> {
 		let held = false;
 		this.update(graphId, nodeId, (r) => {
-			if (holdReason(r) !== null) {
-				// Already held: a second HOLD is refused by the machine. Settle the record
-				// fields without appending history so the next boot does not retry it.
-				held = true;
-				r.turn_in_flight = false;
-				r.exit_code = 1;
-				return;
-			}
 			if (!transition(r, { type: "HOLD", at: this.now().toISOString(), reason })) return;
 			held = true;
 			r.turn_in_flight = false;
@@ -1117,7 +1099,7 @@ export class TaskService {
 		const key = `${graphId}/${nodeId}`;
 		const record = this.deps.store.get(graphId, nodeId);
 		if (!record) return { status: 404, body: { error: `no task ${key}` } };
-		if (holdReason(record) === null || record.last_stop_reason === "killed" || record.turn_in_flight || record.exit_code === 0) {
+		if (holdReason(record) === null || record.last_stop_reason === "killed" || record.turn_in_flight || record.exit_code === 0 || (record.exit_code !== null && record.last_stop_reason !== null)) {
 			return { status: 409, body: { error: `task ${key} is not held` } };
 		}
 		if (this.staleMcpUrl(record)) return { status: 409, body: { error: `task ${key} was opened before the substrate proxy key; drain and reopen it` } };

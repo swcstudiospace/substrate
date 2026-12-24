@@ -423,14 +423,12 @@ class SessionRegistry:
             issue_id, graph_id, node_id = record["issue_id"], record["graph_id"], record["node_id"]
             if key in live_keys or issue_id in self._sessions:
                 continue
-            # Gate on next_probe_at presence, held or not: the capacity branch below sets it
-            # without `held`, and after a restart the held-only gate would tight-loop probes.
-            next_probe_at = self._vm_next_probe.get(key)
-            if next_probe_at is not None and now < next_probe_at:
-                continue
-            if "held" not in record and len(self._sessions) >= self.max_sessions:
+            if "held" in record:
+                if now < self._vm_next_probe.get(key, now):
+                    continue
+                # Held records take no slot: probe even at capacity; conversion below checks slots.
+            elif len(self._sessions) >= self.max_sessions:
                 return
-            # Held records take no slot: probe even at capacity; conversion below checks slots.
             try:
                 status = self._host.status(graph_id, node_id)
             except HostRefused:

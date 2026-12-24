@@ -6,7 +6,7 @@
 // Callers present a key in the path, `/mcp/<key>`, that only the VM is seeded with; the key is kept
 // in a root-only file so a session restored after a host restart still reaches the proxy.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type IncomingMessage, type Server, type ServerResponse, createServer, request as httpRequest } from "node:http";
 import { isListenerHost } from "./loopback.ts";
@@ -25,69 +25,37 @@ function fsyncDir(dir: string): void {
 	try { const fd = openSync(dir, "r"); try { fsyncSync(fd); } finally { closeSync(fd); } } catch { /* best-effort */ }
 }
 
-function readValidProxyKey(path: string): string | undefined {
+/** The proxy key in `path`, created (32 random bytes, mode 0600) when absent, symlinked, wrong-mode, or unusable. */
+export function loadProxyKey(path: string): string {
 	try {
 		const info = lstatSync(path);
 		if (info.isFile() && !info.isSymbolicLink() && (info.mode & 0o077) === 0) {
 			const stored = readFileSync(path, "utf8").trim();
 			if (PROXY_KEY_RE.test(stored)) return stored;
 		}
-	} catch { /* absent or unreadable */ }
-	return undefined;
-}
-
-/** The proxy key in `path`, created (32 random bytes, mode 0600) when absent, symlinked, wrong-mode, or unusable. */
-export function loadProxyKey(path: string): string {
-	// Serialize regeneration across host processes with a mkdir lock (atomic), so two
-	// processes cannot each rename a different key and leave the other serving a
-	// superseded one; the re-read after acquiring the lock (and again after rename)
-	// adopts the winning key. A lock older than 30 s is stale (its holder died).
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	const lockPath = `${path}.lock`;
-	let acquired = false;
-	const deadline = Date.now() + 10_000;
-	while (!acquired) {
+	} catch { /* absent or unreadable: regenerate below */ }
+	const key = randomBytes(32).toString("base64url");
+	for (let attempt = 0; attempt < 5; attempt++) {
+		const temporary = join(dirname(path), `.${path.split("/").at(-1)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+		let fd: number;
 		try {
-			mkdirSync(lockPath, { mode: 0o700 });
-			acquired = true;
+			fd = openSync(temporary, "wx", 0o600);
 		} catch (cause) {
-			if ((cause as { code?: unknown }).code !== "EEXIST") throw cause;
-			try {
-				if (Date.now() - statSync(lockPath).mtimeMs > 30_000) rmSync(lockPath, { recursive: true, force: true });
-			} catch { /* lock vanished: retry */ }
-			if (Date.now() > deadline) break;
-			try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); } catch { /* spin */ }
+			if ((cause as { code?: unknown }).code === "EEXIST") continue;
+			throw cause;
 		}
+		try {
+			fchmodSync(fd, 0o600);
+			writeSync(fd, key);
+			fsyncSync(fd);
+		} finally { closeSync(fd); }
+		try {
+			renameSync(temporary, path);
+		} catch (cause) { rmSync(temporary, { force: true }); throw cause; }
+		fsyncDir(dirname(path));
+		return key;
 	}
-	try {
-		const existing = readValidProxyKey(path);
-		if (existing !== undefined) return existing;
-		const key = randomBytes(32).toString("base64url");
-		for (let attempt = 0; attempt < 5; attempt++) {
-			const temporary = join(dirname(path), `.${path.split("/").at(-1)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
-			let fd: number;
-			try {
-				fd = openSync(temporary, "wx", 0o600);
-			} catch (cause) {
-				if ((cause as { code?: unknown }).code === "EEXIST") continue;
-				throw cause;
-			}
-			try {
-				fchmodSync(fd, 0o600);
-				writeSync(fd, key);
-				fsyncSync(fd);
-			} finally { closeSync(fd); }
-			try {
-				renameSync(temporary, path);
-			} catch (cause) { rmSync(temporary, { force: true }); throw cause; }
-			fsyncDir(dirname(path));
-			// Adopt the winning key if another writer replaced ours in the meantime.
-			return readValidProxyKey(path) ?? key;
-		}
-		throw new Error("could not create a unique proxy key temp file");
-	} finally {
-		if (acquired) rmSync(lockPath, { recursive: true, force: true });
-	}
+	throw new Error("could not create a unique proxy key temp file");
 }
 
 /** Same bound as mcp-proxy.ts: one MCP message is never near it. */

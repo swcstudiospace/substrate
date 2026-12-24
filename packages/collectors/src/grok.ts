@@ -15,7 +15,7 @@
  * overrides that when the history is actually wanted.
  */
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { decodeSessionCwd, mapGrokEvent, type GrokEvent } from "./grok-map.ts";
 import { COUNTERS_KEY, countOutcome, drainEventSpool, emptyCounters, postEvent, type EmitCounters } from "./emit.ts";
@@ -107,20 +107,10 @@ function findSessionLogs(): SessionLog[] {
 
 /** The bytes of `path` from byte `from`, at most `length` of them. Offsets count bytes, never characters. */
 function readTail(path: string, from: number, length: number): Buffer {
+	const buffer = Buffer.allocUnsafe(length);
 	const fd = openSync(path, "r");
 	try {
-		// Size from the opened fd, not an earlier stat: a concurrent append is included and a
-		// truncation caps the read, so neither silently skips bytes.
-		const available = Math.max(0, fstatSync(fd).size - from);
-		const wanted = Math.min(length, available);
-		const buffer = Buffer.allocUnsafe(wanted);
-		let read = 0;
-		while (read < wanted) {
-			const n = readSync(fd, buffer, read, wanted - read, from + read);
-			if (n === 0) break;
-			read += n;
-		}
-		return buffer.subarray(0, read);
+		return buffer.subarray(0, readSync(fd, buffer, 0, length, from));
 	} finally {
 		closeSync(fd);
 	}
@@ -224,7 +214,7 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 			let prev: Buffer;
 			try { prev = readTail(log.path, from - 1, 1); } catch { continue; }
 			if (prev.length === 1 && prev[0] !== 10) {
-				const rest = (() => { try { return readTail(log.path, from, Infinity); } catch { return null; } })();
+				const rest = (() => { try { return readTail(log.path, from, size - from); } catch { return null; } })();
 				if (rest === null) continue;
 				const nl = rest.indexOf(10);
 				if (nl === -1) continue;
@@ -234,7 +224,7 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 		}
 		let tail: Buffer;
 		try {
-			tail = readTail(log.path, from, Infinity);
+			tail = readTail(log.path, from, size - from);
 		} catch {
 			continue;
 		}

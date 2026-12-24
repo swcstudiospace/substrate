@@ -754,37 +754,6 @@ describe("TaskService.resumeInterrupted", () => {
 		await later.settlePrompt("end_turn");
 	});
 
-	test("a record already held is not held again: no second HOLD, and its fields settle", async () => {
-		const store = new MemoryTaskStore();
-		store.save(taskRecord({
-			resumes: MAX_BOOT_RESUMES,
-			phase_history: [{ from: "active", to: "held", event: "HOLD", at: "2026-09-25T12:00:00.000Z", note: "already held", origin: "active" }],
-		}));
-		const boot = harness({ store });
-		expect(await boot.service.resumeInterrupted()).toBe(0);
-		expect(boot.prompts).toHaveLength(0);
-		const held = store.get(GID, NID) as TaskRecord;
-		expect(held.phase_history).toHaveLength(1);
-		expect(holdReason(held)).toBe("already held");
-		expect(held).toMatchObject({ turn_in_flight: false, exit_code: 1 });
-	});
-
-	test("an explicit resume works for a held task whose last_stop_reason is still set, replaying HOLD then RESUME", async () => {
-		const store = new MemoryTaskStore();
-		store.save(taskRecord({
-			turn_in_flight: false,
-			exit_code: 1,
-			last_stop_reason: "end_turn",
-			released: true,
-			phase_history: [{ from: "active", to: "held", event: "HOLD", at: "2026-09-25T12:00:00.000Z", note: "held earlier", origin: "active" }],
-		}));
-		const h = harness({ store });
-		expect((await h.service.resume(GID, NID)).status).toBe(202);
-		expect(store.get(GID, NID)?.phase_history?.map((t) => t.event)).toEqual(["HOLD", "RESUME"]);
-		expect(holdReason(store.get(GID, NID) as TaskRecord)).toBeNull();
-		await h.settlePrompt("end_turn");
-	});
-
 	test("a held task stays held when the re-claim is refused", async () => {
 		const store = new MemoryTaskStore();
 		store.save(taskRecord({ resumes: MAX_BOOT_RESUMES }));

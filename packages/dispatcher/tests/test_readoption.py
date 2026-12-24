@@ -34,7 +34,6 @@ class HostWorld:
         self.tasks: dict[tuple[str, str], int | None] = {}
         self.down = False
         self.posts = 0
-        self.gets = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -45,7 +44,6 @@ class HostWorld:
             self.tasks[(body["graph_id"], body["node_id"])] = None
             return httpx.Response(202, json={"graph_id": body["graph_id"], "node_id": body["node_id"], "exit_code": None})
         if request.method == "GET" and request.url.path.startswith("/tasks/"):
-            self.gets += 1
             _, _, graph_id, node_id = request.url.path.split("/")
             if (graph_id, node_id) not in self.tasks:
                 return httpx.Response(404, json={"error": "no such task"})
@@ -245,26 +243,6 @@ def test_an_unreachable_host_holds_the_record_after_sixty_failed_attempts_and_re
     assert second.get("i-1") is None  # not probed again yet
     second.readopt(now=1000.0 + HELD_PROBE_INTERVAL_S)
     assert isinstance(second.get("i-1").proc, RemoteTask) and second.capacity_left() == 1
-
-
-def test_a_nonheld_record_with_next_probe_at_waits_for_it_before_probing(tmp_path, env_file):
-    state, world, lines = tmp_path / "state", HostWorld(), []
-    linear = FakeLinear([cand(identifier="SWC-9", surface="claude-code")])
-    first = registry_for(state, world, lines)
-    launch_vm(first, world, linear, ReapMcp(default=dict(FOUND)), env_file, lines)
-    started = first.get("i-1").started_at
-    # Simulate the at-capacity branch having persisted next_probe_at without `held`.
-    path = state / "vm_tasks.json"
-    records = json.loads(path.read_text())
-    next((records.values()))["next_probe_at"] = started + 10_000.0
-    path.write_text(json.dumps(records))
-
-    second = registry_for(state, world, lines)
-    world.gets = 0
-    second.readopt(now=started + 10.0)
-    assert second.get("i-1") is None and world.gets == 0
-    second.readopt(now=started + 10_001.0)
-    assert isinstance(second.get("i-1").proc, RemoteTask) and world.gets == 1
 
 
 def test_readoption_never_exceeds_max_sessions_and_the_rest_stay_recorded(tmp_path, env_file):
