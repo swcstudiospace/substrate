@@ -123,9 +123,11 @@ export type TaskRecord = {
 };
 
 export function phaseOf(record: TaskRecord): TaskPhase {
-	// Landed needs evidence: a stored phase alone (legacy/bypassed write) never lands,
-	// or persist()/drainOutbox would emit a passed transition citing the literal 'landed'.
 	if (record.landed_evidence) return "landed";
+	// A stored terminal phase is never downgraded on load/reconcile: `landed` without
+	// (yet) evidence stays landed instead of lapsing to proposed/active/held, which
+	// would make a completed task reproposable.
+	if (record.phase === "landed") return "landed";
 	// Held is an explicit state (a hold_reason stamped by the path that ended the turn),
 	// never inferred from `!turn_in_flight`: a freshly proposed record before its first
 	// prompt, or one merely mid-launch, must not read held.
@@ -133,7 +135,7 @@ export function phaseOf(record: TaskRecord): TaskPhase {
 	if (record.turn_in_flight) return record.pending_approvals.length > 0 ? "gated" : "active";
 	// No turn in flight and no hold: a finished legacy record (no phase, no evidence)
 	// keeps no held semantics — fall back to its stored phase, else proposed.
-	return record.phase && record.phase !== "landed" ? record.phase : "proposed";
+	return record.phase ?? "proposed";
 }
 
 /** model: the sync host function; model_mcp: in-VM ultrathink-sync verified read-only; host: the turn-settle backstop. */
@@ -721,22 +723,14 @@ export class TaskService {
 		// An attempt-scoped release from a superseded turn must not touch the new attempt.
 		if (attempt !== undefined && (record?.attempt ?? 1) !== attempt) return;
 		if (record?.released) return;
-		const sessionId = record?.session_id ?? nodeId;
-		// Claim synchronously before the release await: persist released:true first, so a
-		// concurrent second call (copy- or live-reference store alike) sees it and no-ops
-		// instead of double-releasing, and status/resume never read a stale released:false.
-		if (record) {
-			try {
-				this.update(graphId, nodeId, (r) => {
-					if (attempt === undefined || (r.attempt ?? 1) === attempt) r.released = true;
-				});
-			} catch (cause) {
-				this.log(`[substrate-host] release ${key} persist failed: ${String(cause)}`);
-			}
-		}
 		await this.deps.substrate
-			.graphRelease(graphId, nodeId, HOST_SURFACE, sessionId)
+			.graphRelease(graphId, nodeId, HOST_SURFACE, record?.session_id ?? nodeId)
 			.catch((cause: unknown) => this.log(`[substrate-host] release ${key} failed: ${String(cause)}`));
+		if (record) {
+			this.update(graphId, nodeId, (r) => {
+				r.released = true;
+			});
+		}
 	}
 
 	/** Arm the heartbeat tick for a running turn; an armed tick is replaced, never doubled. */
@@ -918,12 +912,6 @@ export class TaskService {
 				// completed by another attempt/session). Without its own lease file the
 				// evidence is not this task's, so leave it held instead of landing it.
 				const freshBound = this.deps.store.get(graphId, nodeId);
-				// A concurrent settle may have landed the task during the lookup await
-				// (hold_reason cleared): report the landing, not a misleading not-bound 409.
-				if (freshBound && (freshBound.attempt ?? 1) === (record.attempt ?? 1) && freshBound.landed_evidence) {
-					await this.flushTransitions(graphId, nodeId);
-					return { status: 409, body: { error: "the graph node is already completed; the task has landed" } };
-				}
 				// Bound by attempt+hold generation, and by a live lease OR a legitimate release
 				// (complete()/releaseOnce set released and a lease store may evict on release):
 				// a completed held task must still land, not stay held forever for a missing file.
@@ -980,14 +968,9 @@ export class TaskService {
 		if (!claim.claimed) return { status: 409, body: { error: claim.reason ?? "claim refused" } };
 		// A held record already reads as released, so a claim taken for a repropose that fails before the new
 		// record is saved is released directly.
+		let saved = false;
 		let promptStarted = false;
 		let claimReleased = false;
-		// Key off store state, not a local flag set after persist(): a save that lands in
-		// the store but throws on return still leaves the new attempt unreadably saved.
-		const savedInStore = (): boolean => {
-			const c = this.deps.store.get(gid, nid);
-			return !!c && (c.attempt ?? 1) === attempt;
-		};
 		const abandonClaim = async (): Promise<void> => {
 			if (claimReleased) return;
 			claimReleased = true;
@@ -996,7 +979,7 @@ export class TaskService {
 			// Saved (the new record reads released:false) and unsaved-fresh go through releaseOnce scoped
 			// to this attempt, so a stale released flag can never skip releasing the new claim; only an
 			// unsaved repropose (the held record still reads released:true) releases directly, once.
-			if (!previous || savedInStore()) return this.releaseOnce(gid, nid, attempt);
+			if (!previous || saved) return this.releaseOnce(gid, nid, attempt);
 			await this.deps.substrate
 				.graphRelease(gid, nid, HOST_SURFACE, nid)
 				.catch((cause: unknown) => this.log(`[substrate-host] release ${gid}/${nid} failed: ${String(cause)}`));
@@ -1108,6 +1091,7 @@ export class TaskService {
 			};
 			if (previous) this.queueTransition(record, "held", "proposed", "reproposed");
 			this.persist(record);
+			saved = true;
 
 			await this.deps.ensureModelRoute(handle, gid);
 			this.startPrompt(handle, record, prompt, `${keyPrefix(record)}:1`);
@@ -1130,7 +1114,7 @@ export class TaskService {
 				const current = this.deps.store.get(gid, nid) as TaskRecord;
 				return { status: 202, body: { ...current, phase: phaseOf(current), exit_code: pollCode(current), state: "unknown", latest_sequence: null, history_events: null } };
 			}
-			if (savedInStore()) {
+			if (saved) {
 				// The task exists but was never (fully) prompted: record the outcome, or it would read as running forever.
 				this.clearHeartbeat(gid, nid);
 				// Cancel/unload any prompt started before the throw (like the repropose prior-turn
@@ -1153,17 +1137,13 @@ export class TaskService {
 						if (this.turns.get(key) === started) this.turns.delete(key);
 					}
 				}
-				try {
-					this.update(gid, nid, (r) => {
-						r.turn_in_flight = false;
-						r.last_error = String(cause);
-						r.exit_code = 1;
-						if (r.landed_evidence) r.hold_reason = null;
-						else r.hold_reason = `launch failed: ${String(cause)}`;
-					});
-				} catch (updateCause) {
-					this.log(`[substrate-host] launch failure ${gid}/${nid} hold persist failed: ${String(updateCause)}`);
-				}
+				this.update(gid, nid, (r) => {
+					r.turn_in_flight = false;
+					r.last_error = String(cause);
+					r.exit_code = 1;
+					if (r.landed_evidence) r.hold_reason = null;
+					else r.hold_reason = `launch failed: ${String(cause)}`;
+				});
 			}
 			await abandonClaim();
 			this.log(`[substrate-host] open ${gid}/${nid} failed after claim: ${String(cause)}`);
@@ -1454,8 +1434,7 @@ export class TaskService {
 				return pending.to !== "landed" && successor !== undefined && (firstLanded < 0 || firstLanded < index) && coalesceSafe(pending.from, successor.to) && chainReaches(index);
 			});
 			if (dropIndex < 0) {
-				// Log once at the crossing, not on every persist while over the soft cap.
-				if (outbox.length === OUTBOX_MAX + 1) this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: retaining terminal transition seq ${record.transition_seq} and its predecessors; ${outbox.length} queued until the ledger drains`);
+				this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: retaining terminal transition seq ${record.transition_seq} and its predecessors; ${outbox.length} queued until the ledger drains`);
 				return;
 			}
 			const dropped = outbox.splice(dropIndex, 1)[0];
@@ -1511,15 +1490,6 @@ export class TaskService {
 	private async drainOutbox(graphId: string, nodeId: string): Promise<void> {
 		if (!this.deps.substrate.call) return;
 		for (const item of [...(this.deps.store.get(graphId, nodeId)?.outbox ?? [])]) {
-			// A landed item queued without real evidence (stored-phase plant) must never
-			// emit passed: drop it queued-only instead of citing the literal 'landed'.
-			if (item.to === "landed" && (!item.reason || item.reason === "landed")) {
-				const current = this.deps.store.get(graphId, nodeId);
-				if (!current) return;
-				current.outbox = (current.outbox ?? []).filter((pending) => pending.seq !== item.seq);
-				this.deps.store.save(current);
-				continue;
-			}
 			const base = { kind: "note", graph_id: graphId, node_id: nodeId, session_id: nodeId };
 			const evidence: string[] = [];
 			if (item.to === "landed") {
@@ -1592,12 +1562,9 @@ export class TaskService {
 		return { id: reply.id, stored: reply.stored === true || deduped };
 	}
 
-	/** events_emit for a transition: throws unless stored/deduped, like the receipt path —
-	 * accepting a buffered transition would drop it from the outbox unstored and lose it. */
+	/** events_emit; returns the event id, and throws unless the ledger stored or buffered it. */
 	private async emit(event: Record<string, unknown>): Promise<string> {
-		const emitted = await this.emitEvent(event);
-		if (!emitted.stored) throw new Error(`transition ${emitted.id} buffered, not stored; will retry`);
-		return emitted.id;
+		return (await this.emitEvent(event)).id;
 	}
 
 	update(graphId: string, nodeId: string, change: (record: TaskRecord) => void): TaskRecord | null {
