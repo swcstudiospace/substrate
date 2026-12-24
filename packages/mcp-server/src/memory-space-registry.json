@@ -227,6 +227,86 @@
       "space": "sub-substrate"
     },
     {
+      "surface": "guest-01",
+      "bank": "sub-guest-01",
+      "space": "sub-guest-01"
+    },
+    {
+      "surface": "guest-02",
+      "bank": "sub-guest-02",
+      "space": "sub-guest-02"
+    },
+    {
+      "surface": "guest-03",
+      "bank": "sub-guest-03",
+      "space": "sub-guest-03"
+    },
+    {
+      "surface": "guest-04",
+      "bank": "sub-guest-04",
+      "space": "sub-guest-04"
+    },
+    {
+      "surface": "guest-05",
+      "bank": "sub-guest-05",
+      "space": "sub-guest-05"
+    },
+    {
+      "surface": "guest-06",
+      "bank": "sub-guest-06",
+      "space": "sub-guest-06"
+    },
+    {
+      "surface": "guest-07",
+      "bank": "sub-guest-07",
+      "space": "sub-guest-07"
+    },
+    {
+      "surface": "guest-08",
+      "bank": "sub-guest-08",
+      "space": "sub-guest-08"
+    },
+    {
+      "surface": "guest-09",
+      "bank": "sub-guest-09",
+      "space": "sub-guest-09"
+    },
+    {
+      "surface": "guest-10",
+      "bank": "sub-guest-10",
+      "space": "sub-guest-10"
+    },
+    {
+      "surface": "guest-11",
+      "bank": "sub-guest-11",
+      "space": "sub-guest-11"
+    },
+    {
+      "surface": "guest-12",
+      "bank": "sub-guest-12",
+      "space": "sub-guest-12"
+    },
+    {
+      "surface": "guest-13",
+      "bank": "sub-guest-13",
+      "space": "sub-guest-13"
+    },
+    {
+      "surface": "guest-14",
+      "bank": "sub-guest-14",
+      "space": "sub-guest-14"
+    },
+    {
+      "surface": "guest-15",
+      "bank": "sub-guest-15",
+      "space": "sub-guest-15"
+    },
+    {
+      "surface": "guest-16",
+      "bank": "sub-guest-16",
+      "space": "sub-guest-16"
+    },
+    {
       "surface": "shared",
       "bank": null,
       "space": "sub-shared"

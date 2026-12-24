@@ -26,6 +26,8 @@ export const HUDDLE_CLOSED_ACTION = "huddle.closed";
 
 export const HUDDLE_MINUTES_DEFAULT = 30;
 export const HUDDLE_MINUTES_MAX = 240;
+/** A guest's huddle takes a task's only slot on a graph of ours, so it may hold it for less. */
+export const HUDDLE_GUEST_MINUTES_MAX = 30;
 export const HUDDLE_TURNS_DEFAULT = 12;
 export const HUDDLE_TURNS_MAX = 40;
 /** The most of a question, turn or summary: a room message less the line the service puts above it. */
