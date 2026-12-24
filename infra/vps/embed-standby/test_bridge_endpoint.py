@@ -108,6 +108,9 @@ class _RecordingStore:
         self.records.pop(key, None)
         self.writes.append(("drop", False))
 
+    def note(self, what, dispatch_id):
+        pass
+
     def load(self):
         return [dict(record) for record in self.records.values()]
 
@@ -1680,6 +1683,18 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertEqual(store.records, {})
         self.assertEqual(sorted((e["payload"]["dispatch_id"], e["payload"]["action"]) for e in events),
                          [("d-new", "complete"), ("d-new", "dispatch"), ("d-old", "complete")])
+
+    def test_an_unsent_dispatch_past_its_age_is_dropped_instead_of_waiting_for_a_bridge(self):
+        record = {"v": 1, "state": "pending", "key": "k-stale", "correlation_id": "c", "arguments": {"prompt": "old"},
+                  "at": time.time() - standby._REPLAY_MAX_AGE_S - 1}
+        store = _RecordingStore([record])
+        self._with_lifecycle(store)
+        replay = threading.Thread(target=standby._replay_dispatch, args=(record,), daemon=True)
+        replay.start()
+        replay.join(timeout=5)  # no bridge is connected: it must give up, not wait
+        self.assertFalse(replay.is_alive())
+        self.assertTrue(standby._LIFECYCLE.drain())
+        self.assertEqual(store.records, {})
 
     def test_a_replay_muse_already_had_is_not_offered_now_or_after_another_restart(self):
         # The pending record may be a copy, or its accepted write may have failed after a driver had the prompt.

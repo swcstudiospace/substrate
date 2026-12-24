@@ -6,7 +6,8 @@ linger on the broker. Events are sent on a second thread with a bounded queue: a
 cleanup. Both halves are off unless configured:
 
 - ``BRIDGE_NATS_URL_FILE``: a file holding ``nats://[token@]127.0.0.1:port``; the durable dispatch queue, whose records
-  are sealed with the bridge token.
+  are sealed with the bridge token. ``BRIDGE_CLAIMS_FILE`` is the local note of claimed and finished dispatches
+  (default: the URL file's path plus ``.claims``).
 - ``BRIDGE_SUBSTRATE_URL`` with ``BRIDGE_SUBSTRATE_TOKEN_FILE``: each step is recorded as a Substrate event under the
   ``substrate`` surface (runtime ``session-provider``), so it reaches JetStream and Databend with every other event.
 
@@ -41,9 +42,13 @@ def _log(message: str) -> None:
     print(f"session provider: {message}", flush=True)
 
 
+# Everything else, control characters and spaces included, so no id or label can pass for more of a summary.
+_UNSAFE_IN_LABEL = re.compile(r"[^A-Za-z0-9._:@/+-]")
+
+
 def _clean(value, limit: int = 64) -> str:
-    """A caller- or peer-supplied id or label, safe to put in a ledger summary."""
-    return re.sub(r"[^A-Za-z0-9._:@/+-]", "_", str(value))[:limit]
+    """A caller- or peer-supplied id or label, safe to put in a ledger summary or session id."""
+    return _UNSAFE_IN_LABEL.sub("_", str(value))[:limit]
 
 
 def event_for(action: str, dispatch_id: str, record: dict) -> dict:
@@ -69,6 +74,9 @@ def event_for(action: str, dispatch_id: str, record: dict) -> dict:
 
 
 class SubstrateEmitter:
+    """Posts events with the surface token. Plain http:// is for loopback only, and trusts whoever holds that port
+    on this host; use https:// where other local users or processes are not trusted."""
+
     def __init__(self, url: str, token: str, timeout_s: float = 5.0) -> None:
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -103,7 +111,8 @@ class Lifecycle:
             threading.Thread(target=self._run, args=(work,), daemon=True).start()
 
     def pending(self, key: str, correlation_id: str, arguments: dict) -> None:
-        """Write-ahead, called before a dispatch is sent: returns once it is stored (or storing failed). Never raises."""
+        """Write-ahead, called before a dispatch is sent: returns once it is stored, or storing failed or outlasted
+        ``_STORE_WAIT_S``, each of which is logged and lets the dispatch go on. Never raises."""
         if self.store is not None:
             self._steps.put((self._pending, (key, correlation_id, arguments)))
             self.flush()
@@ -112,7 +121,18 @@ class Lifecycle:
         self._steps.put((self._accepted, (dispatch_id, sent)))
 
     def claimed(self, dispatch_id: str) -> None:
+        """A driver took the handoff. Noted locally before this returns, so a restart does not offer it again even if
+        the broker never takes the claimed record. Never raises."""
+        self._note("claimed", dispatch_id)
         self._steps.put((self._claimed, (dispatch_id,)))
+
+    def _note(self, what: str, dispatch_id: str) -> None:
+        if self.store is None:
+            return
+        try:
+            self.store.note(what, dispatch_id)
+        except OSError as error:
+            _log(f"could not note a {what} dispatch locally ({type(error).__name__})")
 
     def finished(self, dispatch_id: str, status: str) -> None:
         self._steps.put((self._finished, (dispatch_id, status)))
@@ -123,7 +143,8 @@ class Lifecycle:
         self._steps.put((self._abandoned, (key,)))
 
     def flush(self, timeout_s: float = _STORE_WAIT_S) -> bool:
-        """Wait until every step reported so far has been stored; a slow store is logged and not waited for."""
+        """Wait until every step reported so far has been tried; a slow store is logged and not waited for. A write
+        the broker did not take stays owed: True does not say the broker has it."""
         done = threading.Event()
         self._steps.put((done.set, ()))
         if done.wait(timeout_s):
@@ -215,6 +236,7 @@ class Lifecycle:
             record["arguments"] = arguments
         self._records[dispatch_id] = record
         self._store(record["key"], record)
+        # A retry is not a new step. (A retry of an ended dispatch does not get here: standby abandons it instead.)
         if known is None:
             self._record_event("dispatch", dispatch_id, record)
 
@@ -230,6 +252,7 @@ class Lifecycle:
         record = self._records.pop(dispatch_id, None)
         if record is None:
             return
+        self._note("done", dispatch_id)  # before the drop: one the broker refuses must not bring the dispatch back
         self._store(record["key"], None)
         self._record_event(_TERMINAL_ACTIONS.get(status, "fail"), dispatch_id, record)
 
@@ -240,13 +263,17 @@ class Lifecycle:
     def _record_event(self, action: str, dispatch_id: str, record: dict) -> None:
         if self._emit is None:
             return
+        event = event_for(action, dispatch_id, record)
         try:
-            self._events.put_nowait((self._send_event, (event_for(action, dispatch_id, record),)))
+            self._events.put_nowait((self._send_event, (event,)))
         except queue.Full:
-            _log(f"too many events waiting; a {action} event was dropped")
+            self._unsent(event, "too many events waiting")
+
+    def _unsent(self, event: dict, why: str) -> None:
+        """The log keeps what Substrate will not get, whole (ids and labels only), so no step goes untraced."""
+        _log(f"a {event['payload']['action']} event was not recorded ({why}): {json.dumps(event)}")
 
     def _send_event(self, event: dict) -> None:
-        action = event["payload"]["action"]
         for attempt in range(1, _EVENT_ATTEMPTS + 1):
             try:
                 self._emit(event)
@@ -254,13 +281,16 @@ class Lifecycle:
             except urllib.error.HTTPError as error:
                 error.close()
                 if error.code < 500:
-                    _log(f"Substrate refused a {action} event: HTTP {error.code}")
+                    self._unsent(event, f"Substrate refused it: HTTP {error.code}")
                     return
             except (OSError, http.client.HTTPException):  # unreachable, or an answer that is not HTTP
                 pass
+            except Exception as error:  # not something a retry mends
+                self._unsent(event, type(error).__name__)
+                return
             if attempt < _EVENT_ATTEMPTS:
                 time.sleep(_RETRY_DELAY_S * attempt)
-        _log(f"Substrate did not record a {action} event after {_EVENT_ATTEMPTS} attempts")
+        self._unsent(event, f"{_EVENT_ATTEMPTS} attempts failed")
 
 
 def from_env(secret: str, env=None) -> "Lifecycle | None":
@@ -270,7 +300,8 @@ def from_env(secret: str, env=None) -> "Lifecycle | None":
     nats_file = env.get("BRIDGE_NATS_URL_FILE", "").strip()
     if nats_file:
         with open(nats_file, encoding="utf-8") as handle:
-            store = DispatchStore(NatsClient(handle.read()), secret)
+            notes = env.get("BRIDGE_CLAIMS_FILE", "").strip() or f"{nats_file}.claims"
+            store = DispatchStore(NatsClient(handle.read()), secret, notes)
     url = env.get("BRIDGE_SUBSTRATE_URL", "").strip()
     token_file = env.get("BRIDGE_SUBSTRATE_TOKEN_FILE", "").strip()
     if url or token_file:

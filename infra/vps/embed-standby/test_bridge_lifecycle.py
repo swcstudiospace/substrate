@@ -3,11 +3,14 @@
 The broker test runs only when SUBSTRATE_TEST_NATS_URL names a JetStream broker; it is skipped otherwise.
 """
 import base64
+import contextlib
 import http.client
+import io
 import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,6 +34,9 @@ class _Store:
 
     def drop(self, key):
         self.records.pop(key, None)
+
+    def note(self, what, dispatch_id):
+        pass
 
     def load(self):
         return list(self.records.values())
@@ -175,10 +181,68 @@ class _FakeBroker:
         return json.dumps({"stream": bridge_store.STREAM, "seq": self.seq}).encode()
 
 
+def _notes_file(case):
+    folder = tempfile.TemporaryDirectory()
+    case.addCleanup(folder.cleanup)
+    return os.path.join(folder.name, "claims")
+
+
 class SealedStoreTest(unittest.TestCase):
     def setUp(self):
         self.broker = _FakeBroker()
-        self.store = bridge_store.DispatchStore(self.broker, "bridge-token")
+        self.notes = _notes_file(self)
+        self.store = bridge_store.DispatchStore(self.broker, "bridge-token", self.notes)
+
+    def _accepted(self):
+        lifecycle = bridge_lifecycle.Lifecycle(self.store)
+        lifecycle.accepted("d", _sent())
+        self.assertTrue(lifecycle.flush())
+        ((_, subject, blob),) = self.broker.messages
+        return lifecycle, subject, blob
+
+    def _restart(self):
+        return bridge_store.DispatchStore(self.broker, "bridge-token", self.notes).load()
+
+    def test_an_earlier_state_put_back_at_once_cannot_undo_a_claim_or_an_end(self):
+        lifecycle, subject, unclaimed = self._accepted()
+        lifecycle.claimed("d")
+        self.assertTrue(lifecycle.flush())
+        self.broker.request(subject, unclaimed)
+        (record,) = self._restart()
+        self.assertEqual((record["claimed"], "arguments" in record), (True, False))
+        lifecycle.finished("d", "COMPLETED")
+        self.assertTrue(lifecycle.flush())
+        self.broker.request(subject, unclaimed)
+        self.assertEqual(self._restart(), [])
+        self.assertEqual(self.broker.messages, [])
+
+    def test_a_claim_or_an_end_the_broker_never_takes_survives_a_restart(self):
+        lifecycle, _, _ = self._accepted()
+        working = self.broker.request
+
+        def down(subject, payload):
+            raise OSError("unreachable")
+
+        self.broker.request = down
+        lifecycle.claimed("d")
+        self.assertTrue(lifecycle.flush())
+        self.broker.request = working
+        (record,) = self._restart()
+        self.assertEqual((record["claimed"], "arguments" in record), (True, False))
+        self.broker.request = down
+        lifecycle.finished("d", "COMPLETED")
+        self.assertTrue(lifecycle.flush())
+        self.broker.request = working
+        self.assertEqual(self._restart(), [])
+
+    def test_a_claim_is_noted_before_claimed_returns_even_with_the_store_stalled(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        lifecycle, _, _ = self._accepted()
+        lifecycle._steps.put((release.wait, ()))
+        lifecycle.claimed("d")
+        (record,) = self._restart()
+        self.assertTrue(record["claimed"])
 
     def test_records_are_unreadable_on_the_broker_and_only_the_bridge_can_add_one(self):
         record = {"v": 1, "state": "pending", "key": "k", "arguments": {"prompt": "a private prompt"}, "at": time.time()}
@@ -201,11 +265,11 @@ class SealedStoreTest(unittest.TestCase):
         self.broker.seq = seq + 4
         self.assertEqual(self.store.load(), [record])
         self.assertEqual([m[1] for m in self.broker.messages], [subject])
-        self.assertEqual(bridge_store.DispatchStore(self.broker, "another-token").load(), [])
+        self.assertEqual(bridge_store.DispatchStore(self.broker, "another-token", self.notes).load(), [])
 
     def test_only_the_latest_record_of_a_dispatch_is_restored(self):
         # A stream created elsewhere without the per-subject limit keeps superseded records too.
-        store = bridge_store.DispatchStore(_FakeBroker(per_subject=False), "bridge-token")
+        store = bridge_store.DispatchStore(_FakeBroker(per_subject=False), "bridge-token", self.notes)
         for state in ("pending", "accepted"):
             store.put("k", {"v": 1, "state": state, "key": "k", "at": time.time()})
         self.assertEqual([r["state"] for r in store.load()], ["accepted"])
@@ -221,7 +285,7 @@ class SealedStoreTest(unittest.TestCase):
 
     def test_removing_what_does_not_verify_keeps_the_record_beside_it(self):
         broker = _FakeBroker(per_subject=False)
-        store = bridge_store.DispatchStore(broker, "bridge-token")
+        store = bridge_store.DispatchStore(broker, "bridge-token", self.notes)
         broker.request(bridge_store.subject_for("k"), b"garbage")
         store.put("k", {"v": 1, "state": "pending", "key": "k", "at": time.time()})
         self.assertEqual([r["state"] for r in store.load()], ["pending"])
@@ -280,6 +344,49 @@ class EmitterTest(unittest.TestCase):
         keys = [body["idempotency_key"] for _, _, body in _Substrate.seen]
         self.assertEqual(keys[0], keys[1])
         self.assertEqual([body["payload"]["action"] for _, _, body in _Substrate.seen], ["dispatch", "dispatch", "claim"])
+
+
+class UnsentEventTest(unittest.TestCase):
+    def test_an_event_dropped_from_a_full_queue_is_logged_whole(self):
+        previous = bridge_lifecycle._EVENT_QUEUE_MAX
+        bridge_lifecycle._EVENT_QUEUE_MAX = 1
+        self.addCleanup(setattr, bridge_lifecycle, "_EVENT_QUEUE_MAX", previous)
+        sending, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        lifecycle = bridge_lifecycle.Lifecycle(None, lambda event: (sending.set(), release.wait(10)))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            lifecycle.accepted("a", _sent(key="a"))
+            self.assertTrue(sending.wait(5))  # the sender holds "a", so "b" fills the queue and "c" finds it full
+            for dispatch_id in ("b", "c"):
+                lifecycle.accepted(dispatch_id, _sent(key=dispatch_id))
+            self.assertTrue(lifecycle.flush())
+        self.assertIn('"dispatch_id": "c"', output.getvalue())
+
+
+class BrokerDeadlineTest(unittest.TestCase):
+    def test_a_trickling_broker_cannot_hold_a_request_past_its_timeout(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def trickle():
+            connection, _ = listener.accept()
+            with connection:
+                connection.sendall(b"INFO {}\r\n")
+                while not stop.wait(0.05):
+                    try:
+                        connection.sendall(b"+")
+                    except OSError:
+                        return
+
+        threading.Thread(target=trickle, daemon=True).start()
+        client = bridge_store.NatsClient(f"nats://127.0.0.1:{listener.getsockname()[1]}", timeout_s=0.3)
+        start = time.monotonic()
+        with self.assertRaises((bridge_store.NatsError, OSError)):
+            client.request("x", b"")
+        self.assertLess(time.monotonic() - start, 2)
 
 
 class AnswerTest(unittest.TestCase):
@@ -345,7 +452,7 @@ class LoneStandbyTest(unittest.TestCase):
 class BrokerStoreTest(unittest.TestCase):
     def test_one_current_record_per_key_survives_and_is_dropped(self):
         client = bridge_store.NatsClient(os.environ["SUBSTRATE_TEST_NATS_URL"])
-        store = bridge_store.DispatchStore(client, "scratch-bridge-token")
+        store = bridge_store.DispatchStore(client, "scratch-bridge-token", _notes_file(self))
         first, second = uuid.uuid4().hex, uuid.uuid4().hex
         for key, state in ((first, "pending"), (second, "pending"), (first, "accepted")):
             store.put(key, {"v": 1, "state": state, "key": key, "at": time.time()})

@@ -290,7 +290,8 @@ def _accept_dispatch_locked(slot: dict, dispatch_id: str) -> None:
     if buf is None:
         _make_room_for_buffer_locked()
         buf = _BRIDGE_EVENT_BUFFERS[dispatch_id] = _new_event_buffer(dispatch_id)
-    # Reported before the buffer replays any early terminal event, so the order is kept.
+    # Reported before the buffer replays any early terminal event, so the order is kept. The lifecycle only queues
+    # these (no I/O under this lock) and runs them in order: an earlier finished() is handled before abandoned().
     if _LIFECYCLE is not None and "sent" in slot:
         if buf["done"].is_set():
             _LIFECYCLE.abandoned(slot["sent"]["key"])  # a retry of a dispatch that already ended
@@ -634,7 +635,8 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
                      correlation_id: str = "", idempotency_key: str = "",
                      tool_surface: str = "", workspace: str = "",
                      tool_allowlist=None, tool_denylist=None, replaying: bool = False) -> tuple[int, dict]:
-    """``_send_dispatch``, dropping the durable record when the caller is told the dispatch was not accepted.
+    """``_send_dispatch``, dropping the durable record when the caller is told the dispatch was not accepted,
+    by a response or by an exception. ``written`` says whether a record was written ahead at all.
 
     A replay (no caller) keeps its record on a transient 503/504, so a later process tries it again.
     """
@@ -1656,18 +1658,30 @@ def _restore_dispatches(lifecycle: bridge_lifecycle.Lifecycle) -> None:
         print(f"session provider: restored {len(accepted)} accepted and {len(pending)} unsent dispatches", flush=True)
 
 
+# The arguments of a stored dispatch that _bridge_dispatch takes back. Never correlation_id or idempotency_key: those
+# are fields of the record itself.
+_REPLAY_ARGUMENTS = ("prompt", "tier", "reason", "title", "board_ref", "tool_surface", "workspace",
+                     "tool_allowlist", "tool_denylist")
+_REPLAY_MAX_AGE_S = 24 * 3600  # as long as the stream keeps a record
+
+
 def _replay_dispatch(record: dict) -> None:
-    """Send an unaccepted dispatch once Muse is connected."""
+    """Send an unaccepted dispatch once Muse is connected; give it up if that takes until the record has expired."""
+    expires = record.get("at", time.time()) + _REPLAY_MAX_AGE_S
     while True:
+        if time.time() >= expires:
+            if _LIFECYCLE is not None:
+                _LIFECYCLE.abandoned(record["key"])
+            print("session provider: an unsent dispatch expired before the bridge connected", flush=True)
+            return
         with _BRIDGE_STATE_LOCK:
             if _BRIDGE_LIVE.get("wfile") is not None:
                 break
         time.sleep(1)
     stored = record["arguments"]
-    names = ("prompt", "tier", "reason", "title", "board_ref", "tool_surface", "workspace", "tool_allowlist",
-             "tool_denylist")
-    status, _ = _bridge_dispatch(**{name: stored[name] for name in names if name in stored},
-                                 correlation_id=record["correlation_id"], idempotency_key=record["key"],
+    # An argument the first send left out (it was empty) takes the same default again.
+    status, _ = _bridge_dispatch(**{name: stored[name] for name in _REPLAY_ARGUMENTS if name in stored},
+                                 correlation_id=record.get("correlation_id", ""), idempotency_key=record["key"],
                                  replaying=True)
     print(f"session provider: replayed an unsent dispatch: HTTP {status}", flush=True)
 
