@@ -134,7 +134,7 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 
 /** A recall reply with its provenance export attached, or unchanged when the caller did not ask for one (XFD-80). */
 export function withProvenanceExport<R extends { results: readonly ProvenanceableHit[] }>(reply: R, wanted: boolean): R & { provenance_export?: RecallProvenanceExport } {
-	return wanted ? { ...reply, provenance_export: exportRecallProvenance(recallRefsOfHits(reply.results)) } : reply;
+	return wanted && Array.isArray(reply.results) ? { ...reply, provenance_export: exportRecallProvenance(recallRefsOfHits(reply.results)) } : reply;
 }
 
 /** The export inputs for derived recall hits: plane is the bank, the ref is the first related commit/file when present. */

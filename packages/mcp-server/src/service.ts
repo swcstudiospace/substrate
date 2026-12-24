@@ -298,7 +298,7 @@ import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
 import { CANARY_INTERVAL_MS, CANARY_PLANE_DEADLINE_MS, andaPlanePort, type GoldenCanaryOutcome, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
 import { loadGoldenSet } from "./canary-golden-set.ts";
 import { type CanaryPlane, type CanaryPlanePort, startCanaryTimer } from "./canary-golden.ts";
-import { evaluateGoldenRecall, type GoldenEvalReport, type GoldenPlane, type GoldenRecallFixture } from "./golden-recall-eval.ts";
+import { evaluateGoldenRecall, GOLDEN_PLANES, type GoldenEvalReport, type GoldenPlane, type GoldenRecallFixture } from "./golden-recall-eval.ts";
 import { type LessonDeps, type LessonsMode, writeLaneLesson } from "./lessons.ts";
 // phase-113c:begin
 import { runContradictionPass } from "./memory-contradiction.ts";
@@ -6938,7 +6938,11 @@ export class Substrate {
 			if (plane === "index" || plane === "greptime") throw new Error(`golden recall: no port for ${plane}`);
 			return planes[plane].topIds(query, k);
 		};
-		return evaluateGoldenRecall({ topIds }, baseline, fixtures);
+		// The index and Greptime planes have no port here, so the report says they were skipped whatever the fixtures name.
+		return evaluateGoldenRecall({ topIds }, baseline, fixtures).then((report) => ({
+			...report,
+			skippedPlanes: GOLDEN_PLANES.filter((plane) => plane === "index" || plane === "greptime" || report.skippedPlanes.includes(plane)),
+		}));
 	}
 
 	/** Arms the nightly canary when the flag is on and a golden-set file is configured. The timer is unref'd and a tick never overlaps a run. */
@@ -7795,7 +7799,7 @@ export class Substrate {
 	private async asOfCandidates(index: IndexStore, query: string, asker: MemoryCaller): Promise<AsOfCandidate[]> {
 		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT + 1, true);
 		return Promise.all(
-			entries.map(async (entry) => ({ id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
+			entries.map(async (entry) => ({ plane: "index" as const, id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
 		);
 	}
 

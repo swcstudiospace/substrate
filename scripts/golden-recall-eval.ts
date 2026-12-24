@@ -5,7 +5,8 @@
  * Usage: bun scripts/golden-recall-eval.ts --twin --fixtures <file.json> [--baseline <file.json>] [--surface <surface>]
  *
  * Run it in the environment of the twin being judged: it reads the plane settings from there and issues recall reads
- * only. Beside `--twin`, that environment must set `SUBSTRATE_GOLDEN_RECALL_TWIN=on`. Fixtures are `[{ "query": "...", "expected": { "anda": ["..."], "hindsight": ["..."] } }]`; the baseline is
+ * only. Beside `--twin`, that environment must set `SUBSTRATE_GOLDEN_RECALL_TWIN=on`, and every plane URL it sets
+ * (Anda, Hindsight, LightRAG) must be loopback. Fixtures are `[{ "query": "...", "expected": { "anda": ["..."], "hindsight": ["..."] } }]`; the baseline is
  * hits per plane, `{ "anda": 3 }`. The report is printed as JSON; a regression is a finding in it, never a failed exit.
  * Exit 0 = report printed, 2 = usage or unreadable input.
  */
@@ -49,9 +50,14 @@ const validFixtures = (value: unknown): value is GoldenRecallFixture[] =>
 	value.length > 0 &&
 	value.every(
 		(row) =>
-			typeof row?.query === "string" &&
-			typeof row?.expected === "object" &&
+			typeof row === "object" &&
+			row !== null &&
+			typeof row.query === "string" &&
+			row.query.trim() !== "" &&
+			typeof row.expected === "object" &&
 			row.expected !== null &&
+			!Array.isArray(row.expected) &&
+			Object.keys(row.expected).length > 0 &&
 			Object.entries(row.expected).every(([plane, ids]) => isPlane(plane) && isIdList(ids)),
 	);
 if (!validFixtures(fixtures)) usage("fixtures must be a non-empty array of { query, expected: { plane: [ids] } }");
@@ -62,7 +68,17 @@ const validBaseline = (value: unknown): value is Partial<Record<GoldenPlane, num
 	typeof value === "object" && value !== null && !Array.isArray(value) && Object.entries(value).every(([plane, hits]) => isPlane(plane) && typeof hits === "number" && Number.isInteger(hits) && hits >= 0);
 if (!validBaseline(baseline)) usage("the baseline must map planes to hit counts");
 
-const substrate = new Substrate(loadConfig(), { index: null, greptime: null });
+// The twin variable is the operator's word; the configured endpoints have to bear it out: each eval plane that is set is loopback.
+const config = loadConfig();
+const planeUrls = [
+	["anda", process.env.ANDA_NEXUS_URL?.trim() || process.env.ANDA_BRAIN_URL?.trim()],
+	["hindsight", process.env.HINDSIGHT_URL?.trim()],
+	["lightrag", process.env.SUBSTRATE_LIGHTRAG_URL?.trim() || process.env.LIGHTRAG_URL?.trim()],
+] as const;
+const remote = planeUrls.flatMap(([plane, url]) => (url && config.dbEndpoints[plane] !== "loopback" ? [plane] : []));
+if (remote.length > 0) usage(`not a twin: ${remote.join(", ")} is not a loopback endpoint`);
+
+const substrate = new Substrate(config, { index: null, greptime: null });
 const report = await substrate.goldenRecallEval(fixtures as GoldenRecallFixture[], baseline as Partial<Record<GoldenPlane, number>>, options.get("--surface") ?? null);
 console.log(JSON.stringify(report, null, 2));
 process.exit(0);

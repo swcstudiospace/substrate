@@ -1078,8 +1078,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (as_of !== undefined) {
 				const answer = await substrate.recallAsOf({ query, as_of }, callerSurface, repo);
 				if (answer.state !== "answered") return { ...json(answer), isError: true };
-				// As-of search reads the index only, so every item exports on the index plane.
-				return json(export_provenance === true ? { ...answer, provenance_export: exportRecallProvenance(answer.items.map((item) => ({ plane: "index", id: item.id, text: item.text }))) } : answer);
+				return json(export_provenance === true ? { ...answer, provenance_export: exportRecallProvenance(answer.items.map((item) => ({ plane: item.plane, id: item.id, text: item.text }))) } : answer);
 			}
 			return json(withProvenanceExport(await substrate.recallWithAnchorProof({ query }, callerSurface, repo), export_provenance === true));
 		},
