@@ -17,7 +17,7 @@ import { plain } from "./plain.ts";
 import { LIVE_SESSION_ID_PATTERN, SESSION_BINDING_PATTERN } from "./binding-record.ts";
 
 /** The subset of `fetch` this client uses. Real `fetch` satisfies it. */
-export type SteerFetch = (input: string, init: { method: "GET" | "POST"; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<Response>;
+export type SteerFetch = (input: string, init: { method: "GET" | "POST"; headers: Record<string, string>; body?: string; signal: AbortSignal; redirect?: RequestRedirect }) => Promise<Response>;
 
 export const STEER_ACTIONS = ["pause", "redirect", "annotate"] as const;
 export type SteerAction = (typeof STEER_ACTIONS)[number];
@@ -538,6 +538,8 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 				},
 				body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method: "tools/call", params: { name, arguments: args } }),
 				signal: signalFor(timeoutMs),
+				// Never follow a redirect with the binding in the body: a 3xx lands below as a bad-response.
+				redirect: "manual",
 			});
 			status = response.status;
 			text = await response.text();

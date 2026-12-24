@@ -1659,15 +1659,42 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		]);
 	});
 
-	test("non-JSON receipts output strips DEL and C1 controls from every server string", async () => {
-		const r = rig();
-		retain(r);
-		r.reply = () => rpc({ ok: true, receipt: { directive_id: "d-7", from_session: `${LIVE_ID}\u009b31m`, to_session: `${OTHER_LIVE_ID}\u007f`, queued_at: "2026-01-01T01:00:00.000Z\u0085", receipts: [{ kind: "queued\u009b", at: "now\u007f" }], "extra\u009bkey": "x\u0085y" } });
-		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
-		const out = text(r.out);
-		expect(out).not.toContain("\u009b"); expect(out).not.toContain("\u007f"); expect(out).not.toContain("\u0085");
-		const shown = JSON.parse(out) as Record<string, unknown>;
-		expect(shown).toMatchObject({ from_session: `${LIVE_ID} 31m`, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued", at: "now" }], "extra key": "x y" });
+	test("non-JSON and --json receipts output strip DEL and C1 controls from every server string", async () => {
+		const receipt = { directive_id: "d-7", from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued\u009b", at: "now\u007f" }], "extra\u009bkey": "x\u0085y" };
+		for (const extra of [[], ["--json"]] as const) {
+			const r = rig();
+			retain(r);
+			r.reply = () => rpc({ ok: true, receipt });
+			expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID, ...extra)).toBe(EXIT_DONE);
+			const out = text(r.out);
+			expect(out).not.toContain("\u009b"); expect(out).not.toContain("\u007f"); expect(out).not.toContain("\u0085");
+			const shown = JSON.parse(out) as Record<string, unknown>;
+			const inner = extra.length > 0 ? (shown.receipt as Record<string, unknown>) : shown;
+			expect(inner).toMatchObject({ from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued", at: "now" }], "extra key": "x y" });
+		}
+	});
+
+	test("receipts with drifted parties, queued_at or timeline entries are bad responses, not successes", async () => {
+		const good = { directive_id: "d-7", from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued", at: "2026-01-01T01:00:00.000Z" }] };
+		for (const receipt of [
+			{ ...good, queued_at: "x" }, { ...good, from_session: "x" }, { ...good, to_session: "sess-1" },
+			{ ...good, receipts: [1, null] }, { ...good, receipts: [{ kind: 1, at: "2026-01-01T01:00:00.000Z" }] }, { ...good, receipts: [{ kind: "queued" }] },
+		]) {
+			const r = rig(); retain(r);
+			r.reply = () => rpc({ ok: true, receipt });
+			expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+			expect(r.out).toEqual([]);
+		}
+	});
+
+	test("a deeply nested receipt is a bad response, not a stack overflow", async () => {
+		const nested = `${"[".repeat(5_000)}"x"${"]".repeat(5_000)}`;
+		for (const extra of [[], ["--json"]] as const) {
+			const r = rig(); retain(r);
+			r.reply = () => new Response(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"ok":true,"receipt":{"directive_id":"d-7","from_session":"${LIVE_ID}","to_session":"${OTHER_LIVE_ID}","queued_at":"2026-01-01T01:00:00.000Z","receipts":[{"kind":"queued","at":"2026-01-01T01:00:00.000Z"}],"extra":${nested}}}}}`);
+			expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID, ...extra)).toBe(EXIT_FAILED);
+			expect(r.out).toEqual([]);
+		}
 	});
 
 	test("a refused tool result, sent as an SSE line, is exit 3 with the server's code", async () => {

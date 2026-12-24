@@ -260,12 +260,23 @@ class LivenessFailure extends Error {
 /** The refusal when a directory stays full, and the message for a save that fails after issuance; the same text either way. */
 const PERSISTENCE_FAILED = "substrate steer open: private binding persistence failed; the unused issued identity expires, and its lost credential cannot be recovered or reset\n";
 
+/** A server value nested deeper than this is a bad response, not a stack overflow: `plainValue` throws past it. */
+const PLAIN_VALUE_MAX_DEPTH = 32;
 /** Every string (and key) in a server value through `plain`: JSON escaping alone leaves DEL and C1 controls raw. */
-const plainValue = (value: unknown): unknown =>
-	typeof value === "string" ? plain(value, 4_096)
-	: Array.isArray(value) ? value.map(plainValue)
-	: typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, entry]) => [plain(key, 4_096), plainValue(entry)]))
+const plainValue = (value: unknown, depth = 0): unknown => {
+	if (depth > PLAIN_VALUE_MAX_DEPTH) throw new RangeError("server value nested too deeply");
+	return typeof value === "string" ? plain(value, 4_096)
+	: Array.isArray(value) ? value.map((entry) => plainValue(entry, depth + 1))
+	: typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, entry]) => [plain(key, 4_096), plainValue(entry, depth + 1)]))
 	: value;
+};
+/** A lifecycle time as the server writes it (`isLifecycleTime` in client.ts, not exported). */
+const isLifecycleTimestamp = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
+/** One receipt timeline entry: an object whose `kind` and `at` are strings. */
+const isReceiptEntry = (value: unknown): boolean =>
+	typeof value === "object" && value !== null && !Array.isArray(value) &&
+	typeof (value as Record<string, unknown>).kind === "string" && (value as Record<string, unknown>).kind.length > 0 &&
+	typeof (value as Record<string, unknown>).at === "string" && (value as Record<string, unknown>).at.length > 0;
 
 /** Any well-formed handle names a file in the directory, so it locates the directory before any real session exists. */
 const DIRECTORY_PROBE_SESSION = `ls_${"0".repeat(64)}`;
@@ -440,15 +451,19 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			// queue time and timeline (steering-receipts `receiptBody`); require that payload, not just the id.
 			const fields = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) ? (receipt as Record<string, unknown>) : undefined;
 			const receiptOk = fields?.directive_id === directiveId &&
-				typeof fields.from_session === "string" && fields.from_session.length > 0 && typeof fields.to_session === "string" && fields.to_session.length > 0 &&
-				typeof fields.queued_at === "string" && fields.queued_at.length > 0 && Array.isArray(fields.receipts);
+				typeof fields.from_session === "string" && LIVE_SESSION_ID_PATTERN.test(fields.from_session) && typeof fields.to_session === "string" && LIVE_SESSION_ID_PATTERN.test(fields.to_session) &&
+				isLifecycleTimestamp(fields.queued_at) && Array.isArray(fields.receipts) && fields.receipts.every(isReceiptEntry);
 			if (parsed.sub === "receipts" && !receiptOk) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
 			// mark-read success carries read_at, or already:true when the read was already recorded.
 			if (parsed.sub === "mark-read" && (result.value.directive_id !== directiveId || !((typeof result.value.read_at === "string" && result.value.read_at.length > 0) || result.value.already === true))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without the requested directive_id" });
-			if (json) jsonLine(result.value);
-			else if (parsed.sub === "message") deps.out(`sent ${plain(sentDirective as string, 128)} to ${plain(sentTo as string, 128)}\n`);
-			else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(plainValue(receipt), null, 2)}\n`);
-			else deps.out(`marked ${directiveId} read\n`);
+			try {
+				if (json) jsonLine(parsed.sub === "receipts" ? plainValue(result.value) : result.value);
+				else if (parsed.sub === "message") deps.out(`sent ${plain(sentDirective as string, 128)} to ${plain(sentTo as string, 128)}\n`);
+				else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(plainValue(receipt), null, 2)}\n`);
+				else deps.out(`marked ${directiveId} read\n`);
+			} catch {
+				return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
+			}
 			return EXIT_DONE;
 		}
 		case "list": {

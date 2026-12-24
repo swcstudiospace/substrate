@@ -484,3 +484,15 @@ test("lifecycle timestamps cannot smuggle credentials through permissive Date.pa
 	expect(result.ok).toBe(false);
 	expect(JSON.stringify(result)).not.toContain(PROOF);
 });
+
+test("the /mcp tool call never follows a redirect with the session binding", async () => {
+	const redirects: Array<RequestRedirect | undefined> = [];
+	const client = createSteerClient({ url: "https://steer.example", token: BEARER, fetch: async (_url, init) => {
+		redirects.push(init.redirect);
+		return new Response(null, { status: 307, headers: { location: "http://127.0.0.1:7410/mcp" } });
+	} });
+	const result = await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" });
+	expect(redirects).toEqual(["manual"]);
+	expect(result).toMatchObject({ ok: false, code: "bad-response", status: 307 });
+	expect(JSON.stringify(result)).not.toContain(PROOF);
+});
