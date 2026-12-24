@@ -1,0 +1,56 @@
+/** XFD-10: the operator's subject-registry snapshot as the running service uses it. */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
+import { loadConfig } from "./config.ts";
+import { gatherFabricFacts } from "./fabric/gather.ts";
+import { buildFabricStatus, natsRow } from "./fabric/status.ts";
+import { FABRIC_SUBJECTS, FABRIC_SUBJECTS_VERSION } from "./fabric/subjects.ts";
+import { Substrate } from "./service.ts";
+import { defined } from "./test-support.ts";
+
+async function running(registryFile: string): Promise<Substrate> {
+	const env = { SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:1", SUBSTRATE_FABRIC_REGISTRY_FILE: registryFile };
+	const substrate = new Substrate(loadConfig(env), { index: null, greptime: null });
+	await substrate.startFabricDataplane("nats://127.0.0.1:1");
+	return substrate;
+}
+
+describe("the subject-registry snapshot (XFD-10)", () => {
+	test("a subject the snapshot adds is classed by it, so it is shed like any derived one", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "registry-"));
+		const added = "fabric.zz.probe.sent";
+		const path = join(dir, "registry.json");
+		writeFileSync(path, JSON.stringify({ version: FABRIC_SUBJECTS_VERSION, entries: [...FABRIC_SUBJECTS, { subject: added, class: "derived", legacy: false, summary: "added by the snapshot" }] }));
+		const substrate = await running(path);
+		try {
+			substrate.outboxShedGate.observe({ depth: 1_000_000 });
+			expect(substrate.outboxShedGate.admits(added)).toBe(false);
+			expect(substrate.fabricSources().subjectRegistry?.()).toMatchObject({ source: "snapshot", status: "ok", fallback: null });
+		} finally {
+			await substrate.stopFabricDataplane();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("an unreadable snapshot leaves the static registry in force and the nats row says so", async () => {
+		const substrate = await running(join(tmpdir(), "no-such-registry.json"));
+		try {
+			const subject = defined(FABRIC_SUBJECTS.find((entry) => entry.class === "authoritative" && !entry.subject.endsWith("."))).subject;
+			substrate.outboxShedGate.observe({ depth: 1_000_000 });
+			expect(substrate.outboxShedGate.admits(subject)).toBe(true);
+			const status = buildFabricStatus(await gatherFabricFacts(substrate.fabricSources()));
+			expect(status.nats).toMatchObject({ registry: { source: "static", fallback: "unreachable" } });
+		} finally {
+			await substrate.stopFabricDataplane();
+		}
+	});
+
+	test("an otherwise ok nats row reads degraded while the static registry stands in", () => {
+		const probed = { mode: "enforce" as const, probe: "ok" as const, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 };
+		const view = { entries: FABRIC_SUBJECTS, version: FABRIC_SUBJECTS_VERSION, source: "static" as const, status: "degraded" as const, fallback: "stale" as const };
+		expect(natsRow(probed, "2026-12-24T00:00:00.000Z").state).toBe("ok");
+		expect(natsRow(probed, "2026-12-24T00:00:00.000Z", view).state).toBe("degraded");
+	});
+});

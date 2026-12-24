@@ -17,6 +17,7 @@
  * ok otherwise. A reading nobody has taken yet is not a breach, so a corpus that has not ingested or been evaluated is ok.
  */
 import { sloBreaches } from "@substrate/corpus";
+import type { RegistryView } from "./subjects.ts";
 import type { CloudStoreName } from "../dataplane-router.ts";
 import type { EndpointClass } from "../db-endpoints.ts";
 import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
@@ -257,6 +258,8 @@ export interface NatsStatusRow {
 	breaker: NatsSnapshot["breaker"];
 	source: "nats.probe";
 	checkedAt: string;
+	/** XFD-10: where the subject registry comes from; present only when a snapshot file is configured. */
+	registry?: Pick<RegistryView, "source" | "version" | "fallback">;
 }
 
 /**
@@ -274,8 +277,12 @@ export function natsState(snapshot: NatsSnapshot): NatsRowState {
 }
 
 /** The NATS row for a plane snapshot. Pure. */
-export function natsRow(snapshot: NatsSnapshot, checkedAt: string): NatsStatusRow {
-	return { resource: "nats", state: natsState(snapshot), mode: snapshot.mode, breaker: snapshot.breaker, source: "nats.probe", checkedAt };
+export function natsRow(snapshot: NatsSnapshot, checkedAt: string, registry: RegistryView | null = null): NatsStatusRow {
+	const state = natsState(snapshot);
+	const row: NatsStatusRow = { resource: "nats", state, mode: snapshot.mode, breaker: snapshot.breaker, source: "nats.probe", checkedAt };
+	if (registry === null) return row;
+	// A snapshot that is stale or unreachable leaves the static registry in force; the row says so rather than reading ok.
+	return { ...row, state: registry.status === "degraded" && state === "ok" ? "degraded" : state, registry: { source: registry.source, version: registry.version, fallback: registry.fallback } };
 }
 
 /**

@@ -491,6 +491,7 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
 import { OutboxShedGate } from "./fabric/outbox-shed.ts";
+import { FABRIC_SUBJECTS, SubjectRegistryCache } from "./fabric/subjects.ts";
 import { FanOutPublisher } from "./fabric/fanout.ts";
 import { SequenceGapDetector, flushSequenceGapAlert } from "./fabric/sequence-gap.ts";
 import { redpandaPublisher } from "./cdc-relay.ts";
@@ -1168,6 +1169,9 @@ const KEY_TURN_PREFIX = "\u0000idempotency:";
 
 /** Longest the lag pass waits for the corpus manifest's status before it treats the corpus as unread this pass. */
 const CORPUS_STATUS_DEADLINE_MS = 3_000;
+/** XFD-10: a registry snapshot older than this is stale; it is reloaded each minute. */
+const SUBJECT_REGISTRY_TTL_MS = 300_000;
+const SUBJECT_REGISTRY_REFRESH_MS = 60_000;
 
 /**
  * One closed UTC hour of the ledger, digested in ingest order for the hourly anchor.
@@ -2281,7 +2285,10 @@ export class Substrate {
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
-	readonly outboxShedGate = new OutboxShedGate();
+	/** XFD-10: the operator's subject-registry snapshot, when SUBSTRATE_FABRIC_REGISTRY_FILE is set and the dataplane runs. */
+	private subjectRegistry: SubjectRegistryCache | null = null;
+	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
+	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
@@ -8488,6 +8495,7 @@ export class Substrate {
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
 		if (this.natsMode === "off") return;
+		await this.startSubjectRegistry();
 		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
@@ -8510,6 +8518,18 @@ export class Substrate {
 		// phase-G1:begin
 		this.startEventSweep();
 		// phase-G1:end
+	}
+
+	/** XFD-10: loads the operator's snapshot and reloads it each minute; a failed or stale one leaves the static registry in force. */
+	private async startSubjectRegistry(): Promise<void> {
+		const path = this.config.fabricDataplane.subjectRegistryFile;
+		if (path === null) return;
+		const cache = new SubjectRegistryCache({ load: () => Bun.file(path).json(), ttlMs: SUBJECT_REGISTRY_TTL_MS });
+		this.subjectRegistry = cache;
+		await cache.refresh();
+		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
+		this.subjectRegistryTimer = setInterval(() => void cache.refresh(), SUBJECT_REGISTRY_REFRESH_MS);
+		this.subjectRegistryTimer.unref?.();
 	}
 
 	/**
@@ -8761,6 +8781,8 @@ export class Substrate {
 		this.cloudReprobeTimer = null;
 		if (this.sequenceGapTimer !== null) clearInterval(this.sequenceGapTimer);
 		this.sequenceGapTimer = null;
+		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
+		this.subjectRegistryTimer = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
 		if (this.canaryTimer !== null) this.canaryTimer.stop();
@@ -17279,6 +17301,7 @@ export class Substrate {
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			cloudRows: (checkedAt) => this.cloudRows(checkedAt),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
+			subjectRegistry: () => this.subjectRegistry?.view() ?? null,
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });

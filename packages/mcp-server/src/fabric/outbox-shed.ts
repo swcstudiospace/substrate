@@ -49,13 +49,14 @@ export interface OutboxShedGauge {
 export interface OutboxShedGateOptions {
 	thresholdRows?: number;
 	resumeRows?: number;
-	registry?: readonly SubjectEntry[];
+	/** The subject registry, or a reader for one that can change (XFD-10's snapshot). */
+	registry?: readonly SubjectEntry[] | (() => readonly SubjectEntry[]);
 }
 
 export class OutboxShedGate {
 	private readonly thresholdRows: number;
 	private readonly resumeRows: number;
-	private readonly registry: readonly SubjectEntry[];
+	private readonly registry: () => readonly SubjectEntry[];
 	private depth: number | null = null;
 	private authoritativeDepth: number | null = null;
 	private depthShedding = false;
@@ -77,7 +78,8 @@ export class OutboxShedGate {
 		if (!Number.isInteger(this.thresholdRows) || !Number.isInteger(this.resumeRows) || !(this.thresholdRows > 0) || !(this.resumeRows >= 0) || this.resumeRows > this.thresholdRows) {
 			throw new RangeError("shed threshold must be a positive integer and the resume level an integer between 0 and the threshold");
 		}
-		this.registry = options.registry ?? FABRIC_SUBJECTS;
+		const registry = options.registry ?? FABRIC_SUBJECTS;
+		this.registry = typeof registry === "function" ? registry : () => registry;
 	}
 
 	/**
@@ -156,7 +158,7 @@ export class OutboxShedGate {
 	/** The non-shed backlog in a per-subject pending count map: subjects the registry classes authoritative (unregistered included). */
 	authoritativeDepthFromCounts(counts: ReadonlyMap<string, number>): number {
 		let total = 0;
-		for (const [subject, count] of counts) if (subjectClass(subject, this.registry) !== "derived") total += count;
+		for (const [subject, count] of counts) if (subjectClass(subject, this.registry()) !== "derived") total += count;
 		return total;
 	}
 
@@ -169,7 +171,7 @@ export class OutboxShedGate {
 	/** Whether a publish to `subject` goes ahead now. Authoritative subjects always do. */
 	admits(subject: string): boolean {
 		if (this.cause() === null) return true;
-		return subjectClass(subject, this.registry) === "authoritative";
+		return subjectClass(subject, this.registry()) === "authoritative";
 	}
 
 	/**
