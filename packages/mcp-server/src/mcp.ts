@@ -4204,7 +4204,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"The task's newest huddle: who is in it, turns used, deadline, and whether it is active, held (and why) or landed. Null when there is none." +
 				(peopleNote === "" ? "" : ` \`human_messages\` holds what people typed into the room since it opened.${peopleNote}`),
 			inputSchema: { graph_id: huddleGraph },
-			annotations: { readOnlyHint: true },
+			// With operators listed it asks Delta and notes each typed message on the ledger, so it is no longer read-only.
+			annotations: peopleNote === "" ? { readOnlyHint: true } : { openWorldHint: true },
 		},
 		async (args) => huddleReply(await substrate.huddleStatus(callerSurface, args)),
 	);

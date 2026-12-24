@@ -654,7 +654,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
-import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, type RoomHistory, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_PEOPLE_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, HUDDLE_TYPED_BUDGET_MS, DeltaError, type DeltaRunner, DeltaRooms, type RoomHistory, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_PEOPLE_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -11670,7 +11670,7 @@ export class Substrate {
 
 	/** What a read hands its caller: redacted, noted on the ledger, in the reply's shape. */
 	private async deliverRoomMessages(graphId: string, history: RoomHistory, to: string) {
-		const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text), ...(message.author === undefined ? {} : { author: { id: message.author.id, name: redact(message.author.name) } }) }));
+		const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text), ...(message.author === undefined ? {} : { author: { id: redact(message.author.id), name: redact(message.author.name) } }) }));
 		await this.recordRoomMessages(graphId, history.thread_id, to, messages);
 		return messages.map(({ from, text, id, sent_at, author, instruction }) => ({ from, text, message_id: id, sent_at, ...(author === undefined ? {} : { author, instruction }) }));
 	}
@@ -11768,13 +11768,20 @@ export class Substrate {
 		const reply = await this.huddles.status(gate.graphId);
 		const huddle = reply.body["huddle"];
 		if (this.config.deltaRooms.operators.length === 0 || typeof huddle !== "object" || huddle === null || !("opened_at" in huddle) || typeof huddle.opened_at !== "string") return reply;
-		// What people typed into the room since the huddle opened. The huddle's state is answered whether or not Delta can be read.
-		const since = huddle.opened_at;
+		// What people typed into the room since the huddle opened. The huddle's state is answered whether or not Delta can be read, and a poll waits
+		// for Delta at most HUDDLE_TYPED_BUDGET_MS.
+		const since = Date.parse(huddle.opened_at);
 		const typed = await this.roomReply(async () => {
-			const history = await gate.rooms.read(gate.graphId, gate.surface, "room", DELTA_ROOM_READ_MAX, since);
-			return { human_messages: await this.deliverRoomMessages(gate.graphId, history, "room"), notice: DELTA_ROOM_PEOPLE_NOTICE };
+			const deadline = sharedDeadline(HUDDLE_TYPED_BUDGET_MS, "huddle typed messages");
+			try {
+				const history = await deadline.race(gate.rooms.typedInRoom(gate.graphId, since, DELTA_ROOM_READ_MAX));
+				return { human_messages: await this.deliverRoomMessages(gate.graphId, history, "room"), notice: DELTA_ROOM_PEOPLE_NOTICE };
+			} finally {
+				deadline.clear();
+			}
 		});
 		const { ok: _, ...people } = typed.body;
+		// `roomReply` puts a `reason` on every refusal, a missed deadline included.
 		return { status: reply.status, body: { ...reply.body, ...(typed.status === 200 ? people : { human_messages_error: typed.body["reason"] }) } };
 	}
 

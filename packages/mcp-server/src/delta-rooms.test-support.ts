@@ -13,7 +13,7 @@ export interface FakeThread {
 	delivered: Array<{ sender: string; senderId: string; text: string }>;
 	name: string;
 	/** Items a person typed, or anything else put into the thread, listed after what was delivered. */
-	typed: Array<{ text: string; userId: string | null; name: string; createdAt: number | null; sender?: string }>;
+	typed: Array<{ text: string; userId: string | null; name: string; createdAt: number | null; sender?: string | null }>;
 	/** Lose the first item of the history. */
 	hole?: boolean;
 	/** Give the second item no predecessor. */
@@ -29,12 +29,15 @@ export function fakeDelta() {
 	const byExternal = new Map<string, FakeThread>();
 	const byId = new Map<string, FakeThread>();
 	const faults: { send: boolean; invite: boolean } = { send: false, invite: false };
+	/** The account the server is signed in as; null when the CLI cannot say. */
+	const server: { account: string | null } = { account: "user_server" };
 	const ok = (...lines: unknown[]) => ({ code: 0, stdout: `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`, stderr: "delta: progress\n" });
 	const refuse = (code: string) => ({ code: 1, stdout: JSON.stringify({ error: { code, message: `refused: ${code}` } }, null, 2), stderr: "" });
 	const flag = (args: readonly string[], name: string) => args[args.indexOf(name) + 1] ?? "";
 	const run: DeltaRunner = async (args, options: DeltaRunOptions) => {
 		calls.push({ args: [...args], stdin: options.stdin });
-		const [, verb, id = ""] = args;
+		const [noun, verb, id = ""] = args;
+		if (noun === "auth") return server.account === null ? refuse("signed_out") : { code: 0, stdout: JSON.stringify({ status: "signed_in", account: { account_id: server.account, login: "server" } }, null, 2), stderr: "" };
 		if (verb === "create") {
 			const external = flag(args, "--external-id");
 			let thread = byExternal.get(external);
@@ -96,5 +99,5 @@ export function fakeDelta() {
 		}
 		return refuse("unknown_command");
 	};
-	return { run, calls, byExternal, byId, faults };
+	return { run, calls, byExternal, byId, faults, server };
 }
