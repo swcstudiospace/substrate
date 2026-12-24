@@ -7,7 +7,8 @@
  *
  * - each page goes through the ingest gates before it is batched, so a refused page never takes its batch down with it,
  *   and the verdict is remembered until the page's content changes;
- * - a page the plane failed (a timeout, an outage) goes behind the pages that have failed less often;
+ * - a page the plane failed (a timeout, an outage) goes behind the pages that have failed less often, until its content
+ *   changes, so an edited STATE.md is not held back by what happened to an earlier version of it;
  * - among pages with the same history, the urgent ones go first.
  *
  * The memory is the process's own: a restart forgets it and the first pass gates again, which costs time and nothing else.
@@ -50,15 +51,15 @@ function contentKey(page: PlanningPage): string {
 export class PlanningBacklog {
 	/** Page key -> hash of the content the gates refused. */
 	readonly #refused = new Map<string, string>();
-	/** Page key -> consecutive passes in which the plane failed it. */
-	readonly #failures = new Map<string, number>();
+	/** Page key -> the content the plane failed and in how many consecutive passes. */
+	readonly #failures = new Map<string, { content: string; count: number }>();
 
 	/** The pages of `pending` this pass sends. Entries for pages that are no longer pending are forgotten. */
 	async select(pending: readonly PlanningPage[], rules: PlanningSelectionRules): Promise<PlanningSelection> {
 		const keyed = pending.map((page) => ({ page, key: planningPageKey(page.checkout, page.path) }));
 		this.#forgetAllBut(new Set(keyed.map((entry) => entry.key)));
 		const ordered = keyed
-			.map((entry) => ({ ...entry, failures: this.#failures.get(entry.key) ?? 0, rank: rules.urgent(entry.page) ? 0 : 1 }))
+			.map((entry) => ({ ...entry, failures: this.#failureCount(entry.key, entry.page), rank: rules.urgent(entry.page) ? 0 : 1 }))
 			.sort((a, b) => a.failures - b.failures || a.rank - b.rank);
 
 		const selected: PlanningPage[] = [];
@@ -93,13 +94,20 @@ export class PlanningBacklog {
 	}
 
 	/** The plane took this page. */
-	stored(key: string): void {
-		this.#failures.delete(key);
+	stored(page: PlanningPage): void {
+		this.#failures.delete(planningPageKey(page.checkout, page.path));
 	}
 
 	/** The plane failed this page: it goes behind the pages that have failed less often. */
-	failed(key: string): void {
-		this.#failures.set(key, (this.#failures.get(key) ?? 0) + 1);
+	failed(page: PlanningPage): void {
+		const key = planningPageKey(page.checkout, page.path);
+		this.#failures.set(key, { content: contentKey(page), count: this.#failureCount(key, page) + 1 });
+	}
+
+	/** How often the plane has failed this page as it stands. */
+	#failureCount(key: string, page: PlanningPage): number {
+		const failure = this.#failures.get(key);
+		return failure !== undefined && failure.content === contentKey(page) ? failure.count : 0;
 	}
 
 	#forgetAllBut(keys: ReadonlySet<string>): void {

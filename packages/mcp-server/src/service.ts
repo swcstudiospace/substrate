@@ -14752,7 +14752,7 @@ export class Substrate {
 				ingestOk = false;
 				ingestFailed += batch.length;
 				firstFailure ??= outcome.reason;
-				for (const page of batch) this.planningBacklog.failed(planningPageKey(page.checkout, page.path));
+				for (const page of batch) this.planningBacklog.failed(page);
 				continue;
 			}
 			const failedResults = outcome.results.filter((result) => result.status === "failed");
@@ -14767,10 +14767,10 @@ export class Substrate {
 				for (const page of batch) {
 					const key = planningPageKey(page.checkout, page.path);
 					if (failed.has(key)) {
-						this.planningBacklog.failed(key);
+						this.planningBacklog.failed(page);
 						continue;
 					}
-					this.planningBacklog.stored(key);
+					this.planningBacklog.stored(page);
 					const sha = planningPageSha(page);
 					hashes.set(key, sha);
 					stored.set(key, sha);

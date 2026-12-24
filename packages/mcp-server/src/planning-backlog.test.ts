@@ -47,12 +47,20 @@ describe("PlanningBacklog.select", () => {
 	test("a page the plane failed goes behind the pages that failed less often, until it is stored", async () => {
 		const backlog = new PlanningBacklog();
 		const pending = [page("a"), page("b"), page("c")];
-		backlog.failed(keyOf("a"));
-		backlog.failed(keyOf("a"));
-		backlog.failed(keyOf("b"));
+		backlog.failed(page("a"));
+		backlog.failed(page("a"));
+		backlog.failed(page("b"));
 		expect(paths((await backlog.select(pending, rules({ limit: 3 }))).selected)).toEqual(["c", "b", "a"]);
-		backlog.stored(keyOf("a"));
+		backlog.stored(page("a"));
 		expect(paths((await backlog.select(pending, rules({ limit: 3 }))).selected)).toEqual(["a", "c", "b"]);
+	});
+
+	test("an edited page starts with a clean history, so an updated STATE.md goes back to the front", async () => {
+		const backlog = new PlanningBacklog();
+		backlog.failed(page("STATE.md"));
+		const urgent = rules({ limit: 3, urgent: (entry) => entry.path === "STATE.md" });
+		expect(paths((await backlog.select([page("a"), page("STATE.md")], urgent)).selected)).toEqual(["a", "STATE.md"]);
+		expect(paths((await backlog.select([page("a"), page("STATE.md", "# Shipped\n")], urgent)).selected)).toEqual(["STATE.md", "a"]);
 	});
 
 	test("urgent pages go first among pages with the same history", async () => {
