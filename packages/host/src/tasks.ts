@@ -862,13 +862,6 @@ export class TaskService {
 		if (this.reproposing.has(key)) return { status: 409, body: { error: "a repropose of this task is already running" } };
 		this.reproposing.add(key);
 		try {
-			if (await this.completionEvidence(graphId, nodeId)) {
-				this.update(graphId, nodeId, (r) => {
-					r.landed_evidence = "graph_complete";
-					r.hold_reason = null;
-				});
-				return { status: 409, body: { error: "the graph node is already completed; the task has landed" } };
-			}
 			const req = { graph_id: graphId, node_id: nodeId, identifier: record.identifier, repo: record.repo, worktree: worktreeFor(graphId) };
 			return await this.launch(req, record);
 		} finally {
@@ -884,6 +877,14 @@ export class TaskService {
 		if (!graph) return { status: 400, body: { error: `graph ${gid} is not registered` } };
 		const node = graph.nodes?.find((n) => n.node_id === nid);
 		if (!node) return { status: 400, body: { error: `graph ${gid} has no node ${nid}` } };
+		// The same read answers for completion: a graph that cannot be read throws above, so finished work is never run again.
+		if (previous && node.state === "completed") {
+			this.update(gid, nid, (r) => {
+				r.landed_evidence = "graph_complete";
+				r.hold_reason = null;
+			});
+			return { status: 409, body: { error: "the graph node is already completed; the task has landed" } };
+		}
 		if (node.claimed_by && node.claimed_by !== HOST_SURFACE) {
 			return { status: 409, body: { error: `node is claimed by ${node.claimed_by} session ${node.claim_session}` } };
 		}
@@ -1173,6 +1174,8 @@ export class TaskService {
 				continue;
 			}
 			const record = this.update(gid, nid, (r) => {
+				// The dead turn's approvals were never answered, so the gate is left through a hold, not approved.
+				if (r.phase === "gated") this.leaveGate(r, "host restarted before the approval was answered");
 				r.resumes += 1;
 				r.prompt_count += 1;
 				r.stale_approvals += r.pending_approvals.length;
@@ -1222,16 +1225,24 @@ export class TaskService {
 		}
 	}
 
+	/** A gate never approves by default (ADR 0028): unanswered, it is left through a hold and back to `proposed`. */
+	private leaveGate(record: TaskRecord, reason: string): void {
+		this.queueTransition(record, "gated", "held", reason);
+		this.queueTransition(record, "held", "proposed", reason);
+		record.phase = "proposed";
+	}
+
 	/** The one writer of `phase`: queue the edge, save both in one write, then send. */
 	private persist(record: TaskRecord): void {
-		const from = record.phase ?? "proposed";
 		const to = phaseOf(record);
+		if (to === "landed" && record.phase === "gated") this.leaveGate(record, "completed");
+		const from = record.phase ?? "proposed";
 		if (from !== to) {
 			// Only an active node can land. A hold taken at a gate cannot resume into active work (ADR 0028), so a held
 			// task leaves its hold through `proposed`.
 			if (to === "landed" && from !== "active") {
 				if (from === "held") this.queueTransition(record, from, "proposed", "completed");
-				this.queueTransition(record, from === "held" ? "proposed" : from, "active", "completed");
+				this.queueTransition(record, "proposed", "active", "completed");
 			}
 			this.queueTransition(record, to === "landed" ? "active" : from, to, record.hold_reason ?? record.landed_evidence ?? to);
 			record.phase = to;

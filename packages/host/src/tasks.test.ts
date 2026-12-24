@@ -52,6 +52,7 @@ function harness(opts: {
 	/** events_emit answers in call order; exhausted queue answers stored:true. */
 	emits?: Array<{ stored: boolean; error?: string }>;
 	claimed?: boolean;
+	graphGetThrows?: string;
 	openThrows?: string;
 	modelRouteThrows?: string;
 	/** ensureModelRoute throws only for this graph id (the others succeed). */
@@ -145,6 +146,7 @@ function harness(opts: {
 		substrate: {
 			graphGet: async (graphId) => {
 				record("graphGet", graphId);
+				if (opts.graphGetThrows) throw new Error(opts.graphGetThrows);
 				return { graph_id: graphId, nodes: node ? [{ node_id: NID, ...node }] : [] } as never;
 			},
 			graphClaim: async (...args) => {
@@ -742,6 +744,34 @@ describe("TaskService phases and repropose", () => {
 		expect((await h.service.repropose(GID, NID)).status).toBe(409);
 		await h.service.flushTransitions(GID, NID);
 		expect(edges(h)).toEqual(["held->PHASE_QUEUED", "PHASE_QUEUED->executing", "executing->passed"]);
+	});
+
+	test("a repropose with an unreadable graph claims and prompts nothing", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const h = harness({ store, graphGetThrows: "graph unreachable" });
+		await expect(h.service.repropose(GID, NID)).rejects.toThrow("graph unreachable");
+		expect(h.named("claimAndPersist")).toHaveLength(0);
+		expect(h.prompts).toHaveLength(0);
+		expect(store.get(GID, NID)).toMatchObject({ phase: "held", hold_reason: "lease lost" });
+	});
+
+	test("a gate left unanswered is never recorded as approved, on landing or on resume", async () => {
+		const unanswered = ["human_needed->held", "held->PHASE_QUEUED", "PHASE_QUEUED->executing"];
+		const landing = harness();
+		await landing.service.openTask(openBody());
+		landing.service.recordApproval(GID, NID, "req-1", "Bash");
+		await landing.service.complete(GID, NID, { summary: "work", tests_pass: true });
+		await landing.service.flushTransitions(GID, NID);
+		expect(edges(landing).slice(-4)).toEqual([...unanswered, "executing->passed"]);
+		await landing.settlePrompt("end_turn");
+
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ phase: "gated", pending_approvals: [{ request_id: "req-1", tool: "Read", at: "2026-09-25T12:00:01.000Z" }] }));
+		const resumed = harness({ store });
+		await resumed.service.resumeInterrupted();
+		await resumed.service.flushTransitions(GID, NID);
+		expect(edges(resumed)).toEqual(unanswered);
 	});
 
 	test("a transition queued by an earlier process is sent at boot with its own seq", async () => {
