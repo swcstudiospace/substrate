@@ -293,7 +293,7 @@ def _accept_dispatch_locked(slot: dict, dispatch_id: str) -> None:
         _make_room_for_buffer_locked()
         buf = _BRIDGE_EVENT_BUFFERS[dispatch_id] = _new_event_buffer(dispatch_id)
     # Reported before the buffer replays any early terminal event, so the order is kept. The lifecycle only queues
-    # these (no I/O under this lock) and runs them in order: an earlier finished() is handled before abandoned().
+    # these in order (an earlier finished() is handled before abandoned()); its only I/O here is one unsynced note line.
     if _LIFECYCLE is not None and "sent" in slot:
         if buf["done"].is_set():
             _LIFECYCLE.abandoned(slot["sent"]["key"])  # a retry of a dispatch that already ended
@@ -1674,8 +1674,7 @@ def _replay_dispatch(record: dict) -> None:
     expires = record.get("at", time.time()) + _REPLAY_MAX_AGE_S
     while True:
         if time.time() >= expires:
-            if _LIFECYCLE is not None:
-                _LIFECYCLE.abandoned(record["key"])
+            # Nothing to drop or note: load() skips an expired record, and a new attempt may be using its key.
             print("session provider: an unsent dispatch expired before the bridge connected", flush=True)
             return
         with _BRIDGE_STATE_LOCK:

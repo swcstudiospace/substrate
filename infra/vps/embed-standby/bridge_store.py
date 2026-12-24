@@ -295,7 +295,7 @@ class DispatchStore:  # one process per notes file; only load() rewrites it, bef
                 # broker refuses does not stop the restore.
                 with contextlib.suppress(NatsError, OSError):
                     self._api(f"STREAM.MSG.DELETE.{STREAM}", {"seq": message["seq"]})
-            elif record.get("at", 0) > time.time() - MAX_AGE_S:
+            elif "key" in record and record.get("at", 0) > time.time() - MAX_AGE_S:  # one without a key is left alone
                 records.pop(message["subject"], None)
                 records[message["subject"]] = record
         else:

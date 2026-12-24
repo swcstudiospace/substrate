@@ -1685,7 +1685,7 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertEqual(sorted((e["payload"]["dispatch_id"], e["payload"]["action"]) for e in events),
                          [("d-new", "complete"), ("d-new", "dispatch"), ("d-old", "complete")])
 
-    def test_an_unsent_dispatch_past_its_age_is_dropped_instead_of_waiting_for_a_bridge(self):
+    def test_an_unsent_dispatch_past_its_age_is_given_up_without_touching_its_key(self):
         record = {"v": 1, "state": "pending", "key": "k-stale", "correlation_id": "c", "arguments": {"prompt": "old"},
                   "at": time.time() - standby._REPLAY_MAX_AGE_S - 1}
         store = _RecordingStore([record])
@@ -1695,7 +1695,7 @@ class BridgeEndpointTest(unittest.TestCase):
         replay.join(timeout=5)  # no bridge is connected: it must give up, not wait
         self.assertFalse(replay.is_alive())
         self.assertTrue(standby._LIFECYCLE.drain())
-        self.assertEqual(store.records, {})
+        self.assertEqual(store.writes, [])  # a new attempt under this key may hold the record by now
 
     def test_a_dispatch_that_raises_after_the_write_ahead_is_not_replayed(self):
         store = _RecordingStore()

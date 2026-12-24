@@ -342,11 +342,21 @@ class SealedStoreTest(unittest.TestCase):
 class RestartAgeTest(unittest.TestCase):
     def test_a_replayed_dispatch_keeps_its_original_age(self):
         store = _Store()
-        store.put("k", {"v": 1, "state": "pending", "key": "k", "correlation_id": "c", "arguments": {}, "at": 100.0})
+        first = time.time() - 60
+        store.put("k", {"v": 1, "state": "pending", "key": "k", "correlation_id": "c", "arguments": {}, "at": first})
         lifecycle = bridge_lifecycle.Lifecycle(store)
         lifecycle.restore()
         lifecycle.pending("k", "c", {"prompt": "p"})
-        self.assertEqual(store.records["k"]["at"], 100.0)
+        self.assertEqual(store.records["k"]["at"], first)
+
+    def test_a_new_attempt_does_not_inherit_an_expired_age(self):
+        store = _Store()
+        first = time.time() - bridge_store.MAX_AGE_S - 1
+        store.put("k", {"v": 1, "state": "pending", "key": "k", "arguments": {}, "at": first})
+        lifecycle = bridge_lifecycle.Lifecycle(store)
+        lifecycle.restore()
+        lifecycle.pending("k", "c", {"prompt": "p"})
+        self.assertGreater(store.records["k"]["at"], first + bridge_store.MAX_AGE_S)
 
 
 class _Substrate(BaseHTTPRequestHandler):
@@ -558,6 +568,11 @@ class RestoreFaultTest(unittest.TestCase):
             return working(subject, payload)
 
         self.broker.request = flaky
+        self.assertEqual([r["key"] for r in self.store.load()], ["k"])
+
+    def test_a_sealed_record_without_a_key_does_not_discard_the_queue(self):
+        self.store.put("bad", {"v": 1, "state": "pending", "at": time.time()})
+        self.store.put("k", {"v": 1, "state": "pending", "key": "k", "at": time.time()})
         self.assertEqual([r["key"] for r in self.store.load()], ["k"])
 
     def test_an_existing_notes_file_is_closed_to_others(self):

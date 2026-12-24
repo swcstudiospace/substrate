@@ -26,7 +26,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from bridge_store import DispatchStore, NatsClient, is_loopback
+from bridge_store import MAX_AGE_S, DispatchStore, NatsClient, is_loopback
 
 RUNTIME = "session-provider"
 _EVENT_QUEUE_MAX = 1000
@@ -245,8 +245,9 @@ class Lifecycle:
     def _pending(self, key: str, correlation_id: str, arguments: dict) -> None:
         if any(record["key"] == key for record in self._records.values()):  # none once finished
             return  # a retry of an accepted dispatch: its record must not go back to pending
-        self._store(key, {"v": 1, "state": "pending", "key": key, "correlation_id": correlation_id,
-                          "arguments": arguments, "at": self._first_at.get(key, time.time())})
+        first = self._first_at.get(key, 0)
+        self._store(key, {"v": 1, "state": "pending", "key": key, "correlation_id": correlation_id, "arguments": arguments,
+                          "at": first if first > time.time() - MAX_AGE_S else time.time()})  # an expired age is not kept
 
     def _accepted(self, dispatch_id: str, sent: dict) -> None:
         arguments = sent["arguments"]
