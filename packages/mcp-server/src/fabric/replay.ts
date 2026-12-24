@@ -4,12 +4,13 @@
  * `planReplay` reads a closed range of FABRIC stream sequence numbers through an injected reader and reports what a replay
  * would carry: a total, and a count per registry family (`subjectFamily`). It has no publish port at all, so a dry run
  * cannot publish. The report is counts only: no payload, no subject beyond its registry family, no message id. A subject
- * the registry does not know is counted under `unregistered`, never named.
+ * the registry does not know is counted under `unregistered`, never named. A shared stream also holds other tenants'
+ * messages: those are only counted, as `foreign`.
  *
  * Ranges are bounded (`MAX_REPLAY_SPAN`) so an operator cannot walk the whole stream by accident.
  *
- * `natsStreamReader` is the live reader: an ordered consumer on the fabric subjects, starting at `from`, stopped at
- * `to` or when the stream runs dry (`idleMs`). It opens a socket only when called.
+ * `natsStreamReader` is the live reader: an ordered consumer starting at `from`, stopped at `to` or when the stream
+ * runs dry (`idleMs`). It opens a socket only when called.
  */
 import { DeliverPolicy, jetstream } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
@@ -42,7 +43,9 @@ export interface ReplayReport {
 	total: number;
 	/** Messages per registry family, sorted by family. */
 	bySubject: Record<string, number>;
-	/** Sequence numbers in the range with no fabric message: aged out, never written, or another tenant's. */
+	/** Sequence numbers in the range holding another tenant's message (shared stream only); not part of `total`. */
+	foreign: number;
+	/** Sequence numbers in the range the stream no longer holds (aged out, or never written). */
 	missing: number;
 	published: 0;
 }
@@ -59,21 +62,26 @@ export async function planReplay(range: { from: number; to: number }, read: Stre
 	assertReplayRange(range.from, range.to);
 	const counts = new Map<string, number>();
 	const seen = new Set<number>();
+	let foreign = 0;
 	for await (const message of read(range.from, range.to)) {
 		if (message.seq < range.from || message.seq > range.to || seen.has(message.seq)) continue;
 		seen.add(message.seq);
+		if (!message.subject.startsWith(FABRIC_SUBJECT_PREFIX)) {
+			foreign += 1;
+			continue;
+		}
 		const family = subjectFamily(message.subject);
 		counts.set(family, (counts.get(family) ?? 0) + 1);
 	}
 	const bySubject: Record<string, number> = {};
 	for (const family of [...counts.keys()].sort()) bySubject[family] = counts.get(family) as number;
-	return { mode: "dry-run", from: range.from, to: range.to, total: seen.size, bySubject, missing: range.to - range.from + 1 - seen.size, published: 0 };
+	return { mode: "dry-run", from: range.from, to: range.to, total: seen.size - foreign, bySubject, foreign, missing: range.to - range.from + 1 - seen.size, published: 0 };
 }
 
 /**
  * The live reader over an ordered consumer (`consumers.get` with options creates one; it is ephemeral and needs no
  * cleanup). Stops at `to`, or after `idleMs` with nothing new. `stream` is the stream the plane uses: FABRIC, or an
- * operator's shared stream, which carries other tenants' subjects too; only fabric ones are read.
+ * operator's shared stream, whose other tenants planReplay counts apart.
  */
 export function natsStreamReader(options: { servers: string; stream?: string | undefined; idleMs?: number; connectTimeoutMs?: number }): StreamReader {
 	return async function* read(from: number, to: number): AsyncIterable<StreamMessage> {
@@ -81,7 +89,8 @@ export function natsStreamReader(options: { servers: string; stream?: string | u
 		// The same credential handling as the plane: a token or user in the URL is passed as an option.
 		const nc = await connect({ ...natsConnectOptions(options.servers), timeout: options.connectTimeoutMs ?? 5_000 });
 		try {
-			const consumer = await jetstream(nc).consumers.get(options.stream ?? FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from, filter_subjects: `${FABRIC_SUBJECT_PREFIX}>` });
+			// Unfiltered, so planReplay can tell another tenant's sequence from a missing one.
+			const consumer = await jetstream(nc).consumers.get(options.stream ?? FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from });
 			let lastSeq = from - 1;
 			let consecutiveEmpty = 0;
 			while (true) {

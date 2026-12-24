@@ -60,7 +60,7 @@ try {
 	const report = await planReplay({ from: args.from, to: args.to }, natsStreamReader({ servers, stream: process.env.SUBSTRATE_NATS_STREAM?.trim() || undefined }));
 	if (args.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 	else {
-		process.stdout.write(`dry run: sequences ${report.from}..${report.to}, ${report.total} messages, ${report.missing} missing, nothing published\n`);
+		process.stdout.write(`dry run: sequences ${report.from}..${report.to}, ${report.total} messages, ${report.missing} missing${report.foreign > 0 ? `, ${report.foreign} from other tenants` : ""}, nothing published\n`);
 		for (const [family, count] of Object.entries(report.bySubject)) process.stdout.write(`  ${family}\t${count}\n`);
 	}
 	process.exit(0);

@@ -35,6 +35,7 @@ describe("planReplay", () => {
 			to: 10,
 			total: 6,
 			bySubject: { "fabric.alert.anomaly": 1, "fabric.lease.claim": 2, "fabric.ledger.event.*": 2, unregistered: 1 },
+			foreign: 0,
 			missing: 4,
 			published: 0,
 		});
@@ -42,6 +43,17 @@ describe("planReplay", () => {
 
 	test("the report never carries a payload or an unregistered subject's name", async () => {
 		const report = await planReplay({ from: 1, to: 12 }, fakeReader());
+		expect(JSON.stringify(report)).not.toContain(SENTINEL);
+	});
+
+	test("another tenant's messages on a shared stream are counted apart, not as missing or by subject", async () => {
+		const shared = [
+			{ seq: 1, subject: "fabric.lease.claim", payload: "{}" },
+			{ seq: 2, subject: `continuum.${SENTINEL}`, payload: "{}" },
+			{ seq: 4, subject: "fabric.lease.claim", payload: "{}" },
+		];
+		const report = await planReplay({ from: 1, to: 4 }, fakeReader(shared));
+		expect(report).toMatchObject({ total: 2, foreign: 1, missing: 1, bySubject: { "fabric.lease.claim": 2 } });
 		expect(JSON.stringify(report)).not.toContain(SENTINEL);
 	});
 
@@ -96,18 +108,25 @@ describe.skipIf(LIVE_URL === undefined || LIVE_URL === "")("natsStreamReader on 
 		}
 	});
 
-	test.skipIf(SHARED_STREAM === undefined)("counts only fabric messages on a shared stream", async () => {
+	test.skipIf(SHARED_STREAM === undefined)("reads a shared stream, counting other tenants apart", async () => {
 		const { connect } = await import("@nats-io/transport-node");
-		const { jetstream } = await import("@nats-io/jetstream");
+		const { jetstream, jetstreamManager } = await import("@nats-io/jetstream");
+		const stream = SHARED_STREAM as string;
 		const nc = await connect({ servers: LIVE_URL as string });
+		const published: number[] = [];
 		try {
+			const jsm = await jetstreamManager(nc);
+			// The layout this test is about: without it, the continuum publish would not land in the stream.
+			expect((await jsm.streams.info(stream)).config.subjects).toEqual(expect.arrayContaining(["continuum.>", "fabric.>"]));
 			const js = jetstream(nc);
-			const first = (await js.publish("fabric.lease.claim", "{}", { msgID: crypto.randomUUID() })).seq;
-			await js.publish("continuum.replay.test", "{}", { msgID: crypto.randomUUID() });
-			const last = (await js.publish("fabric.alert.anomaly", "{}", { msgID: crypto.randomUUID() })).seq;
-			const report = await planReplay({ from: first, to: last }, natsStreamReader({ servers: LIVE_URL as string, stream: SHARED_STREAM, idleMs: 1_000 }));
-			expect(report).toMatchObject({ total: 2, missing: 1, bySubject: { "fabric.alert.anomaly": 1, "fabric.lease.claim": 1 } });
+			for (const subject of ["fabric.lease.claim", "continuum.replay.test", "fabric.alert.anomaly"]) {
+				published.push((await js.publish(subject, "{}", { msgID: crypto.randomUUID() })).seq);
+			}
+			const range = { from: published[0] as number, to: published[2] as number };
+			const report = await planReplay(range, natsStreamReader({ servers: LIVE_URL as string, stream, idleMs: 1_000 }));
+			expect(report).toMatchObject({ total: 2, foreign: 1, missing: 0, bySubject: { "fabric.alert.anomaly": 1, "fabric.lease.claim": 1 } });
 		} finally {
+			for (const seq of published) await (await jetstreamManager(nc)).streams.deleteMessage(stream, seq).catch(() => undefined);
 			await nc.close();
 		}
 	});
