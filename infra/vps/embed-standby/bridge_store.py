@@ -10,7 +10,7 @@ their own. A record that does not verify, that the broker stored long after it w
 that is older than the stream keeps records, is ignored.
 
 The broker token can still put an earlier sealed state back, so what must not happen twice (a claimed handoff, a
-finished dispatch) is also noted in a local file the broker cannot reach, and that note wins over the stream.
+finished or refused dispatch) is also noted in a local file the broker cannot reach, and that note wins over the stream.
 """
 import base64
 import calendar
@@ -149,7 +149,7 @@ def _digest(dispatch_id: str) -> str:
 
 
 class DispatchStore:  # one process per notes file; only load() rewrites it, before any step is reported
-    """One current, sealed record per idempotency key, and a local note of the dispatches claimed or finished."""
+    """One current, sealed record per idempotency key, and a local note of the dispatches claimed, finished or refused."""
 
     def __init__(self, client: NatsClient, secret: str, notes_path: str) -> None:
         if not secret:
@@ -174,19 +174,26 @@ class DispatchStore:  # one process per notes file; only load() rewrites it, bef
 
     def note(self, what: str, dispatch_id: str) -> None:
         """Remember, off the broker, that a dispatch was ``claimed`` by a driver or is ``done`` (by dispatch id), or
-        that its idempotency key has ``ended`` (by key)."""
-        self._append_note(f"{int(time.time())} {what} {_digest(dispatch_id)}\n")
+        that its idempotency key has ``ended`` or was ``refused`` (by key)."""
+        self._append_note(f"{time.time()} {what} {_digest(dispatch_id)}\n")
 
-    def _notes(self) -> dict[str, set[str]]:
-        """The noted dispatches still young enough to have a record; older lines are dropped from the file."""
-        found: dict[str, set[str]] = {"claimed": set(), "done": set(), "ended": set()}
+    def _notes(self) -> dict[str, dict[str, float]]:
+        """The noted dispatches still young enough to have a record, each with when it was last noted; older lines
+        are dropped from the file."""
+        found: dict[str, dict[str, float]] = {"claimed": {}, "done": {}, "ended": {}, "refused": {}}
         oldest = time.time() - MAX_AGE_S
         kept = []
         with open(self._notes_path, encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 parts = line.split()
-                if len(parts) == 3 and parts[0].isdecimal() and int(parts[0]) > oldest and parts[1] in found:
-                    found[parts[1]].add(parts[2])
+                if len(parts) != 3 or parts[1] not in found:
+                    continue
+                try:
+                    at = float(parts[0])
+                except ValueError:
+                    continue
+                if at > oldest:
+                    found[parts[1]][parts[2]] = at
                     kept.append(line)
         fresh = f"{self._notes_path}.new"
         with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
@@ -260,8 +267,9 @@ class DispatchStore:  # one process per notes file; only load() rewrites it, bef
     def load(self) -> list[dict]:
         """Every current record this bridge sealed, oldest first; one that does not verify is removed.
 
-        The local notes overrule the stream: a finished dispatch is removed, not returned, and a claimed one comes
-        back claimed and without its prompt, whatever state the broker holds.
+        The local notes overrule the stream: a finished dispatch is removed, not returned, as is a record made before
+        its key was refused, and a claimed one comes back claimed and without its prompt, whatever state the broker
+        holds.
 
         Bounded to what the stream held when it started and to ``_LOAD_LIMIT`` messages, so nothing written while
         it runs can keep the bridge from starting.
@@ -298,7 +306,8 @@ class DispatchStore:  # one process per notes file; only load() rewrites it, bef
         current = []
         for record in records.values():
             noted = _digest(record.get("dispatch_id", ""))
-            if noted in notes["done"] or _digest(record["key"]) in notes["ended"]:
+            key = _digest(record["key"])
+            if noted in notes["done"] or key in notes["ended"] or record["at"] <= notes["refused"].get(key, 0):
                 with contextlib.suppress(NatsError, OSError):  # left on the broker, the note still overrules it
                     self.drop(record["key"])
                 continue

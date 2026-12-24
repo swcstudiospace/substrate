@@ -111,6 +111,9 @@ class Lifecycle:
         self._emit = emit
         self._records: dict[str, dict] = {}  # accepted, unfinished dispatches by id; only the store thread writes it
         self._first_at: dict[str, float] = {}  # restored unsent dispatches: a replay keeps their original age
+        # Accepted, unfinished dispatch ids to their keys, set as soon as they are reported: ends and refusals are
+        # noted on the reporting thread, which cannot wait for the store thread to have written _records.
+        self._keys: dict[str, str] = {}
         # Writes the broker has not taken, by key: the record to put, or None to drop. Only the store thread uses it.
         self._owed: dict[str, dict | None] = {}
         self._steps: queue.Queue = queue.Queue()  # unbounded: a dropped step would leave a dispatch on the broker
@@ -127,6 +130,7 @@ class Lifecycle:
             self.flush()
 
     def accepted(self, dispatch_id: str, sent: dict) -> None:
+        self._keys.setdefault(dispatch_id, sent["key"])
         self._steps.put((self._accepted, (dispatch_id, sent)))
 
     def claimed(self, dispatch_id: str) -> None:
@@ -145,11 +149,21 @@ class Lifecycle:
             _log(f"could not note a {what} dispatch locally ({type(error).__name__})")
 
     def finished(self, dispatch_id: str, status: str) -> None:
+        """A dispatch ended. Noted locally before this returns: neither a crash before the store thread gets to it, a
+        drop the broker refuses, nor an earlier state put back (the accepted record, or the pending one, which has
+        only the key) may bring it back."""
+        key = self._keys.pop(dispatch_id, None)
+        if key is not None:
+            self._note("done", dispatch_id)
+            self._note("ended", key)
         self._steps.put((self._finished, (dispatch_id, status)))
 
     def abandoned(self, key: str) -> None:
         """Drop a write-ahead record that must not be replayed: the caller was told the dispatch was not accepted,
-        or it had already ended."""
+        or it had already ended. Noted locally before this returns; the note covers only records made until now, so
+        a later attempt under the same key is kept."""
+        if key not in list(self._keys.values()):  # a retry of an accepted dispatch leaves its record be
+            self._note("refused", key)
         self._steps.put((self._abandoned, (key,)))
 
     def flush(self, timeout_s: float = _STORE_WAIT_S) -> bool:
@@ -184,6 +198,7 @@ class Lifecycle:
             return [], []
         accepted = [r for r in records if r.get("state") == "accepted" and r.get("dispatch_id")]
         self._records.update({r["dispatch_id"]: r for r in accepted})
+        self._keys.update({r["dispatch_id"]: r["key"] for r in accepted})
         unsent = [r for r in records if r.get("state") == "pending" and isinstance(r.get("arguments"), dict)]
         self._first_at.update({r["key"]: r["at"] for r in unsent if "at" in r})
         return accepted, unsent
@@ -264,15 +279,12 @@ class Lifecycle:
         record = self._records.pop(dispatch_id, None)
         if record is None:
             return
-        # Noted before the drop: neither a drop the broker refuses nor an earlier state put back (the accepted
-        # record, or the pending one, which has only the key) may bring the dispatch back.
-        self._note("done", dispatch_id)
-        self._note("ended", record["key"])
         self._store(record["key"], None)
         self._record_event(_TERMINAL_ACTIONS.get(status, "fail"), dispatch_id, record)
     # Both drops go through _store, which owes a refused one and does not raise: the end is still recorded.
     def _abandoned(self, key: str) -> None:  # no event; an unqueued or refused event elsewhere is logged whole by _unsent
         if not any(record["key"] == key for record in self._records.values()):
+            self._first_at.pop(key, None)  # a later attempt is new: the refusal note must not cover it
             self._store(key, None)
 
     def _record_event(self, action: str, dispatch_id: str, record: dict) -> None:

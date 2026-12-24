@@ -257,6 +257,36 @@ class SealedStoreTest(unittest.TestCase):
         (record,) = self._restart()
         self.assertTrue(record["claimed"])
 
+    def test_an_end_is_noted_before_finished_returns_even_with_the_store_stalled(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        lifecycle = bridge_lifecycle.Lifecycle(self.store)
+        lifecycle.pending("k", "c", _sent()["arguments"])
+        lifecycle._steps.put((release.wait, ()))  # a crash here: the broker still holds only the pending record
+        lifecycle.accepted("d", _sent())
+        lifecycle.finished("d", "COMPLETED")
+        self.assertEqual(self._restart(), [])
+
+    def test_a_refused_dispatch_is_not_replayed_but_a_later_attempt_under_its_key_is_kept(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        lifecycle = bridge_lifecycle.Lifecycle(self.store)
+        lifecycle.pending("k", "c", _sent()["arguments"])
+        ((_, subject, refused),) = self.broker.messages
+        lifecycle._steps.put((release.wait, ()))  # the purge never reaches the broker
+        lifecycle.abandoned("k")
+        self.assertEqual(self._restart(), [])
+        self.broker.request(subject, refused)  # published again by whoever holds the broker token
+        self.assertEqual(self._restart(), [])
+        self.store.put("k", {"v": 1, "state": "pending", "key": "k", "at": time.time()})
+        self.assertEqual([r["state"] for r in self._restart()], ["pending"])
+
+    def test_a_refused_retry_does_not_end_the_accepted_dispatch_under_its_key(self):
+        lifecycle, _, _ = self._accepted()
+        lifecycle.abandoned("k")
+        self.assertTrue(lifecycle.flush())
+        self.assertEqual([r["state"] for r in self._restart()], ["accepted"])
+
     def test_records_are_unreadable_on_the_broker_and_only_the_bridge_can_add_one(self):
         record = {"v": 1, "state": "pending", "key": "k", "arguments": {"prompt": "a private prompt"}, "at": time.time()}
         self.store.put("k", record)
