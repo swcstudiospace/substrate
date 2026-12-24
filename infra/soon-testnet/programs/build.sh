@@ -13,7 +13,8 @@ for module in entrypoint error instruction lib pda processor state; do
   file="l1-block-info/src/$module.rs"
   curl --fail --silent --show-error --location \
     "https://raw.githubusercontent.com/soonlabs/kona-soon/$COMMIT/crates/programs/l1-block-info-program/src/$module.rs" \
-    --output "$file"
+    --output "$file.part"
+  mv "$file.part" "$file" # only a finished download replaces a good file
 done
 sha256sum --check --strict l1-block-info.sha256
 

@@ -6,17 +6,24 @@ import sys
 import time
 import urllib.request
 
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
 URL = sys.argv[1]
 ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
 def random_address() -> str:
     """A fresh, ownerless address to airdrop to."""
-    number, text = int.from_bytes(os.urandom(32), "big"), ""
+    return base58(os.urandom(32))
+
+
+def base58(data: bytes) -> str:
+    number, text = int.from_bytes(data, "big"), ""
     while number:
         number, digit = divmod(number, 58)
         text = ALPHABET[digit] + text
-    return text
+    zeros = len(data) - len(data.lstrip(b"\0"))
+    return ALPHABET[0] * zeros + text
 
 
 RECIPIENT = sys.argv[2] if len(sys.argv) > 2 else random_address()

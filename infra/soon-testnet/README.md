@@ -28,7 +28,7 @@ Containers restart by themselves after a reboot. State lives in `data/`.
 | L1 contracts | Constant-answer stand-ins (`scripts/stub_l1.py`): no bridge, no deposits, no withdrawals. |
 | Batcher, proposer | Not run: SOON does not publish their images. Nothing is posted to L1 and nothing is proven. |
 | Node version | The only public image (`v0.7.4` tag, reports 0.7.2). No source for it is published. |
-| CPU | The image needs AVX2. This server has none, so the node and Agave tools run under `qemu-x86_64`. Slower than native. |
+| CPU | The image needs AVX2. This server has none, so the node and Agave tools run under `qemu-x86_64` (`apt install qemu-user`, expected at `/usr/bin/qemu-x86_64`). Slower than native. |
 
 So it is good for deploying and testing Solana programs against SOON's execution. It is not a rollup with
 data availability or fraud proofs.

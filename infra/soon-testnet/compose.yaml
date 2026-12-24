@@ -67,6 +67,7 @@ services:
 
   rpc:
     <<: *hardening
+    # nginx:alpine (its busybox wget drives the health check)
     image: nginx@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     entrypoint: ["nginx", "-g", "daemon off;"]
     user: "101:101"

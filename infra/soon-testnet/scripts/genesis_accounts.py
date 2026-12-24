@@ -26,7 +26,7 @@ def pack_l1_block_info(block: dict) -> bytes:
         (
             u(int(block["number"], 16), 8),
             u(int(block["timestamp"], 16), 8),
-            u(int(block.get("baseFeePerGas", "0x0"), 16), 16),
+            u(int(block.get("baseFeePerGas") or "0x0", 16), 16),
             bytes.fromhex(block["hash"][2:]),
             u(0, 8),  # sequence number
             bytes(32),  # batcher hash
