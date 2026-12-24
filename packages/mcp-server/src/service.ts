@@ -438,6 +438,7 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
+import { roomNotice, roomWakeTargets } from "./room-wake.ts";
 // phase-F24:begin
 import { enqueueStagedDirective } from "./planning/steering-tools.ts";
 import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
@@ -11416,8 +11417,55 @@ export class Substrate {
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
 		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
 		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
-		if (reply.status !== 200) await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: "room.post_failed", to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
-		return reply;
+		if (reply.status !== 200) {
+			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: "room.post_failed", to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
+			return reply;
+		}
+		const woken = await this.wakeRoom(gate.graphId, gate.surface, to);
+		return woken === null ? reply : { status: 200, body: { ...reply.body, woken } };
+	}
+
+	/**
+	 * v1.20 HC-20: queues the room notice to the live sessions of the post's recipients, in the task's repository, and answers how many sessions now
+	 * hold an unread one. Null when agent messaging is off. It rides the steering queue as an agent-authored annotate, so the inbox's agent
+	 * allowlist, hazard filter, rate limits and audit apply. Never throws: the message is delivered whether or not anyone could be woken.
+	 */
+	private async wakeRoom(graphId: string, from: Surface, to: string | null): Promise<number | null> {
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return null;
+		try {
+			const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
+			// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
+			if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
+			const candidates = to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface];
+			const recipients = new Set<string>(candidates.filter((surface) => authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
+			const listed = await this.liveSessions.listMetadata({ repoId: repo, limit: 200 });
+			if (!listed.ok) return 0;
+			const body = roomNotice(graphId, from, to !== null);
+			const sessions: string[] = [];
+			const directives: string[] = [];
+			const refused = new Set<string>();
+			let holding = 0;
+			for (const target of roomWakeTargets(listed.sessions, recipients)) {
+				// An unread notice already says what this one would.
+				if (this.steering.inbox?.queuedFor(target.session_id).some(({ record }) => record.directive.author.principalId === from && record.directive.body === body)) {
+					holding += 1;
+					continue;
+				}
+				const result = await enqueueAgentMessage(this.steering, from, { target_session_id: target.session_id, action: "annotate", body });
+				if (result.status === "queued") {
+					holding += 1;
+					sessions.push(target.session_id);
+					directives.push(result.directive_id);
+				} else refused.add(result.status === "refused" ? result.error.code : result.status);
+			}
+			if (sessions.length > 0 || refused.size > 0) {
+				await this.emit({ surface: from, kind: "note", graph_id: graphId, repo, summary: `room ${graphId}: noticed ${sessions.length} session(s)`, payload: { action: "room.wake", to: to ?? "room", sessions, directive_ids: directives, ...(refused.size > 0 ? { refused: [...refused].sort() } : {}) } });
+			}
+			return holding;
+		} catch (cause) {
+			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			return 0;
+		}
 	}
 
 	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
