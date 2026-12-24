@@ -14,6 +14,7 @@ import tempfile
 import time
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -114,6 +115,13 @@ class BridgeEndpointTest(unittest.TestCase):
                     break
             deadline.wait(0.05)
         self._reset_bridge_state()
+
+    def _reset_in_memory_dispatches(self):
+        """What a process restart forgets."""
+        with standby._BRIDGE_STATE_LOCK:
+            standby._DRIVER_HANDOFFS.clear()
+            standby._BRIDGE_EVENT_BUFFERS.clear()
+            standby._BRIDGE_LIVE["wfile"] = None
 
     def _reset_bridge_state(self):
         with standby._BRIDGE_STATE_LOCK:
@@ -1533,16 +1541,45 @@ class BridgeEndpointTest(unittest.TestCase):
         with standby._BRIDGE_STATE_LOCK:
             self.assertEqual(standby._DRIVER_HANDOFFS, {})
 
-    def test_driver_handoffs_are_bounded_claimed_ones_go_first(self):
+    def test_full_handoff_queue_refuses_new_dispatches_and_evicts_nothing(self):
+        sock = self._greeted()
         with standby._BRIDGE_STATE_LOCK:
             for i in range(standby.BRIDGE_DRIVER_HANDOFFS_MAX):
                 standby._add_driver_handoff_locked({"dispatch_id": f"h-{i}", "claimed": i == 5})
-            standby._add_driver_handoff_locked({"dispatch_id": "new-1", "claimed": False})
-            self.assertNotIn("h-5", standby._DRIVER_HANDOFFS)
-            self.assertIn("h-0", standby._DRIVER_HANDOFFS)
-            standby._add_driver_handoff_locked({"dispatch_id": "new-2", "claimed": False})
-            self.assertNotIn("h-0", standby._DRIVER_HANDOFFS)
+        status, payload = self._request("POST", "/bridge/dispatch", {"prompt": "hi", "tool_surface": "kanbanos"})
+        self.assertEqual((status, payload["error"]), (503, "driver handoff queue full"))
+        with standby._BRIDGE_STATE_LOCK:
             self.assertEqual(len(standby._DRIVER_HANDOFFS), standby.BRIDGE_DRIVER_HANDOFFS_MAX)
+        sock.close()
+
+    def test_handoffs_survive_a_restart_and_end_on_the_live_bridge(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(standby, "_DRIVER_STATE_DIR", None):
+            standby._load_driver_handoffs(directory)
+            sock = self._greeted()
+            self._kanbanos_dispatch(sock, "r-1")
+            self.assertEqual(self._request("POST", "/bridge/driver/claim", {"dispatch_id": "r-1"})[0], 200)
+            self._reset_in_memory_dispatches()
+            standby._load_driver_handoffs(directory)
+            self.assertTrue(standby._DRIVER_HANDOFFS["r-1"]["claimed"])
+            second = self._greeted()
+            _send_event(second, "r-1", 1, "job.stage", {"status": "COMPLETED"})
+            self._sync(second)
+            self.assertEqual((standby._DRIVER_HANDOFFS, os.listdir(directory)), ({}, []))
+
+    def test_lapsed_claim_is_held_until_resumed(self):
+        sock = self._greeted()
+        self._kanbanos_dispatch(sock, "t-1")
+        self.assertEqual(self._request("POST", "/bridge/driver/claim", {"dispatch_id": "t-1"})[0], 200)
+        with standby._BRIDGE_STATE_LOCK:
+            standby._DRIVER_HANDOFFS["t-1"]["claimed_at"] -= standby._driver_claim_ttl_s() + 1
+        pending = self._request("GET", "/bridge/driver/pending")[1]
+        self.assertEqual(pending["handoffs"], [])
+        self.assertEqual([(h["dispatch_id"], h["held_reason"]) for h in pending["held"]], [("t-1", "claim-expired")])
+        self.assertEqual(self._request("POST", "/bridge/driver/claim", {"dispatch_id": "t-1"})[0], 409)
+        self.assertEqual(
+            self._request("POST", "/bridge/driver/claim", {"dispatch_id": "t-1", "resume": True})[0], 200)
+        self.assertEqual(self._request("GET", "/bridge/driver/pending")[1]["held"], [])
 
     def test_terminal_stage_counts_after_the_event_cap(self):
         sock = self._greeted()

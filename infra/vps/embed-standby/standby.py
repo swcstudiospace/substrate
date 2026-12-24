@@ -225,7 +225,7 @@ def _finish_event_buffer_locked(buf: dict, status: str) -> None:
     buf["terminal_status"] = status
     buf["done"].set()
     if _BRIDGE_EVENT_BUFFERS.get(buf["dispatch_id"]) is buf:
-        _DRIVER_HANDOFFS.pop(buf["dispatch_id"], None)
+        _drop_driver_handoff_locked(buf["dispatch_id"])
 
 
 def _add_event_locked(buf: dict, event, size: int, event_class) -> None:
@@ -328,6 +328,10 @@ def _record_event(msg: dict, wfile) -> None:
         # A terminal stage always counts, even when its event did not fit.
         if event_class == "job.stage" and isinstance(status, str) and status in _BRIDGE_TERMINAL_STATES:
             _finish_event_buffer_locked(buf, status)
+            # A handoff with no accepted buffer (restored after a restart, or
+            # evicted) ends on the live bridge's word.
+            if dispatch_id not in _BRIDGE_EVENT_BUFFERS and _BRIDGE_LIVE.get("wfile") is wfile:
+                _drop_driver_handoff_locked(dispatch_id)
 
 
 def _release_connection_events_locked(wfile) -> None:
@@ -393,19 +397,94 @@ def _dispatch_error_locked(buf: dict) -> str:
 # holds no second bridge credential). If no driver ever claims a
 # handoff, the dispatch simply stays QUEUED on the bridge: visible,
 # unclaimed, and excluded from seat claim by the bridge itself. There
-# is deliberately no fallback to the seat surface. A handoff is dropped
-# when its dispatch reaches a terminal stage, or as the oldest when
-# BRIDGE_DRIVER_HANDOFFS_MAX is reached (claimed ones first).
+# is deliberately no fallback to the seat surface.
+#
+# A handoff is domain state, so each one is also a file under
+# BRIDGE_DRIVER_STATE_DIR and survives a restart. It leaves only when its
+# dispatch ends (a terminal stage, or a completion the bridge accepts).
+# None is evicted: at BRIDGE_DRIVER_HANDOFFS_MAX new kanbanos dispatches
+# are refused. A claim is a lease of BRIDGE_DRIVER_CLAIM_TTL_S, renewed by
+# the driver's accepted invokes; once it lapses the handoff is HELD (listed
+# apart, never offered as new work) until a driver claims it with
+# "resume": true.
 _DRIVER_HANDOFFS: dict = {}
+_DRIVER_STATE_DIR = None  # str, set by main(); None keeps handoffs in memory
+BRIDGE_DRIVER_CLAIM_TTL_DEFAULT_S = 1800.0
+
+
+def _driver_claim_ttl_s() -> float:
+    try:
+        value = float(os.environ.get("BRIDGE_DRIVER_CLAIM_TTL_S", ""))
+    except ValueError:
+        return BRIDGE_DRIVER_CLAIM_TTL_DEFAULT_S
+    if not math.isfinite(value) or value <= 0:
+        return BRIDGE_DRIVER_CLAIM_TTL_DEFAULT_S
+    return value
+
+
+def _driver_handoff_held(handoff: dict) -> bool:
+    return bool(handoff.get("claimed")) and time.time() - handoff.get("claimed_at", 0) > _driver_claim_ttl_s()
+
+
+def _driver_handoff_path(dispatch_id: str) -> str:
+    name = hashlib.sha256(dispatch_id.encode("utf-8", "surrogatepass")).hexdigest()
+    return os.path.join(_DRIVER_STATE_DIR, f"{name}.json")
+
+
+def _save_driver_handoff_locked(handoff: dict) -> None:
+    """Write one handoff atomically (0600 in a 0700 directory)."""
+    if _DRIVER_STATE_DIR is None:
+        return
+    path = _driver_handoff_path(handoff["dispatch_id"])
+    try:
+        os.makedirs(_DRIVER_STATE_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(handoff, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(path + ".tmp", path)
+    except OSError as exc:
+        print(f"bridge driver handoff not saved: {exc.strerror or exc}", flush=True)
+
+
+def _load_driver_handoffs(directory: str) -> None:
+    """Persist handoffs under directory from now on, taking in what is there."""
+    global _DRIVER_STATE_DIR
+    loaded = []
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        names = []
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(directory, name), encoding="utf-8") as fh:
+                handoff = json.load(fh)
+            loaded.append((float(handoff["handed_off_at"]), str(handoff["dispatch_id"]), handoff))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"bridge driver handoff file {name} skipped: {type(exc).__name__}", flush=True)
+    with _BRIDGE_STATE_LOCK:
+        _DRIVER_STATE_DIR = directory
+        for _at, dispatch_id, handoff in sorted(loaded, key=lambda item: item[:2]):
+            _DRIVER_HANDOFFS[dispatch_id] = handoff
 
 
 def _add_driver_handoff_locked(handoff: dict) -> None:
-    if len(_DRIVER_HANDOFFS) >= BRIDGE_DRIVER_HANDOFFS_MAX:
-        oldest = next(iter(_DRIVER_HANDOFFS))
-        victim = next((i for i, h in _DRIVER_HANDOFFS.items() if h["claimed"]), oldest)
-        if not _DRIVER_HANDOFFS.pop(victim)["claimed"]:
-            print("bridge driver handoff dropped unclaimed: too many waiting", flush=True)
     _DRIVER_HANDOFFS[handoff["dispatch_id"]] = handoff
+    _save_driver_handoff_locked(handoff)
+
+
+def _drop_driver_handoff_locked(dispatch_id: str) -> None:
+    if _DRIVER_HANDOFFS.pop(dispatch_id, None) is None or _DRIVER_STATE_DIR is None:
+        return
+    try:
+        os.remove(_driver_handoff_path(dispatch_id))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"bridge driver handoff not removed: {exc.strerror or exc}", flush=True)
 
 
 def _driver_invoke_path_allowed(path: str) -> bool:
@@ -652,6 +731,10 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
         generation = _BRIDGE_LIVE.get("generation", 0)
         if wfile is None or send_lock is None:
             return 503, {"error": "no live bridge"}
+        # Refused before the bridge sees it: no accepted handoff is ever dropped.
+        if ((tool_surface or "").strip().lower() == "kanbanos"
+                and len(_DRIVER_HANDOFFS) >= BRIDGE_DRIVER_HANDOFFS_MAX):
+            return 503, {"error": "driver handoff queue full"}
         invoke_id = str(uuid.uuid4())
         correlation_id = (correlation_id or "").strip() or f"kb-{invoke_id[:12]}"
         idempotency_key = (idempotency_key or "").strip() or uuid.uuid4().hex
@@ -1372,7 +1455,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     dict(h) for h in _DRIVER_HANDOFFS.values()
                     if not h.get("claimed")
                 ]
-            self._send_json(200, {"handoffs": handoffs})
+                held = [
+                    {**h, "held_reason": "claim-expired"}
+                    for h in _DRIVER_HANDOFFS.values() if _driver_handoff_held(h)
+                ]
+            self._send_json(200, {"handoffs": handoffs, "held": held})
             return
         if urlsplit(self.path).path.startswith("/bridge/driver/events/"):
             dispatch_id = urlsplit(self.path).path.rsplit("/", 1)[-1]
@@ -1505,11 +1592,16 @@ class StandbyHandler(BaseHTTPRequestHandler):
             if handoff is None:
                 self._send_json(404, {"error": "no such handoff"})
                 return
-            if handoff.get("claimed"):
+            if _driver_handoff_held(handoff):
+                if body.get("resume") is not True:
+                    self._send_json(409, {"error": "handoff held", "held_reason": "claim-expired"})
+                    return
+            elif handoff.get("claimed"):
                 self._send_json(409, {"error": "handoff already claimed"})
                 return
             handoff["claimed"] = True
             handoff["claimed_at"] = time.time()
+            _save_driver_handoff_locked(handoff)
             payload = dict(handoff)
         self._send_json(200, payload)
 
@@ -1527,6 +1619,15 @@ class StandbyHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "body must be an object"})
             return
         status, result_body = _bridge_invoke(path, invoke_body)
+        if not _invoke_refused(status, result_body):
+            _, dispatch_id, action = [seg for seg in path.split("/") if seg]
+            with _BRIDGE_STATE_LOCK:
+                handoff = _DRIVER_HANDOFFS.get(dispatch_id)
+                if action == "complete":
+                    _drop_driver_handoff_locked(dispatch_id)
+                elif handoff is not None and handoff.get("claimed"):
+                    handoff["claimed_at"] = time.time()
+                    _save_driver_handoff_locked(handoff)
         self._send_json(200, {"status": status, "body": result_body})
 
     def _post_openai(self) -> None:
@@ -1574,6 +1675,10 @@ def main() -> int:
     parser.add_argument("--model", default=DEFAULT_MODEL, help="fastembed model name")
     parser.add_argument("--bridge-only", action="store_true", help="serve only /bridge/v1 (skip model load)")
     args = parser.parse_args()
+
+    # Per port: two instances on one host must not share handoffs.
+    _load_driver_handoffs(os.environ.get("BRIDGE_DRIVER_STATE_DIR", "") or os.path.expanduser(
+        f"~/.local/state/substrate/driver-handoffs-{args.port}"))
 
     if args.bridge_only:
         print(f"ready http://{args.host}:{args.port} bridge-only path={BRIDGE_PATH}", flush=True)

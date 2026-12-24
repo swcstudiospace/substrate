@@ -1,8 +1,10 @@
 /** A plane's transport error reaches logs and health: a credential in it must not survive. */
 import { describe, expect, test } from "bun:test";
-import { DeadLetterStore } from "../event-dead-letter.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { stderrCause } from "../server.ts";
-import { DocRefresher } from "./doc-refresh.ts";
+import { DocRefresher, HeldDocStore } from "./doc-refresh.ts";
 import { probeHealth } from "./hindsight.ts";
 import { pollParseStatus, type FetchLike } from "./lightrag.ts";
 
@@ -53,19 +55,19 @@ describe("plane errors are redacted", () => {
 		expect(JSON.stringify(outcome)).not.toContain(SECRET);
 	});
 
-	test("a dead-lettered doc refresh carries the failure without the credential in it (doc-refresh reasonOf())", async () => {
-		const deadLetter = new DeadLetterStore();
+	test("a held doc refresh carries the failure without the credential in it (doc-refresh reasonOf())", async () => {
+		const held = new HeldDocStore(join(mkdtempSync(join(tmpdir(), "redaction-held-")), "held.json"));
 		const refresher = new DocRefresher({
 			ingest: async () => {
 				throw new Error(`lightrag ingest unavailable: token ${SECRET}`);
 			},
-			deadLetter,
+			held,
 			maxAttempts: 1,
 			sleep: async () => undefined,
 		});
 		const outcome = await refresher.refreshDoc("a.md", 42);
 		expect(outcome.outcome).toBe("dead-lettered");
-		const records = deadLetter.records();
+		const records = held.list();
 		expect(records).toHaveLength(1);
 		expect(JSON.stringify(records)).not.toContain(SECRET);
 	});

@@ -75,6 +75,7 @@ Dev vs prod: VPS is the development endpoint; desktop installs are production. R
 | Completed with a reply, or still running at `BRIDGE_EVENT_TIMEOUT_S` | `200` | `ok: true`; `terminal_status` is `COMPLETED`, or `null` while running |
 | Job failed or was cancelled, or completed with an empty or cut reply | `200` | `ok: false`, `terminal_status`, and `error`: `job failed`, `job cancelled`, `empty reply` or `reply truncated` |
 | Handed to a KanbanOS session (`tool_surface: "kanbanos"`) | `202` | `ok: true`, `fulfilment_async: true` |
+| `tool_surface: "kanbanos"` while 256 handoffs are already waiting, claimed or held | `503` | `error: "driver handoff queue full"`; nothing was sent to the bridge |
 | Refused by the bridge (`outcome: "refused"`, or a status that is not a success) | the bridge's status if it is 400-599, else `502` | `ok: false`, `error`, `detail` |
 | Unusable `invoke.result` (missing or malformed `dispatch_id`, oversize body) | `502` | `error: "invalid invoke result"` |
 | No live bridge, or it was lost before accepting | `503` | `error` |
@@ -84,6 +85,10 @@ Dev vs prod: VPS is the development endpoint; desktop installs are production. R
 - Limits: 64 KiB for one text, about 200 KiB for one event, and 1000 events or 1 MiB for one dispatch. Events over a limit are left out and `events_truncated` is `true`; that makes `ok` false only when a `message` event was left out or no reply remains. A terminal stage always counts.
 - Control characters other than tab, newline and carriage return are removed. A `dispatch_id` must be printable, not blank, and at most 200 characters.
 - Only the connection that accepted a dispatch can add events to it. If that connection is lost, the live connection takes over, so a bridge that reconnects can flush its events. If it reconnects before the loss is noticed, its events are held until the old connection closes or times out (120 s by default).
+
+### Session-driver handoffs
+
+The session driver reads `GET /bridge/driver/pending` (`handoffs`: unclaimed; `held`: claims that lapsed) and takes one with `POST /bridge/driver/claim` (`{"dispatch_id": ...}`). Each handoff is a file under `BRIDGE_DRIVER_STATE_DIR` (default `~/.local/state/substrate/driver-handoffs-<port>`), so it survives a restart. It is removed when its dispatch ends (a terminal `job.stage`, or a `complete` invoke the bridge accepts) and is never evicted. A claim lasts `BRIDGE_DRIVER_CLAIM_TTL_S` (default 1800) and is renewed by each accepted driver invoke; after that the handoff is held until claimed again with `"resume": true`.
 
 ## Parity and swap drill
 

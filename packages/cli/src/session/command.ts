@@ -71,7 +71,7 @@ export const SESSION_USAGE =
 	"       substrate session checkpoints [--session ID] [--surface S] [--offline] [--json]\n" +
 	"       substrate session rollback <ckpt|seq|previous> [--session ID] [--surface S] [--dry-run] [--force] [--offline] [--json]\n" +
 	"       substrate session recover [--json]\n" +
-	"       substrate session sync [--json]\n" +
+	"       substrate session sync [--retry-held] [--json]\n" +
 	"       substrate session hook <turn|plan-step|steering|baseline|context> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]   (reads a JSON envelope on stdin; fail-open: always exits 0; `context` prints the historical-filtered live-context digest; steering hints require an explicit live handle and matching private record)\n" +
 	"       substrate session operator --session ID [--surface S] [--graph G --node N] --take | --release --lease LSE [--json]   (take or release the single-operator lease; the holder check is the server's, never this CLI's own)\n" +
 	"       substrate session conflicts [--graph G] [--json]   (read-only: (worktree, file) pairs two or more live sessions touch, sorted)\n" +
@@ -137,7 +137,7 @@ const ALLOWED: Record<Sub, readonly string[]> = {
 	checkpoints: ["json", "session", "surface", "offline"],
 	rollback: ["json", "session", "surface", "dry-run", "force", "offline"],
 	recover: ["json"],
-	sync: ["json"],
+	sync: ["json", "retry-held"],
 	hook: ["session", "steering-session", "binding-file", "surface", "plan-phase", "plan-step", "verbose"],
 	"hook-config": [],
 	"hook-install": ["settings", "write"],
@@ -327,7 +327,7 @@ export async function runSession(argv: readonly string[], deps: SessionDeps): Pr
 			case "hook-install":
 				return await commandHookInstall(parsed, out, failure);
 			default:
-				return await commandSync(deps, out, run, json, clientFor);
+				return await commandSync(deps, out, run, json, parsed.flags.has("retry-held"), clientFor);
 		}
 	} catch (error) {
 		if (error instanceof CheckpointError) return failure(error.code, error.message, error.code === "invalid-input" ? EXIT_USAGE : EXIT_FAILED);
@@ -763,7 +763,7 @@ async function commandRecover(deps: SessionDeps, out: Output, run: Runner, json:
 	}
 }
 
-async function commandSync(deps: SessionDeps, out: Output, run: Runner, json: boolean, clientFor: ClientFor): Promise<number> {
+async function commandSync(deps: SessionDeps, out: Output, run: Runner, json: boolean, retryHeld: boolean, clientFor: ClientFor): Promise<number> {
 	const dir = deps.pendingDir ?? (await resolvePendingDir(deps.worktree, run));
 	// A crashed restore leaves its rollback record marked `restoring`, which replay holds back. Finish the restore the way
 	// `recover` does (it takes the worktree lock, so a restore that is genuinely running is left alone and its record stays
@@ -777,17 +777,18 @@ async function commandSync(deps: SessionDeps, out: Output, run: Runner, json: bo
 			settleNote = `an interrupted restore could not be settled before syncing: ${error instanceof Error ? error.message : String(error)}`;
 		}
 	}
-	const outcome = await replayPending({ dir, clientFor: (surface) => clientFor(surface, Math.max(deps.timeoutMs, ROLLBACK_MIN_TIMEOUT_MS)) });
+	const outcome = await replayPending({ dir, clientFor: (surface) => clientFor(surface, Math.max(deps.timeoutMs, ROLLBACK_MIN_TIMEOUT_MS)), retryHeld });
 	const clean = outcome.failed.length === 0 && outcome.skipped === 0 && outcome.corrupt.length === 0 && outcome.remaining === 0 && outcome.warnings.length === 0;
 	if (json) {
 		out.json({ ok: clean, command: "sync", ...outcome, ...(settleNote === null ? {} : { note: settleNote }) });
 	} else {
 		if (settleNote !== null) out.line(settleNote);
-		if (outcome.delivered.length + outcome.plane_pending.length + outcome.failed.length + outcome.skipped + outcome.corrupt.length + outcome.warnings.length === 0) out.line("nothing pending");
+		if (outcome.delivered.length + outcome.plane_pending.length + outcome.failed.length + outcome.skipped + outcome.corrupt.length + outcome.warnings.length + outcome.held.length === 0) out.line("nothing pending");
 		for (const item of outcome.delivered) out.line(`delivered ${item.kind} ${item.id} (event ${item.event_id})`);
 		for (const item of outcome.plane_pending) out.line(`rollback ${item.id} is recorded (event ${item.event_id}); its Hindsight deletes are still pending, sent again ${item.retries} time(s) so far`);
 		for (const item of outcome.failed) out.line(`not delivered ${item.kind} ${item.id}: ${item.code}: ${item.message}`);
 		for (const warning of outcome.warnings) out.line(`warning: ${warning}`);
+		for (const item of outcome.held) out.line(`held ${item.kind} ${item.id} (${item.reason}); \`substrate session sync --retry-held\` sends it again`);
 		if (outcome.skipped > 0) out.line(`${outcome.skipped} item(s) not attempted: the server was unreachable`);
 		for (const bad of outcome.corrupt) out.line(`corrupt pending file ${bad.file}: ${bad.reason} (skipped, not deleted)`);
 		if (outcome.remaining > 0) out.line(`${outcome.remaining} item(s) still pending`);

@@ -14,7 +14,7 @@
  *
  *   {
  *     "command": "retention", "depth": 401, "cap": 500, "nearFullAt": 400,
- *     "nearFull": true, "full": false, "unsynced": 400, "neverAttempted": 398,
+ *     "nearFull": true, "full": false, "unsynced": 400, "held": 0, "neverAttempted": 398,
  *     "corrupt": 1, "overflow": false,
  *     "oldest": { "kind": "checkpoint", "id": "ckpt_…", "queuedAt": "2026-01-01T00:00:00.000Z", "ageMs": 82800000, "attempts": 3 },
  *     "lastFlush": { "state": "ok", "at": "2026-11-30T10:00:00.000Z", "delivered": 12, "failed": 0, "remaining": 400 }
@@ -66,6 +66,8 @@ export interface RetentionStatus {
 	full: boolean;
 	/** Valid journal items still awaiting delivery. */
 	unsynced: number;
+	/** Of `unsynced`, items a plain `session sync` skips until `--retry-held`. */
+	held: number;
 	/** Of `unsynced`, items with `attempts === 0` (never tried, e.g. queued while offline). */
 	neverAttempted: number;
 	/** Journal files reported and skipped (never deleted by this read). */
@@ -168,6 +170,7 @@ export function readRetentionStatus(dir: string, nowMs: number, receiptPath?: st
 		nearFull: depth >= NEAR_FULL_AT,
 		full: depth >= MAX_PENDING_ITEMS,
 		unsynced: listing.items.length,
+		held: listing.items.filter((item) => item.held !== undefined).length,
 		neverAttempted,
 		corrupt: realCorrupt.length,
 		overflow,
@@ -186,6 +189,7 @@ export function retentionStatusView(status: RetentionStatus): Record<string, unk
 		nearFull: status.nearFull,
 		full: status.full,
 		unsynced: status.unsynced,
+		held: status.held,
 		neverAttempted: status.neverAttempted,
 		corrupt: status.corrupt,
 		overflow: status.overflow,
@@ -211,6 +215,7 @@ export function formatRetentionStatus(status: RetentionStatus): string[] {
 	else if (status.nearFull) lines.push(`warning: the pending journal is near-full (${status.depth}/${status.cap}, alert at ${status.nearFullAt})`);
 	else lines.push(`status: ok (${status.cap - status.depth} slot(s) free)`);
 	lines.push(`unsynced: ${status.unsynced} item(s), ${status.neverAttempted} never attempted`);
+	if (status.held > 0) lines.push(`warning: ${status.held} item(s) held; \`substrate session sync --retry-held\` sends them again`);
 	if (status.corrupt > 0 || status.overflow) {
 		const overflowNote = status.overflow ? "; more files than the listing reads" : "";
 		lines.push(`warning: ${status.corrupt} corrupt journal file(s) skipped, not deleted${overflowNote}`);

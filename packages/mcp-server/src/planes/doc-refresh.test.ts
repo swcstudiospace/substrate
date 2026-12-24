@@ -1,20 +1,20 @@
 /**
  * Phase 102 F3 proven against fakes: kind filtering, durable cursor
  * round-trip and restart resume, per-doc debounce/coalesce, F1-writer-only
- * re-ingest, bounded retries with backoff into the reused dead-letter store,
+ * re-ingest, bounded retries with backoff and a durable held set,
  * and fail-open polls. Fake-only — no live Greptime or LightRAG in tests.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeadLetterStore } from "../event-dead-letter.ts";
 import { outboxBackoffMs } from "../outbox-file.ts";
 import {
 	DebounceCoalescer,
 	DEFAULT_DEBOUNCE_WINDOW_MS,
 	DocRefresher,
 	filterFileChangeKinds,
+	HeldDocStore,
 	loadCursor,
 	pollAgentEvents,
 	storeCursor,
@@ -27,6 +27,10 @@ const TRACER_ROW = { kind: "file-change", doc: "a.md", cursor: 42 };
 
 function tempCursorPath(): string {
 	return join(mkdtempSync(join(tmpdir(), "doc-refresh-")), "cursor.json");
+}
+
+function tempHeld(): HeldDocStore {
+	return new HeldDocStore(join(mkdtempSync(join(tmpdir(), "doc-refresh-held-")), "held.json"));
 }
 
 function recordingQuery(rows: Array<Record<string, unknown>>, seen: { sql: string[]; since: number[] }): GreptimeQuery {
@@ -170,7 +174,7 @@ describe("DocRefresher", () => {
 		clock.advance(60_000);
 
 		const calls: SingleDocRefreshPlan[] = [];
-		const refresher = new DocRefresher({ ingest: setupIngest(0, calls).ingest, deadLetter: new DeadLetterStore() });
+		const refresher = new DocRefresher({ ingest: setupIngest(0, calls).ingest, held: tempHeld() });
 		const outcomes = await refresher.refreshDue(coalescer.due());
 		expect(calls).toEqual([{ docKey: "a.md", cursor: 5 }]);
 		expect(outcomes).toEqual([{ docKey: "a.md", outcome: "refreshed", cursor: 5, attempts: 1 }]);
@@ -181,7 +185,7 @@ describe("DocRefresher", () => {
 		const calls: SingleDocRefreshPlan[] = [];
 		const refresher = new DocRefresher({
 			ingest: setupIngest(2, calls).ingest,
-			deadLetter: new DeadLetterStore(),
+			held: tempHeld(),
 			sleep: async (ms: number) => void delays.push(ms),
 			random: () => 0.5,
 		});
@@ -194,35 +198,39 @@ describe("DocRefresher", () => {
 		]);
 	});
 
-	test("exhausted retries record one replayable DLQ record and nothing is silently dropped", async () => {
-		const deadLetter = new DeadLetterStore();
+	test("exhausted retries hold the doc on disk until a later success releases it", async () => {
+		const held = tempHeld();
 		const calls: SingleDocRefreshPlan[] = [];
 		const refresher = new DocRefresher({
-			ingest: setupIngest(Number.MAX_SAFE_INTEGER, calls).ingest,
-			deadLetter,
+			ingest: setupIngest(3, calls).ingest,
+			held,
 			maxAttempts: 3,
 			sleep: async () => undefined,
+			now: () => 0,
 		});
 		const outcome = await refresher.refreshDoc("a.md", 42);
 		expect(outcome).toEqual({ docKey: "a.md", outcome: "dead-lettered", cursor: 42, attempts: 3 });
 		expect(calls).toHaveLength(3);
+		// A fresh store over the same file, as after a restart.
+		expect(new HeldDocStore(held.path).list()).toEqual([
+			{ docKey: "a.md", cursor: 42, attempts: 3, lastReason: "lightrag ingest unavailable", heldAt: new Date(0).toISOString() },
+		]);
 
-		const records = deadLetter.records();
-		expect(records).toHaveLength(1);
-		const record = records[0];
-		if (record === undefined) throw new Error("expected one DLQ record");
-		expect(record.reason).toBe("exhausted");
-		expect(record.attempts).toBe(3);
-		expect(record.last_reason).toBe("lightrag ingest unavailable");
-		const payload = record.event.payload as Record<string, unknown>;
-		expect(payload["docKey"]).toBe("a.md");
-		expect(payload["cursor"]).toBe(42);
-		expect(record.event_hash).toBe(record.event.hash);
+		await refresher.refreshDoc("a.md", 43);
+		expect(held.list()).toEqual([]);
+	});
+
+	test("a held file that cannot be parsed fails the refresh and is not overwritten", async () => {
+		const held = tempHeld();
+		writeFileSync(held.path, "not json");
+		const refresher = new DocRefresher({ ingest: setupIngest(1, []).ingest, held, maxAttempts: 1 });
+		await expect(refresher.refreshDoc("a.md", 42)).rejects.toThrow();
+		expect(readFileSync(held.path, "utf8")).toBe("not json");
 	});
 
 	test("refresh outcomes carry the F5 handoff fields", async () => {
 		const calls: SingleDocRefreshPlan[] = [];
-		const refresher = new DocRefresher({ ingest: setupIngest(0, calls).ingest, deadLetter: new DeadLetterStore() });
+		const refresher = new DocRefresher({ ingest: setupIngest(0, calls).ingest, held: tempHeld() });
 		const [outcome] = await refresher.refreshDue([{ docKey: "a.md", cursor: 42 } as DocRefreshEvent]);
 		if (outcome === undefined) throw new Error("expected one outcome");
 		expect(Object.keys(outcome).sort()).toEqual(["attempts", "cursor", "docKey", "outcome"]);
