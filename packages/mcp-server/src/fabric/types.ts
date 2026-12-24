@@ -12,6 +12,7 @@ import type { EmbedPlaneSnapshot } from "../embed-router.ts";
 import type { NexusState } from "../anda/fsm.ts";
 import type { CloudStatusRow, NatsStatusRow, PlaneResourceName, PlaneStatusRow } from "./status.ts";
 import type { NatsSnapshot } from "../planes/nats.ts";
+import type { RegistryView } from "./subjects.ts";
 import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { CognitionStats } from "../cognition-runtime.ts";
 import type { AnalyticsStats } from "../extra-planes-analytics.ts";
@@ -465,6 +466,8 @@ export interface FabricSources {
 	planeLag?(): LagSources;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
+	/** XFD-10: the subject-registry view; null or absent when no snapshot file is configured. */
+	subjectRegistry?(): RegistryView | null;
 	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. A `null` map reads not gathered, like an absent source: no `planes`/`showback` rows are served. Only a returned map (even `{}`) counts as gathered. */
 	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
 	/** The hosted store rows (v1.19 phase 131), read at the moment of the call. Absent while none is configured. */
