@@ -126,7 +126,7 @@ import {
 	type PageSettlement,
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
-import { fileStateIngestStore, ingestStateReflectDocument } from "./state-ingest.ts";
+import { fileStateIngestStore, ingestStateReflectDocument, stateReflectDocumentName } from "./state-ingest.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
@@ -298,6 +298,7 @@ import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
 import { CANARY_INTERVAL_MS, CANARY_PLANE_DEADLINE_MS, andaPlanePort, type GoldenCanaryOutcome, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
 import { loadGoldenSet } from "./canary-golden-set.ts";
 import { type CanaryPlane, type CanaryPlanePort, startCanaryTimer } from "./canary-golden.ts";
+import { evaluateGoldenRecall, GOLDEN_PLANES, type GoldenEvalReport, type GoldenPlane, type GoldenRecallFixture } from "./golden-recall-eval.ts";
 import { type LessonDeps, type LessonsMode, writeLaneLesson } from "./lessons.ts";
 // phase-113c:begin
 import { runContradictionPass } from "./memory-contradiction.ts";
@@ -381,7 +382,7 @@ import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { DecisionEnvelope } from "./anda/decision-events.ts";
 import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
-import type { SourceHit } from "./anda/recall-compose.ts";
+import { RECALL_DEFAULT_PLANE_DEADLINES_MS, type SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 // phase-114a:begin
@@ -2794,6 +2795,8 @@ export class Substrate {
 						ledgerThreshold: andaConfig.ledgerThreshold,
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
+						// XFD-72: a late plane settles `timed-out` instead of holding the answer (LightRAG's own timeout is 180 s).
+						planeDeadlinesMs: RECALL_DEFAULT_PLANE_DEADLINES_MS,
 						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
 						...(andaSubmitMode === "enforce" && config.fabricDataplane.nats !== "off" && config.solana.pubkey !== null
 							? {
@@ -6954,6 +6957,23 @@ export class Substrate {
 		};
 	}
 
+	/**
+	 * XFD-79: the golden-question eval over the canary's plane ports. The index and greptime legs have no port and are
+	 * reported as skipped. Report-only: a regression is a finding, never an error.
+	 */
+	goldenRecallEval(fixtures: readonly GoldenRecallFixture[], baseline: Readonly<Partial<Record<GoldenPlane, number>>>, surface: string | null): Promise<GoldenEvalReport> {
+		const planes = this.canaryPlanes(surface);
+		const topIds = async (plane: GoldenPlane, query: string, k: number): Promise<readonly string[]> => {
+			if (plane === "index" || plane === "greptime") throw new Error(`golden recall: no port for ${plane}`);
+			return planes[plane].topIds(query, k);
+		};
+		// The index and Greptime planes have no port here, so the report says they were skipped whatever the fixtures name.
+		return evaluateGoldenRecall({ topIds }, baseline, fixtures).then((report) => ({
+			...report,
+			skippedPlanes: GOLDEN_PLANES.filter((plane) => plane === "index" || plane === "greptime" || report.skippedPlanes.includes(plane)),
+		}));
+	}
+
 	/** Arms the nightly canary when the flag is on and a golden-set file is configured. The timer is unref'd and a tick never overlaps a run. */
 	startCanaryGolden(intervalMs = CANARY_INTERVAL_MS): void {
 		if (!this.config.canaryGolden || this.config.canaryGoldenFile === null || this.canaryTimer !== null) return;
@@ -7395,8 +7415,23 @@ export class Substrate {
 				servedTexts.add(key);
 				extra.push({ bank: hit.source, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
 			}
-			if (extra.length === 0) return merged;
-			return { ...merged, derived: [...merged.derived, ...extra] };
+			// XFD-77: a hit served from the index or Hindsight that other planes also returned keeps their provenance.
+			// It rides beside the hits, so the authoritative entries are passed through untouched. The match key is the
+			// composer's own (normalizeRecallText equals the normalizeText it hashes: case and whitespace only), so there is one
+			// composed hit per key and at most one entry per served id; index entries take the id first.
+			const servedIds = new Map<string, string>();
+			for (const hit of [...context.entries, ...merged.derived, ...extra]) {
+				const key = normalizeRecallText(hit.text);
+				if (!servedIds.has(key)) servedIds.set(key, hit.id);
+			}
+			const provenance = outcome.composed.hits.flatMap((hit) => {
+				const id = servedIds.get(normalizeRecallText(hit.text));
+				// Only a merge of distinct planes is provenance worth adding; one plane already names itself on the hit.
+				const planes = new Set(hit.sources?.map((source) => source.plane));
+				return hit.sources === undefined || id === undefined || planes.size < 2 ? [] : [{ id, sources: hit.sources }];
+			});
+			if (extra.length === 0 && provenance.length === 0) return merged;
+			return { ...merged, derived: [...merged.derived, ...extra], ...(provenance.length > 0 ? { recall_provenance: provenance } : {}) };
 		} catch {
 			return merged;
 		}
@@ -7808,7 +7843,7 @@ export class Substrate {
 	private async asOfCandidates(index: IndexStore, query: string, asker: MemoryCaller): Promise<AsOfCandidate[]> {
 		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT + 1, true);
 		return Promise.all(
-			entries.map(async (entry) => ({ id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
+			entries.map(async (entry) => ({ plane: "index" as const, id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
 		);
 	}
 
@@ -14655,7 +14690,7 @@ export class Substrate {
 			}
 			try {
 				const outcome = await ingestStateReflectDocument(lightrag, {
-					name: event.path.split("/").pop() ?? event.path,
+					name: stateReflectDocumentName(planningPageKey(event.lineage.graph_id, event.path)),
 					content: event.body,
 					source_url: page.source_url,
 					commit: event.lineage.commit,

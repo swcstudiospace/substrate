@@ -118,7 +118,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `SUBSTRATE_RECONCILE_GRAPHS` | list | none | comma separated graph ids, at most 50; an empty entry is refused at boot | no graph pair is compared; the scheduled run reports the pairs as not run, and its exit is the forget pair's alone. See `docs/config-reference.md` | mcp-server/cross-layer-reconcile-run.ts | no |
+| `SUBSTRATE_RECONCILE_GRAPHS` | list | none | comma separated graph ids, at most 50; an empty entry is refused at boot | no graph pair is compared; the scheduled run reports the pairs as not run, and its exit is the forget pair's alone. See `docs/config-reference.md` | mcp-server/cross-layer-reconcile-run.ts | yes |
 | `SUBSTRATE_CONSISTENCY_EVENTS` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: the cross-layer reconcile and the cross-resource checks print their consistency.finding events and write nothing; on: each event is also appended to the ledger as a warning. See `docs/runbooks/cross-resource-consistency.md` | mcp-server/fabric/consistency-events.ts | no |
 | `GREPTIME_URL` | secret-ref | none | HTTP SQL base URL | no ledger: events are not recorded and claims are not withdrawn for it. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `GREPTIME_USER` | secret-ref | none | user | unauthenticated ledger calls. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
@@ -205,6 +205,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | --- | --- | --- | --- | --- | --- | --- |
 | `SUBSTRATE_NATS` | mode | off | off \| shadow \| enforce | off: no NATS connection opens, no relay runs, and the nats status row reads unknown | mcp-server/planes/nats.ts | no |
 | `SUBSTRATE_FABRIC_REGISTRY_FILE` | string | unset | a path to a JSON subject-registry snapshot {version, entries}: a regular file, at most 1 MiB, not world-writable; blank is unset | unset: the static subject registry applies and the nats status row names no registry | mcp-server/config.ts | no |
+| `SUBSTRATE_GOLDEN_RECALL_TWIN` | toggle | off | on \| off | off: scripts/golden-recall-eval.ts refuses to run; set it only in a twin env file | scripts/golden-recall-eval.ts | no |
 | `SUBSTRATE_FABRIC_OUTBOX` | toggle | off | on \| off | off: the lease writer enqueues nothing, and no outbox relay runs | mcp-server/service.ts | no |
 | `SUBSTRATE_NATS_URL` | string | unset | nats:// (loopback hosts only) or tls:// URL with a host | required while SUBSTRATE_NATS is shadow or enforce, and boot refuses without it or with a non-loopback nats:// URL; ignored while SUBSTRATE_NATS is off | mcp-server/config.ts | no |
 | `SUBSTRATE_NATS_STREAM_MAX_BYTES` | number | unset | positive integer (bytes) | the FABRIC stream is created with the template's 1 GiB cap; lower it when the fabric is a tenant on a shared broker whose store cannot reserve that | mcp-server/config.ts | no |

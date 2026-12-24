@@ -39,6 +39,7 @@ import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/
 import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { alertRoute, viewRoute } from "./superset/routes.ts";
+import { withProvenanceExport } from "./recall-provenance-export.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { auditMode } from "@substrate/audit";
 import { MAX_NEARDUP_ITEMS, MAX_NEARDUP_TEXT_CHARS } from "@substrate/corpus";
@@ -837,6 +838,10 @@ function sendLiveRefusal(res: ServerResponse, answer: unknown, headers: Record<s
 	send(res, 200, JSON.stringify(answer), "application/json", headers);
 }
 
+/** Audit tool names of the Superset routes, for their denial records, keyed by `method pathname`. */
+const SUPERSET_AUDIT_TOOLS: Readonly<Record<string, "superset_view" | "superset_alert">> = { "GET /superset/view": "superset_view", "POST /superset/alert": "superset_alert" };
+const SUPERSET_DENIAL_RECORDS_PER_MINUTE = 30;
+
 export function createHttpServer(
 	substrate: Substrate,
 	config: SubstrateConfig,
@@ -873,6 +878,28 @@ export function createHttpServer(
 	let healthFlight: Promise<HealthMemo> | null = null;
 	// uplift-4 S6: `/slo/history` answers, 15 s per validated request, one read per key in flight.
 	const historyMemo = new MetricHistoryMemo(now);
+	// XFD-84: a denied `/superset/*` call leaves a `denied` audit record. An unauthenticated caller triggers it, so each
+	// route keeps at most 30 in any 60 seconds, then one saying later ones are only counted (in the audit metric). The
+	// append is not awaited, so a slow or hung audit chain never delays the 401.
+	const supersetDenialTimes: Record<"superset_view" | "superset_alert", number[]> = { superset_view: [], superset_alert: [] };
+	const recordSupersetDenial = (tool: "superset_view" | "superset_alert"): void => {
+		const at = now();
+		const recent = supersetDenialTimes[tool];
+		while ((recent[0] ?? at) <= at - 60_000) recent.shift();
+		if (recent.length > SUPERSET_DENIAL_RECORDS_PER_MINUTE) {
+			observability.instruments.recordAudit({ decision: "denied", written: false });
+			return;
+		}
+		recent.push(at);
+		const reason = recent.length > SUPERSET_DENIAL_RECORDS_PER_MINUTE ? "unauthenticated; limit reached, later denials are counted only" : "unauthenticated";
+		void observability.audit
+			.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason, args: {} })
+			.then(
+				(appended) => appended.written,
+				() => false,
+			)
+			.then((written) => observability.instruments.recordAudit({ decision: "denied", written }));
+	};
 	// uplift-3 N3: the bucket per surface × class, on the cache plane. The
 	// decision is recorded through the same observer the service reports to.
 	const admission = new Admission(config.admission, {
@@ -1002,6 +1029,9 @@ export function createHttpServer(
 			(!openHealth && !config.allowAnonymous && surface === null)
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
+			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
+			// Off, the routes do not exist (404 to a known caller), so there is nothing to record a denial of.
+			if (supersetTool !== undefined && substrate.superset !== null) recordSupersetDenial(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
 		}
@@ -1254,11 +1284,13 @@ export function createHttpServer(
 			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
 			if (req.method === "POST" && url.pathname === "/superset/alert") {
 				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
+				if (answer.status === 401) recordSupersetDenial("superset_alert");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/superset/view") {
 				const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
+				if (answer.status === 401) recordSupersetDenial("superset_view");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
@@ -1653,7 +1685,8 @@ export function createHttpServer(
 				sendJson(res, memoryScope.status, memoryScope.body);
 				return;
 			}
-			sendJson(res, 200, await substrate.recallMemories(fields, surface, repo));
+			const exportProvenance = "export_provenance" in parsed && parsed.export_provenance === true;
+			sendJson(res, 200, withProvenanceExport(await substrate.recallMemories(fields, surface, repo), exportProvenance));
 			return;
 		}
 
