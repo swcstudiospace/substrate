@@ -443,7 +443,7 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
-import { HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
+import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
 import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
 import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
 import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
@@ -11607,12 +11607,13 @@ export class Substrate {
 		const text = redact(words);
 		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
 		const stored = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { withheld: "registered-scope" } : { text };
-		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }).catch(() => null);
+		const repo = this.guestSenderRepo(gate.surface);
+		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
 		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
 		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
 		if (reply.status !== 200) {
-			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
+			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
 			return reply;
 		}
 		// A guest's plain post notices nobody. Its huddle turns do, on purpose: a huddle on a shared graph is where we meet, and
@@ -11620,6 +11621,12 @@ export class Substrate {
 		const guest = isGuestSurface(gate.surface);
 		const woken = guest && wake === undefined ? null : await this.wakeRoom(gate.graphId, gate.surface, to, wake);
 		return woken === null || guest ? reply : { status: 200, body: { ...reply.body, woken } };
+	}
+
+	/** The repository field of a record made for a guest's message: its tenant's own. Empty for any other sender. */
+	private guestSenderRepo(sender: string): { repo?: string } {
+		const tenant = isGuestSurface(sender) ? this.config.guests.tenantOf.get(sender) : undefined;
+		return tenant === undefined ? {} : { repo: guestRepo(tenant) };
 	}
 
 	/**
@@ -11741,7 +11748,7 @@ export class Substrate {
 			},
 			append: async (session, delivery) => {
 				const repo = scopeRepoId((await this.index?.getGraph(delivery.graph_id).catch(() => null))?.repo ?? null);
-				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: delivery.graph_id, session_id: session, ...(repo === "" ? {} : { repo }), summary: `room ${delivery.graph_id}: ${delivery.from} to ${delivery.to}`, payload: { ...delivery } }).catch(() => null);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: delivery.graph_id, session_id: session, ...(repo === "" ? {} : { repo }), ...this.guestSenderRepo(delivery.from), summary: `room ${delivery.graph_id}: ${delivery.from} to ${delivery.to}`, payload: { ...delivery } }).catch(() => null);
 				return written?.stored === true;
 			},
 		};
@@ -11773,9 +11780,10 @@ export class Substrate {
 		const invalid = (problem: string) => ({ status: 400, body: { ok: false, error: "huddle-invalid", problem } });
 		const question = this.huddleWords(input.question, "question");
 		if (!("words" in question)) return question;
-		const minutes = huddleCount(input.minutes, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX);
+		const minutesMax = isGuestSurface(gate.surface) ? HUDDLE_GUEST_MINUTES_MAX : HUDDLE_MINUTES_MAX;
+		const minutes = huddleCount(input.minutes, HUDDLE_MINUTES_DEFAULT, minutesMax);
 		const turns = huddleCount(input.turns, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX);
-		if (minutes === null || turns === null) return invalid(`minutes is 1 to ${HUDDLE_MINUTES_MAX} and turns 1 to ${HUDDLE_TURNS_MAX}`);
+		if (minutes === null || turns === null) return invalid(`minutes is 1 to ${minutesMax} and turns 1 to ${HUDDLE_TURNS_MAX}`);
 		const mayJoin = (surface: string) => mayUseGraphRoom(this.config.guests, surface, gate.graphId) && this.memoryScopeGate("room_post", surface, `graph:${gate.graphId}`, "read") === null;
 		const asked = input.surfaces;
 		if (asked !== undefined && !(Array.isArray(asked) && asked.every((name) => typeof name === "string"))) return invalid("surfaces is a list of surface names");
@@ -11842,7 +11850,9 @@ export class Substrate {
 				return read.error === undefined ? read.events : null;
 			},
 			note: async (graphId, summary, payload) => {
-				const repo = await repoOf(graphId);
+				// A guest's own graph has no repository of ours.
+				const owner = guestGraphOwner(graphId);
+				const repo = owner === null ? await repoOf(graphId) : guestRepo(owner);
 				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: huddleSession(graphId), ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
 				return written?.stored === true ? written.event.id : null;
 			},

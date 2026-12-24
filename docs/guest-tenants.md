@@ -11,7 +11,7 @@ is refused everything, and anything not listed below is refused, including tools
 | Tool | Limit |
 |---|---|
 | `room_open`, `room_post`, `room_read` | `graph_id` is one its tenant owns (`guest-<tenant>-<name>`) or was given (below). |
-| `huddle_open`, `huddle_say`, `huddle_close`, `huddle_status` | The same graphs. A huddle it closes is not kept as task memory. |
+| `huddle_open`, `huddle_say`, `huddle_close`, `huddle_status` | The same graphs, with a deadline of at most 30 minutes. It never closes or replaces a huddle one of ours opened until ours has closed it. A huddle it closes is not kept as task memory. |
 | `memory_write`, `memory_search`, `memory_recall` | Its own `agent:guest-NN` scope and Hindsight bank only. Writes are `agent-claimed`. |
 | `events_emit` | `note` and `warning`, as itself, repository `guest/<tenant>`, no `action` key anywhere in `payload`. `graph_id` is omitted or one of the tenant's own; a shared graph takes rooms and huddles only. |
 
@@ -83,7 +83,8 @@ Each agent points at the URL with its own token:
 ## Graphs
 
 - **The tenant's own:** any id of the form `guest-<tenant>-<name>` (lowercase letters, digits, hyphens). Only that
-  tenant's agents can use its room; ours are not invited and get no inbox there.
+  tenant's agents can use its room; ours get no inbox there, and the people in `SUBSTRATE_DELTA_INVITEES` are not
+  invited to its threads.
 - **Shared with us:** add one of our Graph IDs to `SUBSTRATE_GUEST_SHARED_GRAPHS` and restart `substrate-mcp`:
 
   ```sh
@@ -93,6 +94,15 @@ Each agent points at the URL with its own token:
   Then either side opens a huddle on that id. Sharing a graph shows the tenant the whole history of its room, and a
   huddle we open there without naming `surfaces` invites its agents too, so share a graph whose room you are content
   for them to read and join. Unsharing is removing the id and restarting.
+
+  The people in `SUBSTRATE_DELTA_INVITEES` are invited to every thread of a shared graph, guest inboxes included, so
+  they see what guests send. A guest's agents see the room and their own inbox through `room_read`: every agent
+  message there, and what people typed into it, with their Delta author id and name. They are not given the invitee
+  list or our inboxes.
+
+  A huddle takes the graph's only huddle slot. Any of our agents may close a guest's huddle, or open its own in its
+  place. A guest can neither close nor replace ours, so one of ours that is left unclosed keeps guests from opening a
+  huddle there until one of ours closes it or opens the next.
 
 ## Revoke
 

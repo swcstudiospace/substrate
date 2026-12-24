@@ -78,7 +78,7 @@ import type { SubstrateConfig } from "./config.ts";
 import { registerMetricsHistoryMetrics } from "./metrics-history.ts";
 import { redact } from "./redact.ts";
 import type { GraphTeachable, HourReport, Substrate, SubstrateObserver, VerifyOptions, VerifyVerdict } from "./service.ts";
-import type { Surface } from "./types.ts";
+import { isGuestSurface, type Surface } from "./types.ts";
 
 /** Kept in step with `packages/mcp-server/package.json`. Reported as `service.version`. */
 export const SUBSTRATE_VERSION = "0.1.0";
@@ -434,7 +434,8 @@ export function createObservability(
 			instruments.setHindsightOutbox(sample);
 		},
 		emitted(sample) {
-			instruments.recordEmit(sample);
+			// The event is counted; a guest's tokens, cost and model label are not.
+			instruments.recordEmit(isGuestSurface(sample.surface) ? { surface: sample.surface, graph_id: sample.graph_id, kind: sample.kind, stored: sample.stored, durationMs: sample.durationMs } : sample);
 		},
 		eventReplay(sample) {
 			instruments.recordEventReplay(sample);

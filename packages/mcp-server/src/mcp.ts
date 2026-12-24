@@ -37,6 +37,7 @@ import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError, htilEventInput } from "./loop-htil-bus.ts";
 // phase-G16:begin
 import type { EventInput } from "./types.ts";
+import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_MAX } from "./huddle.ts";
 // phase-G16:end
 // phase-G17:begin
 import { summarizeLags } from "./consumer-lag.ts";
@@ -4178,7 +4179,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				graph_id: roomGraph,
 				question: z.string().describe("At most 3600 characters."),
 				surfaces: z.array(z.string()).optional().describe("Who to ask; omit for every surface that may use the room."),
-				minutes: z.number().int().optional().describe("Deadline, 1 to 240; 30 when omitted."),
+				minutes: z.number().int().optional().describe(`Deadline, 1 to ${isGuestSurface(callerSurface) ? HUDDLE_GUEST_MINUTES_MAX : HUDDLE_MINUTES_MAX}; 30 when omitted.`),
 				turns: z.number().int().optional().describe("Turn limit, 1 to 40; 12 when omitted."),
 			},
 			annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },

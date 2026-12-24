@@ -385,3 +385,65 @@ describe("guest rooms", () => {
 		expect([...loadConfig(env).tokens.values()]).toEqual([...GUEST_SURFACES]);
 	});
 });
+
+describe("a guest on a shared graph's huddle and records", () => {
+	test("one of ours closes a guest's huddle it was not asked to, or takes its slot", async () => {
+		const { substrate } = make();
+		const first = await substrate.huddleOpen("guest-01", { graph_id: SHARED, question: "q", surfaces: ["guest-02"] });
+		const closed = await substrate.huddleClose("omp", { graph_id: SHARED, huddle_id: first.body.huddle_id, summary: "done" });
+		expect(closed.body).toMatchObject({ state: "landed" });
+		expect(closed.body.memory).not.toBe("skipped-guest");
+		await Bun.sleep(2);
+		expect((await substrate.huddleOpen("guest-01", { graph_id: SHARED, question: "again", surfaces: ["guest-02"] })).status).toBe(200);
+		// A huddle is the task's newest by its opening time, to the millisecond.
+		await Bun.sleep(2);
+		const ours = await substrate.huddleOpen("omp", { graph_id: SHARED, question: "ours" });
+		expect(ours.status).toBe(200);
+		expect((await substrate.huddleStatus("omp", { graph_id: SHARED })).body).toMatchObject({ huddle: { huddle_id: ours.body.huddle_id, opened_by: "omp" } });
+	});
+
+	test("a guest holds the slot for 30 minutes at most", async () => {
+		const { substrate } = make();
+		const long = await substrate.huddleOpen("guest-01", { graph_id: SHARED, question: "q", minutes: 31 });
+		expect(long).toMatchObject({ status: 400, body: { error: "huddle-invalid" } });
+		expect((await substrate.huddleOpen("guest-01", { graph_id: SHARED, question: "q", minutes: 30 })).status).toBe(200);
+		expect((await substrate.huddleOpen("omp", { graph_id: PRIVATE, question: "q", minutes: 240 })).status).toBe(200);
+	});
+
+	test("a guest neither closes nor replaces our huddle, running or held, before ours closed it", async () => {
+		const { substrate } = make();
+		const open = await substrate.huddleOpen("omp", { graph_id: SHARED, question: "q", turns: 1 });
+		const id = open.body.huddle_id;
+		const refused = async () => {
+			expect(await substrate.huddleClose("guest-01", { graph_id: SHARED, huddle_id: id, summary: "mine" })).toMatchObject({ status: 403, body: { error: "huddle-not-opener" } });
+			expect(await substrate.huddleOpen("guest-01", { graph_id: SHARED, question: "mine" })).toMatchObject({ status: 409, body: { error: "huddle-open" } });
+		};
+		await refused();
+		expect((await substrate.huddleSay("guest-01", { graph_id: SHARED, huddle_id: id, text: "one" })).status).toBe(200);
+		await refused();
+		const closed = await substrate.huddleClose("omp", { graph_id: SHARED, huddle_id: id, summary: "ours" });
+		expect(closed.body).toMatchObject({ state: "landed" });
+		expect(closed.body.memory).not.toBe("skipped-guest");
+		await Bun.sleep(2);
+		expect((await substrate.huddleOpen("guest-01", { graph_id: SHARED, question: "now" })).status).toBe(200);
+	});
+
+	test("our invitees are asked into shared rooms and never into a guest's own", async () => {
+		const { substrate, delta } = make({ SUBSTRATE_DELTA_INVITEES: "person@example.com" });
+		const invites = () => delta.calls.filter((made) => made.args[1] === "invite").length;
+		await substrate.roomPost("guest-01", { graph_id: "guest-friend-plan", to: "guest-02", text: "hello" });
+		await substrate.roomRead("guest-02", { graph_id: "guest-friend-plan" });
+		expect(invites()).toBe(0);
+		await substrate.roomOpen("guest-01", { graph_id: SHARED });
+		expect(invites()).toBeGreaterThan(0);
+	});
+
+	test("every record of a guest's message is in its tenant's repository", async () => {
+		const { substrate, ledger } = make();
+		await substrate.roomPost("guest-01", { graph_id: SHARED, to: "muse", text: "theirs" });
+		await substrate.roomRead("muse", { graph_id: SHARED });
+		await substrate.huddleOpen("guest-01", { graph_id: "guest-friend-plan", question: "q" });
+		expect(ledger.events.length).toBeGreaterThanOrEqual(4);
+		expect(ledger.events.filter((event) => event.repo !== "guest/friend")).toEqual([]);
+	});
+});

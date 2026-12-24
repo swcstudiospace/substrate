@@ -1156,3 +1156,16 @@ describe("prepared live dispatch audit ownership", () => {
 		} finally { observed.stop(); }
 	});
 });
+
+describe("a guest's usage", () => {
+	test("its event is counted and its tokens are not", () => {
+		const observed = createObservability(loadConfig({}));
+		for (const [surface, input] of [["omp", 10], ["guest-01", 1000]] as const) {
+			observed.observer.emitted?.({ surface, graph_id: "ut-1", kind: "note", stored: true, durationMs: 1, payload: { usage: { input_tokens: input, model: "claimed" } } });
+		}
+		const snapshot = observed.snapshot();
+		expect(sumCounter(defined(findCounter(snapshot, METRIC.emitTotal), "emitTotal counter"), { outcome: "stored" })).toBe(2);
+		expect(sumCounter(defined(findCounter(snapshot, METRIC.tokens), "tokens counter"), { direction: "input" })).toBe(10);
+		observed.stop();
+	});
+});

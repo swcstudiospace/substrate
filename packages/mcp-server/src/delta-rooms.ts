@@ -17,6 +17,7 @@
 import { mkdtempSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { guestGraphOwner } from "./guest-tenants.ts";
 import { isSurfaceName } from "./repo-scope.ts";
 import type { Surface } from "./types.ts";
 
@@ -452,11 +453,11 @@ export class DeltaRooms {
 	}
 
 	private room(graphId: string): Promise<string> {
-		return this.thread(`room:${graphId}`, ["--organization", this.organization, "--visibility", "private"]);
+		return this.thread(graphId, `room:${graphId}`, ["--organization", this.organization, "--visibility", "private"]);
 	}
 
 	private inbox(graphId: string, room: string, surface: string): Promise<string> {
-		return this.thread(`agent:${graphId}:${surface}`, ["--parent", room, "--name", surface]);
+		return this.thread(graphId, `agent:${graphId}:${surface}`, ["--parent", room, "--name", surface]);
 	}
 
 	/**
@@ -615,7 +616,7 @@ export class DeltaRooms {
 		return lines;
 	}
 
-	private thread(external: string, create: readonly string[]): Promise<string> {
+	private thread(graphId: string, external: string, create: readonly string[]): Promise<string> {
 		const known = this.threads.get(external);
 		const made =
 			known ??
@@ -629,8 +630,9 @@ export class DeltaRooms {
 			made.catch(() => this.threads.delete(external));
 		}
 		// On every use, so a failed invitation is tried again; not awaited, so a slow one holds no room call.
+		// Our invitees are not asked into a guest's own room.
 		return made.then((id) => {
-			void this.invite(id);
+			if (guestGraphOwner(graphId) === null) void this.invite(id);
 			return id;
 		});
 	}
