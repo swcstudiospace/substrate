@@ -6,6 +6,7 @@
  */
 import { type ConsumerConfig, DeliverPolicy } from "@nats-io/jetstream";
 import type { NatsPlane } from "../planes/nats.ts";
+import { redact } from "../redact.ts";
 import { type DeliveryOutcome, fabricConsumerConfig, handleDelivery } from "./dlq.ts";
 import { resolveSubject, type SubjectEntry } from "./subjects.ts";
 
@@ -26,7 +27,7 @@ export class EnvelopeConsumer {
 	private readonly options: EnvelopeConsumerOptions;
 	private readonly config: Partial<ConsumerConfig> = { ...fabricConsumerConfig(ENVELOPE_CONSUMER), deliver_policy: DeliverPolicy.New };
 	private ready = false;
-	private stopped = false;
+	private stopped = true;
 	private timer: Timer | null = null;
 	private running: Promise<unknown> = Promise.resolve();
 
@@ -35,6 +36,7 @@ export class EnvelopeConsumer {
 	}
 
 	start(): void {
+		if (!this.stopped) return;
 		this.stopped = false;
 		this.schedule(0);
 	}
@@ -76,7 +78,9 @@ export class EnvelopeConsumer {
 	private schedule(delayMs: number): void {
 		if (this.stopped) return;
 		this.timer = setTimeout(() => {
-			this.running = this.drain().then(() => this.schedule(this.options.intervalMs ?? DEFAULT_INTERVAL_MS));
+			this.running = this.drain()
+				.catch((cause) => process.stderr.write(`[substrate] envelope consumer pass failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`))
+				.then(() => this.schedule(this.options.intervalMs ?? DEFAULT_INTERVAL_MS));
 		}, delayMs);
 		this.timer.unref?.();
 	}
