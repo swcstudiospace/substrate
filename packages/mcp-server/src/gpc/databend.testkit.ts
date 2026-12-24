@@ -31,6 +31,9 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	let uniqueId = false;
 	let tableExists = false;
 	let ledgerDropped = false;
+	// The ledger's database as named by CREATE DATABASE / qualified ledger statements, defaulting to
+	// the ledger's own default: DROP DATABASE wipes state only for this database, never for any other.
+	let ledgerDatabase = "substrate_warehouse";
 	let uniqueBadResponses = options.uniqueCreateBadResponses ?? 0;
 	let headsBadResponses = options.headsBadResponses ?? 0;
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
@@ -68,17 +71,20 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		// ledger create (transient count, parser rejection, HTTP status) but landing nothing — it sets
 		// neither `uniqueId` nor `tableExists`, so a probe never masquerades as the ledger table.
 		const isProbe = sql.includes("_unique_probe_");
+		// Remember the ledger database named by CREATE DATABASE / qualified ledger statements, so a
+		// later DROP DATABASE wipes only that database (see below).
+		const namedDb = /CREATE DATABASE(?: IF NOT EXISTS)?\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))/i.exec(sql) ?? /(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))\.continuum_transitions\b/.exec(sql);
+		if (namedDb) ledgerDatabase = namedDb[1] ?? namedDb[2] ?? namedDb[3] ?? ledgerDatabase;
 		if (sql.startsWith("DROP TABLE") || sql.startsWith("DROP DATABASE")) {
-			// A real DROP removes the table/database and its rows: mirror that for the ledger table
-			// (exact name only — probe drops touch nothing else) so a ledger bug dropping the real
-			// table is visible to information_schema, heads, and later inserts until recreated.
-			// Quote-aware qualified-name parsing: dots inside "..."/`...` stay in their segment, so a
-			// quoted identifier containing a dot is not mistaken for a db.table qualifier.
-			const rawTarget = sql.replace(/^(DROP TABLE|DROP DATABASE)( IF EXISTS)?\s+/i, "").split(/\s|;/)[0] ?? "";
+			const isDropDatabase = /^DROP DATABASE\b/i.test(sql);
+			const prefix = /^(?:DROP TABLE|DROP DATABASE)(?:\s+IF EXISTS)?\s+/i.exec(sql)?.[0] ?? "";
+			// Quote-aware qualified-name parsing over the whole remainder: dots, whitespace and
+			// semicolons inside "..."/`...` stay in their segment (a quoted "my table"/"a;b" is one
+			// identifier); unquoted whitespace/semicolon ends the name.
 			const segments: string[] = [];
 			let seg = "";
 			let quote = "";
-			for (const ch of rawTarget) {
+			for (const ch of sql.slice(prefix.length)) {
 				if (quote !== "") {
 					if (ch === quote) quote = "";
 					else seg += ch;
@@ -86,11 +92,14 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 				else if (ch === ".") {
 					segments.push(seg);
 					seg = "";
-				} else seg += ch;
+				} else if (/\s|;/.test(ch)) break;
+				else seg += ch;
 			}
 			segments.push(seg);
 			const target = segments[segments.length - 1] ?? "";
-			if (sql.startsWith("DROP DATABASE") || target === "continuum_transitions") {
+			const qualifier = segments.length >= 2 ? (segments[segments.length - 2] ?? "") : null;
+			const wipesLedger = isDropDatabase ? target === ledgerDatabase : target === "continuum_transitions" && (qualifier === null || qualifier === ledgerDatabase);
+			if (wipesLedger) {
 				tableExists = false;
 				uniqueId = false;
 				ledgerDropped = true;

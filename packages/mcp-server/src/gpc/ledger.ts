@@ -79,6 +79,9 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	const currentHasSeq = async (): Promise<boolean> => {
 		const probe = await probeHasSeq();
 		if (probe.ok) hasSeq = probe.value.length > 0;
+		// Unknown (probe failed, hasSeq still null) defaults to the with-seq shape for this attempt only;
+		// append/heads then allow a probe-confirmed seq-less retry even on a non-`bad-response` first
+		// failure (see below), so a legacy store is not stranded by one transient probe/failure pairing.
 		return hasSeq !== false;
 	};
 	const ensureOnce = async (): Promise<GpcStoreAnswer<void>> => {
@@ -120,7 +123,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				const probeUnique = await run(`CREATE TABLE ${uniqProbe} (${columns}, UNIQUE KEY (id)) ENGINE = Fuse`);
 				await run(`DROP TABLE IF EXISTS ${uniqProbe}`);
 				if (probeUnique.ok) return unique;
-				if (probeUnique.reason !== "bad-response") return probeUnique;
+				if (probeUnique.reason !== "bad-response") return unique;
 				const plainProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${(++probeCounter).toString(36)}`;
 				const probePlain = await run(`CREATE TABLE ${plainProbe} (${columns}) ENGINE = Fuse`);
 				await run(`DROP TABLE IF EXISTS ${plainProbe}`);
@@ -162,13 +165,16 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		if (altered.ok) hasSeq = true;
 		else {
 			// An auth/unavailable ALTER failure is a persistent DDL problem, not legacy shape: propagate it
-			// instead of marking ready seq-less/from-probe and hiding it until the next deploy.
+			// instead of marking ready seq-less/from-probe and hiding it until the next deploy. A
+			// `bad-response` ALTER failure with seq already present is likewise propagated below (it may
+			// be a collapsed DDL-permission failure); only a probe finding no seq proves the legacy shape.
 			if (altered.reason !== "bad-response") return altered;
 			const probe = await probeHasSeq();
 			// A failed probe leaves seq-ness unknown: do not mark ready (append would name seq against a
 			// possibly seq-less table and fail). Return the probe failure; the next ensure retries fresh.
 			if (!probe.ok) return { ok: false, reason: probe.reason };
-			hasSeq = probe.value.length > 0;
+			if (probe.value.length > 0) return altered;
+			hasSeq = false;
 		}
 		ready = true;
 		return { ok: true, value: undefined };
@@ -224,7 +230,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				return run(`INSERT INTO ${table} (${insertColumns.join(", ")}) VALUES ${tuples.join(", ")}`);
 			};
 			let written = await insertWithSeq(await currentHasSeq());
-			if (!written.ok && written.reason === "bad-response" && hasSeq !== false) {
+			if (!written.ok && hasSeq !== false && (written.reason === "bad-response" || hasSeq === null)) {
 				// Seq-ness may be stale/unknown (e.g. the column is absent despite ensure): only retry
 				// seq-less after probing information_schema.columns and finding no seq, mirroring heads.
 				// The discovery is re-probed on the next call (currentHasSeq), never cached forever; and
@@ -285,7 +291,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state, max(_nodes) AS _conflict_nodes, arg_max(id, tuple(_nodes, id)) AS _conflict_id FROM (${deduped}) AS deduped GROUP BY node_id`;
 			};
 			let rows = await run(headSql(await currentHasSeq()));
-			if (!rows.ok && rows.reason === "bad-response" && hasSeq !== false) {
+			if (!rows.ok && hasSeq !== false && (rows.reason === "bad-response" || hasSeq === null)) {
 				const probe = await probeHasSeq();
 				if (probe.ok && probe.value.length > 0) hasSeq = true;
 				if (probe.ok && probe.value.length === 0) {
@@ -298,7 +304,14 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				}
 			}
 			if (!rows.ok) return rows;
-			const conflictRow = rows.value.find((row) => Number(row["_conflict_nodes"] ?? 1) > 1);
+			// Report the globally greatest conflict (max _conflict_nodes, then max _conflict_id), not
+			// the first conflicting row in Databend's return order — matching the per-group arg_max.
+			let conflictRow: Record<string, unknown> | undefined;
+			for (const row of rows.value) {
+				const nodes = Number(row["_conflict_nodes"] ?? 1);
+				if (nodes <= 1) continue;
+				if (conflictRow === undefined || nodes > Number(conflictRow["_conflict_nodes"] ?? 1) || (nodes === Number(conflictRow["_conflict_nodes"] ?? 1) && String(row["_conflict_id"] ?? "") > String(conflictRow["_conflict_id"] ?? ""))) conflictRow = row;
+			}
 			if (conflictRow) return { ok: false, reason: `ledger id ${String(conflictRow["_conflict_id"] ?? "")} is stored under multiple nodes in graph ${graphId}` };
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},

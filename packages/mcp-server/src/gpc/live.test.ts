@@ -245,6 +245,18 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await rawInsert(client, [tuple("ut-after-drop-1#0", "ut-g/1", "peer", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])).ok).toBe(false);
 	});
 
+	test("fake DROP of a quoted-space table or an unrelated database leaves the ledger table intact", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect((await rawInsert(client, [tuple("ut-keep-1#0", "ut-g/1", "keep", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])).ok).toBe(true);
+		expect((await client.query('DROP TABLE IF EXISTS "my table"')).ok).toBe(true);
+		expect((await client.query("DROP DATABASE IF EXISTS unrelated_db")).ok).toBe(true);
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && byNode(heads.value)).toEqual([["keep", { node_seq: 1, state: "active" }]]);
+	});
+
 	test("a transient bad-response in heads propagates when seq exists, with no seq-less retry", async () => {
 		const databend = fakeDatabend({ headsBadResponses: 1 });
 		const client = createDatabendClient(cfg, { fetch: databend.fetch });
