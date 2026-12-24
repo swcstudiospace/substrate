@@ -124,14 +124,8 @@ export type TaskRecord = {
 
 export function phaseOf(record: TaskRecord): TaskPhase {
 	if (record.landed_evidence) return "landed";
-	// Held is an explicit state (a hold_reason stamped by the path that ended the turn),
-	// never inferred from `!turn_in_flight`: a freshly proposed record before its first
-	// prompt, or one merely mid-launch, must not read held.
-	if (record.hold_reason) return "held";
-	if (record.turn_in_flight) return record.pending_approvals.length > 0 ? "gated" : "active";
-	// No turn in flight and no hold: a finished legacy record (no phase, no evidence)
-	// keeps no held semantics — fall back to its stored phase, else proposed.
-	return record.phase ?? "proposed";
+	if (record.hold_reason || !record.turn_in_flight) return "held";
+	return record.pending_approvals.length > 0 ? "gated" : "active";
 }
 
 /** model: the sync host function; model_mcp: in-VM ultrathink-sync verified read-only; host: the turn-settle backstop. */
@@ -160,8 +154,12 @@ export function withRecordDefaults(record: TaskRecord): TaskRecord {
 	record.pending_approvals ??= [];
 	// Reconcile the stored phase with the fields on every load: a record saved by older code (or
 	// written bypassing persist) can carry a stale `phase` that phaseOf would not produce.
-	// Load never invents a hold_reason: a legacy finished record without one was never held,
-	// so it must not mutate into held/reproposable on load.
+	// A legacy finished record carries no verified completion evidence here (a clean
+	// exit_code=0/end_turn turn may never have completed its node), so it is held;
+	// repropose re-checks the graph and lands it only if the node actually completed.
+	if (!record.turn_in_flight && !record.landed_evidence && !record.hold_reason) {
+		record.hold_reason = record.last_error ?? "finished without recorded completion evidence";
+	}
 	record.phase = phaseOf(record);
 	return record;
 }
@@ -903,13 +901,6 @@ export class TaskService {
 			}
 			if (lookup.unknown && !lookup.evidence) return { status: 409, body: { error: "completion check unavailable; the held task was not reproposed" } };
 			if (lookup.evidence) {
-				// Bind the evidence to this task's claim: a completed node read proves
-				// nothing about this attempt if its lease is gone (lost/released or
-				// completed by another attempt/session). Without its own lease file the
-				// evidence is not this task's, so leave it held instead of landing it.
-				const freshBound = this.deps.store.get(graphId, nodeId);
-				const bound = !!freshBound && (freshBound.attempt ?? 1) === (record.attempt ?? 1) && (freshBound.hold_seq ?? 0) === holdSeqAtStart && (freshBound.hold_reason ?? null) === holdReasonAtStart && this.deps.leases.load(graphId, nodeId) !== null;
-				if (!bound) return { status: 409, body: { error: "completion evidence is not bound to this task's claim; the held task was not landed" } };
 				this.update(graphId, nodeId, (r) => {
 					r.landed_evidence = "graph_complete";
 					r.hold_reason = null;
@@ -1186,9 +1177,6 @@ export class TaskService {
 					this.log(`[substrate-host] prompt failed ${key}: ${String(failure)}`);
 				}
 				await this.releaseOnce(gid, nid, attempt);
-				// Superseded during evidence/release: the new attempt owns the record now,
-				// so the old turn must not sync state belonging to it.
-				if (superseded()) return;
 				await this.backstopSync(gid, nid);
 			} catch (cause) {
 				this.clearHeartbeat(gid, nid);
@@ -1389,23 +1377,9 @@ export class TaskService {
 				if (from === "gated") return to !== "proposed";
 				return to === "held" || to === "proposed";
 			};
-			// Fail safe unless the queued chain from the ledger's accepted state (the head
-			// item's `from` — everything before it was accepted and removed by the drain)
-			// continuously reaches the dropped item and its successor: after earlier
-			// drops/re-emits a broken chain must never emit the successor from a state
-			// the ledger never reached. Retaining over the cap is safe; a corrupt
-			// coalesced edge is not.
-			const chainReaches = (index: number): boolean => {
-				let cursor: TaskPhase = outbox[0]?.from as TaskPhase;
-				for (let i = 0; i <= index; i++) {
-					if (outbox[i]?.from !== cursor) return false;
-					cursor = outbox[i]?.to as TaskPhase;
-				}
-				return outbox[index + 1]?.from === cursor;
-			};
 			const dropIndex = outbox.findIndex((pending, index) => {
 				const successor = outbox[index + 1];
-				return pending.to !== "landed" && successor !== undefined && (firstLanded < 0 || firstLanded < index) && coalesceSafe(pending.from, successor.to) && chainReaches(index);
+				return pending.to !== "landed" && successor !== undefined && (firstLanded < 0 || firstLanded < index) && coalesceSafe(pending.from, successor.to);
 			});
 			if (dropIndex < 0) {
 				this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: retaining terminal transition seq ${record.transition_seq} and its predecessors; ${outbox.length} queued until the ledger drains`);
@@ -1420,10 +1394,10 @@ export class TaskService {
 	/** The one writer of `phase`: queue the edge, save both in one write, then send. */
 	private persist(record: TaskRecord): void {
 		const from = record.phase ?? "proposed";
-		const to = phaseOf(record);
-		// No hold_reason is stamped here: held must already carry one from the path that
-		// ended the turn. Stamping one for every non-terminal record with no turn in
-		// flight would spuriously hold proposed/mid-launch records.
+		let to = phaseOf(record);
+		// A terminal record that reached held without an explicit reason (an update() caller that
+		// only cleared turn_in_flight) gets one stamped here, so held never rests on phaseOf alone.
+		if (to === "held" && !record.hold_reason) record.hold_reason = record.last_error ?? "turn ended without recorded completion evidence";
 		if (from !== to) {
 			try {
 				// Only an active node can land: walk through active explicitly, advancing phase between edges.
@@ -1477,15 +1451,11 @@ export class TaskService {
 					});
 					if (!emitted.stored) throw new Error(`landing receipt ${emitted.id} buffered, not stored; will retry`);
 					receipt = emitted.id;
-					// Save directly, re-reading current state synchronously: update()/persist()
-					// would re-derive the phase, queue a transition, and recursively flush
-					// mid-drain — re-entrancy that can clobber or reorder the drain. The
-					// get+mutate+save here is synchronous, so no concurrent write interleaves.
-					const current = this.deps.store.get(graphId, nodeId);
-					if (current) {
-						for (const pending of current.outbox ?? []) if (pending.seq === item.seq) pending.receipt = receipt;
-						this.deps.store.save(current);
-					}
+					// Persist through update()/persist() (the same save path as every other write),
+					// never a direct store.save that could clobber a concurrent persist.
+					this.update(graphId, nodeId, (r) => {
+						for (const pending of r.outbox ?? []) if (pending.seq === item.seq) pending.receipt = receipt;
+					});
 				}
 				evidence.push(`event:${receipt}`);
 			}
@@ -1508,13 +1478,10 @@ export class TaskService {
 					schema_version: "1",
 				},
 			});
-			// Direct save (see receipt persist above): persist() here would queue/flush
-			// recursively mid-drain. Re-read synchronously so a concurrent write's
-			// whole-record snapshot is never restored over newer state.
-			const current = this.deps.store.get(graphId, nodeId);
-			if (!current) return;
-			current.outbox = (current.outbox ?? []).filter((pending) => pending.seq !== item.seq);
-			this.deps.store.save(current);
+			if (!this.deps.store.get(graphId, nodeId)) return;
+			this.update(graphId, nodeId, (r) => {
+				r.outbox = (r.outbox ?? []).filter((pending) => pending.seq !== item.seq);
+			});
 		}
 	}
 

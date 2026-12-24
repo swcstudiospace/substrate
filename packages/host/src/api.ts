@@ -136,7 +136,7 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 					return;
 				}
 				if (verb && req.method !== "POST") {
-					sendJson(res, 404, { error: "no route for this request" });
+					sendJson(res, 404, { error: `no route for ${req.method} ${url.pathname}` });
 					return;
 				}
 				if (!verb && req.method === "GET") {
@@ -146,7 +146,7 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 					return;
 				}
 				if (!verb && req.method !== "GET") {
-					sendJson(res, 404, { error: "no route for this request" });
+					sendJson(res, 404, { error: `no route for ${req.method} ${url.pathname}` });
 					return;
 				}
 				if (verb === "repropose" && req.method === "POST") {
@@ -162,7 +162,7 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 				}
 			}
 
-			sendJson(res, 404, { error: "no route for this request" });
+			sendJson(res, 404, { error: `no route for ${req.method} ${url.pathname}` });
 		} catch (cause) {
 			if (cause instanceof SyntaxError) {
 				sendJson(res, 400, { error: "request body is not valid JSON" });
