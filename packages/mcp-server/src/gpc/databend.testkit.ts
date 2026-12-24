@@ -31,17 +31,22 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	const failed = (message: string) => Response.json({ state: "Failed", schema: [], data: [], error: { message } });
 	// The effective rows in global insertion order: every inserted tuple (duplicates included on a plain
 	// table), with the *last* insert of an id shown as the current `rows` value — so an existing test's
-	// external `rows.set` tamper on that id is what reads see, an external delete drops the id, and an
-	// externally seeded id (never inserted) appends at the end, in `rows` order. No reference equality:
-	// whatever object `rows` now holds for the id is the row its last insert reads as.
+	// external `rows.set` tamper on that id is what reads see. An external delete drops only that last
+	// insert (the `rows` view); earlier duplicates of the id persist on a plain table, as landed rows do.
+	// An externally seeded id (never inserted) appends at the end, in `rows` order. Heads' tie-breaking
+	// below is strict (`>`, no `>=`), so a seeded row never wins a full-key tie merely by sitting last —
+	// on a full tie the key already carries identical ordering/to_state/node_id, so the winner is equivalent.
 	const effective = (): Array<{ id: string; row: FakeRow }> => {
 		const lastIndexById = new Map<string, number>();
 		inserted.forEach((entry, index) => lastIndexById.set(entry.id, index));
 		const out: Array<{ id: string; row: FakeRow }> = [];
 		inserted.forEach((entry, index) => {
+			if (index !== lastIndexById.get(entry.id)) {
+				out.push(entry);
+				return;
+			}
 			const current = rows.get(entry.id);
-			if (current === undefined) return;
-			out.push(index === lastIndexById.get(entry.id) ? { id: entry.id, row: current } : entry);
+			if (current !== undefined) out.push({ id: entry.id, row: current });
 		});
 		for (const [id, row] of rows) if (!lastIndexById.has(id)) out.push({ id, row });
 		return out;
@@ -75,8 +80,11 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		if (sql.startsWith("SELECT id")) return reply(["id", "graph_id"], effective().filter(({ id }) => sql.includes(`'${id}'`)).map(({ id, row }) => [id, row.graph_id]));
 		if (sql.startsWith("INSERT INTO")) {
 			tableExists = true;
+			// A legacy seq-less store (alterFails) has no seq column: an INSERT naming it is refused, as live.
+			const insertColumns = /INSERT INTO [^ (]+ \(([^)]*)\) VALUES/.exec(sql)?.[1] ?? "";
+			if (options.alterFails === true && insertColumns.split(",").some((column) => column.trim() === "seq")) return failed("unknown column seq");
 			// The trailing seq is optional: a legacy seq-less append omits the column (and its value).
-			const parsed = [...sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '(?:[^']*)'(?:, (\d+))?/g)];
+			const parsed = [...sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '(?:[^']*)'(?:, (\d+))?\)/g)];
 			// Atomic, and that is all this fake claims: with UNIQUE KEY (id) a duplicate (already stored, or
 			// repeated within the batch) refuses the whole INSERT and lands nothing. Which blocks a real
 			// Fuse insert leaves behind on refusal is *not* asserted here — the ledger settles a refused
@@ -112,7 +120,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 				if (row.graph_id !== graph) continue;
 				const key = keyOf(id, row);
 				const current = byId.get(id);
-				if (current === undefined || key >= current.key) byId.set(id, { id, row, key });
+				if (current === undefined || key > current.key) byId.set(id, { id, row, key });
 			}
 			const heads = new Map<string, { count: number; key: string; to_state: string }>();
 			for (const { row, key } of byId.values()) {

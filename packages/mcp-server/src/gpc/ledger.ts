@@ -39,12 +39,14 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	const table = `${db}.${GPC_LEDGER_TABLE}`;
 	let ready = false;
 	// Whether the table carries seq: true after a successful ALTER, false when the ALTER was refused and the
-	// columns probe found no seq (a legacy store), null when unknown (no ensure yet, or the probe failed).
+	// columns probe found no seq (a legacy store), null when unknown (no ensure yet).
 	let hasSeq: boolean | null = null;
+	let probeCounter = 0;
 	const run = async (sql: string): Promise<GpcStoreAnswer<Array<Record<string, unknown>>>> => {
 		const answer = await client.query(sql);
 		return answer.ok ? { ok: true, value: answer.rows as Array<Record<string, unknown>> } : { ok: false, reason: answer.reason };
 	};
+	const probeHasSeq = () => run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)} AND column_name = ${literal("seq")}`);
 	const ensure = async (): Promise<GpcStoreAnswer<void>> => {
 		if (ready) return { ok: true, value: undefined };
 		const columns = "id STRING NOT NULL, graph_id STRING NOT NULL, node_id STRING NOT NULL, node_seq BIGINT NOT NULL, event STRING NOT NULL, from_state STRING NOT NULL, to_state STRING NOT NULL, origin STRING NULL, evidence_ref STRING NULL, at STRING NOT NULL, source_key STRING NOT NULL, recorded_at TIMESTAMP NOT NULL, seq BIGINT NOT NULL";
@@ -69,11 +71,14 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		if (!unique.ok && unique.reason === "bad-response") unique = await run(uniqueSql);
 		if (!unique.ok && unique.reason !== "bad-response") return unique;
 		if (!unique.ok) {
-			const probe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${Math.random().toString(36).slice(2, 10)}`;
+			const probe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${Date.now().toString(36)}${(++probeCounter).toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 			await run(`DROP TABLE IF EXISTS ${probe}`);
 			const probeUnique = await run(`CREATE TABLE ${probe} (id STRING NOT NULL, UNIQUE KEY (id)) ENGINE = Fuse`);
 			await run(`DROP TABLE IF EXISTS ${probe}`);
 			if (probeUnique.ok) return unique;
+			// Drop again immediately before the plain CREATE: the DROP above is best-effort, and if it failed
+			// (leaving the UNIQUE probe table) a bare CREATE would fail "table exists", masking the proven rejection.
+			await run(`DROP TABLE IF EXISTS ${probe}`);
 			const probePlain = await run(`CREATE TABLE ${probe} (id STRING NOT NULL) ENGINE = Fuse`);
 			await run(`DROP TABLE IF EXISTS ${probe}`);
 			if (!probePlain.ok) return unique;
@@ -90,8 +95,11 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		const altered = await run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS seq BIGINT DEFAULT 0`);
 		if (altered.ok) hasSeq = true;
 		else {
-			const probe = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)} AND column_name = ${literal("seq")}`);
-			if (probe.ok) hasSeq = probe.value.length > 0;
+			const probe = await probeHasSeq();
+			// A failed probe leaves seq-ness unknown: do not mark ready (append would name seq against a
+			// possibly seq-less table and fail). Return the probe failure; the next ensure retries fresh.
+			if (!probe.ok) return { ok: false, reason: probe.reason };
+			hasSeq = probe.value.length > 0;
 		}
 		ready = true;
 		return { ok: true, value: undefined };
@@ -123,13 +131,25 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			if (fresh.length === 0) return { ok: true, value: [] };
 			const at = now().toISOString();
 			// A legacy seq-less store (ALTER refused in ensure) has no seq column to name: omit it, as pre-seq appends did.
-			const insertColumns = hasSeq === false ? COLUMNS.slice(0, -1) : COLUMNS;
-			const tuples = fresh.map((r) => {
-				const values: Array<string | number | null> = [r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at];
-				if (hasSeq !== false) values.push(r.seq ?? 0);
-				return `(${values.map(literal).join(", ")})`;
-			});
-			const written = await run(`INSERT INTO ${table} (${insertColumns.join(", ")}) VALUES ${tuples.join(", ")}`);
+			const insertWithSeq = (withSeq: boolean) => {
+				const insertColumns = withSeq ? COLUMNS : COLUMNS.slice(0, -1);
+				const tuples = fresh.map((r) => {
+					const values: Array<string | number | null> = [r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at];
+					if (withSeq) values.push(r.seq ?? 0);
+					return `(${values.map(literal).join(", ")})`;
+				});
+				return run(`INSERT INTO ${table} (${insertColumns.join(", ")}) VALUES ${tuples.join(", ")}`);
+			};
+			let written = await insertWithSeq(hasSeq !== false);
+			if (!written.ok && written.reason === "bad-response" && hasSeq !== false) {
+				// Seq-ness may be stale/unknown (e.g. the column is absent despite ensure): only retry
+				// seq-less after probing information_schema.columns and finding no seq, mirroring heads.
+				const probe = await probeHasSeq();
+				if (probe.ok && probe.value.length === 0) {
+					hasSeq = false;
+					written = await insertWithSeq(false);
+				}
+			}
 			if (written.ok) return { ok: true, value: fresh.map((record) => record.id) };
 			// A peer publisher won the race and this INSERT was refused: settled only if every fresh id is now
 			// stored under this record's own graph.
@@ -159,7 +179,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// keys on tuple(..., to_state), so its to_state is the max on a full tie.
 			// A store whose table predates seq (and refuses the alter in ensure, leaving `hasSeq === false`)
 			// has no seq column at all and is queried seq-less directly. When seq-ness is unknown (read-only
-			// heads without ensure, or the ensure probe failed) the with-seq query may answer `bad-response`
+			// heads without ensure) the with-seq query may answer `bad-response`
 			// for a missing column — but so does any transient failure, and the client exposes no finer
 			// reason. So a `bad-response` is only retried seq-less after probing information_schema.columns
 			// and finding no seq column; if seq exists (or the probe fails) the original failure propagates
@@ -168,12 +188,16 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				const orderKeys = withSeq ? "seq, at, source_key, id" : "at, source_key, id";
 				const carried = withSeq ? ["node_id", "to_state", "seq", "at", "source_key"] : ["node_id", "to_state", "at", "source_key"];
 				const deduped = `SELECT id, ${carried.map((column) => `arg_max(${column}, tuple(${orderKeys}, to_state, node_id)) AS ${column}`).join(", ")} FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY id`;
-				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state FROM (${deduped}) GROUP BY node_id`;
+				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state FROM (${deduped}) AS deduped GROUP BY node_id`;
 			};
 			let rows = await run(headSql(hasSeq !== false));
 			if (!rows.ok && rows.reason === "bad-response" && hasSeq !== false) {
-				const probe = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)} AND column_name = ${literal("seq")}`);
-				if (probe.ok && probe.value.length === 0) rows = await run(headSql(false));
+				const probe = await probeHasSeq();
+				if (probe.ok && probe.value.length === 0) {
+					// Cache the discovery so later heads do not repeat the failing with-seq query + probe.
+					hasSeq = false;
+					rows = await run(headSql(false));
+				}
 			}
 			if (!rows.ok) return rows;
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };

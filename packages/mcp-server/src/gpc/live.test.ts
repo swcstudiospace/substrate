@@ -80,7 +80,10 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			// A raced duplicate differing only in to_state: on a plain store it lands and must dedup to the
 			// max to_state ("landed"); on a UNIQUE store the insert is refused and the head is unchanged.
 			const lit = (value: string) => `'${escapeDatabendString(value)}'`;
-			const dup = await client.query(`INSERT INTO ${database}.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at, seq) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, 'raced', 1, 'ACTIVATE', 'proposed', 'landed', NULL, NULL, ${lit(raced.at)}, ${lit(raced.source_key)}, '2026-12-23T00:00:00.000Z', ${raced.seq ?? 0})`, 30_000);
+			// A legacy seq-less live table has no seq column to name: build the dup INSERT to match the table.
+			const seqCols = await client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = '${database}' AND table_name = 'continuum_transitions' AND column_name = 'seq'`, 30_000);
+			const liveHasSeq = seqCols.ok && JSON.stringify(seqCols.value).includes("seq");
+			const dup = await client.query(`INSERT INTO ${database}.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at${liveHasSeq ? ", seq" : ""}) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, 'raced', 1, 'ACTIVATE', 'proposed', 'landed', NULL, NULL, ${lit(raced.at)}, ${lit(raced.source_key)}, '2026-12-23T00:00:00.000Z'${liveHasSeq ? `, ${raced.seq ?? 0}` : ""})`, 30_000);
 			expect(dup.ok).toBe(!hasUnique);
 			const afterDup = await ledger.heads(`${RUN}.g/1`);
 			expect(afterDup.ok && afterDup.value.get("raced")).toEqual({ node_seq: 1, state: hasUnique ? "active" : "landed" });
@@ -127,10 +130,11 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		const ledger = createGpcLedger(client, "gpc_ut");
 		// The refused ALTER no longer fails ensure: the legacy store is ready seq-less (append omits seq, heads order seq-less).
 		expect((await ledger.ensure()).ok).toBe(true);
-		expect((await rawInsert(client, [
-			tuple("ut-legacy-1#0", "ut-g/1", "legacy", "landed", "2026-12-22T00:00:00.000Z", "ut-a", 9),
-			tuple("ut-legacy-2#0", "ut-g/1", "legacy", "held", "2026-12-23T00:00:00.000Z", "ut-b", 0),
-		])).ok).toBe(true);
+		// The fake models the missing column: a raw INSERT naming seq is refused, as live would.
+		expect((await rawInsert(client, [tuple("ut-legacy-1#0", "ut-g/1", "legacy", "landed", "2026-12-22T00:00:00.000Z", "ut-a", 9)])).ok).toBe(false);
+		// Seed through the ledger's seq-less append (hasSeq === false omits seq); at/source_key decide the head.
+		const legacy = (id: string, to: GpcRecord["to_state"], at: string, sourceKey: string, seq: number): GpcRecord => ({ ...record("legacy", 1, to), id, graph_id: "ut-g/1", at, source_key: sourceKey, seq });
+		expect((await ledger.append([legacy("ut-legacy-1#0", "landed", "2026-12-22T00:00:00.000Z", "ut-a", 9), legacy("ut-legacy-2#0", "held", "2026-12-23T00:00:00.000Z", "ut-b", 0)])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1", { ensure: false });
 		expect(heads.ok && [...heads.value].sort()).toEqual([["legacy", { node_seq: 2, state: "held" }]]);
 		expect(databend.statements.some((s) => s.includes("arg_max(to_state, tuple(at, source_key, id, to_state))"))).toBe(true);
@@ -148,6 +152,20 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1");
 		expect(heads.ok && [...heads.value].sort()).toEqual([["tieB", { node_seq: 1, state: "landed" }]]);
+	});
+
+	test("an external rows delete drops only the last insert; earlier plain duplicates persist and dedup", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect((await rawInsert(client, [
+			tuple("ut-del-1#0", "ut-g/1", "delA", "held", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-del-1#0", "ut-g/1", "delB", "landed", "2026-12-23T00:00:00.000Z", "ut-a", 1),
+		])).ok).toBe(true);
+		databend.rows.delete("ut-del-1#0");
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && [...heads.value].sort()).toEqual([["delA", { node_seq: 1, state: "held" }]]);
 	});
 
 	test("a duplicate under another graph does not suppress this graph's row", async () => {
