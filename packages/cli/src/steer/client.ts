@@ -177,6 +177,10 @@ export interface SteerClient {
 	directiveListing(query: { sessionId: string; status?: DirectiveStatusFilter | undefined; sessionBinding?: string | undefined }): Promise<SteerResult<SteerDirectiveListing>>;
 	queue(request: { sessionId: string; action: SteerAction; body: string; priority?: SteerPriority | undefined; conflictsWithActivePlan?: boolean | undefined }): Promise<SteerResult<WriteReply>>;
 	acknowledge(request: { directiveId: string; outcome: SteerOutcome; confirm?: boolean | undefined }): Promise<SteerResult<WriteReply>>;
+	/** Agent-to-agent messaging (F11): the server's MCP tools, each proven by the caller's own session binding. */
+	message(request: { sessionId: string; sessionBinding: string; toSessionId: string; kind: "annotate" | "redirect"; body: string }): Promise<SteerResult<Record<string, unknown>>>;
+	receipts(request: { sessionId: string; sessionBinding: string; directiveId: string }): Promise<SteerResult<Record<string, unknown>>>;
+	markRead(request: { sessionId: string; sessionBinding: string; directiveId: string }): Promise<SteerResult<Record<string, unknown>>>;
 	/** One long poll: the next directive after `after`, or `directive: null` when the server's wait ended with none (HTTP 204). */
 	wait(query: { sessionId: string; after?: string | undefined; timeoutMs: number; requestBudgetMs?: number | undefined; sessionBinding?: string | undefined }): Promise<SteerResult<SteerWait>>;
 	context(query: { repoId?: string | undefined; sessionId?: string | undefined; limit?: number | undefined }): Promise<SteerResult<ContextDigest>>;
@@ -189,6 +193,16 @@ export interface SteerClient {
 type Rec = Record<string, unknown>;
 
 const isRec = (value: unknown): value is Rec => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** `text` as a JSON object, else undefined. */
+function jsonObject(text: string): Rec | undefined {
+	try {
+		const value: unknown = JSON.parse(text);
+		return isRec(value) ? value : undefined;
+	} catch {
+		return undefined;
+	}
+}
 const isTimestamp = (value: unknown): value is Timestamp => (typeof value === "string" && value.length > 0) || (typeof value === "number" && Number.isFinite(value));
 const isLifecycleTime = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
 
@@ -495,6 +509,46 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		return { ok: true, value: checked };
 	}
 
+	/**
+	 * One stateless JSON-RPC `tools/call` to `/mcp`, for the agent messaging tools: they have no REST route, because
+	 * the routes author nothing for an agent. Every success body says `ok: true`; a refusal names its code.
+	 */
+	async function tool(name: string, args: Record<string, string>): Promise<SteerResult<Rec>> {
+		let status: number;
+		let text: string;
+		try {
+			const response = await doFetch(`${base}/mcp`, {
+				method: "POST",
+				headers: {
+					accept: "application/json, text/event-stream",
+					"content-type": "application/json",
+					...(options.token === undefined ? {} : { authorization: `Bearer ${options.token}` }),
+				},
+				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+				signal: signalFor(timeoutMs),
+			});
+			status = response.status;
+			text = await response.text();
+		} catch (cause) {
+			const kind = cause instanceof Error ? cause.name : "";
+			if (kind === "TimeoutError" || kind === "AbortError") return failure("timeout", `the server did not answer within ${timeoutMs} ms`);
+			return failure("unreachable", "the configured server did not answer");
+		}
+		if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
+		if (text.length > MAX_RESPONSE_CHARS) return failure("bad-response", `the response is larger than ${MAX_RESPONSE_CHARS} characters`, status);
+		const envelope = jsonObject(text.split("\n").find((line) => line.startsWith("data: "))?.slice(6) ?? text);
+		if (envelope === undefined) return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);
+		if (isRec(envelope.error)) return failure("refused", `${name} was refused: ${String(envelope.error.message)}`, status);
+		const result = isRec(envelope.result) ? envelope.result : {};
+		const first: unknown = Array.isArray(result.content) ? result.content[0] : undefined;
+		const said = isRec(first) && typeof first.text === "string" ? first.text : "";
+		const body = jsonObject(said);
+		if (result.isError !== true && body?.ok === true && status >= 200 && status < 300) return { ok: true, value: body };
+		// Name the server's code, never echo other reply text.
+		const reason = typeof body?.error === "string" ? `${body.error}${typeof body.problem === "string" ? `: ${body.problem}` : ""}` : "no detail (is SUBSTRATE_STEERING_MESSAGING on?)";
+		return failure(status >= 500 ? "server-error" : "refused", `${name} was refused: ${reason}`, status);
+	}
+
 	async function lifecycle<T>(path: string, request: Record<string, unknown>, guard: (body: unknown) => T | undefined, sessionBinding?: string): Promise<SteerResult<T>> {
 		const result = await exchange("POST", path, {}, request, timeoutMs, false, sessionBinding);
 		if (!result.ok) return result;
@@ -541,6 +595,10 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 				outcome: request.outcome,
 				...(request.confirm === undefined ? {} : { confirm: request.confirm }),
 			}),
+		message: (request) =>
+			tool("steering_message", { to_session_id: request.toSessionId, kind: request.kind, body: request.body, proposer_session_id: request.sessionId, proposer_session_binding: request.sessionBinding }),
+		receipts: (request) => tool("steering_receipts", { directive_id: request.directiveId, proposer_session_id: request.sessionId, proposer_session_binding: request.sessionBinding }),
+		markRead: (request) => tool("steering_mark_read", { directive_id: request.directiveId, session_id: request.sessionId, session_binding: request.sessionBinding }),
 		wait: async (query) => {
 			const longPollTimeoutMs = query.timeoutMs + WAIT_MARGIN_MS;
 			const result = await exchange(

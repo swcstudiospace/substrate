@@ -1,8 +1,9 @@
 /**
- * `substrate steer open|heartbeat|close|forget|sessions|status|queue|ack|list|listen|context`: Live Steering from a terminal.
+ * `substrate steer open|heartbeat|close|forget|sessions|status|queue|ack|message|receipts|mark-read|list|listen|context`:
+ * Live Steering from a terminal.
  *
- * The commands are thin: they call the REST routes the server mounts for the steering MCP tools and print what comes
- * back. The server decides who may queue and acknowledge (operators on the allow-listed principals); an agent's token
+ * The commands are thin: they call the REST routes the server mounts for the steering MCP tools (agent messaging,
+ * which has no route, calls the tools on `/mcp`) and print what comes back. The server decides who may queue and acknowledge (operators on the allow-listed principals); an agent's token
  * is refused there, and this client does not try to second-guess it. A wrong flag is refused BEFORE anything is sent.
  *
  * Exit codes: 0 done, 1 failed (the server was not reached, answered with an error or with a body that is not a reply),
@@ -55,6 +56,8 @@ export const STEER_USAGE =
 	"       substrate steer status [--repo R] [--session ID [--binding-file PATH]] [--json]\n" +
 	"       substrate steer queue --session ID --action pause|redirect|annotate --body TEXT [--priority low|normal|high] [--conflicts] [--json]   (operators only)\n" +
 	"       substrate steer ack DIRECTIVE (--applied | --declined) [--confirm] [--json]   (operators only)\n" +
+	"       substrate steer message --session ID [--binding-file PATH] --to ID --action annotate|redirect --body TEXT [--json]   (agent to agent)\n" +
+	"       substrate steer receipts|mark-read DIRECTIVE --session ID [--binding-file PATH] [--json]   (sender reads receipts, recipient marks read)\n" +
 	"       substrate steer list --session ID [--binding-file PATH] [--status queued|acknowledged|all] [--json]\n" +
 	"       substrate steer listen --session ID [--binding-file PATH] [--once] [--max-wait-ms N] [--after DIRECTIVE] [--json]\n" +
 	"       substrate steer context [--repo R] [--session ID] [--limit N] [--format text|json]\n" +
@@ -98,10 +101,15 @@ export interface SteerDeps {
 // Grammar
 // ---------------------------------------------------------------------------
 
-type Sub = "open" | "heartbeat" | "close" | "forget" | "sessions" | "status" | "queue" | "ack" | "list" | "listen" | "context";
+type Sub = "open" | "heartbeat" | "close" | "forget" | "sessions" | "status" | "queue" | "ack" | "message" | "receipts" | "mark-read" | "list" | "listen" | "context";
 
-const SUBCOMMANDS: readonly Sub[] = ["open", "heartbeat", "close", "forget", "sessions", "status", "queue", "ack", "list", "listen", "context"];
-const VALUE_FLAGS: readonly string[] = ["repo", "limit", "session", "binding-file", "action", "body", "priority", "status", "max-wait-ms", "after", "format", "surface"];
+const SUBCOMMANDS: readonly Sub[] = ["open", "heartbeat", "close", "forget", "sessions", "status", "queue", "ack", "message", "receipts", "mark-read", "list", "listen", "context"];
+const VALUE_FLAGS: readonly string[] = ["repo", "limit", "session", "binding-file", "to", "action", "body", "priority", "status", "max-wait-ms", "after", "format", "surface"];
+/** Agent-to-agent messaging: the caller proves its own live session, so each needs a live handle and its binding. */
+const AGENT_MESSAGING: readonly Sub[] = ["message", "receipts", "mark-read"];
+const AGENT_MESSAGE_ACTIONS: readonly string[] = ["annotate", "redirect"];
+/** The server counts a message body in bytes. */
+const MAX_AGENT_BODY_BYTES = 1_024;
 const ALLOWED: Record<Sub, readonly string[]> = {
 	open: ["repo", "binding-file", "json", "surface"],
 	heartbeat: ["session", "binding-file", "json", "surface"],
@@ -111,6 +119,9 @@ const ALLOWED: Record<Sub, readonly string[]> = {
 	status: ["repo", "session", "binding-file", "json", "surface"],
 	queue: ["session", "action", "body", "priority", "conflicts", "json", "surface"],
 	ack: ["applied", "declined", "confirm", "json", "surface"],
+	message: ["session", "binding-file", "to", "action", "body", "json", "surface"],
+	receipts: ["session", "binding-file", "json", "surface"],
+	"mark-read": ["session", "binding-file", "json", "surface"],
 	list: ["session", "binding-file", "status", "json", "surface"],
 	listen: ["session", "binding-file", "once", "max-wait-ms", "after", "json", "surface"],
 	context: ["repo", "session", "limit", "format", "surface"],
@@ -170,6 +181,9 @@ function validate(parsed: ParsedSteer): string | undefined {
 		if (!DIRECTIVE_ID_PATTERN.test(positional[0] as string)) return `the directive id must be ${DIRECTIVE_ID_HINT}`;
 		if (flags.has("applied") === flags.has("declined")) return "ack needs exactly one of --applied or --declined";
 		if (flags.has("confirm") && !flags.has("applied")) return "--confirm only goes with --applied";
+	} else if (sub === "receipts" || sub === "mark-read") {
+		if (positional.length !== 1) return `${sub} takes exactly one directive id`;
+		if (!DIRECTIVE_ID_PATTERN.test(positional[0] as string)) return `the directive id must be ${DIRECTIVE_ID_HINT}`;
 	} else if (sub === "forget") {
 		if (positional.length !== 1) return "forget takes exactly one session handle";
 		if (!LIVE_SESSION_ID_PATTERN.test(positional[0] as string)) return "forget needs a server-issued live handle (ls_ followed by 64 lowercase hexadecimal characters)";
@@ -179,9 +193,19 @@ function validate(parsed: ParsedSteer): string | undefined {
 
 	const session = flag(parsed, "session");
 	if (session !== undefined && !SESSION_ID_PATTERN.test(session)) return "--session must be a session id (letters, digits, . _ : -; at most 128 characters)";
-	if (["queue", "list", "listen", "heartbeat", "close"].includes(sub) && session === undefined) return `${sub} needs --session ID`;
+	if ((["queue", "list", "listen", "heartbeat", "close"].includes(sub) || AGENT_MESSAGING.includes(sub)) && session === undefined) return `${sub} needs --session ID`;
 	if (sub === "status" && flags.has("binding-file") && session === undefined) return "--binding-file needs --session ID";
-	if (session !== undefined && ["list", "listen", "status", "heartbeat", "close"].includes(sub) && !LIVE_SESSION_ID_PATTERN.test(session)) return "--session must be a server-issued live handle (ls_ followed by 64 lowercase hexadecimal characters)";
+	if (session !== undefined && (["list", "listen", "status", "heartbeat", "close"].includes(sub) || AGENT_MESSAGING.includes(sub)) && !LIVE_SESSION_ID_PATTERN.test(session)) return "--session must be a server-issued live handle (ls_ followed by 64 lowercase hexadecimal characters)";
+
+	if (sub === "message") {
+		const to = flag(parsed, "to");
+		if (to === undefined || !LIVE_SESSION_ID_PATTERN.test(to)) return "message needs --to with a live handle (ls_ followed by 64 lowercase hexadecimal characters)";
+		const action = flag(parsed, "action");
+		if (action === undefined || !AGENT_MESSAGE_ACTIONS.includes(action)) return `message needs --action ${AGENT_MESSAGE_ACTIONS.join("|")}`;
+		const body = flag(parsed, "body");
+		if (body === undefined || body.trim().length === 0) return "message needs --body TEXT";
+		if (new TextEncoder().encode(body.trim()).length > MAX_AGENT_BODY_BYTES) return `--body is at most ${MAX_AGENT_BODY_BYTES} bytes`;
+	}
 
 	if (sub === "queue") {
 		const action = flag(parsed, "action");
@@ -286,7 +310,7 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 	const lines = (text: readonly string[]): void => deps.out(`${text.join("\n")}\n`);
 	let selected: { path: string; record: LiveSessionBindingRecord } | undefined;
 	const selectedSession = flag(parsed, "session");
-	if (selectedSession !== undefined && ["list", "listen", "status", "heartbeat", "close"].includes(parsed.sub)) {
+	if (selectedSession !== undefined && (["list", "listen", "status", "heartbeat", "close"].includes(parsed.sub) || AGENT_MESSAGING.includes(parsed.sub))) {
 		try {
 			const identity = serverIdentity(deps.url);
 			const path = bindingRecordPath(identity, surface, selectedSession, { ...(deps.bindingDirectory === undefined ? {} : { directory: deps.bindingDirectory }), ...(flag(parsed, "binding-file") === undefined ? {} : { path: flag(parsed, "binding-file") as string }) });
@@ -386,6 +410,34 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 		case "queue":
 		case "ack":
 			return await commandWrite(parsed, deps, client, failed);
+		case "message":
+		case "receipts":
+		case "mark-read": {
+			if (sessionBinding === undefined) {
+				deps.err(`substrate steer ${parsed.sub}: no private binding record for this session; open it first\n`);
+				return EXIT_FAILED;
+			}
+			const own = { sessionId: flag(parsed, "session") as string, sessionBinding };
+			const directiveId = parsed.positional[0] as string;
+			const result = parsed.sub === "message"
+				? await client.message({ ...own, toSessionId: flag(parsed, "to") as string, kind: flag(parsed, "action") as "annotate" | "redirect", body: (flag(parsed, "body") as string).trim() })
+				: parsed.sub === "receipts"
+					? await client.receipts({ ...own, directiveId })
+					: await client.markRead({ ...own, directiveId });
+			if (!result.ok) return failed(result);
+			const { directive_id: sent, to_session_id: to, receipt } = result.value;
+			const complete = parsed.sub === "message"
+				? typeof sent === "string" && typeof to === "string"
+				: parsed.sub === "receipts"
+					? typeof receipt === "object" && receipt !== null
+					: sent === directiveId;
+			if (!complete) return failed({ ok: false, code: "bad-response", message: "the server answered ok without the reply's fields" });
+			if (json) jsonLine(result.value);
+			else if (parsed.sub === "message") deps.out(`sent ${plain(sent as string, 128)} to ${plain(to as string, 128)}\n`);
+			else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(receipt, null, 2)}\n`);
+			else deps.out(`marked ${directiveId} read\n`);
+			return EXIT_DONE;
+		}
 		case "list": {
 			const result = await client.directives({ sessionId: flag(parsed, "session") as string, status: (flag(parsed, "status") ?? "all") as DirectiveStatusFilter, sessionBinding });
 			if (!result.ok) return failed(result);
