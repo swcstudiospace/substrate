@@ -431,9 +431,10 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			if (parsed.sub === "message" && (typeof sentDirective !== "string" || !DIRECTIVE_ID_PATTERN.test(sentDirective) || typeof sentTo !== "string" || !LIVE_SESSION_ID_PATTERN.test(sentTo) || sentTo !== flag(parsed, "to"))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid directive_id and to_session_id" });
 			// A bare matching directive_id is not a receipt: the server's receipt body carries the parties,
 			// queue time and timeline (steering-receipts `receiptBody`); require that payload, not just the id.
-			const receiptOk = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) && receipt.directive_id === directiveId &&
-				typeof receipt.from_session === "string" && receipt.from_session.length > 0 && typeof receipt.to_session === "string" && receipt.to_session.length > 0 &&
-				typeof receipt.queued_at === "string" && receipt.queued_at.length > 0 && Array.isArray(receipt.receipts);
+			const fields = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) ? (receipt as Record<string, unknown>) : undefined;
+			const receiptOk = fields?.directive_id === directiveId &&
+				typeof fields.from_session === "string" && fields.from_session.length > 0 && typeof fields.to_session === "string" && fields.to_session.length > 0 &&
+				typeof fields.queued_at === "string" && fields.queued_at.length > 0 && Array.isArray(fields.receipts);
 			if (parsed.sub === "receipts" && !receiptOk) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
 			// mark-read success carries read_at, or already:true when the read was already recorded.
 			if (parsed.sub === "mark-read" && (result.value.directive_id !== directiveId || !((typeof result.value.read_at === "string" && result.value.read_at.length > 0) || result.value.already === true))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without the requested directive_id" });

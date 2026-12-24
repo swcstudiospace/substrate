@@ -1741,7 +1741,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 			[new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "steering-messaging.not-found" }) }] } }), { status: 400 }), EXIT_REFUSED],
 		];
 		for (const [reply, exit] of shapes) {
-			const r = rig(); retain(r); r.reply = () => reply.clone();
+			const r = rig(); retain(r); r.reply = () => reply.clone() as Response;
 			expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(exit);
 			expect(r.out).toEqual([]);
 		}
