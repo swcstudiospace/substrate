@@ -99,7 +99,10 @@ export class HuddleRunner {
 			const openedAt = this.now();
 			const deadline = new Date(openedAt + minutes * 60_000).toISOString();
 			const everyone = [...new Set([surface, ...participants])];
+			// Noted so a status poll can read the room without asking Delta to create it. Empty threads are all this makes: nothing is sent yet.
+			const room = await this.ports.thread(graphId, surface).catch(() => null);
 			const event = await this.ports.note(graphId, `huddle ${id}: opened by ${surface}`, {
+				...(room === null ? {} : { room_thread: room }),
 				action: HUDDLE_OPENED_ACTION,
 				huddle_id: id,
 				graph_id: graphId,

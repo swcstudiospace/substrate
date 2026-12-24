@@ -33,6 +33,7 @@ function fakeNexus(recall: NexusPort["recall"]): NexusPort {
 		attention: notConfigured,
 		maintain: notConfigured,
 		exportDigest: notConfigured,
+		exactRead: notConfigured,
 	};
 }
 

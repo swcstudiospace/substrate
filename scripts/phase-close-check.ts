@@ -96,8 +96,9 @@ export function diffKinds(baseline: readonly string[], current: readonly string[
  * the `zcode` agent surface first, then the swarm surfaces for the A16..A30
  * Agent Swarm agents (the Substrate token setup). `zcode` sits right after
  * `rivet-agentos`, ahead of the v1.2 swarm block; the swarm additions sit
- * after the baseline, then the `duet` agent surface, before `substrate`. Any
- * other vocabulary change still fails.
+ * after the baseline, then the `duet` agent surface and the `corpus` system
+ * surface (corpus pipeline, owner ruling 2026-12-25), before `substrate`.
+ * Any other vocabulary change still fails.
  */
 export const REVIEWED_SURFACE_ADDITIONS = [
 	"zcode",
@@ -117,6 +118,7 @@ export const REVIEWED_SURFACE_ADDITIONS = [
 	"swarm-a29-dapp",
 	"swarm-a30-custody",
 	"duet",
+	"corpus",
 ] as const;
 
 /**

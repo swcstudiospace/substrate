@@ -32,6 +32,18 @@ describe("the twin record (XFD-44)", () => {
 		for (const name of ["SUPERSET_SECRET_KEY", "SUPERSET_GUEST_TOKEN_SECRET", "SUPERSET_WAREHOUSE_URI"]) expect(compose).toContain(`${name}: \${${name}:?`);
 	});
 
+	test("the alert broker is out of the web tier's reach, and the worker and beat wait until it answers", () => {
+		const { services, networks } = Bun.YAML.parse(readFileSync(join(INFRA, "compose.yaml"), "utf8")) as {
+			services: Record<string, { networks?: string[]; depends_on?: unknown; healthcheck?: unknown }>;
+			networks: Record<string, unknown>;
+		};
+		expect(networks.broker).toEqual({ internal: true });
+		expect(services.redis?.networks).toEqual(["broker"]);
+		expect(services.redis?.healthcheck).toMatchObject({ test: ["CMD", "redis-cli", "ping"] });
+		expect(Object.keys(services).filter((name) => services[name]?.networks?.includes("broker"))).toEqual(["redis", "worker", "beat"]);
+		for (const name of ["worker", "beat"]) expect(services[name]?.depends_on).toEqual({ redis: { condition: "service_healthy" } });
+	});
+
 	test("the one database is the derived warehouse, with every write path off and no password in the file", () => {
 		const text = readFileSync(join(ASSETS_DIR, "databases", "substrate_warehouse.yaml"), "utf8");
 		expect(Bun.YAML.parse(text)).toMatchObject({ sqlalchemy_uri: "databend://superset_reader@databend:8000/substrate_warehouse", expose_in_sqllab: false, allow_ctas: false, allow_cvas: false, allow_dml: false, allow_csv_upload: false });

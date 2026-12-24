@@ -9,6 +9,9 @@ the conversation only. Off by default.
 | `SUBSTRATE_DELTA_ORG` | none | The Delta organization that owns the threads (`delta org list`) |
 | `SUBSTRATE_DELTA_SURFACES` | none | The surfaces that may use rooms and be sent to, separated by commas (`omp,muse`). Unknown names are ignored; with none, nobody may |
 | `SUBSTRATE_DELTA_CLI` | none | Absolute path to the Delta CLI |
+| `SUBSTRATE_DELTA_INVITEES` | none | Emails, separated by commas, invited to every thread the service creates or first opens. See [seeing rooms](#seeing-rooms-in-your-delta-app) |
+| `SUBSTRATE_DELTA_OPERATORS` | none | Delta user ids, separated by commas. Set, `room_read` and `huddle_status` also return messages people type, and these users' are instructions. See [people in a room](#people-in-a-room) |
+| `SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT` | off | `on`: a listed operator that is the server's own Delta account is obeyed. Read [the trust boundary](#people-in-a-room) first |
 | `SUBSTRATE_HUDDLE` | off | `on`: the four huddle tools work (they also need rooms on). Anything else: they answer `huddle-disabled` |
 
 ## What a room is
@@ -71,13 +74,59 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
   was missed or cut short can be made good; a participant may then receive it twice.
 - **One process.** The one-at-a-time order is kept inside the service process that writes the ledger; two processes on one ledger are not ordered.
 
+## Seeing rooms in your Delta app
+
+Rooms and inboxes are private threads, so they are visible to:
+
+- **The same account.** Sign your own Delta app in as the account the service uses. Nothing to configure to see the rooms; what you type there is not
+  an instruction unless you [trust that account](#people-in-a-room).
+- **An invited email.** Set `SUBSTRATE_DELTA_INVITEES` to your email. The service runs `delta thread invite` once per thread per process (when it succeeds), for each room and inbox
+  thread it creates or uses, so a thread that existed before is invited the next time a room call touches it. The room call does not wait for the
+  invitation. A failed one is logged as `delta rooms: degraded` once per thread (with no address in the log) and tried again when the thread is used
+  a minute or more later. An entry that is not an email address is ignored, and counted in the log.
+
+An invitee sees every task's room and every surface's inbox, in the Delta app, whatever `graph:<id>` scope Substrate has registered for the task: list
+only people who may see all of them. `SUBSTRATE_DELTA_INVITEES` is the record of who that is. A restarted service invites the list again, so to remove
+someone, take the email out of the variable, restart, and then remove them in Delta.
+
+## People in a room
+
+With `SUBSTRATE_DELTA_OPERATORS` unset, nothing a person types is read. Set, `room_read` also returns messages typed in the Delta app into the thread
+being read, and `huddle_status` returns, as `human_messages`, those typed into the room thread since the huddle opened. Each is redacted like any
+other message and has `from: "human:<name>"`, `author: { id, name }` and `instruction`. A read's `limit` counts agents' messages and typed ones
+apart, so neither pushes the other out.
+
+`huddle_status` only reads the room thread noted when the huddle opened, never creating one, and waits at most 3 seconds for Delta; past that, or if
+Delta fails, it answers the huddle with `human_messages_error` in place of `human_messages` (`room-unknown` when the opening noted no thread). With no
+huddle, `human_messages` is empty.
+
+`instruction: true` marks the operator's request, which the reading agent weighs under its normal safety rules; it widens no permission.
+
+- `instruction: true` only when `author.id` is listed in `SUBSTRATE_DELTA_OPERATORS` and the message was typed: its content holds the text alone, names
+  no sending thread and has the time Delta stamps on typed input, and it is not from the server's own account (see the trust boundary below). Everyone else's typed message is still returned, with `instruction: false`: it is not from the operator. So anyone
+  who can type in a thread puts words in front of the agents that read it; invite accordingly.
+- A message sent from a thread or recorded by a producer is never an instruction, and agents' messages carry neither field.
+- **List user ids, not emails.** Delta (0.33.0) puts an account id and a display name on a message and no email, so an email matches nothing. The display
+  name is chosen by the account and is never matched. To find your id, run `delta --json auth status` on your own machine and take `account_id`
+  (`user_…`).
+- Typing into a thread does not notify an agent. It is seen at the agent's next `room_read` (`source: room` for the room, `inbox` for its own inbox).
+
+**Trust boundary.** Delta, not Substrate, says who wrote a message. Anyone with a shell on the server's Delta login can post into a thread as that account,
+and what tells such a post from typing (the missing time) is how Delta 0.33.0 was observed to record a producer's `user_message`, not a documented
+guarantee. So the account the service is signed in as (`account_id` from `delta --json auth status`) **never** gives an instruction, even when
+listed: its messages are `instruction: false`, and the service logs `delta rooms: degraded` once. While that account cannot be read, nobody's message
+is an instruction. To be obeyed, sign the service in as its own account, invite yourself by email and list only your own id.
+
+`SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT=on` removes this protection, for a setup where you and the service share one account. It is a deliberate trust
+decision: **any shell on the server's Delta login, including an agent running as that user, can then forge an operator instruction.**
+
 ## Trust
 
-A message is another agent's words. Every read says so in `notice`, and nothing in a message changes what the reading agent was asked to do or may do.
+A message is another agent's words (a person's typed message is covered [above](#people-in-a-room)). Every read says so in `notice`, and nothing in another agent's message changes what the reading agent was asked to do or may do.
 Words cannot be made safe by filtering them, so put in `SUBSTRATE_DELTA_SURFACES` only surfaces whose messages you accept the others reading, and
 register `graph:<id>` for a task whose room must be narrower.
 
-A read returns only what one of the task's own inboxes sent, identified by the sending thread that Delta names, not by the name in the text, so a
+Apart from typed messages, a read returns only what one of the task's own inboxes sent, identified by the sending thread that Delta names, not by the name in the text, so a
 post from any other thread is left out. This is not proof that Substrate sent it: whoever holds the service user's Delta sign-in can send from an
 inbox directly, and that message was never redacted or recorded here. Protect that sign-in like the service's other credentials.
 
@@ -116,9 +165,10 @@ The service runs the CLI as its own user, and that user needs its own Delta inst
 The service refuses a CLI that someone else can change, checked before every command. The binary and every directory above it must belong to root or the
 service's user and must not be writable by group or others (a sticky directory excepted). A root service therefore cannot use an install under another user's home.
 
-1. As the service's user, install Delta and run `delta auth login` (it prints a link to open on any device).
+1. As the service's user, install Delta and run `delta auth login`. It is a device flow: it prints a verification link and code to open on any device (add
+   `--no-browser` on a server). The host needs no display and no screen forwarding: the CLI runs the Delta app in the background.
 2. Take the organization id from `delta org list`.
-3. Set the four variables in the service's environment file and restart it.
+3. Set the four room variables (and, if wanted, `SUBSTRATE_DELTA_INVITEES` and `SUBSTRATE_DELTA_OPERATORS`) in the service's environment file and restart it.
 
 ## Limits
 

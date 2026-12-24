@@ -24,6 +24,7 @@ import {
 	DEFAULT_SKILLS_REMOTE_URL,
 	DEFAULT_SKILLS_REPO,
 	DEFAULT_SKILLS_STATE,
+	andaCognitionFromEnv,
 	andaFromEnv,
 	configWarnings,
 	embedCacheFromEnv,
@@ -730,6 +731,12 @@ describe("TEI and the embedding cache (phase 64)", () => {
 });
 
 describe("Anda brain reach", () => {
+	test("SUBSTRATE_ANDA_EXACT_READ is off unless it says on", () => {
+		expect(andaCognitionFromEnv({}).exactRead).toBe(false);
+		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: "true" }).exactRead).toBe(false);
+		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: " ON " }).exactRead).toBe(true);
+	});
+
 	test("with neither Anda URL set there is no Anda, whatever else is set, and no endpoint class", () => {
 		const config = loadConfig({ ANDA_API_KEY: "k", SUBSTRATE_ANDA: "enforce", SUBSTRATE_ANDA_TIMEOUT_MS: "9000" });
 		expect(config.anda).toBeNull();

@@ -48,6 +48,7 @@ function makePort(options: FakeOptions = {}) {
 				};
 			}),
 		exportDigest: notConfigured,
+		exactRead: notConfigured,
 	};
 	return { port, observed, maintained };
 }

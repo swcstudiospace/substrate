@@ -64,17 +64,17 @@ Go through this on the running twin before anyone else uses it. The smoke checks
 | 409 | `SUBSTRATE_NATS` is off or the broker was never reached | Stops |
 | 503 | The publish failed | Tries again |
 
-Three things are still needed before a live alert can arrive:
+A live alert needs three things, set up as in [cloud-accounts](cloud-accounts.md#4-superset-hosting-and-sign-in):
 
-- Superset sends no `Authorization` header, so a proxy on the twin's host must add a bearer that maps to a surface. The route refuses a call without one.
-- Superset only sends webhooks to `https`.
-- Alerts run in Superset's Celery worker and beat, which need a Redis. The record does not include them.
+- `SUBSTRATE_SUPERSET_WEBHOOK_SECRET`. Superset sends no header of its own, so the secret goes in the webhook URL, which its HTTP client turns into Basic.
+- A substrate origin on `https`: Superset sends webhooks to nothing else.
+- The `alerts` profile of the compose record (Celery worker, beat and Redis) and `SUPERSET_REDIS_URL`.
 
 Send the alert as text. A delivery with a CSV or a picture is not JSON and is refused with 415.
 
 ## Embedded view
 
-`GET /superset/view?dashboard=fabric-health|recall-latency|ledger` returns a page with the dashboard in a frame. It needs the API's bearer. An untokened caller gets 401 even on a server that allows untokened callers. A browser does not send a bearer by itself, so the page is for a client that does.
+`GET /superset/view?dashboard=fabric-health|recall-latency|ledger` returns a page with the dashboard in a frame. It needs the API's bearer. An untokened caller gets 401 even on a server that allows untokened callers. A browser does not send a bearer by itself: with `SUBSTRATE_SUPERSET_BROWSER_SIGNIN=on` it asks for a password instead, and takes a surface token.
 
 ### Accessibility checklist
 
