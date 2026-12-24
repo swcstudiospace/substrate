@@ -116,6 +116,7 @@ import { gatePrecedentFromEnv } from "./gate-precedent.ts";
 // phase-J5:end
 // phase-J6:begin
 import { diffRiskFromEnv } from "./diff-risk.ts";
+import { insightsFromEnv } from "./insights/flag.ts";
 // phase-J6:end
 // phase-J3:begin
 import { loopReplayFromEnv } from "./loop-replay-trace.ts";
@@ -1041,6 +1042,8 @@ subgraphLibrary: boolean;
 	// phase-J6:begin
 	/** J6: diff-risk memory (F33). Off by default (`SUBSTRATE_DIFF_RISK`). */
 	diffRisk: boolean;
+	/** SUBSTRATE_INSIGHTS: the insight crossovers (docs/insights.md). Off by default: no tools, no routes. */
+	insights: boolean;
 	// phase-J6:end
 	// phase-J3:begin
 	/** J3: deterministic loop replay (F29). Off by default (`SUBSTRATE_LOOP_REPLAY`). */
@@ -1988,6 +1991,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J5:end
 		// phase-J6:begin
 		diffRisk: diffRiskFromEnv(env.SUBSTRATE_DIFF_RISK),
+		insights: insightsFromEnv(env.SUBSTRATE_INSIGHTS),
 		// phase-J6:end
 		// phase-J3:begin
 		loopReplay: loopReplayFromEnv(env.SUBSTRATE_LOOP_REPLAY),

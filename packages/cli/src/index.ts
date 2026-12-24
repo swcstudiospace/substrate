@@ -5,6 +5,7 @@
  *   substrate brief [--repo R] [--branch B] [--graph G] [--surface S] [--write]
  *   substrate emit --kind K --summary S [--repo R] [--branch B] [--session I] ...
  *   substrate run <surface> [args...]        launch an agent with the brief on disk
+ *   substrate insights [id]                  crossover insights over the other planes (docs/insights.md)
  *   substrate verify <graph_id>              recompute the hash chain for a graph
  *   substrate drift [--repo R] [--path P]    compare git, the ledger and the claims
  *   substrate handoff --to S --goal G ...    record a signed handoff packet
@@ -77,6 +78,9 @@ import { runSpool } from "./spool.ts";
 import { runMigrationHealth } from "./migration-health.ts";
 import { runWarehouse } from "./warehouse.ts";
 import { runEvents } from "./events.ts";
+// insights:begin
+import { runInsights } from "./insights.ts";
+// insights:end
 import { boundedGit } from "../../collectors/src/git-context.ts";
 import { spoolConfig } from "../../collectors/src/spool.ts";
 import { runSession } from "./session/command.ts";
@@ -900,6 +904,23 @@ switch (command) {
 	case "events":
 		process.exit(runEvents(rest, { env: process.env, err: (text) => process.stderr.write(text) }));
 		break;
+	// insights:begin
+	case "insights":
+		process.exit(
+			await runInsights(rest, {
+				get: async (path, surface) => {
+					try {
+						return await fetch(`${base()}${path}`, { headers: { ...headers(surface), accept: "application/json" }, signal: AbortSignal.timeout(Math.max(timeout(), 20_000)) });
+					} catch {
+						return null;
+					}
+				},
+				out: (text) => process.stdout.write(text),
+				err: (text) => process.stderr.write(text),
+			}),
+		);
+		break;
+	// insights:end
 	case "warehouse":
 		process.exit(
 			await runWarehouse(rest, {
@@ -916,6 +937,7 @@ switch (command) {
 			"substrate brief [--repo R] [--branch B] [--graph G] [--surface S] [--write]\n" +
 				"substrate emit --kind K --summary S [--repo R] [--session I] [--graph G] [--payload JSON]\n" +
 				"substrate run <surface> [args...]\n" +
+				"substrate insights [id] [--repo R] [--limit N] [--json]   (docs/insights.md; needs SUBSTRATE_INSIGHTS=on on the server)\n" +
 				"substrate verify <graph_id>\n" +
 				"substrate drift [--repo R] [--path P] [--idle SECONDS] [--json]\n" +
 				"substrate handoff --to S --goal G [--files a,b] [--dod 'x;y'] [--blockers 'z']\n" +

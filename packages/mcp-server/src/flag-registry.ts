@@ -606,6 +606,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-J5:begin
 	{ name: "SUBSTRATE_GATE_PRECEDENT", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: gate_precedent and gate_precedent_record are not registered", readBy: "mcp-server/config.ts, mcp-server/gate-precedent.ts", documented: false, doc: "docs/gate-precedent.md" },
 	// phase-J5:end
+	// insights:begin
+	{ name: "SUBSTRATE_INSIGHTS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: insight_list and insight_run are not registered and GET /insights does not exist", readBy: "mcp-server/config.ts, mcp-server/insights/flag.ts", documented: true, doc: "docs/insights.md" },
+	// insights:end
 	// phase-J6:begin
 	{ name: "SUBSTRATE_DIFF_RISK", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: diff_risk_record and diff_risk are not registered", readBy: "mcp-server/config.ts, mcp-server/diff-risk.ts", documented: false, doc: "docs/diff-risk.md" },
 	// phase-J6:end

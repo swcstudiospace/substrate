@@ -168,7 +168,11 @@ import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, 
 import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
 // phase-G19:end
 // phase-J4:begin
-import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph } from "./verdict-graph.ts";
+import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph, type VerdictNode } from "./verdict-graph.ts";
+// insights:begin
+import type { HtilQuestionRow } from "./loop-htil-bus.ts";
+import type { Loaded as InsightRead } from "./insights/types.ts";
+// insights:end
 // phase-J4:end
 // phase-J5:begin
 import { findPrecedents, PRECEDENT_APPLIED_ACTION, PRECEDENT_SESSION_PREFIX, type PrecedentRow } from "./gate-precedent.ts";
@@ -5356,6 +5360,25 @@ export class Substrate {
 
 	// phase-J6:begin
 	/** The observations of the newest {@link DIFF_RISK_WINDOW} gate runs, as the chain stands. */
+	/** The observations `surface` may count: under repository scope only those of a granted repository (or of none). */
+	private async grantedObservations(surface: Surface, observations: readonly Observation[]): Promise<Observation[]> {
+		if (!this.config.repoScope.enforced) return [...observations];
+		const memo = new Map<string, boolean>();
+		const seen: Observation[] = [];
+		for (const observation of observations) {
+			if (observation.repo !== null) {
+				let allowed = memo.get(observation.repo);
+				if (allowed === undefined) {
+					allowed = (await this.scopedRepoRefusal("diff_risk", surface, observation.repo, false)) === null;
+					memo.set(observation.repo, allowed);
+				}
+				if (!allowed) continue;
+			}
+			seen.push(observation);
+		}
+		return seen;
+	}
+
 	private async diffRiskObservations(): Promise<{ observations: Observation[] } | null> {
 		const read = await this.queryEvents({ session_id: DIFF_RISK_SESSION, order: "desc", include_payload: true, limit: DIFF_RISK_WINDOW });
 		if (read.error !== undefined) return null;
@@ -5402,20 +5425,7 @@ export class Substrate {
 		try {
 			const known = await this.diffRiskObservations();
 			if (known === null) return { status: 503, body: { ok: false, error: "diff-risk.unavailable", problem: "the observations could not be read" } };
-			const memo = new Map<string, boolean>();
-			const seen: Observation[] = [];
-			for (const observation of known.observations) {
-				if (typeof input.repo === "string" && observation.repo !== input.repo) continue;
-				if (observation.repo !== null && this.config.repoScope.enforced) {
-					let allowed = memo.get(observation.repo);
-					if (allowed === undefined) {
-						allowed = (await this.scopedRepoRefusal("diff_risk", caller.surface, observation.repo, false)) === null;
-						memo.set(observation.repo, allowed);
-					}
-					if (!allowed) continue;
-				}
-				seen.push(observation);
-			}
+			const seen = await this.grantedObservations(caller.surface, typeof input.repo === "string" ? known.observations.filter((observation) => observation.repo === input.repo) : known.observations);
 			const advice = adviseDiffRisk(shapeOfDiff(files.files), seen, typeof input.gate === "string" ? input.gate : undefined);
 			return { status: 200, body: { ok: true, ...advice, window: DIFF_RISK_WINDOW } };
 		} catch (cause) {
@@ -5497,6 +5507,73 @@ export class Substrate {
 		return { status: 200, body: { ok: true, patterns: library.slice(0, limit), total: library.length, window: FAILURE_WINDOW } };
 	}
 	// phase-J7:end
+	// insights:begin
+	/** The read ports the insight crossovers (docs/insights.md) need beyond the public tool replies. Each applies the same repository grant its tool applies. */
+
+	/** Graphs touched in the last `days` whose repository `surface` is granted, newest first, at most `limit`. */
+	async insightGraphs(surface: Surface, days: number, limit: number): Promise<InsightRead<Array<{ graph_id: string; repo: string }>>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const out: Array<{ graph_id: string; repo: string }> = [];
+		for (const graph of await this.recentGraphsPlaced(index, Date.now() - days * 86_400_000, 200)) {
+			const repo = scopeRepoId(graph.repo);
+			if (this.config.repoScope.enforced && !authorizeRepo(this.config.repoScope, surface, repo).ok) continue;
+			out.push({ graph_id: graph.graph_id, repo });
+			if (out.length >= limit) break;
+		}
+		return { ok: true, data: out };
+	}
+
+	/** Every verdict node `surface` may see, from one bounded fold of the provenance chain. */
+	async insightVerdicts(surface: Surface): Promise<InsightRead<VerdictNode[]>> {
+		if (!this.config.verdicts) return { ok: false, reason: "verdicts.disabled" };
+		const { graph, truncated } = await this.verdictGraph();
+		if (truncated) return { ok: false, reason: "verdicts.too-large" };
+		const memo = new Map<string, boolean>();
+		const nodes: VerdictNode[] = [];
+		for (const node of graph.nodes.values()) if (await this.verdictVisible(surface, node, memo)) nodes.push(node);
+		return { ok: true, data: nodes };
+	}
+
+	/** The gate observations `diff_risk` would count for `surface`. */
+	async insightDiffRisk(surface: Surface): Promise<InsightRead<Observation[]>> {
+		if (!this.config.diffRisk) return { ok: false, reason: "diff-risk.disabled" };
+		const known = await this.diffRiskObservations();
+		return known === null ? { ok: false, reason: "diff-risk.unavailable" } : { ok: true, data: await this.grantedObservations(surface, known.observations) };
+	}
+
+	/** The failure-mode library as `surface` may see it. */
+	async insightFailures(surface: Surface): Promise<InsightRead<Pattern[]>> {
+		if (!this.config.failureModes) return { ok: false, reason: "failure-modes.disabled" };
+		const library = await this.failureLibrary(surface);
+		return library === null ? { ok: false, reason: "failure-modes.unavailable" } : { ok: true, data: library };
+	}
+
+	/** The answered HTIL questions `gate_precedent` would consider for `surface`. */
+	async insightPrecedents(surface: Surface): Promise<InsightRead<PrecedentRow[]>> {
+		if (!this.config.gatePrecedent) return { ok: false, reason: "gate-precedent.disabled" };
+		const rows = await this.visiblePrecedents(surface);
+		return rows === null ? { ok: false, reason: "index-not-configured" } : { ok: true, data: rows };
+	}
+
+	/** The open HTIL questions of graphs `surface` is granted. */
+	async insightOpenQuestions(surface: Surface): Promise<InsightRead<HtilQuestionRow[]>> {
+		const bus = this.index?.htilBus({});
+		if (bus === undefined) return { ok: false, reason: "index-not-configured" };
+		const memo = new Map<string, boolean>();
+		const open: HtilQuestionRow[] = [];
+		for (const { question } of (await bus.queue(Date.now())).items) {
+			let allowed = memo.get(question.graph_id);
+			if (allowed === undefined) {
+				allowed = (await this.scopedGraphRefusal("insight_run", surface, question.graph_id)) === null;
+				memo.set(question.graph_id, allowed);
+			}
+			if (allowed) open.push(question);
+		}
+		return { ok: true, data: open };
+	}
+	// insights:end
+
 
 	// phase-J8:begin
 	/**

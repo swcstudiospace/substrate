@@ -121,6 +121,7 @@ const KNOWN_ROUTES = [
 	"/events/dead-letters",
 	"/events/dead-letters/replay",
 	"/repo-scope/status",
+	"/insights",
 	"/superset/alert",
 	"/superset/view",
 ] as const;
@@ -729,6 +730,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"verdict_trace",
 	"gate_precedent",
 	"gate_precedent_record",
+	// insights:begin
+	"insight_list",
+	"insight_run",
+	// insights:end
 	"diff_risk_record",
 	"diff_risk",
 	"failure_record",

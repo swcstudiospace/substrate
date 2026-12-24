@@ -224,6 +224,9 @@ export const ROUTE_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	"/events/dead-letters": "read",
 	"/events/dead-letters/replay": "write",
 	"/repo-scope/status": "read",
+	// insights:begin
+	"/insights": "read",
+	// insights:end
 };
 
 /** Monitoring traffic. Exempt on GET only: a POST to one of these is a 404, and a 404 is metered like any other unknown path. */
@@ -323,6 +326,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	docs_search: "read",
 	docs_lightrag_query: "read",
 	docs_rag_state: "read",
+	// insights:begin
+	insight_list: "read",
+	insight_run: "read",
+	// insights:end
 	memory_write: "write",
 	memory_scope_grant: "write",
 	memory_feedback: "write",

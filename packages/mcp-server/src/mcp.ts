@@ -12,6 +12,10 @@ import { BRIEF_PROFILES, BRIEF_STATES } from "@substrate/observability";
 import { CORPUS_PROTOCOL } from "@substrate/corpus";
 import { FEEDBACK_VERDICTS } from "./corpus/reflect-store.ts";
 import { z } from "zod";
+// insights:begin
+import { listInsights } from "./insights/registry.ts";
+import { runHostInsight } from "./insights/serve.ts";
+// insights:end
 import { BRIEF_SOURCES, chainBriefTrace } from "./brief.ts";
 import { CheckpointVerifyError } from "./checkpoint-verify.ts";
 import { parseBriefProfile } from "./brief-profile.ts";
@@ -5686,6 +5690,35 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			}
 		},
 	);
+
+	// insights:begin
+	// Two tools for every insight (docs/insights.md): the catalogue and one runner, never a tool per insight. Off: neither is registered.
+	if (substrate.config.insights) {
+		server.registerTool(
+			"insight_list",
+			{
+				title: "List the insights",
+				description: "The crossover insights over substrate data (loops, gates, coordination, memory, skills): id, title, the sources each joins, the authority it needs and whether you hold it. Run one with insight_run.",
+				inputSchema: {},
+				annotations: { readOnlyHint: true },
+			},
+			async () => json({ ok: true, insights: listInsights(liveCaller) }),
+		);
+		server.registerTool(
+			"insight_run",
+			{
+				title: "Run one insight",
+				description: "Runs an insight by id: a bounded table with a summary. `state` is ok, partial (a source was missing or cut; `reason` names it) or unavailable. `args` may carry repo (owner/name), limit (1-50), scope (court cases), ref, graph_id or pr_url (verdict trail).",
+				inputSchema: { id: z.string().max(100), args: z.record(z.string(), z.unknown()).optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async ({ id, args }) => {
+				const answer = await runHostInsight(substrate, liveCaller, id, args ?? {});
+				return answer.ok ? json(answer) : { ...json(answer), isError: true };
+			},
+		);
+	}
+	// insights:end
 
 	return server;
 }
