@@ -409,6 +409,8 @@ export interface AndaCognitionSettings {
 	attention: boolean;
 	/** `SUBSTRATE_ANDA_PLAYBOOK`: a claimed lane's outcomes are tallied and surface a `playbook:` hint (MF16). */
 	playbook: boolean;
+	/** `SUBSTRATE_ANDA_EXACT_READ`: the Nexus port's point read of one assertion by id (MF16 verification). */
+	exactRead: boolean;
 }
 
 export function andaCognitionFromEnv(env: Record<string, string | undefined> = process.env): AndaCognitionSettings {
@@ -417,6 +419,7 @@ export function andaCognitionFromEnv(env: Record<string, string | undefined> = p
 		docs: on(env.SUBSTRATE_ANDA_DOCS),
 		attention: on(env.SUBSTRATE_ANDA_ATTENTION),
 		playbook: on(env.SUBSTRATE_ANDA_PLAYBOOK),
+		exactRead: on(env.SUBSTRATE_ANDA_EXACT_READ),
 	};
 }
 

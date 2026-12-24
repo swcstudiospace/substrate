@@ -217,6 +217,11 @@
       "space": "sub-duet"
     },
     {
+      "surface": "corpus",
+      "bank": "sub-corpus",
+      "space": "sub-corpus"
+    },
+    {
       "surface": "substrate",
       "bank": "sub-substrate",
       "space": "sub-substrate"

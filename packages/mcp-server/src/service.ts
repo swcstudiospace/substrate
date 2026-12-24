@@ -2794,7 +2794,7 @@ export class Substrate {
 		const andaConfig =
 			config.anda !== null && (config.anda.mode !== "off" || config.anda.recallMode !== "off" || config.anda.ledgerMode !== "off") ? config.anda : null;
 		this.andaClient = createAndaClient(
-			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs },
+			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs, exactRead: config.andaCognition.exactRead },
 			{ fetch: this.andaFetch },
 		);
 		// SUBSTRATE_ANDA_LEDGER_SUBMIT (MF18): the devnet decision submitter, built only when its mode is not off, so off

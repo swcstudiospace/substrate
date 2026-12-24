@@ -3,8 +3,10 @@
 Every event source v1.3 adds maps onto the existing 12 `EVENT_KINDS` and onto
 `SURFACES` — which gains the reviewed `zcode` agent surface (after
 `rivet-agentos`), the `duet` agent surface (Claude Duet, see
-[duet-surface.md](duet-surface.md)) and exactly one reviewed system surface,
-`substrate`, for host jobs — instead of inventing kinds. This document is the reviewed mapping;
+[duet-surface.md](duet-surface.md)), the reviewed system surface `corpus`
+for the corpus pipeline (see [corpus-surface.md](corpus-surface.md)) and
+exactly one reviewed system surface, `substrate`, for host jobs — instead
+of inventing kinds. This document is the reviewed mapping;
 `packages/mcp-server/src/event-sources.ts` encodes the same mapping as the
 typed `EVENT_SOURCES` table, and `event-sources.test.ts` asserts the two name
 the same sources, kinds and actions, so they cannot drift. Later phases
@@ -17,8 +19,10 @@ These apply to every source:
 - **Closed vocabulary, both enums.** No kind is added; the only surfaces added since v1.2
   are `zcode` (reviewed agent surface after `rivet-agentos`, v1.10 phase 87),
   `duet` (reviewed agent surface after the swarm block),
-  `substrate` (host jobs, operator decision 2026-10-08), the guest seats `guest-01` …
-  `guest-16` after it (see [guest-tenants.md](guest-tenants.md)) and the 15 reviewed swarm
+  `corpus` (reviewed system surface for the corpus pipeline, owner ruling
+  2026-12-25), `substrate` (host jobs, operator decision 2026-10-08), the guest
+  seats `guest-01` … `guest-16` after it (see [guest-tenants.md](guest-tenants.md))
+  and the 15 reviewed swarm
   surfaces `swarm-a16-cloud` … `swarm-a30-custody` (`REVIEWED_SURFACE_ADDITIONS` in
   `scripts/phase-close-check.ts`). `normalizeEvent`
   keeps refusing anything else. A source with no fitting surface is not

@@ -19,7 +19,7 @@ The other exit codes: 0 clean, or a backfill that ran to its bound; 1 incomplete
 ## What limits a verdict today
 
 - **Iceberg.** No plane is built (phase 130), so its leg is `off` and `triple` answers `partial` (exit 1) at best. The other two legs are still compared and a divergence is still named.
-- **Anda.** The pinned Nexus has no read by entry id (MF16, an open owner decision), so a configured Anda answers `unsupported`. It keeps a `forget` verdict at `incomplete`.
+- **Anda.** The pinned Nexus has no read by entry id (the MF16 exact read takes a Nexus element id, which an entry does not carry), so a configured Anda answers `unsupported`. It keeps a `forget` verdict at `incomplete`.
 - **Databend.** The scheduled sync mirrors a bounded number of the newest events per run and prunes old ones, so an older day can be short for that reason alone. `backfill` closes the gap.
 - **Forgets.** `memory.forget` deletes the Hindsight document. Nothing deletes the entry's Qdrant point or its `wh_memory` row, so `forget` lists them as survivors until something does.
 

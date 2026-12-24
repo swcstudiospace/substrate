@@ -389,6 +389,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_ANDA_ATTENTION` | toggle | off | on \| off | off: attention items are not ranked into steering directives, and no attention read reaches the Nexus | mcp-server/config.ts | no |
 | `SUBSTRATE_MEMORY_PUSH` | toggle | off | on \| off | off: no memory is pushed into a live session's directives, and directive reads are unchanged. See `docs/live-steering.md` | mcp-server/config.ts, mcp-server/memory-push.ts | no |
 | `SUBSTRATE_ANDA_PLAYBOOK` | toggle | off | on \| off | off: no lane playbook is tallied and no playbook hint line is briefed | mcp-server/config.ts | no |
+| `SUBSTRATE_ANDA_EXACT_READ` | toggle | off | on \| off | off: the Nexus port's exactRead (MF16 verification) answers not-configured and no point read reaches the Nexus; on needs the Nexus configured with SUBSTRATE_ANDA or a per-feature mode not off. See `docs/anda-brain.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_ANDA_SLEEP` | toggle | off | on \| off (1/0, true/false, yes/no; anything else is off) | off: no Anda sleep job is registered and no sleep settlement is requested; on: the host may register the F4 sleep job, which ticks every ten minutes, settles the due scope and records each decision to the Greptime anda_sleep_runs table | mcp-server/config.ts | no |
 
 ## Docs plane (LightRAG)
@@ -748,8 +749,8 @@ The scan sees only the prefix of a name the code builds, so each family is regis
 
 | Pattern | Prefix | Members |
 | --- | --- | --- |
-| `SUBSTRATE_TOKEN_<SURFACE>` | `SUBSTRATE_TOKEN_` | 60 |
-| `SUBSTRATE_BUDGET_<CLASS>_RPS \| _BURST` | `SUBSTRATE_BUDGET_` | 366 |
+| `SUBSTRATE_TOKEN_<SURFACE>` | `SUBSTRATE_TOKEN_` | 61 |
+| `SUBSTRATE_BUDGET_<CLASS>_RPS \| _BURST` | `SUBSTRATE_BUDGET_` | 372 |
 | `SUBSTRATE_BUDGET_<CLASS>_BREAKER` | `SUBSTRATE_BUDGET_` | 3 |
 | `SUBSTRATE_REHEARSAL_<NAME>` | `SUBSTRATE_REHEARSAL_` | 1 |
 

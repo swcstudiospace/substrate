@@ -27,6 +27,7 @@ function attentionPort(read: () => NexusResult<AttentionItem[]>): { port: NexusP
 		},
 		maintain: () => notConfigured(),
 		exportDigest: () => notConfigured(),
+		exactRead: () => notConfigured(),
 	};
 	return { port, spaces };
 }
@@ -96,6 +97,7 @@ function observePort(answer: NexusResult<ObserveReceipt>): { port: NexusPort; ob
 		attention: () => notConfigured(),
 		maintain: () => notConfigured(),
 		exportDigest: () => notConfigured(),
+		exactRead: () => notConfigured(),
 	};
 	return { port, observed };
 }
