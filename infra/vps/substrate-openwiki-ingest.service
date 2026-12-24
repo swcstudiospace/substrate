@@ -10,20 +10,24 @@ Type=oneshot
 # One pass: fetch main into a private bare mirror and exit when OpenWiki already holds that commit's wiki. Does nothing
 # unless the environment file sets SUBSTRATE_OPENWIKI=on. A oneshot may wait for the generation (SUBSTRATE_OPENWIKI_WAIT_S);
 # the timer starts no second run meanwhile. Staged, not installed (docs/openwiki.md). git reaches the private repository
-# through the stored credential under HOME=/root.
+# through the stored credential under HOME=/root, which is why this runs as root like the other sweeps; install the
+# 30-sandbox drop-in beside it (docs/openwiki.md) for the Class A confinement (docs/runbooks/vps-hardening.md).
 EnvironmentFile=-/etc/substrate/substrate-openwiki.env
 Environment=HOME=/root
 WorkingDirectory=/opt/agent-substrate/current
 ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/openwiki-ingest.ts
 
 StateDirectory=substrate/openwiki
-StateDirectoryMode=0755
+# 0700: local users cannot read the staged planning records. The OpenWiki container reaches source/ through its own
+# bind mount, which the parent mode does not affect.
+StateDirectoryMode=0700
 
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=substrate-openwiki-ingest
 
 Slice=substrate.slice
+# A background pass: it yields CPU and IO to the server and the stores.
 Nice=15
 IOSchedulingClass=idle
 CPUQuota=25%
@@ -33,8 +37,9 @@ TasksMax=256
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
+# The checkout and /root (bun, the git credential) are only read; the state directory is the one writable path.
 ReadWritePaths=/var/lib/substrate/openwiki
-ProtectHome=false
+ProtectHome=read-only
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

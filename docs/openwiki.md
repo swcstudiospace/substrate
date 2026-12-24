@@ -18,7 +18,8 @@ OpenDeepWiki service vendored in the Ultrathink repository (`kb/`); deploying it
   Or directly, with the variables below in the environment:
 
   ```sh
-  bun scripts/openwiki-ingest.ts --dry-run   # list what would be staged; fetches, never contacts OpenWiki
+  # list what would be staged; fetches into the state directory, never contacts OpenWiki
+  SUBSTRATE_OPENWIKI=on SUBSTRATE_OPENWIKI_STATE_DIR=/tmp/openwiki-dry bun scripts/openwiki-ingest.ts --dry-run
   bun scripts/openwiki-ingest.ts             # ingest origin/main unless already ingested
   bun scripts/openwiki-ingest.ts --force     # regenerate even if ingested, or after a failed generation
   ```
@@ -26,10 +27,13 @@ OpenDeepWiki service vendored in the Ultrathink repository (`kb/`); deploying it
 ## What is ingested
 
 The tracked regular files of `main`. Not staged: `node_modules/`, `.env` and `*.env` files, key, certificate and keystore
-files, every hidden path, symlinks, binaries and files over 1 MiB. Data and config files (JSON, YAML, TOML, text and the
-like, or no extension) are also left out when their name mentions a credential, secret, token, password, auth, key pair,
-private key or service account, or when they sit under a `secrets/` or `credentials/` directory. Source and Markdown about
-those subjects stay. Text also passes the Substrate redactor.
+files, every hidden path, symlinks, binaries, non-UTF-8 files and files over 1 MiB. Data and config files (JSON, YAML, TOML, text and the
+like, or no extension) are also left out when their name mentions a credential, secret, token, password, auth, OAuth, API
+key, JWK, key pair, private key or service account. Under a `secrets/` or `credentials/` directory only Markdown is staged.
+Backup copies (`.bak`, `.old`, `~`, ...) are judged by the original name. Source and Markdown about those subjects stay.
+
+Text also passes the Substrate redactor, which matches known credential shapes only. It is a backstop, not a guarantee: a
+secret written into source or prose in another shape reaches OpenWiki and its model provider, so it must not be committed.
 
 OpenWiki's generator ignores dot-prefixed paths, so `.planning/` appears in the wiki as **`planning-docs/`**.
 
@@ -45,7 +49,7 @@ OpenWiki's generator ignores dot-prefixed paths, so `.planning/` appears in the 
 | Generation outlasts the wait | `pending`; a later run advances the watermark once it has completed |
 | A generation is already running | `busy`; the next run tries again |
 
-The state is `state.json` in the state directory. A regeneration is a full one: it spends model calls, and OpenWiki clears
+A registration that OpenWiki does not report as private is refused. The state is `state.json` in the state directory. A regeneration is a full one: it spends model calls, and OpenWiki clears
 the old pages while it rebuilds them.
 
 ## Variables
@@ -53,11 +57,11 @@ the old pages while it rebuilds them.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SUBSTRATE_OPENWIKI` | off | `on` enables the script |
-| `SUBSTRATE_OPENWIKI_URL` | none | OpenWiki API base URL: `https`, or `http` on loopback only |
+| `SUBSTRATE_OPENWIKI_URL` | none | OpenWiki API base URL: `https`, or `http` on loopback only; no credentials in it |
 | `SUBSTRATE_OPENWIKI_EMAIL` | none | account that owns the repository in OpenWiki |
 | `SUBSTRATE_OPENWIKI_PASSWORD` | none | its password |
 | `SUBSTRATE_OPENWIKI_REPO` | `swcstudiospace/agent-substrate` | `owner/name` in OpenWiki |
-| `SUBSTRATE_OPENWIKI_REPO_URL` | the GitHub HTTPS URL of the repo | git remote whose `main` is ingested |
+| `SUBSTRATE_OPENWIKI_REPO_URL` | the GitHub HTTPS URL of the repo | git remote whose `main` is ingested: HTTPS, SSH or a path; no embedded credentials (use git's credential store) |
 | `SUBSTRATE_OPENWIKI_STATE_DIR` | `/var/lib/substrate/openwiki` | mirror, staged tree (`source/`) and state |
 | `SUBSTRATE_OPENWIKI_SERVER_PATH` | `<state dir>/source` | the staged tree's path as the OpenWiki server sees it |
 | `SUBSTRATE_OPENWIKI_WAIT_S` | 3600 | how long one run waits for a generation |
@@ -77,13 +81,24 @@ the old pages while it rebuilds them.
          - /var/lib/substrate/openwiki/source:/host/openwiki:ro
    ```
 
-   Create the directory first (`install -d -m 0755 /var/lib/substrate/openwiki/source`).
+   Create the directories first:
+
+   ```sh
+   install -d -m 0700 /var/lib/substrate/openwiki
+   install -d -m 0755 /var/lib/substrate/openwiki/source
+   ```
+
+   The state directory is closed to other users. A container reaches `source/` through the mount; an OpenWiki running
+   directly on the host must run as root to read it, or be given a `SUBSTRATE_OPENWIKI_STATE_DIR` it can traverse.
 3. Create `/etc/substrate/substrate-openwiki.env` (mode 0600) with `SUBSTRATE_OPENWIKI=on`, the URL, email, password and,
    for the override above, `SUBSTRATE_OPENWIKI_SERVER_PATH=/host/openwiki`.
 4. Install the units:
 
    ```sh
    install -m 0644 infra/vps/substrate-openwiki-ingest.service infra/vps/substrate-openwiki-ingest.timer /etc/systemd/system/
+   install -d -m 0755 /etc/systemd/system/substrate-openwiki-ingest.service.d
+   install -m 0644 infra/vps/substrate-openwiki-ingest.service.d/30-sandbox.conf.example \
+     /etc/systemd/system/substrate-openwiki-ingest.service.d/30-sandbox.conf
    systemctl daemon-reload
    systemctl enable --now substrate-openwiki-ingest.timer
    ```
