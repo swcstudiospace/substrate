@@ -934,13 +934,15 @@ async function searchDocsPlane(deps: SearchDeps, question: string, surface: Surf
 	const fetchImpl = deps.lightragFetch ?? deps.fetchImpl;
 	const deadline = sharedDeadline(deps.budgetMs ?? 0, "docs budget");
 	const policy = deps.lightragRetry ?? DEFAULT_RAG_MACHINE_SETTINGS;
-	// Why the index answered without its semantic ranking, when it did: the reply is then partial and is not cached.
-	let lexicalOnly: string | undefined;
+	// Why the index answered without its semantic ranking, when it did, kept with the outcome it belongs to: the reply is
+	// then partial and is not cached.
+	const lexicalOnlyOf = new WeakMap<object, string>();
 	const fromIndex = async (read: NonNullable<SearchDeps["indexRetrieve"]>): Promise<LightragQueryOutcome> => {
 		const answered = await read(effectiveQuestion, readable.map((dataset) => dataset.name));
 		if (!answered.ok) return answered;
-		lexicalOnly = answered.lexicalOnly;
-		return { ok: true, chunks: answered.chunks, detail: { mode: "naive", counts: { entities: 0, relations: 0 }, provenance: { entities: [], relations: 0 } } };
+		const served: LightragQueryOutcome = { ok: true, chunks: answered.chunks, detail: { mode: "naive", counts: { entities: 0, relations: 0 }, provenance: { entities: [], relations: 0 } } };
+		if (answered.lexicalOnly !== undefined) lexicalOnlyOf.set(served, answered.lexicalOnly);
+		return served;
 	};
 	// A client that throws synchronously is a failed search, not an
 	// exception out of the search.
@@ -982,6 +984,7 @@ async function searchDocsPlane(deps: SearchDeps, question: string, surface: Surf
 		return lightragFallback(deps, sessionId, question, reason, [{ dataset: first.name, reason }]);
 	}
 	const { detail } = outcome.value;
+	const lexicalOnly = lexicalOnlyOf.get(outcome.value);
 	// Each chunk is cited against the dataset its own record names: that dataset's pin and degradation, never the first readable one's.
 	const citations = outcome.value.chunks.map((chunk) => {
 		const name = chunkDataset(deps, chunk);

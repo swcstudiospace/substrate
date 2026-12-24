@@ -3,6 +3,7 @@
  * dataset is named after its checkout's directory, which need not be its repository's name, so each checkout's `origin` is
  * read once.
  */
+import { datasetIdentity } from "../dataset-identity.ts";
 import type { PlanningDatasetRegistry } from "../docs-datasets.ts";
 import { repoOf } from "../planning/checkout.ts";
 import type { PlanningCheckout } from "../planning/config.ts";
@@ -25,12 +26,12 @@ export async function datasetsByOrigin(checkouts: readonly PlanningCheckout[], r
 
 /**
  * The datasets recall reads for a caller. With no repository named, every known dataset, as `docs_search` reads them. With one,
- * only its own: the datasets of the checkouts whose origin it is, and the dataset of its name. A repository that owns none gets
- * none, never another repository's pages.
+ * only its own: the datasets of the checkouts whose origin it is, and the dataset whose identity it is (`datasetIdentity`). A
+ * shared name is not enough, so another owner's repository of the same name gets none of these pages.
  */
 export function recallDatasets(known: readonly string[], repo: string | undefined, origins: ReadonlyMap<string, readonly string[]> = new Map()): readonly string[] {
 	if (repo === undefined) return known;
-	const name = repo.slice(repo.lastIndexOf("/") + 1);
-	const owned = new Set([...(origins.get(repo.toLowerCase()) ?? []), name]);
-	return known.filter((dataset) => owned.has(dataset));
+	const asked = repo.toLowerCase();
+	const owned = new Set(origins.get(asked) ?? []);
+	return known.filter((dataset) => owned.has(dataset) || datasetIdentity(dataset).toLowerCase() === asked);
 }

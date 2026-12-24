@@ -20,8 +20,10 @@ export const QUERY_INSTRUCTION = "Represent this sentence for searching relevant
 export const DOC_INDEX_SEARCH_LIMIT = 10;
 /** How long a search waits for its query vector before it serves the lexical ranking alone. */
 export const QUERY_EMBED_TIMEOUT_MS = 3000;
-/** How long one page's chunks may take to embed. */
+/** How long one request of a page's chunks may take to embed. */
 export const PAGE_EMBED_TIMEOUT_MS = 120_000;
+/** How long a whole page may take: it holds its dataset's ingest lock, so a slow embedding service must not keep it for hours. */
+export const PAGE_WRITE_BUDGET_MS = 10 * 60_000;
 /**
  * Chunks embedded per request. Small, so a query waits behind one short request while a backfill runs: on a loaded CPU host a
  * request of 32 long chunks held the embedding service past the query budget.
@@ -40,6 +42,8 @@ export interface DocsIndexDeps {
 	passages: DocEmbedder;
 	/** Embeds queries: may be cached. */
 	queries: DocEmbedder;
+	/** The clock the page budget is measured with, ms; the real one when omitted. */
+	now?: () => number;
 }
 
 export interface DocIndexPage {
@@ -79,6 +83,15 @@ function failureReason(cause: unknown): string {
 	return redact(cause instanceof Error ? cause.message : String(cause)).slice(0, REASON_CAP);
 }
 
+/** An embed call whose rejection or synchronous throw is a reason like any other failure. */
+async function embedded(embedder: DocEmbedder, texts: readonly string[], timeoutMs: number): ReturnType<DocEmbedder["embed"]> {
+	try {
+		return await embedder.embed(texts, { timeoutMs });
+	} catch (cause) {
+		return { ok: false, reason: failureReason(cause) };
+	}
+}
+
 export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 	const { store } = deps;
 
@@ -91,9 +104,12 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 		const inputs = chunks.map((chunk) => `${page.title}\n${chunk.headingPath}\n\n${chunk.content}`);
 		const vectors: Float32Array[] = [];
 		let model = "";
+		const now = deps.now ?? Date.now;
+		const started = now();
 		for (let from = 0; from < inputs.length; from += EMBED_BATCH) {
+			if (now() - started > PAGE_WRITE_BUDGET_MS) return { ok: false, reason: "doc index: the page took too long to embed" };
 			const batch = inputs.slice(from, from + EMBED_BATCH);
-			const answered = await deps.passages.embed(batch, { timeoutMs: PAGE_EMBED_TIMEOUT_MS });
+			const answered = await embedded(deps.passages, batch, PAGE_EMBED_TIMEOUT_MS);
 			if (!answered.ok) return { ok: false, reason: `doc index: embedding ${answered.reason}` };
 			if (answered.vectors.length !== batch.length) return { ok: false, reason: "doc index: the embedding service answered a different number of vectors" };
 			if (answered.vectors.some((vector) => !vector.every(Number.isFinite))) return { ok: false, reason: "doc index: the embedding service answered a vector that is not finite" };
@@ -127,9 +143,7 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 		let vector: Float32Array | null = null;
 		let model: string | null = null;
 		let lexicalOnly: string | undefined;
-		const answered = await deps.queries
-			.embed([`${QUERY_INSTRUCTION}${question}`], { timeoutMs: QUERY_EMBED_TIMEOUT_MS })
-			.catch((cause: unknown) => ({ ok: false as const, reason: failureReason(cause) }));
+		const answered = await embedded(deps.queries, [`${QUERY_INSTRUCTION}${question}`], QUERY_EMBED_TIMEOUT_MS);
 		const first = answered.ok ? answered.vectors[0] : undefined;
 		if (answered.ok && first?.length === DOC_INDEX_DIMENSIONS && first.every(Number.isFinite)) {
 			vector = first;

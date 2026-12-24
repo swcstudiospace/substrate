@@ -8,7 +8,7 @@ import { searchDocs, type SearchDeps } from "../docs-search.ts";
 import type { EventInput } from "../types.ts";
 import { CHUNK_MAX_CHARS, chunkMarkdown } from "./chunk.ts";
 import { fakeEmbedder } from "./fake-embedder.ts";
-import { createDocsIndex, docIndexDocumentId, MAX_QUESTION_CHARS, QUERY_INSTRUCTION, type DocEmbedder, type DocsIndex } from "./index.ts";
+import { createDocsIndex, docIndexDocumentId, MAX_QUESTION_CHARS, PAGE_WRITE_BUDGET_MS, QUERY_INSTRUCTION, type DocEmbedder, type DocsIndex } from "./index.ts";
 import { namedDataset, pageTitle } from "./ingest.ts";
 import { recallDatasets } from "./repo-datasets.ts";
 import { fuseRanks, hasIterativeScan, memoryDocIndexStore } from "./store.ts";
@@ -66,16 +66,18 @@ describe("fuseRanks", () => {
 
 	test("serves a moved copy of a file once, and shared text of two different files twice", () => {
 		const at = (documentId: string, sourceUrl: string) => ({ ...hit(documentId, "same"), sourceUrl });
-		expect(fuseRanks([[at("a", "file:///x/phases/12-PLAN.md"), at("b", "file:///x/milestones/12-PLAN.md")]], 10).map((entry) => entry.documentId)).toEqual(["a"]);
 		expect(fuseRanks([[at("a", "file:///x/one.md"), at("b", "file:///x/two.md")]], 10)).toHaveLength(2);
+		expect(fuseRanks([[at("a", "file:///x/one/README.md"), at("b", "file:///x/two/README.md")]], 10)).toHaveLength(2);
+		expect(fuseRanks([[at("a", "file:///x/phases/12/12-PLAN.md"), at("b", "file:///x/milestones/v1/12/12-PLAN.md")]], 10)).toHaveLength(1);
 	});
 });
 
 describe("recallDatasets", () => {
 	test("narrows recall to the caller's repository, and gives a repository with no pages nothing", () => {
-		expect(recallDatasets(["a", "b"], "owner/b")).toEqual(["b"]);
+		expect(recallDatasets(["kanbanos", "b"], "swcstudiospace/kanbanos")).toEqual(["kanbanos"]);
+		expect(recallDatasets(["kanbanos", "b"], "someone/kanbanos")).toEqual([]);
 		expect(recallDatasets(["a", "b"], "Owner/Renamed", new Map([["owner/renamed", ["a"]]]))).toEqual(["a"]);
-		expect(recallDatasets(["a", "b"], "owner/c")).toEqual([]);
+		expect(recallDatasets(["a", "b"], "owner/b")).toEqual([]);
 		expect(recallDatasets(["a", "b"], undefined)).toEqual(["a", "b"]);
 	});
 });
@@ -149,6 +151,17 @@ describe("createDocsIndex", () => {
 		expect((await docs.header("agent-substrate", URL_A))?.model).toBe("fake-bow");
 		await docs.retrieve("x".repeat(MAX_QUESTION_CHARS + 50), ["agent-substrate"]);
 		expect(embedder.texts.at(-1)?.length).toBe(QUERY_INSTRUCTION.length + MAX_QUESTION_CHARS);
+	});
+
+	test("answers an embedder that throws as a reason, and gives up on a page that takes too long", async () => {
+		const store = memoryDocIndexStore();
+		const broken: DocEmbedder = { embed: () => Promise.reject(new Error("socket closed")) };
+		expect(await createDocsIndex({ store, passages: broken, queries: broken }).write(page)).toEqual({ ok: false, reason: "doc index: embedding socket closed" });
+		let clock = 0;
+		const slow = createDocsIndex({ store, passages: fakeEmbedder(), queries: fakeEmbedder(), now: () => (clock += PAGE_WRITE_BUDGET_MS) });
+		const long = Array.from({ length: 40 }, (_, i) => `## Part ${i}\n\nText ${i}.`).join("\n\n");
+		expect(await slow.write({ ...page, body: long })).toEqual({ ok: false, reason: "doc index: the page took too long to embed" });
+		expect(await store.stats()).toEqual({ documents: 0, chunks: 0 });
 	});
 
 	test("refuses a short or non-finite embedding answer", async () => {

@@ -102,6 +102,7 @@ function blocksOf(body: string): Block[] {
 
 /** A cut that does not split a surrogate pair. */
 function safeCut(text: string, length: number): number {
+	if (length <= 1) return 1;
 	const code = text.charCodeAt(length - 1);
 	return code >= 0xd800 && code <= 0xdbff ? length - 1 : length;
 }

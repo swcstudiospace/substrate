@@ -67,7 +67,7 @@ import type { FetchLike } from "./planes/docs-wire.ts";
 import { documentName } from "./planes/lightrag.ts";
 import { planningPageKey } from "./planning-hash-store.ts";
 import { planningScrapeStateForOutcome } from "./docs-planning-pages.ts";
-import { ingestIntoDocIndex } from "./docs-index/ingest.ts";
+import { ingestIntoDocIndex, namedDataset } from "./docs-index/ingest.ts";
 import type { DocsIndex } from "./docs-index/index.ts";
 import { REDACTION_RULES, redact, redactSkillContent } from "./redact.ts";
 import { SKILL_NAME_RE } from "./skills/propose.ts";
@@ -885,7 +885,8 @@ export async function ingestDocs(deps: IngestDeps, input: IngestInput): Promise<
 	const seen = deps.seen ?? new Map<string, IngestRecord>();
 	const locks = deps.locks ?? new Map<string, { task: Promise<PageSettlement>; sha: string }>();
 	if (index === undefined) return underDatasetLock(deps, input.dataset, sessionId, () => ingestDocsLightrag(deps, input, sessionId, { roots, seen, locks, prepared, strippedImages }));
-	return underDatasetLock(deps, input.dataset, sessionId, () =>
+	// Locked on the normalized name, so `name` and `owner/name` cannot both read one version and both write the next.
+	return underDatasetLock(deps, namedDataset(input.dataset) ?? input.dataset, sessionId, () =>
 		ingestIntoDocIndex(deps, index, input, sessionId, {
 			prepared,
 			strippedImages,

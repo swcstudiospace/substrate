@@ -103,13 +103,13 @@ export function fuseRanks(rankings: readonly (readonly Unscored[])[], limit: num
 		});
 	}
 	const ordered = [...fused.values()].sort((left, right) => right.sum - left.sum || left.hit.sourceUrl.localeCompare(right.hit.sourceUrl) || left.hit.ordinal - right.hit.ordinal);
-	// A copy is the same text under the same file name (a plan moved into an archive folder): boilerplate that two different
-	// files share is served from both.
+	// A copy is the same text under the same folder and file name (a phase moved into an archive folder keeps both): text that
+	// two different files share, every README included, is served from both.
 	const copies = new Set<string>();
 	const hits: DocIndexHit[] = [];
 	for (const { hit, sum } of ordered) {
 		if (hits.length >= limit) break;
-		const copy = `${hit.sourceUrl.slice(hit.sourceUrl.lastIndexOf("/") + 1)}\0${hit.content}`;
+		const copy = `${hit.sourceUrl.split("/").slice(-2).join("/")}\0${hit.content}`;
 		if (copies.has(copy)) continue;
 		copies.add(copy);
 		hits.push({ ...hit, score: Math.min(1, sum / RRF_BEST) });

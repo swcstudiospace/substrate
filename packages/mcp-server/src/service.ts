@@ -7706,17 +7706,21 @@ export class Substrate {
 	private async indexHits(query: string, limit: number, repo?: string): Promise<SourceHit[]> {
 		const index = this.docsIndex;
 		if (index === null || this.config.repoScope.enforced) return [];
-		this.recallOrigins ??= datasetsByOrigin(this.config.planningCheckouts, this.docsRegistry, nodePlanningFs());
+		this.recallOrigins ??= datasetsByOrigin(this.config.planningCheckouts, this.docsRegistry, nodePlanningFs()).catch((cause: unknown) => {
+			// Read again at the next recall rather than keep a failure for the life of the process.
+			this.recallOrigins = null;
+			throw cause;
+		});
 		const datasets = recallDatasets(await this.knownDocsDatasets(), repo, await this.recallOrigins);
 		if (datasets.length === 0) return [];
 		const answered = await index.retrieve(query, datasets, limit);
 		if (!answered.ok) throw new Error(answered.reason);
 		return answered.chunks.map((chunk): SourceHit => ({
 			source: "lightrag",
-			concept: chunk.document_name,
+			concept: redact(chunk.document_name),
 			text: redact(chunk.content),
 			score: chunk.score ?? 0,
-			provenance: chunk.source_url ?? null,
+			provenance: chunk.source_url === undefined ? null : redact(chunk.source_url),
 		}));
 	}
 
@@ -17175,7 +17179,8 @@ export class Substrate {
 	private async indexToolQuery(input: { question: string; topK?: number }): Promise<LightragToolOutcome> {
 		const index = this.docsIndex;
 		if (index === null) return { ok: false, reason: "doc-index-not-configured" };
-		const limit = Math.max(1, Math.min(input.topK ?? MAX_LIGHTRAG_TOP_K, MAX_LIGHTRAG_TOP_K));
+		const asked = input.topK !== undefined && Number.isFinite(input.topK) ? Math.trunc(input.topK) : MAX_LIGHTRAG_TOP_K;
+		const limit = Math.max(1, Math.min(asked, MAX_LIGHTRAG_TOP_K));
 		const answered = await index.retrieve(input.question, await this.knownDocsDatasets(), limit);
 		if (!answered.ok) return answered;
 		return {
