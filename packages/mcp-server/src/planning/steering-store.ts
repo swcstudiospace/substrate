@@ -497,12 +497,16 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 					on conflict (directive_id, transition) do nothing
 					returning id`;
 				// Same transaction: a crash or failure here rolls the audit row back too, never a split pair.
-				// On a same-key repeat the event id already exists (written by the first writer), so this is a no-op.
+				// Only a row this call wrote gets an event: on a same-key repeat or conflict (written.length !== 1)
+				// the event insert is skipped outright, not left to an event_id collision to suppress — a different
+				// payload must never add an orphan event to a write the caller reports as AUDIT_CONFLICT.
 				// `seq` is NOT NULL with no null meaning; -1 stores "no sequence" without colliding with 0 or any real sequence (>=1).
-				await tx`
-					insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
-					values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${event.seq ?? -1}, ${event.occurredAt})
-					on conflict (event_id) do nothing`;
+				if (written.length === 1) {
+					await tx`
+						insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
+						values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${event.seq ?? -1}, ${event.occurredAt})
+						on conflict (event_id) do nothing`;
+				}
 				return written.length === 1;
 			});
 		},

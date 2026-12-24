@@ -3,12 +3,14 @@
  * payloads, and no environment reads. The SQL port is a deterministic fake that honours the unique key; no database.
  */
 import { describe, expect, test } from "bun:test";
+import type { SQL } from "bun";
 import { REDACTED } from "../redact.ts";
 import { SteeringInbox, type SteeringAuditEntry, type SteeringDirective } from "./steering.ts";
 import {
 	SteeringAuditConflictError,
 	SteeringAuditError,
 	SteeringAuditSink,
+	bunSteeringAuditSql,
 	type OrderedEventRow,
 	type SteeringAuditRow,
 	type SteeringAuditSql,
@@ -23,7 +25,8 @@ const SECRET = "ghp_" + "c".repeat(36);
 
 /**
  * Honours `(directive_id, transition)` uniqueness and keeps each saved row. `failWith` makes every call reject. `failInsert`
- * rejects an insert before it commits. `loseReplyAfterCommit` commits the insert, then rejects its reply. `failReadBack`
+ * rejects an insert before it commits. `failEvent` rejects the event half after the row half has been staged inside the
+ * transaction, so staging must roll back. `loseReplyAfterCommit` commits the insert, then rejects its reply. `failReadBack`
  * rejects the row read. `readBackDownAfterCommit` makes a lost reply also take the row read down, as a dropped connection would.
  */
 class FakeAuditSql implements SteeringAuditSql {
@@ -41,13 +44,19 @@ class FakeAuditSql implements SteeringAuditSql {
 	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
 		if (this.failWith !== null) throw this.failWith;
 		if (this.failInsert !== null) throw this.failInsert;
-		// Atomicity, as the Bun transaction gives: a failed event half commits neither half.
-		if (this.failEvent !== null) throw this.failEvent;
 		const key = keyOf(row.directiveId, row.transition);
+		// Mirrors the Bun adapter guard: a key already held writes no event, same or different payload.
 		if (this.saved.has(key)) return false;
-		this.saved.set(key, { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt });
-		this.rows.push({ ...row });
-		if (!this.events.some((saved) => saved.eventId === event.eventId)) this.events.push({ ...event });
+		// Stage both halves as the open Bun transaction does; nothing is durable until the commit below.
+		const stagedSaved: SteeringSavedRow = { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt };
+		const stagedRow = { ...row };
+		const stagedEvent = { ...event };
+		// Mid-transaction failure after the first insert: the staged row is discarded, never committed.
+		if (this.failEvent !== null) throw this.failEvent;
+		// Commit both halves together.
+		this.saved.set(key, stagedSaved);
+		this.rows.push(stagedRow);
+		if (!this.events.some((saved) => saved.eventId === stagedEvent.eventId)) this.events.push(stagedEvent);
 		if (this.loseReplyAfterCommit) {
 			if (this.readBackDownAfterCommit) this.failReadBack = Object.assign(new Error("read-back reset"), { code: "ECONNRESET" });
 			throw Object.assign(new Error("reply lost after commit"), { code: "ECONNRESET" });
@@ -226,6 +235,62 @@ describe("SteeringAuditSink: the ordered event log", () => {
 
 		expect(result.ok).toBe(false);
 		expect(sql.events).toHaveLength(1);
+	});
+
+	test("the Bun adapter skips the event insert when the audit insert wrote nothing (repeat or conflict)", async () => {
+		const row: SteeringAuditRow = {
+			directiveId: "d-1", transition: "queued", outcome: null, confirmed: null, authorPrincipal: HUMAN, authorKind: "human",
+			targetSessionId: WORKER, bodyRedacted: "x", action: "pause", priority: "normal", planPhase: null, planPlan: null,
+			conflictsWithActivePlan: false, directiveCreatedAtMs: 1_000, reason: null, deliverySequence: 1,
+			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(2_000),
+		};
+		const event: OrderedEventRow = { eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) };
+		const fakeAdapter = (auditWritten: number) => {
+			const statements: string[] = [];
+			const tx = (async (strings: TemplateStringsArray) => {
+				const text = strings.join(" ");
+				statements.push(text);
+				return text.includes("planning_steering_audit") ? Array.from({ length: auditWritten }, () => ({ id: 1 })) : [];
+			}) as unknown as SQL;
+			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
+			return { port: bunSteeringAuditSql(sql), statements };
+		};
+
+		const conflict = fakeAdapter(0);
+		await expect(conflict.port.insertAbsent(row, event)).resolves.toBe(false);
+		expect(conflict.statements.some((s) => s.includes("ordered_event_log"))).toBe(false);
+
+		const wrote = fakeAdapter(1);
+		await expect(wrote.port.insertAbsent(row, event)).resolves.toBe(true);
+		expect(wrote.statements.some((s) => s.includes("ordered_event_log"))).toBe(true);
+
+		// Transactional fake: begin stages statements and discards them when the callback throws,
+		// so a successful audit insert followed by a failing event insert rolls the audit row back.
+		const durable: string[] = [];
+		let staged: string[] = [];
+		const txFn = (async (strings: TemplateStringsArray) => {
+			const text = strings.join(" ");
+			staged.push(text);
+			if (text.includes("ordered_event_log")) throw Object.assign(new Error("event write failed"), { code: "ECONNRESET" });
+			return text.includes("planning_steering_audit") ? [{ id: 1 }] : [];
+		}) as unknown as SQL;
+		const txSql = Object.assign(txFn, {
+			begin: async (cb: (tx: SQL) => Promise<unknown>) => {
+				staged = [];
+				try {
+					const result = await cb(txFn);
+					durable.push(...staged);
+					return result;
+				} catch (cause) {
+					staged = [];
+					throw cause;
+				}
+			},
+		}) as unknown as SQL;
+		await expect(bunSteeringAuditSql(txSql).insertAbsent(row, event)).rejects.toMatchObject({ code: "ECONNRESET" });
+		expect(staged).toEqual([]);
+		expect(durable.some((s) => s.includes("planning_steering_audit"))).toBe(false);
+		expect(durable).toEqual([]);
 	});
 
 	test("a failed event half fails the whole atomic write: neither row nor event is durable, and the retry converges", async () => {
