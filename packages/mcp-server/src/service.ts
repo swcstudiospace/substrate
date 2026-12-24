@@ -441,6 +441,8 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
+import { HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
+import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
 import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
 import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
 // phase-F24:begin
@@ -2514,6 +2516,8 @@ export class Substrate {
 	private readonly roomRecorder = new RoomRecorder(this.roomLedger());
 	/** v1.20 HC-20: one lane per sender and task, so two room wakes never check for an unread notice at once. Only its `serialize` is used. */
 	private readonly roomWakes = new SteeringIdempotency<never>();
+	/** v1.20 HC-30 to HC-33: one move per task at a time. */
+	private readonly huddles = new HuddleRunner(this.huddlePorts());
 
 	/** `stores` is a test seam; production always builds them from config. */
 	constructor(
@@ -11516,10 +11520,15 @@ export class Substrate {
 		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
-		const text = redact(trimmed);
+		return this.sendRoomMessage(gate, to, trimmed);
+	}
+
+	/** Redacts, records, delivers and wakes: the one way words leave for a room. `wake` narrows who is noticed; omitted, the recipients are. */
+	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[]): Promise<{ status: number; body: Record<string, unknown> }> {
+		const text = redact(words);
 		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
-		const words = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { withheld: "registered-scope" } : { text };
-		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...words } }).catch(() => null);
+		const stored = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { withheld: "registered-scope" } : { text };
+		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
 		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
 		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
@@ -11527,7 +11536,7 @@ export class Substrate {
 			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
 			return reply;
 		}
-		const woken = await this.wakeRoom(gate.graphId, gate.surface, to);
+		const woken = await this.wakeRoom(gate.graphId, gate.surface, to, wake);
 		return woken === null ? reply : { status: 200, body: { ...reply.body, woken } };
 	}
 
@@ -11536,12 +11545,12 @@ export class Substrate {
 	 * wake outlived {@link ROOM_WAKE_BUDGET_MS}, counted from here so that time spent waiting in the lane is part of it. A wake past its budget queues
 	 * nothing more and frees its lane. Never throws: the message is delivered whether or not anyone could be woken.
 	 */
-	private async wakeRoom(graphId: string, from: Surface, to: string | null): Promise<number | null> {
+	private async wakeRoom(graphId: string, from: Surface, to: string | null, only?: readonly string[]): Promise<number | null> {
 		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return null;
 		const cutoff = new AbortController();
 		const deadline = sharedDeadline(ROOM_WAKE_BUDGET_MS, "room wake");
 		try {
-			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, cutoff.signal)));
+			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, cutoff.signal, only)));
 		} catch (cause) {
 			cutoff.abort();
 			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
@@ -11555,11 +11564,11 @@ export class Substrate {
 	 * Queues the room notice to the live sessions of the post's recipients, in the task's repository. It rides the steering queue as an agent-authored
 	 * annotate, so the inbox's agent allowlist, hazard filter, rate limits and audit apply.
 	 */
-	private async noticeRoom(graphId: string, from: Surface, to: string | null, cutoff: AbortSignal): Promise<number> {
+	private async noticeRoom(graphId: string, from: Surface, to: string | null, cutoff: AbortSignal, only?: readonly string[]): Promise<number> {
 		const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
 		// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
 		if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
-		const candidates = to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface];
+		const candidates = (to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface]).filter((surface) => only === undefined || only.includes(surface));
 		const recipients = new Set<string>(candidates.filter((surface) => authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
 		// The listing is ordered by session id, so every page is read before the newest are chosen; the budget bounds the reading.
 		const live: LiveSessionMetadata[] = [];
@@ -11644,6 +11653,98 @@ export class Substrate {
 		};
 	}
 	// delta-rooms:end
+
+	// huddle:begin
+	/** The refusal for a huddle call, or the room it runs in. A huddle needs its own switch and everything a room needs. */
+	private huddleGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
+		if (this.config.huddle === "off") return { status: 503, body: { ok: false, error: "huddle-disabled", problem: "huddles are off: set SUBSTRATE_HUDDLE=on" } };
+		const gate = this.roomGate(callerSurface, rawGraphId, access, route);
+		if (!("rooms" in gate)) return gate;
+		// A participant reads as well as writes: the same check the others are held to when they are asked.
+		if (this.memoryScopeGate("room_post", gate.surface, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "this surface may not read this task's room" } };
+		return this.roomAllowance(gate) ?? gate;
+	}
+
+	/** The words of a huddle call, or the refusal. */
+	private huddleWords(value: unknown, name: string): { words: string } | { status: number; body: Record<string, unknown> } {
+		const words = typeof value === "string" ? value.trim() : "";
+		if (words === "" || words.length > HUDDLE_TEXT_MAX) return { status: 400, body: { ok: false, error: "huddle-invalid", problem: `${name} is required, at most ${HUDDLE_TEXT_MAX} characters` } };
+		return { words: redact(words) };
+	}
+
+	/** `huddle_open`: asks named surfaces a question, under a deadline and a turn limit. */
+	async huddleOpen(callerSurface: Surface | null, input: { graph_id?: unknown; question?: unknown; surfaces?: unknown; minutes?: unknown; turns?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_open");
+		if (!("rooms" in gate)) return gate;
+		const invalid = (problem: string) => ({ status: 400, body: { ok: false, error: "huddle-invalid", problem } });
+		const question = this.huddleWords(input.question, "question");
+		if (!("words" in question)) return question;
+		const minutes = huddleCount(input.minutes, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX);
+		const turns = huddleCount(input.turns, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX);
+		if (minutes === null || turns === null) return invalid(`minutes is 1 to ${HUDDLE_MINUTES_MAX} and turns 1 to ${HUDDLE_TURNS_MAX}`);
+		const readers = (surface: string) => this.memoryScopeGate("room_post", surface, `graph:${gate.graphId}`, "read") === null;
+		const asked = input.surfaces;
+		if (asked !== undefined && !(Array.isArray(asked) && asked.every((name) => typeof name === "string"))) return invalid("surfaces is a list of surface names");
+		const named = (asked as string[] | undefined) ?? this.config.deltaRooms.surfaces.filter(readers);
+		const others = [...new Set(named)].filter((name) => name !== gate.surface);
+		if (others.length === 0) return invalid("a huddle needs at least one other surface");
+		if (!others.every((name) => (this.config.deltaRooms.surfaces as readonly string[]).includes(name) && readers(name))) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "every surface must be in SUBSTRATE_DELTA_SURFACES and may read this task's room" } };
+		return this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
+	}
+
+	/** `huddle_say`: one turn, sent to the room. */
+	async huddleSay(callerSurface: Surface | null, input: { graph_id?: unknown; huddle_id?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_say");
+		if (!("rooms" in gate)) return gate;
+		const turn = this.huddleWords(input.text, "text");
+		if (!("words" in turn)) return turn;
+		return this.huddles.say({ graphId: gate.graphId, surface: gate.surface, huddleId: String(input.huddle_id ?? ""), words: turn.words });
+	}
+
+	/** `huddle_close`: ends it with a summary to each participant's inbox and to task memory. */
+	async huddleClose(callerSurface: Surface | null, input: { graph_id?: unknown; huddle_id?: unknown; summary?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_close");
+		if (!("rooms" in gate)) return gate;
+		const summary = this.huddleWords(input.summary, "summary");
+		if (!("words" in summary)) return summary;
+		return this.huddles.close({ graphId: gate.graphId, surface: gate.surface, huddleId: String(input.huddle_id ?? ""), summary: summary.words });
+	}
+
+	/** `huddle_status`: the task's newest huddle as it stands now. */
+	async huddleStatus(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "read", "huddle_status");
+		if (!("rooms" in gate)) return gate;
+		return this.huddles.status(gate.graphId);
+	}
+
+	private huddlePorts(): HuddlePorts {
+		const repoOf = async (graphId: string) => scopeRepoId((await this.index?.getGraph(graphId).catch(() => null))?.repo ?? null);
+		return {
+			notes: async (graphId) => {
+				const read = await this.queryEvents({ session_id: huddleSession(graphId), order: "desc", include_payload: true, limit: HUDDLE_RECORDS_MAX });
+				return read.error === undefined ? read.events : null;
+			},
+			note: async (graphId, summary, payload) => {
+				const repo = await repoOf(graphId);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: huddleSession(graphId), ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
+				return written?.stored === true ? written.event.id : null;
+			},
+			post: async (graphId, from, to, words, wake) => {
+				const rooms = this.rooms;
+				if (rooms === null) return { status: 503, body: { ok: false, error: "delta-rooms-unconfigured" } };
+				// A participant's read grant may have been withdrawn since the huddle opened; an inbox send answers to the same check as `room_post`.
+				if (to !== null && (!(this.config.deltaRooms.surfaces as readonly string[]).includes(to) || this.memoryScopeGate("room_post", to, `graph:${graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient" } };
+				return this.sendRoomMessage({ rooms, surface: from as Surface, graphId }, to, words, wake);
+			},
+			thread: async (graphId, surface) => (await this.rooms?.open(graphId, surface))?.room ?? null,
+			remember: async (graphId, surface, huddleId, summary, sourceEvent) => {
+				const written = await this.writeMemory({ scope: `graph:${graphId}`, kind: "fact", text: redact(summary), subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, idempotency_key: `huddle:${graphId}:${huddleId}`, writer: surface }, surface);
+				if (written.outcome !== "accepted") return written.outcome;
+				return written.verified_persisted ? "kept" : "unverified";
+			},
+		};
+	}
+	// huddle:end
 
 	// phase-F2:begin
 	/**

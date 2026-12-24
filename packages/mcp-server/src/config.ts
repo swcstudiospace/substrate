@@ -161,6 +161,7 @@ import { type FenceMode, parseFenceMode } from "./lease-fence.ts";
 // phase-F2:begin
 import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
 import { type DeltaRoomsConfig, parseDeltaRoomsConfig } from "./delta-rooms.ts";
+import { type HuddleMode, parseHuddleMode } from "./huddle.ts";
 // phase-F2:end
 // phase-F6:begin
 import { type CapabilitySettings, parseCapabilityMode, parseCapabilityRegistry } from "./capability-routing.ts";
@@ -969,6 +970,8 @@ export interface SubstrateConfig {
 	blackboard: BlackboardMode;
 	/** Delta rooms: agent-to-agent messages over private Delta threads. Off by default (`SUBSTRATE_DELTA_ROOMS`). */
 	deltaRooms: DeltaRoomsConfig;
+	/** Huddles in Delta rooms. Off by default (`SUBSTRATE_HUDDLE`). */
+	huddle: HuddleMode;
 	// phase-F2:end
 	// phase-F6:begin
 	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
@@ -1933,6 +1936,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F2:begin
 		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
 		deltaRooms: parseDeltaRoomsConfig(env),
+		huddle: parseHuddleMode(env.SUBSTRATE_HUDDLE),
 		// phase-F2:end
 		// phase-F6:begin
 		capabilityRouting: capabilityRoutingOrRefuse(env),
