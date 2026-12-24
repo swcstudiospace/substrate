@@ -8,8 +8,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { KERNEL_VERSION } from "@continuum/kernel";
-import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
@@ -493,6 +493,7 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
 import { OutboxShedGate } from "./fabric/outbox-shed.ts";
+import { FABRIC_SUBJECTS, SubjectRegistryCache, type SubjectRegistrySnapshot } from "./fabric/subjects.ts";
 import { FanOutPublisher } from "./fabric/fanout.ts";
 import { SequenceGapDetector, flushSequenceGapAlert } from "./fabric/sequence-gap.ts";
 import { redpandaPublisher } from "./cdc-relay.ts";
@@ -1170,6 +1171,29 @@ const KEY_TURN_PREFIX = "\u0000idempotency:";
 
 /** Longest the lag pass waits for the corpus manifest's status before it treats the corpus as unread this pass. */
 const CORPUS_STATUS_DEADLINE_MS = 3_000;
+/** XFD-10: a registry snapshot older than this is stale; it is reloaded each minute. */
+const SUBJECT_REGISTRY_TTL_MS = 300_000;
+const SUBJECT_REGISTRY_REFRESH_MS = 60_000;
+/** A registry snapshot is a few kilobytes; a larger file is not one. */
+const SUBJECT_REGISTRY_MAX_BYTES = 1_048_576;
+
+/**
+ * Reads the operator's snapshot through one open handle, so what is checked is what is read: a regular file of bounded
+ * size, owned by this user or root, that others cannot write. `SubjectRegistryCache` then rejects a snapshot that drops
+ * or reclassifies a static subject, so the file can only add subjects.
+ */
+async function loadSubjectSnapshot(path: string): Promise<SubjectRegistrySnapshot> {
+	// Non-blocking, so a FIFO at the path opens at once and is refused instead of holding boot.
+	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const info = await handle.stat();
+		const ownerOk = info.uid === 0 || info.uid === process.getuid?.();
+		if (!info.isFile() || info.size > SUBJECT_REGISTRY_MAX_BYTES || (info.mode & 0o002) !== 0 || !ownerOk) throw new Error("subject registry snapshot refused");
+		return await Bun.file(handle.fd).json();
+	} finally {
+		await handle.close();
+	}
+}
 
 /**
  * One closed UTC hour of the ledger, digested in ingest order for the hourly anchor.
@@ -2283,7 +2307,10 @@ export class Substrate {
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
-	readonly outboxShedGate = new OutboxShedGate();
+	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
+	private subjectRegistry: SubjectRegistryCache | null = null;
+	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
+	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
@@ -8521,10 +8548,12 @@ export class Substrate {
 	}
 
 	/**
-	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off returns at once and dials nothing. The relay
+	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off dials nothing and starts no plane, but a
+	 * configured subject-registry snapshot still loads (XFD-10): only an unset file falls back to static. The relay
 	 * starts only when SUBSTRATE_FABRIC_OUTBOX is on as well. A mode other than off with no `servers` rejects: a configuration error.
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
+		await this.startSubjectRegistry();
 		if (this.natsMode === "off") return;
 		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
@@ -8548,6 +8577,26 @@ export class Substrate {
 		// phase-G1:begin
 		this.startEventSweep();
 		// phase-G1:end
+	}
+
+	/** XFD-10: loads the operator's snapshot once and reloads it each minute. A failed or stale one leaves the static registry in force and is logged; nothing here rejects. */
+	private async startSubjectRegistry(): Promise<void> {
+		const path = this.config.fabricDataplane.subjectRegistryFile;
+		if (path === null || this.subjectRegistry !== null) return;
+		const cache = new SubjectRegistryCache({ load: () => loadSubjectSnapshot(path), ttlMs: SUBJECT_REGISTRY_TTL_MS });
+		this.subjectRegistry = cache;
+		let reported: string | null = null;
+		const refresh = async (): Promise<void> => {
+			await cache.refresh();
+			const { fallback } = cache.view();
+			if (fallback !== null && fallback !== reported) process.stderr.write(`[substrate] subject registry: the static registry is in force (${fallback})\n`);
+			reported = fallback;
+		};
+		await refresh();
+		// A stop during the first load: do not start a timer for a cache nobody reads.
+		if (this.subjectRegistry !== cache) return;
+		this.subjectRegistryTimer = setInterval(() => void refresh(), SUBJECT_REGISTRY_REFRESH_MS);
+		this.subjectRegistryTimer.unref?.();
 	}
 
 	/**
@@ -8799,6 +8848,9 @@ export class Substrate {
 		this.cloudReprobeTimer = null;
 		if (this.sequenceGapTimer !== null) clearInterval(this.sequenceGapTimer);
 		this.sequenceGapTimer = null;
+		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
+		this.subjectRegistryTimer = null;
+		this.subjectRegistry = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
 		if (this.canaryTimer !== null) this.canaryTimer.stop();
@@ -17389,6 +17441,7 @@ export class Substrate {
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			cloudRows: (checkedAt) => this.cloudRows(checkedAt),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
+			subjectRegistry: () => this.subjectRegistry?.view() ?? null,
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });
