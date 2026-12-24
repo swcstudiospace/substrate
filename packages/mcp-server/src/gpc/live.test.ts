@@ -45,4 +45,27 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
 		}
 	}, 120_000);
+
+	test("a raced duplicate append adds nothing to the heads, and seq 0 legacy rows order by at, source_key, id", async () => {
+		const database = `gpc_ut_${Date.now().toString(36)}r`;
+		const client = createDatabendClient({ url: DATABEND as string, user: process.env.SUBSTRATE_TEST_DATABEND_USER ?? "", password: process.env.SUBSTRATE_TEST_DATABEND_PASSWORD ?? "", database, timeoutMs: 30_000 });
+		const ledger = createGpcLedger(client, database);
+		try {
+			const base = record("legacy", 1, "active");
+			const legacy: GpcRecord[] = [
+				{ ...base, id: `${RUN}-legacy-1#0`, seq: 0, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-a`, to_state: "active" },
+				{ ...base, id: `${RUN}-legacy-2#0`, seq: 0, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-b`, to_state: "held" },
+				{ ...base, id: `${RUN}-legacy-3#0`, seq: 1, at: "2026-12-22T00:00:00.000Z", source_key: `${RUN}-a`, to_state: "landed" },
+			];
+			expect((await ledger.append(legacy)).ok).toBe(true);
+			const raced = record("raced", 1, "active");
+			const both = await Promise.all([ledger.append([raced]), ledger.append([raced])]);
+			expect(both.every((answer) => answer.ok)).toBe(true);
+			const heads = await ledger.heads(`${RUN}.g/1`);
+			expect(heads.ok && [...heads.value].sort()).toEqual([["legacy", { node_seq: 3, state: "landed" }], ["raced", { node_seq: 1, state: "active" }]]);
+		} finally {
+			expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
+			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
+		}
+	}, 120_000);
 });
