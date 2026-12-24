@@ -6,7 +6,7 @@
  *   bun run check:resources triple   [--period YYYY-MM-DD]             XFD-36: ledger, Databend and Iceberg heads and counts
  *   bun run check:resources parity   [--sample N] [--seed TEXT]        XFD-35: which sampled ids Qdrant, LightRAG and Anda hold
  *   bun run check:resources forget   --id fg_...                       XFD-38: whether every derived plane dropped the forgotten entries
- *   bun run check:resources backfill --plane databend --from DAY --to DAY | --plane qdrant
+ *   bun run check:resources backfill --plane databend|iceberg --from DAY --to DAY | --plane qdrant
  *                                [--max-rows N] [--batch N] [--cursor FILE] [--apply]   XFD-39
  *
  * Every command takes `--json`. `--period` is a finished UTC day; the default is yesterday. `--to` is exclusive.
@@ -24,7 +24,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { SQL } from "bun";
 import { z } from "zod";
-import { loadConfig, type SubstrateConfig } from "./config.ts";
+import { ConfigError, loadConfig, type SubstrateConfig } from "./config.ts";
 import { EXIT, type TickResult } from "./cross-layer-reconcile-run.ts";
 import type { NoteWriter } from "./cross-layer-reconcile.ts";
 import { directNoteWriter } from "./direct-note-writer.ts";
@@ -38,6 +38,8 @@ import {
 	forgetProbes,
 	forgottenEntries,
 	hindsightEntryProbe,
+	icebergBackfill,
+	icebergManifest,
 	lightragDocumentProbe,
 	paritySample,
 	type PlaneClock,
@@ -49,12 +51,14 @@ import {
 import { type ManifestReads, type ManifestReport, type TripleReport, tripleCheck, verifyManifests } from "./fabric/manifest.ts";
 import { type PresenceProbe, sampleParity, verifyForget } from "./fabric/presence.ts";
 import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
+import { type OpenedLakehouse, openLakehouse } from "./iceberg-lakehouse-open.ts";
 import { IndexStore } from "./index-store.ts";
 import { dayStartMs } from "./ledger-period-archive.ts";
 import { forgetMarker } from "./memory-forget.ts";
 import { createDatabendClient } from "./planes/databend.ts";
 import { hindsightFromEnv } from "./planes/hindsight.ts";
 import { createLightragBulkPlane } from "./planes/lightrag-bulk.ts";
+import { PlaneConfigError } from "./planes/plane-kit.ts";
 import { createTeiClient } from "./planes/tei.ts";
 import { redact } from "./redact.ts";
 import { isRemoteTeiGateOn } from "./remote-tei-route.ts";
@@ -64,12 +68,11 @@ const DAY_MS = 86_400_000;
 export const PARITY_SAMPLE_DEFAULT = 50;
 export const PARITY_SAMPLE_MAX = 500;
 
-const USAGE = "usage: cross-resource-run.ts verify|triple [--period DAY] | parity [--sample N] [--seed TEXT] | forget --id FORGET_ID | backfill --plane databend --from DAY --to DAY | --plane qdrant [--max-rows N] [--batch N] [--cursor FILE] [--apply]  (all: [--json])\n";
+const USAGE = "usage: cross-resource-run.ts verify|triple [--period DAY] | parity [--sample N] [--seed TEXT] | forget --id FORGET_ID | backfill --plane databend|iceberg --from DAY --to DAY | --plane qdrant [--max-rows N] [--batch N] [--cursor FILE] [--apply]  (all: [--json])\n";
 
-/** Why two of the catalogue's planes have no backfill yet. The engine is the same for all four; these two have no source to read. */
+/** Why one of the catalogue's planes has no backfill. The engine is the same for all four; this one has no source to read. */
 const NO_BACKFILL: Readonly<Partial<Record<BackfillPlane, string>>> = {
 	clickhouse: "its only source is the Redpanda topic, which the telemetry sink already resumes from its committed offsets",
-	iceberg: "no Iceberg plane is built (phase 130)",
 };
 
 export interface BackfillRequest {
@@ -154,10 +157,10 @@ export function parseConsistencyArgs(argv: readonly string[], nowMs: number): Co
 	const cursorFile = values.cursor ?? null;
 	if (apply && cursorFile === null) return refused("--apply needs --cursor FILE, or a stopped run could not resume");
 	let range: BackfillRequest["range"] = null;
-	if (plane === "databend") {
+	if (plane === "databend" || plane === "iceberg") {
 		const from = dayStartMs(values.from ?? "");
 		const to = dayStartMs(values.to ?? "");
-		if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) return refused("databend needs --from DAY and a later --to DAY (UTC, YYYY-MM-DD, --to exclusive)");
+		if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) return refused(`${plane} needs --from DAY and a later --to DAY (UTC, YYYY-MM-DD, --to exclusive)`);
 		range = { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 	} else if (values.from !== undefined || values.to !== undefined) return refused(`${plane} takes no --from or --to: its source is every entry in force`);
 	return { command, plane, range, apply, batch, maxRows, cursorFile, json };
@@ -304,8 +307,19 @@ export async function runConsistency(args: Exclude<ConsistencyArgs, { command: "
 	};
 }
 
+/** {@link openLakehouse} for a check: a bad setting is answered like a missing one, so it fails the Iceberg leg alone. */
+function lakehouseFor(env: Record<string, string | undefined>): OpenedLakehouse | string | null {
+	try {
+		return openLakehouse(env);
+	} catch (cause) {
+		// Both name the variable and never its value.
+		if (cause instanceof PlaneConfigError || cause instanceof ConfigError) return cause.message;
+		throw cause;
+	}
+}
+
 /** The live stores of `config`. `close` releases whatever a command opened. */
-function openStores(config: SubstrateConfig, env: Record<string, string | undefined>): { stores: ConsistencyStores; close(): Promise<void> } {
+export function openStores(config: SubstrateConfig, env: Record<string, string | undefined>): { stores: ConsistencyStores; close(): Promise<void> } {
 	const closers: Array<() => Promise<unknown>> = [];
 	const greptime = config.greptime === null ? null : new GreptimeClient(config.greptime, { ledger: config.ledger });
 	const databend = createDatabendClient(config.databend);
@@ -339,7 +353,14 @@ function openStores(config: SubstrateConfig, env: Record<string, string | undefi
 				closers.push(() => ledger.close());
 				timescale = { sql, ledger };
 			}
-			return readManifests({ greptime, timescale, databend }, period);
+			const lakehouse = lakehouseFor(env);
+			const iceberg =
+				lakehouse === null
+					? undefined
+					: typeof lakehouse === "string"
+						? async () => ({ state: "failed" as const, reason: lakehouse })
+						: (day: string) => icebergManifest(lakehouse.lake, day);
+			return readManifests({ greptime, timescale, databend, iceberg }, period);
 		},
 		async clocks() {
 			return planeClocks({ sql: openSql(), databend, clickhouse: (await openPlanes()).clickhouse });
@@ -369,6 +390,15 @@ function openStores(config: SubstrateConfig, env: Record<string, string | undefi
 				if (!databend.configured) return "DATABEND_URL is not set";
 				return runBackfill(plane, databendBackfill(greptime, databend, range, cursor), { apply, batch, maxRows });
 			}
+			if (plane === "iceberg" && range !== null) {
+				const lakehouse = lakehouseFor(env);
+				if (lakehouse === null) return "SUBSTRATE_ICEBERG is off";
+				if (typeof lakehouse === "string") return lakehouse;
+				if (apply && !lakehouse.commit) return "--apply needs SUBSTRATE_ICEBERG=enforce";
+				return runBackfill(plane, icebergBackfill(lakehouse.archive, lakehouse.lake, range, cursor), { apply, batch, maxRows });
+			}
+			// Only Qdrant is filled from the index. A ranged plane that arrives without its range must not fill Qdrant instead.
+			if (plane !== "qdrant") return `${plane} backfill needs a day range`;
 			const index = openIndex();
 			if (index === null) return "SUBSTRATE_PG_URL is not set";
 			const { qdrant } = await openPlanes();

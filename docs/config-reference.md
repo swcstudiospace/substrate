@@ -33,6 +33,9 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_DELTA_ORG` | string | none | a Delta organization id (`delta org list`) | the room tools answer delta-rooms-unconfigured. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | no |
 | `SUBSTRATE_DELTA_SURFACES` | string | none | surface names separated by commas | the room tools answer delta-rooms-unconfigured. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | no |
 | `SUBSTRATE_DELTA_CLI` | string | none | absolute path to the Delta CLI, changeable only by the service's user or root | the room tools answer delta-rooms-unconfigured. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | no |
+| `SUBSTRATE_DELTA_INVITEES` | string | none | email addresses separated by commas | nobody is invited to room threads. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | yes |
+| `SUBSTRATE_DELTA_OPERATORS` | string | none | Delta user ids (`user_…`) separated by commas; emails match nothing | messages people type in the Delta app are not read. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | yes |
+| `SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT` | toggle | off | on \| off | off: a listed operator that is the server's own Delta account gives no instruction, and nobody does while that account cannot be read. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | yes |
 | `SUBSTRATE_HUDDLE` | toggle | off | on \| off | off: the huddle tools answer huddle-disabled. See `docs/delta-rooms.md` | mcp-server/huddle.ts | no |
 | `SUBSTRATE_CAPABILITY_ROUTING` | mode | off | off \| advisory \| enforce (case- and space-insensitive; anything else is off) | off: capability_route answers capability-routing-disabled and no work-order claim is checked; advisory: the claim reply names missing capabilities; enforce: a claim by a surface lacking a required capability is refused. See `docs/capability-routing.md` | mcp-server/config.ts, mcp-server/capability-routing.ts | yes |
 | `SUBSTRATE_CAPABILITY_REGISTRY` | string | none | JSON object keyed by surface: {capabilities: [tokens], limits?: {name: number\|string}} | no profile is declared, so every surface is undeclared; set, a malformed value refuses the boot. See `docs/capability-routing.md` | mcp-server/config.ts, mcp-server/capability-routing.ts | yes |
@@ -223,7 +226,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_CLICKHOUSE_URL` | string | unset | https:// URL with a host, or http:// with a loopback host only (the ClickHouse HTTP interface) | required while SUBSTRATE_CLICKHOUSE is shadow or enforce, and boot refuses without it or with a plaintext non-loopback URL; ignored while off | mcp-server/planes/clickhouse.ts | no |
 | `SUBSTRATE_CLICKHOUSE_USER` | string | unset | ClickHouse user name | no authorization header is sent; ignored while SUBSTRATE_CLICKHOUSE is off | mcp-server/planes/clickhouse.ts | no |
 | `SUBSTRATE_CLICKHOUSE_PASSWORD` | secret-ref | unset | ClickHouse password, sent in a basic-auth header | an empty password is sent with the user; ignored while SUBSTRATE_CLICKHOUSE is off | mcp-server/planes/clickhouse.ts | no |
-| `SUBSTRATE_ICEBERG` | mode | off | off \| shadow \| enforce | off: scripts/iceberg-lakehouse.ts opens nothing and exits 0; shadow reads and plans, enforce commits snapshots. The server never opens the catalog. See `docs/runbooks/iceberg-lakehouse.md` | mcp-server/planes/iceberg.ts | yes |
+| `SUBSTRATE_ICEBERG` | mode | off | off \| shadow \| enforce | off: scripts/iceberg-lakehouse.ts opens nothing and exits 0, and check:resources leaves its Iceberg leg off; shadow reads and plans, enforce commits snapshots. The server never opens the catalog. See `docs/runbooks/iceberg-lakehouse.md` | mcp-server/planes/iceberg.ts | yes |
 | `SUBSTRATE_ICEBERG_CATALOG_URL` | string | unset | https:// URL with its path, or http:// with a loopback host only; no credentials or query (the Iceberg REST catalog) | required while SUBSTRATE_ICEBERG is shadow or enforce, and boot refuses without it; ignored while off. See `docs/runbooks/iceberg-lakehouse.md` | mcp-server/planes/iceberg.ts | yes |
 | `SUBSTRATE_ICEBERG_WAREHOUSE` | string | unset | the warehouse name the catalog knows | the catalog's configuration is asked for without a warehouse; ignored while SUBSTRATE_ICEBERG is off. See `docs/runbooks/iceberg-lakehouse.md` | mcp-server/planes/iceberg.ts | yes |
 | `SUBSTRATE_VECTOR_SYNC` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: no memory entry is embedded or upserted into Qdrant and the sync cursor never moves | mcp-server/embedding-sync.ts | no |
@@ -389,6 +392,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_ANDA_ATTENTION` | toggle | off | on \| off | off: attention items are not ranked into steering directives, and no attention read reaches the Nexus | mcp-server/config.ts | no |
 | `SUBSTRATE_MEMORY_PUSH` | toggle | off | on \| off | off: no memory is pushed into a live session's directives, and directive reads are unchanged. See `docs/live-steering.md` | mcp-server/config.ts, mcp-server/memory-push.ts | no |
 | `SUBSTRATE_ANDA_PLAYBOOK` | toggle | off | on \| off | off: no lane playbook is tallied and no playbook hint line is briefed | mcp-server/config.ts | no |
+| `SUBSTRATE_ANDA_EXACT_READ` | toggle | off | on \| off | off: the Nexus port's exactRead (MF16 verification) answers not-configured and no point read reaches the Nexus; on needs the Nexus configured with SUBSTRATE_ANDA or a per-feature mode not off. See `docs/anda-brain.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_ANDA_SLEEP` | toggle | off | on \| off (1/0, true/false, yes/no; anything else is off) | off: no Anda sleep job is registered and no sleep settlement is requested; on: the host may register the F4 sleep job, which ticks every ten minutes, settles the due scope and records each decision to the Greptime anda_sleep_runs table | mcp-server/config.ts | no |
 
 ## Docs plane (LightRAG)
@@ -515,6 +519,8 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_SUPERSET_URL` | string | unset | https:// URL with a host, or http:// with a loopback host only | required while SUBSTRATE_SUPERSET is on, and boot refuses without it; ignored while off. See `docs/runbooks/superset-twin.md` | mcp-server/planes/superset.ts | yes |
 | `SUBSTRATE_SUPERSET_USER` | string | unset | Superset user holding the substrate_service role and no other | required while SUBSTRATE_SUPERSET is on, and boot refuses without it; ignored while off. See `docs/runbooks/superset-twin.md` | mcp-server/planes/superset.ts | yes |
 | `SUBSTRATE_SUPERSET_PASSWORD` | secret-ref | unset | that user's password | required while SUBSTRATE_SUPERSET is on, and boot refuses without it; ignored while off. See `docs/runbooks/superset-twin.md` | mcp-server/planes/superset.ts | yes |
+| `SUBSTRATE_SUPERSET_WEBHOOK_SECRET` | secret-ref | unset | 32 to 128 letters, digits, - or _ | POST /superset/alert takes a bearer only; set, it also takes HTTP Basic with user superset and this password; ignored while SUBSTRATE_SUPERSET is off. See `docs/runbooks/cloud-accounts.md` | mcp-server/planes/superset.ts | yes |
+| `SUBSTRATE_SUPERSET_BROWSER_SIGNIN` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: GET /superset/view takes a bearer only; on: it also takes HTTP Basic with a surface token as the password, and a refused call asks the browser for one. See `docs/runbooks/cloud-accounts.md` | mcp-server/planes/superset.ts | yes |
 | `SUBSTRATE_ANOMALY_DETECT` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: no source's latency or error-rate series is read and no fabric.alert.anomaly alert is published | mcp-server/config.ts | no |
 | `SUBSTRATE_RAILWAY_BUDGET_USD` | number | 50 | positive USD per month | 50: the owner's ceiling; a projected monthly total above it reads over-budget. See `docs/data-planes.md` | mcp-server/railway.ts | yes |
 | `SUBSTRATE_RAILWAY_PROJECT_IDS` | list | none | comma separated Railway project ids | no project is summed; the cost report has no usage to price. See `docs/data-planes.md` | mcp-server/railway.ts | yes |
@@ -748,8 +754,8 @@ The scan sees only the prefix of a name the code builds, so each family is regis
 
 | Pattern | Prefix | Members |
 | --- | --- | --- |
-| `SUBSTRATE_TOKEN_<SURFACE>` | `SUBSTRATE_TOKEN_` | 44 |
-| `SUBSTRATE_BUDGET_<CLASS>_RPS \| _BURST` | `SUBSTRATE_BUDGET_` | 270 |
+| `SUBSTRATE_TOKEN_<SURFACE>` | `SUBSTRATE_TOKEN_` | 45 |
+| `SUBSTRATE_BUDGET_<CLASS>_RPS \| _BURST` | `SUBSTRATE_BUDGET_` | 276 |
 | `SUBSTRATE_BUDGET_<CLASS>_BREAKER` | `SUBSTRATE_BUDGET_` | 3 |
 | `SUBSTRATE_REHEARSAL_<NAME>` | `SUBSTRATE_REHEARSAL_` | 1 |
 

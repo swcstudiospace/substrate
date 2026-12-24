@@ -39,6 +39,7 @@ import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/
 import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { alertRoute, viewRoute } from "./superset/routes.ts";
+import { BASIC_CHALLENGE, effectiveAuthorization, isSupersetWebhook, offersBrowserSignIn, SUPERSET_WEBHOOK_SURFACE } from "./superset/sign-in.ts";
 import { withProvenanceExport } from "./recall-provenance-export.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { auditMode } from "@substrate/audit";
@@ -938,8 +939,13 @@ export function createHttpServer(
 			sendJson(res, 403, { error: "Origin is not allowed" });
 			return;
 		}
-		const authorization = req.headers.authorization ?? null;
+		const authorization = effectiveAuthorization(config.superset, req.method, url.pathname, req.headers.authorization);
 		const surface: Surface | null = surfaceForToken(config, authorization);
+		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route. It passes the public
+		// edge on purpose: the twin is another host and Superset can sign in only from the URL. A holder of that secret can publish a
+		// numbers-only alert event and nothing more; docs/runbooks/cloud-accounts.md says where to narrow who can reach the route.
+		const supersetWebhook = isSupersetWebhook(config.superset, req.method, url.pathname, req.headers.authorization);
+		if (offersBrowserSignIn(config.superset, req.method, url.pathname) && surface === null) res.setHeader("www-authenticate", BASIC_CHALLENGE);
 		// What the transport establishes about the caller, before any request body is
 		// read. A signed handoff's sender and a forced release's authority are decided
 		// from this and never from an argument.
@@ -986,7 +992,7 @@ export function createHttpServer(
 			// Accepted untokened callers only. A 401 was refused, not served anonymously.
 			// The watchdog's own `/livez` probe is not a caller: counting it would keep
 			// "any anonymous callers left?" above zero for as long as the host runs.
-			if (config.allowAnonymous && surface === null && res.statusCode !== 401 && !selfProbe) {
+			if (config.allowAnonymous && surface === null && res.statusCode !== 401 && !selfProbe && !supersetWebhook) {
 				const anonRoute = anonymousRoute(url.pathname);
 				observability.instruments.recordAnonymous({ route: anonRoute, claimedSurface: claim.surface });
 				anonymousLog.record(anonRoute, claim.surface);
@@ -1024,9 +1030,10 @@ export function createHttpServer(
 		// bearer that names no surface is still refused above.
 		const openHealth = (req.method ?? "GET") === "GET" && url.pathname === "/healthz";
 		if (
-			unmappedBearer(config, authorization) ||
-			publicEdgeNeedsBearer(req.headers[PUBLIC_EDGE_HEADER], req.method, url.pathname, surface) ||
-			(!openHealth && !config.allowAnonymous && surface === null)
+			!supersetWebhook &&
+			(unmappedBearer(config, authorization) ||
+				publicEdgeNeedsBearer(req.headers[PUBLIC_EDGE_HEADER], req.method, url.pathname, surface) ||
+				(!openHealth && !config.allowAnonymous && surface === null))
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
 			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
@@ -1283,7 +1290,7 @@ export function createHttpServer(
 
 			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
 			if (req.method === "POST" && url.pathname === "/superset/alert") {
-				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
+				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, supersetWebhook ? { surface: SUPERSET_WEBHOOK_SURFACE } : caller, () => readBody(req));
 				if (answer.status === 401) recordSupersetDenial("superset_alert");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
