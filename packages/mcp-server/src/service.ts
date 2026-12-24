@@ -8,8 +8,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { KERNEL_VERSION } from "@continuum/kernel";
-import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
@@ -108,6 +108,7 @@ import {
 	batchIngestPages,
 	documentProvenance,
 	batchPagesForIngest,
+	ingestPageRefusal,
 	planningContentHash,
 	planningHintFromJson,
 	planningIngestTrigger,
@@ -126,6 +127,7 @@ import {
 	type PageSettlement,
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
+import { PlanningBacklog } from "./planning-backlog.ts";
 import { fileStateIngestStore, ingestStateReflectDocument, stateReflectDocumentName } from "./state-ingest.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
@@ -439,6 +441,10 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
+import { HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
+import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
+import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
+import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
 // phase-F24:begin
 import { enqueueStagedDirective } from "./planning/steering-tools.ts";
 import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
@@ -492,6 +498,8 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
 import { OutboxShedGate } from "./fabric/outbox-shed.ts";
+import { EnvelopeConsumer } from "./fabric/envelope-consumer.ts";
+import { FABRIC_SUBJECTS, SubjectRegistryCache, type SubjectRegistrySnapshot } from "./fabric/subjects.ts";
 import { FanOutPublisher } from "./fabric/fanout.ts";
 import { SequenceGapDetector, flushSequenceGapAlert } from "./fabric/sequence-gap.ts";
 import { redpandaPublisher } from "./cdc-relay.ts";
@@ -644,7 +652,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
-import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -1169,6 +1177,29 @@ const KEY_TURN_PREFIX = "\u0000idempotency:";
 
 /** Longest the lag pass waits for the corpus manifest's status before it treats the corpus as unread this pass. */
 const CORPUS_STATUS_DEADLINE_MS = 3_000;
+/** XFD-10: a registry snapshot older than this is stale; it is reloaded each minute. */
+const SUBJECT_REGISTRY_TTL_MS = 300_000;
+const SUBJECT_REGISTRY_REFRESH_MS = 60_000;
+/** A registry snapshot is a few kilobytes; a larger file is not one. */
+const SUBJECT_REGISTRY_MAX_BYTES = 1_048_576;
+
+/**
+ * Reads the operator's snapshot through one open handle, so what is checked is what is read: a regular file of bounded
+ * size, owned by this user or root, that others cannot write. `SubjectRegistryCache` then rejects a snapshot that drops
+ * or reclassifies a static subject, so the file can only add subjects.
+ */
+async function loadSubjectSnapshot(path: string): Promise<SubjectRegistrySnapshot> {
+	// Non-blocking, so a FIFO at the path opens at once and is refused instead of holding boot.
+	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const info = await handle.stat();
+		const ownerOk = info.uid === 0 || info.uid === process.getuid?.();
+		if (!info.isFile() || info.size > SUBJECT_REGISTRY_MAX_BYTES || (info.mode & 0o002) !== 0 || !ownerOk) throw new Error("subject registry snapshot refused");
+		return await Bun.file(handle.fd).json();
+	} finally {
+		await handle.close();
+	}
+}
 
 /**
  * One closed UTC hour of the ledger, digested in ingest order for the hourly anchor.
@@ -2282,7 +2313,10 @@ export class Substrate {
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
-	readonly outboxShedGate = new OutboxShedGate();
+	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
+	private subjectRegistry: SubjectRegistryCache | null = null;
+	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
+	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
@@ -2304,6 +2338,8 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
+	/** XFD-03: the envelope-check pull consumer, when `SUBSTRATE_FABRIC_CONSUMER` is on. */
+	private envelopeConsumer: EnvelopeConsumer | null = null;
 	/** XFD-09: the relay's per-plane fan-out verdicts/compare, when the CDC sink is on. Read via `fabricFanOutStatus()`. */
 	fabricFanOut: FanOutPublisher | null = null;
 
@@ -2405,6 +2441,7 @@ export class Substrate {
 	/** The planning pass in flight, if any: one at a time, and a request during it marks the next pass dirty. */
 	private planningPass: Promise<void> | null = null;
 	private planningDirty = false;
+	private readonly planningBacklog = new PlanningBacklog();
 	/** Phase 100 (F1): epoch ms of the last planning pass that ingested without failure; null until one completes. Feeds the `state_freshness_lag_seconds` gauge. */
 	private lastStateReflectAtMs: number | null = null;
 	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
@@ -2475,6 +2512,12 @@ export class Substrate {
 	readonly steeringWaiters: SteeringWaiters;
 	private readonly deltaRun: DeltaRunner | null;
 	private rooms: DeltaRooms | null = null;
+	/** v1.20 HC-11: what the rooms delivered, noted once. */
+	private readonly roomRecorder = new RoomRecorder(this.roomLedger());
+	/** v1.20 HC-20: one lane per sender and task, so two room wakes never check for an unread notice at once. Only its `serialize` is used. */
+	private readonly roomWakes = new SteeringIdempotency<never>();
+	/** v1.20 HC-30 to HC-33: one move per task at a time. */
+	private readonly huddles = new HuddleRunner(this.huddlePorts());
 
 	/** `stores` is a test seam; production always builds them from config. */
 	constructor(
@@ -8524,15 +8567,21 @@ export class Substrate {
 	}
 
 	/**
-	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off returns at once and dials nothing. The relay
+	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off dials nothing and starts no plane, but a
+	 * configured subject-registry snapshot still loads (XFD-10): only an unset file falls back to static. The relay
 	 * starts only when SUBSTRATE_FABRIC_OUTBOX is on as well. A mode other than off with no `servers` rejects: a configuration error.
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
+		await this.startSubjectRegistry();
 		if (this.natsMode === "off") return;
 		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
 		await plane?.probe();
+		if (this.config.fabricDataplane.fabricConsumer && plane !== null) {
+			this.envelopeConsumer = new EnvelopeConsumer({ plane, registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
+			this.envelopeConsumer.start();
+		}
 		if (this.fabricOutbox === null) return;
 		if (plane === null) {
 			process.stderr.write(`[substrate] fabric dataplane: NATS unreachable, outbox relay started with failing publish so enqueues keep draining and recording failures\n`);
@@ -8551,6 +8600,26 @@ export class Substrate {
 		// phase-G1:begin
 		this.startEventSweep();
 		// phase-G1:end
+	}
+
+	/** XFD-10: loads the operator's snapshot once and reloads it each minute. A failed or stale one leaves the static registry in force and is logged; nothing here rejects. */
+	private async startSubjectRegistry(): Promise<void> {
+		const path = this.config.fabricDataplane.subjectRegistryFile;
+		if (path === null || this.subjectRegistry !== null) return;
+		const cache = new SubjectRegistryCache({ load: () => loadSubjectSnapshot(path), ttlMs: SUBJECT_REGISTRY_TTL_MS });
+		this.subjectRegistry = cache;
+		let reported: string | null = null;
+		const refresh = async (): Promise<void> => {
+			await cache.refresh();
+			const { fallback } = cache.view();
+			if (fallback !== null && fallback !== reported) process.stderr.write(`[substrate] subject registry: the static registry is in force (${fallback})\n`);
+			reported = fallback;
+		};
+		await refresh();
+		// A stop during the first load: do not start a timer for a cache nobody reads.
+		if (this.subjectRegistry !== cache) return;
+		this.subjectRegistryTimer = setInterval(() => void refresh(), SUBJECT_REGISTRY_REFRESH_MS);
+		this.subjectRegistryTimer.unref?.();
 	}
 
 	/**
@@ -8802,6 +8871,9 @@ export class Substrate {
 		this.cloudReprobeTimer = null;
 		if (this.sequenceGapTimer !== null) clearInterval(this.sequenceGapTimer);
 		this.sequenceGapTimer = null;
+		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
+		this.subjectRegistryTimer = null;
+		this.subjectRegistry = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
 		if (this.canaryTimer !== null) this.canaryTimer.stop();
@@ -8818,6 +8890,8 @@ export class Substrate {
 		// phase-G19:begin
 		this.stopDrills();
 		// phase-G19:end
+		await this.envelopeConsumer?.stop();
+		this.envelopeConsumer = null;
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
 		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. It enqueues the
@@ -11452,13 +11526,92 @@ export class Substrate {
 		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
-		const text = redact(trimmed);
-		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: "room.post", to: to ?? "room", text } }).catch(() => null);
+		return this.sendRoomMessage(gate, to, trimmed);
+	}
+
+	/** Redacts, records, delivers and wakes: the one way words leave for a room. `wake` narrows who is noticed; omitted, the recipients are. */
+	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[]): Promise<{ status: number; body: Record<string, unknown> }> {
+		const text = redact(words);
+		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
+		const stored = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { withheld: "registered-scope" } : { text };
+		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
 		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
 		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
-		if (reply.status !== 200) await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: "room.post_failed", to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
-		return reply;
+		if (reply.status !== 200) {
+			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
+			return reply;
+		}
+		const woken = await this.wakeRoom(gate.graphId, gate.surface, to, wake);
+		return woken === null ? reply : { status: 200, body: { ...reply.body, woken } };
+	}
+
+	/**
+	 * v1.20 HC-20: the number of the post's recipient sessions that hold an unread notice, or null when it is not known: agent messaging is off, or the
+	 * wake outlived {@link ROOM_WAKE_BUDGET_MS}, counted from here so that time spent waiting in the lane is part of it. A wake past its budget queues
+	 * nothing more and frees its lane. Never throws: the message is delivered whether or not anyone could be woken.
+	 */
+	private async wakeRoom(graphId: string, from: Surface, to: string | null, only?: readonly string[]): Promise<number | null> {
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return null;
+		const cutoff = new AbortController();
+		const deadline = sharedDeadline(ROOM_WAKE_BUDGET_MS, "room wake");
+		try {
+			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, cutoff.signal, only)));
+		} catch (cause) {
+			cutoff.abort();
+			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			return cause instanceof DeadlineError ? null : 0;
+		} finally {
+			deadline.clear();
+		}
+	}
+
+	/**
+	 * Queues the room notice to the live sessions of the post's recipients, in the task's repository. It rides the steering queue as an agent-authored
+	 * annotate, so the inbox's agent allowlist, hazard filter, rate limits and audit apply.
+	 */
+	private async noticeRoom(graphId: string, from: Surface, to: string | null, cutoff: AbortSignal, only?: readonly string[]): Promise<number> {
+		const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
+		// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
+		if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
+		const candidates = (to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface]).filter((surface) => only === undefined || only.includes(surface));
+		const recipients = new Set<string>(candidates.filter((surface) => authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
+		// The listing is ordered by session id, so every page is read before the newest are chosen; the budget bounds the reading.
+		const live: LiveSessionMetadata[] = [];
+		let cursor: string | undefined;
+		do {
+			const listed = await this.liveSessions.listMetadata({ repoId: repo, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
+			if (!listed.ok) return 0;
+			live.push(...listed.sessions);
+			cursor = listed.nextCursor;
+		} while (cursor !== undefined && !cutoff.aborted);
+		const body = roomNotice(graphId, from);
+		const inbox = this.steering.inbox;
+		const sessions: string[] = [];
+		const directives: string[] = [];
+		const refused = new Set<string>();
+		let holding = 0;
+		for (const target of roomWakeTargets(live, recipients)) {
+			if (cutoff.aborted) break;
+			// An unread notice already says what this one would. Only for a sender that could still queue one: any other goes to the inbox and is refused.
+			if (inbox?.isAgentPrincipal(from) && inbox.queuedFor(target.session_id).some(({ record }) => record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body)) {
+				holding += 1;
+				continue;
+			}
+			const result = await enqueueAgentMessage(this.steering, from, { target_session_id: target.session_id, action: "annotate", body });
+			if (result.status === "queued") {
+				holding += 1;
+				sessions.push(target.session_id);
+				directives.push(result.directive_id);
+			} else refused.add(result.status === "refused" ? result.error.code : result.status);
+		}
+		if (sessions.length > 0 || refused.size > 0) {
+			// The notices are queued by now, so a ledger that cannot take this note does not change the count.
+			await this.emit({ surface: from, kind: "note", graph_id: graphId, repo, summary: `room ${graphId}: noticed ${sessions.length} session(s)`, payload: { action: ROOM_WAKE_ACTION, to: to ?? "room", sessions, directive_ids: directives, ...(refused.size > 0 ? { refused: [...refused].sort() } : {}) } }).catch((cause) => {
+				process.stderr.write(`[substrate] room wake not recorded: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			});
+		}
+		return holding;
 	}
 
 	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
@@ -11470,11 +11623,134 @@ export class Substrate {
 		const source = input.source === "room" ? "room" : "inbox";
 		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
 		return this.roomReply(async () => {
-			const messages = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
-			return { graph_id: gate.graphId, source, notice: DELTA_ROOM_NOTICE, messages: messages.map((message) => ({ from: redact(message.from), text: redact(message.text) })) };
+			const history = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
+			const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text) }));
+			await this.recordRoomMessages(gate.graphId, history.thread_id, source === "room" ? "room" : gate.surface, messages);
+			return { graph_id: gate.graphId, source, notice: DELTA_ROOM_NOTICE, messages: messages.map(({ from, text, id, sent_at }) => ({ from, text, message_id: id, sent_at })) };
 		});
 	}
+
+	/** v1.20 HC-11: notes what a read delivered. Never throws and waits at most {@link ROOM_RECORD_BUDGET_MS}: the messages are returned either way, and what was not noted in time is noted by a later read. */
+	private async recordRoomMessages(graphId: string, threadId: string, to: string, messages: readonly RoomMessage[]): Promise<void> {
+		const cutoff = new AbortController();
+		const deadline = sharedDeadline(ROOM_RECORD_BUDGET_MS, "room record");
+		try {
+			await deadline.race(this.roomRecorder.record(graphId, threadId, to, messages, cutoff.signal));
+		} catch (cause) {
+			cutoff.abort();
+			process.stderr.write(`[substrate] room record not finished: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+		} finally {
+			deadline.clear();
+		}
+	}
+
+	private roomLedger(): RoomLedger {
+		return {
+			recorded: async (session) => {
+				const read = await this.queryEvents({ session_id: session, order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				return read.events.flatMap((event) => (event.payload?.["action"] === ROOM_MESSAGE_ACTION && typeof event.payload["message_id"] === "string" ? [event.payload["message_id"]] : []));
+			},
+			append: async (session, delivery) => {
+				const repo = scopeRepoId((await this.index?.getGraph(delivery.graph_id).catch(() => null))?.repo ?? null);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: delivery.graph_id, session_id: session, ...(repo === "" ? {} : { repo }), summary: `room ${delivery.graph_id}: ${delivery.from} to ${delivery.to}`, payload: { ...delivery } }).catch(() => null);
+				return written?.stored === true;
+			},
+		};
+	}
 	// delta-rooms:end
+
+	// huddle:begin
+	/** The refusal for a huddle call, or the room it runs in. A huddle needs its own switch and everything a room needs. */
+	private huddleGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
+		if (this.config.huddle === "off") return { status: 503, body: { ok: false, error: "huddle-disabled", problem: "huddles are off: set SUBSTRATE_HUDDLE=on" } };
+		const gate = this.roomGate(callerSurface, rawGraphId, access, route);
+		if (!("rooms" in gate)) return gate;
+		// A participant reads as well as writes: the same check the others are held to when they are asked.
+		if (this.memoryScopeGate("room_post", gate.surface, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "this surface may not read this task's room" } };
+		return this.roomAllowance(gate) ?? gate;
+	}
+
+	/** The words of a huddle call, or the refusal. */
+	private huddleWords(value: unknown, name: string): { words: string } | { status: number; body: Record<string, unknown> } {
+		const words = typeof value === "string" ? value.trim() : "";
+		if (words === "" || words.length > HUDDLE_TEXT_MAX) return { status: 400, body: { ok: false, error: "huddle-invalid", problem: `${name} is required, at most ${HUDDLE_TEXT_MAX} characters` } };
+		return { words: redact(words) };
+	}
+
+	/** `huddle_open`: asks named surfaces a question, under a deadline and a turn limit. */
+	async huddleOpen(callerSurface: Surface | null, input: { graph_id?: unknown; question?: unknown; surfaces?: unknown; minutes?: unknown; turns?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_open");
+		if (!("rooms" in gate)) return gate;
+		const invalid = (problem: string) => ({ status: 400, body: { ok: false, error: "huddle-invalid", problem } });
+		const question = this.huddleWords(input.question, "question");
+		if (!("words" in question)) return question;
+		const minutes = huddleCount(input.minutes, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX);
+		const turns = huddleCount(input.turns, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX);
+		if (minutes === null || turns === null) return invalid(`minutes is 1 to ${HUDDLE_MINUTES_MAX} and turns 1 to ${HUDDLE_TURNS_MAX}`);
+		const readers = (surface: string) => this.memoryScopeGate("room_post", surface, `graph:${gate.graphId}`, "read") === null;
+		const asked = input.surfaces;
+		if (asked !== undefined && !(Array.isArray(asked) && asked.every((name) => typeof name === "string"))) return invalid("surfaces is a list of surface names");
+		const named = (asked as string[] | undefined) ?? this.config.deltaRooms.surfaces.filter(readers);
+		const others = [...new Set(named)].filter((name) => name !== gate.surface);
+		if (others.length === 0) return invalid("a huddle needs at least one other surface");
+		if (!others.every((name) => (this.config.deltaRooms.surfaces as readonly string[]).includes(name) && readers(name))) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "every surface must be in SUBSTRATE_DELTA_SURFACES and may read this task's room" } };
+		return this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
+	}
+
+	/** `huddle_say`: one turn, sent to the room. */
+	async huddleSay(callerSurface: Surface | null, input: { graph_id?: unknown; huddle_id?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_say");
+		if (!("rooms" in gate)) return gate;
+		const turn = this.huddleWords(input.text, "text");
+		if (!("words" in turn)) return turn;
+		return this.huddles.say({ graphId: gate.graphId, surface: gate.surface, huddleId: String(input.huddle_id ?? ""), words: turn.words });
+	}
+
+	/** `huddle_close`: ends it with a summary to each participant's inbox and to task memory. */
+	async huddleClose(callerSurface: Surface | null, input: { graph_id?: unknown; huddle_id?: unknown; summary?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_close");
+		if (!("rooms" in gate)) return gate;
+		const summary = this.huddleWords(input.summary, "summary");
+		if (!("words" in summary)) return summary;
+		return this.huddles.close({ graphId: gate.graphId, surface: gate.surface, huddleId: String(input.huddle_id ?? ""), summary: summary.words });
+	}
+
+	/** `huddle_status`: the task's newest huddle as it stands now. */
+	async huddleStatus(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "read", "huddle_status");
+		if (!("rooms" in gate)) return gate;
+		return this.huddles.status(gate.graphId);
+	}
+
+	private huddlePorts(): HuddlePorts {
+		const repoOf = async (graphId: string) => scopeRepoId((await this.index?.getGraph(graphId).catch(() => null))?.repo ?? null);
+		return {
+			notes: async (graphId) => {
+				const read = await this.queryEvents({ session_id: huddleSession(graphId), order: "desc", include_payload: true, limit: HUDDLE_RECORDS_MAX });
+				return read.error === undefined ? read.events : null;
+			},
+			note: async (graphId, summary, payload) => {
+				const repo = await repoOf(graphId);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: huddleSession(graphId), ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
+				return written?.stored === true ? written.event.id : null;
+			},
+			post: async (graphId, from, to, words, wake) => {
+				const rooms = this.rooms;
+				if (rooms === null) return { status: 503, body: { ok: false, error: "delta-rooms-unconfigured" } };
+				// A participant's read grant may have been withdrawn since the huddle opened; an inbox send answers to the same check as `room_post`.
+				if (to !== null && (!(this.config.deltaRooms.surfaces as readonly string[]).includes(to) || this.memoryScopeGate("room_post", to, `graph:${graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient" } };
+				return this.sendRoomMessage({ rooms, surface: from as Surface, graphId }, to, words, wake);
+			},
+			thread: async (graphId, surface) => (await this.rooms?.open(graphId, surface))?.room ?? null,
+			remember: async (graphId, surface, huddleId, summary, sourceEvent) => {
+				const written = await this.writeMemory({ scope: `graph:${graphId}`, kind: "fact", text: redact(summary), subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, idempotency_key: `huddle:${graphId}:${huddleId}`, writer: surface }, surface);
+				if (written.outcome !== "accepted") return written.outcome;
+				return written.verified_persisted ? "kept" : "unverified";
+			},
+		};
+	}
+	// huddle:end
 
 	// phase-F2:begin
 	/**
@@ -14543,8 +14819,8 @@ export class Substrate {
 
 	/**
 	 * Scan the planning roots and index what changed since the last pass. Changed pages go
-	 * through the guarded ingest in batches; a page the plane refused stays pending for the
-	 * next pass. The `docs.planning` note carries the planning hash steering sessions compare
+	 * through the guarded ingest in batches. A page the gates refuse is set aside until its
+	 * content changes; a page the plane failed stays pending and goes behind the rest. The `docs.planning` note carries the planning hash steering sessions compare
 	 * against. Never throws: a timer must not crash the process.
 	 */
 	private async runPlanningRefresh(reason: string): Promise<void> {
@@ -14564,15 +14840,6 @@ export class Substrate {
 			const hashes = this.planningHashes ?? new Map<string, string>();
 			this.planningHashes = hashes;
 			const registry = await this.docsRegistry;
-			const byDataset = new Map<string, PlanningPage[]>();
-			for (const page of pages) {
-				if (!pending.has(planningPageKey(page.checkout, page.path))) continue;
-				const dataset = registry.datasetOf.get(page.checkout) ?? page.checkout;
-				const group = byDataset.get(dataset) ?? [];
-				group.push(page);
-				byDataset.set(dataset, group);
-			}
-		const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
 		// The LightRAG pipeline settles a document only after extraction, and the
 		// bulk wait budget caps at five minutes: a batch sized only by bytes can
 		// hold hundreds of pages and never settle in time, so the whole pass fails,
@@ -14583,11 +14850,37 @@ export class Substrate {
 		// the duplicate settlement keeps most batches to fast original lookups.
 		const PLANNING_PASS_MAX_PAGES = 6;
 		const PLANNING_PASS_MAX_BATCHES = 32;
+		// The gates scan each page's text, so one pass gates a bounded number: a long run of refusals is worked off over
+		// several passes, and each verdict is kept until the page changes.
+		const PLANNING_PASS_MAX_GATED = 2_000;
+		const selection = await this.planningBacklog.select(
+			pages.filter((page) => pending.has(planningPageKey(page.checkout, page.path))),
+			{
+				limit: PLANNING_PASS_MAX_PAGES * PLANNING_PASS_MAX_BATCHES,
+				maxGated: PLANNING_PASS_MAX_GATED,
+				gate: (page) => ingestPageRefusal(page, this.config.docsIngestRoots),
+				urgent: (page) => isStateReflectPath(page.path),
+			},
+		);
+		// Nothing to send and nothing newly refused: every pending page was already refused as it stands.
+		if (selection.selected.length === 0 && selection.newlyRefused.size === 0) {
+			this.lastPlanningHash = planningContentHash(pages);
+			this.lastPlanningChangedCount = trigger.paths.length;
+			return;
+		}
+			const byDataset = new Map<string, PlanningPage[]>();
+			for (const page of selection.selected) {
+				const dataset = registry.datasetOf.get(page.checkout) ?? page.checkout;
+				const group = byDataset.get(dataset) ?? [];
+				group.push(page);
+				byDataset.set(dataset, group);
+			}
+		const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
 		const paced: { dataset: string; batch: PlanningPage[] }[] = [];
 		for (const { dataset, batch } of batches)
 			for (let i = 0; i < batch.length; i += PLANNING_PASS_MAX_PAGES) paced.push({ dataset, batch: batch.slice(i, i + PLANNING_PASS_MAX_PAGES) });
 		const due = paced.slice(0, PLANNING_PASS_MAX_BATCHES);
-		const deferred = paced.length - due.length;
+		const waiting = selection.waiting + paced.slice(PLANNING_PASS_MAX_BATCHES).reduce((total, { batch }) => total + batch.length, 0);
 		let ingestOk = true;
 		let ingested = 0;
 		let ingestFailed = 0;
@@ -14602,6 +14895,7 @@ export class Substrate {
 				ingestOk = false;
 				ingestFailed += batch.length;
 				firstFailure ??= outcome.reason;
+				for (const page of batch) this.planningBacklog.failed(page);
 				continue;
 			}
 			const failedResults = outcome.results.filter((result) => result.status === "failed");
@@ -14615,17 +14909,25 @@ export class Substrate {
 				const stored = new Map<string, string>();
 				for (const page of batch) {
 					const key = planningPageKey(page.checkout, page.path);
-					if (failed.has(key)) continue;
+					if (failed.has(key)) {
+						this.planningBacklog.failed(page);
+						continue;
+					}
+					this.planningBacklog.stored(page);
 					const sha = planningPageSha(page);
 					hashes.set(key, sha);
 					stored.set(key, sha);
 				}
 			await this.savePlanningHashes(stored);
 		}
-		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${deferred > 0 ? `, ${deferred} batch(es) deferred` : ""}${firstFailure !== undefined ? `, first failure: ${redact(firstFailure).slice(0, 160)}` : ""}\n`);
+		const newRefusals = [...selection.newRefusalReasons].map(([why, count]) => `${why}: ${count}`).join(", ");
+		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${selection.refused > 0 ? `, ${selection.refused} refused${newRefusals === "" ? "" : ` (new: ${newRefusals})`}` : ""}${waiting > 0 ? `, ${waiting} page(s) waiting` : ""}${firstFailure !== undefined ? `, first failure: ${redact(firstFailure).slice(0, 160)}` : ""}\n`);
 			// Phase 100 (F1): STATE.md writes and SUMMARY transitions in this pass emit reflect events carrying run lineage.
 			// Fail-open: a builder refusal is logged and the pass (and its note) continues.
-			const stateReflect = this.buildStateReflectEvents(pages, pending, registry.datasetOf, reason);
+			// Only what this pass dealt with: a page still waiting is reflected in the pass that sends it, and a refused one
+			// once, so a backlog never re-uploads the same reflections.
+			const reflectable = new Set([...selection.newlyRefused, ...due.flatMap(({ batch }) => batch.map((page) => planningPageKey(page.checkout, page.path)))]);
+			const stateReflect = this.buildStateReflectEvents(pages, reflectable, registry.datasetOf, reason);
 		// Flush this pass's reflect events through the cache-aside STATE ingester, so
 		// the events on the note are also the documents the docs plane holds. The
 		// store is the sibling of the docs state file; without a LightRAG config or
@@ -17320,6 +17622,7 @@ export class Substrate {
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			cloudRows: (checkedAt) => this.cloudRows(checkedAt),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
+			subjectRegistry: () => this.subjectRegistry?.view() ?? null,
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });

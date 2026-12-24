@@ -123,6 +123,11 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	"room_open",
 	"room_post",
 	"room_read",
+	// Huddles run in rooms and are recorded before they run for the same reason; status returns who is in one.
+	"huddle_open",
+	"huddle_say",
+	"huddle_close",
+	"huddle_status",
 ]);
 
 /**

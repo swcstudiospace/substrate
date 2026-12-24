@@ -9,6 +9,7 @@ the conversation only. Off by default.
 | `SUBSTRATE_DELTA_ORG` | none | The Delta organization that owns the threads (`delta org list`) |
 | `SUBSTRATE_DELTA_SURFACES` | none | The surfaces that may use rooms and be sent to, separated by commas (`omp,muse`). Unknown names are ignored; with none, nobody may |
 | `SUBSTRATE_DELTA_CLI` | none | Absolute path to the Delta CLI |
+| `SUBSTRATE_HUDDLE` | off | `on`: the four huddle tools work (they also need rooms on). Anything else: they answer `huddle-disabled` |
 
 ## What a room is
 
@@ -25,7 +26,50 @@ A caller can name only its own inbox: `room_read` takes no surface. Who may use 
 `SUBSTRATE_MEMORY_SCOPE_REGISTRY` and only its owner and grantees may open, post (write) or read (read), and only a surface that may read it can be
 sent to. An unregistered Graph ID's room is open to every surface in `SUBSTRATE_DELTA_SURFACES`.
 
-Delivery does not wake the recipient. An agent sees a message when it next calls `room_read`.
+## Waking the recipient
+
+A post is read with `room_read`. With `SUBSTRATE_PLANNING_STEERING` and `SUBSTRATE_STEERING_MESSAGING` on, a delivered post also queues a notice to the
+recipient's live sessions, which they see at their next boundary. The reply's `woken` says how many sessions hold an unread notice. It is absent when
+messaging is off, and when queuing took longer than 2 seconds (no more notices are then queued). An agent that was not noticed sees a message when it next looks.
+
+- **Wordless.** The service writes the whole notice from the Graph ID and the sender's surface name. Nothing the sender typed goes through the queue.
+- **No new reach.** A sender that can queue a notice is an agent principal, which can already message a live session with `steering_message`, and live
+  sessions of a granted repository are already listed by `session_registry`.
+- **Who.** `to`, or for a room post every other surface in `SUBSTRATE_DELTA_SURFACES`; only sessions live in the task's repository (as the graph index
+  records it), and only surfaces that are granted that repository and may read the task's scope. The sender must be granted the repository too. A task
+  with no recorded repository wakes nobody.
+- **Limits.** The notice is an agent-authored `annotate`, so the sender must be in the steering agent principals, and the queue's hazard filter, rate
+  limits and audit apply. One post notices at most 8 sessions, the most recently updated first, and a session that has not acknowledged the last
+  notice from the same sender about the same task gets no second one. The notice names both the inbox and the room.
+- **Never blocks the post.** The reply waits at most 2 seconds for the notices. If nobody can be woken the message is still delivered. What was queued or refused is recorded as `room.wake` on the ledger.
+
+## Huddles
+
+A huddle is one question to named surfaces, with a deadline and a turn limit, that ends in a summary. It runs in the task's room, behind
+`SUBSTRATE_HUDDLE=on`.
+
+| Tool | What it does |
+| --- | --- |
+| `huddle_open { graph_id, question, surfaces?, minutes?, turns? }` | Posts the question to the room and notices the others once. `surfaces`: every surface that may use the room, when omitted. `minutes`: 1 to 240 (30). `turns`: 1 to 40 (12) |
+| `huddle_say { graph_id, huddle_id, text }` | One turn, posted to the room; the other participants are noticed |
+| `huddle_close { graph_id, huddle_id, summary }` | Sends the summary and the room's thread id to each other participant's inbox, and keeps it as `graph:<id>` task memory |
+| `huddle_status { graph_id }` | The task's newest huddle, or null |
+
+- **States.** A huddle is a Graph Phase Continuum node ([ADR 0028](adr/0028-graph-phase-continuum.md)): `active`, then `held` at its deadline or turn
+  limit, then `landed` when closed. The kernel phase machine decides which moves are legal whatever `SUBSTRATE_GPC` says. A held huddle takes no turn,
+  says why, and never restarts. There is no timer: a limit is applied by the next call, and `huddle_status` shows it before then.
+- **One at a time.** A task has one open huddle; a new one can be opened once the last is closed or held. Turns are taken one at a time: a second turn
+  waits for the first to be noted and delivered.
+- **Who.** Only participants speak, and each call is checked against the surface's current room access, so a surface removed since the opening can
+  no longer speak or read. While it is active only the opener may close it; once held, any participant may. The summary is sent and kept as the
+  closer's own words, not as something the others agreed.
+- **Record.** The huddle's moves are notes on the chain `huddle:<graph_id>` and hold no words. The words are room posts, recorded and scoped as
+  [below](#what-leaves-this-host). It is not written as `loop.transition`, so it does not appear in the task's loop views or in `graph_continuum`.
+- **Failures.** A move is noted before anything is sent; if the ledger does not store it, nothing is sent. A turn Delta then fails to deliver still
+  counts. A question that could not be delivered leaves the huddle open (`delivered: false`) for its opener to close. `huddle_close` reports the surfaces the summary did not reach (`missed`) and what became of the memory write (`memory`: `kept`, or the
+  write's outcome). The surface that closed it may call `huddle_close` again to send the summary and write the memory once more, so a send that
+  was missed or cut short can be made good; a participant may then receive it twice.
+- **One process.** The one-at-a-time order is kept inside the service process that writes the ledger; two processes on one ledger are not ordered.
 
 ## Trust
 
@@ -42,7 +86,8 @@ inbox directly, and that message was never redacted or recorded here. Protect th
 Delta stores thread contents on its own service, not on this host. So, in order:
 
 1. the text is redacted by [the one redactor](redaction.md);
-2. it is recorded on the ledger as a `note` with `action: room.post`, and if the ledger does not store it, nothing is sent;
+2. it is recorded on the ledger as a `note` with `action: room.post`, and if the ledger does not store it, nothing is sent. For a task whose
+   `graph:<id>` scope is registered, the note holds `withheld` in place of the text, because the ledger has readers the scope excludes;
 3. it is handed to the Delta CLI on stdin.
 
 The ledger records what was accepted for sending. If Delta then fails, the call answers `delta-rooms-failed` and a second note, `room.post_failed`, is recorded.
@@ -51,6 +96,18 @@ surface.
 
 The CLI gets `HOME`, `PATH` and `LANG` and nothing else from the service's environment, and runs in an empty directory, so Delta has no checkout to
 sync.
+
+## What is recorded
+
+Each message a read takes from a thread is noted once on the ledger as `action: room.message`, on the thread's own chain `room-msg:<thread id>`, keyed by
+Delta's item id, so reading again or after a restart adds nothing. The note holds the Graph ID, thread id, message id, sender, recipient (`to`: a surface,
+or `room`) and the time Delta gives. It holds nothing of the words, not even their length or a digest: they stay in the thread, behind `room_read` and
+the task's memory scope. It holds no join link either, because a join link grants access; a member opens the thread with `delta thread show <thread id>`.
+
+A message nobody has read is not noted yet. If the ledger cannot say what it already holds, nothing is written and the next read tries again. The read
+returns its messages either way, and waits at most 2 seconds for the note.
+
+A history with a hole in it (an item naming a predecessor that Delta did not list) fails the read with `delta-history-gap`. A read never answers short.
 
 ## Turning it on
 

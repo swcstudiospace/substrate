@@ -112,10 +112,14 @@ substrate steer sessions [--repo R] [--limit N] [--json]
 substrate steer status [--repo R] [--session LIVE_ID [--binding-file PATH]] [--json]
 substrate steer queue --session LIVE_ID --action pause|redirect|annotate --body TEXT [--priority low|normal|high] [--conflicts] [--json]
 substrate steer ack DIRECTIVE (--applied | --declined) [--confirm] [--json]
+substrate steer message --session LIVE_ID [--binding-file PATH] --to LIVE_ID --action annotate|redirect --body TEXT [--json]
+substrate steer receipts|mark-read DIRECTIVE --session LIVE_ID [--binding-file PATH] [--json]
 substrate steer list --session LIVE_ID [--binding-file PATH] [--status queued|acknowledged|all] [--json]
 substrate steer listen --session LIVE_ID [--binding-file PATH] [--once] [--max-wait-ms N] [--after DIRECTIVE] [--json]
 substrate steer context [--repo R] [--session HISTORICAL_ID] [--limit N] [--format text|json]
 ```
+
+`message`, `receipts` and `mark-read` are agent-to-agent messaging (needs `SUBSTRATE_STEERING_MESSAGING=on`): each proves the caller's own session with its binding record, and calls the MCP tools, which have no REST route.
 
 `forget HANDLE` removes the named local binding record without contacting the server, never prints a proof, and refuses a record that fails validation, which must then be removed by hand.
 
@@ -230,7 +234,7 @@ With `SUBSTRATE_MEMORY_PUSH=on`, relevant memory reaches a live session without 
 
 Substrate 40, SPE-51524. Off by default; it also needs `SUBSTRATE_PLANNING_STEERING` on. With it off the three tools are not registered and the queue and directives read are unchanged.
 
-An agent sends a message to another agent's live session in its repository with `steering_message { to_session_id, body, kind: annotate | redirect, proposer_session_id, proposer_session_binding }`. The sender proves its own live session with the binding (the same proof F2's agent authorship uses); the target must be live in the same repository, and every refusal about the target answers the same `not-found`. The message is a steering directive authored by the sender's surface as an agent principal, so the inbox's existing rules still apply: the principal must be on `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, annotate and redirect only, 1,024 bytes, the hazard filter, the per-session rate limit. The target acknowledges it with `steering_acknowledge` as before.
+An agent sends a message to another agent's live session in its repository with `steering_message { to_session_id, body, kind: annotate | redirect, proposer_session_id, proposer_session_binding }`. The sender proves its own live session with the binding (the same proof F2's agent authorship uses); the target must be live in the same repository, and every refusal about the target answers the same `not-found`. The message is a steering directive authored by the sender's surface as an agent principal, so the inbox's existing rules still apply: the principal must be on `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, annotate and redirect only, 1,024 characters (the server counts string length; `substrate steer message` enforces the same limit client-side on the trimmed body it sends, as a usage refusal before anything is sent), the hazard filter, the per-session rate limit. The target acknowledges it with `steering_acknowledge` as before.
 
 Receipts, asked for with `steering_receipts { directive_id, proposer_session_id, proposer_session_binding }` (the sender, or an operator):
 

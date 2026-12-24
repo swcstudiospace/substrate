@@ -161,6 +161,7 @@ import { type FenceMode, parseFenceMode } from "./lease-fence.ts";
 // phase-F2:begin
 import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
 import { type DeltaRoomsConfig, parseDeltaRoomsConfig } from "./delta-rooms.ts";
+import { type HuddleMode, parseHuddleMode } from "./huddle.ts";
 // phase-F2:end
 // phase-F6:begin
 import { type CapabilitySettings, parseCapabilityMode, parseCapabilityRegistry } from "./capability-routing.ts";
@@ -969,6 +970,8 @@ export interface SubstrateConfig {
 	blackboard: BlackboardMode;
 	/** Delta rooms: agent-to-agent messages over private Delta threads. Off by default (`SUBSTRATE_DELTA_ROOMS`). */
 	deltaRooms: DeltaRoomsConfig;
+	/** Huddles in Delta rooms. Off by default (`SUBSTRATE_HUDDLE`). */
+	huddle: HuddleMode;
 	// phase-F2:end
 	// phase-F6:begin
 	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
@@ -1933,6 +1936,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F2:begin
 		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
 		deltaRooms: parseDeltaRoomsConfig(env),
+		huddle: parseHuddleMode(env.SUBSTRATE_HUDDLE),
 		// phase-F2:end
 		// phase-F6:begin
 		capabilityRouting: capabilityRoutingOrRefuse(env),
@@ -2498,6 +2502,10 @@ export interface FabricDataplaneSettings {
 	natsStream: string | null;
 	/** `SUBSTRATE_FABRIC_OUTBOX=on`: the outbox relay runs (with `SUBSTRATE_NATS` not off). */
 	fabricOutbox: boolean;
+	/** `SUBSTRATE_FABRIC_CONSUMER=on`: the envelope-check pull consumer runs (with `SUBSTRATE_NATS` not off, XFD-03). */
+	fabricConsumer: boolean;
+	/** `SUBSTRATE_FABRIC_REGISTRY_FILE`: an operator's subject-registry snapshot (XFD-10), or null for the static registry. */
+	subjectRegistryFile: string | null;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_GATE=on`: the ledger TTL step is gated on a verified manifest for every period. */
 	ledgerArchiveGate: boolean;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_BUCKET`: the bucket the archive gate reads its manifests and blobs from. Required with the gate; null when unset. */
@@ -2629,6 +2637,8 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		natsStreamMaxBytes,
 		natsStream: env.SUBSTRATE_NATS_STREAM?.trim() || null,
 		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
+		fabricConsumer: (env.SUBSTRATE_FABRIC_CONSUMER?.trim().toLowerCase() ?? "") === "on",
+		subjectRegistryFile: env.SUBSTRATE_FABRIC_REGISTRY_FILE?.trim() || null,
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
 		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",
@@ -3142,7 +3152,8 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	const result: DbEndpointSettings = { policy, allow, cloudSuffixes, classes };
 	const teiUrl = env.TEI_URL?.trim();
 	if (teiUrl) {
-		// TEI is an embedding service, not a data plane: the plaintext-cloud refusal is scoped to DB/cache/warehouse URLs (F-15).
+		// Embedding text is memory content, so it never crosses to a listed cloud host in plaintext (ADR 0027).
+		refuseCloudUrl("TEI_URL", teiUrl, cloudSuffixes, false);
 		const teiClass = classifyEndpoint("tei", teiUrl, allow, cloudSuffixes);
 		result.tei = teiClass;
 		if (policy === "enforce" && teiClass === "direct") {
@@ -3154,7 +3165,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	}
 	const chosenAndaUrl = andaUrlFrom(env);
 	if (chosenAndaUrl) {
-		// Anda likewise: not a data plane, so no plaintext-cloud boot refusal here (F-15); its class still reports direct under enforce/compliance.
+		refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
 		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
 		result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {
