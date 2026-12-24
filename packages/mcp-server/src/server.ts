@@ -882,54 +882,77 @@ export function createHttpServer(
 	// window rollover (by the next denial or by the expiry timer), never lost when a flood stops.
 	// Reservation is synchronous; the append is queued fire-and-forget so a slow/hung audit never delays the 401.
 	type SupersetTool = "superset_view" | "superset_alert";
-	let supersetDenials: { since: number; written: number; suppressed: Record<SupersetTool, number> } = { since: 0, written: 0, suppressed: { superset_view: 0, superset_alert: 0 } };
+	type SupersetWindow = { since: number; written: number; suppressed: Record<SupersetTool, number> };
+	let supersetDenials: SupersetWindow = { since: 0, written: 0, suppressed: { superset_view: 0, superset_alert: 0 } };
 	let supersetDenialQueue: Promise<void> = Promise.resolve();
 	let supersetDenialTimer: ReturnType<typeof setTimeout> | null = null;
-	const appendSupersetDenial = (tool: "superset_view" | "superset_alert", suppressed: number): void => {
+	const SUPERSET_DENIAL_APPEND_TIMEOUT_MS = 2_000;
+	const appendSupersetDenial = (tool: SupersetTool, suppressed: number, windowRef?: SupersetWindow): void => {
+		// A hung append must not block the queue (or the 401) forever: race it against a timeout,
+		// and give the reserved quota back on failure/timeout so a broken audit does not keep
+		// suppressing beyond the intended rate limit.
 		supersetDenialQueue = supersetDenialQueue
 			.then(async () => {
-				const written = await observability.audit
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const timeout = new Promise<false>((resolve) => {
+					timer = setTimeout(() => resolve(false), SUPERSET_DENIAL_APPEND_TIMEOUT_MS);
+				});
+				const appended = observability.audit
 					.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: "unauthenticated", args: suppressed > 0 ? { suppressed } : {} })
-					.then((appended) => appended.written)
+					.then((result) => result.written)
 					.catch(() => false);
+				const written = await Promise.race([appended, timeout]);
+				if (timer !== undefined) clearTimeout(timer);
+				if (!written && windowRef !== undefined && supersetDenials === windowRef && windowRef.written > 0) windowRef.written -= 1;
 				observability.instruments.recordAudit({ decision: "denied", written });
 			})
 			.catch(() => undefined);
 		void supersetDenialQueue;
 	};
-	const flushSuppressedOnRollover = (): void => {
+	const flushSuppressed = (from: SupersetWindow): void => {
+		// Summaries describe the previous window; they do not spend the new window's quota.
 		for (const tool of ["superset_view", "superset_alert"] as const) {
-			const suppressed = supersetDenials.suppressed[tool];
+			const suppressed = from.suppressed[tool];
 			if (suppressed === 0) continue;
-			supersetDenials.written += 1;
-			supersetDenials.suppressed[tool] = 0;
+			from.suppressed[tool] = 0;
 			appendSupersetDenial(tool, suppressed);
 		}
 	};
+	const flushSuppressedOnRollover = (): void => flushSuppressed(supersetDenials);
 	const rollSupersetDenialWindow = (at: number): void => {
 		if (at - supersetDenials.since < 60_000) return;
 		if (supersetDenialTimer !== null) {
 			clearTimeout(supersetDenialTimer);
 			supersetDenialTimer = null;
 		}
-		supersetDenials = { since: at, written: 0, suppressed: supersetDenials.suppressed };
-		flushSuppressedOnRollover();
+		const previous = supersetDenials;
+		supersetDenials = { since: at, written: 0, suppressed: { superset_view: 0, superset_alert: 0 } };
+		flushSuppressed(previous);
 	};
 	let supersetDenialsClosed = false;
 	const scheduleSupersetDenialFlush = (): void => {
 		if (supersetDenialsClosed || supersetDenialTimer !== null) return;
-		const delay = Math.max(0, supersetDenials.since + 60_000 - now());
+		// Clamp to one window: a backwards clock jump must not push the flush past a minute
+		// (and an unref'd timer could let the process exit first), so the timer stays ref'd.
+		const delay = Math.min(60_000, Math.max(0, supersetDenials.since + 60_000 - now()));
 		supersetDenialTimer = setTimeout(() => {
 			supersetDenialTimer = null;
 			if (supersetDenialsClosed) return;
 			rollSupersetDenialWindow(now());
 			if (supersetDenials.suppressed.superset_view > 0 || supersetDenials.suppressed.superset_alert > 0) scheduleSupersetDenialFlush();
 		}, delay);
-		supersetDenialTimer.unref?.();
 	};
 	const recordSupersetDenial = (tool: SupersetTool): void => {
 		rollSupersetDenialWindow(now());
 		if (supersetDenials.written >= SUPERSET_DENIAL_RECORDS_PER_MINUTE) {
+			// Flush the other tool's suppressed count now so it cannot strand if no further
+			// denial for that tool arrives after a request-side rollover clears the timer.
+			const other: SupersetTool = tool === "superset_view" ? "superset_alert" : "superset_view";
+			if (supersetDenials.suppressed[other] > 0) {
+				const otherSuppressed = supersetDenials.suppressed[other];
+				supersetDenials.suppressed[other] = 0;
+				appendSupersetDenial(other, otherSuppressed);
+			}
 			supersetDenials.suppressed[tool] += 1;
 			scheduleSupersetDenialFlush();
 			return;
@@ -937,7 +960,7 @@ export function createHttpServer(
 		supersetDenials.written += 1;
 		const suppressed = supersetDenials.suppressed[tool];
 		supersetDenials.suppressed[tool] = 0;
-		appendSupersetDenial(tool, suppressed);
+		appendSupersetDenial(tool, suppressed, supersetDenials);
 	};
 	// uplift-3 N3: the bucket per surface × class, on the cache plane. The
 	// decision is recorded through the same observer the service reports to.
@@ -1077,7 +1100,7 @@ export function createHttpServer(
 			(!openHealth && !config.allowAnonymous && surface === null)
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
-			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
+			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`] ?? (url.pathname === "/superset/view" ? "superset_view" : url.pathname === "/superset/alert" ? "superset_alert" : undefined);
 			if (supersetTool !== undefined) recordDenialOnce(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
@@ -1330,15 +1353,25 @@ export function createHttpServer(
 
 			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
 			if (req.method === "POST" && url.pathname === "/superset/alert") {
-				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
-				if (answer.status === 401) recordDenialOnce("superset_alert");
-				send(res, answer.status, answer.body, answer.contentType, answer.headers);
+				try {
+					const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
+					if (answer.status === 401) recordDenialOnce("superset_alert");
+					send(res, answer.status, answer.body, answer.contentType, answer.headers);
+				} catch (cause) {
+					if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") recordDenialOnce("superset_alert");
+					throw cause;
+				}
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/superset/view") {
-				const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
-				if (answer.status === 401) recordDenialOnce("superset_view");
-				send(res, answer.status, answer.body, answer.contentType, answer.headers);
+				try {
+					const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
+					if (answer.status === 401) recordDenialOnce("superset_view");
+					send(res, answer.status, answer.body, answer.contentType, answer.headers);
+				} catch (cause) {
+					if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") recordDenialOnce("superset_view");
+					throw cause;
+				}
 				return;
 			}
 
@@ -2847,9 +2880,18 @@ export function createHttpServer(
 		return close((err?: Error) => {
 			anonymousLog.flush();
 			refusalLog.flush();
-			// An in-flight denial suppressed after the first flush still lands before close completes.
-			flushSuppressedOnRollover();
-			callback?.(err);
+			// An in-flight denial suppressed after the first flush still lands before close completes:
+			// flush, then drain the (timeout-bounded) queue, flushing once more for any denial an
+			// in-flight request recorded while draining.
+			void (async () => {
+				for (let i = 0; i < 2; i++) {
+					flushSuppressedOnRollover();
+					await Promise.race([supersetDenialQueue, new Promise((resolve) => setTimeout(resolve, SUPERSET_DENIAL_APPEND_TIMEOUT_MS + 1_000))]);
+				}
+				flushSuppressedOnRollover();
+				await Promise.race([supersetDenialQueue, new Promise((resolve) => setTimeout(resolve, SUPERSET_DENIAL_APPEND_TIMEOUT_MS + 1_000))]);
+				callback?.(err);
+			})();
 		});
 	}) as typeof server.close;
 	return server;

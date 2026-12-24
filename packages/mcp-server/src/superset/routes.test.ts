@@ -152,12 +152,15 @@ describe("denials (XFD-84)", () => {
 		expect(records.some((record) => (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
 	});
 
-	test("a wrong method to a superset path leaves no denial record", async () => {
+	test("a wrong method to a superset path on a closed server is an audited 401 denial, not an unaudited probe", async () => {
 		const { url, observability } = await start(twin().env);
 		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(401);
 		expect((await fetch(`${url}/superset/alert`)).status).toBe(401);
-		await Bun.sleep(50);
-		expect(observability.audit.recent().filter((record) => record.tool.startsWith("superset_"))).toEqual([]);
+		await until(() => observability.audit.recent().filter((record) => record.tool.startsWith("superset_")).length >= 2);
+		expect(observability.audit.recent().filter((record) => record.tool.startsWith("superset_")).map(({ tool, decision, reason }) => ({ tool, decision, reason }))).toEqual([
+			{ tool: "superset_view", decision: "denied", reason: "unauthenticated" },
+			{ tool: "superset_alert", decision: "denied", reason: "unauthenticated" },
+		]);
 	});
 
 	test("mixed suppressed denials flush one summary per tool, and the timer is not stranded by a request-side rollover", async () => {
@@ -179,8 +182,8 @@ describe("denials (XFD-84)", () => {
 		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
 		await Bun.sleep(30);
 		at += 2;
-		await until(() => observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 8));
-		expect(observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 8)).toBe(true);
+		await until(() => observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 6));
+		expect(observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 6)).toBe(true);
 	});
 
 	test("a timer that fires early reschedules when only superset_alert denials are suppressed", async () => {
