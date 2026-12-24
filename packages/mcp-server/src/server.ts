@@ -119,6 +119,10 @@ import {
 import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metrics-history.ts";
 import { redact } from "./redact.ts";
 import { restDeclaration, toolDeclaration } from "./route-policy.ts";
+// insights:begin
+import { insightIdOf } from "./insights/route.ts";
+import { insightIndexResponse, insightResponse } from "./insights/serve.ts";
+// insights:end
 import { refusalDigest } from "./repo-scope.ts";
 import { BRIEF_TRACE_HEADER, BRIEF_TRACE_PAST_HEADER, chainBriefTrace } from "./brief.ts";
 import { LIVE_BRIEF_INPUT, type DeadLetterListResult, type Substrate } from "./service.ts";
@@ -2066,6 +2070,25 @@ export function createHttpServer(
 				sendJson(res, reply.status, reply.body);
 				return;
 			}
+			// A caller with no surface (the anonymous bridge) is answered 401 below with nothing read and no audit row, as the other
+			// surface-only reads here answer it: a row is attributed to a surface.
+			// insights:begin
+			// The crossover insights (docs/insights.md). Off, the routes do not exist. The registry refuses a caller below an insight's authority.
+			if (substrate.config.insights && req.method === "GET" && url.pathname === "/insights") {
+				if (surface !== null && !(await auditedRest(res, observability, surface, "insight_list", {}))) return;
+				const reply = insightIndexResponse(caller, req.headers.accept ?? "");
+				send(res, reply.status, reply.body, reply.contentType);
+				return;
+			}
+			// Only a slug is an id: an empty, nested or percent-encoded tail is no route, so it never reaches the audit or the registry.
+			const id = insightIdOf(url.pathname);
+			if (substrate.config.insights && req.method === "GET" && id !== null) {
+				if (surface !== null && !(await auditedRest(res, observability, surface, "insight_run", { id }))) return;
+				const reply = await insightResponse(substrate, caller, id, url.searchParams, req.headers.accept ?? "");
+				send(res, reply.status, reply.body, reply.contentType);
+				return;
+			}
+			// insights:end
 			// The operator-only, read-only repository scope status: registry roots and their existence, every surface's grant and
 			// the session allowlist's names and credential presence. A caller with no surface is refused 401 and a non-operator
 			// 403 before anything is described; the read is audited fail-closed under `repo_scope_status`.

@@ -66,6 +66,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	"corpus_ingest",
 	// Phase 74: a cross-repo fan-out writes branches in two or more repositories, so it is recorded before it runs.
 	"cross_repo_fanout",
+	// insights: a read, but one door to every insight, including those over operator-only sources (skill lend grants, as
+	// `skill_lend_status`), so it is recorded before it runs.
+	"insight_run",
 	// Phase 74: the operator's compensation of a stored fan-out deletes branches in two or more repositories, so it is recorded before it runs.
 	// The operator-only repository scope status: it names registries, grants and allowlist presence, so an unrecorded read is refused.
 	"repo_scope_status",
@@ -178,6 +181,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"warehouse_status",
 	"warehouse_search",
 	"warehouse_coverage",
+	// insights: `insight_list` is the static catalogue (ids, titles, source names); it reads nothing.
+	"insight_list",
 	// Phase 52 (SOTA-08): planning reads. An index or a presence listing is inspection only: both reads write nothing, and a failed
 	// read answers typed, so a planning outage must not refuse the turn. Writes come from the server's planning observer, not a read.
 	"planning_status",

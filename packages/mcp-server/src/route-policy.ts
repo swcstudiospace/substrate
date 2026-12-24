@@ -8,9 +8,11 @@
  * - `global`: the handler reads or writes no repository data, and the reason says why.
  *
  * The declarations are checked against the handlers by tests, which request each one as a scoped caller. Every name below is a
- * route path (`server.ts`) or a registered tool name (`mcp.ts`), and nothing here is a prefix match except `/steering/`, which is
- * not declared at all.
+ * route path (`server.ts`) or a registered tool name (`mcp.ts`), and nothing here is a prefix match except
+ * `/insights/<id>`, which shares one declaration; `/steering/` is not declared at all.
  */
+
+import { routeKey } from "./insights/route.ts";
 
 export type Declaration = { kind: "repo-gated"; by: string } | { kind: "global"; reason: string };
 
@@ -40,6 +42,10 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/events/query": GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),
 	"/docs/search": GATED("scopedDocsRefusal: refused to a scoped caller, since the docs corpus spans every repository"),
 	"/docs/lightrag/query": GATED("scopedDocsRefusal: refused to a scoped caller, since the LightRAG corpus spans every repository"),
+	// insights:begin
+	"/insights": GLOBAL("the insight catalogue: ids, titles and source names; it reads no repository data"),
+	"/insights/:id": GATED("runInsight: authority first, a named repository must be granted, and each source port reads under the caller's own repository and memory-scope grants"),
+	// insights:end
 	"/.well-known/agent-card.json": GLOBAL("the public capability card; it names no repository"),
 	"/healthz": GLOBAL("liveness of the process; it reads no repository data"),
 	"/livez": GLOBAL("liveness of the process; it reads no repository data"),
@@ -266,11 +272,17 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	warehouse_search: GLOBAL("read-only text search of the derived Databend warehouse; no repository content"),
 	warehouse_coverage: GLOBAL("read-only coverage counts of the derived Databend warehouse; no repository content"),
 	docs_rag_state: GLOBAL("the RAG state machine snapshot; it names no repository"),
+	// insights:begin
+	insight_list: GLOBAL("the insight catalogue: ids, titles and source names; it reads no repository data"),
+	insight_run: GATED("runInsight: authority first, a named repository must be granted, and each source port reads under the caller's own repository and memory-scope grants"),
+	// insights:end
 };
 
 /** The declaration for a REST path, or undefined when the path is not declared (refused to a scoped caller). */
 export function restDeclaration(path: string): Declaration | undefined {
-	return Object.hasOwn(REST_ROUTE_POLICY, path) ? REST_ROUTE_POLICY[path] : undefined;
+	// The one templated route: every insight shares the `/insights/:id` declaration.
+	const key = routeKey(path);
+	return Object.hasOwn(REST_ROUTE_POLICY, key) ? REST_ROUTE_POLICY[key] : undefined;
 }
 
 /** The declaration for a tool name, or undefined when the tool is not declared (refused to a scoped caller). */
