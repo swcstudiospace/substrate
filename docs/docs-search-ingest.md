@@ -6,7 +6,8 @@ substrate only. There is exactly one door: `substrate-mcp`
 appears in any agent config, and no package outside `mcp-server` imports
 the client — `store-lock.test.ts` fails the build on either.
 
-LightRAG is the default docs backend. The [document index](#document-index) replaces it where `SUBSTRATE_DOCS_BACKEND=index`.
+With `SUBSTRATE_DOCS_BACKEND` unset, a host with `LIGHTRAG_URL` uses LightRAG and a host without it uses the
+[document index](#document-index): no LightRAG service ships, so there is none to fall back to.
 
 ## Reference
 
@@ -123,6 +124,9 @@ no `note`.
 (a server with the `pgvector` extension) and `TEI_URL` serving a 384-wide model. Migration step 70 creates the two tables at boot.
 No language model is called.
 
+It is also the backend of a host that sets neither `SUBSTRATE_DOCS_BACKEND` nor `LIGHTRAG_URL`. Such a host creates the tables
+only once `TEI_URL` is set, so one that never asked for document search needs no `pgvector`.
+
 With `SUBSTRATE_CORPUS=on` the corpus ingest and reconcile (`substrate corpus ingest|sync|watch|reconcile`) write to the same
 index, in the `corpus` dataset. A manifest row recorded under LightRAG is planned as a `change`, so the first sweep after the
 switch sends every document again.
@@ -144,7 +148,7 @@ The corpus sweep does not notice a model change: delete the `corpus` dataset's r
 
 ## Hybrid retrieval and context augmentation
 
-The docs plane is LightRAG, chosen by `resolveDocsBackend` in `packages/mcp-server/src/config.ts`: `SUBSTRATE_DOCS_BACKEND` is `lightrag` (the default) or `index`; on `lightrag` a set `LIGHTRAG_URL` configures the plane and an unset one leaves it unconfigured (search degrades, ingest refuses). `lightragFromEnv` in the same file reads `LIGHTRAG_URL` and the optional `LIGHTRAG_API_KEY`. Production has served docs from LightRAG since the cutover of 2026-10-28 (`SUBSTRATE_DOCS_BACKEND=lightrag`, naive query mode until the operator decides on a real LLM).
+The docs plane is LightRAG, chosen by `resolveDocsBackend` in `packages/mcp-server/src/config.ts`: `SUBSTRATE_DOCS_BACKEND` is `lightrag` or `index`; unset is `lightrag` where `LIGHTRAG_URL` is set and `index` otherwise. With `lightrag` named and no `LIGHTRAG_URL` the plane is unconfigured (search degrades, ingest refuses). `lightragFromEnv` in the same file reads `LIGHTRAG_URL` and the optional `LIGHTRAG_API_KEY`. Production has served docs from LightRAG since the cutover of 2026-10-28 (`SUBSTRATE_DOCS_BACKEND=lightrag`, naive query mode until the operator decides on a real LLM).
 
 ### LightRAG query
 

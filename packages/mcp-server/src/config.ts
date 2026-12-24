@@ -460,14 +460,23 @@ export function embedCacheFromEnv(env: Record<string, string | undefined> = proc
 }
 
 /**
- * Which docs plane serves this process: `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`, case-insensitive), `lightrag` when unset.
+ * Which docs plane serves this process: `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`, case-insensitive). Unset is
+ * `lightrag` where `LIGHTRAG_URL` names one, else `index`: no LightRAG service ships, so a host without a URL has none to ask.
  * Any other value is rejected and resolves to `lightrag`.
  */
 export function resolveDocsBackend(env: Record<string, string | undefined> = process.env): { backend: DocsBackend; rejected: string | null } {
 	const raw = env.SUBSTRATE_DOCS_BACKEND?.trim();
-	if (!raw) return { backend: "lightrag", rejected: null };
+	if (!raw) return { backend: lightragFromEnv(env) === null ? "index" : "lightrag", rejected: null };
 	const wanted = DOCS_BACKENDS.find((backend) => backend === raw.toLowerCase());
 	return wanted === undefined ? { backend: "lightrag", rejected: raw } : { backend: wanted, rejected: null };
+}
+
+/**
+ * Whether the document index is set up in this database. Named explicitly, it always is. Chosen by default, it also needs
+ * `TEI_URL`, which it cannot ingest without: a host that asked for no docs plane must not be made to have `pgvector`.
+ */
+export function docIndexEnabled(config: Pick<SubstrateConfig, "docsBackend" | "docsBackendDefaulted" | "tei">): boolean {
+	return config.docsBackend === "index" && (!config.docsBackendDefaulted || config.tei !== null);
 }
 
 /** Default ms between LightRAG planning polls (SPE-19385). */
@@ -612,9 +621,11 @@ export interface SubstrateConfig {
 	/**
 	 * Which docs plane serves `docs_search` / `docs_ingest` (LightRAG cutover).
 	 *
-	 * From `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`), `lightrag` when unset (`resolveDocsBackend`).
+	 * From `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`); unset follows `LIGHTRAG_URL` (`resolveDocsBackend`).
 	 */
 	docsBackend: DocsBackend;
+	/** `SUBSTRATE_DOCS_BACKEND` is unset or blank, so `docsBackend` was chosen from `LIGHTRAG_URL`. */
+	docsBackendDefaulted: boolean;
 	/**
 	 * The rejected `SUBSTRATE_DOCS_BACKEND` value, when one was set. A mode
 	 * name, never a credential, so the boot warning may quote it.
@@ -1939,6 +1950,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		lightrag: lightragFromEnv(env),
 		docsBackend: docsBackendPick.backend,
 		docsBackendRejected: docsBackendPick.rejected,
+		docsBackendDefaulted: !env.SUBSTRATE_DOCS_BACKEND?.trim(),
 		lightragQueryModeRejected: resolveLightragQueryMode(env).rejected,
 		tei: teiFromEnv(env),
 		databend: databendFromEnv(env),

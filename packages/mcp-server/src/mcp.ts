@@ -441,6 +441,7 @@ const INGEST_GATE_REFUSALS: Record<string, true> = {
 	"version.stale": true,
 	"dataset-lock-timeout": true,
 	"lightrag-not-configured": true,
+	"doc-index-not-configured": true,
 
 };
 

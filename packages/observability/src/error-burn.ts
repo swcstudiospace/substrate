@@ -7,12 +7,27 @@
  * so it burns too). Pure like every other evaluator: counts in, verdict out,
  * no I/O, no clock except the caller-supplied `nowMs`.
  */
-import { findHistogram, mergeHistogram, type MetricSnapshot } from "./metrics.ts";
+import { findHistogram, mergeHistogram, type HistogramSnapshot, type MetricSnapshot } from "./metrics.ts";
 import { METRIC } from "./instruments.ts";
 
 export const ERROR_BURN_ID = "burn.plane_errors";
 
 export type ErrorBurnStatus = "ok" | "breached" | "insufficient-data";
+
+/** The calls of one plane, or of one op of a plane, by how they went. */
+export interface BurnCalls {
+	error: number;
+	timeout: number;
+	open: number;
+	/** Every call, `ok` included. */
+	total: number;
+}
+
+/** One plane that spent error budget, with its ops that did. */
+export interface PlaneBurn extends BurnCalls {
+	plane: string;
+	ops: Array<BurnCalls & { op: string }>;
+}
 
 /** One error-burn verdict; the field shape mirrors `BurnResult` so `/slo` and `/healthz` read alike. */
 export interface ErrorBurnResult {
@@ -25,6 +40,8 @@ export interface ErrorBurnResult {
 	samples: number;
 	target: number;
 	detail: string;
+	/** Planes (and their ops) with at least one bad call, the largest source first; empty from bare counts. */
+	by_plane: PlaneBurn[];
 }
 
 /** The bad-outcome counts inside one window. */
@@ -68,6 +85,7 @@ export function evaluateErrorBurn(counts: ErrorBurnCounts, options: ErrorBurnOpt
 		id: ERROR_BURN_ID as typeof ERROR_BURN_ID,
 		title: "Plane error burn",
 		target,
+		by_plane: [],
 	};
 	if (total < minSamples) {
 		return {
@@ -105,7 +123,7 @@ export function evaluateErrorBurnFromSnapshot(
 	}
 	const count = (outcome?: string): number =>
 		mergeHistogram(histogram, outcome === undefined ? {} : { outcome }).count;
-	return evaluateErrorBurn(
+	const result = evaluateErrorBurn(
 		{
 			ok: count("ok"),
 			error: count("error"),
@@ -114,4 +132,35 @@ export function evaluateErrorBurnFromSnapshot(
 		},
 		options,
 	);
+	return { ...result, by_plane: burnByPlane(histogram) };
+}
+
+function burnByPlane(histogram: HistogramSnapshot): PlaneBurn[] {
+	const planes = new Map<string, { calls: BurnCalls; ops: Map<string, BurnCalls> }>();
+	const none = (): BurnCalls => ({ error: 0, timeout: 0, open: 0, total: 0 });
+	for (const point of histogram.points) {
+		const name = String(point.attributes["plane"] ?? "unknown");
+		const op = String(point.attributes["op"] ?? "unknown");
+		const outcome = point.attributes["outcome"];
+		const plane = planes.get(name) ?? { calls: none(), ops: new Map<string, BurnCalls>() };
+		planes.set(name, plane);
+		const calls = plane.ops.get(op) ?? none();
+		plane.ops.set(op, calls);
+		for (const tally of [plane.calls, calls]) {
+			tally.total += point.count;
+			if (outcome === "error" || outcome === "timeout" || outcome === "open") tally[outcome] += point.count;
+		}
+	}
+	const bad = (calls: BurnCalls): number => calls.error + calls.timeout + calls.open;
+	return [...planes]
+		.filter(([, { calls }]) => bad(calls) > 0)
+		.map(([plane, { calls, ops }]) => ({
+			plane,
+			...calls,
+			ops: [...ops]
+				.filter(([, tally]) => bad(tally) > 0)
+				.map(([op, tally]) => ({ op, ...tally }))
+				.sort((a, b) => bad(b) - bad(a) || a.op.localeCompare(b.op)),
+		}))
+		.sort((a, b) => bad(b) - bad(a) || a.plane.localeCompare(b.plane));
 }

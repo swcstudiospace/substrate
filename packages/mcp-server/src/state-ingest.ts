@@ -5,7 +5,9 @@
  * (`uploadDocument` → `resolveDocumentIds` → `scanDocuments` + `pollParseStatus`;
  * a 409 same-name conflict deletes the document stored under this same name,
  * never another page's, waits for the pipeline and uploads once more — the
- * delete-first path the client already owns, not a new route). Success records `last_good_state_reflect` plus a freshness
+ * delete-first path the client already owns, not a new route). A busy pipeline
+ * is retried on a bounded back-off, and a failure that only says "busy" is
+ * marked so the caller sends the page again later. Success records `last_good_state_reflect` plus a freshness
  * timestamp; failure keeps last-good, stamps `last_attempt` with the reason
  * (never a secret), and returns `{ ok: false, reason, last_good }` — it never
  * throws into an agent turn and never fails silently.
@@ -73,7 +75,8 @@ export interface StateReflectDocument {
 
 export type StateIngestOutcome =
 	| { ok: true; track_id: string; doc_ids: string[] }
-	| { ok: false; reason: string; last_good: LastGoodStateReflect | null };
+	/** `busy`: the pipeline stayed busy past the bounded waits, so the same document is worth sending again. */
+	| { ok: false; reason: string; last_good: LastGoodStateReflect | null; busy?: true };
 
 /** Injected durability: load is fail-open (missing/corrupt reads as empty). */
 export interface StateIngestStore {
@@ -118,9 +121,11 @@ export function fileStateIngestStore(path: string): StateIngestStore {
 	};
 }
 
-/** How long a delete may keep the pipeline busy before the re-upload is given up: about half a minute. */
-const DELETE_WAIT_POLLS = 30;
-const DELETE_WAIT_INTERVAL_MS = 1000;
+/** How long one wait on the pipeline (a delete, the track ids, the parse) may last: about half a minute. */
+const PIPELINE_WAIT_POLLS = 30;
+const PIPELINE_WAIT_INTERVAL_MS = 1000;
+/** The waits before each further attempt while a 409 or a busy delete refuses the document: about half a minute in all. */
+const BUSY_BACKOFF_MS: readonly number[] = [1000, 2000, 4000, 8000, 16000];
 
 export interface StateIngestOptions {
 	timeoutMs?: number;
@@ -138,7 +143,7 @@ function cleanReason(reason: string): string {
 /**
  * Ingest one STATE/SUMMARY document cache-aside. Order: T0 provenance first
  * (fail-closed: no upload without it), upload, 409 → delete this name's document
- * and upload once more, resolve doc ids, scan + poll. Every exit stamps
+ * and upload again (bounded back-off while the pipeline is busy), resolve doc ids, scan + poll. Every exit stamps
  * `last_attempt`; only a full pass replaces last-good. Never throws.
  */
 export async function ingestStateReflectDocument(
@@ -150,11 +155,13 @@ export async function ingestStateReflectDocument(
 ): Promise<StateIngestOutcome> {
 	const nowMs = opts.nowMs ?? Date.now;
 	const stamp = (): string => new Date(nowMs()).toISOString();
-	const fail = async (reason: string): Promise<StateIngestOutcome> => {
+	const sleep = opts.sleep ?? ((ms: number) => Bun.sleep(ms));
+	const wait = { maxPolls: PIPELINE_WAIT_POLLS, intervalMs: PIPELINE_WAIT_INTERVAL_MS, sleep };
+	const fail = async (reason: string, busy = false): Promise<StateIngestOutcome> => {
 		const file = await store.load().catch(() => emptyStateIngestFile());
 		const next: StateIngestFile = { ...file, last_attempt: { at: stamp(), ok: false, reason: cleanReason(reason) } };
 		await store.save(next).catch(() => {});
-		return { ok: false, reason: cleanReason(reason), last_good: file.last_good_state_reflect };
+		return { ok: false, reason: cleanReason(reason), last_good: file.last_good_state_reflect, ...(busy ? { busy: true as const } : {}) };
 	};
 	try {
 		const proven = validateT0Provenance("context", doc.provenance);
@@ -171,34 +178,38 @@ export async function ingestStateReflectDocument(
 				timeoutMs,
 			);
 		let uploaded = await upload();
-		if (!uploaded.ok && uploaded.conflict === true) {
+		// A 409 is either a same-name document (delete it) or a pipeline too busy to take the upload (nothing listed).
+		for (let attempt = 0; !uploaded.ok && uploaded.conflict === true; attempt += 1) {
 			// Only the document under this name may go: the last-good ids can belong to a different page.
 			const found = await findDocumentIdByName(config, doc.name, fetchImpl, timeoutMs);
 			if (!found.ok) return fail(`state-ingest 409 lookup failed: ${found.reason}`);
-			if (found.id === null) return fail(`state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}, but no document is listed under this name`);
-			const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
-			if (!removed.ok) return fail(`state-ingest 409 delete-first failed: ${removed.reason}`);
-			// The delete runs in the pipeline, and an upload before it finishes would 409 again.
-			const idle = await pollParseStatus(config, { dataset_id: "", document_id: found.id }, fetchImpl, {
-				maxPolls: DELETE_WAIT_POLLS,
-				intervalMs: DELETE_WAIT_INTERVAL_MS,
-				...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
-			});
-			if (!idle.ok) return fail(`state-ingest delete wait failed: ${idle.reason}`);
+			let blocked: string | null = null;
+			if (found.id === null) {
+				blocked = `state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}, but no document is listed under this name`;
+			} else {
+				const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
+				if (removed.ok) {
+					// The delete runs in the pipeline, and an upload before it finishes would 409 again.
+					const idle = await pollParseStatus(config, { dataset_id: "", document_id: found.id }, fetchImpl, wait);
+					if (!idle.ok) return fail(`state-ingest delete wait failed: ${idle.reason}`, idle.reason === "parse-timeout");
+				} else {
+					blocked = `state-ingest 409 delete-first failed: ${removed.reason}`;
+					if (removed.retryable !== true) return fail(blocked);
+				}
+			}
+			const backoff = BUSY_BACKOFF_MS[attempt];
+			if (backoff === undefined) return fail(blocked ?? `state-ingest upload failed: ${uploaded.reason}`, true);
+			// The first upload after a finished delete needs no wait; anything else is the pipeline being busy.
+			if (blocked !== null || attempt > 0) await sleep(backoff);
 			uploaded = await upload();
 		}
 		if (!uploaded.ok) return fail(`state-ingest upload failed: ${uploaded.reason}`);
-		const tracked = await resolveDocumentIds(config, uploaded.track_id, fetchImpl, {
-			maxPolls: opts.maxTrackPolls ?? 10,
-			...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
-		});
-		if (!tracked.ok) return fail(`state-ingest track_status failed: ${tracked.reason}`);
+		const tracked = await resolveDocumentIds(config, uploaded.track_id, fetchImpl, { ...wait, maxPolls: opts.maxTrackPolls ?? PIPELINE_WAIT_POLLS });
+		if (!tracked.ok) return fail(`state-ingest track_status failed: ${tracked.reason}`, tracked.reason.endsWith("no documents"));
 		const scanned = await scanDocuments(config, fetchImpl, timeoutMs);
 		if (!scanned.ok) return fail(`state-ingest scan failed: ${scanned.reason}`);
-		const parsed = await pollParseStatus(config, { dataset_id: "", document_id: tracked.ids[0] ?? "" }, fetchImpl, {
-			...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
-		});
-		if (!parsed.ok) return fail(`state-ingest parse failed: ${parsed.reason}`);
+		const parsed = await pollParseStatus(config, { dataset_id: "", document_id: tracked.ids[0] ?? "" }, fetchImpl, wait);
+		if (!parsed.ok) return fail(`state-ingest parse failed: ${parsed.reason}`, parsed.reason === "parse-timeout");
 		const last_good: LastGoodStateReflect = {
 			track_id: uploaded.track_id,
 			doc_ids: tracked.ids,

@@ -79,7 +79,7 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, docIndexEnabled, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
 import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
@@ -1016,6 +1016,8 @@ export function freshnessAlerterFromConfig(config: Pick<SubstrateConfig, "freshn
 
 /** Keeps the section-shaped brief entry apart from the plain-text entries older processes wrote under the same cache class. */
 const BRIEF_CACHE_SHAPE = "sections-v1";
+/** The hash held for a page whose STATE reflection met a busy pipeline: it matches no page, so the next pass sends it again. */
+const STATE_REFLECT_PENDING = "state-reflect-pending";
 
 /**
  * The brief as `POST /brief` answers it (uplift-2 R1). `text` is what every
@@ -2671,7 +2673,7 @@ export class Substrate {
 								"steering-sessions": config.steeringSessionsTable,
 								"memory-receipts": config.memoryReceipts,
 								// ADR 0029: the document index's tables (and pgvector) exist only when it is the docs backend.
-								"doc-index": config.docsBackend === "index",
+								"doc-index": docIndexEnabled(config),
 							},
 							// uplift-3 N4: the mode is config, the count goes to the observer.
 							memoryExpiry: {
@@ -2976,10 +2978,14 @@ export class Substrate {
 			ttlS: config.embedCache.ttlS,
 		});
 		if (config.docsBackend === "index") {
-			const store = stores?.docIndex !== undefined ? stores.docIndex : (this.index?.docIndexStore?.() ?? null);
+			const store = stores?.docIndex !== undefined ? stores.docIndex : docIndexEnabled(config) ? (this.index?.docIndexStore?.() ?? null) : null;
 			// Passages go to the embedding service directly: a backfill's vectors would push query vectors out of the cache.
 			this.docsIndex = store === null ? null : createDocsIndex({ store, passages: this.teiClient, queries: this.embeddings });
-			if (this.docsIndex === null) process.stderr.write("[substrate] SUBSTRATE_DOCS_BACKEND=index needs SUBSTRATE_PG_URL: docs search and ingest are unavailable\n");
+			// A host that only defaulted to the index, with no database at all, never asked for docs: it is not warned.
+			if (this.docsIndex === null && (!config.docsBackendDefaulted || config.postgresUrl !== undefined)) {
+				const needs = config.docsBackendDefaulted ? "SUBSTRATE_PG_URL and an embedding endpoint (it is the default without LIGHTRAG_URL)" : "SUBSTRATE_PG_URL";
+				process.stderr.write(`[substrate] the index docs backend needs ${needs}: docs search and ingest are unavailable\n`);
+			}
 		}
 		this.eventBus = stores?.eventBus !== undefined ? stores.eventBus() : productionEventBus(config);
 		// Phase 52 (SOTA-08): the planning reads and the observer share one filesystem and one presence store. Presence rides the cache endpoint; with none, the sessions read says so.
@@ -15327,6 +15333,12 @@ export class Substrate {
 					},
 				}, this.lightragFetch, stateIngestStore);
 				if (!outcome.ok) process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${outcome.reason}\n`);
+				if (!outcome.ok && outcome.busy === true) {
+					// A busy pipeline only delays: the page is pending again, so the next pass sends and reflects it.
+					const key = planningPageKey(event.lineage.graph_id, event.path);
+					hashes.set(key, STATE_REFLECT_PENDING);
+					await this.savePlanningHashes(new Map([[key, STATE_REFLECT_PENDING]]));
+				}
 			} catch (cause) {
 				process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}\n`);
 			}
