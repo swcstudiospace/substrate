@@ -640,8 +640,13 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
     """
     idempotency_key = (idempotency_key or "").strip() or uuid.uuid4().hex
     written: list = []
-    status, payload = _send_dispatch(prompt, tier, reason, title, board_ref, correlation_id, idempotency_key,
-                                     tool_surface, workspace, tool_allowlist, tool_denylist, replaying, written)
+    try:
+        status, payload = _send_dispatch(prompt, tier, reason, title, board_ref, correlation_id, idempotency_key,
+                                         tool_surface, workspace, tool_allowlist, tool_denylist, replaying, written)
+    except Exception:
+        if written:  # the caller sees a failure: the write-ahead record must not be replayed
+            _LIFECYCLE.abandoned(idempotency_key)
+        raise
     if written and "dispatch_id" not in payload and not (replaying and status in (503, 504)):
         _LIFECYCLE.abandoned(idempotency_key)
     return status, payload

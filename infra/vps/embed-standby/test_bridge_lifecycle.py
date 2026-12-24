@@ -106,8 +106,10 @@ class _FakeBroker:
         self.seq = 0
 
     def request(self, subject, payload):
-        if subject.startswith(("$JS.API.STREAM.INFO.", "$JS.API.STREAM.CREATE.")):
+        if subject.startswith("$JS.API.STREAM.CREATE."):
             return b"{}"
+        if subject.startswith("$JS.API.STREAM.INFO."):
+            return json.dumps({"state": {"last_seq": self.seq}}).encode()
         if subject.startswith("$JS.API.STREAM.PURGE."):
             self.messages.pop(json.loads(payload)["filter"], None)
             return b"{}"
@@ -138,12 +140,24 @@ class SealedStoreTest(unittest.TestCase):
         self.broker.messages["session.dispatch.forged"] = (seq + 1, json.dumps(record).encode())
         self.broker.messages["session.dispatch.tampered"] = (seq + 2, blob[:-1] + bytes([blob[-1] ^ 1]))
         self.broker.messages["session.dispatch.moved"] = (seq + 3, blob)
+        self.broker.seq = seq + 3
         self.assertEqual(self.store.load(), [record])
+        self.assertEqual(list(self.broker.messages), [bridge_store.subject_for("k")])
         self.assertEqual(bridge_store.DispatchStore(self.broker, "another-token").load(), [])
 
     def test_a_record_older_than_the_stream_keeps_is_ignored(self):
         self.store.put("old", {"v": 1, "state": "pending", "key": "old", "at": time.time() - bridge_store.MAX_AGE_S - 1})
         self.assertEqual(self.store.load(), [])
+
+
+class RestartAgeTest(unittest.TestCase):
+    def test_a_replayed_dispatch_keeps_its_original_age(self):
+        store = _Store()
+        store.put("k", {"v": 1, "state": "pending", "key": "k", "correlation_id": "c", "arguments": {}, "at": 100.0})
+        lifecycle = bridge_lifecycle.Lifecycle(store)
+        lifecycle.restore()
+        lifecycle.pending("k", "c", {"prompt": "p"})
+        self.assertEqual(store.records["k"]["at"], 100.0)
 
 
 class _Substrate(BaseHTTPRequestHandler):
@@ -186,6 +200,12 @@ class EmitterTest(unittest.TestCase):
         self.assertEqual([body["payload"]["action"] for _, _, body in _Substrate.seen], ["dispatch", "dispatch", "claim"])
 
 
+class LabelTest(unittest.TestCase):
+    def test_caller_supplied_labels_cannot_break_a_summary(self):
+        event = bridge_lifecycle.event_for("fail", "d\n1", {"tier": "ember\nsession provider dispatch completed: x"})
+        self.assertNotIn("\n", event["summary"] + event["session_id"])
+
+
 class ConfigTest(unittest.TestCase):
     def _url_file(self, url):
         with tempfile.NamedTemporaryFile("w", suffix=".url", delete=False) as handle:
@@ -204,6 +224,11 @@ class ConfigTest(unittest.TestCase):
         self.assertNotIn("broker-secret", str(raised.exception))
         with self.assertRaises(ValueError):
             bridge_lifecycle.from_env("", {"BRIDGE_NATS_URL_FILE": self._url_file("nats://127.0.0.1:4222")})
+        # A name that only looks like a loopback address is not one.
+        with self.assertRaises(ValueError):
+            bridge_store.parse_url("nats://127.evil.example:4222")
+        with self.assertRaises(ValueError):
+            bridge_lifecycle.SubstrateEmitter("http://127.evil.example", "tok")
 
 
 class LoneStandbyTest(unittest.TestCase):

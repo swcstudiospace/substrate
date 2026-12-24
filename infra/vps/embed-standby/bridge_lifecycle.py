@@ -16,13 +16,14 @@ import hashlib
 import json
 import os
 import queue
+import re
 import threading
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from bridge_store import DispatchStore, NatsClient
+from bridge_store import DispatchStore, NatsClient, is_loopback
 
 RUNTIME = "session-provider"
 _EVENT_QUEUE_MAX = 1000
@@ -37,15 +38,21 @@ def _log(message: str) -> None:
     print(f"session provider: {message}", flush=True)
 
 
+def _clean(value, limit: int = 64) -> str:
+    """A caller- or peer-supplied id or label, safe to put in a ledger summary."""
+    return re.sub(r"[^A-Za-z0-9._:@/+-]", "_", str(value))[:limit]
+
+
 def event_for(action: str, dispatch_id: str, record: dict) -> dict:
     """The Substrate event for one step: ids and labels only, never the prompt or a reply.
 
     Databend keeps the summary, not the payload, so tier and tool surface are in both.
     """
+    dispatch_id = _clean(dispatch_id, 200)
     payload = {"action": action, "runtime": RUNTIME, "dispatch_id": dispatch_id}
     for name in ("tier", "tool_surface", "correlation_id"):
         if record.get(name):
-            payload[name] = str(record[name])[:64]  # caller-supplied
+            payload[name] = _clean(record[name])
     labels = ", ".join(payload[name] for name in ("tier", "tool_surface") if name in payload)
     return {
         "surface": "substrate",
@@ -62,11 +69,10 @@ class SubstrateEmitter:
     def __init__(self, url: str, token: str, timeout_s: float = 5.0) -> None:
         parts = urlsplit(url)
         host = parts.hostname or ""
-        loopback = host == "localhost" or host == "::1" or host.startswith("127.")
-        if parts.scheme not in ("http", "https") or not host or (parts.scheme == "http" and not loopback):
+        if parts.scheme not in ("http", "https") or not host or (parts.scheme == "http" and not is_loopback(host)):
             raise ValueError("BRIDGE_SUBSTRATE_URL must be https://, or http:// with a loopback host")
-        if not token:
-            raise ValueError("BRIDGE_SUBSTRATE_TOKEN_FILE is empty")
+        if not token or not token.isascii():
+            raise ValueError("BRIDGE_SUBSTRATE_TOKEN_FILE must hold an ASCII token")
         self._url = url.rstrip("/") + "/events"
         self._token = token
         self._timeout = timeout_s
@@ -85,6 +91,7 @@ class Lifecycle:
         self.store = store
         self._emit = emit
         self._records: dict[str, dict] = {}  # accepted, unfinished dispatches by id; only the store thread writes it
+        self._first_at: dict[str, float] = {}  # restored unsent dispatches: a replay keeps their original age
         self._steps: queue.Queue = queue.Queue()  # unbounded: a dropped step would leave a dispatch on the broker
         self._events: queue.Queue = queue.Queue(maxsize=_EVENT_QUEUE_MAX)
         for work in (self._steps, self._events):
@@ -111,10 +118,13 @@ class Lifecycle:
         self._steps.put((self._abandoned, (key,)))
 
     def flush(self, timeout_s: float = _STORE_WAIT_S) -> bool:
-        """Wait until every step reported so far has been stored."""
+        """Wait until every step reported so far has been stored; a slow store is logged and not waited for."""
         done = threading.Event()
         self._steps.put((done.set, ()))
-        return done.wait(timeout_s)
+        if done.wait(timeout_s):
+            return True
+        _log(f"the dispatch store took over {timeout_s:g} s; going on without it")
+        return False
 
     def drain(self, timeout_s: float = 5.0) -> bool:
         """Also wait until their events have been sent."""
@@ -138,7 +148,9 @@ class Lifecycle:
             return [], []
         accepted = [r for r in records if r.get("state") == "accepted" and r.get("dispatch_id")]
         self._records.update({r["dispatch_id"]: r for r in accepted})
-        return accepted, [r for r in records if r.get("state") == "pending" and isinstance(r.get("arguments"), dict)]
+        unsent = [r for r in records if r.get("state") == "pending" and isinstance(r.get("arguments"), dict)]
+        self._first_at.update({r["key"]: r["at"] for r in unsent if "at" in r})
+        return accepted, unsent
 
     def _run(self, work: queue.Queue) -> None:
         while True:
@@ -168,7 +180,7 @@ class Lifecycle:
         if any(record["key"] == key for record in self._records.values()):
             return  # a retry of an accepted dispatch: its record must not go back to pending
         self._store_put({"v": 1, "state": "pending", "key": key, "correlation_id": correlation_id,
-                         "arguments": arguments, "at": time.time()})
+                         "arguments": arguments, "at": self._first_at.get(key, time.time())})
 
     def _accepted(self, dispatch_id: str, sent: dict) -> None:
         arguments = sent["arguments"]

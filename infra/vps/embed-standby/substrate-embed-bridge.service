@@ -12,7 +12,8 @@ Wants=network-online.target
 Type=simple
 Environment=BEARER_TOKEN_FILE=/etc/substrate/bridge-token
 Environment=BRIDGE_STRIP_PREFIX=/bridge
-# Optional durable queue and records (README, "Durable dispatch queue and records"):
+# Optional durable queue and records (README, "Durable dispatch queue and records"); set both
+# BRIDGE_SUBSTRATE_ lines or neither:
 #Environment=BRIDGE_NATS_URL_FILE=%h/.config/substrate/bridge-nats-url
 #Environment=BRIDGE_SUBSTRATE_URL=http://127.0.0.1:7410
 #Environment=BRIDGE_SUBSTRATE_TOKEN_FILE=%h/.config/substrate/bridge-substrate-token

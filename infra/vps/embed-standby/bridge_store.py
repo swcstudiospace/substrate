@@ -11,6 +11,7 @@ bridge would replay. A record that does not verify, or is older than the stream 
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import socket
@@ -24,6 +25,7 @@ MAX_AGE_S = 24 * 3600
 MAX_BYTES = 64 * 1024 * 1024
 _NO_MESSAGE = 10037
 _NO_STREAM = 10059
+_LOAD_LIMIT = 10_000  # messages one restore examines
 _SEALED_V1 = b"\x01"  # then a 16-byte nonce, a 32-byte tag and the ciphertext
 
 
@@ -33,11 +35,21 @@ class NatsError(Exception):
         self.code = code
 
 
+def is_loopback(host: str) -> bool:
+    """``localhost`` or a loopback address; a name that merely starts with ``127.`` is not one."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def parse_url(url: str) -> tuple[str, int, dict]:
     """Host, port and credential of ``nats://[token@|user:pass@]host:port``; the host must be loopback."""
     parts = urlsplit(url.strip())
     host = parts.hostname or ""
-    if parts.scheme != "nats" or not (host == "localhost" or host == "::1" or host.startswith("127.")):
+    if parts.scheme != "nats" or not is_loopback(host):
         raise ValueError("the NATS URL must be nats:// with a loopback host")
     auth: dict = {}
     if parts.username and parts.password is None:
@@ -158,23 +170,32 @@ class DispatchStore:
         self._api(f"STREAM.PURGE.{STREAM}", {"filter": subject_for(key)})
 
     def load(self) -> list[dict]:
-        """Every current record this bridge sealed, oldest first."""
+        """Every current record this bridge sealed, oldest first; one that does not verify is removed.
+
+        Bounded to what the stream held when it started and to ``_LOAD_LIMIT`` messages, so nothing written while
+        it runs can keep the bridge from starting.
+        """
         self.ensure_stream()
+        last = self._api(f"STREAM.INFO.{STREAM}", None)["state"]["last_seq"]
         records: list[dict] = []
         ignored = 0
         seq = 1
-        while True:
+        for _ in range(_LOAD_LIMIT):
             try:
                 message = self._api(f"STREAM.MSG.GET.{STREAM}", {"seq": seq, "next_by_subj": SUBJECT_PREFIX + ">"})["message"]
             except NatsError as error:
                 if error.code != _NO_MESSAGE:
                     raise
-                if ignored:
-                    print(f"session provider: ignored {ignored} dispatch records that did not verify", flush=True)
-                return records
+                break
+            if message["seq"] > last:
+                break
             seq = message["seq"] + 1
             record = self._open(message["subject"], base64.b64decode(message.get("data", "")))
             if record is None:
                 ignored += 1
+                self._api(f"STREAM.PURGE.{STREAM}", {"filter": message["subject"]})
             elif record.get("at", 0) > time.time() - MAX_AGE_S:
                 records.append(record)
+        if ignored:
+            print(f"session provider: removed {ignored} dispatch records that did not verify", flush=True)
+        return records
