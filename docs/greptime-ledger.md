@@ -461,6 +461,57 @@ at `off`, replays can duplicate, which is why the client checks `/healthz` first
 have been seen to dedupe. Rollback is setting the variable back to `off`: `_ik` already
 stored is ordinary payload data and nothing needs cleaning.
 
+## Second chain: EVM testnet anchoring (`SUBSTRATE_EVM_ANCHOR`)
+
+Off by default. Off: no EVM I/O, no `anchors_evm` table, and anchoring,
+`checkpoint_verify`, `memory_verify` and the divergence sweep behave as before.
+
+**Networks** (`SUBSTRATE_EVM_ANCHOR_NETWORK`): `amoy` (Polygon Amoy, chain id
+80002, the default), `sepolia` (11155111) or `expchain` (Polyhedra EXPchain
+testnet, 18880). `SUBSTRATE_EVM_RPC_URL` replaces the public endpoint. Every read
+and send is gated on the chain id and the genesis hash; mainnet chain ids and
+URLs with userinfo, a query or a fragment are refused. The genesis hash is pinned
+for `amoy` and `sepolia`; for `expchain` set `SUBSTRATE_EVM_GENESIS` to the hash
+of block 0 of a node you trust.
+
+**Sending.** After the Solana pass, `anchor-run.ts` takes each hour of the last 7
+days that has an `anchors` row and no mined chain B transaction (at most 24 per
+run) and sends the row's memo as the calldata of a 0-value self-transaction with
+`cast send --keystore --password-file`. A row in `anchors_evm` (sender, nonce,
+start block) is written before the send, so a retry finds the earlier transaction
+or reuses its nonce and an hour is never anchored twice. A chain B failure is
+logged as `[anchor-evm] …` and never changes the job's exit code. `--dry-run`
+skips chain B.
+
+**Setup.**
+
+1. Install Foundry; `SUBSTRATE_EVM_CAST` is the absolute path of `cast` (default
+   `/root/.foundry/bin/cast`).
+2. Create a testnet-only key with `cast wallet new <dir>` (it prompts for a
+   password), store the password in a mode-0600 file, and fund the address from
+   the network's faucet.
+3. Set `SUBSTRATE_EVM_KEYSTORE`, `SUBSTRATE_EVM_PASSWORD_FILE`,
+   `SUBSTRATE_EVM_ANCHOR_ADDRESS` and `SUBSTRATE_EVM_ANCHOR=on`, for both the
+   server and `substrate-anchor.service`; let the unit read the two files and
+   execute `cast`.
+
+To rotate the key, list the new address first and keep the old one after a comma
+in `SUBSTRATE_EVM_ANCHOR_ADDRESS`, so earlier anchors still verify.
+
+**Verdicts.** Chain B answers `anchored`, `pending`, `unanchored`, `unverified`
+or `mismatch`, like chain A. Unreachable, reset (genesis differs), unknown
+transaction and an open circuit breaker (one per chain) are `unverified`; only a
+readable chain that contradicts the ledger is `mismatch`. The result's `status`
+combines both under `SUBSTRATE_ANCHOR_QUORUM` (`1`, the default, or `2`):
+`mismatch` on either chain wins; else `anchored` once that many chains are, else
+`pending` while enough may still land, else `unverified` while enough are merely
+unreadable, else `unanchored`. `chains` shows each chain's status, reasons and
+transaction. The divergence sweep (`SUBSTRATE_LEDGER_DIVERGENCE`) gains an `evm`
+head. `substrate verify` and re-anchoring remain Solana-only.
+
+Chain B follows chain A's rows: an hour Solana never anchored is not sent to the
+second chain.
+
 ## Anchoring (Phase 28)
 
 Every closed, non-empty UTC ingest hour is anchored exactly once on Solana

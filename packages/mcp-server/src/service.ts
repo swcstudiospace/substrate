@@ -13,7 +13,7 @@ import { open, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
-import { acceptsSigner, createRpc, formatMemo, headsRoot, hourEnd, hourIso, hourStart, isClosed, merkleRootHex, parseMemo, HOUR_MS, type Rpc, type SignerSet, type TransactionMemo } from "@substrate/ledger";
+import { acceptsSigner, createEvmRpc, createRpc, type EvmRpc, formatMemo, headsRoot, hourEnd, hourIso, hourStart, isClosed, merkleRootHex, parseMemo, HOUR_MS, type Rpc, type SignerSet, type TransactionMemo } from "@substrate/ledger";
 import {
 	INGEST_STALE_MS,
 	IngestLagTracker,
@@ -328,7 +328,9 @@ import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenan
 import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
 // phase-115m:begin
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
-import { divergenceSources } from "./anchor-verify-deps.ts";
+import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
+import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
+import { PlaneBreaker } from "./planes/plane-kit.ts";
 import type { TimerApi } from "./metrics-history.ts";
 import { TimescaleLedger } from "./timescale-ledger.ts";
 // phase-115m:end
@@ -9954,10 +9956,33 @@ export class Substrate {
 	}
 	// phase-115m:end
 
+	/** The per-chain breakers of two-chain verification: they outlive the per-call ports. */
+	private anchorBreakers: { solana: PlaneBreaker; evm: PlaneBreaker } | null = null;
+
+	/** Chain B's reads, or null when SUBSTRATE_EVM_ANCHOR is off. */
+	private evmPorts(): EvmPorts | null {
+		const config = this.config.evmAnchor;
+		if (config === null) return null;
+		this.anchorBreakers ??= { solana: new PlaneBreaker(), evm: new PlaneBreaker() };
+		const greptime = this.greptime;
+		let rpc: EvmRpc | null = null;
+		return {
+			config,
+			rpc: () => {
+				rpc ??= createEvmRpc({ url: config.rpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS });
+				return rpc;
+			},
+			readRow: async (hourStartMs) => (greptime === null ? null : greptime.evmAnchorForPeriod(hourStartMs, config.chainId)),
+			solanaBreaker: this.anchorBreakers.solana,
+			evmBreaker: this.anchorBreakers.evm,
+		};
+	}
+
 	/** The ledger and devnet reads anchor verification goes through. Built per call; the RPC client is built on first use, so an unconfigured Solana never constructs one. */
 	private anchorVerifyPorts(): AnchorVerifyPorts {
 		let rpc: Rpc | null = null;
 		return {
+			evm: this.evmPorts(),
 			ledger: this.greptime,
 			rowToEvent,
 			rpc: () => {

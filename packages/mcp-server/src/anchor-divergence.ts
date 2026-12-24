@@ -6,6 +6,8 @@
  * - `timescale`: the same root recomputed from the Timescale index's member leaves.
  * - `devnet`: the root the anchor memo committed on devnet, read back through the read-only RPC from the transaction signature
  *   the Greptime anchor row names. The devnet guard (`assertDevnetRpcUrl`) refuses a non-devnet URL before any RPC is built.
+ * - `evm` (only with SUBSTRATE_EVM_ANCHOR on): the root in the calldata of the hour's chain B transaction, after the chain id
+ *   and genesis gate. With no devnet head it is the chain head the two ledgers are compared with.
  *
  * A head that cannot be read is `null` (unknown): it is never a divergence and never healthy, and it keeps the result out of
  * `agree`. A known head that disagrees with the devnet head is a divergence named for that head. With no devnet head, two known
@@ -20,9 +22,11 @@
  *
  * Flag off: no read and no enqueue. Nothing here writes to a ledger or sends a transaction.
  */
-import { assertDevnetRpcUrl, HOUR_MS, hourIso, hourStart, merkleRootHex, parseMemo, type Rpc } from "@substrate/ledger";
+import { assertDevnetRpcUrl, assertEvmChain, calldataToMemo, HOUR_MS, hourIso, hourStart, merkleRootHex, parseMemo, type EvmRpc, type Rpc } from "@substrate/ledger";
+import { guardChain, type EvmAnchorConfig } from "./evm-anchor.ts";
+import type { PlaneBreaker } from "./planes/plane-kit.ts";
 import type { OutboxMessage } from "./fabric-outbox.ts";
-import type { GreptimeClient } from "./greptime.ts";
+import type { EvmAnchorRow, GreptimeClient } from "./greptime.ts";
 import type { TimerApi } from "./metrics-history.ts";
 import type { TimescaleLedger } from "./timescale-ledger.ts";
 
@@ -43,6 +47,7 @@ export interface HeadReads {
 	greptime: HeadRead;
 	timescale: HeadRead;
 	devnet: HeadRead;
+	evm?: HeadRead;
 }
 
 /** The three heads of one hour; null is unknown. */
@@ -50,9 +55,11 @@ export interface Heads {
 	greptime: string | null;
 	timescale: string | null;
 	devnet: string | null;
+	/** Present only when chain B is on. */
+	evm?: string | null;
 }
 
-export type DivergenceKind = "greptime" | "timescale" | "greptime-timescale";
+export type DivergenceKind = "greptime" | "timescale" | "greptime-timescale" | "evm";
 
 /** What became of one divergence's alert: enqueued now, already queued, not enqueued because the outbox is not wired, or refused by the store. */
 export type DivergenceEmission = "enqueued" | "already-enqueued" | "outbox-unwired" | "enqueue-failed";
@@ -159,6 +166,13 @@ export interface HeadSources {
 		/** Trusted anchor signers (`SOLANA_ANCHOR_PUBKEY` / signer set). The devnet head is accepted only when the memo's payer is in this set; the Greptime row's `signer` is untrusted and never the authority. Absent or empty: no devnet head. */
 		trustedSigners?: ReadonlySet<string>;
 	};
+	/** Chain B; absent when SUBSTRATE_EVM_ANCHOR is off. */
+	evm?: {
+		config: EvmAnchorConfig;
+		rpc: () => Pick<EvmRpc, "chainId" | "genesisHash" | "transaction">;
+		readRow(periodStartMs: number): Promise<EvmAnchorRow | null>;
+		evmBreaker: PlaneBreaker;
+	};
 }
 
 /** The Merkle root of one hour's member leaves, folded as the verifier folds them. Null for an hour with no members. */
@@ -183,6 +197,7 @@ export function headReadsFor(sources: HeadSources): HeadReads {
 		greptime: async (periodStartMs) => (greptime === null ? null : rootOfLeaves(await greptime.hourLeaves(periodStartMs))),
 		timescale: async (periodStartMs) => (timescale === null ? null : rootOfLeaves(await timescale.hourLeaves(periodStartMs))),
 		devnet: devnetHeadRead(sources),
+		...(sources.evm === undefined ? {} : { evm: evmHeadRead(sources.evm) }),
 	};
 }
 
@@ -207,6 +222,20 @@ function devnetHeadRead(sources: HeadSources): HeadRead {
 	};
 }
 
+function evmHeadRead({ config, rpc, readRow, evmBreaker }: NonNullable<HeadSources["evm"]>): HeadRead {
+	const { genesisHash } = config;
+	if (config.problem !== null || genesisHash === null) return async () => null;
+	return async (periodStartMs) => {
+		const row = await readRow(periodStartMs);
+		if (row === null || row.tx_hash === "") return null;
+		const client = rpc();
+		await guardChain(evmBreaker, () => assertEvmChain(client, { chainId: config.chainId, genesisHash }));
+		const tx = await guardChain(evmBreaker, () => client.transaction(row.tx_hash));
+		if (tx === null || tx.blockNumber === null || tx.to !== tx.from || !config.addresses.includes(tx.from)) return null;
+		return rootOfMemo(calldataToMemo(tx.input), periodStartMs, parseMemo(row.memo)?.count);
+	};
+}
+
 /** Resolves one read to its head, or to null when it throws or outlasts `deadlineMs`. The late read's outcome is ignored. */
 async function readWithin(read: HeadRead, periodStartMs: number, deadlineMs: number): Promise<string | null> {
 	const expired = Promise.withResolvers<null>();
@@ -221,19 +250,24 @@ async function readWithin(read: HeadRead, periodStartMs: number, deadlineMs: num
 /** The divergences among three heads. Known heads only: an unknown head is never compared. */
 function divergenceKinds(heads: Heads): DivergenceKind[] {
 	const kinds: DivergenceKind[] = [];
-	if (heads.devnet !== null) {
-		if (heads.greptime !== null && heads.greptime !== heads.devnet) kinds.push("greptime");
-		if (heads.timescale !== null && heads.timescale !== heads.devnet) kinds.push("timescale");
+	const evm = heads.evm ?? null;
+	// The chain head the ledgers are judged against: devnet's, else chain B's.
+	const anchor = heads.devnet ?? evm;
+	if (anchor !== null) {
+		if (heads.greptime !== null && heads.greptime !== anchor) kinds.push("greptime");
+		if (heads.timescale !== null && heads.timescale !== anchor) kinds.push("timescale");
+		if (evm !== null && evm !== anchor) kinds.push("evm");
 	} else if (heads.greptime !== null && heads.timescale !== null && heads.greptime !== heads.timescale) {
 		kinds.push("greptime-timescale");
 	}
 	return kinds;
 }
 
-/** `agree` only when all three heads are known and equal; a divergence wins; anything else is unknown. */
+/** `agree` only when all wired heads are known and equal; a divergence wins; anything else is unknown. */
 function statusOf(heads: Heads, divergenceCount: number): DivergenceResult["status"] {
 	if (divergenceCount > 0) return "diverged";
-	return heads.devnet !== null && heads.greptime === heads.devnet && heads.timescale === heads.devnet ? "agree" : "unknown";
+	const agree = heads.devnet !== null && heads.greptime === heads.devnet && heads.timescale === heads.devnet && (heads.evm === undefined || heads.evm === heads.devnet);
+	return agree ? "agree" : "unknown";
 }
 
 /**
@@ -259,12 +293,13 @@ export function createLedgerDivergence(deps: LedgerDivergenceDeps): LedgerDiverg
 	return {
 		async check(periodStartMs: number): Promise<DivergenceOutcome> {
 			if (!deps.enabled) return { state: "off" };
-			const [greptime, timescale, devnet] = await Promise.all([
+			const [greptime, timescale, devnet, evm] = await Promise.all([
 				readWithin(deps.reads.greptime, periodStartMs, deps.deadlineMs),
 				readWithin(deps.reads.timescale, periodStartMs, deps.deadlineMs),
 				readWithin(deps.reads.devnet, periodStartMs, deps.deadlineMs),
+				deps.reads.evm === undefined ? undefined : readWithin(deps.reads.evm, periodStartMs, deps.deadlineMs),
 			]);
-			const heads: Heads = { greptime, timescale, devnet };
+			const heads: Heads = { greptime, timescale, devnet, ...(evm === undefined ? {} : { evm }) };
 			const period = hourIso(periodStartMs);
 			const divergences: Divergence[] = [];
 			for (const kind of divergenceKinds(heads)) {

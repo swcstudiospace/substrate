@@ -1,0 +1,261 @@
+import { describe, expect, test } from "bun:test";
+import { formatMemo, HOUR_MS, hourIso, memoToCalldata, merkleRootHex, type EvmRpc, type EvmTransaction, type Runner, type TransactionMemo } from "@substrate/ledger";
+import { headReadsFor } from "./anchor-divergence.ts";
+import { divergenceSources, verifyEventRef, type AnchorLedger, type AnchorVerifyPorts } from "./anchor-verify-deps.ts";
+import { loadConfig } from "./config.ts";
+import { eventHash } from "./event.ts";
+import { runEvmAnchorJob, verifyEvmAnchor, type EvmAnchorConfig, type EvmVerifyDeps } from "./evm-anchor.ts";
+import type { AnchorRow, EvmAnchorRow } from "./greptime.ts";
+import { PlaneBreaker } from "./planes/plane-kit.ts";
+import type { SubstrateEvent } from "./types.ts";
+
+const H = Date.parse("2026-12-01T10:00:00.000Z");
+const PERIOD = hourIso(H);
+const NOW = H + 3 * HOUR_MS;
+const ME = `0x${"1".repeat(40)}`;
+const GENESIS = `0x${"a".repeat(64)}`;
+const HASH = `0x${"d".repeat(64)}`;
+const LEAVES = [
+	{ event_id: "evt_a", hash: "1".repeat(64) },
+	{ event_id: "evt_b", hash: "2".repeat(64) },
+];
+const MEMO = formatMemo({ periodStartMs: H, rootHex: merkleRootHex(LEAVES.map((leaf) => leaf.hash)), count: 2 });
+
+const CONFIG: EvmAnchorConfig = {
+	network: "amoy",
+	chainId: 80002,
+	genesisHash: GENESIS,
+	rpcUrl: "https://rpc.example.test",
+	addresses: [ME],
+	keystorePath: "/k/keystore",
+	passwordFile: "/k/pw",
+	cast: "/opt/foundry/cast",
+	quorum: 1,
+	problem: null,
+};
+
+const tx = (over: Partial<EvmTransaction> = {}): EvmTransaction => ({ from: ME, to: ME, input: memoToCalldata(MEMO), zeroValue: true, nonce: 5, blockNumber: 100, ...over });
+
+class FakeRpc implements EvmRpc {
+	calls = 0;
+	down = false;
+	id = 80002;
+	head = 100;
+	latest = 5;
+	pending = 5;
+	txs = new Map<string, EvmTransaction>();
+	private touch<T>(value: T): Promise<T> {
+		this.calls++;
+		return this.down ? Promise.reject(new Error("unreachable")) : Promise.resolve(value);
+	}
+	chainId = () => this.touch(this.id);
+	genesisHash = () => this.touch(GENESIS);
+	blockNumber = () => this.touch(this.head);
+	transaction = (hash: string) => this.touch(this.txs.get(hash) ?? null);
+	receipt = (hash: string) => {
+		const found = this.txs.get(hash);
+		return this.touch(found?.blockNumber == null ? null : { succeeded: true, blockNumber: found.blockNumber });
+	};
+	transactionCount = (_address: string, tag: "latest" | "pending") => this.touch(tag === "latest" ? this.latest : this.pending);
+	blockTransactions = (n: number) => this.touch([...this.txs].filter(([, t]) => t.blockNumber === n).map(([hash, t]) => ({ ...t, hash })));
+}
+
+const solanaRow: AnchorRow = { period_start: PERIOD, period_end: hourIso(H + HOUR_MS), root: "0".repeat(64), event_count: 2, memo: MEMO, tx_sig: "5".repeat(88), signer: "S", cluster: "devnet", slot: 1, anchored_at: PERIOD, stale_hashes: null };
+const intent: EvmAnchorRow = { period_start: PERIOD, chain_id: 80002, memo: MEMO, tx_hash: "", sender: ME, nonce: 5, from_block: 99, block_number: null, anchored_at: PERIOD };
+
+function job(seed: EvmAnchorRow | null = null) {
+	const rpc = new FakeRpc();
+	const stored: EvmAnchorRow[] = seed === null ? [] : [seed];
+	const argvs: string[][] = [];
+	const runner: Runner = async (argv) => {
+		argvs.push([...argv]);
+		if (argv[1] === "wallet") return { code: 0, stdout: `${ME}\n`, stderr: "" };
+		rpc.txs.set(HASH, tx());
+		return { code: 0, stdout: `${HASH}\n`, stderr: "" };
+	};
+	const run = () =>
+		runEvmAnchorJob({
+			ledger: {
+				ensureEvmAnchorsTable: async () => {},
+				anchorsBetween: async () => [solanaRow],
+				evmAnchorsBetween: async () => stored.slice(-1),
+				insertEvmAnchor: async (row) => {
+					stored.push(row);
+				},
+			},
+			rpc,
+			runner,
+			config: CONFIG,
+			breaker: new PlaneBreaker(),
+			clock: () => NOW,
+			sleep: async () => {},
+		});
+	const sends = () => argvs.filter((argv) => argv[1] === "send");
+	return { rpc, stored, sends, run };
+}
+
+describe("chain B job", () => {
+	test("records the intent before sending, then the mined transaction; a second run does nothing", async () => {
+		const w = job();
+		expect(await w.run()).toEqual({ anchored: 1, adopted: 0, pending: 0, failed: 0 });
+		expect(w.stored.map((row) => [row.tx_hash, row.block_number])).toEqual([["", null], [HASH, null], [HASH, 100]]);
+		const calls = w.rpc.calls;
+		await w.run();
+		expect(w.sends()).toHaveLength(1);
+		expect(w.rpc.calls).toBe(calls);
+	});
+
+	test("adopts a transaction whose hash was lost instead of anchoring twice", async () => {
+		const w = job(intent);
+		w.rpc.latest = 6;
+		w.rpc.pending = 6;
+		w.rpc.txs.set(HASH, tx());
+		expect(await w.run()).toMatchObject({ adopted: 1, anchored: 0 });
+		expect(w.sends()).toHaveLength(0);
+		expect(w.stored.at(-1)).toMatchObject({ tx_hash: HASH, block_number: 100 });
+	});
+
+	test("waits for a transaction still in the mempool, and resends an unseen one with the same nonce", async () => {
+		const waiting = job(intent);
+		waiting.rpc.pending = 6;
+		expect(await waiting.run()).toMatchObject({ pending: 1 });
+		expect(waiting.sends()).toHaveLength(0);
+		const lost = job(intent);
+		await lost.run();
+		const argv = lost.sends()[0] ?? [];
+		expect(argv[argv.indexOf("--nonce") + 1]).toBe("5");
+		expect(lost.stored.at(-1)?.from_block).toBe(99);
+	});
+
+	test("sends nothing when the nonce is used but its transaction cannot be found", async () => {
+		const w = job(intent);
+		w.rpc.latest = 6;
+		expect(await w.run()).toMatchObject({ failed: 1 });
+		expect(w.sends()).toHaveLength(0);
+	});
+
+	test.each([
+		["a mainnet", 137],
+		["another", 11155111],
+	])("sends nothing to %s chain id", async (_name, id) => {
+		const w = job();
+		w.rpc.id = id;
+		expect(await w.run()).toMatchObject({ failed: 1, anchored: 0 });
+		expect(w.sends()).toHaveLength(0);
+		expect(w.stored).toHaveLength(0);
+	});
+});
+
+function verifyDeps(rpc: FakeRpc, over: Partial<EvmVerifyDeps> = {}): EvmVerifyDeps {
+	return { config: CONFIG, breaker: new PlaneBreaker(), rpc: () => rpc, readRow: async () => ({ ...intent, tx_hash: HASH, block_number: 100 }), listHourLeaves: async () => LEAVES, nowMs: NOW, anchorLagMs: 3 * HOUR_MS, maxLeaves: 10, ...over };
+}
+
+describe("chain B verdict", () => {
+	const check = (deps: EvmVerifyDeps) => verifyEvmAnchor(deps, H, "evt_a", "1".repeat(64));
+
+	test("anchored when the calldata commits the recomputed root", async () => {
+		const rpc = new FakeRpc();
+		rpc.txs.set(HASH, tx());
+		expect(await check(verifyDeps(rpc))).toMatchObject({ status: "anchored", block_number: 100, count: 2, reasons: [] });
+	});
+
+	test("a readable chain that contradicts the ledger is mismatch", async () => {
+		const rpc = new FakeRpc();
+		rpc.txs.set(HASH, tx());
+		const changed = [LEAVES[0]!, { event_id: "evt_b", hash: "3".repeat(64) }];
+		expect((await check(verifyDeps(rpc, { listHourLeaves: async () => changed }))).status).toBe("mismatch");
+		rpc.txs.set(HASH, tx({ from: `0x${"9".repeat(40)}`, to: `0x${"9".repeat(40)}` }));
+		expect((await check(verifyDeps(rpc))).status).toBe("mismatch");
+	});
+
+	test("unreachable, wrong chain and unknown transaction are unverified", async () => {
+		const rpc = new FakeRpc();
+		expect((await check(verifyDeps(rpc))).status).toBe("unverified");
+		rpc.txs.set(HASH, tx());
+		rpc.id = 137;
+		expect((await check(verifyDeps(rpc))).status).toBe("unverified");
+		rpc.id = 80002;
+		rpc.down = true;
+		expect((await check(verifyDeps(rpc))).status).toBe("unverified");
+	});
+
+	test("an open breaker is unverified and makes no call", async () => {
+		const rpc = new FakeRpc();
+		rpc.down = true;
+		const deps = verifyDeps(rpc, { breaker: new PlaneBreaker({ failureThreshold: 1 }) });
+		await check(deps);
+		const calls = rpc.calls;
+		const result = await check(deps);
+		expect(result.status).toBe("unverified");
+		expect(result.reasons[0]).toContain("circuit open");
+		expect(rpc.calls).toBe(calls);
+	});
+});
+
+function ports(evmRpc: FakeRpc, quorum: 1 | 2 | null): AnchorVerifyPorts {
+	const bare = { id: "evt_a", ts: PERIOD, surface: "substrate", kind: "note", session_id: null, graph_id: null, node_id: null, linear: null, repo: null, branch: null, actor: null, summary: "s", payload: {}, prev: null } as unknown as Omit<SubstrateEvent, "hash">;
+	const event: SubstrateEvent = { ...bare, hash: eventHash(bare) };
+	const leaves = [{ event_id: "evt_a", hash: event.hash, ingested_at: H + 1 }];
+	const memo = formatMemo({ periodStartMs: H, rootHex: merkleRootHex([event.hash]), count: 1 });
+	evmRpc.txs.set(HASH, tx({ input: memoToCalldata(memo) }));
+	const ledger = {
+		eventsByIds: async () => [event],
+		cursorPosition: async () => ({ ingestedAt: H + 1 }),
+		hourLeaves: async () => leaves,
+		anchorForPeriod: async () => ({ ...solanaRow, memo, root: merkleRootHex([event.hash]), event_count: 1 }),
+		queryEvents: async () => [],
+	} as unknown as AnchorLedger;
+	const solanaDown = {
+		getGenesisHash: async (): Promise<string> => {
+			throw new Error("unreachable");
+		},
+		transactionMemo: async (): Promise<TransactionMemo | null> => null,
+		addressMemos: async () => [],
+		balance: async () => 0,
+	};
+	return {
+		ledger,
+		rowToEvent: (row) => row as unknown as SubstrateEvent,
+		rpc: () => solanaDown,
+		solana: { pubkey: "So11111111111111111111111111111111111111112", problem: null },
+		operatorSurfaces: new Set(),
+		nowMs: () => NOW,
+		...(quorum === null
+			? {}
+			: { evm: { config: { ...CONFIG, quorum }, rpc: () => evmRpc, readRow: async () => ({ ...intent, memo, tx_hash: HASH, block_number: 100 }), solanaBreaker: new PlaneBreaker(), evmBreaker: new PlaneBreaker() } }),
+	};
+}
+
+describe("two chains through verification", () => {
+	test("with Solana unreachable, quorum 1 is anchored by chain B and quorum 2 is unverified", async () => {
+		const one = await verifyEventRef(ports(new FakeRpc(), 1), "evt_a");
+		expect(one).toMatchObject({ status: "anchored", chains: { solana: { status: "unverified" }, evm: { status: "anchored" } } });
+		const two = await verifyEventRef(ports(new FakeRpc(), 2), "evt_a");
+		expect(two.status).toBe("unverified");
+	});
+
+	test("off: no chain B I/O, no chains field and no evm head", async () => {
+		const rpc = new FakeRpc();
+		const off = ports(rpc, null);
+		const result = await verifyEventRef(off, "evt_a");
+		expect(result.status).toBe("unverified");
+		expect("chains" in result).toBe(false);
+		expect("evm" in headReadsFor(divergenceSources(off, "https://api.devnet.solana.com"))).toBe(false);
+		expect(rpc.calls).toBe(0);
+	});
+});
+
+describe("chain B config", () => {
+	test("is null unless switched on", () => {
+		expect(loadConfig({ SUBSTRATE_EVM_ANCHOR_ADDRESS: ME }).evmAnchor).toBeNull();
+	});
+
+	test("defaults to Amoy with quorum 1, and refuses expchain without a genesis hash or a URL with credentials", () => {
+		const on = { SUBSTRATE_EVM_ANCHOR: "on", SUBSTRATE_EVM_ANCHOR_ADDRESS: ME };
+		expect(loadConfig(on).evmAnchor).toMatchObject({ network: "amoy", chainId: 80002, quorum: 1, problem: null });
+		expect(loadConfig({ ...on, SUBSTRATE_EVM_ANCHOR_NETWORK: "expchain" }).evmAnchor?.problem).toContain("SUBSTRATE_EVM_GENESIS");
+		const refused = loadConfig({ ...on, SUBSTRATE_EVM_RPC_URL: "https://u:sekret@rpc.example.test" }).evmAnchor?.problem ?? "";
+		expect(refused).toContain("SUBSTRATE_EVM_RPC_URL");
+		expect(refused).not.toContain("sekret");
+	});
+});
