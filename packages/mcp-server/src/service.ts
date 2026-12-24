@@ -613,7 +613,11 @@ import {
 	type NodeState,
 	type Surface,
 	type SubstrateEvent,
+	GRAPH_ID_PATTERN,
+	isGuestSurface,
+	type GuestSurface,
 } from "./types.ts";
+import { guestGraphOwner, guestRepo, mayUseGraphRoom } from "./guest-tenants.ts";
 import { liveClaims, type WorktreeClaimsOutcome } from "./worktree-claims.ts";
 import {
 	staleCutoff,
@@ -1535,8 +1539,6 @@ export interface ClaimResult {
 /** Re-exported from `loop-event.ts`, which owns the definition (it needs the pattern at module-init). */
 export { CORRELATION_ID_PATTERN } from "./loop-event.ts";
 /** A Graph ID as minted by the ultrathink uplift: `ut-<ts36>-<8hex>`. */
-export const GRAPH_ID_PATTERN = /^ut-[a-z0-9]+-[0-9a-f]{8}$/;
-
 export class InvalidBindError extends Error {}
 
 /** A graph's edge set that the graph cannot hold. The message names the offending edge; nothing was written. */
@@ -4378,8 +4380,12 @@ export class Substrate {
 		return result;
 	}
 
-	/** What follows an append, for a single emit and for each event of a batch alike: planning ingest, the docs canary, the wake-up hint, anchor formation and the loop checkpoint. */
+	/**
+	 * What follows an append, for a single emit and for each event of a batch alike: planning ingest, the docs canary, the wake-up hint, anchor formation and the loop checkpoint.
+	 * None of it for a guest's event: its words are a record, and never set our automation going.
+	 */
 	private afterAppend(input: EventInput, result: EmitResult): void {
+		if (isGuestSurface(input.surface)) return;
 		this.planningEvent(input);
 		if (result.stored) this.noteContinuum(result.event);
 		if (result.stored) this.noteDocsCanary(result.event);
@@ -6852,7 +6858,7 @@ export class Substrate {
 		// outbox, drained in the background; Feature B decides each formed write into the ledger there.
 		// A deduplicated replay enqueues nothing — the first write already mirrored this entry — and the
 		// mirror never blocks or fails the write: the outbox is in-memory and the drain is the timer's.
-		if (this.andaWiring !== null && result.outcome === "accepted" && result.verified_persisted && result.entry && !result.deduplicated) {
+		if (this.andaWiring !== null && !isGuestSurface(result.writer) && result.outcome === "accepted" && result.verified_persisted && result.entry && !result.deduplicated) {
 			this.andaWiring.noteWrite({ id: result.entry.id, surface: result.writer, text: result.entry.text, accepted: true });
 			this.ensureAndaDrainTimer();
 		}
@@ -8027,6 +8033,28 @@ export class Substrate {
 		} catch (cause) {
 			process.stderr.write(`[substrate] ${tool}: served-token estimate unavailable — ${String(cause).slice(0, 200)}\n`);
 		}
+	}
+
+	/** A guest's `memory_search`: the index rows of its own agent scope in its tenant's repository, and nothing derived. */
+	async guestMemorySearch(surface: GuestSurface, tenant: string, query: string, limit?: number): Promise<MemorySearchReply> {
+		const scope = `agent:${surface}`;
+		const entries = this.index === null ? [] : await this.index.searchMemory(query, scope, Math.max(1, Math.min(limit ?? 20, 100)), false, this.memoryRead(surface, false, guestRepo(tenant)));
+		return { entries: entries.filter((entry) => entry.scope === scope), derived: [], degraded: this.index === null, notice: UNTRUSTED_MEMORY_NOTICE };
+	}
+
+	/** A guest's `memory_recall`: its own Hindsight bank alone, keeping the hits of its own agent scope and tenant. */
+	async guestMemoryRecall(surface: GuestSurface, tenant: string, query: string): Promise<RecallReply> {
+		const config = this.config.vmGuest ? null : hindsightFromEnv();
+		const repo = guestRepo(tenant);
+		const reply = await recallMemories(
+			{ config, banks: null, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, budgetMs: this.config.hindsightBudgets.recallBudgetMs },
+			query,
+			surface,
+			repo,
+		);
+		if (config === null) return reply;
+		const bank = bankForSurface(config, surface);
+		return { ...reply, results: reply.results.filter((hit) => hit.bank === bank && hit.scope === `agent:${surface}` && hit.repo === repo) };
 	}
 
 	/**
@@ -11509,8 +11537,10 @@ export class Substrate {
 		const { mode, organization, cli, surfaces } = this.config.deltaRooms;
 		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
 		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
-		if (typeof rawGraphId !== "string" || !GRAPH_ID_PATTERN.test(rawGraphId)) return refuse(400, "delta-rooms-invalid", "graph_id must look like ut-<ts36>-<8hex>");
+		const guest = isGuestSurface(callerSurface);
+		if (typeof rawGraphId !== "string" || !(GRAPH_ID_PATTERN.test(rawGraphId) || (guest && guestGraphOwner(rawGraphId) !== null))) return refuse(400, "delta-rooms-invalid", "graph_id must look like ut-<ts36>-<8hex>");
 		if (surfaces.length > 0 && !surfaces.includes(callerSurface)) return refuse(403, "delta-rooms-surface", "this surface is not in SUBSTRATE_DELTA_SURFACES");
+		if (guest && !mayUseGraphRoom(this.config.guests, callerSurface, rawGraphId)) return refuse(403, "delta-rooms-guest", "a guest may use its own tenant's graphs and the graphs shared with it");
 		// Who may use a task's room is who may use the task's memory scope (F14): an unregistered `graph:<id>` is open, a registered one is its owner's and grantees'.
 		const denied = this.memoryScopeGate(route, callerSurface, `graph:${rawGraphId}`, access);
 		if (denied !== null) return refuse(403, denied, MEMORY_SCOPE_REFUSAL_MESSAGES[denied]);
@@ -11520,7 +11550,7 @@ export class Substrate {
 				const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
 				if ("distrust" in checked) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`);
 			}
-			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces);
+			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, (graphId, surface) => !isGuestSurface(surface) || mayUseGraphRoom(this.config.guests, surface, graphId));
 		}
 		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
 	}
@@ -11562,7 +11592,7 @@ export class Substrate {
 		const trimmed = input.text.trim();
 		if (trimmed.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
 		if (to !== null && !this.config.deltaRooms.surfaces.includes(to)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface is not in SUBSTRATE_DELTA_SURFACES" } };
-		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
+		if (to !== null && (!mayUseGraphRoom(this.config.guests, to, gate.graphId) || this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
 		return this.sendRoomMessage(gate, to, trimmed);
@@ -11581,8 +11611,10 @@ export class Substrate {
 			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
 			return reply;
 		}
-		const woken = await this.wakeRoom(gate.graphId, gate.surface, to, wake);
-		return woken === null ? reply : { status: 200, body: { ...reply.body, woken } };
+		// A guest's plain post notices nobody, only a huddle's does, and the count of our sessions is never told to a guest.
+		const guest = isGuestSurface(gate.surface);
+		const woken = guest && wake === undefined ? null : await this.wakeRoom(gate.graphId, gate.surface, to, wake);
+		return woken === null || guest ? reply : { status: 200, body: { ...reply.body, woken } };
 	}
 
 	/**
@@ -11614,7 +11646,7 @@ export class Substrate {
 		// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
 		if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
 		const candidates = (to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface]).filter((surface) => only === undefined || only.includes(surface));
-		const recipients = new Set<string>(candidates.filter((surface) => authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
+		const recipients = new Set<string>(candidates.filter((surface) => !isGuestSurface(surface) && authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
 		// The listing is ordered by session id, so every page is read before the newest are chosen; the budget bounds the reading.
 		const live: LiveSessionMetadata[] = [];
 		let cursor: string | undefined;
@@ -11727,7 +11759,7 @@ export class Substrate {
 		const minutes = huddleCount(input.minutes, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX);
 		const turns = huddleCount(input.turns, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX);
 		if (minutes === null || turns === null) return invalid(`minutes is 1 to ${HUDDLE_MINUTES_MAX} and turns 1 to ${HUDDLE_TURNS_MAX}`);
-		const readers = (surface: string) => this.memoryScopeGate("room_post", surface, `graph:${gate.graphId}`, "read") === null;
+		const readers = (surface: string) => mayUseGraphRoom(this.config.guests, surface, gate.graphId) && this.memoryScopeGate("room_post", surface, `graph:${gate.graphId}`, "read") === null;
 		const asked = input.surfaces;
 		if (asked !== undefined && !(Array.isArray(asked) && asked.every((name) => typeof name === "string"))) return invalid("surfaces is a list of surface names");
 		const named = (asked as string[] | undefined) ?? this.config.deltaRooms.surfaces.filter(readers);
@@ -11778,11 +11810,13 @@ export class Substrate {
 				const rooms = this.rooms;
 				if (rooms === null) return { status: 503, body: { ok: false, error: "delta-rooms-unconfigured" } };
 				// A participant's read grant may have been withdrawn since the huddle opened; an inbox send answers to the same check as `room_post`.
-				if (to !== null && (!(this.config.deltaRooms.surfaces as readonly string[]).includes(to) || this.memoryScopeGate("room_post", to, `graph:${graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient" } };
+				if (to !== null && (!(this.config.deltaRooms.surfaces as readonly string[]).includes(to) || !mayUseGraphRoom(this.config.guests, to, graphId) || this.memoryScopeGate("room_post", to, `graph:${graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient" } };
 				return this.sendRoomMessage({ rooms, surface: from as Surface, graphId }, to, words, wake);
 			},
 			thread: async (graphId, surface) => (await this.rooms?.open(graphId, surface))?.room ?? null,
 			remember: async (graphId, surface, huddleId, summary, sourceEvent) => {
+				// A guest writes its own agent scope only, so a huddle it closes is not kept as the task's memory.
+				if (isGuestSurface(surface)) return "skipped-guest";
 				const written = await this.writeMemory({ scope: `graph:${graphId}`, kind: "fact", text: redact(summary), subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, idempotency_key: `huddle:${graphId}:${huddleId}`, writer: surface }, surface);
 				if (written.outcome !== "accepted") return written.outcome;
 				return written.verified_persisted ? "kept" : "unverified";

@@ -3,8 +3,8 @@
  *
  * `EVENT_KINDS` is the closed set of 12, in order; `SURFACES` is the 12 original
  * surfaces (incl. `zcode` after `rivet-agentos`) plus the 30 swarm surfaces (42),
- * then `duet`, and exactly one reviewed system surface, `substrate`, for host
- * jobs (operator decision 2026-10-08) — 44 in order, `substrate` last.
+ * then `duet`, exactly one reviewed system surface, `substrate`, for host jobs
+ * (operator decision 2026-10-08), then the 16 guest seats — 60 in order.
  * A later PR that widens either enum has to edit these literals in the same
  * diff, alongside `docs/event-vocabulary.md` and the plan 17-03 baseline
  * check. Runs in plain `bun test`, so every phase's normal verification
@@ -31,7 +31,7 @@ describe("the closed event vocabulary", () => {
 		]);
 	});
 
-	test("SURFACES is the closed literal list, substrate last, in order", () => {
+	test("SURFACES is the closed literal list, guest seats last, in order", () => {
 		expect([...SURFACES]).toEqual([
 			"claude-code",
 			"cursor",
@@ -77,6 +77,22 @@ describe("the closed event vocabulary", () => {
 			"swarm-a30-custody",
 			"duet",
 			"substrate",
+			"guest-01",
+			"guest-02",
+			"guest-03",
+			"guest-04",
+			"guest-05",
+			"guest-06",
+			"guest-07",
+			"guest-08",
+			"guest-09",
+			"guest-10",
+			"guest-11",
+			"guest-12",
+			"guest-13",
+			"guest-14",
+			"guest-15",
+			"guest-16",
 		]);
 	});
 });

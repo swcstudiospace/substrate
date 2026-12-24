@@ -32,6 +32,8 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_DELTA_SURFACES` | string | none | surface names separated by commas | the room tools answer delta-rooms-unconfigured. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | no |
 | `SUBSTRATE_DELTA_CLI` | string | none | absolute path to the Delta CLI, changeable only by the service's user or root | the room tools answer delta-rooms-unconfigured. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | no |
 | `SUBSTRATE_HUDDLE` | toggle | off | on \| off | off: the huddle tools answer huddle-disabled. See `docs/delta-rooms.md` | mcp-server/huddle.ts | no |
+| `SUBSTRATE_GUEST_TENANTS` | string | none | tenant:guest-NN,guest-NN entries separated by ; (anything else refuses the boot) | every guest surface is refused everything. See `docs/guest-tenants.md` | mcp-server/guest-tenants.ts | yes |
+| `SUBSTRATE_GUEST_SHARED_GRAPHS` | string | none | tenant:graph-id\|graph-id entries separated by ; for tenants SUBSTRATE_GUEST_TENANTS names (anything else refuses the boot) | a guest may use its own tenant's rooms only. See `docs/guest-tenants.md` | mcp-server/guest-tenants.ts | yes |
 | `SUBSTRATE_CAPABILITY_ROUTING` | mode | off | off \| advisory \| enforce (case- and space-insensitive; anything else is off) | off: capability_route answers capability-routing-disabled and no work-order claim is checked; advisory: the claim reply names missing capabilities; enforce: a claim by a surface lacking a required capability is refused. See `docs/capability-routing.md` | mcp-server/config.ts, mcp-server/capability-routing.ts | yes |
 | `SUBSTRATE_CAPABILITY_REGISTRY` | string | none | JSON object keyed by surface: {capabilities: [tokens], limits?: {name: number\|string}} | no profile is declared, so every surface is undeclared; set, a malformed value refuses the boot. See `docs/capability-routing.md` | mcp-server/config.ts, mcp-server/capability-routing.ts | yes |
 | `SUBSTRATE_PLANNING_COEDIT` | toggle | off | on \| off | off: planning_section_write and planning_section_read answer planning-coedit-disabled and nothing is written or read. See `docs/planning-coedit.md` | mcp-server/config.ts, mcp-server/service.ts | yes |
@@ -746,8 +748,8 @@ The scan sees only the prefix of a name the code builds, so each family is regis
 
 | Pattern | Prefix | Members |
 | --- | --- | --- |
-| `SUBSTRATE_TOKEN_<SURFACE>` | `SUBSTRATE_TOKEN_` | 44 |
-| `SUBSTRATE_BUDGET_<CLASS>_RPS \| _BURST` | `SUBSTRATE_BUDGET_` | 270 |
+| `SUBSTRATE_TOKEN_<SURFACE>` | `SUBSTRATE_TOKEN_` | 60 |
+| `SUBSTRATE_BUDGET_<CLASS>_RPS \| _BURST` | `SUBSTRATE_BUDGET_` | 366 |
 | `SUBSTRATE_BUDGET_<CLASS>_BREAKER` | `SUBSTRATE_BUDGET_` | 3 |
 | `SUBSTRATE_REHEARSAL_<NAME>` | `SUBSTRATE_REHEARSAL_` | 1 |
 

@@ -333,6 +333,8 @@ export class DeltaRooms {
 		private readonly organization: string,
 		private readonly surfaces: readonly string[],
 		private readonly now: () => number = Date.now,
+		/** Whether a surface has a seat in a task's room; one that does not gets no inbox there and nothing of its is read. */
+		private readonly seated: (graphId: string, surface: string) => boolean = () => true,
 	) {}
 
 	/** Count `graphId` against `surface`'s hourly allowance of task rooms; false when it is over and this task is not already one of them. */
@@ -393,7 +395,7 @@ export class DeltaRooms {
 	private async list(graphId: string, surface: string, source: "inbox" | "room", limit: number): Promise<RoomHistory> {
 		const mine = await this.open(graphId, surface);
 		const inboxes = new Map<string, string>();
-		for (const name of this.surfaces) inboxes.set(await this.inbox(graphId, mine.room, name), name);
+		for (const name of this.surfaces) if (this.seated(graphId, name)) inboxes.set(await this.inbox(graphId, mine.room, name), name);
 		const newest: RoomMessage[] = [];
 		let live = false;
 		let whole = true;

@@ -49,7 +49,7 @@ import { loadBaselineDirectory, type BaselineDirectoryResult } from "./planning/
 import { loadLivenessSettings, type LivenessConfigResult } from "./planning/observer.ts";
 import { DEFAULT_RETAIN_DRAIN_MS, DEFAULT_RETAIN_MAX_ATTEMPTS, DEFAULT_RETAIN_OUTBOX_MAX } from "./retain-outbox.ts";
 import { DEFAULT_DEAD_LETTER_MAX, DEFAULT_EVENT_BUFFER_MAX, DEFAULT_EVENT_BUFFER_MAX_ATTEMPTS } from "./event-buffer.ts";
-import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
+import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isGuestSurface, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
 import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
 import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
@@ -162,6 +162,7 @@ import { type FenceMode, parseFenceMode } from "./lease-fence.ts";
 import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
 import { type DeltaRoomsConfig, parseDeltaRoomsConfig } from "./delta-rooms.ts";
 import { type HuddleMode, parseHuddleMode } from "./huddle.ts";
+import { type GuestTenants, parseGuestTenants } from "./guest-tenants.ts";
 // phase-F2:end
 // phase-F6:begin
 import { type CapabilitySettings, parseCapabilityMode, parseCapabilityRegistry } from "./capability-routing.ts";
@@ -969,6 +970,8 @@ export interface SubstrateConfig {
 	deltaRooms: DeltaRoomsConfig;
 	/** Huddles in Delta rooms. Off by default (`SUBSTRATE_HUDDLE`). */
 	huddle: HuddleMode;
+	/** Guest tenants and the graphs shared with them. Empty by default, which refuses every guest surface. */
+	guests: GuestTenants;
 	// phase-F2:end
 	// phase-F6:begin
 	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
@@ -1636,6 +1639,12 @@ function crewPhaseRequiresOrRefuse(env: Record<string, string | undefined>): Map
 }
 // phase-F34:end
 
+function guestTenantsOrRefuse(env: Record<string, string | undefined>): GuestTenants {
+	const parsed = parseGuestTenants(env);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it (unset refuses every guest)`);
+	return parsed.value;
+}
+
 function memoryScopeOrRefuse(env: Record<string, string | undefined>): MemoryScopeConfig {
 	const parsed = memoryScopeFromEnv(env);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it (unset registry governs nothing)`);
@@ -1933,6 +1942,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F2:begin
 		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
 		deltaRooms: parseDeltaRoomsConfig(env),
+		guests: guestTenantsOrRefuse(env),
 		huddle: parseHuddleMode(env.SUBSTRATE_HUDDLE),
 		// phase-F2:end
 		// phase-F6:begin
@@ -3331,7 +3341,7 @@ export function isOperator(config: SubstrateConfig, authorization: string | null
 	// bridge must not turn that 401 into `force` with no named surface.
 	// `isSwarmSurface(undefined)` is false, which is how that bearer used to pass.
 	if (named === undefined) return config.tokens.size === 0;
-	return !isSwarmSurface(named) && named !== "substrate";
+	return !isSwarmSurface(named) && !isGuestSurface(named) && named !== "substrate";
 }
 
 /**

@@ -134,7 +134,8 @@ import {
 } from "./skills/request.ts";
 import { PROPOSE_BATCH_MAX } from "./skills/propose.ts";
 import { approvalBodyProblem, approvalFailure, toApprovalRequest } from "./skills/registry.ts";
-import { EVENT_KINDS, SURFACES, type Surface } from "./types.ts";
+import { EVENT_KINDS, isGuestSurface, SURFACES, type Surface } from "./types.ts";
+import { guestMcpRefusal, guestRouteRefusal } from "./guest-tenants.ts";
 import { parseClaimsQuery } from "./worktree-claims.ts";
 import { parseWorktreeListQuery, validateWorktreeReport, WORKTREE_REPORT_MAX_BYTES } from "./worktree-registry.ts";
 import { isLocalPeer, livezBody, LoopLagMonitor } from "./watchdog.ts";
@@ -999,7 +1000,7 @@ export function createHttpServer(
 		// to); anyone else falls through to the checks below. It reads the lag
 		// monitor and the process clock and touches no store, plane, cache or audit
 		// chain, so a store outage can never fail it. No agent action is behind it.
-		if (req.method === "GET" && url.pathname === "/livez" && isLocalPeer(req.socket.remoteAddress, req.socket.localAddress)) {
+		if (req.method === "GET" && url.pathname === "/livez" && !isGuestSurface(surface) && isLocalPeer(req.socket.remoteAddress, req.socket.localAddress)) {
 			selfProbe = true;
 			sendJson(res, 200, livezBody(loopLag));
 			return;
@@ -1034,6 +1035,15 @@ export function createHttpServer(
 			if (supersetTool !== undefined && substrate.superset !== null) recordSupersetDenial(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
+		}
+		// The guest chokepoint for REST: every route but /mcp and /healthz, and everything for a guest no tenant holds.
+		// Within /mcp, `handleMcp` judges the messages and `createMcpServer` the tool registry.
+		if (isGuestSurface(surface)) {
+			const refusal = guestRouteRefusal(config.guests, surface, url.pathname);
+			if (refusal !== null) {
+				sendJson(res, 403, refusal);
+				return;
+			}
 		}
 		// Every POST that parses a JSON body answers 415 to any other media type. This runs after the bearer, so a
 		// caller with none still gets its 401, and before admission, so a refused request spends no budget.
@@ -3080,6 +3090,14 @@ async function handleMcp(
 	// any member runs and before the audit, which records actions, not refusals.
 	// One request token alone would let a batch of fifty calls cost one.
 	const calls = toolCallsIn(body);
+	// Refused before admission and the audit, and with a reply that says why: the registry alone would answer "not found".
+	if (isGuestSurface(caller.surface)) {
+		const answer = guestMcpRefusal(body);
+		if (answer !== undefined) {
+			sendLiveRefusal(res, answer);
+			return;
+		}
+	}
 	// Phase 72, default deny: under scoping a tool no declaration names is refused before any member of the batch runs.
 	if (substrate.config.repoScope.enforced) {
 		for (const call of calls) {

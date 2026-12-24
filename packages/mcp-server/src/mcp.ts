@@ -59,7 +59,6 @@ import { redact, redactValue } from "./redact.ts";
 import { UNTRUSTED_DOCS_NOTICE } from "./docs-search.ts";
 import {
 	CORRELATION_ID_PATTERN,
-	GRAPH_ID_PATTERN,
 	ISO_TIMESTAMP_PATTERN,
 	InvalidBindError,
 	InvalidSearchError,
@@ -76,11 +75,14 @@ import {
 	MEMORY_TTLS,
 	NODE_STATES,
 	SURFACES,
+	GRAPH_ID_PATTERN,
+	isGuestSurface,
 	isSwarmSurface,
 	type SwarmSurface,
 	TRUST_LEVELS,
 	type Surface,
 } from "./types.ts";
+import { confineGuestTools } from "./guest-mcp.ts";
 import type { RagMachineSettings } from "./config.ts";
 import { parseWorktreeListQuery, WORKTREE_LIST_DEFAULT_LIMIT, WORKTREE_LIST_MAX_LIMIT, WORKTREE_LIST_STATES } from "./worktree-registry.ts";
 import { LIGHTRAG_CIRCUIT_OPEN, LIGHTRAG_SNIPPET_CAP } from "./planes/lightrag.ts";
@@ -633,10 +635,11 @@ export interface McpCaller {
 export function createMcpServer(substrate: Substrate, caller: McpCaller | Surface | null, context?: { preparedLiveDispatch?: PreparedLiveDispatch | undefined }): McpServer {
 	// A bare surface is still accepted so existing callers and tests keep working;
 	// it means "authenticated as this surface, not an operator".
-	const { surface: callerSurface, isOperator, tokenedSurfaces: bridgeSurfaces } =
+	const { surface: callerSurface, isOperator: claimsOperator, tokenedSurfaces: bridgeSurfaces } =
 		caller === null || typeof caller === "string"
 			? { surface: caller, isOperator: false, tokenedSurfaces: undefined }
 			: caller;
+	const isOperator = claimsOperator && !isGuestSurface(callerSurface);
 
 	/** Bridge restrictions. Absent on a bare local run, which keeps today's defaults. */
 	function bridgeBlock(kind: "emit" | "claim" | "handoff", named: Surface | null): string | null {
@@ -5687,5 +5690,6 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 	);
 
+	if (isGuestSurface(callerSurface)) confineGuestTools(server, substrate, substrate.config.guests, callerSurface);
 	return server;
 }

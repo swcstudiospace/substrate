@@ -61,15 +61,15 @@ export function parseSurfaces(text: string): string[] | null {
 	const block = text.match(/(?<![A-Z_])SURFACES\s*=\s*\[(.*?)\]/s);
 	if (!block || block[1] === undefined) return null;
 	const body = block[1];
-	const swarm = text.match(/SWARM_SURFACES\s*=\s*\[(.*?)\]/s);
-	const swarmSurfaces: string[] = [];
-	if (swarm && swarm[1] !== undefined) {
-		for (const match of swarm[1].matchAll(/"([^"]+)"/g)) swarmSurfaces.push(match[1] as string);
-	}
+	/** The string members of one spread block, or none when the text has no such block. */
+	const members = (name: string): string[] => {
+		const found = text.match(new RegExp(`${name}\\s*=\\s*\\[(.*?)\\]`, "s"))?.[1] ?? "";
+		return [...found.matchAll(/"([^"]+)"/g)].map((match) => match[1] as string);
+	};
 	const surfaces: string[] = [];
-	for (const match of body.matchAll(/\.\.\.\s*SWARM_SURFACES|"([^"]+)"/g)) {
-		if (match[0].startsWith("...")) surfaces.push(...swarmSurfaces);
-		else if (match[1] !== undefined) surfaces.push(match[1]);
+	for (const match of body.matchAll(/\.\.\.\s*(SWARM_SURFACES|GUEST_SURFACES)|"([^"]+)"/g)) {
+		if (match[1] !== undefined) surfaces.push(...members(match[1]));
+		else if (match[2] !== undefined) surfaces.push(match[2]);
 	}
 	return surfaces;
 }
@@ -119,20 +119,23 @@ export const REVIEWED_SURFACE_ADDITIONS = [
 	"duet",
 ] as const;
 
+/** The reviewed guest seats (docs/guest-tenants.md): the only surfaces after `substrate`. */
+export const REVIEWED_SURFACE_TAIL: readonly string[] = Array.from({ length: 16 }, (_, at) => `guest-${String(at + 1).padStart(2, "0")}`);
+
 /**
  * Diff of baseline surfaces against current surfaces. The only accepted
  * changes are the reviewed additions — `zcode` (the first reviewed entry)
  * right after `rivet-agentos` (appended when the baseline lacks that anchor),
  * the remaining reviewed additions in order after the baseline — and the reviewed
- * host-job surface `substrate` last: empty when current equals baseline plus
- * those, otherwise one line per difference.
+ * host-job surface `substrate`, then the guest seats: empty when current equals
+ * baseline plus those, otherwise one line per difference.
  */
 export function diffSurfaces(baseline: readonly string[], current: readonly string[], reviewed: readonly string[] = REVIEWED_SURFACE_ADDITIONS): string[] {
 	const [anchored, ...appended] = reviewed;
 	const at = baseline.indexOf("rivet-agentos");
 	const head = [...baseline];
 	if (anchored !== undefined) head.splice(at < 0 ? head.length : at + 1, 0, anchored);
-	const expected = [...head, ...appended, "substrate"];
+	const expected = [...head, ...appended, "substrate", ...REVIEWED_SURFACE_TAIL];
 	const lines: string[] = [];
 	const width = Math.max(expected.length, current.length);
 	for (let i = 0; i < width; i++) {

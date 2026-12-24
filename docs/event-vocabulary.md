@@ -17,7 +17,8 @@ These apply to every source:
 - **Closed vocabulary, both enums.** No kind is added; the only surfaces added since v1.2
   are `zcode` (reviewed agent surface after `rivet-agentos`, v1.10 phase 87),
   `duet` (reviewed agent surface after the swarm block),
-  `substrate` (host jobs, operator decision 2026-10-08) and the 15 reviewed swarm
+  `substrate` (host jobs, operator decision 2026-10-08), the guest seats `guest-01` …
+  `guest-16` after it (see [guest-tenants.md](guest-tenants.md)) and the 15 reviewed swarm
   surfaces `swarm-a16-cloud` … `swarm-a30-custody` (`REVIEWED_SURFACE_ADDITIONS` in
   `scripts/phase-close-check.ts`). `normalizeEvent`
   keeps refusing anything else. A source with no fitting surface is not

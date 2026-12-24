@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BASELINE, diffKinds, diffSurfaces, LOCK_TESTS, missingFiles, parseEventKinds, parseSurfaces, REVIEWED_SURFACE_ADDITIONS } from "./phase-close-check.ts";
+import { BASELINE, diffKinds, diffSurfaces, LOCK_TESTS, missingFiles, parseEventKinds, parseSurfaces, REVIEWED_SURFACE_ADDITIONS, REVIEWED_SURFACE_TAIL } from "./phase-close-check.ts";
 
 const FIXTURE = `export const SWARM_SURFACES = [
 	"swarm-a01-orch",
@@ -68,6 +68,11 @@ describe("parseSurfaces", () => {
 		expect(parseSurfaces("export const X = 1;\n")).toBeNull();
 	});
 
+	test("expands the guest spread after substrate", () => {
+		const fixture = `export const GUEST_SURFACES = [\n\t"guest-01",\n] as const;\n${FIXTURE.replace(`"substrate",`, `"substrate",\n\t...GUEST_SURFACES,`)}`;
+		expect(parseSurfaces(fixture)).toEqual(["claude-code", "cursor", "swarm-a01-orch", "swarm-a15-doc", "substrate", "guest-01"]);
+	});
+
 	test("expands a spread with whitespace after the dots", () => {
 		const fixture = FIXTURE.replace("...SWARM_SURFACES", "... SWARM_SURFACES");
 		expect(parseSurfaces(fixture)).toEqual(["claude-code", "cursor", "swarm-a01-orch", "swarm-a15-doc", "substrate"]);
@@ -95,7 +100,7 @@ describe("diffKinds", () => {
 
 describe("diffSurfaces", () => {
 	test("empty when current equals baseline plus substrate", () => {
-		expect(diffSurfaces(["claude-code", "cursor"], ["claude-code", "cursor", "substrate"], [])).toEqual([]);
+		expect(diffSurfaces(["claude-code", "cursor"], ["claude-code", "cursor", "substrate", ...REVIEWED_SURFACE_TAIL], [])).toEqual([]);
 	});
 
 	test("removing substrate is a surfaces diff", () => {
@@ -112,17 +117,17 @@ describe("diffSurfaces", () => {
 	});
 
 	test("the reviewed swarm additions, in order and before substrate, are accepted by default", () => {
-		expect(diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "substrate"])).toEqual([]);
+		expect(diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "substrate", ...REVIEWED_SURFACE_TAIL])).toEqual([]);
 	});
 
 	test("a reviewed addition left out is a surfaces diff at its own index", () => {
-		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate"]);
+		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate", ...REVIEWED_SURFACE_TAIL]);
 		expect(lines.length).toBeGreaterThan(0);
 		expect(lines.join("\n")).toContain("surfaces[1]");
 	});
 
 	test("an unreviewed surface beside the reviewed additions is a surfaces diff", () => {
-		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "swarm-a31-extra", "substrate"]);
+		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "swarm-a31-extra", "substrate", ...REVIEWED_SURFACE_TAIL]);
 		expect(lines.join("\n")).toContain(`surfaces[${REVIEWED_SURFACE_ADDITIONS.length + 1}]`);
 	});
 
@@ -130,7 +135,7 @@ describe("diffSurfaces", () => {
 		expect(
 			diffSurfaces(
 				["rivet-agentos", "swarm-a01-orch"],
-				["rivet-agentos", "zcode", "swarm-a01-orch", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate"],
+				["rivet-agentos", "zcode", "swarm-a01-orch", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate", ...REVIEWED_SURFACE_TAIL],
 			),
 		).toEqual([]);
 	});
