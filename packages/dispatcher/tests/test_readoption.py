@@ -406,6 +406,18 @@ def test_a_host_unreachable_launch_keeps_its_pending_record_for_readoption(tmp_p
     assert registry_for(state, world, lines).active_issue_ids() == {"i-1"}
 
 
+def test_a_hermes_launch_raising_a_generic_exception_leaves_no_record(tmp_path, env_file):
+    state, world, lines = tmp_path / "state", HostWorld(), []
+    registry = registry_for(state, world, lines)
+
+    def broken(candidate, found):
+        raise RuntimeError("post-spawn boom")
+
+    run_tick(FakeLinear([cand()]), FakeMcp(), env_file=env_file, registry=registry, launch_fn=broken)
+    assert registry.active_issue_ids() == set()
+    assert registry_for(state, world, lines).active_issue_ids() == set()
+
+
 def test_vm_oserror_launch_leaves_no_pending_record(tmp_path, env_file):
     state, world, lines = tmp_path / "state", HostWorld(), []
     linear = FakeLinear([cand(identifier="SWC-9", surface="claude-code")])
