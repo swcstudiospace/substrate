@@ -538,7 +538,7 @@ All four are reserved (`RESERVED_NOTE_ACTIONS`): only the service writes them fo
 
 All four are reserved. They are service notes on the chain `huddle:<graph_id>` and hold no words. See [delta-rooms.md](delta-rooms.md#huddles).
 
-- `huddle.opened` (kind `note`): `huddle_id`, `graph_id`, `opened_by`, `participants`, `opened_at`, `deadline_at`, `max_turns`.
+- `huddle.opened` (kind `note`): `huddle_id`, `graph_id`, `opened_by`, `participants`, `opened_at`, `deadline_at`, `max_turns`, `room_thread` (the room's Delta thread id; absent when Delta could not say).
 - `huddle.turn` (kind `note`): `huddle_id`, `turn`, `by`.
 - `huddle.held` (kind `note`): `huddle_id`, `reason` (`deadline` or `turn-limit`).
 - `huddle.closed` (kind `note`): `huddle_id`, `closed_by`, `closed_at`.
