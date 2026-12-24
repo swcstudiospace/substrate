@@ -194,10 +194,10 @@ type Rec = Record<string, unknown>;
 
 const isRec = (value: unknown): value is Rec => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** `text` as a JSON object, else undefined. */
+/** `text` as a JSON object, else undefined. A leading BOM (some MCP servers emit one) is not JSON, so it is dropped first. */
 function jsonObject(text: string): Rec | undefined {
 	try {
-		const value: unknown = JSON.parse(text);
+		const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
 		return isRec(value) ? value : undefined;
 	} catch {
 		return undefined;
@@ -548,9 +548,11 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		const plainBody = jsonObject(text);
 		const candidates = plainBody === undefined ? sseCandidates : [...sseCandidates, plainBody];
 		// Prefer the envelope echoing our id (numeric 1 or string "1"); otherwise a sole response-shaped
-		// candidate (result/error, no method) is the only reply this stream can be.
+		// candidate (result/error, no method) is the only reply this stream can be. A candidate carrying a
+		// `method` is a server-to-client request (e.g. ping), never our reply, even when it echoes id 1 or
+		// bears a result-shaped sibling: only a response-shaped candidate may be selected by id.
 		const isResponse = (c: Rec): boolean => c.method === undefined && (isRec(c.result) || isRec(c.error));
-		const envelope = candidates.find((c) => c.id === 1 || c.id === "1") ?? (candidates.filter(isResponse).length === 1 ? candidates.find(isResponse) : undefined);
+		const envelope = candidates.find((c) => (c.id === 1 || c.id === "1") && isResponse(c)) ?? (candidates.filter(isResponse).length === 1 ? candidates.find(isResponse) : undefined);
 		if (envelope === undefined) {
 			if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
 			return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);

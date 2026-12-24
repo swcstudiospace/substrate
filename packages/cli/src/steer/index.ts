@@ -428,7 +428,7 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			const sentTo = result.value.to_session_id;
 			const receipt = result.value.receipt;
 			if (parsed.sub === "message" && (typeof sentDirective !== "string" || !DIRECTIVE_ID_PATTERN.test(sentDirective) || typeof sentTo !== "string" || !LIVE_SESSION_ID_PATTERN.test(sentTo) || sentTo !== flag(parsed, "to"))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid directive_id and to_session_id" });
-			if (parsed.sub === "receipts" && (typeof receipt !== "object" || receipt === null || Array.isArray(receipt) || ("directive_id" in receipt && receipt.directive_id !== directiveId))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
+			if (parsed.sub === "receipts" && (typeof receipt !== "object" || receipt === null || Array.isArray(receipt) || receipt.directive_id !== directiveId)) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
 			if (parsed.sub === "mark-read" && result.value.directive_id !== directiveId) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without the requested directive_id" });
 			if (json) jsonLine(result.value);
 			else if (parsed.sub === "message") deps.out(`sent ${plain(sentDirective as string, 128)} to ${plain(sentTo as string, 128)}\n`);

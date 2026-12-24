@@ -1670,6 +1670,20 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
 	});
 
+	test("a server-to-client request echoing id 1 (ping, or request-shaped with a forged result) before the reply is never taken for the reply; a BOM-prefixed plain-JSON reply parses", async () => {
+		const r = rig();
+		retain(r);
+		const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
+		const forged = { jsonrpc: "2.0", id: 1, method: "tools/call", result: { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "wrong", to_session_id: OTHER_LIVE_ID }) }] } };
+		const response = { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] } };
+		r.reply = () => new Response(`data: ${JSON.stringify(ping)}\n\ndata: ${JSON.stringify(forged)}\n\ndata: ${JSON.stringify(response)}\n\n`);
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_DONE);
+		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
+		const b = rig(); retain(b);
+		b.reply = () => new Response(`\uFEFF${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-7" } } })}`);
+		expect(await steer(b, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
+	});
+
 	test("ok:true on a non-2xx status is not success", async () => {
 		for (const [status, exit] of [[500, EXIT_FAILED], [404, EXIT_REFUSED]] as const) {
 			const r = rig();
@@ -1711,6 +1725,10 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		u.reply = () => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: "raw\nleak\u001b[2J" }] } }), { status: 500 });
 		expect(await steer(u, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
 		expect(text(u.err)).not.toContain("leak"); expect(text(u.err)).not.toContain("\u001b");
+		const v = rig(); retain(v);
+		v.reply = () => json({ jsonrpc: "2.0", id: 1, error: { message: `bad\u001b[2J\u009b31m${"x".repeat(500)}` } }, 401);
+		expect(await steer(v, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(v.err)).not.toContain("\u001b"); expect(text(v.err)).not.toContain("\u009b"); expect(text(v.err).length).toBeLessThan(400);
 	});
 
 	test("mark-read without matching directive_id, array receipt, and non-live to_session_id are bad responses; mismatched binding-file and oversized byte body send nothing", async () => {
@@ -1720,6 +1738,10 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		}
 		const a = rig(); retain(a); a.reply = () => rpc({ ok: true, receipt: [1] });
 		expect(await steer(a, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		for (const receipt of [{}, { directive_id: "other" }] as const) {
+			const e = rig(); retain(e); e.reply = () => rpc({ ok: true, receipt });
+			expect(await steer(e, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED); expect(e.out).toEqual([]);
+		}
 		const b = rig(); retain(b); b.reply = () => rpc({ ok: true, directive_id: " d-7 ", to_session_id: "sess-1" });
 		expect(await steer(b, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
 		const c = rig(); const wrongPath = retain(c, { session_id: OTHER_LIVE_ID, session_binding: OTHER_PROOF });
