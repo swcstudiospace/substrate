@@ -22,7 +22,7 @@ progress:
 
 ## Milestone v1.19 XFD audit (2026-12-23)
 
-- Phases 129–138 are implemented on `main` (merged by the 2026-12-23 merge train; `#475` restored the build). Verified 2026-12-24: 64 features satisfied, 21 gaps, 15 parked. Audit: `v1.19-MILESTONE-AUDIT.md`, status `gaps_found`; six phases not deployed. Not completed.
+- Phases 129–138 are implemented on `main` (merged by the 2026-12-23 merge train; `#475` restored the build). Verified 2026-12-24: 61 features satisfied, 21 gaps, 18 parked. Audit: `v1.19-MILESTONE-AUDIT.md`, status `gaps_found`; six phases not deployed. Not completed.
 - Outside phases: Graph Phase Continuum (ADR 0028, `#471`), Solana devnet anchoring repaired (`#472`).
 - Next, owner: deploy `release-20261223-8b7512e3`; answer the open HITL items.
 
