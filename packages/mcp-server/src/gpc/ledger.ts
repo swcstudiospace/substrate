@@ -1,8 +1,9 @@
 /**
  * The continuum ledger in Databend (ADR 0028: a required record, not a derived copy). One row per kernel edge, appended
- * once: a row's id is its transition's key and step, and `UNIQUE KEY (id)` makes the store itself enforce that — a
- * replay or a second publisher racing the SELECT below adds nothing (its INSERT is refused and the retry settles
- * through the SELECT). Rows are never updated or deleted, and the warehouse pruner does not know this table.
+ * once: a row's id is its transition's key and step. The deployed Databend (v1.2.881) has no UNIQUE KEY table
+ * option — its parser rejects the clause — so known-ness is enforced by the SELECT in `append` below: a replay
+ * or a second publisher racing it adds nothing it cannot settle through that SELECT on a retry. Rows are never
+ * updated or deleted, and the warehouse pruner does not know this table.
  */
 import type { DatabendClient } from "../planes/databend.ts";
 import { escapeDatabendString } from "../planes/databend.ts";
@@ -44,7 +45,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		if (ready) return { ok: true, value: undefined };
 		for (const sql of [
 			`CREATE DATABASE IF NOT EXISTS ${db}`,
-			`CREATE TABLE IF NOT EXISTS ${table} (id STRING NOT NULL, graph_id STRING NOT NULL, node_id STRING NOT NULL, node_seq BIGINT NOT NULL, event STRING NOT NULL, from_state STRING NOT NULL, to_state STRING NOT NULL, origin STRING NULL, evidence_ref STRING NULL, at STRING NOT NULL, source_key STRING NOT NULL, recorded_at TIMESTAMP NOT NULL, seq BIGINT NOT NULL, UNIQUE KEY (id)) ENGINE = Fuse`,
+			`CREATE TABLE IF NOT EXISTS ${table} (id STRING NOT NULL, graph_id STRING NOT NULL, node_id STRING NOT NULL, node_seq BIGINT NOT NULL, event STRING NOT NULL, from_state STRING NOT NULL, to_state STRING NOT NULL, origin STRING NULL, evidence_ref STRING NULL, at STRING NOT NULL, source_key STRING NOT NULL, recorded_at TIMESTAMP NOT NULL, seq BIGINT NOT NULL) ENGINE = Fuse`,
 			// Existing tables predate seq: add it (best effort — a store that refuses the alter keeps working, heads then fall back to at/key there).
 			`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS seq BIGINT DEFAULT 0`,
 		]) {
@@ -60,7 +61,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			if (records.length === 0) return { ok: true, value: [] };
 			const prepared = await ensure();
 			if (!prepared.ok) return prepared;
-			// UNIQUE KEY is on id alone, across graphs: known-ness is by id (with its graph), never filtered by this
+			// Known-ness is by id alone, across graphs, never filtered by this
 			// call's graphs — an id stored under another graph is a collision for this graph, not a settled replay.
 			const selectKnown = () => run(`SELECT id, graph_id FROM ${table} WHERE id IN (${records.map((record) => literal(record.id)).join(", ")})`);
 			const stored = await selectKnown();
@@ -83,7 +84,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			const tuples = fresh.map((r) => `(${[r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at, r.seq ?? 0].map(literal).join(", ")})`);
 			const written = await run(`INSERT INTO ${table} (${COLUMNS.join(", ")}) VALUES ${tuples.join(", ")}`);
 			if (written.ok) return { ok: true, value: fresh.map((record) => record.id) };
-			// A peer publisher won the race and the unique key refused ours: settled only if every fresh id is now
+			// A peer publisher won the race and this INSERT was refused: settled only if every fresh id is now
 			// stored under this record's own graph.
 			const raced = await selectKnown();
 			if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: true, value: [] };
@@ -98,7 +99,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// tail row keeps its old node_seq while inserted records carry fresh ones — (at, node_seq, id) then favours
 			// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
 			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
-			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, seq, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
+			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(seq, at, source_key, id)) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			if (!rows.ok) return rows;
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},
