@@ -75,6 +75,8 @@ function harness(opts: {
 	reclaimRefusedFor?: string;
 	/** graphComplete answers refused. */
 	completeRefused?: boolean;
+	/** graphComplete answers completed but the node never reads completed (F-1). */
+	completeLeavesUncompleted?: boolean;
 	/** When given, log lines accumulate here for value-scan assertions. */
 	logs?: string[];
 	/** Approval deadline override (default 900 s); plant short values, never wall-clock sleeps. */
@@ -166,7 +168,9 @@ function harness(opts: {
 			},
 			graphComplete: async (...args) => {
 				record("graphComplete", ...args);
-				return opts.completeRefused ? { completed: false, reason: "stale-lease" } : { completed: true };
+				if (opts.completeRefused) return { completed: false, reason: "stale-lease" };
+				if (!opts.completeLeavesUncompleted && node) node.state = "completed";
+				return { completed: true };
 			},
 			graphRelease: async (...args) => {
 				record("graphRelease", ...args);
@@ -734,6 +738,78 @@ describe("TaskService phases and repropose", () => {
 		expect((await h.service.repropose(GID, NID)).status).toBe(409);
 	});
 
+	test("a gated task that completes lands via active, with one landed transition", async () => {
+		const h = harness({ graphNode: { claimed_by: null, claim_session: null, state: "completed" } });
+		await h.service.openTask(openBody());
+		h.service.recordApproval(GID, NID, "req-1", "Bash");
+		expect(h.store.get(GID, NID)?.phase).toBe("gated");
+		await h.settlePrompt("end_turn");
+		await h.service.flushTransitions(GID, NID);
+		expect(h.store.get(GID, NID)?.phase).toBe("landed");
+		expect(edges(h)).toContain("human_needed->executing");
+		expect(edges(h).filter((e) => e.endsWith("->passed"))).toEqual(["executing->passed"]);
+	});
+
+	test("terminate holds the task once the cancelled turn settles", async () => {
+		const h = harness();
+		await h.service.openTask(openBody());
+		expect(await h.service.terminate(GID, NID)).toBe(true);
+		await h.settlePrompt("cancelled");
+		expect(h.store.get(GID, NID)).toMatchObject({ phase: "held", hold_reason: "turn stopped: cancelled", exit_code: 1 });
+	});
+
+	test("kill holds the task with a hold_reason", async () => {
+		const h = harness();
+		await h.service.openTask(openBody());
+		await h.service.kill(GID, NID);
+		await h.settlePrompt("cancelled");
+		expect(h.store.get(GID, NID)).toMatchObject({ phase: "held", hold_reason: "killed" });
+	});
+
+	test("complete does not land when the node never reads completed", async () => {
+		const h = harness({ completeLeavesUncompleted: true });
+		await h.service.openTask(openBody());
+		const reply = await h.service.complete(GID, NID, { summary: "work", tests_pass: true });
+		expect(reply.completed).toBe(false);
+		expect(h.store.get(GID, NID)?.landed_evidence).toBeNull();
+		expect(h.store.get(GID, NID)?.phase).not.toBe("landed");
+		await h.settlePrompt("end_turn");
+	});
+
+	test("concurrent repropose calls launch once: one 202, one 409", async () => {
+		const h = harness();
+		await h.service.openTask(openBody());
+		await h.failPrompt(new Error("adapter exited"));
+		const results = await Promise.all([h.service.repropose(GID, NID), h.service.repropose(GID, NID)]);
+		expect(results.map((r) => r.status).sort()).toEqual([202, 409]);
+		expect(h.prompts).toHaveLength(2);
+		await h.settlePrompt("end_turn");
+	});
+
+	test("a landed receipt that fails to store is retried under the same idempotency key, with no duplicate transition", async () => {
+		const h = harness({ graphNode: { claimed_by: null, claim_session: null, state: "completed" }, emits: [{ stored: false, error: "ledger down" }] });
+		await h.service.openTask(openBody());
+		await h.settlePrompt("end_turn");
+		await h.service.flushTransitions(GID, NID);
+		await h.service.flushTransitions(GID, NID);
+		const receipts = h.named("events_emit").map((c) => (c.args[0] as { payload: { action: string; idempotency_key?: string } }).payload).filter((p) => p.action === "host.task.landed");
+		expect(receipts.length).toBeGreaterThan(0);
+		expect(new Set(receipts.map((r) => r.idempotency_key)).size).toBe(1);
+		expect(transitions(h).filter((t) => t.to_state === "passed")).toHaveLength(1);
+		expect(h.store.get(GID, NID)?.outbox).toEqual([]);
+	});
+
+	test("a repropose failing after the new record saves releases the new claim and stays held", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const h = harness({ store, modelRouteThrowsAfterSave: GID });
+		expect((await h.service.repropose(GID, NID)).status).toBe(502);
+		expect(h.named("sessions.prompt")).toHaveLength(0);
+		expect(h.named("graphRelease")).toHaveLength(1);
+		expect(store.get(GID, NID)).toMatchObject({ phase: "held", attempt: 2, released: true, turn_in_flight: false });
+		expect(store.get(GID, NID)?.hold_reason).toContain("launch failed");
+	});
+
 	test("a repropose that fails before prompting releases its new claim and leaves the task held", async () => {
 		const store = new MemoryTaskStore();
 		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
@@ -819,6 +895,16 @@ describe("TaskService.resumeInterrupted", () => {
 		}
 		// Released while its turn was in flight: nothing will ever settle it, so it is held.
 		expect(store.get("ut-rel-22222222", NID)).toMatchObject({ phase: "held", exit_code: 1, stale_approvals: 1 });
+	});
+
+	test("an attempt one below the resume limit still resumes to the limit", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ resumes: MAX_RESUMES - 1 }));
+		const h = harness({ store });
+		expect(await h.service.resumeInterrupted()).toBe(1);
+		expect(h.prompts.map((p) => p.idempotencyKey)).toEqual([`${GID}:${NID}:resume:${MAX_RESUMES}`]);
+		expect(store.get(GID, NID)?.resumes).toBe(MAX_RESUMES);
+		await h.settlePrompt("end_turn");
 	});
 
 	test("an attempt at the resume limit is held and released, with no further prompt", async () => {

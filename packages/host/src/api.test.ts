@@ -176,6 +176,11 @@ describe("substrate-host API", () => {
 		expect((await post(`/tasks/${GID}/n9/repropose`)).status).toBe(404);
 	});
 
+	test("GET with a verb is 404, never the task status", async () => {
+		expect((await get(`/tasks/${GID}/${NID}/repropose`)).status).toBe(404);
+		expect((await get(`/tasks/${GID}/${NID}/terminate`)).status).toBe(404);
+	});
+
 	test("unknown routes are 404", async () => {
 		expect((await get("/nope")).status).toBe(404);
 		expect((await post(`/tasks/${GID}/${NID}/pause`)).status).toBe(404);

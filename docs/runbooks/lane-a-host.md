@@ -108,6 +108,7 @@ Logs report presence only (`lease persisted …: yes`, `heartbeat ok/refused`) �
 3. Boot runs `resumeInterrupted()` once: per interrupted task (`turn_in_flight`, still claimed, not finished) — re-establish the model route, heartbeat-or-reclaim the persisted lease, then send exactly one continuation keyed `<gid>:<nid>:resume:<n>`.
 4. A task whose route and heartbeat both fail is marked failed on its own; the others still resume. Stale approvals move to `stale_approvals`.
 5. One attempt gets at most 3 continuations. At the limit the task is held and released, and no prompt is sent.
+6. A second boot without new work sends zero new prompts (no replay).
 
 ## Held tasks and repropose
 
@@ -120,10 +121,9 @@ curl -s -X POST -H "Authorization: Bearer $SUBSTRATE_HOST_API_TOKEN" -H 'content
   http://127.0.0.1:7411/tasks/<graph_id>/<node_id>/repropose
 ```
 
-It answers 202 when the new attempt is prompted, 404 for an unknown task, 409 when the task is not held or its node is already completed, and 502 when the launch fails.
+It answers 202 when the new attempt is prompted, 404 for an unknown task, 409 when the task is not held, its node is already completed, a repropose is already running, or the claim is refused, 400 when the graph is not registered or has no such node, and 502 when the launch fails after the claim.
 
 Phase changes are recorded as `loop.transition` events. One the ledger does not accept stays in the record's `outbox` and is sent again on the next change or restart.
-5. A second boot without new work sends zero new prompts (no replay).
 
 ## Restarts
 
