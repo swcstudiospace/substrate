@@ -404,16 +404,3 @@ def test_a_host_unreachable_launch_keeps_its_pending_record_for_readoption(tmp_p
     run_tick(linear, ReapMcp(default=dict(FOUND)), env_file=env_file, registry=reg, launch_fn=unreachable)
     assert reg.active_issue_ids() == {"i-1"}
     assert registry_for(state, world, lines).active_issue_ids() == {"i-1"}
-
-
-def test_vm_oserror_launch_leaves_no_pending_record(tmp_path, env_file):
-    state, world, lines = tmp_path / "state", HostWorld(), []
-    linear = FakeLinear([cand(identifier="SWC-9", surface="claude-code")])
-    reg = registry_for(state, world, lines)
-
-    def broken(candidate, found):
-        raise OSError("connect failed before POST")
-
-    run_tick(linear, ReapMcp(default=dict(FOUND)), env_file=env_file, registry=reg, launch_fn=broken)
-    assert reg.active_issue_ids() == set()
-    assert registry_for(state, world, lines).active_issue_ids() == set()

@@ -18,7 +18,6 @@ launch; the packet, not the prompt, is the replayable record of what was dispatc
 
 from __future__ import annotations
 
-import hashlib
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -213,17 +212,6 @@ def emit_transition(
         )
 
 
-def _transition_key(graph_id: str, node_id: str, seq: int) -> str:
-    """Dedupe key for one graph/node/seq slot, without to_state: racing hold/resume emitters
-    that read the same ledger seq collide on the same key and collapse to one stored event,
-    instead of storing two conflicting transitions under one seq. Long ids are hashed, not
-    truncated, so distinct graphs/nodes sharing a suffix cannot collide."""
-    raw = f"dispatch:{graph_id}:{node_id}:{seq}"
-    if len(raw) <= 128:
-        return raw
-    return f"dispatch:{hashlib.sha256(raw.encode()).hexdigest()}:{seq}"
-
-
 def _emit_transition_locked(
     mcp: Any, *, graph_id: str, node_id: str, identifier: str, held: bool, reason: str, log: Log
 ) -> None:
@@ -292,7 +280,7 @@ def _emit_transition_locked(
                 "correlation_id": f"dispatch:{graph_id}:{node_id}",
                 "actor": "substrate-dispatcher",
                 "evidence_refs": [],
-                "idempotency_key": _transition_key(graph_id, node_id, last_seq + 1),
+                "idempotency_key": f"dispatch:{graph_id}:{node_id}:{last_seq + 1}:{to_state}"[-128:],
                 "wall_ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                 "seq": last_seq + 1,
                 "schema_version": "1",
@@ -640,12 +628,11 @@ def _launch_recorded(
         if not refused.may_be_open:
             registry.forget_launch(candidate.issue_id)
         raise
-    except OSError as exc:
-        # Spawn/connect failure before the host may have accepted a task: no process or VM
-        # task was started, so the record goes and the next tick retries. HostClient reports
-        # a may-have-accepted task as HostRefused(may_be_open=True), handled above, so only
-        # an OSError explicitly marked may_be_open keeps its record for readopt().
-        if not getattr(exc, "may_be_open", False):
+    except OSError:
+        # Spawn-level failure (missing binary, permission denied): no process started.
+        # Other exceptions may follow a successful spawn (post-spawn bookkeeping), so the
+        # record stays and hold_orphans/readopt resolve it instead of relaunching blindly.
+        if candidate.surface != sessions.VM_SURFACE:
             registry.forget_launch(candidate.issue_id)
         raise
     except Exception:
