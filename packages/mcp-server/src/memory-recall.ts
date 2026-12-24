@@ -139,7 +139,8 @@ export interface RecallDeps {
 	topology?: {
 		mode: "shadow" | "enforce";
 		neighbours: (from: readonly string[]) => Promise<BankNeighbourRow[]>;
-		onShadow?: (wouldAdd: number) => void;
+		/** Told how many banks enforce would have added, or null when the edges were not read. */
+		onShadow?: (wouldAdd: number | null) => void;
 	};
 	banks?: string[] | null;
 	fetchImpl?: FetchLike;
@@ -571,12 +572,15 @@ export async function recallMemories(
 		topologyUnread = found === null;
 		for (const neighbour of found ?? []) extras.set(neighbour.bank, neighbour);
 		answered = await recallAcrossBanks(config, [...resolved.banks, ...extras.keys()], query, caller, fetchImpl, Math.max(1, deadline - Date.now()));
-		// A registered bank nothing was retained into yet is empty, not an outage.
+		// A registered bank nothing was retained into yet is empty, not an outage. Any other failure of a linked bank is
+		// reported like a configured bank's: the reply is partial, so it says `degraded` and is not kept.
 		answered = answered.filter((answer) => !(extras.has(answer.bank) && answer.failure?.notFound === true));
 	} else {
+		// Both run together and each is bounded (the fan-out by `budgetMs`, the lookup by half of it), so shadow stays
+		// inside the budget. A lookup that missed its wait ends unheard; `neighboursWithin` catches its rejection.
 		const [read, found] = await Promise.all([recallAcrossBanks(config, resolved.banks, query, caller, fetchImpl, budgetMs), lookup]);
 		answered = read;
-		if (found !== null) topology?.onShadow?.(found.length);
+		topology?.onShadow?.(found === null ? null : found.length);
 	}
 	const checked = deps.forgotten === undefined ? { answers: answered, unchecked: false, timedOut: false } : await withoutForgotten(deps.forgotten, answered, deadline - Date.now());
 	const { answers, unchecked } = checked;

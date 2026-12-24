@@ -28,7 +28,7 @@ import {
 	type SweepStatement,
 } from "./index-sweep.ts";
 import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, type ColumnType } from "./index-archive-spec.ts";
-import type { BankEdgeKind, BankKind, BankNeighbourRow, MemoryBank, MemoryBankEdge } from "./memory-banks.ts";
+import type { BankEdgeKind, BankKind, BankNeighbourRow, BankRefusal, MemoryBank, MemoryBankEdge, MemoryBankLinkWrite } from "./memory-banks.ts";
 import { grantedToCaller, memoryExpiry, memoryGraphId, needsReverification, type GraphLifetime } from "./memory-policy.ts";
 import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
 import {
@@ -1729,7 +1729,7 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	},
  ];
 
-/** `memory_banks.readers` travels as a comma list; a surface name holds no comma. */
+/** `memory_banks.readers` travels as a comma list both ways; a surface name holds no comma, and an empty list is `''`. */
 function splitReaders(value: unknown): string[] {
 	return typeof value === "string" && value !== "" ? value.split(",") : [];
 }
@@ -3720,40 +3720,59 @@ export class IndexStore implements MemoryStore {
 		return rows.map(toMemoryBank);
 	}
 
-	async createMemoryBank(bank: Omit<MemoryBank, "created_at">): Promise<void> {
-		await this.sql`
-			insert into memory_banks (bank, kind, repo, mission, readers, created_by)
-			values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, string_to_array(${bank.readers.join(",")}, ','), ${bank.created_by})
-			on conflict (bank) do nothing`;
+	async writeMemoryBankLink(write: MemoryBankLinkWrite): Promise<BankRefusal | null> {
+		// Every transaction takes bank rows in name order, so two opposite links cannot deadlock.
+		const rollback = new Error("memory bank link refused");
+		let refusal: BankRefusal | null = null;
+		try {
+			await this.sql.begin(async (tx: SQL) => {
+				for (const bank of [...write.create].sort((a, b) => a.bank.localeCompare(b.bank))) {
+					// An insert that meets a concurrent one waits for its commit, so the read below sees the owner.
+					await tx`
+						insert into memory_banks (bank, kind, repo, mission, readers, created_by)
+						values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, string_to_array(${bank.readers.join(",")}, ','), ${bank.created_by})
+						on conflict (bank) do nothing`;
+				}
+				const { edge } = write;
+				const rows = (await tx`
+					select bank, kind, repo, mission, array_to_string(readers, ',') as readers, created_by, created_at
+					from memory_banks where bank in ${tx([edge.from_bank, edge.to_bank])}`) as Array<Record<string, unknown>>;
+				refusal = write.check(new Map(rows.map((row) => [String(row.bank), toMemoryBank(row)])));
+				if (refusal !== null) throw rollback;
+				for (const patch of [...write.updates].sort((a, b) => a.bank.localeCompare(b.bank))) {
+					await tx`
+						update memory_banks set
+							readers = coalesce(string_to_array(${patch.readers?.join(",") ?? null}::text, ','), readers),
+							mission = coalesce(${patch.mission ?? null}::text, mission)
+						where bank = ${patch.bank}`;
+				}
+				await tx`
+					insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by)
+					values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by})
+					on conflict (from_bank, to_bank, kind) do update
+					set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by`;
+			});
+		} catch (cause) {
+			if (cause !== rollback) throw cause;
+		}
+		return refusal;
 	}
 
-	async updateMemoryBank(bank: string, patch: { readers?: string[]; mission?: string }): Promise<void> {
-		await this.sql`
-			update memory_banks set
-				readers = coalesce(string_to_array(${patch.readers?.join(",") ?? null}::text, ','), readers),
-				mission = coalesce(${patch.mission ?? null}::text, mission)
-			where bank = ${bank}`;
-	}
-
-	async upsertMemoryBankEdge(edge: Omit<MemoryBankEdge, "created_at">): Promise<void> {
-		await this.sql`
-			insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by)
-			values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by})
-			on conflict (from_bank, to_bank, kind) do update
-			set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by`;
-	}
-
-	async listMemoryBanks(): Promise<MemoryBank[]> {
+	async listMemoryBanks(reader: string | null, limit: number): Promise<MemoryBank[]> {
 		const rows = (await this.sql`
 			select bank, kind, repo, mission, array_to_string(readers, ',') as readers, created_by, created_at
-			from memory_banks order by bank limit 500`) as Array<Record<string, unknown>>;
+			from memory_banks
+			where ${reader}::text is null or created_by = ${reader}::text or ${reader}::text = any(readers) or '*' = any(readers)
+			order by bank limit ${limit}`) as Array<Record<string, unknown>>;
 		return rows.map(toMemoryBank);
 	}
 
-	async listMemoryBankEdges(): Promise<MemoryBankEdge[]> {
+	async listMemoryBankEdges(among: readonly string[] | null, limit: number): Promise<MemoryBankEdge[]> {
+		if (among !== null && among.length === 0) return [];
+		const within = among === null ? this.sql`` : this.sql`where from_bank in ${this.sql([...among])} and to_bank in ${this.sql([...among])}`;
 		const rows = (await this.sql`
 			select from_bank, to_bank, kind, weight::float8 as weight, evidence_ref, created_by, created_at
-			from memory_bank_edges order by from_bank, to_bank, kind limit 2000`) as Array<Record<string, unknown>>;
+			from memory_bank_edges ${within} order by from_bank, to_bank, kind limit ${limit}`) as Array<Record<string, unknown>>;
 		return rows.map((row) => ({
 			from_bank: String(row.from_bank),
 			to_bank: String(row.to_bank),

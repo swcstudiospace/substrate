@@ -1083,6 +1083,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"The registered banks you own or may read, and the edges among them (an operator sees all). Under " +
 				"HINDSIGHT_BANK_TOPOLOGY=shadow the reply also counts what enforce would have added to recalls. Needs a memory write grant.",
 			inputSchema: {},
+			// A read, gated on the grant linking needs: every known non-guest surface holds it by default, and guests cannot enumerate banks.
 			annotations: { readOnlyHint: true },
 		},
 		async () => {

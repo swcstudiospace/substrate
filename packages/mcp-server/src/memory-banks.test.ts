@@ -9,6 +9,7 @@ import {
 	type BankPolicy,
 	type MemoryBank,
 	type MemoryBankEdge,
+	type MemoryBankLinkWrite,
 	type MemoryBankStore,
 } from "./memory-banks.ts";
 import { recallMemories, type RecallDeps, type RecallReply } from "./memory-recall.ts";
@@ -19,21 +20,31 @@ class Store implements MemoryBankStore {
 	async readMemoryBanks(names: readonly string[]) {
 		return names.flatMap((name) => this.banks.get(name) ?? []);
 	}
-	async createMemoryBank(bank: Omit<MemoryBank, "created_at">) {
-		if (!this.banks.has(bank.bank)) this.banks.set(bank.bank, { ...bank, created_at: "" });
-	}
-	async updateMemoryBank(name: string, patch: { readers?: string[]; mission?: string }) {
-		const bank = this.banks.get(name);
-		if (bank !== undefined) this.banks.set(name, { ...bank, ...patch });
-	}
-	async upsertMemoryBankEdge(edge: Omit<MemoryBankEdge, "created_at">) {
+	/** A registration that lands between `linkBanks` reading the banks and writing them. */
+	concurrent?: MemoryBank;
+	async writeMemoryBankLink(write: MemoryBankLinkWrite) {
+		if (this.concurrent !== undefined) this.banks.set(this.concurrent.bank, this.concurrent);
+		const next = new Map(this.banks);
+		for (const bank of write.create) if (!next.has(bank.bank)) next.set(bank.bank, { ...bank, created_at: "" });
+		const refusal = write.check(next);
+		if (refusal !== null) return refusal;
+		for (const { bank: name, ...patch } of write.updates) {
+			const bank = next.get(name);
+			if (bank !== undefined) next.set(name, { ...bank, ...patch });
+		}
+		for (const [name, bank] of next) this.banks.set(name, bank);
+		const { edge } = write;
 		this.edges.set(`${edge.from_bank} ${edge.to_bank} ${edge.kind}`, { ...edge, created_at: "" });
+		return null;
 	}
-	async listMemoryBanks() {
-		return [...this.banks.values()];
+	async listMemoryBanks(reader: string | null, limit: number) {
+		return [...this.banks.values()]
+			.filter((bank) => reader === null || bank.created_by === reader || bank.readers.includes(reader) || bank.readers.includes("*"))
+			.sort((a, b) => a.bank.localeCompare(b.bank))
+			.slice(0, limit);
 	}
-	async listMemoryBankEdges() {
-		return [...this.edges.values()];
+	async listMemoryBankEdges(among: readonly string[] | null, limit: number) {
+		return [...this.edges.values()].filter((edge) => among === null || (among.includes(edge.from_bank) && among.includes(edge.to_bank))).slice(0, limit);
 	}
 	neighbours = async (from: readonly string[]): Promise<BankNeighbourRow[]> =>
 		[...this.edges.values()].flatMap((edge) => {
@@ -42,7 +53,7 @@ class Store implements MemoryBankStore {
 		});
 }
 
-const POLICY: BankPolicy = { mode: "enforce", grants: [], prefix: "sub-" };
+const POLICY: BankPolicy = { mode: "enforce", grants: [], prefix: "sub-", fanout: [] };
 const OMP = { writer: "omp", isOperator: false };
 const MUSE = { writer: "muse", isOperator: false };
 
@@ -138,13 +149,55 @@ describe("linkBanks", () => {
 		expect(reply).toMatchObject({ ok: false, reason: "repo-not-granted" });
 	});
 
-	test("list shows a non-operator only the banks it owns or may read", async () => {
+	test("losing a first registration refuses the link and writes nothing", async () => {
+		const taken: MemoryBank = { bank: "sub-topic-b", kind: "topic", repo: null, mission: null, readers: ["muse"], created_by: "muse", created_at: "" };
+		const store = new Store();
+		store.concurrent = taken;
+		const reply = await link(store, OMP, { from_bank: "sub-topic-a", to_bank: "sub-topic-b", from_readers: ["*"], to_readers: ["omp"] });
+		expect(reply).toMatchObject({ ok: false, reason: "not-owner" });
+		expect([...store.banks.values()]).toEqual([taken]);
+		expect(store.edges.size).toBe(0);
+	});
+
+	test("only an operator links from, or sets the readers of, a bank every recall reads", async () => {
+		const store = new Store();
+		const policy = { ...POLICY, fanout: ["sub-topic-releases"] };
+		for (const input of [
+			{ from_bank: "sub-topic-releases", to_bank: "sub-omp" },
+			{ from_bank: "sub-omp", to_bank: "sub-topic-releases", to_readers: ["*"] },
+		]) {
+			expect(await linkBanks(store, policy, OMP, { kind: "informs", ...input })).toMatchObject({ ok: false, reason: "not-owner" });
+		}
+		expect(store.banks.size + store.edges.size).toBe(0);
+		const operator = { ...MUSE, isOperator: true };
+		expect((await linkBanks(store, policy, operator, { from_bank: "sub-topic-releases", to_bank: "sub-omp", kind: "informs" })).ok).toBe(true);
+	});
+
+	test("list shows a non-operator only the banks it owns or may read, and the edges between them", async () => {
 		const store = new Store();
 		await link(store, OMP, { from_bank: "sub-omp", to_bank: "sub-topic-private" });
 		await link(store, OMP, { from_bank: "sub-omp", to_bank: "sub-topic-shared", to_readers: ["omp", "muse"] });
 		const seen = await listTopology(store, POLICY, MUSE);
 		expect(seen.ok && seen.banks.map((bank) => bank.bank)).toEqual(["sub-topic-shared"]);
 		expect(seen.ok && seen.edges).toEqual([]);
+		// The linker loses sight of an edge whose target stops listing it.
+		await link(store, MUSE, { from_bank: "sub-muse", to_bank: "sub-omp" });
+		await link(store, OMP, { from_bank: "sub-omp", to_bank: "sub-muse" });
+		const own = await listTopology(store, POLICY, OMP);
+		expect(own.ok && own.edges.map((edge) => edge.to_bank).sort()).toEqual(["sub-topic-private", "sub-topic-shared"]);
+	});
+
+	test("a list cut at its limit says so, and other surfaces' banks do not use the limit up", async () => {
+		const store = new Store();
+		const bank = (name: string, owner: string): MemoryBank => ({ bank: name, kind: "topic", repo: null, mission: null, readers: [owner], created_by: owner, created_at: "" });
+		for (let n = 0; n < 501; n += 1) store.banks.set(`sub-topic-a${n}`, bank(`sub-topic-a${n}`, "omp"));
+		store.banks.set("sub-topic-z", bank("sub-topic-z", "muse"));
+		const muse = await listTopology(store, POLICY, MUSE);
+		expect(muse.ok && muse.banks.map((row) => row.bank)).toEqual(["sub-topic-z"]);
+		expect(muse.ok && muse.truncated).toBeUndefined();
+		const omp = await listTopology(store, POLICY, OMP);
+		expect(omp.ok && omp.banks.length).toBe(500);
+		expect(omp.ok && omp.truncated).toBe(true);
 	});
 });
 
@@ -158,7 +211,7 @@ describe("recall along bank edges", () => {
 	test("shadow leaves the reply as off gives it and counts the banks it would add", async () => {
 		const { store, fake } = await linked();
 		const off = await recall(fake, "omp");
-		const counted: number[] = [];
+		const counted: Array<number | null> = [];
 		const shadow = await recall(fake, "omp", { mode: "shadow", neighbours: store.neighbours, onShadow: (n) => counted.push(n) });
 		expect(banksOf(off)).toEqual(["sub-omp"]);
 		expect(shadow).toEqual(off);
@@ -205,6 +258,31 @@ describe("recall along bank edges", () => {
 			"guest-visitor",
 		);
 		expect(banksOf(reply)).toEqual(["sub-topic-a"]);
+	});
+
+	test("shadow reports edges it could not read", async () => {
+		const counted: Array<number | null> = [];
+		const reply = await recall(fakeWith(["sub-omp"]), "omp", {
+			mode: "shadow",
+			neighbours: async () => {
+				throw new Error("index down");
+			},
+			onShadow: (n) => counted.push(n),
+		});
+		expect(reply.degraded).toBe(false);
+		expect(counted).toEqual([null]);
+	});
+
+	test("a neighbour bank's hit from a repository the caller is not granted is withheld", async () => {
+		const { store } = await linked();
+		const fake = fakeWith(["sub-omp"]);
+		fake.seed("sub-topic-a", [{ id: "h", text: "repo memory", document_id: "h", tags: [], metadata: { repo: "acme/secret" } }]);
+		const reply = await recallMemories(
+			{ config: { url: "http://hindsight.test", apiKey: "k", bankPrefix: "sub-" }, banks: null, fetchImpl: fake.fetch, granted: () => false, topology: { mode: "enforce", neighbours: store.neighbours } },
+			"q",
+			"omp",
+		);
+		expect(banksOf(reply)).toEqual(["sub-omp"]);
 	});
 
 	test("a linked bank Hindsight does not hold yet is not an outage", async () => {

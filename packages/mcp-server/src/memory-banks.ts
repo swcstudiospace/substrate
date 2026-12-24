@@ -6,8 +6,10 @@
  * `from_bank` also reads `to_bank`, one hop only, when the registered `to_bank` lists the caller among its readers.
  *
  * Ownership: a surface bank belongs to its surface, a repo or topic bank to the surface that first registered it (an
- * operator may act for any owner). Only the owner of `from_bank` adds an edge from it, and only a bank's owner sets its
- * readers, so nobody widens what another surface reads or who reads another owner's bank.
+ * operator may act for any owner). A repo or topic bank in the operator's fan-out (`HINDSIGHT_BANKS`) is the operator's
+ * alone, because every recall reads it: squatting its name must not let a surface steer everyone's one-hop reads. Only
+ * the owner of `from_bank` adds an edge from it, and only a bank's owner sets its readers, so nobody widens what another
+ * surface reads or who reads another owner's bank.
  */
 import { allowedForWriter, DEFAULT_GRANTS, type MemoryGrant } from "./memory-policy.ts";
 import { redact } from "./redact.ts";
@@ -24,6 +26,8 @@ export const MAX_NEIGHBOUR_BANKS = 4;
 const MAX_READERS = 64;
 const MAX_MISSION = 500;
 const MAX_EVIDENCE_REF = 300;
+const MAX_LISTED_BANKS = 500;
+const MAX_LISTED_EDGES = 2000;
 /** Surfaces with this prefix never read neighbour banks and never touch the topology. */
 const GUEST_PREFIX = "guest-";
 
@@ -66,15 +70,25 @@ export interface Neighbour {
 	via: { from_bank: string; kind: BankEdgeKind };
 }
 
+/** Everything one link writes. */
+export interface MemoryBankLinkWrite {
+	/** Each is inserted unless a row with its name exists. */
+	create: Array<Omit<MemoryBank, "created_at">>;
+	/** Asked with the stored rows of both ends after the inserts; a refusal rolls everything back. */
+	check: (stored: ReadonlyMap<string, MemoryBank>) => BankRefusal | null;
+	/** The given fields are set; an absent one keeps its value. */
+	updates: Array<{ bank: string; readers?: string[]; mission?: string }>;
+	edge: Omit<MemoryBankEdge, "created_at">;
+}
+
 export interface MemoryBankStore {
 	readMemoryBanks(banks: readonly string[]): Promise<MemoryBank[]>;
-	/** Inserts the bank unless a row with its name exists. */
-	createMemoryBank(bank: Omit<MemoryBank, "created_at">): Promise<void>;
-	/** Sets the given fields; an absent one keeps its value. */
-	updateMemoryBank(bank: string, patch: { readers?: string[]; mission?: string }): Promise<void>;
-	upsertMemoryBankEdge(edge: Omit<MemoryBankEdge, "created_at">): Promise<void>;
-	listMemoryBanks(): Promise<MemoryBank[]>;
-	listMemoryBankEdges(): Promise<MemoryBankEdge[]>;
+	/** All or nothing: the refusal `check` returned, or null once every row is written. */
+	writeMemoryBankLink(write: MemoryBankLinkWrite): Promise<BankRefusal | null>;
+	/** By name, at most `limit`; with a `reader`, only the banks it registered or is listed to read. */
+	listMemoryBanks(reader: string | null, limit: number): Promise<MemoryBank[]>;
+	/** At most `limit`; with `among`, only the edges whose two ends are both in it. */
+	listMemoryBankEdges(among: readonly string[] | null, limit: number): Promise<MemoryBankEdge[]>;
 }
 
 export type ParsedBank = { kind: BankKind; repo: string | null; surface: string | null } | { problem: string };
@@ -83,7 +97,7 @@ const REPO_OWNER = /^[a-z0-9](?:-?[a-z0-9])*$/;
 const REPO_NAME = /^[a-z0-9.-][a-z0-9._-]*$/;
 const TOPIC_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-/** What a bank name names, or why it is not a bank name. */
+/** What a bank name names, or why it is not a bank name. A repo name may hold dots anywhere (`.github`), as on GitHub. */
 export function parseBankName(name: string, prefix: string): ParsedBank {
 	if (name.length > MAX_BANK_NAME) return { problem: `a bank name is at most ${MAX_BANK_NAME} characters` };
 	if (name.startsWith("_") || !name.startsWith(prefix)) return { problem: `a bank name starts with ${prefix}` };
@@ -113,12 +127,15 @@ export function selectNeighbours(
 	surface: string | null,
 	granted?: ((repo: string) => boolean) | undefined,
 ): Neighbour[] {
+	// Guests and unknown surfaces get no neighbour, whatever a bank's readers say.
 	if (surface === null || surface.startsWith(GUEST_PREFIX) || !(SURFACES as readonly string[]).includes(surface)) return [];
 	const readable = rows.filter(
 		(row) =>
 			base.includes(row.from_bank) &&
 			!base.includes(row.to_bank) &&
 			(row.readers.includes(surface) || row.readers.includes("*")) &&
+			// `granted` is absent only when repository scope is off. This gates the bank; each hit of a neighbour bank is
+			// also filtered by its own scope and repository in `recallAcrossBanks`, like any other bank's.
 			(row.repo === null || granted === undefined || granted(row.repo)),
 	);
 	readable.sort((a, b) => b.weight - a.weight || a.to_bank.localeCompare(b.to_bank) || a.from_bank.localeCompare(b.from_bank));
@@ -137,6 +154,8 @@ export interface BankPolicy {
 	mode: BankTopologyMode;
 	grants: readonly MemoryGrant[];
 	prefix: string;
+	/** `HINDSIGHT_BANKS`: the banks every recall reads. */
+	fanout: readonly string[];
 }
 
 export interface BankCaller {
@@ -173,6 +192,7 @@ function gate(policy: BankPolicy, writer: string): BankRefusal | null {
 }
 
 export async function linkBanks(store: MemoryBankStore | null, policy: BankPolicy, caller: BankCaller, input: BankLinkInput): Promise<BankLinkReply> {
+	// An operator overrides ownership, not the grant: a caller with no surface (`unknown`) is refused here.
 	const closed = gate(policy, caller.writer);
 	if (closed !== null) return closed;
 	const from = parseBankName(input.from_bank, policy.prefix);
@@ -181,6 +201,7 @@ export async function linkBanks(store: MemoryBankStore | null, policy: BankPolic
 	if ("problem" in to) return refuse("invalid", `to_bank: ${to.problem}`);
 	if (input.from_bank === input.to_bank) return refuse("invalid", "a bank is not linked to itself");
 	const weight = input.weight ?? 1;
+	// Negated, so that NaN is refused too.
 	if (!(weight >= 0 && weight <= 1)) return refuse("invalid", "weight is between 0 and 1");
 	for (const reader of [...(input.from_readers ?? []), ...(input.to_readers ?? [])]) {
 		if (reader !== "*" && (reader.startsWith(GUEST_PREFIX) || !(SURFACES as readonly string[]).includes(reader))) {
@@ -195,40 +216,23 @@ export async function linkBanks(store: MemoryBankStore | null, policy: BankPolic
 
 	const names = [input.from_bank, input.to_bank];
 	const existing = new Map((await store.readMemoryBanks(names)).map((row) => [row.bank, row]));
-	const owns = (surface: string | null, row: MemoryBank | undefined): boolean =>
-		caller.isOperator || (surface !== null ? surface === caller.writer : row === undefined || row.created_by === caller.writer);
-	if (!owns(from.surface, existing.get(input.from_bank))) return refuse("not-owner", "only the owner of from_bank may link from it");
+	const owns = (name: string, surface: string | null, row: MemoryBank | undefined): boolean => {
+		if (caller.isOperator) return true;
+		if (surface !== null) return surface === caller.writer;
+		return !policy.fanout.includes(name) && (row === undefined || row.created_by === caller.writer);
+	};
+	const notFromOwner = refuse("not-owner", "only the owner of from_bank may link from it");
+	if (!owns(input.from_bank, from.surface, existing.get(input.from_bank))) return notFromOwner;
 	const mission = input.mission === undefined ? undefined : redact(input.mission.trim()).slice(0, MAX_MISSION);
-	const ownsTo = owns(to.surface, existing.get(input.to_bank));
+	const ownsTo = owns(input.to_bank, to.surface, existing.get(input.to_bank));
 	if (!ownsTo && (input.to_readers !== undefined || mission !== undefined)) return refuse("not-owner", "only the owner of to_bank may set its readers or mission");
 
-	const endpoints = [
-		{ name: input.from_bank, parsed: from, readers: input.from_readers, mission: undefined, owned: true },
-		{ name: input.to_bank, parsed: to, readers: input.to_readers, mission, owned: ownsTo },
+	// Another surface's unregistered bank stays unregistered: recall never reads it until its owner names its readers.
+	const owned = [
+		{ name: input.from_bank, parsed: from, readers: input.from_readers, mission: undefined },
+		...(ownsTo ? [{ name: input.to_bank, parsed: to, readers: input.to_readers, mission }] : []),
 	];
-	for (const end of endpoints) {
-		// Another surface's unregistered bank stays unregistered: recall never reads it until its owner names its readers.
-		if (!end.owned) continue;
-		await store.createMemoryBank({
-			bank: end.name,
-			kind: end.parsed.kind,
-			repo: end.parsed.repo,
-			mission: end.mission ?? null,
-			readers: [...new Set(end.readers ?? [end.parsed.surface ?? caller.writer])],
-			created_by: end.parsed.surface ?? caller.writer,
-		});
-	}
-	// Read back before updating: a concurrent first registration may have made another surface the owner.
-	const stored = new Map((await store.readMemoryBanks(names)).map((row) => [row.bank, row]));
-	for (const end of endpoints) {
-		if (!end.owned || (end.readers === undefined && end.mission === undefined)) continue;
-		if (!owns(end.parsed.surface, stored.get(end.name))) return refuse("not-owner", `another surface registered ${end.name} first`);
-		await store.updateMemoryBank(end.name, {
-			...(end.readers === undefined ? {} : { readers: [...new Set(end.readers)] }),
-			...(end.mission === undefined ? {} : { mission: end.mission }),
-		});
-	}
-	if (!owns(from.surface, stored.get(input.from_bank))) return refuse("not-owner", "only the owner of from_bank may link from it");
+	const changed = owned.filter((end) => end.readers !== undefined || end.mission !== undefined);
 	const edge = {
 		from_bank: input.from_bank,
 		to_bank: input.to_bank,
@@ -237,25 +241,46 @@ export async function linkBanks(store: MemoryBankStore | null, policy: BankPolic
 		evidence_ref: input.evidence_ref === undefined ? null : redact(input.evidence_ref.trim()).slice(0, MAX_EVIDENCE_REF),
 		created_by: caller.writer,
 	};
-	await store.upsertMemoryBankEdge(edge);
+	const refused = await store.writeMemoryBankLink({
+		create: owned.map((end) => ({
+			bank: end.name,
+			kind: end.parsed.kind,
+			repo: end.parsed.repo,
+			mission: end.mission ?? null,
+			readers: [...new Set(end.readers ?? [end.parsed.surface ?? caller.writer])],
+			created_by: end.parsed.surface ?? caller.writer,
+		})),
+		// A concurrent first registration may have made another surface the owner since the read above.
+		check: (stored) => {
+			if (!owns(input.from_bank, from.surface, stored.get(input.from_bank))) return notFromOwner;
+			const lost = changed.find((end) => !owns(end.name, end.parsed.surface, stored.get(end.name)));
+			return lost === undefined ? null : refuse("not-owner", `another surface registered ${lost.name} first`);
+		},
+		updates: changed.map((end) => ({
+			bank: end.name,
+			...(end.readers === undefined ? {} : { readers: [...new Set(end.readers)] }),
+			...(end.mission === undefined ? {} : { mission: end.mission }),
+		})),
+		edge,
+	});
+	if (refused !== null) return refused;
 	return { ok: true, edge, banks: await store.readMemoryBanks(names) };
 }
 
-export type BankListReply = { ok: true; banks: MemoryBank[]; edges: MemoryBankEdge[] } | BankRefusal;
+/** `truncated` is set when there were more banks or edges than one reply holds. */
+export type BankListReply = { ok: true; banks: MemoryBank[]; edges: MemoryBankEdge[]; truncated?: true } | BankRefusal;
 
 /** The banks the caller owns or may read, and the edges among them; an operator sees all. */
 export async function listTopology(store: MemoryBankStore | null, policy: BankPolicy, caller: BankCaller): Promise<BankListReply> {
 	const closed = gate(policy, caller.writer);
 	if (closed !== null) return closed;
 	if (store === null) return refuse("store-unavailable", "bank topology needs the index (SUBSTRATE_PG_URL)");
-	const [allBanks, allEdges] = await Promise.all([store.listMemoryBanks(), store.listMemoryBankEdges()]);
-	if (caller.isOperator) return { ok: true, banks: allBanks, edges: allEdges };
-	const banks = allBanks.filter(
-		(row) =>
-			(row.created_by === caller.writer || row.readers.includes(caller.writer) || row.readers.includes("*")) &&
-			(row.repo === null || caller.granted === undefined || caller.granted(row.repo)),
-	);
-	const visible = new Set(banks.map((row) => row.bank));
-	const edges = allEdges.filter((edge) => visible.has(edge.from_bank) && (visible.has(edge.to_bank) || edge.created_by === caller.writer));
-	return { ok: true, banks, edges };
+	// One row past each limit tells a full reply from a cut one.
+	const found = await store.listMemoryBanks(caller.isOperator ? null : caller.writer, MAX_LISTED_BANKS + 1);
+	const banks = found
+		.slice(0, MAX_LISTED_BANKS)
+		.filter((row) => caller.isOperator || row.repo === null || caller.granted === undefined || caller.granted(row.repo));
+	const edges = await store.listMemoryBankEdges(caller.isOperator ? null : banks.map((row) => row.bank), MAX_LISTED_EDGES + 1);
+	const truncated = found.length > MAX_LISTED_BANKS || edges.length > MAX_LISTED_EDGES;
+	return { ok: true, banks, edges: edges.slice(0, MAX_LISTED_EDGES), ...(truncated ? { truncated: true as const } : {}) };
 }

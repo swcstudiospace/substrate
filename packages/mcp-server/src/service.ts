@@ -6902,11 +6902,11 @@ export class Substrate {
 	}
 	// phase-116b:end
 
-	/** What `HINDSIGHT_BANK_TOPOLOGY=shadow` has seen since boot: recalls that looked edges up, and banks they would have added. */
-	private readonly bankShadow = { recalls: 0, would_add: 0 };
+	/** What `HINDSIGHT_BANK_TOPOLOGY=shadow` has seen since boot: recalls that looked edges up, the banks they would have added, and recalls whose edges were not read. */
+	private readonly bankShadow = { recalls: 0, would_add: 0, unread: 0 };
 
 	private bankPolicy(): BankPolicy {
-		return { mode: this.config.bankTopology, grants: this.config.memoryGrants, prefix: hindsightBankPrefixFromEnv() };
+		return { mode: this.config.bankTopology, grants: this.config.memoryGrants, prefix: hindsightBankPrefixFromEnv(), fanout: hindsightBanksFromEnv() ?? [] };
 	}
 
 	/** The topology leg of one recall: nothing while the flag is off or there is no index. */
@@ -6918,6 +6918,10 @@ export class Substrate {
 				mode,
 				neighbours: (from) => index.memoryBankNeighbours(from),
 				onShadow: (wouldAdd) => {
+					if (wouldAdd === null) {
+						this.bankShadow.unread += 1;
+						return;
+					}
 					this.bankShadow.recalls += 1;
 					this.bankShadow.would_add += wouldAdd;
 				},
@@ -6929,16 +6933,20 @@ export class Substrate {
 	async memoryBankLink(callerSurface: Surface | null, isOperator: boolean, input: BankLinkInput): Promise<BankLinkReply> {
 		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
 		const reply = await linkBanks(this.index, this.bankPolicy(), caller, input);
-		if (!reply.ok || callerSurface === null) return reply;
+		// A refusal wrote nothing: there is nothing to invalidate or note.
+		if (!reply.ok) return reply;
 		// An edge or a reader list changes what a recall may serve, so no cached one survives it.
 		await this.cache.bump(MEMORY_GENERATION_KEY);
 		const { from_bank, to_bank, kind, weight } = reply.edge;
-		await this.emit({ surface: callerSurface, kind: "note", summary: `memory bank link ${from_bank} ${kind} ${to_bank}`, payload: { action: "memory.bank-link", from_bank, to_bank, kind, weight } }).catch(() => undefined);
+		// A link needs a write grant, which no caller without a surface holds; the check narrows the type.
+		if (callerSurface !== null) {
+			await this.emit({ surface: callerSurface, kind: "note", summary: `memory bank link ${from_bank} ${kind} ${to_bank}`, payload: { action: "memory.bank-link", from_bank, to_bank, kind, weight } }).catch(() => undefined);
+		}
 		return reply;
 	}
 
 	/** `memory_bank_list`: the banks and edges the caller may see, with the shadow counts under `shadow`. */
-	async memoryBankList(callerSurface: Surface | null, isOperator: boolean): Promise<BankListReply & { shadow?: { recalls: number; would_add: number } }> {
+	async memoryBankList(callerSurface: Surface | null, isOperator: boolean): Promise<BankListReply & { shadow?: { recalls: number; would_add: number; unread: number } }> {
 		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
 		const reply = await listTopology(this.index, this.bankPolicy(), caller);
 		return reply.ok && this.config.bankTopology === "shadow" ? { ...reply, shadow: { ...this.bankShadow } } : reply;
