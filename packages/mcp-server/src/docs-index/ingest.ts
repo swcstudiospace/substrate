@@ -4,6 +4,7 @@
  *
  * The index's own header is the truth for "unchanged" and for `expected_version`: it lives beside the chunks, so it cannot
  * disagree with what a search returns. A page is replaced whole, so no superseded copy remains and nothing is left to prune.
+ * A page embedded with another model than the one now serving is not "unchanged": its vectors are not searched.
  */
 import type { IngestDeps, IngestOutcome, IngestPage, IngestPageResult, IngestRecord } from "../docs-ingest.ts";
 import { datasetIdentity } from "../dataset-identity.ts";
@@ -26,6 +27,8 @@ interface SavedRecord {
 	sha: string;
 	version: number;
 	document_id: string;
+	/** The model of the stored vectors; null for a page this call wrote. */
+	model: string | null;
 }
 
 export interface DocIndexIngest {
@@ -67,7 +70,7 @@ export async function ingestIntoDocIndex(deps: IngestDeps, index: DocsIndex, inp
 	try {
 		for (const { sourceUrl } of shared.prepared) {
 			const header = await index.header(dataset, sourceUrl);
-			if (header !== null) saved.set(sourceUrl, { sha: header.sha256, version: header.version, document_id: header.documentId });
+			if (header !== null) saved.set(sourceUrl, { sha: header.sha256, version: header.version, document_id: header.documentId, model: header.model });
 		}
 	} catch (cause) {
 		return shared.refuse(`doc index unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}`);
@@ -81,6 +84,14 @@ export async function ingestIntoDocIndex(deps: IngestDeps, index: DocsIndex, inp
 
 	const results: IngestPageResult[] = [];
 	let failed = 0;
+	// Asked once, and only when a page's text has not changed. A service that cannot say leaves the page as it is.
+	let serving: Promise<string | null> | undefined;
+	const sameModel = async (stored: string | null): Promise<boolean> => {
+		if (stored === null) return true;
+		serving ??= index.passageModel();
+		const current = await serving;
+		return current === null || current === stored;
+	};
 	// The version plan assumed every planned write landed: after a failure, later pages of the same URL are not written.
 	const failedUrls = new Set<string>();
 	for (const { page, sourceUrl, body, sha } of shared.prepared) {
@@ -96,7 +107,7 @@ export async function ingestIntoDocIndex(deps: IngestDeps, index: DocsIndex, inp
 		const prior = saved.get(sourceUrl);
 		const documentId = docIndexDocumentId(dataset, sourceUrl);
 		const record = (version: number): IngestRecord => ({ sha, dataset_id: datasetId, source_url: sourceUrl, document_id: documentId, version, ...(input.commit !== undefined ? { commit: input.commit } : {}) });
-		if (prior !== undefined && prior.sha === sha) {
+		if (prior !== undefined && prior.sha === sha && (await sameModel(prior.model))) {
 			// The record may be missing after a lost state file: put it back so provenance and freshness see the page.
 			if (!shared.seen.has(keyOf(sourceUrl))) shared.seen.set(keyOf(sourceUrl), record(prior.version));
 			results.push({ path: page.path, source_url: sourceUrl, status: "unchanged", document_id: prior.document_id, content_sha256: sha });
@@ -108,7 +119,7 @@ export async function ingestIntoDocIndex(deps: IngestDeps, index: DocsIndex, inp
 			fail(written.reason);
 			continue;
 		}
-		saved.set(sourceUrl, { sha, version, document_id: documentId });
+		saved.set(sourceUrl, { sha, version, document_id: documentId, model: null });
 		shared.seen.set(keyOf(sourceUrl), record(version));
 		results.push({ path: page.path, source_url: sourceUrl, status: prior === undefined ? "ingested" : "replaced", document_id: documentId, content_sha256: sha });
 	}

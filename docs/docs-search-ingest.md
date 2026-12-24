@@ -132,6 +132,9 @@ No language model is called.
 3. Check `docs_search` answers with `backend: "index"` and no `degraded_datasets`.
 4. Only then stop LightRAG. Rolling back is setting the variable to `lightrag` and restarting; the index tables stay unused.
 
+After changing the embedding model, run `substrate docs ingest-all`: a page it sends whose vectors came from another model is
+embedded again. A search compares only vectors of the model now serving, so until then older pages match by words alone.
+
 ## Hybrid retrieval and context augmentation
 
 The docs plane is LightRAG, chosen by `resolveDocsBackend` in `packages/mcp-server/src/config.ts`: `SUBSTRATE_DOCS_BACKEND` is `lightrag` (the default) or `index`; on `lightrag` a set `LIGHTRAG_URL` configures the plane and an unset one leaves it unconfigured (search degrades, ingest refuses). `lightragFromEnv` in the same file reads `LIGHTRAG_URL` and the optional `LIGHTRAG_API_KEY`. Production has served docs from LightRAG since the cutover of 2026-10-28 (`SUBSTRATE_DOCS_BACKEND=lightrag`, naive query mode until the operator decides on a real LLM).

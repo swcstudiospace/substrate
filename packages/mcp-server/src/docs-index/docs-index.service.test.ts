@@ -82,6 +82,24 @@ describe("the index backend", () => {
 		expect(tool.ok && tool.chunks[0]?.sourceUrl.endsWith("STATE.md")).toBe(true);
 	});
 
+	test("a page the index could not store is sent again at the next refresh", async () => {
+		const store = memoryDocIndexStore();
+		let down = true;
+		const flaky: DocIndexStore = {
+			...store,
+			put: async (document) => {
+				if (down) throw new Error("connection refused");
+				return store.put(document);
+			},
+		};
+		const { refresh } = server(flaky, memoryPlanningHashStore());
+		await refresh();
+		expect((await store.stats()).documents).toBe(0);
+		down = false;
+		await refresh();
+		expect((await store.stats()).documents).toBe(2);
+	});
+
 	test("a restart sends no unchanged page again", async () => {
 		const store = memoryDocIndexStore();
 		const hashes = memoryPlanningHashStore();

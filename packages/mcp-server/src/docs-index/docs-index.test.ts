@@ -7,7 +7,7 @@ import { ingestDocs, type IngestDeps, type IngestRecord } from "../docs-ingest.t
 import { searchDocs, searchReplyStorable, type SearchDeps } from "../docs-search.ts";
 import type { EventInput } from "../types.ts";
 import { CHUNK_MAX_CHARS, chunkMarkdown } from "./chunk.ts";
-import { fakeEmbedder } from "./fake-embedder.ts";
+import { fakeEmbedder, fakeVector } from "./fake-embedder.ts";
 import { createDocsIndex, docIndexDocumentId, MAX_QUESTION_CHARS, PAGE_WRITE_BUDGET_MS, QUERY_INSTRUCTION, type DocEmbedder, type DocsIndex } from "./index.ts";
 import { namedDataset, pageTitle } from "./ingest.ts";
 import { recallDatasets } from "./repo-datasets.ts";
@@ -240,6 +240,22 @@ describe("docs_ingest then docs_search on the index", () => {
 		expect(reply.chunks[0]).toMatchObject({ source_url: URL_B, commit: "c2", heading_path: "Leases" });
 		expect(reply.chunks[0]?.snippet).toContain("ninety seconds");
 		expect(events.at(-1)?.payload).toMatchObject({ action: "docs.search", backend: "index" });
+	});
+
+	test("embeds an unchanged page again when another model is serving", async () => {
+		const store = memoryDocIndexStore();
+		const serving = (model: string): DocEmbedder => ({ embed: async (texts) => ({ ok: true, model, vectors: texts.map(fakeVector) }) });
+		const ingestWith = (model: string) =>
+			ingestDocs(
+				{ config: null, backend: "index", documentIndex: createDocsIndex({ store, passages: serving(model), queries: serving(model) }), knownDatasets: ["agent-substrate"], surface: "claude-code", emit: async () => undefined },
+				{ dataset: "agent-substrate", pages: [{ path: "docs/leases.md", source_url: URL_B, body: "# Leases\n\nThirty seconds." }] },
+			);
+		await ingestWith("old-model");
+		const swapped = await ingestWith("new-model");
+		expect(swapped.ok && swapped.results[0]?.status).toBe("replaced");
+		expect((await store.header("agent-substrate", URL_B))?.model).toBe("new-model");
+		const again = await ingestWith("new-model");
+		expect(again.ok && again.results[0]?.status).toBe("unchanged");
 	});
 
 	test("refuses a stale expected_version with nothing written", async () => {

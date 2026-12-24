@@ -69,6 +69,8 @@ export type DocIndexWrite = { ok: true; documentId: string; chunks: number } | {
 
 export interface DocsIndex {
 	header(dataset: string, sourceUrl: string): Promise<DocIndexHeader | null>;
+	/** The model the embedding service answers a passage with now, or null when it cannot be asked. */
+	passageModel(): Promise<string | null>;
 	write(page: DocIndexPage): Promise<DocIndexWrite>;
 	retrieve(question: string, datasets: readonly string[], limit?: number): Promise<DocIndexRetrieval>;
 	stats(): Promise<DocIndexStats>;
@@ -171,5 +173,10 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 		}
 	}
 
-	return { header: (dataset, sourceUrl) => store.header(dataset, sourceUrl), write, retrieve, stats: () => store.stats() };
+	async function passageModel(): Promise<string | null> {
+		const answered = await embedded(deps.passages, ["model"], PAGE_EMBED_TIMEOUT_MS);
+		return answered.ok ? answered.model : null;
+	}
+
+	return { header: (dataset, sourceUrl) => store.header(dataset, sourceUrl), passageModel, write, retrieve, stats: () => store.stats() };
 }
