@@ -126,7 +126,7 @@ import {
 	type PageSettlement,
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
-import { fileStateIngestStore, ingestStateReflectDocument } from "./state-ingest.ts";
+import { fileStateIngestStore, ingestStateReflectDocument, stateReflectDocumentName } from "./state-ingest.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
@@ -14603,7 +14603,7 @@ export class Substrate {
 			}
 			try {
 				const outcome = await ingestStateReflectDocument(lightrag, {
-					name: event.path.split("/").pop() ?? event.path,
+					name: stateReflectDocumentName(planningPageKey(event.lineage.graph_id, event.path)),
 					content: event.body,
 					source_url: page.source_url,
 					commit: event.lineage.commit,
