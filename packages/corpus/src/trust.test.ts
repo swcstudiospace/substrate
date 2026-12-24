@@ -19,18 +19,19 @@ let base: string;
 let repo: string;
 let marker: string;
 
+function git(...args: string[]): void {
+	const result = spawnSync("git", args, { cwd: repo, env: { ...ENV, GIT_TEST_ASSUME_DIFFERENT_OWNER: "0" } });
+	expect(result.status).toBe(0);
+}
+
 beforeAll(() => {
 	base = mkdtempSync(join(tmpdir(), "corpus-trust-"));
 	repo = join(base, "root", "repo");
 	marker = join(base, "executed");
 	mkdirSync(repo, { recursive: true });
 	mkdirSync(join(base, "other"));
-	const git = (...args: string[]): void => {
-		const result = spawnSync("git", args, { cwd: repo, env: { ...ENV, GIT_TEST_ASSUME_DIFFERENT_OWNER: "0" } });
-		expect(result.status).toBe(0);
-	};
 	git("init", "-q");
-	writeFileSync(join(repo, ".gitattributes"), "*.md filter=hostile\n");
+	writeFileSync(join(repo, ".gitattributes"), "*.md filter=hostile diff=hostile\n");
 	writeFileSync(join(repo, "a.md"), "one\n");
 	git("add", ".");
 	git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "seed");
@@ -48,6 +49,25 @@ describe("trusted git runner", () => {
 		const run = trustedGitRunner([join(base, "root")], foreign);
 		expect(run(["ls-files", "-z"], repo)).toEqual({ code: 0, stdout: ".gitattributes\0a.md\0" });
 		expect(run(["diff", "--name-status", "HEAD", "--"], repo)).toEqual({ code: 0, stdout: "M\ta.md\n" });
+		expect(existsSync(marker)).toBe(false);
+	});
+
+	test("runs neither the external diff nor a textconv driver the checkout names", () => {
+		git("config", "diff.external", `touch '${marker}'; true`);
+		git("config", "diff.hostile.textconv", `touch '${marker}'; cat`);
+		const run = trustedGitRunner([join(base, "root")], foreign);
+		run(["diff", "HEAD", "--"], repo);
+		run(["log", "-1", "-p", "--textconv"], repo);
+		expect(existsSync(marker)).toBe(false);
+	});
+
+	test("does not lazy-fetch a missing object through the checkout's transport command", () => {
+		git("config", "remote.origin.url", join(base, "other"));
+		git("config", "remote.origin.promisor", "true");
+		git("config", "remote.origin.uploadpack", `touch '${marker}'; false`);
+		git("config", "protocol.file.allow", "always");
+		const run = trustedGitRunner([join(base, "root")], foreign);
+		expect(run(["cat-file", "blob", "1".repeat(40)], repo).code).not.toBe(0);
 		expect(existsSync(marker)).toBe(false);
 	});
 
