@@ -10,12 +10,26 @@
  * under `skippedPlanes`, contributing no finding and no hits.
  */
 import type { RecallSourceName } from "./anda/recall-compose.ts";
+import type { DbEndpointSettings } from "./config.ts";
 
 /** The planes the golden set judges: the compose fan-out plus the greptime leg. */
 export type GoldenPlane = RecallSourceName | "greptime";
 
 /** Every judged plane, in report order. */
 export const GOLDEN_PLANES: readonly GoldenPlane[] = ["anda", "index", "hindsight", "lightrag", "greptime"];
+
+/**
+ * The eval planes the environment points anywhere but loopback. The twin variable is the operator's word; the
+ * configured endpoints have to bear it out before anything is read.
+ */
+export function remoteGoldenPlanes(env: Record<string, string | undefined>, classes: Pick<DbEndpointSettings, "anda" | "hindsight" | "lightrag">): GoldenPlane[] {
+	const urls = [
+		["anda", env.ANDA_NEXUS_URL?.trim() || env.ANDA_BRAIN_URL?.trim()],
+		["hindsight", env.HINDSIGHT_URL?.trim()],
+		["lightrag", env.SUBSTRATE_LIGHTRAG_URL?.trim() || env.LIGHTRAG_URL?.trim()],
+	] as const;
+	return urls.flatMap(([plane, url]) => (url && classes[plane] !== "loopback" ? [plane] : []));
+}
 
 /** One fixed golden question: per plane, the ids that count as hits when present in that plane's top K. */
 export interface GoldenRecallFixture {

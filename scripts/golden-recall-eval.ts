@@ -11,7 +11,7 @@
  * Exit 0 = report printed, 2 = usage or unreadable input.
  */
 import { loadConfig } from "../packages/mcp-server/src/config.ts";
-import { GOLDEN_PLANES, type GoldenPlane, type GoldenRecallFixture } from "../packages/mcp-server/src/golden-recall-eval.ts";
+import { GOLDEN_PLANES, type GoldenPlane, type GoldenRecallFixture, remoteGoldenPlanes } from "../packages/mcp-server/src/golden-recall-eval.ts";
 import { Substrate } from "../packages/mcp-server/src/service.ts";
 
 const usage = (problem: string): never => {
@@ -70,12 +70,7 @@ if (!validBaseline(baseline)) usage("the baseline must map planes to hit counts"
 
 // The twin variable is the operator's word; the configured endpoints have to bear it out: each eval plane that is set is loopback.
 const config = loadConfig();
-const planeUrls = [
-	["anda", process.env.ANDA_NEXUS_URL?.trim() || process.env.ANDA_BRAIN_URL?.trim()],
-	["hindsight", process.env.HINDSIGHT_URL?.trim()],
-	["lightrag", process.env.SUBSTRATE_LIGHTRAG_URL?.trim() || process.env.LIGHTRAG_URL?.trim()],
-] as const;
-const remote = planeUrls.flatMap(([plane, url]) => (url && config.dbEndpoints[plane] !== "loopback" ? [plane] : []));
+const remote = remoteGoldenPlanes(process.env, config.dbEndpoints);
 if (remote.length > 0) usage(`not a twin: ${remote.join(", ")} is not a loopback endpoint`);
 
 const substrate = new Substrate(config, { index: null, greptime: null });

@@ -9,7 +9,7 @@ async function run(fixtures: unknown, env: Record<string, string>): Promise<{ co
 	try {
 		const path = join(dir, "fixtures.json");
 		writeFileSync(path, JSON.stringify(fixtures));
-		const child = Bun.spawn(["bun", join(import.meta.dir, "golden-recall-eval.ts"), "--twin", "--fixtures", path], {
+		const child = Bun.spawn(["bun", join(import.meta.dir, "../../../scripts/golden-recall-eval.ts"), "--twin", "--fixtures", path], {
 			env: { PATH: process.env.PATH ?? "", SUBSTRATE_GOLDEN_RECALL_TWIN: "on", ...env },
 			stdout: "ignore",
 			stderr: "pipe",
