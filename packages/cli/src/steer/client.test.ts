@@ -485,6 +485,42 @@ test("lifecycle timestamps cannot smuggle credentials through permissive Date.pa
 	expect(JSON.stringify(result)).not.toContain(PROOF);
 });
 
+test("loopback http spellings are allowed for /mcp and off-loopback http is refused before fetch", async () => {
+	const okBody = (): Response => Response.json({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-1", to_session_id: OTHER_LIVE_ID } } });
+	for (const url of ["http://127.1:7410", "http://0x7f000001:7410", "http://2130706433:7410", "http://0177.0.0.1:7410", "http://localhost.:7410", "http://LOCALHOST:7410", "http://[::1]:7410", "http://[0:0:0:0:0:0:0:1]:7410"]) {
+		const client = createSteerClient({ url, token: BEARER, fetch: async () => okBody() });
+		expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: true });
+	}
+	for (const url of ["http://128.0.0.1:7410", "http://localhost.evil.com:7410", "http://2130706433.evil.com:7410"]) {
+		let called = false;
+		const client = createSteerClient({ url, token: BEARER, fetch: async () => { called = true; return okBody(); } });
+		expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: false, code: "unreachable" });
+		expect(called).toBe(false);
+	}
+});
+
+test("double BOMs and BOM after blank space parse, in plain JSON, SSE and content text", async () => {
+	const envelope = { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "\uFEFF\uFEFF" + JSON.stringify({ ok: true, directive_id: "d-1", to_session_id: OTHER_LIVE_ID }) }] } };
+	for (const body of ["\uFEFF\uFEFF" + JSON.stringify(envelope), " \n\uFEFF" + JSON.stringify(envelope), "\n \uFEFFdata: " + JSON.stringify(envelope) + "\n\n"]) {
+		const client = createSteerClient({ url: "http://127.0.0.1:7410", fetch: async () => new Response(body) });
+		expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: true });
+	}
+});
+
+test("an unbounded streamed /mcp body is cancelled at the cap, not buffered whole", async () => {
+	let pulls = 0;
+	const stream = new ReadableStream<Uint8Array>({
+		pull(controller) {
+			pulls++;
+			if (pulls > 400) { controller.close(); return; }
+			controller.enqueue(new TextEncoder().encode("x".repeat(64_000)));
+		},
+	});
+	const client = createSteerClient({ url: "http://127.0.0.1:7410", fetch: async () => new Response(stream) });
+	expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: false, code: "bad-response" });
+	expect(pulls).toBeLessThan(400);
+});
+
 test("the /mcp tool call never follows a redirect with the session binding", async () => {
 	const redirects: Array<RequestRedirect | undefined> = [];
 	const client = createSteerClient({ url: "https://steer.example", token: BEARER, fetch: async (_url, init) => {

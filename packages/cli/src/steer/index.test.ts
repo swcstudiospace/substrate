@@ -100,20 +100,6 @@ function rig(over: Partial<SteerDeps> = {}): Rig {
 				});
 				const answer = await r.reply(defined(calls[calls.length - 1], "the call just recorded"));
 				if (answer instanceof Error) throw answer;
-				// The fake server echoes the request's (nonce) id as a real JSON-RPC server would: rewrite a stub's
-				// fixed id 1/"1" on its last occurrence to the request id. Unrelated ids are left untouched.
-				const reqId = (calls[calls.length - 1]?.body as { id?: unknown } | undefined)?.id;
-				if (typeof reqId === "string") {
-					const reqJson = JSON.stringify(reqId);
-					const ct = answer.headers.get("content-type") ?? "";
-					const bodyText = await answer.clone().text();
-					if (bodyText.includes('"id":1') || bodyText.includes('"id":"1"')) {
-						const replaced = bodyText.replace(/"id":(?:"1"|1)(?=[,}])/g, `"id":${reqJson}`);
-						const last = replaced.lastIndexOf(`"id":${reqJson}`);
-						const head = replaced.slice(0, last).split(`"id":${reqJson}`).join('"id":1');
-						return new Response(head + replaced.slice(last), { status: answer.status, headers: { "content-type": ct } });
-					}
-				}
 				return answer;
 			},
 			sleep: async (ms) => {
@@ -1761,15 +1747,32 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(s.out).toEqual([]);
 	});
 
-	test("a sole response with an unrelated, string-other or missing id is not taken for the tools/call reply", async () => {
-		for (const id of [2, "2", "other", undefined] as const) {
+	test("a sole response with a coerced numeric/string or missing id is taken for the tools/call reply; several unmatched responses are not", async () => {
+		for (const id of [1, "1", 2, "2", "other", undefined] as const) {
 			const r = rig(); retain(r);
 			const envelope: Record<string, unknown> = { jsonrpc: "2.0", result: { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] } };
 			if (id !== undefined) envelope.id = id;
 			r.reply = () => json(envelope);
-			expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
-			expect(r.out).toEqual([]);
+			expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_DONE);
 		}
+		const multi = rig(); retain(multi);
+		const frame = (id: number): string => `data: ${JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] } })}\n\n`;
+		multi.reply = () => new Response(frame(2) + frame(3));
+		expect(await steer(multi, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
+		expect(multi.out).toEqual([]);
+	});
+
+	test("message and mark-read --json strip controls and reject deep nesting, like receipts", async () => {
+		const m = rig(); retain(m);
+		m.reply = () => rpc({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID, extra: "x\u001b[2J\u009by\u007f" });
+		expect(await steer(m, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x", "--json")).toBe(EXIT_DONE);
+		expect(text(m.out)).not.toContain("\u001b"); expect(text(m.out)).not.toContain("\u009b"); expect(text(m.out)).not.toContain("\u007f");
+		expect((JSON.parse(text(m.out)) as Record<string, unknown>).extra).toBe("x [2J y");
+		const nested = `${"[".repeat(5_000)}"x"${"]".repeat(5_000)}`;
+		const k = rig(); retain(k);
+		k.reply = () => new Response(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"ok":true,"directive_id":"d-7","read_at":"2026-01-01T01:05:00.000Z","extra":${nested}}}}}`);
+		expect(await steer(k, "mark-read", "d-7", "--session", LIVE_ID, "--json")).toBe(EXIT_FAILED);
+		expect(k.out).toEqual([]);
 	});
 
 	test("every 500 body shape is a server-error (exit 1), while a sub-5xx tool refusal stays exit 3", async () => {

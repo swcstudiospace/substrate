@@ -13,6 +13,7 @@
  * reads it as a reply, a read reports it as a refusal. Typed bodies are recognised before the HTTP class is.
  */
 
+import { lookup } from "node:dns/promises";
 import { plain } from "./plain.ts";
 import { LIVE_SESSION_ID_PATTERN, SESSION_BINDING_PATTERN } from "./binding-record.ts";
 
@@ -194,10 +195,13 @@ type Rec = Record<string, unknown>;
 
 const isRec = (value: unknown): value is Rec => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** `text` as a JSON object, else undefined. A leading BOM (some MCP servers emit one) is not JSON, so it is dropped first. */
+/** Leading BOM(s) and whitespace are not JSON, so every parse site drops them the same way (`\s` already covers BOM). */
+const stripLead = (text: string): string => text.replace(/^[\s\uFEFF]+/, "");
+
+/** `text` as a JSON object, else undefined. Leading BOMs/blank space (some MCP servers emit them) are dropped first. */
 function jsonObject(text: string): Rec | undefined {
 	try {
-		const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
+		const value: unknown = JSON.parse(stripLead(text));
 		return isRec(value) ? value : undefined;
 	} catch {
 		return undefined;
@@ -424,6 +428,86 @@ interface Exchange {
 	waitMs?: number;
 }
 
+/** An IPv4 host in any WHATWG form (dotted, shorthand, single integer; decimal/octal/hex parts) as a 32-bit address. */
+function parseIpv4Form(host: string): number | undefined {
+	const parts = host.split(".");
+	if (parts.length > 4) return undefined;
+	const values: number[] = [];
+	for (const part of parts) {
+		if (!/^(0x[0-9a-f]+|[0-9]+)$/i.test(part)) return undefined;
+		const value = /^0x/i.test(part) ? Number.parseInt(part, 16) : part.length > 1 && /^0[0-7]+$/.test(part) ? Number.parseInt(part, 8) : Number.parseInt(part, 10);
+		if (!Number.isSafeInteger(value) || value < 0) return undefined;
+		values.push(value);
+	}
+	for (const value of values.slice(0, -1)) if (value > 255) return undefined;
+	const last = values[values.length - 1] as number;
+	if (last >= 256 ** (5 - values.length)) return undefined;
+	let address = last;
+	values.slice(0, -1).forEach((value, index) => { address += value * 256 ** (3 - index); });
+	return address;
+}
+function isLoopbackIpv6(host: string): boolean {
+	const plainHost = host.toLowerCase();
+	const dotted = plainHost.match(/^(.*:)(\d+\.\d+\.\d+\.\d+)$/)?.[2];
+	const head = dotted === undefined ? plainHost : plainHost.slice(0, plainHost.length - dotted.length + 1);
+	if (dotted !== undefined) { const v4 = parseIpv4Form(dotted); if (v4 === undefined || (v4 >>> 24) !== 127) return false; if (!/^(:{1,2}ffff:)?$/.test(head) && head !== ":") return false; }
+	const halves = head.split("::");
+	if (halves.length > 2) return false;
+	const groups = (side: string): number[] | undefined => side === "" ? [] : side.split(":").map((g) => /^[0-9a-f]{1,4}$/.test(g) ? Number.parseInt(g, 16) : Number.NaN);
+	const left = groups(halves[0] as string); const right = halves.length === 2 ? groups(halves[1] as string) : [];
+	if (left === undefined || right === undefined || [...left, ...right].some((g) => Number.isNaN(g))) return false;
+	const missing = 8 - left.length - right.length - (dotted === undefined ? 0 : 2);
+	if (missing < 0 || (halves.length === 1 && missing !== 0)) return false;
+	const all = [...left, ...Array(missing).fill(0), ...right, ...(dotted === undefined ? [] : [0, 0])];
+	return all.length === 8 && all.slice(0, 7).every((g) => g === 0) && all[7] === 1;
+}
+const isLoopbackAddress = (address: string): boolean => {
+	const host = address.toLowerCase().replace(/^\[|\]$/g, "");
+	if (host.includes(":")) return isLoopbackIpv6(host);
+	const v4 = parseIpv4Form(host);
+	return v4 !== undefined && (v4 >>> 24) === 127;
+};
+/** `localhost` proved loopback by resolution (every answer loopback); an unresolvable name fails the fetch anyway, so only a resolved off-loopback answer blocks. */
+async function resolvesLoopback(host: string): Promise<boolean> {
+	try {
+		const answers = await lookup(host, { all: true, verbatim: true });
+		return answers.length === 0 || answers.every((answer) => isLoopbackAddress(answer.address));
+	} catch { return true; }
+}
+const responseTooLarge = (): Error => Object.assign(new Error("response too large"), { name: "ResponseTooLarge" });
+/** Bytes are capped while streaming (a char is at most 4 UTF-8 bytes), so an unbounded body is cancelled, never buffered whole. */
+const MAX_RESPONSE_BYTES = MAX_RESPONSE_CHARS * 4;
+async function readBoundedText(response: Response): Promise<string> {
+	const declared = Number(response.headers?.get?.("content-length"));
+	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) throw responseTooLarge();
+	const body = (response as Response).body as ReadableStream<Uint8Array> | null;
+	if (body === null || typeof body.getReader !== "function") {
+		const text = await response.text();
+		if (text.length > MAX_RESPONSE_CHARS) throw responseTooLarge();
+		return text;
+	}
+	const reader = body.getReader();
+	const decoder = new TextDecoder();
+	const chunks: string[] = [];
+	let bytes = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			bytes += value.byteLength;
+			if (bytes > MAX_RESPONSE_BYTES) { try { await reader.cancel(); } catch { /* already failing */ } throw responseTooLarge(); }
+			chunks.push(decoder.decode(value, { stream: true }));
+		}
+	} catch (cause) {
+		if ((cause as Error)?.name !== "ResponseTooLarge") { try { reader.releaseLock(); } catch { /* locked by cancel */ } }
+		throw cause;
+	}
+	chunks.push(decoder.decode());
+	const text = chunks.join("");
+	if (text.length > MAX_RESPONSE_CHARS) throw responseTooLarge();
+	return text;
+}
+
 export function createSteerClient(options: SteerClientOptions): SteerClient {
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	const doFetch: SteerFetch = options.fetch ?? ((input, init) => fetch(input, init));
@@ -457,18 +541,18 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		if (status === 401) return failure("unauthorized", "the server refused the bearer token (HTTP 401); set SUBSTRATE_TOKEN", status);
 		let text: string;
 		try {
-			text = await response.text();
+			text = await readBoundedText(response);
 		} catch (cause) {
 			// The request's own limit cuts a body that is still arriving just as it cuts a connection that never answered.
 			const name = cause instanceof Error ? cause.name : "";
+			if (name === "ResponseTooLarge") return failure("bad-response", `the response is larger than ${MAX_RESPONSE_CHARS} characters`, status);
 			if (name === "TimeoutError" || name === "AbortError") return failure("timeout", `the server did not finish its answer within ${requestTimeoutMs} ms`, status);
 			return failure("bad-response", "the response body could not be read", status);
 		}
-		if (text.length > MAX_RESPONSE_CHARS) return failure("bad-response", `the response is larger than ${MAX_RESPONSE_CHARS} characters`, status);
 		let parsed: unknown;
 		if (text.trim().length > 0) {
 			try {
-				parsed = JSON.parse(text);
+				parsed = JSON.parse(stripLead(text));
 			} catch {
 				if (status === 404) return failure("not-found", NOT_FOUND_MESSAGE, status);
 				if (status >= 500) return failure("server-error", `HTTP ${status}: the server could not complete the request`, status);
@@ -518,8 +602,12 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		// over cleartext to a non-loopback host. Loopback http stays allowed for a local dev server.
 		try {
 			const parsedUrl = new URL(base);
-			const loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsedUrl.hostname);
-			if (parsedUrl.protocol !== "https:" && !loopback) return failure("unreachable", "the configured server URL must use https before a session binding is sent");
+			if (parsedUrl.protocol !== "https:") {
+				const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+				const v4 = host.includes(":") ? undefined : parseIpv4Form(host);
+				const loopback = host.includes(":") ? isLoopbackIpv6(host) : v4 !== undefined ? (v4 >>> 24) === 127 : host === "localhost" ? await resolvesLoopback(host) : false;
+				if (!loopback) return failure("unreachable", "the configured server URL must use https before a session binding is sent");
+			}
 		} catch {
 			return failure("unreachable", "the configured server URL is invalid");
 		}
@@ -542,34 +630,35 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 				redirect: "manual",
 			});
 			status = response.status;
-			text = await response.text();
+			text = await readBoundedText(response);
 		} catch (cause) {
 			const kind = cause instanceof Error ? cause.name : "";
+			if (kind === "ResponseTooLarge") return failure("bad-response", `the response is larger than ${MAX_RESPONSE_CHARS} characters`, status);
 			if (kind === "TimeoutError" || kind === "AbortError") return failure("timeout", `the server did not answer within ${timeoutMs} ms`);
 			return failure("unreachable", "the configured server did not answer");
 		}
-		if (text.length > MAX_RESPONSE_CHARS) return failure("bad-response", `the response is larger than ${MAX_RESPONSE_CHARS} characters`, status);
 		// SSE framing: `data:` may or may not carry a space, and one event may span lines. Always also try the
 		// whole body as plain JSON, so a body after unrelated data lines is not lost.
 		const sseCandidates: Rec[] = [];
 		let dataLines: string[] = [];
-		const flush = (): void => { const parsed = dataLines.length > 0 ? jsonObject(dataLines.join("\n").replace(/^\uFEFF+/, "")) : undefined; if (parsed !== undefined) sseCandidates.push(parsed); dataLines = []; };
+		const flush = (): void => { const parsed = dataLines.length > 0 ? jsonObject(dataLines.join("\n")) : undefined; if (parsed !== undefined) sseCandidates.push(parsed); dataLines = []; };
 		for (const rawLine of text.split("\n")) {
-			// A BOM may precede any line (per-event, not only at offset 0), which would hide `data:` from startsWith.
-			const line = rawLine.replace(/^\uFEFF+/, "");
-			if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, "").replace(/^\uFEFF+/, ""));
+			// BOM(s)/blank space may precede any line (per-event, not only at offset 0), which would hide `data:` from startsWith.
+			const line = stripLead(rawLine);
+			if (line.startsWith("data:")) dataLines.push(stripLead(line.slice(5)));
 			else if (line.trim().length === 0) flush();
 		}
 		flush();
 		const plainBody = jsonObject(text);
 		const candidates = plainBody === undefined ? sseCandidates : [...sseCandidates, plainBody];
-		// Only the envelope echoing this call's nonce id is our reply. A sole response-shaped
-		// candidate with any other (or no) id is a stray/interleaved frame, never our reply, so it is rejected
-		// below as no JSON-RPC reply. A candidate carrying a `method` is a server-to-client request (e.g. ping),
-		// never our reply, even when it echoes our id or bears a result-shaped sibling: only a response-shaped
-		// candidate may be selected by id.
+		// Prefer the envelope echoing this call's id (compared loosely: a server may return it as a number).
+		// Spec-compliant stateless servers may instead coerce/assign their own id (numeric 1, another number,
+		// or none), so a sole response-shaped candidate is taken as the reply. With several response-shaped
+		// candidates and no id match the reply is ambiguous and rejected. A candidate carrying a `method` is a
+		// server-to-client request (e.g. ping), never our reply, even when it echoes our id.
 		const isResponse = (c: Rec): boolean => c.method === undefined && (isRec(c.result) || isRec(c.error));
-		const envelope = candidates.find((c) => c.id === requestId && isResponse(c));
+		const responses = candidates.filter(isResponse);
+		const envelope = responses.find((c) => c.id === requestId || (c.id !== undefined && c.id !== null && String(c.id) === requestId)) ?? (responses.length === 1 ? responses[0] : undefined);
 		if (envelope === undefined) {
 			if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
 			return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);

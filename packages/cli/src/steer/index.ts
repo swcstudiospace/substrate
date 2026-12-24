@@ -457,7 +457,7 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			// mark-read success carries read_at, or already:true when the read was already recorded.
 			if (parsed.sub === "mark-read" && (result.value.directive_id !== directiveId || !((typeof result.value.read_at === "string" && result.value.read_at.length > 0) || result.value.already === true))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without the requested directive_id" });
 			try {
-				if (json) jsonLine(parsed.sub === "receipts" ? plainValue(result.value) : result.value);
+				if (json) jsonLine(plainValue(result.value));
 				else if (parsed.sub === "message") deps.out(`sent ${plain(sentDirective as string, 128)} to ${plain(sentTo as string, 128)}\n`);
 				else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(plainValue(receipt), null, 2)}\n`);
 				else deps.out(`marked ${directiveId} read\n`);
