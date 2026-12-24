@@ -145,6 +145,10 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 					else sendJson(res, 200, status);
 					return;
 				}
+				if (!verb && req.method !== "GET") {
+					sendJson(res, 404, { error: `no route for ${req.method} ${url.pathname}` });
+					return;
+				}
 				if (verb === "repropose" && req.method === "POST") {
 					const result = await service.repropose(gid, nid);
 					sendJson(res, result.status, result.body);
