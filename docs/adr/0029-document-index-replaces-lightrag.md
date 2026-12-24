@@ -33,7 +33,7 @@ leg of memory recall from `doc_index_documents` and `doc_index_chunks` (migratio
 - The ingest gates are unchanged: roots, size caps and the secret scan run before anything is chunked.
 - With the embedding service down, a search serves the full-text ranking alone, marks every dataset in `degraded_datasets` and is
   not cached; an ingest refuses the page and the planning refresh retries it.
-- Recall reads only the caller's repository: the datasets of checkouts whose origin it is, and a dataset whose identity it is. A shared name is not enough; a repository that owns none gets none.
+- Recall reads only the caller's repository: the datasets of checkouts whose origin it is, and a dataset whose identity it is. A shared name is not enough; a repository that owns none gets none. A recall that names no repository reads what `docs_search` reads by default.
 
 ## Consequences
 

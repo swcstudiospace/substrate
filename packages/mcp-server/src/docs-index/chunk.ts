@@ -25,6 +25,14 @@ export interface MarkdownChunk {
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
+/** The fence a line opens. A backtick in the rest of a backtick line makes it inline code, which opens nothing. */
+function fenceOpened(line: string): string | undefined {
+	const found = FENCE.exec(line);
+	const run = found?.[1];
+	if (found === null || run === undefined) return undefined;
+	return run.startsWith("`") && line.slice(found[0].length).includes("`") ? undefined : run;
+}
+
 interface Block {
 	headingPath: string;
 	text: string;
@@ -68,7 +76,7 @@ function blocksOf(body: string): Block[] {
 			}
 			continue;
 		}
-		const open = FENCE.exec(line)?.[1];
+		const open = fenceOpened(line);
 		if (open !== undefined) {
 			flush();
 			fence = open;

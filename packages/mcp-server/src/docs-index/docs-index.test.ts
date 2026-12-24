@@ -33,6 +33,11 @@ describe("chunkMarkdown", () => {
 		expect(chunks.map((chunk) => chunk.content).join("\n")).toContain("# a shell comment");
 	});
 
+	test("takes a line of inline code for text, so the headings after it still count", () => {
+		const chunks = chunkMarkdown("# One\n\n```code``` is inline.\n\n## Two\n\ntext");
+		expect(chunks.map((chunk) => chunk.headingPath)).toEqual(["One", "One > Two"]);
+	});
+
 	test("never emits a chunk over the limit, and loses no line", () => {
 		const lines = Array.from({ length: 400 }, (_, i) => `- item ${i} about the planning refresh`);
 		const chunks = chunkMarkdown(`# Long\n\n${lines.join("\n")}\n\n${"x".repeat(5000)}\n`);
