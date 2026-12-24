@@ -534,25 +534,51 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 			if (kind === "TimeoutError" || kind === "AbortError") return failure("timeout", `the server did not answer within ${timeoutMs} ms`);
 			return failure("unreachable", "the configured server did not answer");
 		}
-		if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
 		if (text.length > MAX_RESPONSE_CHARS) return failure("bad-response", `the response is larger than ${MAX_RESPONSE_CHARS} characters`, status);
-		// The response is the envelope whose id matches this request (1): notifications and pings on the same
-		// stream carry no such id (or another one) and must never be read as the tools/call answer.
-		const dataLines = text.split("\n").filter((line) => line.startsWith("data: "));
-		const candidates = dataLines.length > 0 ? dataLines.map((line) => jsonObject(line.slice(6))).filter((candidate): candidate is Rec => candidate !== undefined) : [jsonObject(text)].filter((candidate): candidate is Rec => candidate !== undefined);
-		const envelope = candidates.find((candidate) => candidate.id === 1);
-		if (envelope === undefined) return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);
-		if (isRec(envelope.error)) return failure("refused", `${name} was refused: ${String(envelope.error.message)}`, status);
+		// SSE framing: `data:` may or may not carry a space, and one event may span lines. Always also try the
+		// whole body as plain JSON, so a body after unrelated data lines is not lost.
+		const sseCandidates: Rec[] = [];
+		let dataLines: string[] = [];
+		const flush = (): void => { const parsed = dataLines.length > 0 ? jsonObject(dataLines.join("\n")) : undefined; if (parsed !== undefined) sseCandidates.push(parsed); dataLines = []; };
+		for (const line of text.split("\n")) {
+			if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+			else if (line.trim().length === 0) flush();
+		}
+		flush();
+		const plainBody = jsonObject(text);
+		const candidates = plainBody === undefined ? sseCandidates : [...sseCandidates, plainBody];
+		// Prefer the envelope echoing our id (numeric 1 or string "1"); otherwise a sole response-shaped
+		// candidate (result/error, no method) is the only reply this stream can be.
+		const isResponse = (c: Rec): boolean => c.method === undefined && (isRec(c.result) || isRec(c.error));
+		const envelope = candidates.find((c) => c.id === 1 || c.id === "1") ?? (candidates.filter(isResponse).length === 1 ? candidates.find(isResponse) : undefined);
+		if (envelope === undefined) {
+			if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
+			return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);
+		}
+		// Preserve a JSON-RPC error envelope even on 401/403; raw server text is never echoed (failure() plain()s it).
+		if (isRec(envelope.error)) return failure("refused", `${name} was refused: ${typeof envelope.error.message === "string" ? envelope.error.message : "the server returned a JSON-RPC error"}`, status);
 		const result = isRec(envelope.result) ? envelope.result : {};
-		const first: unknown = Array.isArray(result.content) ? result.content[0] : undefined;
-		const said = isRec(first) && typeof first.text === "string" ? first.text : "";
-		const body = jsonObject(said);
-		if (result.isError !== true && body?.ok === true) {
+		// structuredContent wins; else the first text block that parses as an object (not just content[0]).
+		let body: Rec | undefined = isRec(result.structuredContent) ? result.structuredContent : undefined;
+		if (body === undefined && Array.isArray(result.content)) {
+			for (const block of result.content) {
+				if (!isRec(block) || typeof block.text !== "string") continue;
+				body = jsonObject(block.text);
+				if (body !== undefined) break;
+			}
+		}
+		const bodyError = typeof body?.error === "string" ? `${body.error}${typeof body.problem === "string" ? `: ${body.problem}` : ""}` : undefined;
+		if (result.isError === true || (body !== undefined && body.ok !== true)) {
+			// A tool-level refusal is a refusal at any HTTP status (even 500): never mask it, never leak raw text.
+			return failure("refused", `${name} was refused: ${bodyError ?? "no detail"}`, status);
+		}
+		if (body?.ok === true) {
 			if (status < 200 || status >= 300) return status >= 500 ? failure("server-error", `HTTP ${status}: the server could not complete the request`, status) : failure("refused", `HTTP ${status}: the server refused the request`, status);
 			return { ok: true, value: body };
 		}
-		const reason = typeof body?.error === "string" ? `${body.error}${typeof body.problem === "string" ? `: ${body.problem}` : ""}` : said || "no detail";
-		return failure("refused", `${name} was refused: ${reason}`, status);
+		if (status >= 500) return failure("server-error", `HTTP ${status}: the server could not complete the request`, status);
+		if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
+		return failure("bad-response", `HTTP ${status} with no valid ${name} reply`, status);
 	}
 
 	async function lifecycle<T>(path: string, request: Record<string, unknown>, guard: (body: unknown) => T | undefined, sessionBinding?: string): Promise<SteerResult<T>> {

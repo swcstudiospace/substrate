@@ -203,7 +203,7 @@ function validate(parsed: ParsedSteer): string | undefined {
 		if (action === undefined || !AGENT_MESSAGE_ACTIONS.includes(action)) return `message needs --action ${AGENT_MESSAGE_ACTIONS.join("|")}`;
 		const body = flag(parsed, "body");
 		if (body === undefined || body.trim().length === 0) return "message needs --body TEXT";
-		if (body.length > MAX_AGENT_BODY_CHARS) return `--body is at most ${MAX_AGENT_BODY_CHARS} characters`;
+		if (new TextEncoder().encode(body.trim()).length > MAX_AGENT_BODY_CHARS) return `--body is at most ${MAX_AGENT_BODY_CHARS} bytes`;
 	}
 
 	if (sub === "queue") {
@@ -412,14 +412,14 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 		case "message":
 		case "receipts":
 		case "mark-read": {
-			if (sessionBinding === undefined) {
+			if (sessionBinding === undefined || selected === undefined || selected.record.session_id !== flag(parsed, "session")) {
 				deps.err(`substrate steer ${parsed.sub}: no private binding record for this session; open it first\n`);
 				return EXIT_FAILED;
 			}
-			const own = { sessionId: flag(parsed, "session") as string, sessionBinding };
+			const own = { sessionId: selected.record.session_id, sessionBinding };
 			const directiveId = parsed.positional[0] as string;
 			const result = parsed.sub === "message"
-				? await client.message({ ...own, toSessionId: flag(parsed, "to") as string, kind: flag(parsed, "action") as "annotate" | "redirect", body: flag(parsed, "body") as string })
+				? await client.message({ ...own, toSessionId: flag(parsed, "to") as string, kind: flag(parsed, "action") as "annotate" | "redirect", body: (flag(parsed, "body") as string).trim() })
 				: parsed.sub === "receipts"
 					? await client.receipts({ ...own, directiveId })
 					: await client.markRead({ ...own, directiveId });
@@ -427,8 +427,9 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			const sentDirective = result.value.directive_id;
 			const sentTo = result.value.to_session_id;
 			const receipt = result.value.receipt;
-			if (parsed.sub === "message" && (typeof sentDirective !== "string" || sentDirective.trim().length === 0 || typeof sentTo !== "string" || sentTo.trim().length === 0)) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid directive_id and to_session_id" });
-			if (parsed.sub === "receipts" && (typeof receipt !== "object" || receipt === null)) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
+			if (parsed.sub === "message" && (typeof sentDirective !== "string" || !DIRECTIVE_ID_PATTERN.test(sentDirective) || typeof sentTo !== "string" || !LIVE_SESSION_ID_PATTERN.test(sentTo) || sentTo !== flag(parsed, "to"))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid directive_id and to_session_id" });
+			if (parsed.sub === "receipts" && (typeof receipt !== "object" || receipt === null || Array.isArray(receipt) || ("directive_id" in receipt && receipt.directive_id !== directiveId))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
+			if (parsed.sub === "mark-read" && result.value.directive_id !== directiveId) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without the requested directive_id" });
 			if (json) jsonLine(result.value);
 			else if (parsed.sub === "message") deps.out(`sent ${plain(sentDirective as string, 128)} to ${plain(sentTo as string, 128)}\n`);
 			else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(receipt, null, 2)}\n`);
