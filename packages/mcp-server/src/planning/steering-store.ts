@@ -308,7 +308,9 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 		private readonly sql: SteeringAuditSql,
 		private readonly reads: SteeringAuditReadSql | null = null,
 	) {
-		if (typeof sql?.insertAbsent !== "function") throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
+		// Arity matters, not just typeof: a legacy one-argument writer cannot write the ordered-event half
+		// of the atomic pair, so wiring it up would silently drop every event. Refuse it here.
+		if (typeof sql?.insertAbsent !== "function" || sql.insertAbsent.length < 2) throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
 	}
 
 	/** The port method `SteeringInbox` calls. A failed write throws a {@link SteeringAuditFailure}. */
@@ -483,7 +485,7 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 			// The -1 stored for a null `seq` means "no sequence": a caller-supplied -1, 0 or non-integer here
 			// would be indistinguishable from that sentinel (or the column default 0), so refuse before writing.
 			if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
-			if (event.seq !== null && event.seq !== undefined && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
+			if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			return sql.begin(async (tx: SQL) => {
 				const written = await tx`
 					insert into planning_steering_audit (

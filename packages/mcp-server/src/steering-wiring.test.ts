@@ -87,7 +87,7 @@ class FakeAuditSql implements SteeringAuditSql, SteeringAuditReadSql {
 	/** When set, every page read (`readOpen`) waits on this and never answers before it resolves. */
 	pageGate: Promise<void> | null = null;
 
-	async insertAbsent(row: SteeringAuditRow): Promise<boolean> {
+	async insertAbsent(row: SteeringAuditRow, _event: unknown): Promise<boolean> {
 		this.insertAttempts += 1;
 		if (this.find(row.directiveId, row.transition) !== undefined) return false;
 		this.rows.push({ ...row });

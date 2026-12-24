@@ -68,7 +68,7 @@ class DurableSql implements SteeringAuditSql, SteeringAuditReadSql {
 	insertAttempts = 0;
 	readonly sessions: SteeringSessionRow[] = [];
 
-	async insertAbsent(row: SteeringAuditRow): Promise<boolean> {
+	async insertAbsent(row: SteeringAuditRow, _event: unknown): Promise<boolean> {
 		this.insertAttempts += 1;
 		if (this.failInsert !== null) throw this.failInsert;
 		if (this.find(row.directiveId, row.transition) !== undefined) return false;

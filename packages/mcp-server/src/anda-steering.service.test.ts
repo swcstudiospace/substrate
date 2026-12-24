@@ -17,7 +17,7 @@ const OWNER_SPACE = "sub-omp";
 
 /** An audit store that holds no rows: every insert lands, every read is empty. The inbox answers with nothing queued. */
 class EmptySteeringSql implements SteeringAuditSql, SteeringAuditReadSql {
-	async insertAbsent(_row: SteeringAuditRow): Promise<boolean> {
+	async insertAbsent(_row: SteeringAuditRow, _event: unknown): Promise<boolean> {
 		return true;
 	}
 	async savedRow(_directiveId: string, _transition: SteeringAuditRow["transition"]): Promise<SteeringSavedRow | null> {

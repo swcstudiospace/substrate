@@ -18,7 +18,7 @@ const OPERATOR = { surface: "omp", isOperator: true } as const;
 const SECRET = `ghp_${"a".repeat(40)}`;
 
 class EmptySteeringSql implements SteeringAuditSql, SteeringAuditReadSql {
-	async insertAbsent(_row: SteeringAuditRow): Promise<boolean> {
+	async insertAbsent(_row: SteeringAuditRow, _event: unknown): Promise<boolean> {
 		return true;
 	}
 	async savedRow(_directiveId: string, _transition: SteeringAuditRow["transition"]): Promise<SteeringSavedRow | null> {

@@ -53,10 +53,19 @@ class FakeAuditSql implements SteeringAuditSql {
 		const stagedEvent = { ...event };
 		// Mid-transaction failure after the first insert: the staged row is discarded, never committed.
 		if (this.failEvent !== null) throw this.failEvent;
+		// An eventId already held with a different payload is a collision between distinct rows, never a
+		// silent dedup: refuse before committing either half, so a regression in orderedEventOf cannot hide.
+		const held = this.events.find((saved) => saved.eventId === stagedEvent.eventId);
+		if (
+			held !== undefined &&
+			(held.kind !== stagedEvent.kind || held.surface !== stagedEvent.surface || held.graphId !== stagedEvent.graphId || held.seq !== stagedEvent.seq || held.occurredAt.getTime() !== stagedEvent.occurredAt.getTime())
+		) {
+			throw new Error(`ordered event id collision: ${stagedEvent.eventId}`);
+		}
 		// Commit both halves together.
 		this.saved.set(key, stagedSaved);
 		this.rows.push(stagedRow);
-		if (!this.events.some((saved) => saved.eventId === stagedEvent.eventId)) this.events.push(stagedEvent);
+		if (held === undefined) this.events.push(stagedEvent);
 		if (this.loseReplyAfterCommit) {
 			if (this.readBackDownAfterCommit) this.failReadBack = Object.assign(new Error("read-back reset"), { code: "ECONNRESET" });
 			throw Object.assign(new Error("reply lost after commit"), { code: "ECONNRESET" });
@@ -332,6 +341,33 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		await sink.append(queuedEntry({ id: "a:queued" }));
 		await sink.append({ event: "acknowledged", atMs: 3_000, directiveId: "a", targetSessionId: WORKER, outcome: "applied", confirmed: false });
 		expect(sql.events.map((e) => e.eventId)).toEqual(["steering:8:a:queued:queued", "steering:1:a:acknowledged"]);
+		// A length-like prefix inside the id (`1:a`) parses by its stated length (4), never as another (id, transition).
+		await sink.append(queuedEntry({ id: "1:a" }));
+		await sink.append({ event: "acknowledged", atMs: 3_000, directiveId: "1:a", targetSessionId: WORKER, outcome: "applied", confirmed: false });
+		await sink.append(queuedEntry());
+		expect(sql.events.map((e) => e.eventId)).toEqual([
+			"steering:8:a:queued:queued",
+			"steering:1:a:acknowledged",
+			"steering:4:1:a:queued",
+			"steering:4:1:a:acknowledged",
+			"steering:3:d-1:queued",
+		]);
+		expect(new Set(sql.events.map((e) => e.eventId)).size).toBe(sql.events.length);
+	});
+
+	test("the fake refuses an eventId collision carrying a different payload instead of silently dropping the second event", async () => {
+		const sql = new FakeAuditSql();
+		const row = (directiveId: string): SteeringAuditRow => ({
+			directiveId, transition: "queued", outcome: null, confirmed: null, authorPrincipal: HUMAN, authorKind: "human",
+			targetSessionId: WORKER, bodyRedacted: "x", action: "pause", priority: "normal", planPhase: null, planPlan: null,
+			conflictsWithActivePlan: false, directiveCreatedAtMs: 1_000, reason: null, deliverySequence: 1,
+			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(2_000),
+		});
+		const event: OrderedEventRow = { eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) };
+		await expect(sql.insertAbsent(row("d-1"), event)).resolves.toBe(true);
+		await expect(sql.insertAbsent(row("d-2"), { ...event, seq: 2 })).rejects.toThrow("ordered event id collision");
+		expect(sql.rows.map((r) => r.directiveId)).toEqual(["d-1"]);
+		expect(sql.events).toHaveLength(1);
 	});
 
 	test("a queued sequence of -1 or 0 is refused before any row or event is written", async () => {
@@ -360,7 +396,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			await expect(bunSteeringAuditSql(sql).insertAbsent(bad, event)).rejects.toThrow(RangeError);
 			expect(statements).toEqual([]);
 		}
-		for (const seq of [-1, 0, 1.5]) {
+		for (const seq of [-1, 0, 1.5, undefined] as const) {
 			const statements: string[] = [];
 			const tx = (async (strings: TemplateStringsArray) => { statements.push(strings.join(" ")); return [{ id: 1 }]; }) as unknown as SQL;
 			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
@@ -371,7 +407,21 @@ describe("SteeringAuditSink: the ordered event log", () => {
 
 	test("a port without the atomic writer is refused at construction, not silently skipped", async () => {
 		expect(() => new SteeringAuditSink({} as SteeringAuditSql)).toThrow(TypeError);
+		// A legacy one-argument writer cannot write the ordered-event half: refused at construction.
+		const legacy: SteeringAuditSql = {
+			async insertAbsent(row) {
+				void row;
+				return true;
+			},
+			async savedRow() {
+				return null;
+			},
+			async insertSessionOutcome() {},
+		};
+		expect(() => new SteeringAuditSink(legacy)).toThrow(TypeError);
+		// A two-argument port is wired up only on the promise it writes both halves: it must receive the event.
 		const rows: SteeringAuditRow[] = [];
+		const events: OrderedEventRow[] = [];
 		const saved = new Map<string, SteeringSavedRow>();
 		const port: SteeringAuditSql = {
 			async insertAbsent(row, event) {
@@ -379,7 +429,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 				if (saved.has(key)) return false;
 				saved.set(key, { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt });
 				rows.push({ ...row });
-				void event;
+				events.push({ ...event });
 				return true;
 			},
 			async savedRow(directiveId, transition) {
@@ -392,6 +442,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 
 		expect(result).toEqual({ ok: true, value: { inserted: true } });
 		expect(rows).toHaveLength(1);
+		expect(events).toEqual([{ eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: null, occurredAt: new Date(2_000) }]);
 	});
 });
 
