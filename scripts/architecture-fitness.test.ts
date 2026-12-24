@@ -944,12 +944,6 @@ function treePathsNamed(dir: string, fileName: string, out: string[], seen: Set<
 function manifestPaths(dir: string, out: string[]): string[] {
 	return treePathsNamed(dir, "package.json", out);
 }
-/** The basename stem of a repo-relative path (`.../nats.ts` -> `nats`). */
-function stemOf(rel: string): string {
-	const base = rel.split("/").pop() ?? rel;
-	return base.endsWith(".ts") ? base.slice(0, -3) : base;
-}
-
 /** Markers that a file actually implements the DataPlane contract (planes/plane-kit.ts). */
 const PLANE_IMPL_MARKERS = [/\bimplements\s+DataPlane\b/, /\bextends\s+PlaneCore\b/, /:\s*DataPlane\b/];
 
@@ -959,20 +953,15 @@ function implementsDataPlane(path: string): boolean {
 }
 
 /**
- * R5 predicate: is this repo-relative path a plane implementation file
- * outside `planes/`? `planeStems` are the stems of the non-test files inside
- * `planes/` today, so the predicate follows the tree as planes are added.
- * `implementsPlane` anchors the stem/token branches to files that actually
- * implement a plane, so mere stem reuse outside `planes/` is not flagged.
+ * R5 predicate: is this repo-relative path a plane implementation outside
+ * `planes/`? Any source file under mcp-server that carries a DataPlane marker
+ * counts, whatever its name; tests and fixtures may hold fakes.
  */
-function isPlaneImplementationOutsidePlanes(rel: string, planeStems: ReadonlySet<string>, implementsPlane: boolean): boolean {
+function isPlaneImplementationOutsidePlanes(rel: string, implementsPlane: boolean): boolean {
 	if (!rel.startsWith("packages/mcp-server/src/")) return false;
 	if (rel.startsWith("packages/mcp-server/src/planes/")) return false;
-	if (rel.includes("/__fixtures__/")) return false;
-	if (!implementsPlane) return false;
-	const stem = stemOf(rel);
-	if (planeStems.has(stem)) return true;
-	return /(^|-)(plane|planes|dataplane)(-|$)/.test(stem);
+	if (rel.includes("/__fixtures__/") || rel.endsWith(".test.ts")) return false;
+	return implementsPlane;
 }
 
 describe("architecture fitness", () => {
@@ -1038,43 +1027,22 @@ describe("architecture fitness", () => {
 		expect(sortedUnique(found)).toEqual(sortedUnique(debt));
 	});
 
-	test("R5: plane implementation files live in planes/, except the listed controllers and adapters", () => {
-		const planeStems = new Set(sourceFiles(PLANES, []).map((file) => stemOf(relPath(file))));
-		// Planted violations: the predicate catches a new plane file outside
-		// planes/ by token and by stem, accepts the same names inside it, and
-		// does not flag a stem/token match that implements no plane.
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", planeStems, true)).toBe(true);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/kafka.ts", planeStems, true)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/nats.ts", planeStems, true)).toBe(true);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/nats.ts", planeStems, true)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/kafka-plane.ts", planeStems, true)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", planeStems, false)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", new Set(["cache"]), false)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", planeStems, false)).toBe(false);
+	test("R5: plane implementation files live in planes/", () => {
+		// Planted: a new implementation outside planes/ is flagged under any name;
+		// the same file inside planes/, a test fake and a non-implementation are not.
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/milvus.ts", true)).toBe(true);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", true)).toBe(true);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/milvus.ts", true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/milvus.test.ts", true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/milvus.ts", true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", false)).toBe(false);
 		const found: string[] = [];
 		for (const file of files) {
 			const rel = relPath(file);
-			const implementsPlane =
-				rel.startsWith("packages/mcp-server/src/") && !rel.startsWith("packages/mcp-server/src/planes/") && implementsDataPlane(file);
-			if (isPlaneImplementationOutsidePlanes(rel, planeStems, implementsPlane)) found.push(rel);
+			if (!rel.startsWith("packages/mcp-server/src/") || rel.startsWith("packages/mcp-server/src/planes/")) continue;
+			if (isPlaneImplementationOutsidePlanes(rel, implementsDataPlane(file))) found.push(rel);
 		}
-		// Each exception predates R5 and is kept beside the code it serves; a
-		// new plane client must be created inside planes/ instead.
-		const allowed = [
-			// Router selecting a plane per data class; owns no transport.
-			"packages/mcp-server/src/dataplane-router.ts",
-			// Recording docs-plane fake (test double) for rehearsal and client tests.
-			"packages/mcp-server/src/docs-plane-fake.ts",
-			// v1.18 plane controller composing the Qdrant/Redpanda/ClickHouse planes.
-			"packages/mcp-server/src/extra-planes.ts",
-			// Analytics side of the extra planes, held apart from the controller.
-			"packages/mcp-server/src/extra-planes-analytics.ts",
-			// Forget-to-Hindsight-delete adapter, kept beside pure memory-forget.ts.
-			"packages/mcp-server/src/memory-forget-plane.ts",
-		];
-		// Subset, not equality: a new flagged file fails, but a legitimate
-		// plane addition or a rename/removal of a listed exception does not.
-		expect(found.filter((rel) => !allowed.includes(rel))).toEqual([]);
+		expect(found).toEqual([]);
 	});
 
 	test("R3: every source file that calls fetch bounds the call in the same file, except listed pass-throughs", () => {
