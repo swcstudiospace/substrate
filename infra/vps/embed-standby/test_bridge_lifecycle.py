@@ -575,6 +575,18 @@ class RestoreFaultTest(unittest.TestCase):
         self.store.put("k", {"v": 1, "state": "pending", "key": "k", "at": time.time()})
         self.assertEqual([r["key"] for r in self.store.load()], ["k"])
 
+    def test_a_malformed_sealed_record_does_not_discard_the_queue(self):
+        good = {"v": 1, "state": "pending", "key": "k", "at": time.time()}
+        bad = ["text", ["list"], {**good, "at": "soon"}, {**good, "key": 7}, {**good, "dispatch_id": 7},
+               {**good, "sealed_at": "now"}, {**good, "state": "accepted", "dispatch_id": "d", "arguments": "p"}]
+        for number, record in enumerate(bad):
+            subject = bridge_store.subject_for(str(number))
+            if isinstance(record, dict):
+                record = {"sealed_at": time.time(), **record}
+            self.broker.request(subject, self.store._seal(subject, record))
+        self.store.put("k", good)
+        self.assertEqual(self.store.load(), [good])
+
     def test_an_existing_notes_file_is_closed_to_others(self):
         os.chmod(self.notes, 0o644)
         bridge_store.DispatchStore(self.broker, "bridge-token", self.notes)

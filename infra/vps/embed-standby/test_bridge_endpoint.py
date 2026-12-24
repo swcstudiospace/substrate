@@ -1717,6 +1717,19 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertTrue(standby._LIFECYCLE.drain())
         self.assertIn("k-raise", store.records)
 
+    def test_a_replay_keeps_its_record_on_a_transient_answer_and_drops_it_on_a_final_one(self):
+        record = {"v": 1, "state": "pending", "key": "k-busy", "correlation_id": "c", "arguments": {"prompt": "p"}}
+        store = _RecordingStore([record])
+        self._with_lifecycle(store)
+        sock = self._greeted()
+        for status, kept in ((408, True), (429, True), (500, True), (502, True), (400, False)):
+            thread = threading.Thread(target=standby._replay_dispatch, args=(record,))
+            thread.start()
+            _send_invoke_result(sock, self._read_invoke(sock), {"error_code": "no"}, status=status)
+            thread.join(timeout=10)
+            self.assertTrue(standby._LIFECYCLE.drain())
+            self.assertEqual("k-busy" in store.records, kept, status)
+
     def test_a_replay_muse_already_had_is_not_offered_now_or_after_another_restart(self):
         # The pending record may be a copy, or its accepted write may have failed after a driver had the prompt.
         store = _RecordingStore([

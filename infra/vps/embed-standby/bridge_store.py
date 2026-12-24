@@ -276,37 +276,43 @@ class DispatchStore:  # one process per notes file; only load() rewrites it, bef
         """
         self.ensure_stream()
         last = self._api(f"STREAM.INFO.{STREAM}", None)["state"]["last_seq"]
-        records: dict[str, dict] = {}  # by subject: the latest wins, whatever the stream retains
-        ignored = 0
+        records: dict[str, tuple] = {}  # (record, id digest, key digest) by subject: the latest wins, whatever the stream retains
+        ignored = malformed = 0
         seq = 1  # one GET each, never past last_seq or _LOAD_LIMIT; unverified ones are deleted as met
         for _ in range(_LOAD_LIMIT):
             message = self._next_message(seq)
             if message is None or message["seq"] > last:
                 break
             seq = message["seq"] + 1
-            record = self._open(message["subject"], base64.b64decode(message.get("data", "")))
-            # The broker's own UTC time of storing, to the second.
-            stored_at = calendar.timegm(time.strptime(message["time"][:19], "%Y-%m-%dT%H:%M:%S"))
-            if record is None or stored_at - record.pop("sealed_at", 0) > _STORE_SKEW_S:
-                ignored += 1
-                # This message only, by sequence: it is not a record of ours, so nothing replayable goes with it,
-                # and another message of this subject may still verify. Whoever can write to the broker can still
-                # displace or remove a queued record (accepted: that loses it, and can forge nothing). A delete the
-                # broker refuses does not stop the restore.
-                with contextlib.suppress(NatsError, OSError):
-                    self._api(f"STREAM.MSG.DELETE.{STREAM}", {"seq": message["seq"]})
-            elif "key" in record and record.get("at", 0) > time.time() - MAX_AGE_S:  # one without a key is left alone
-                records.pop(message["subject"], None)
-                records[message["subject"]] = record
+            try:  # one malformed reply or record is skipped, and left where it is: it must not cost the others
+                record = self._open(message["subject"], base64.b64decode(message.get("data", "")))
+                # The broker's own UTC time of storing, to the second.
+                stored_at = calendar.timegm(time.strptime(message["time"][:19], "%Y-%m-%dT%H:%M:%S"))
+                if record is None or stored_at - record.pop("sealed_at", 0) > _STORE_SKEW_S:
+                    ignored += 1
+                    # This message only, by sequence: it is not a record of ours, so nothing replayable goes with it,
+                    # and another message of this subject may still verify. Whoever can write to the broker can still
+                    # displace or remove a queued record (accepted: that loses it, and can forge nothing). A delete the
+                    # broker refuses does not stop the restore.
+                    with contextlib.suppress(NatsError, OSError):
+                        self._api(f"STREAM.MSG.DELETE.{STREAM}", {"seq": message["seq"]})
+                elif record["at"] > time.time() - MAX_AGE_S:
+                    if not isinstance(record.get("arguments", {}), dict):
+                        raise TypeError("arguments")
+                    entry = (record, _digest(record.get("dispatch_id", "")), _digest(record["key"]))
+                    records.pop(message["subject"], None)
+                    records[message["subject"]] = entry
+            except (AttributeError, KeyError, TypeError, ValueError):
+                malformed += 1
         else:
             print(f"session provider: stopped after {_LOAD_LIMIT} dispatch records; any after them are not restored", flush=True)
         if ignored:
             print(f"session provider: removed {ignored} dispatch records that did not verify", flush=True)
+        if malformed:
+            print(f"session provider: skipped {malformed} malformed dispatch records", flush=True)
         notes = self._notes()
         current = []
-        for record in records.values():
-            noted = _digest(record.get("dispatch_id", ""))
-            key = _digest(record["key"])
+        for record, noted, key in records.values():
             if noted in notes["done"] or key in notes["ended"] or record["at"] <= notes["refused"].get(key, 0):
                 with contextlib.suppress(NatsError, OSError):  # left on the broker, the note still overrules it
                     self.drop(record["key"])

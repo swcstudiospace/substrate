@@ -641,8 +641,8 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
     by a response or by an exception. ``written`` says whether a record was written ahead at all.
     An acceptance reported during the send is queued ahead of any ``abandoned``, which leaves an accepted record be.
     A record reported written may still be queued for the store; ``abandoned`` is queued behind it, so it wins.
-    A replay (no caller) keeps its record on a transient 503/504 or an exception, so a later process tries it again,
-    until the record expires. A duplicate Muse reports is never offered to a driver again.
+    A replay (no caller) keeps its record on a transient answer (408, 429 or any 5xx) or an exception, so a later
+    process tries it again, until the record expires; any other refusal drops it. A duplicate Muse reports is never offered to a driver again.
     """
     idempotency_key = (idempotency_key or "").strip() or uuid.uuid4().hex
     written: list = []
@@ -653,7 +653,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
         if written and not replaying:  # the caller sees a failure: the write-ahead record must not be replayed
             _LIFECYCLE.abandoned(idempotency_key)
         raise
-    if written and "dispatch_id" not in payload and not (replaying and status in (503, 504)):
+    if written and "dispatch_id" not in payload and not (replaying and (status in (408, 429) or status >= 500)):
         _LIFECYCLE.abandoned(idempotency_key)
     return status, payload
 
