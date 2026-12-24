@@ -77,6 +77,10 @@ function harness(opts: {
 	completeRefused?: boolean;
 	/** graphComplete answers completed but the node never reads completed (F-1). */
 	completeLeavesUncompleted?: boolean;
+	/** graphComplete's reply carries a completed node snapshot even though graphGet disagrees (F-1 stale reply). */
+	completeReplyNodeCompleted?: boolean;
+	/** The first N graphGet calls throw (transient read failure). */
+	graphGetFailures?: number;
 	/** When given, log lines accumulate here for value-scan assertions. */
 	logs?: string[];
 	/** Approval deadline override (default 900 s); plant short values, never wall-clock sleeps. */
@@ -140,6 +144,7 @@ function harness(opts: {
 	const leases = opts.leases ?? new MemoryLeaseStore();
 	const leaseId = opts.leaseId ?? "lse_test_0123456789abcdef0123456789abcdef";
 	const heartbeatQueue = [...(opts.heartbeats ?? [])];
+	let graphGetFailuresLeft = opts.graphGetFailures ?? 0;
 	let claimCalls = 0;
 	const emitQueue = [...(opts.emits ?? [])];
 	const logs = opts.logs ?? [];
@@ -147,6 +152,7 @@ function harness(opts: {
 		substrate: {
 			graphGet: async (graphId) => {
 				record("graphGet", graphId);
+				if (graphGetFailuresLeft > 0) { graphGetFailuresLeft -= 1; throw new Error("graph read unavailable"); }
 				return { graph_id: graphId, nodes: node ? [{ node_id: NID, ...node }] : [] } as never;
 			},
 			graphClaim: async (...args) => {
@@ -170,7 +176,7 @@ function harness(opts: {
 				record("graphComplete", ...args);
 				if (opts.completeRefused) return { completed: false, reason: "stale-lease" };
 				if (!opts.completeLeavesUncompleted && node) node.state = "completed";
-				return { completed: true };
+				return opts.completeReplyNodeCompleted ? ({ completed: true, node: { state: "completed" } } as never) : { completed: true };
 			},
 			graphRelease: async (...args) => {
 				record("graphRelease", ...args);
@@ -776,6 +782,49 @@ describe("TaskService phases and repropose", () => {
 		await h.settlePrompt("end_turn");
 	});
 
+	test("F-1: a stale completed node snapshot in the graphComplete reply does not land the task", async () => {
+		const h = harness({ completeLeavesUncompleted: true, completeReplyNodeCompleted: true });
+		await h.service.openTask(openBody());
+		const reply = await h.service.complete(GID, NID, { summary: "work", tests_pass: true });
+		expect(reply.completed).toBe(false);
+		expect(h.store.get(GID, NID)?.landed_evidence).toBeNull();
+		expect(h.store.get(GID, NID)?.phase).not.toBe("landed");
+		await h.settlePrompt("end_turn");
+	});
+
+	test("F-6: a stale stored phase is recomputed — a held-by-fields record with phase='active' reproposes", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "active" }));
+		const h = harness({ store });
+		expect((await h.service.status(GID, NID))?.phase).toBe("held");
+		expect((await h.service.repropose(GID, NID)).status).toBe(202);
+		await h.settlePrompt("end_turn");
+	});
+
+	test("F-4: an all-terminal outbox overflow does not throw out of update() and the phase change still saves", async () => {
+		const store = new MemoryTaskStore();
+		const outbox = Array.from({ length: 32 }, (_, i) => ({ seq: i + 1, from: "active" as const, to: "landed" as const, at: "2026-09-25T12:00:00.000Z", reason: "x" }));
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost", transition_seq: 32, outbox }));
+		const h = harness({ store });
+		expect(() => h.service.update(GID, NID, (r) => { r.landed_evidence = "graph_complete"; r.hold_reason = null; })).not.toThrow();
+		expect(store.get(GID, NID)).toMatchObject({ phase: "landed", landed_evidence: "graph_complete" });
+	});
+
+	test("F-5: repropose retries a transient graph read, lands a completed node, and never re-prompts it", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const h = harness({ store, graphNode: { claimed_by: null, claim_session: null, state: "completed" }, graphGetFailures: 1 });
+		expect((await h.service.repropose(GID, NID)).status).toBe(409);
+		expect(h.prompts).toHaveLength(0);
+		expect(store.get(GID, NID)).toMatchObject({ phase: "landed", landed_evidence: "graph_complete" });
+		const down = new MemoryTaskStore();
+		down.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const h2 = harness({ store: down, graphGetFailures: 99 });
+		expect((await h2.service.repropose(GID, NID)).status).toBe(409);
+		expect(h2.prompts).toHaveLength(0);
+		expect(down.get(GID, NID)).toMatchObject({ phase: "held", released: true });
+	});
+
 	test("concurrent repropose calls launch once: one 202, one 409", async () => {
 		const h = harness();
 		await h.service.openTask(openBody());
@@ -805,6 +854,8 @@ describe("TaskService phases and repropose", () => {
 		const h = harness({ store, modelRouteThrowsAfterSave: GID });
 		expect((await h.service.repropose(GID, NID)).status).toBe(502);
 		expect(h.named("sessions.prompt")).toHaveLength(0);
+		// F-2: the saved-record failure path cancels/unloads the session before releasing.
+		expect(h.named("sessions.cancelPrompt")).toHaveLength(1);
 		expect(h.named("graphRelease")).toHaveLength(1);
 		expect(store.get(GID, NID)).toMatchObject({ phase: "held", attempt: 2, released: true, turn_in_flight: false });
 		expect(store.get(GID, NID)?.hold_reason).toContain("launch failed");
