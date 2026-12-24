@@ -25,9 +25,10 @@ for (let i = 0; i < args.length; i++) {
 	const arg = args[i] ?? "";
 	if (arg === "--twin") twin = true;
 	else if (arg === "--fixtures" || arg === "--baseline" || arg === "--surface") {
+		if (options.has(arg)) usage(`${arg} needs one value`);
 		const value = args[++i];
-		if (value === undefined || value.startsWith("--") || options.has(arg)) usage(`${arg} needs one value`);
-		else options.set(arg, value);
+		if (value === undefined || value.startsWith("--")) usage(`${arg} needs one value`);
+		options.set(arg, value);
 	} else usage(`unknown argument ${arg}`);
 }
 if (!twin) usage("--twin is required: the eval runs against a twin, not production");
@@ -58,10 +59,16 @@ if (!validFixtures(fixtures)) usage("fixtures must be a non-empty array of { que
 const baselinePath = options.get("--baseline");
 const baseline = baselinePath === undefined ? {} : await readJson(baselinePath);
 const validBaseline = (value: unknown): value is Partial<Record<GoldenPlane, number>> =>
-	typeof value === "object" && value !== null && !Array.isArray(value) && Object.entries(value).every(([plane, hits]) => isPlane(plane) && typeof hits === "number");
-if (!validBaseline(baseline)) usage("the baseline must map planes to hit counts");
+	typeof value === "object" &&
+	value !== null &&
+	!Array.isArray(value) &&
+	Object.entries(value).every(([plane, hits]) => isPlane(plane) && typeof hits === "number" && Number.isFinite(hits) && Number.isInteger(hits) && hits >= 0);
+if (!validBaseline(baseline)) usage("the baseline must map planes to finite non-negative integer hit counts per plane");
+
+const surface = options.get("--surface") ?? null;
+if (surface !== null && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(surface)) usage(`--surface must be a surface name (lowercase slug, 1-64 chars), not ${JSON.stringify(surface)}`);
 
 const substrate = new Substrate(loadConfig(), { index: null, greptime: null });
-const report = await substrate.goldenRecallEval(fixtures as GoldenRecallFixture[], baseline as Partial<Record<GoldenPlane, number>>, options.get("--surface") ?? null);
+const report = await substrate.goldenRecallEval(fixtures as GoldenRecallFixture[], baseline as Partial<Record<GoldenPlane, number>>, surface);
 console.log(JSON.stringify(report, null, 2));
 process.exit(0);

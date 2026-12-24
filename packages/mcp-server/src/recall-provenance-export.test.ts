@@ -9,6 +9,8 @@ import {
 	exportRecallProvenance,
 	recallContentHash,
 	recallRefsOfHits,
+	withAsOfProvenanceExport,
+	withProvenanceExport,
 	RECALL_PROVENANCE_MAX_SOURCES,
 } from "./recall-provenance-export.ts";
 
@@ -109,6 +111,30 @@ describe("XFD-80 provenance export for memory answers", () => {
 	test("F-5: a null source entry and oversize text refuse without throwing", () => {
 		expect(exportRecallProvenance([null] as never)).toMatchObject({ ok: false, reason: "invalid" });
 		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "t".repeat(70_000) }])).toMatchObject({ ok: false, reason: "oversize" });
+	});
+
+	test("F-2: withProvenanceExport exports only hits with valid refs; a hit lacking bank/id/text no longer refuses the whole export", () => {
+		const reply = withProvenanceExport(
+			{
+				results: [
+					{ bank: "sub-cursor", id: "h1", text: "fence the lease" },
+					{ bank: "", id: "", text: "" },
+					null,
+					{ bank: "index", id: "i1", text: "   " },
+					{ bank: "sub-cursor", id: "h2", text: "second valid hit", related: [{ commit: 1 }] },
+				] as never,
+			},
+			true,
+		);
+		expect(reply.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "sub-cursor", id: "h1", hash: recallContentHash("fence the lease") }] });
+		expect(withProvenanceExport({ results: [{ bank: "b", id: "i", text: "t" }] }, false)).not.toHaveProperty("provenance_export");
+	});
+
+	test("F-1: an answered as-of reply carries provenance_export over its items on the index plane", () => {
+		const answered = { state: "answered" as const, as_of: "2026-01-01T00:00:00.000Z", items: [{ id: "e1", text: "then text", seq: 1, at: "2026-01-01T00:00:00.000Z" }, { id: "", text: "" }], as_of_seq: 1, chain_head: null, notice: "n" };
+		const exported = withAsOfProvenanceExport(answered, true);
+		expect(exported.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1", hash: recallContentHash("then text") }] });
+		expect(withAsOfProvenanceExport(answered, false)).not.toHaveProperty("provenance_export");
 	});
 
 	test("invalid sources (empty plane/id/text, overlong ref) are refused", () => {

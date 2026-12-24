@@ -6936,7 +6936,9 @@ export class Substrate {
 		const planes = this.canaryPlanes(surface);
 		const topIds = async (plane: GoldenPlane, query: string, k: number): Promise<readonly string[]> => {
 			if (plane === "index" || plane === "greptime") throw new Error(`golden recall: no port for ${plane}`);
-			return planes[plane].topIds(query, k);
+			const port = (planes as Partial<Record<GoldenPlane, CanaryPlanePort>>)[plane];
+			if (port === undefined) throw new Error(`golden recall: no port for ${plane}`);
+			return port.topIds(query, k);
 		};
 		return evaluateGoldenRecall({ topIds }, baseline, fixtures);
 	}

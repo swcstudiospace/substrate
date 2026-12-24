@@ -87,7 +87,7 @@ import { LIGHTRAG_CIRCUIT_OPEN, LIGHTRAG_SNIPPET_CAP } from "./planes/lightrag.t
 // phase-113a:begin
 import { RECALL_INTENTS, RECALL_SOURCE_NAMES } from "./brief-recall-intent.ts";
 import { RECALL_FEEDBACK_OUTCOMES } from "./recall-feedback.ts";
-import { withProvenanceExport } from "./recall-provenance-export.ts";
+import { withAsOfProvenanceExport, withProvenanceExport } from "./recall-provenance-export.ts";
 // phase-113a:end
 import {
 	canTransitionRagState,
@@ -1077,7 +1077,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (memoryScope !== null) return { ...json(memoryScope.body), isError: true };
 			if (as_of !== undefined) {
 				const answer = await substrate.recallAsOf({ query, as_of }, callerSurface, repo);
-				return answer.state === "answered" ? json(answer) : { ...json(answer), isError: true };
+				return answer.state === "answered" ? json(withAsOfProvenanceExport(answer, export_provenance === true)) : { ...json(answer), isError: true };
 			}
 			return json(withProvenanceExport(await substrate.recallWithAnchorProof({ query }, callerSurface, repo), export_provenance === true));
 		},

@@ -132,9 +132,40 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 	return { ok: true, sources: out, bytes };
 }
 
-/** A recall reply with its provenance export attached, or unchanged when the caller did not ask for one (XFD-80). */
+/**
+ * A recall reply with its provenance export attached, or unchanged when the caller did not ask for one (XFD-80).
+ *
+ * Only hits with a usable ref are exported: a hit whose bank/id/text is missing or empty (including the
+ * synthesized invalid refs `recallRefsOfHits` mints for malformed hits) is skipped, so one such hit in a
+ * mixed-plane result no longer refuses provenance for every valid hit. Hits that do carry a ref are still
+ * judged whole by {@link exportRecallProvenance} — secret-bearing, padded or oversize identity/text, and
+ * the source/byte caps, still refuse the export.
+ */
 export function withProvenanceExport<R extends { results: readonly ProvenanceableHit[] }>(reply: R, wanted: boolean): R & { provenance_export?: RecallProvenanceExport } {
-	return wanted ? { ...reply, provenance_export: exportRecallProvenance(recallRefsOfHits(reply.results)) } : reply;
+	if (!wanted) return reply;
+	if (!Array.isArray(reply.results)) return { ...reply, provenance_export: exportRecallProvenance(recallRefsOfHits(reply.results)) };
+	const refs = recallRefsOfHits(reply.results).filter((ref) => ref.plane.trim() !== "" && ref.id.trim() !== "" && ref.text.trim() !== "");
+	return { ...reply, provenance_export: exportRecallProvenance(refs) };
+}
+
+/** The structural subset of an as-of answered item the export reads: the index entry id and its text. */
+export interface AsOfProvenanceableItem {
+	id: string;
+	text: string;
+}
+
+/**
+ * An `answered` as-of reply with its provenance export attached (F-1): as-of items carry no bank, so the
+ * plane is `index`, the plane their candidates were searched on. Items without a usable id/text are
+ * skipped, as in {@link withProvenanceExport}; non-answered as-of replies never reach here.
+ */
+export function withAsOfProvenanceExport<R extends { items: readonly AsOfProvenanceableItem[] }>(reply: R, wanted: boolean): R & { provenance_export?: RecallProvenanceExport } {
+	if (!wanted) return reply;
+	if (!Array.isArray(reply.items)) return { ...reply, provenance_export: exportRecallProvenance([{ plane: "", id: "", text: "" }]) };
+	const refs = reply.items
+		.filter((item) => item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.text === "string" && item.id.trim() !== "" && item.text.trim() !== "")
+		.map((item) => ({ plane: "index", id: item.id, text: item.text }));
+	return { ...reply, provenance_export: exportRecallProvenance(refs) };
 }
 
 /** The export inputs for derived recall hits: plane is the bank, the ref is the first related commit/file when present. */
