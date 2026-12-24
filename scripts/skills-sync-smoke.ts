@@ -37,7 +37,8 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runSync, type Runner } from "../packages/projector/src/skills-sync.ts";
 import { project, type ProjectOptions, type Root, type WarningEvent } from "../packages/projector/src/skills.ts";
-import { refuseSmokeUrl } from "./rehearsal.ts";
+import { isRecord } from "../packages/corpus/src/guards.ts";
+import { readGhFixtureState, refuseSmokeUrl } from "./rehearsal.ts";
 
 const AUTHOR = ["-c", "user.name=rehearsal", "-c", "user.email=rehearsal@localhost"];
 
@@ -99,7 +100,7 @@ async function main(): Promise<number> {
 		});
 		return promise;
 	};
-	const ghState = () => JSON.parse(readFileSync(ghStatePath, "utf8")) as { prs: Array<{ number: number; url: string; head: string; state: string }>; calls: string[][] };
+	const ghState = () => readGhFixtureState(ghStatePath);
 	const creates = (): number => ghState().calls.filter((argv) => argv[0] === "pr" && argv[1] === "create").length;
 	const drive = async (token: string, ...args: string[]): Promise<{ code: number; summary: Record<string, unknown> }> => {
 		const proc = Bun.spawn(["python3", join(import.meta.dir, "skills-sync-smoke-bridge.py"), ...args], {
@@ -110,7 +111,8 @@ async function main(): Promise<number> {
 		const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
 		let summary: Record<string, unknown> = {};
 		try {
-			summary = JSON.parse(out.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
+			const parsed: unknown = JSON.parse(out.trim().split("\n").at(-1) ?? "{}");
+			if (isRecord(parsed)) summary = parsed;
 		} catch {
 			// Kept as {}: the checks below fail on the missing fields.
 		}
@@ -150,7 +152,7 @@ async function main(): Promise<number> {
 		check(tick.code === 0 && tick.summary.proposed === 1 && tick.summary.waiting === 1, "a past-quiet group proposes opened while a fresh group waits", JSON.stringify(tick.summary));
 		const pendingLeft = readdirSync(pending).sort();
 		check(pendingLeft.length === 1 && (pendingLeft[0] as string).startsWith("bbbb"), "the proposed records are unlinked, the quiet one stays", pendingLeft.join(","));
-		const openedLine = readFileSync(join(bridgeState, "log.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+		const openedLine = readFileSync(join(bridgeState, "log.jsonl"), "utf8").split("\n").filter(Boolean).map((line): unknown => JSON.parse(line)).filter(isRecord);
 		check(openedLine.some((line) => line.name === mined && line.status === "opened" && typeof line.pr_url === "string"), "the bridge log carries the opened PR URL", `${openedLine.length} lines`);
 		check(creates() === createsBefore + 1, "exactly one recorded gh pr create", `${creates()} creates`);
 

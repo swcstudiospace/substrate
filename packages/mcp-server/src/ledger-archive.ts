@@ -40,7 +40,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { HOUR_MS, hourIso, hourStart, merkleRootHex } from "@substrate/ledger";
 import { z } from "zod";
-import { eventHash } from "./event.ts";
+import { hashRecord } from "./event.ts";
 import { redact } from "./redact.ts";
 import type { AnchorCoverage, ExportCursor, ExportPage, ExportWindowQuery } from "./greptime.ts";
 import { ARCHIVE_NOTE_PREFIX, INGEST_LAG_MS } from "./greptime.ts";
@@ -666,9 +666,9 @@ export function verifyArchive(dir: string, day: string): VerifyReport {
 			return;
 		}
 		const { hash, ...rest } = line.data;
-		// The line was written from a `SubstrateEvent` and `eventHash` canonicalises
+		// The line was written from a `SubstrateEvent` and the hash canonicalises
 		// keys, so the parsed object minus `hash` is the shape that was hashed.
-		const recomputed = eventHash(rest as unknown as Omit<SubstrateEvent, "hash">);
+		const recomputed = hashRecord(rest);
 		if (recomputed !== hash) mismatches.push({ kind: "hash", event: line.data.id, detail: `hash ${hash} does not match contents (${recomputed})` });
 		if (hashes.has(line.data.id)) mismatches.push({ kind: "chain", event: line.data.id, detail: "event id appears twice" });
 		hashes.set(line.data.id, hash);
@@ -835,9 +835,18 @@ export interface PendingNote {
 	firstAttemptAt: string;
 }
 
+/** A marker's note was written from an `EventInput`; only the three fields every event has are checked, and the object is kept as read. */
+function isMarkerNote(value: unknown): value is EventInput {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+	return "surface" in value && typeof value.surface === "string" && "kind" in value && typeof value.kind === "string" && "summary" in value && typeof value.summary === "string";
+}
+
+/** The `note` field of a pending-note marker, shared by the ledger and index archives. */
+export const MarkerNoteSchema = z.custom<EventInput>(isMarkerNote);
+
 const PendingNoteSchema = z.object({
 	day: z.string(),
-	note: z.looseObject({ surface: z.string(), kind: z.string(), summary: z.string() }),
+	note: MarkerNoteSchema,
 	attempts: z.number(),
 	lastError: z.string().nullable(),
 	firstAttemptAt: z.string(),
@@ -931,8 +940,7 @@ export function readPendingNote(dir: string, day: string): PendingNote | null {
 	if (!existsSync(path)) return null;
 	try {
 		const parsed = PendingNoteSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
-		// The marker was written from an `EventInput`; the schema checks the three fields every event has.
-		return parsed.success ? { ...parsed.data, note: parsed.data.note as unknown as EventInput } : null;
+		return parsed.success ? parsed.data : null;
 	} catch {
 		return null;
 	}

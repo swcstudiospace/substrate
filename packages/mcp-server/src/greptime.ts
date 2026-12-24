@@ -416,12 +416,29 @@ class ChainTipCache {
 interface GreptimeResponse {
 	output?: Array<{
 		records?: {
-			schema?: { column_schemas?: Array<{ name: string }> };
-			rows?: unknown[][];
-		};
-		affectedrows?: number;
-	}>;
-	error?: string;
+			schema?: { column_schemas?: Array<{ name: string }> | null } | null;
+			rows?: unknown[][] | null;
+		} | null;
+	} | null> | null;
+	error?: unknown;
+}
+
+/** Checks what `sql()` reads of an answer: `error`, and the columns and rows of the first output. */
+function isGreptimeResponse(value: unknown): value is GreptimeResponse {
+	if (typeof value !== "object" || value === null) return false;
+	if (!("output" in value) || value.output === undefined || value.output === null) return true;
+	if (!Array.isArray(value.output)) return false;
+	const first: unknown = value.output[0];
+	if (typeof first !== "object" || first === null || !("records" in first)) return true;
+	const records = first.records;
+	if (records === undefined || records === null) return true;
+	if (typeof records !== "object") return false;
+	if ("rows" in records && records.rows !== undefined && records.rows !== null && !(Array.isArray(records.rows) && records.rows.every(Array.isArray))) return false;
+	if (!("schema" in records) || typeof records.schema !== "object" || records.schema === null) return true;
+	if (!("column_schemas" in records.schema)) return true;
+	const columns = records.schema.column_schemas;
+	if (columns === undefined || columns === null) return true;
+	return Array.isArray(columns) && columns.every((column: unknown) => typeof column === "object" && column !== null && "name" in column && typeof column.name === "string");
 }
 
 /**
@@ -1079,11 +1096,14 @@ export class GreptimeClient {
 			throw new GreptimeError(`greptime ${status}: ${this.clippedBody(text, 500)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 500)) });
 		}
 
-		let body: GreptimeResponse;
+		let body: unknown;
 		try {
-			body = JSON.parse(text) as GreptimeResponse;
+			body = JSON.parse(text);
 		} catch {
 			throw new GreptimeError(`greptime returned non-JSON: ${this.clippedBody(text, 200)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 200)) });
+		}
+		if (!isGreptimeResponse(body)) {
+			throw new GreptimeError(`greptime returned an unexpected body: ${this.clippedBody(text, 200)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 200)) });
 		}
 		if (body.error) {
 			const reported = `greptime: ${body.error}`;

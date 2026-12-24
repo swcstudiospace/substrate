@@ -636,12 +636,21 @@ export interface TimerSeam {
 	clearTimeout(handle: TimerHandle): void;
 }
 
+/** The runtime timer behind a `SYSTEM_TIMERS` handle, kept with its own type so clearing it needs no narrowing. */
+class SystemTimer implements TimerHandle {
+	constructor(readonly timer: NodeJS.Timeout) {}
+
+	unref(): void {
+		this.timer.unref?.();
+	}
+}
+
 export const SYSTEM_TIMERS: TimerSeam = {
-	setInterval: (handler, ms) => setInterval(handler, ms),
-	// A handle only comes from the matching `set*` below; the cast narrows the seam's structural type back to the runtime's.
-	clearInterval: (handle) => clearInterval(handle as unknown as Parameters<typeof clearInterval>[0]),
-	setTimeout: (handler, ms) => setTimeout(handler, ms),
-	clearTimeout: (handle) => clearTimeout(handle as unknown as Parameters<typeof clearTimeout>[0]),
+	setInterval: (handler, ms) => new SystemTimer(setInterval(handler, ms)),
+	// A handle from another seam was never started here, so there is nothing to clear.
+	clearInterval: (handle) => clearInterval(handle instanceof SystemTimer ? handle.timer : undefined),
+	setTimeout: (handler, ms) => new SystemTimer(setTimeout(handler, ms)),
+	clearTimeout: (handle) => clearTimeout(handle instanceof SystemTimer ? handle.timer : undefined),
 };
 
 /** Race `work` against `ms`; the timer is unref'd and always cleared. A lost race is a rejection. */

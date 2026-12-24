@@ -48,6 +48,7 @@ import {
 	restoreIndexArchive,
 	verifyIndexArchive,
 } from "../packages/mcp-server/src/index-archive.ts";
+import { isRecord } from "../packages/corpus/src/guards.ts";
 import { IndexStore } from "../packages/mcp-server/src/index-store.ts";
 import { redact } from "../packages/mcp-server/src/redact.ts";
 import {
@@ -565,12 +566,63 @@ export interface TwinState {
 	skillsFixture?: boolean;
 }
 
-function readState(path: string): TwinState | null {
+/** The recorded fields `up`, `down` and `status` read back from state.json. */
+type RecordedTwin = Pick<
+	TwinState,
+	"name" | "pid" | "startSeconds" | "checkout" | "commit" | "mcpPort" | "pgHostPort" | "ledgerHostPort" | "pgImage" | "ledgerImage" | "surfaces" | "skillsFixture"
+>;
+
+/**
+ * Null when the file is absent, not JSON, or records no pid (no process to account for). Any other missing
+ * field reads as a value that matches no live process, so `mayStop` refuses rather than signalling.
+ */
+function readState(path: string): RecordedTwin | null {
+	let parsed: unknown;
 	try {
-		return JSON.parse(readFileSync(path, "utf8")) as TwinState;
+		parsed = JSON.parse(readFileSync(path, "utf8"));
 	} catch {
 		return null;
 	}
+	if (!isRecord(parsed) || typeof parsed.pid !== "number") return null;
+	const text = (value: unknown): string => (typeof value === "string" ? value : "unknown");
+	const num = (value: unknown): number => (typeof value === "number" ? value : Number.NaN);
+	return {
+		name: text(parsed.name),
+		pid: parsed.pid,
+		startSeconds: num(parsed.startSeconds),
+		checkout: text(parsed.checkout),
+		commit: text(parsed.commit),
+		mcpPort: num(parsed.mcpPort),
+		pgHostPort: num(parsed.pgHostPort),
+		ledgerHostPort: num(parsed.ledgerHostPort),
+		pgImage: text(parsed.pgImage),
+		ledgerImage: text(parsed.ledgerImage),
+		surfaces: Array.isArray(parsed.surfaces) ? parsed.surfaces.filter((entry): entry is Surface => SURFACES.some((surface) => surface === entry)) : [],
+		skillsFixture: parsed.skillsFixture === true,
+	};
+}
+
+/** The fields of the skills fixture's recorded `gh` state the smokes read; the file keeps the rest. */
+export interface GhFixtureState {
+	prs: Array<{ url: string; head: string; state: string }>;
+	calls: string[][];
+}
+
+function isGhFixtureState(value: unknown): value is GhFixtureState {
+	return (
+		isRecord(value) &&
+		Array.isArray(value.prs) &&
+		value.prs.every((pr) => isRecord(pr) && typeof pr.url === "string" && typeof pr.head === "string" && typeof pr.state === "string") &&
+		Array.isArray(value.calls) &&
+		value.calls.every((argv) => Array.isArray(argv) && argv.every((arg) => typeof arg === "string"))
+	);
+}
+
+/** The parsed object itself, so a caller that edits it and writes it back keeps every field. */
+export function readGhFixtureState(path: string): GhFixtureState {
+	const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+	if (!isGhFixtureState(parsed)) throw new Error(`${path} is not a gh fixture state (prs and calls)`);
+	return parsed;
 }
 
 /** Container ids from a `docker ps -aq` listing. */

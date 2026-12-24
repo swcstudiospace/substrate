@@ -682,6 +682,17 @@ function sendBudgetRefusal(res: ServerResponse, verdict: AdmissionVerdict, body:
 	send(res, verdict.decision === "refused" ? 503 : 429, JSON.stringify(body), "application/json", { "retry-after": String(verdict.retryAfterS) });
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+/** The fields of a JSON request body. A scalar has none; malformed JSON is the 400 and `null` the 500 these routes have always answered. */
+function bodyFields(raw: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(raw);
+	if (parsed === null) throw new TypeError("request body is null");
+	return isObject(parsed) ? parsed : {};
+}
+
 /** A surface named in a request body. Only ever trusted on an unauthenticated run. */
 function bodySurface(body: Record<string, unknown>): Surface | null {
 	return typeof body.surface === "string" ? (body.surface as Surface) : null;
@@ -1341,7 +1352,7 @@ export function createHttpServer(
 
 			if (req.method === "POST" && url.pathname === "/evidence") {
 				const raw = await readBody(req);
-				const body = raw ? (JSON.parse(raw) as { graph_id?: unknown; format?: unknown; node_id?: unknown }) : {};
+				const body = raw ? bodyFields(raw) : {};
 				rememberClaim(claim, body);
 				if (typeof body.graph_id !== "string" || body.graph_id.length === 0) {
 					sendJson(res, 400, { error: "graph_id is required" });
@@ -1522,7 +1533,7 @@ export function createHttpServer(
 			// Same service call as the `events_query` tool, so the two cannot drift.
 			if (req.method === "POST" && url.pathname === "/events/query") {
 				const raw = await readBody(req);
-				const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				const body = raw ? bodyFields(raw) : {};
 				rememberClaim(claim, body);
 				// A read, so fail-open — but recorded. `/events/query` was the one REST door
 				// to a store that left no trace of who read it.
@@ -1704,7 +1715,7 @@ export function createHttpServer(
 			// Hooks get the coordination paths over REST for the same reason they get
 			// the brief: a hook process has no MCP client. Same service code beneath.
 			if (req.method === "POST" && url.pathname === "/handoff") {
-				const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+				const body = bodyFields(await readBody(req));
 				rememberClaim(claim, body);
 				// A tokened caller hands off as its own surface. A body naming another is refused, never re-attributed.
 				const handoffRefusal = surfaceClaimRefusal(surface, body.surface);
@@ -1809,7 +1820,7 @@ export function createHttpServer(
 
 			if (req.method === "POST" && url.pathname === "/drift") {
 				const raw = await readBody(req);
-				const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				const body = raw ? bodyFields(raw) : {};
 				rememberClaim(claim, body);
 				if (typeof body.repo !== "string") {
 					sendJson(res, 400, { error: "drift needs `repo`" });
@@ -1839,7 +1850,7 @@ export function createHttpServer(
 
 			if (req.method === "POST" && url.pathname === "/verify") {
 				const raw = await readBody(req);
-				const body = JSON.parse(raw) as { graph_id?: unknown };
+				const body = bodyFields(raw);
 				rememberClaim(claim, body);
 				if (typeof body.graph_id !== "string") {
 					sendJson(res, 400, { error: "graph_id is required" });
