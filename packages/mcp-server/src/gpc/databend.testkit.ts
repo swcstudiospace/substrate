@@ -187,7 +187,18 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			// Mirrors the ledger's single tuple(...) arg_max key: the head ordering, then to_state and
 			// node_id (graph_id is not keyed on — the filter above already restricts to one graph), so a
 			// full tie deterministically carries the max to_state's row.
-			const keyOf = (id: string, row: FakeRow) => (withSeq ? [String(row.seq).padStart(12, "0"), row.at, row.source_key, id, row.to_state, row.node_id] : [row.at, row.source_key, id, row.to_state, row.node_id]).join("\0");
+			// Numeric seq as a number, not a zero-padded string: padding ordered seq >= 10^12 (and any
+			// negative) wrongly against smaller seqs, where Databend's BIGINT tuple comparison is numeric.
+			const keyOf = (id: string, row: FakeRow): Array<number | string> => (withSeq ? [row.seq, row.at, row.source_key, id, row.to_state, row.node_id] : [row.at, row.source_key, id, row.to_state, row.node_id]);
+			const compareKeys = (a: Array<number | string>, b: Array<number | string>): number => {
+				for (let i = 0; i < a.length; i++) {
+					const av = a[i] as number | string;
+					const bv = b[i] as number | string;
+					if (av === bv) continue;
+					return typeof av === "number" && typeof bv === "number" ? av - bv : String(av) < String(bv) ? -1 : 1;
+				}
+				return 0;
+			};
 			// Filter by graph first, then dedup by id within the graph, winner by the head ordering.
 			const nodesById = new Map<string, Set<string>>();
 			for (const { id, row } of effective()) {
@@ -195,25 +206,27 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 				if (!nodesById.has(id)) nodesById.set(id, new Set());
 				nodesById.get(id)?.add(row.node_id);
 			}
-			const byId = new Map<string, { id: string; row: FakeRow; key: string }>();
+			const byId = new Map<string, { id: string; row: FakeRow; key: Array<number | string> }>();
 			for (const { id, row } of effective()) {
 				if (row.graph_id !== graph) continue;
 				const key = keyOf(id, row);
 				const current = byId.get(id);
-				if (current === undefined || key > current.key) byId.set(id, { id, row, key });
+				if (current === undefined || compareKeys(key, current.key) > 0) byId.set(id, { id, row, key });
 			}
-			const heads = new Map<string, { count: number; key: string; to_state: string; conflictNodes: number; conflictId: string }>();
+			const heads = new Map<string, { count: number; key: Array<number | string>; to_state: string; conflictNodes: number; conflictId: string }>();
 			for (const { id, row, key } of byId.values()) {
 				const nodes = nodesById.get(id)?.size ?? 1;
 				const head = heads.get(row.node_id);
 				if (head === undefined) heads.set(row.node_id, { count: 1, key, to_state: row.to_state, conflictNodes: nodes, conflictId: nodes > 1 ? id : "" });
 				else {
 					head.count += 1;
-					if (key > head.key) {
+					if (compareKeys(key, head.key) > 0) {
 						head.key = key;
 						head.to_state = row.to_state;
 					}
-					if (nodes > head.conflictNodes || (nodes === head.conflictNodes && id > head.conflictId)) {
+					// Only a genuinely conflicting id (nodes > 1) may set conflictId: for a nodes == 1
+					// group `id > ""` was always true, leaking a non-conflict id into _conflict_id.
+					if (nodes > 1 && (nodes > head.conflictNodes || (nodes === head.conflictNodes && id > head.conflictId))) {
 						head.conflictNodes = nodes;
 						head.conflictId = id;
 					}

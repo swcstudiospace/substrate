@@ -116,6 +116,12 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		const rec: GpcRecord = { ...record("plain", 1, "active"), id: "ut-plain-1#0", graph_id: "ut-g/1" };
 		expect((await ledger.append([rec])).ok).toBe(true);
 		expect(databend.statements.some((s) => s.includes("CREATE TABLE") && !s.includes("UNIQUE KEY"))).toBe(true);
+		// Probe names carry a fresh CSPRNG suffix per probe, not a sequential counter a peer who saw one
+		// logged statement could predict and pre-create.
+		const probeSuffixes = databend.statements.filter((s) => s.includes("CREATE TABLE") && s.includes("_unique_probe_")).map((s) => /_unique_probe_[^_]+_([A-Za-z0-9]+)/.exec(s)?.[1] ?? "");
+		expect(probeSuffixes.length).toBeGreaterThanOrEqual(4);
+		expect(probeSuffixes.every((suffix) => suffix.length >= 16)).toBe(true);
+		expect(new Set(probeSuffixes).size).toBe(probeSuffixes.length);
 		// A racing peer that missed the SELECT lands the same id again (plain table accepts it), even with a different tuple.
 		expect((await rawInsert(client, [tuple(rec.id, "ut-g/1", "plain", "active", rec.at, rec.source_key, rec.seq ?? 0)])).ok).toBe(true);
 		const rec2: GpcRecord = { ...record("plain2", 1, "active"), id: "ut-plain-2#0", graph_id: "ut-g/1", at: "2026-12-23T00:00:00.000Z", source_key: "ut-a", seq: 0 };
@@ -297,6 +303,19 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await ledger.append([rec2])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1");
 		expect(heads.ok && byNode(heads.value)).toEqual([["dropseq", { node_seq: 2, state: "held" }]]);
+	});
+
+	test("a seq at or above 10^12 outranks a smaller seq regardless of at (numeric, not padded-string, order)", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect((await rawInsert(client, [
+			tuple("ut-bigseq-1#0", "ut-g/1", "bigseq", "held", "2026-12-24T00:00:00.000Z", "ut-b", 999999999999),
+			tuple("ut-bigseq-1#0", "ut-g/1", "bigseq", "landed", "2026-12-22T00:00:00.000Z", "ut-a", 1000000000000),
+		])).ok).toBe(true);
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && byNode(heads.value)).toEqual([["bigseq", { node_seq: 1, state: "landed" }]]);
 	});
 
 	test("tied conflict counts report the greatest conflicted id deterministically", async () => {

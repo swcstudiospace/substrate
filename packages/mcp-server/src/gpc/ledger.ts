@@ -44,28 +44,40 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	// trusted forever: a peer may ALTER the column in later, so append/heads re-probe before using seq-less
 	// shapes (see `currentHasSeq`), keeping instances converged instead of diverged on ordering.
 	let hasSeq: boolean | null = null;
-	let probeCounter = 0;
+	// CSPRNG hex, or null when no usable source exists. A throwing/non-string randomUUID falls through to
+	// getRandomValues instead of giving up, and an all-zero getRandomValues result (a broken CSPRNG) is
+	// rejected rather than minting a predictable name.
+	const randomHex = (byteLength: number): string | null => {
+		try {
+			const uuid = globalThis.crypto?.randomUUID?.();
+			if (typeof uuid === "string") {
+				const hex = uuid.replace(/-/g, "");
+				if (/^[0-9A-Za-z]+$/.test(hex)) return hex;
+			}
+		} catch {
+			// Fall through to getRandomValues below.
+		}
+		try {
+			const cryptoObj = globalThis.crypto;
+			if (cryptoObj?.getRandomValues) {
+				const bytes = new Uint8Array(byteLength);
+				cryptoObj.getRandomValues(bytes);
+				if (bytes.some((byte) => byte !== 0)) return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+			}
+		} catch {
+			return null;
+		}
+		return null;
+	};
 	// Owner prefix for probe tables, generated once per ledger instance from a CSPRNG: probe names are not
 	// predictable to a peer instance, and no DROP runs against a name this instance did not create (see
 	// ensure). There is no predictable fallback: without crypto.randomUUID/getRandomValues the parser-
 	// rejection probes cannot run, so ensure fails closed with the original UNIQUE error rather than
 	// minting guessable names a peer could pre-create to force a probe outcome — surfaced as a normal
 	// `GpcStoreAnswer` failure from ensure/append/heads, never a synchronous throw from construction.
-	const probeOwner: string | null = (() => {
-		try {
-			const cryptoObj = globalThis.crypto;
-			const uuid = cryptoObj?.randomUUID?.().replace(/-/g, "") ?? "";
-			if (uuid) return uuid;
-			if (cryptoObj?.getRandomValues) {
-				const bytes = new Uint8Array(16);
-				cryptoObj.getRandomValues(bytes);
-				return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-			}
-		} catch {
-			return null;
-		}
-		return null;
-	})();
+	// Each probe also carries a fresh CSPRNG suffix (not a sequential counter): an observer who learns
+	// the owner prefix from one logged probe statement still cannot predict the next probe name.
+	const probeOwner: string | null = randomHex(16);
 	const run = async (sql: string): Promise<GpcStoreAnswer<Array<Record<string, unknown>>>> => {
 		const answer = await client.query(sql);
 		return answer.ok ? { ok: true, value: answer.rows as Array<Record<string, unknown>> } : { ok: false, reason: answer.reason };
@@ -119,12 +131,16 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// UNIQUE error (next ensure retries fresh) instead of downgrading on guessable names.
 			if (probeOwner === null) return unique;
 			for (let round = 0; round < 2; round++) {
-				const uniqProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${(++probeCounter).toString(36)}`;
+				const uniqSuffix = randomHex(8);
+				if (uniqSuffix === null) return unique;
+				const uniqProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${uniqSuffix}`;
 				const probeUnique = await run(`CREATE TABLE ${uniqProbe} (${columns}, UNIQUE KEY (id)) ENGINE = Fuse`);
 				await run(`DROP TABLE IF EXISTS ${uniqProbe}`);
 				if (probeUnique.ok) return unique;
 				if (probeUnique.reason !== "bad-response") return unique;
-				const plainProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${(++probeCounter).toString(36)}`;
+				const plainSuffix = randomHex(8);
+				if (plainSuffix === null) return unique;
+				const plainProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${plainSuffix}`;
 				const probePlain = await run(`CREATE TABLE ${plainProbe} (${columns}) ENGINE = Fuse`);
 				await run(`DROP TABLE IF EXISTS ${plainProbe}`);
 				if (!probePlain.ok) return unique;
@@ -139,9 +155,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				// exempt: the ALTER below adds it, and a legacy table legitimately lacks it). A peer
 				// table missing any other column would pass ensure here yet fail every append, masking
 				// the original UNIQUE error — so return that error instead of marking ready. A failed
-				// columns probe is likewise inconclusive: return the original error, retry next ensure.
+				// columns probe is likewise inconclusive: return the probe failure itself (not the UNIQUE
+				// error, whose provenance it does not share), retry next ensure.
 				const present = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
-				if (!present.ok) return present.reason !== "bad-response" ? present : unique;
+				if (!present.ok) return present;
 				const presentNames = new Set(present.value.map((row) => String(row["column_name"] ?? "")));
 				if (COLUMNS.some((column) => column !== "seq" && !presentNames.has(column))) return unique;
 			} else {
@@ -152,7 +169,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				// same verification as above before proceeding to the ALTER: required columns or the
 				// original UNIQUE error (never ready over a table appends cannot write).
 				const present = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
-				if (!present.ok) return present.reason !== "bad-response" ? present : unique;
+				if (!present.ok) return present;
 				const presentNames = new Set(present.value.map((row) => String(row["column_name"] ?? "")));
 				if (COLUMNS.some((column) => column !== "seq" && !presentNames.has(column))) return unique;
 			}
@@ -239,6 +256,11 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				const probe = await probeHasSeq();
 				if (probe.ok && probe.value.length === 0) {
 					hasSeq = false;
+					// The with-seq INSERT may have landed despite its collapsed error (a disconnect after
+					// commit): re-SELECT before the seq-less retry settles it instead of duplicating rows
+					// on a plain table (heads dedup would mask, not undo, the second landing).
+					const settled = await selectKnown();
+					if (settled.ok && fresh.every((record) => settled.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: true, value: [] };
 					written = await insertWithSeq(false);
 					if (!written.ok) hasSeq = null;
 				} else if (probe.ok) hasSeq = true;
