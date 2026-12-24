@@ -786,7 +786,7 @@ describe("TaskService phases and repropose", () => {
 		await h.settlePrompt("end_turn");
 	});
 
-	test("a landed receipt that fails to store is retried under the same idempotency key, with no duplicate transition (dedupe relies on the key; a crash between emit and save loses the persisted receipt)", async () => {
+	test("a landed receipt that fails to store is retried under the same idempotency key, with no duplicate transition", async () => {
 		const h = harness({ graphNode: { claimed_by: null, claim_session: null, state: "completed" }, emits: [{ stored: false, error: "ledger down" }] });
 		await h.service.openTask(openBody());
 		await h.settlePrompt("end_turn");

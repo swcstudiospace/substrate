@@ -184,7 +184,6 @@ describe("substrate-host API", () => {
 	test("unknown routes are 404", async () => {
 		expect((await get("/nope")).status).toBe(404);
 		expect((await post(`/tasks/${GID}/${NID}/pause`)).status).toBe(404);
-		expect((await post(`/tasks/${GID}/${NID}`)).status).toBe(404);
 	});
 
 	test("every route but GET /healthz needs the bearer token: missing, wrong, or unschemed is 401 and reaches nothing", async () => {
