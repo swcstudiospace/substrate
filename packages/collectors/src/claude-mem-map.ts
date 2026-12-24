@@ -1,0 +1,197 @@
+/**
+ * Pure mapping from claude-mem's worker feeds to governed Substrate memory writes.
+ *
+ * claude-mem (https://github.com/thedotmack/claude-mem, Apache-2.0) is a separate program that watches agent
+ * sessions and distils them into "observations" and session "summaries". This module copies none of its code:
+ * it reads the JSON its local worker serves. Everything in those rows was written by a model reading tool output,
+ * so it is untrusted text and is treated as such here:
+ *
+ *   - Every row becomes a `fact`, never a `decision`, `warning`, `handoff` or `todo`. The brief puts decisions and
+ *     warnings in front of the next session as things in force, and a machine's reading of a session is not one.
+ *   - Its `sensitive` observations are never forwarded.
+ *   - Only a project the operator mapped to a repository is written, at that repository's scope.
+ *   - The text goes to `POST /memory` unchanged; redaction, quarantine and RBAC stay with the gate.
+ */
+import { createHash } from "node:crypto";
+import type { MemoryWriteRequest, Surface } from "../../mcp-server/src/types.ts";
+
+export type FeedName = "observations" | "summaries";
+
+/** Feed path on the claude-mem worker, per feed. */
+export const FEED_PATHS: Record<FeedName, string> = { observations: "/api/observations", summaries: "/api/summaries" };
+
+/** A project mapped to this is never read, however a prefix of its name is mapped. */
+export const EXCLUDED = "-";
+
+/** claude-mem's `platform_source` to the Substrate surface that ran the session. A source not listed is not forwarded. */
+export const PLATFORM_SURFACES: Readonly<Record<string, Surface>> = {
+	claude: "claude-code",
+	codex: "codex",
+	cursor: "cursor",
+	"grok-build": "grok-build",
+	"grok-bot": "grok-bot",
+	hermes: "hermes",
+	muse: "muse",
+	omp: "omp",
+	opencode: "opencode",
+	pi: "pi",
+};
+
+/** Observation types claude-mem marks as not for sharing. */
+const WITHHELD_TYPES: ReadonlySet<string> = new Set(["sensitive"]);
+
+/** Epoch values below this are seconds: claude-mem's older rows stored seconds, newer ones milliseconds. */
+const SECONDS_CEILING = 100_000_000_000;
+
+const REPO_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+export interface FeedRow {
+	id: number;
+	/** Epoch milliseconds. */
+	at: number;
+	project: string;
+	mergedInto: string | null;
+	platform: string;
+	/** Observation type; `summary` for a session summary. */
+	type: string;
+	sessionId: string | null;
+	branch: string | null;
+	fields: Readonly<Record<string, string>>;
+	lists: Readonly<Record<string, readonly string[]>>;
+}
+
+export type Mapping = { kind: "write"; surface: Surface; request: MemoryWriteRequest } | { kind: "skip"; reason: "unmapped-project" | "unknown-platform" | "withheld-type" | "empty" };
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+const textOf = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/** claude-mem stores `facts`, `concepts` and the file lists as JSON array text. Anything else is no list. */
+function listOf(value: unknown): string[] {
+	if (typeof value !== "string" || value.length === 0) return [];
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(value);
+	} catch {
+		return [];
+	}
+	return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()) : [];
+}
+
+/** One feed item, or null when it has no usable id, time or project. */
+export function parseRow(feed: FeedName, value: unknown): FeedRow | null {
+	if (!isRecord(value)) return null;
+	const id = value["id"];
+	const epoch = value["created_at_epoch"];
+	const project = textOf(value["project"]);
+	if (typeof id !== "number" || !Number.isSafeInteger(id) || typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0 || !project) return null;
+	const names = feed === "observations" ? ["title", "subtitle", "narrative", "text"] : ["request", "investigated", "learned", "completed", "next_steps", "notes"];
+	const lists = feed === "observations" ? ["facts", "concepts", "files_modified", "files_read"] : [];
+	return {
+		id,
+		at: Math.round(epoch < SECONDS_CEILING ? epoch * 1000 : epoch),
+		project,
+		mergedInto: textOf(value["merged_into_project"]) || null,
+		platform: textOf(value["platform_source"]) || "claude",
+		type: feed === "observations" ? textOf(value["type"]) || "discovery" : "summary",
+		sessionId: textOf(value[feed === "observations" ? "content_session_id" : "session_id"]) || null,
+		branch: textOf(value["branch"]) || null,
+		fields: Object.fromEntries(names.map((name) => [name, textOf(value[name])])),
+		lists: Object.fromEntries(lists.map((name) => [name, listOf(value[name])])),
+	};
+}
+
+/**
+ * `SUBSTRATE_CLAUDE_MEM_PROJECTS`: comma separated `project=owner/repo` pairs; `project=-` excludes one.
+ * Returns a sentence naming the bad entry instead of guessing at it. Unset or blank is an empty map.
+ */
+export function parseProjectMap(raw: string | undefined): ReadonlyMap<string, string> | string {
+	const map = new Map<string, string>();
+	for (const entry of (raw ?? "").split(",").map((part) => part.trim())) {
+		if (!entry) continue;
+		const split = entry.lastIndexOf("=");
+		const project = entry.slice(0, split).trim();
+		const repo = entry.slice(split + 1).trim();
+		if (split < 1 || !project || (repo !== EXCLUDED && !REPO_SLUG.test(repo))) return `"${entry}" is not project=owner/repo or project=-`;
+		const known = map.get(project.toLowerCase());
+		if (known !== undefined && known !== repo) return `project "${project}" is mapped twice`;
+		map.set(project.toLowerCase(), repo);
+	}
+	return map;
+}
+
+/**
+ * The repository a claude-mem project belongs to, or null. claude-mem names a worktree `<repo>/<worktree>`, so a
+ * name with no entry of its own takes its first segment's. Its project names compare case-insensitively.
+ */
+export function repoFor(project: string, map: ReadonlyMap<string, string>): string | null {
+	const key = project.toLowerCase();
+	const found = map.get(key) ?? (key.includes("/") ? map.get(key.slice(0, key.indexOf("/"))) : undefined);
+	return found === undefined || found === EXCLUDED ? null : found;
+}
+
+const HEADINGS: Readonly<Record<string, string>> = {
+	request: "Request",
+	investigated: "Investigated",
+	learned: "Learned",
+	completed: "Completed",
+	next_steps: "Next steps",
+	notes: "Notes",
+};
+
+/** The memory body. The first line says where it came from, so a reader never takes it for a checked claim. */
+export function renderText(row: FeedRow, surface: Surface): string {
+	const lines: string[] = [];
+	if (row.type === "summary") {
+		for (const [name, value] of Object.entries(row.fields)) if (value) lines.push(`${HEADINGS[name] ?? name}: ${value}`);
+	} else {
+		const { title = "", subtitle = "", narrative = "", text = "" } = row.fields;
+		if (title) lines.push(title);
+		if (subtitle) lines.push(subtitle);
+		const facts = row.lists["facts"] ?? [];
+		if (facts.length > 0) lines.push("Facts:", ...facts.map((fact) => `- ${fact}`));
+		if (narrative || text) lines.push(narrative || text);
+		for (const [name, heading] of [["files_modified", "Files modified"], ["files_read", "Files read"], ["concepts", "Concepts"]] as const) {
+			const items = row.lists[name] ?? [];
+			if (items.length > 0) lines.push(`${heading}: ${items.join(", ")}`);
+		}
+	}
+	if (lines.length === 0) return "";
+	const when = new Date(row.at).toISOString();
+	const where = row.branch ? ` on branch ${row.branch}` : "";
+	return [`claude-mem ${row.type} from a ${surface} session${where} at ${when} (machine-distilled, unchecked).`, ...lines].join("\n");
+}
+
+/**
+ * Content-derived, so a re-read writes nothing and a reinstalled claude-mem (whose row ids restart at 1) cannot
+ * collide with an earlier row.
+ */
+export function idempotencyKeyFor(row: FeedRow, repo: string): string {
+	const body = JSON.stringify([repo, row.platform, row.sessionId, row.at, row.type, row.fields, row.lists]);
+	return `cmem1:${createHash("sha256").update(body).digest("hex")}`;
+}
+
+export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>): Mapping {
+	if (WITHHELD_TYPES.has(row.type)) return { kind: "skip", reason: "withheld-type" };
+	// An exclusion of the row's own project holds even when claude-mem has since merged it into a mapped one.
+	if (projects.get(row.project.toLowerCase()) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
+	const repo = (row.mergedInto ? repoFor(row.mergedInto, projects) : null) ?? repoFor(row.project, projects);
+	if (repo === null) return { kind: "skip", reason: "unmapped-project" };
+	const surface = PLATFORM_SURFACES[row.platform];
+	if (surface === undefined) return { kind: "skip", reason: "unknown-platform" };
+	const text = renderText(row, surface);
+	if (!text) return { kind: "skip", reason: "empty" };
+	return {
+		kind: "write",
+		surface,
+		request: {
+			scope: `repo:${repo}`,
+			kind: "fact",
+			text,
+			writer: surface,
+			repo,
+			...(row.sessionId ? { session_id: row.sessionId } : {}),
+			idempotency_key: idempotencyKeyFor(row, repo),
+		},
+	};
+}
