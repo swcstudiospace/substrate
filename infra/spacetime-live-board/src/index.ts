@@ -3,10 +3,11 @@
  * `packages/mcp-server/src/planes/spacetime.ts`. Nothing reads it back into the substrate, and it holds no secrets or ledger
  * data. Text arrives already redacted; the caps here only bound what a row can hold.
  *
- * Every table is private, so only the database owner can query or subscribe. Every reducer requires the identity that first
- * published the module (the publishing service identity); the sweep runs only as the module itself.
+ * Every table is private, so only the database owner can query or subscribe. The board's reducers accept one writer identity,
+ * which the owner (the identity that first published the module) names with `set_writer` and which can do nothing else: the
+ * server never holds the owner's token. The sweep runs only as the module itself.
  */
-import { ScheduleAt, Timestamp } from 'spacetimedb';
+import { Identity, ScheduleAt, Timestamp } from 'spacetimedb';
 import { schema, table, t, SenderError, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
 
 const TEXT_MAX = 4000;
@@ -14,6 +15,7 @@ const SWEEP_EVERY_MICROS = 30_000_000n;
 /** How long messages and finished huddles stay. */
 const RETAIN_MICROS = 24n * 60n * 60n * 1_000_000n;
 
+const boardOwner = table({ name: 'board_owner' }, { identity: t.identity().primaryKey() });
 const boardWriter = table({ name: 'board_writer' }, { identity: t.identity().primaryKey() });
 
 const agentPresence = table(
@@ -70,21 +72,30 @@ const sweepTimer = table(
   { scheduled_id: t.u64().primaryKey().autoInc(), scheduled_at: t.scheduleAt() },
 );
 
-const spacetimedb = schema({ boardWriter, agentPresence, huddle, huddleMessage, sweepTimer });
+const spacetimedb = schema({ boardOwner, boardWriter, agentPresence, huddle, huddleMessage, sweepTimer });
 export default spacetimedb;
 
 type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
 
 function requireWriter(ctx: Pick<Ctx, 'db' | 'sender'>) {
-  if (!ctx.db.boardWriter.identity.find(ctx.sender)) throw new SenderError('not the publishing service identity');
+  if (!ctx.db.boardWriter.identity.find(ctx.sender)) throw new SenderError('not the board writer');
 }
 
 const cap = (value: string) => value.slice(0, TEXT_MAX);
 const after = (from: Timestamp, seconds: number) => new Timestamp(from.microsSinceUnixEpoch + BigInt(seconds) * 1_000_000n);
 
 export const init = spacetimedb.init((ctx) => {
-  ctx.db.boardWriter.insert({ identity: ctx.sender });
+  ctx.db.boardOwner.insert({ identity: ctx.sender });
   ctx.db.sweepTimer.insert({ scheduled_id: 0n, scheduled_at: ScheduleAt.interval(SWEEP_EVERY_MICROS) });
+});
+
+/** Names the one identity (hex) that may write the board, replacing any before it. Owner only, and never the owner itself. */
+export const setWriter = spacetimedb.reducer({ writer: t.string() }, (ctx, { writer }) => {
+  if (!ctx.db.boardOwner.identity.find(ctx.sender)) throw new SenderError('owner only');
+  const identity = Identity.fromString(writer);
+  if (identity.isEqual(ctx.sender)) throw new SenderError('the writer must not be the owner');
+  for (const row of [...ctx.db.boardWriter.iter()]) ctx.db.boardWriter.identity.delete(row.identity);
+  ctx.db.boardWriter.insert({ identity });
 });
 
 export const presencePublish = spacetimedb.reducer(

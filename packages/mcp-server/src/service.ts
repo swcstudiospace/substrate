@@ -12392,7 +12392,10 @@ export class Substrate {
 		if (typeof intentRaw !== "string" || intentRaw.length > PRESENCE_MAX_INTENT) return invalid(`intent must be text of at most ${PRESENCE_MAX_INTENT} characters`);
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()) }, this.config.presence.ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
-		this.spacetime?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS: this.config.presence.ttlS });
+		// Presence names no task, so once any memory scope is registered it may describe restricted work: the mirror then learns who
+		// is active on which repository, and none of the words (ADR 0030).
+		const withheld = this.config.memoryScope.registry.size > 0;
+		this.spacetime?.publishPresence({ surface: callerSurface, sessionId, repo, files: withheld ? [] : files, intent: withheld ? "" : outcome.entry.intent, ttlS: this.config.presence.ttlS });
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 

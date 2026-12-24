@@ -378,7 +378,7 @@ record. See ADR 0027. There is no account yet, so none of this has run against a
 | `DATABEND_CLOUD_URL`, `DATABEND_CLOUD_USER`, `DATABEND_CLOUD_PASSWORD` | unset | an `https://` URL under a listed suffix, or loopback | Required while `SUBSTRATE_DATABEND` is not `off`. |
 | `SUBSTRATE_DRAGONFLY_GATE` | `off` | `off`, `enforce` | No boot check. `enforce` refuses boot unless the cache proves it keeps counters. |
 | `SUBSTRATE_SPACETIME` | `off` | `off`, `shadow`, `on` | Nothing is sent to SpacetimeDB. `shadow` and `on`: presence and huddle posts are mirrored to the live board, write-only (ADR 0030). |
-| `SUBSTRATE_SPACETIME_DB`, `SUBSTRATE_SPACETIME_TOKEN` | unset | a database name; the publisher's token | Required while `SUBSTRATE_SPACETIME` is not `off`. |
+| `SUBSTRATE_SPACETIME_DB`, `SUBSTRATE_SPACETIME_TOKEN` | unset | a database name; the board writer's token | Required while `SUBSTRATE_SPACETIME` is not `off`. |
 
 **Endpoint classes.** `loopback`, `proxy`, `cloud-tls`, `direct`. Under a listed suffix, a plaintext URL refuses boot, and so does
 `GREPTIME_URL` or `SUBSTRATE_PG_URL`: those stores are authoritative and stay local. `DRAGONFLY_URL` and `DATABEND_URL` may be

@@ -120,3 +120,46 @@ describe("mirror", () => {
 		expect(service.calls).toHaveLength(SPACETIME_MAX_PENDING);
 	});
 });
+
+describe("review regressions", () => {
+	test("every string argument is redacted and capped, not only the free text", async () => {
+		const service = fakeService();
+		const plane = new SpacetimePlane({ settings: settings(), fetch: service.fetch });
+		plane.publishPresence({ surface: SECRET, sessionId: "s1", repo: SECRET, files: [], intent: "", ttlS: 30 });
+		plane.openHuddle({ graphId: SECRET, huddleId: SECRET, openedBy: SECRET, participants: [SECRET], question: "q", ttlS: 60 });
+		plane.post({ graphId: "g1", huddleId: "", sender: SECRET, recipient: SECRET, body: "b" });
+		plane.closeHuddle({ graphId: "g1", huddleId: "h1", closedBy: SECRET, summary: "s" });
+		plane.post({ graphId: "g1", huddleId: "", sender: "x".repeat(SPACETIME_TEXT_MAX + 1), recipient: "room", body: "b" });
+		await plane.drain();
+		expect(service.calls).toHaveLength(5);
+		expect(service.calls.map((call) => call.body).join("\n")).not.toContain(SECRET);
+		expect(JSON.parse(service.calls[4]?.body ?? "[]")[2]).toHaveLength(SPACETIME_TEXT_MAX);
+	});
+
+	test("a throwing observer never reaches the caller when a write is dropped", async () => {
+		const gate = Promise.withResolvers<Response>();
+		const service = fakeService(() => gate.promise);
+		const observe = (): void => {
+			throw new Error("observer down");
+		};
+		const plane = new SpacetimePlane({ settings: settings(), fetch: service.fetch, deadlineMs: 5_000, observe });
+		for (let i = 0; i < SPACETIME_MAX_PENDING; i += 1) plane.clearPresence({ surface: "omp", sessionId: "s1" });
+		expect(() => plane.clearPresence({ surface: "omp", sessionId: "s1" })).not.toThrow();
+		expect(plane.dropped).toBe(1);
+		gate.resolve(new Response(null, { status: 200 }));
+		await plane.drain();
+	});
+
+	test("close sends nothing new, and abandons what is still queued at its deadline", async () => {
+		const gate = Promise.withResolvers<Response>();
+		const service = fakeService(() => gate.promise);
+		const plane = new SpacetimePlane({ settings: settings(), fetch: service.fetch, deadlineMs: 20 });
+		plane.clearPresence({ surface: "omp", sessionId: "s1" });
+		plane.clearPresence({ surface: "omp", sessionId: "s2" });
+		await plane.close();
+		plane.clearPresence({ surface: "omp", sessionId: "s3" });
+		gate.resolve(new Response(null, { status: 200 }));
+		await plane.drain();
+		expect(service.calls).toHaveLength(1);
+	});
+});
