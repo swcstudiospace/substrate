@@ -105,20 +105,6 @@ export function withRecordDefaults(record: TaskRecord): TaskRecord {
 	return record;
 }
 
-/**
- * A stored record is this host's own file, so only its identity is checked: a stricter check would turn one record written
- * by an earlier plan into a host that cannot list its tasks. withRecordDefaults fills the later fields.
- */
-function isStoredRecord(value: unknown): value is TaskRecord {
-	return typeof value === "object" && value !== null && "graph_id" in value && typeof value.graph_id === "string" && "node_id" in value && typeof value.node_id === "string";
-}
-
-function readRecord(path: string): TaskRecord {
-	const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-	if (!isStoredRecord(value)) throw new Error(`invalid task record ${path}`);
-	return withRecordDefaults(value);
-}
-
 /** D-07: the tasks whose turn a host restart cut short — in flight, still claimed, not finished. */
 export function interruptedTasks(records: readonly TaskRecord[]): TaskRecord[] {
 	return records.filter((r) => r.turn_in_flight && !r.released && r.exit_code === null);
@@ -221,7 +207,8 @@ export class TaskStore implements TaskStoreLike {
 
 	get(graphId: string, nodeId: string): TaskRecord | null {
 		try {
-			return readRecord(this.path(graphId, nodeId));
+			// Trusted, not validated: the host's own file. A stricter check would turn one record from an earlier plan into a host that cannot list its tasks.
+			return withRecordDefaults(JSON.parse(readFileSync(this.path(graphId, nodeId), "utf8")) as TaskRecord);
 		} catch (cause) {
 			if ((cause as { code?: unknown }).code === "ENOENT") return null;
 			throw cause;
@@ -244,7 +231,7 @@ export class TaskStore implements TaskStoreLike {
 		const records: TaskRecord[] = [];
 		for (const name of readdirSync(this.dir).sort()) {
 			if (!name.endsWith(".json")) continue;
-			records.push(readRecord(join(this.dir, name)));
+			records.push(withRecordDefaults(JSON.parse(readFileSync(join(this.dir, name), "utf8")) as TaskRecord));
 		}
 		return records;
 	}
