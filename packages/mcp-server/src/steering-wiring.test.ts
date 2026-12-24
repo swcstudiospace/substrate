@@ -20,6 +20,7 @@ import { SteeringInbox } from "./planning/steering.ts";
 import type { SessionStateOutcome, SessionStatePort } from "./planning/steering-delivery.ts";
 import {
 	SteeringAuditSink,
+	SteeringEventCollisionError,
 	type OrderedEventRow,
 	type SteeringAuditReadQuery,
 	type SteeringAuditReadSql,
@@ -93,8 +94,11 @@ class FakeAuditSql implements SteeringAuditSql, SteeringAuditReadSql {
 	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
 		this.insertAttempts += 1;
 		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
+		// Verify event content, not just its id: a surface/seq mapping regression in the sink fails here.
+		const expectedSurface = row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering";
+		if (event.eventId !== `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}` || event.kind !== `steering.${row.transition}` || event.surface !== expectedSurface || event.graphId !== row.targetSessionId || event.seq !== row.deliverySequence || event.occurredAt.getTime() !== row.recordedAt.getTime()) throw new Error(`ordered event does not match its audit row: ${event.eventId}`);
 		if (this.find(row.directiveId, row.transition) !== undefined) return false;
-		if (this.events.some((saved) => saved.eventId === event.eventId)) throw new Error(`ordered event id collision: ${event.eventId}`);
+		if (this.events.some((saved) => saved.eventId === event.eventId)) throw new SteeringEventCollisionError(event.eventId);
 		this.rows.push({ ...row });
 		this.events.push({ ...event });
 		return true;
@@ -478,10 +482,13 @@ describe("the durable inbox", () => {
 		const store = new IndexStore("postgres://u@localhost/x");
 		// The pool is private, so the connection is swapped through the seam the migration tests also use.
 		const internals: { sql: unknown } = store as unknown as { sql: unknown };
-		internals.sql = (strings: TemplateStringsArray) => {
+		const fakeSql = ((strings: TemplateStringsArray) => {
 			statements.push(strings.join("?"));
 			return Promise.resolve([]);
-		};
+		}) as unknown as { begin: (callback: (tx: never) => Promise<unknown>) => Promise<unknown> };
+		// bunSteeringAuditSql now requires begin() at construction (atomic audit+event write).
+		fakeSql.begin = async (callback) => callback(fakeSql as never);
+		internals.sql = fakeSql;
 		return { store, statements };
 	}
 

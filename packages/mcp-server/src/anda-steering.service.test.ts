@@ -18,8 +18,11 @@ const OWNER_SPACE = "sub-omp";
 /** An audit store that holds no rows: every insert lands, every read is empty. The inbox answers with nothing queued. */
 class EmptySteeringSql implements SteeringAuditSql, SteeringAuditReadSql {
 	readonly events: OrderedEventRow[] = [];
-	async insertAbsent(_row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
+	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
 		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
+		// Verify event content, not just its id: a surface/seq mapping regression in the sink fails here.
+		const expectedSurface = row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering";
+		if (event.eventId !== `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}` || event.kind !== `steering.${row.transition}` || event.surface !== expectedSurface || event.graphId !== row.targetSessionId || event.seq !== row.deliverySequence || event.occurredAt.getTime() !== row.recordedAt.getTime()) throw new Error(`ordered event does not match its audit row: ${event.eventId}`);
 		this.events.push({ ...event });
 		return true;
 	}

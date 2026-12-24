@@ -99,8 +99,10 @@ export interface SteeringSavedRow {
  * One ordered event hint as the event log stores it (migration 52). Structural fields only: the steering
  * transition's kind, a namespaced surface (see `orderedEventOf`), the target session as the graph, and the
  * directive's delivery sequence, or null when the transition carries none (an acknowledgement). Null is
- * never a real sequence: delivery sequences start at 1. The `seq` column is NOT NULL, so the Bun adapter
- * stores -1 for null, a sentinel no real sequence (or the column default 0) can collide with.
+ * never a real sequence: delivery sequences start at 1. The Bun adapter resolves a null here by inheriting
+ * the directive's queued row sequence inside the same transaction; when no queued sequence exists (a row
+ * written before the column existed) it omits the hint instead of storing a sentinel such as -1, which
+ * would pollute the shared log's ordering ahead of its seq-0 default rows.
  */
 export interface OrderedEventRow {
 	eventId: string;
@@ -250,6 +252,22 @@ export class SteeringAuditConflictError extends Error {
 		this.name = "SteeringAuditConflictError";
 		this.directiveId = directiveId;
 		this.transition = transition;
+	}
+}
+
+/**
+ * The event half of an atomic write named an `event_id` already held (a legacy/manual row): the transaction
+ * rolled the audit row back with it. Carries `AUDIT_CONFLICT`, so the sink reports a conflict for the audit
+ * row it was writing, never a generic unavailable failure with no driver code.
+ */
+export class SteeringEventCollisionError extends Error {
+	readonly code = "AUDIT_CONFLICT";
+	readonly eventId: string;
+
+	constructor(eventId: string) {
+		super(`ordered event id collision: ${eventId}`);
+		this.name = "SteeringEventCollisionError";
+		this.eventId = eventId;
 	}
 }
 
@@ -443,22 +461,33 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 	/** Writes one transition and reports the outcome as a value. A same-payload repeat is `inserted: false`. */
 	async record(entry: SteeringAuditEntry): Promise<SteeringAuditResult> {
 		let row: SteeringAuditRow;
+		let event: OrderedEventRow;
 		try {
+			// Event construction is inside this try: its validation (e.g. a non-positive delivery
+			// sequence) becomes a SteeringAuditError here, so append() throws a SteeringAuditFailure
+			// exactly as SteeringInbox expects, never a bare RangeError escaping the read-back path.
 			row = toAuditRow(entry);
+			event = orderedEventOf(row);
 		} catch (cause) {
 			return { ok: false, error: new SteeringAuditError(errnoCode(cause), cause) };
 		}
-		return this.writeAuditRow(row);
+		return this.writeAuditRow(row, event);
 	}
 
 	/** The audit row and its event in one atomic port call: insert, or the saved row when the key already holds this payload. */
-	private async writeAuditRow(row: SteeringAuditRow): Promise<SteeringAuditResult> {
+	private async writeAuditRow(row: SteeringAuditRow, event: OrderedEventRow): Promise<SteeringAuditResult> {
 		try {
-			if (await this.sql.insertAbsent(row, orderedEventOf(row))) return { ok: true, value: { inserted: true } };
+			if (await this.sql.insertAbsent(row, event)) return { ok: true, value: { inserted: true } };
 			const stored = await this.sql.savedRow(row.directiveId, row.transition);
 			if (stored?.payloadSha256 === row.payloadSha256) return { ok: true, value: { inserted: false } };
 			return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
 		} catch (cause) {
+			// An event-id collision rolled this row back; report the conflict with its code instead of
+			// falling through recoverOrFail, whose read-back finds no row under this key and would
+			// surface a generic SteeringAuditError (UNKNOWN) misread as audit-unavailable on retry.
+			if (cause instanceof SteeringEventCollisionError || errnoCode(cause) === "AUDIT_CONFLICT") {
+				return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
+			}
 			return this.recoverOrFail(row, cause);
 		}
 	}
@@ -482,10 +511,13 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 
 /** The Bun SQL adapter. The insert leaves an existing key untouched; the read-back returns its stored hash. */
 export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
+	// Fail at wiring, not at first write: without begin() there is no transaction to make the
+	// audit+event pair atomic, and a non-transactional handle must not be discovered mid-flight.
+	if (typeof (sql as { begin?: unknown } | null | undefined)?.begin !== "function") throw new TypeError("bunSteeringAuditSql requires a transactional SQL handle with begin() for the atomic audit+event write");
 	return {
 		async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
-			// The -1 stored for a null `seq` means "no sequence": a caller-supplied -1, 0 or non-integer here
-			// would be indistinguishable from that sentinel (or the column default 0), so refuse before writing.
+			// A caller-supplied -1, 0 or non-integer seq would sort ahead of real sequences (and the column
+			// default 0), so refuse before writing; a null seq inherits the queued row's sequence below.
 			if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			return sql.begin(async (tx: SQL) => {
@@ -508,16 +540,28 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 				// Only a row this call wrote gets an event: on a same-key repeat or conflict (written.length !== 1)
 				// the event insert is skipped outright, not left to an event_id collision to suppress — a different
 				// payload must never add an orphan event to a write the caller reports as AUDIT_CONFLICT.
-				// `seq` is NOT NULL with no null meaning; -1 stores "no sequence" without colliding with 0 or any real sequence (>=1).
+				// A null event seq (an acknowledgement) inherits the directive's queued sequence here, in the
+				// same transaction, so the hint orders with its own directive instead of ahead of seq-0 rows.
 				if (written.length === 1) {
-					const eventWritten = await tx`
-						insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
-						values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${event.seq ?? -1}, ${event.occurredAt})
-						on conflict (event_id) do nothing
-						returning event_id`;
-					// A pre-existing event_id (legacy/manual row) must fail the transaction, not commit the
-					// audit row eventless: throwing here rolls both halves back.
-					if (eventWritten.length !== 1) throw new Error(`ordered event id collision: ${event.eventId}`);
+					let seq = event.seq;
+					if (seq === null) {
+						const queued = await tx`select delivery_sequence from planning_steering_audit where directive_id = ${row.directiveId} and transition = 'queued'`;
+						const inherited = integerOrNull(queued[0]?.delivery_sequence);
+						seq = inherited !== null && inherited >= 1 ? inherited : null;
+					}
+					// No real sequence exists to order by (a queued row written before the column): omit the
+					// hint rather than store a -1 sentinel in the shared log. A lost hint only costs wake-up
+					// latency (migration 52); the audit row itself is the source of truth and still stands.
+					if (seq !== null) {
+						const eventWritten = await tx`
+							insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
+							values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${seq}, ${event.occurredAt})
+							on conflict (event_id) do nothing
+							returning event_id`;
+						// A pre-existing event_id (legacy/manual row) must fail the transaction, not commit the
+						// audit row eventless: throwing here rolls both halves back.
+						if (eventWritten.length !== 1) throw new SteeringEventCollisionError(event.eventId);
+					}
 				}
 				return written.length === 1;
 			});
@@ -922,7 +966,7 @@ export function steeringAuditTableEnabled(env: Readonly<Record<string, string | 
  */
 function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
 	// A queued row's sequence is a positive integer when present (null only for a row written before the
-	// column existed): -1/0 would collide with the "no sequence" sentinel the event log stores for null.
+	// column existed): -1/0 would sort ahead of real sequences in the shared event log.
 	if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 	return {
 		eventId: `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}`,

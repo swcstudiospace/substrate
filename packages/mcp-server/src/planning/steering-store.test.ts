@@ -10,6 +10,7 @@ import {
 	SteeringAuditConflictError,
 	SteeringAuditError,
 	SteeringAuditSink,
+	SteeringEventCollisionError,
 	bunSteeringAuditSql,
 	type OrderedEventRow,
 	type SteeringAuditRow,
@@ -56,7 +57,7 @@ class FakeAuditSql implements SteeringAuditSql {
 		// Mirrors the Bun adapter: an eventId already held when this call writes a new audit row is a
 		// collision (legacy/manual row), never a silent dedup. Refuse before committing either half.
 		if (this.events.some((saved) => saved.eventId === stagedEvent.eventId)) {
-			throw new Error(`ordered event id collision: ${stagedEvent.eventId}`);
+			throw new SteeringEventCollisionError(stagedEvent.eventId);
 		}
 		// Commit both halves together.
 		this.saved.set(key, stagedSaved);
@@ -380,9 +381,60 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			const result = await new SteeringAuditSink(sql).record({ event: "queued", atMs: 2_000, directive: directive(), deliverySequence });
 			expect(result.ok).toBe(false);
 			if (!result.ok) expect(result.error).toBeInstanceOf(SteeringAuditError);
+			// append() (the SteeringInbox path) throws that same typed failure, never a bare RangeError.
+			await expect(new SteeringAuditSink(sql).append({ event: "queued", atMs: 2_000, directive: directive(), deliverySequence })).rejects.toThrow(SteeringAuditError);
 			expect(sql.rows).toHaveLength(0);
 			expect(sql.events).toHaveLength(0);
 		}
+	});
+
+	test("an event-id collision on a new audit key is a typed AUDIT_CONFLICT, not a generic unavailable failure", async () => {
+		const sql = new FakeAuditSql();
+		// Legacy/manual event row already holding the id this write derives.
+		sql.events.push({ eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) });
+		const result = await new SteeringAuditSink(sql).record(queuedEntry());
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.error).toBeInstanceOf(SteeringAuditConflictError);
+		expect(result.error.code).toBe("AUDIT_CONFLICT");
+		expect(sql.rows).toHaveLength(0);
+		await expect(new SteeringAuditSink(sql).append(queuedEntry())).rejects.toThrow(SteeringAuditConflictError);
+	});
+
+	test("the Bun adapter refuses a SQL handle without begin() at construction", () => {
+		const bare = (async () => []) as unknown as SQL;
+		expect(() => bunSteeringAuditSql(bare)).toThrow(TypeError);
+	});
+
+	test("the Bun adapter inherits the queued sequence for a null-seq acknowledgement, and omits the hint when none exists", async () => {
+		const ackRow: SteeringAuditRow = {
+			directiveId: "d-1", transition: "acknowledged", outcome: "applied", confirmed: true, authorPrincipal: null, authorKind: null,
+			targetSessionId: WORKER, bodyRedacted: null, action: null, priority: null, planPhase: null, planPlan: null,
+			conflictsWithActivePlan: null, directiveCreatedAtMs: null, reason: null, deliverySequence: null,
+			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(3_000),
+		};
+		const ackEvent: OrderedEventRow = { eventId: "steering:3:d-1:acknowledged", kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: null, occurredAt: new Date(3_000) };
+		const adapterWithQueuedSeq = (queuedSeq: number | null) => {
+			const eventValues: unknown[][] = [];
+			const tx = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+				const text = strings.join(" ");
+				if (text.includes("ordered_event_log")) { eventValues.push(values); return [{ event_id: 1 }]; }
+				if (text.includes("select delivery_sequence")) return [{ delivery_sequence: queuedSeq }];
+				return [{ id: 1 }];
+			}) as unknown as SQL;
+			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
+			return { port: bunSteeringAuditSql(sql), eventValues };
+		};
+
+		const inherited = adapterWithQueuedSeq(7);
+		await expect(inherited.port.insertAbsent(ackRow, ackEvent)).resolves.toBe(true);
+		expect(inherited.eventValues).toHaveLength(1);
+		expect(inherited.eventValues[0]).toContain(7);
+		expect(inherited.eventValues[0]).not.toContain(-1);
+
+		const none = adapterWithQueuedSeq(null);
+		await expect(none.port.insertAbsent(ackRow, ackEvent)).resolves.toBe(true);
+		expect(none.eventValues).toEqual([]);
 	});
 
 	test("the Bun adapter refuses a sentinel-colliding event sequence (-1/0) before opening a transaction", async () => {
