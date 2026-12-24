@@ -426,11 +426,14 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 					: await client.markRead({ ...own, directiveId });
 			if (!result.ok) return failed(result);
 			const { directive_id: sent, to_session_id: to, receipt } = result.value;
+			// The client already validates each tool's success shape; mirror it here so a reply proving
+			// nothing was queued/read/marked is never printed as success even from another client impl.
+			const receiptRec = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) ? (receipt as Record<string, unknown>) : undefined;
 			const complete = parsed.sub === "message"
-				? typeof sent === "string" && sent.length > 0 && to === flag(parsed, "to")
+				? typeof sent === "string" && sent.length > 0 && to === flag(parsed, "to") && typeof result.value.queued_at === "string" && typeof result.value.to_surface === "string"
 				: parsed.sub === "receipts"
-					? typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) && (receipt as Record<string, unknown>).directive_id === directiveId
-					: sent === directiveId;
+					? receiptRec !== undefined && receiptRec.directive_id === directiveId && Array.isArray(receiptRec.receipts)
+					: sent === directiveId && (result.value.already === true || typeof result.value.read_at === "string");
 			if (!complete) return failed({ ok: false, code: "bad-response", message: "the server answered ok without the reply's fields" });
 			if (json) jsonLine(result.value);
 			else if (parsed.sub === "message") deps.out(`sent ${plain(sent as string, 128)} to ${plain(to as string, 128)}\n`);

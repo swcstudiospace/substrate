@@ -212,19 +212,71 @@ function envelopeObject(text: string): Rec | undefined {
 		.filter((line) => line.startsWith("data:"))
 		.map((line) => line.slice(5).replace(/^ /, ""));
 	if (payloads.length === 0) return jsonObject(text);
-	return jsonObject(payloads.join("\n")) ?? payloads.map((payload) => jsonObject(payload)).find((value) => value !== undefined);
+	// A stream may carry notifications/progress/pings before the reply: select the payload for our request
+	// id (1) that carries `result`/`error`, never the first parseable object. A payload spanning data:
+	// lines joins back together and is matched the same way. An id-less result/error payload (no id at
+	// all) is accepted only when no id-matched payload exists; a mismatched id is never trusted.
+	const parsed = payloads.map((payload) => jsonObject(payload)).filter((value): value is Rec => value !== undefined);
+	const joined = jsonObject(payloads.join("\n"));
+	const candidates = [...parsed, ...(joined === undefined ? [] : [joined])];
+	const hasReply = (value: Rec): boolean => "result" in value || "error" in value;
+	return candidates.find((value) => value.id === 1 && hasReply(value)) ?? candidates.find((value) => value.id === undefined && hasReply(value));
 }
 
-/** A tool error code worth naming: a short token of code characters, never free text (which may carry a proof or other secrets). */
+/** Tool error codes worth naming, allow-listed: an arbitrary token-shaped string may be a proof or other secret and is never echoed. */
+const ALLOWED_TOOL_ERROR_CODES = new Set([
+	"steering-messaging.disabled", "steering-messaging.unauthenticated", "steering-messaging.invalid",
+	"steering-messaging.unavailable", "steering-messaging.not-found", "not-found", "rate-limited",
+	"disabled", "unavailable", "session-unavailable", "audit-unavailable", "principal-not-allowed",
+	"invalid-input", "confirmation-required", "conflict", "not-configured", "forbidden", "refused",
+]);
+function allowedToolErrorCode(value: unknown): string | undefined {
+	return typeof value === "string" && ALLOWED_TOOL_ERROR_CODES.has(value) ? value : undefined;
+}
+
+/** A tool error code worth naming: only an allow-listed code, never free text (which may carry a proof or other secrets). */
 function errorCodeOf(value: unknown): string | undefined {
-	return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) ? value : undefined;
+	return allowedToolErrorCode(value);
 }
 
-/** A dotted code named inside plain tool text, if there is one; the rest of the text is never echoed. */
+/** An allow-listed code named inside plain tool text, if there is one; the rest of the text is never echoed. */
 function errorCodeIn(text: string): string | undefined {
-	return text.match(/\b([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+)\b/)?.[1];
+	for (const match of text.matchAll(/[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+/g)) {
+		const code = allowedToolErrorCode(match[0]);
+		if (code !== undefined) return code;
+	}
+	return undefined;
 }
 const isLifecycleTime = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
+
+const RECEIPT_KINDS = new Set(["queued", "delivered", "read", "applied", "declined"]);
+/** The field a tool's `ok:true` body is missing/wrong, per the server's actual success shape; undefined when complete. */
+function toolSuccessMissing(name: string, args: Record<string, string>, body: Rec): string | undefined {
+	const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0;
+	if (name === "steering_message") {
+		if (!nonEmpty(body.directive_id)) return "directive_id";
+		if (body.to_session_id !== args.to_session_id) return "to_session_id";
+		if (!isLifecycleTime(body.queued_at)) return "queued_at";
+		if (!nonEmpty(body.to_surface)) return "to_surface";
+		return undefined;
+	}
+	if (name === "steering_receipts") {
+		if (!isRec(body.receipt)) return "receipt";
+		if (body.receipt.directive_id !== args.directive_id) return "receipt.directive_id";
+		if (!Array.isArray(body.receipt.receipts)) return "receipt.receipts";
+		for (const entry of body.receipt.receipts) {
+			if (!isRec(entry) || typeof entry.kind !== "string" || !RECEIPT_KINDS.has(entry.kind) || !nonEmpty(entry.at)) return "receipt.receipts";
+		}
+		return undefined;
+	}
+	if (name === "steering_mark_read") {
+		if (body.directive_id !== args.directive_id) return "directive_id";
+		if (body.already === true) return undefined;
+		if (!isLifecycleTime(body.read_at)) return "read_at";
+		return undefined;
+	}
+	return undefined;
+}
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
 	return typeof value === "string" ? allowed.find((candidate) => candidate === value) : undefined;
@@ -559,24 +611,34 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		const envelope = envelopeObject(text);
 		if (envelope === undefined) return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);
 		// A bare JSON-RPC error: name its numeric code only; its message may carry a proof or other secrets.
+		// Internal errors (-32603, -32000..-32099) are transport/implementation failures (exit 1); only an
+		// invalid-params/request rejection (-32602/-32600) is the request itself refused (exit 3).
 		if (envelope.error !== null && envelope.error !== undefined) {
-			const code = isRec(envelope.error) && typeof envelope.error.code === "number" && Number.isInteger(envelope.error.code) ? ` ${envelope.error.code}` : "";
-			return failure("refused", `${name} was refused (JSON-RPC error${code})`, status);
+			const numeric = isRec(envelope.error) && typeof envelope.error.code === "number" && Number.isInteger(envelope.error.code) ? envelope.error.code : undefined;
+			const suffix = numeric === undefined ? "" : ` ${numeric}`;
+			if (numeric === -32602 || numeric === -32600) return failure("refused", `${name} was refused (JSON-RPC error${suffix})`, status);
+			return failure("server-error", `${name} failed (JSON-RPC error${suffix})`, status);
 		}
 		if (!isRec(envelope.result)) return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC result`, status);
 		const result = envelope.result;
 		const first: unknown = Array.isArray(result.content) ? result.content[0] : undefined;
 		const said = isRec(first) && typeof first.text === "string" ? first.text : "";
 		const body = jsonObject(said);
-		if (result.isError !== true && body?.ok === true && status >= 200 && status < 300) return { ok: true, value: body };
-		// Name the server's code, never echo other reply text. The code, not the HTTP status, decides refusal vs failure:
-		// a typed refusal (messaging off, not-found, rate limited) may arrive as HTTP 500/503 with isError, while an
-		// unavailable code is the server failing. No code at HTTP 5xx cannot be proven a refusal, so it stays a failure.
+		if (result.isError !== true && body?.ok === true && status >= 200 && status < 300) {
+			// Per-tool success shape, validated in one place: `ok:true` alone proves nothing was created/read/marked.
+			const missing = toolSuccessMissing(name, args, body);
+			if (missing !== undefined) return failure("bad-response", `${name} failed: the server answered ok without a valid ${missing}`, status);
+			return { ok: true, value: body };
+		}
+		// Name an allow-listed code, never echo other reply text. Exit 3 vs 1 is driven by the tool's own
+		// `ok:false`+code contract (or an unambiguous 429), never by HTTP class alone: a typed refusal may
+		// arrive as HTTP 500/503, an `*.unavailable` code is the server failing, and 404/405/400 transport
+		// answers with no such contract are failures, not refusals.
 		const code = errorCodeOf(body?.error) ?? errorCodeIn(said);
-		const transient = code !== undefined && /(?:^|\.|-)unavailable$/.test(code);
-		const refused = status === 429 || (code !== undefined && !transient) || status < 500;
+		const transient = code !== undefined && (code === "unavailable" || code.endsWith(".unavailable") || code === "session-unavailable" || code === "audit-unavailable");
+		const refused = !transient && (status === 429 || (code !== undefined) || body?.ok === false || (result.isError === true && status >= 200 && status < 300));
 		const reason = code ?? (status === 429 ? "rate-limited" : result.isError === true || body !== undefined ? "the tool reported an error with no detail" : "no detail");
-		return failure(refused ? "refused" : "server-error", `${name} was refused: ${reason}`, status);
+		return failure(refused ? "refused" : "server-error", `${name} was ${refused ? "refused" : "failed"}: ${reason}`, status);
 	}
 
 	async function lifecycle<T>(path: string, request: Record<string, unknown>, guard: (body: unknown) => T | undefined, sessionBinding?: string): Promise<SteerResult<T>> {
