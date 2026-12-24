@@ -83,7 +83,7 @@ describe("the envelope-check consumer (XFD-03)", () => {
 		// The dead letter is on a registered family, so reading it back acks it rather than dead-lettering it again.
 		port.add("fabric.dlq.zz.unknown.sent", defined(port.published[0]).payload);
 		expect(await checker.drain()).toEqual(["acked"]);
-		expect(port.configs).toEqual([expect.objectContaining({ durable_name: ENVELOPE_CONSUMER, max_deliver: 5, deliver_policy: "new" })]);
+		expect(port.configs).toEqual([expect.objectContaining({ durable_name: ENVELOPE_CONSUMER, max_deliver: 5, deliver_policy: "new", filter_subject: "fabric.>" })]);
 	});
 
 	test("an undecodable payload goes straight to the dead-letter subject", async () => {

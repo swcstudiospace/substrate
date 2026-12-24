@@ -506,7 +506,7 @@ export async function connectNatsPort(options: {
 		lastOnSubject: async (subject) => {
 			let stored: Awaited<ReturnType<typeof jsm.streams.getMessage>>;
 			try {
-				stored = await jsm.streams.getMessage(FABRIC_STREAM, { last_by_subj: subject });
+				stored = await jsm.streams.getMessage(streamName, { last_by_subj: subject });
 			} catch (cause) {
 				// JetStream answers a missing last-by-subject message with an API error, not null: that is "no message".
 				// Error shapes vary by client/server version (numeric or string code, apiCode/errCode/status fields, casing), so collect every field that can carry the miss signal before deciding.

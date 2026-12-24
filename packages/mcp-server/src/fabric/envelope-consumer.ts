@@ -5,7 +5,7 @@
  * (`dlq.ts`). It reads from the moment it is created, not the stream's history.
  */
 import { type ConsumerConfig, DeliverPolicy } from "@nats-io/jetstream";
-import type { NatsPlane } from "../planes/nats.ts";
+import { FABRIC_SUBJECT_PREFIX, type NatsPlane } from "../planes/nats.ts";
 import { redact } from "../redact.ts";
 import { type DeliveryOutcome, fabricConsumerConfig, handleDelivery } from "./dlq.ts";
 import { resolveSubject, type SubjectEntry } from "./subjects.ts";
@@ -25,7 +25,8 @@ export interface EnvelopeConsumerOptions {
 
 export class EnvelopeConsumer {
 	private readonly options: EnvelopeConsumerOptions;
-	private readonly config: Partial<ConsumerConfig> = { ...fabricConsumerConfig(ENVELOPE_CONSUMER), deliver_policy: DeliverPolicy.New };
+	// Filtered to fabric subjects: on a shared stream (SUBSTRATE_NATS_STREAM) other tenants' subjects are not this consumer's to judge.
+	private readonly config: Partial<ConsumerConfig> = { ...fabricConsumerConfig(ENVELOPE_CONSUMER, { filterSubject: `${FABRIC_SUBJECT_PREFIX}>` }), deliver_policy: DeliverPolicy.New };
 	private ready = false;
 	private stopped = true;
 	private timer: Timer | null = null;
