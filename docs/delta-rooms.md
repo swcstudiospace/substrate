@@ -80,7 +80,7 @@ Rooms and inboxes are private threads, so they are visible to:
 
 - **The same account.** Sign your own Delta app in as the account the service uses. Nothing to configure to see the rooms; what you type there is not
   an instruction unless you [trust that account](#people-in-a-room).
-- **An invited email.** Set `SUBSTRATE_DELTA_INVITEES` to your email. The service runs `delta thread invite` once per thread per process (when it succeeds), for each room and inbox
+- **An invited email** (not to the rooms of [guest-owned graphs](guest-tenants.md#graphs)). Set `SUBSTRATE_DELTA_INVITEES` to your email. The service runs `delta thread invite` once per thread per process (when it succeeds), for each room and inbox
   thread it creates or uses, so a thread that existed before is invited the next time a room call touches it. The room call does not wait for the
   invitation. A failed one is logged as `delta rooms: degraded` once per thread (with no address in the log) and tried again when the thread is used
   a minute or more later. An entry that is not an email address is ignored, and counted in the log.

@@ -44,6 +44,37 @@ export const SWARM_SURFACES = [
 ] as const;
 export type SwarmSurface = (typeof SWARM_SURFACES)[number];
 
+/**
+ * Guest seats: an outside operator's agents, one token each (docs/guest-tenants.md). A guest surface may do only what
+ * `guest-tenants.ts` allows, and nothing at all while no tenant in `SUBSTRATE_GUEST_TENANTS` holds it.
+ */
+export const GUEST_SURFACES = [
+	"guest-01",
+	"guest-02",
+	"guest-03",
+	"guest-04",
+	"guest-05",
+	"guest-06",
+	"guest-07",
+	"guest-08",
+	"guest-09",
+	"guest-10",
+	"guest-11",
+	"guest-12",
+	"guest-13",
+	"guest-14",
+	"guest-15",
+	"guest-16",
+] as const;
+export type GuestSurface = (typeof GUEST_SURFACES)[number];
+
+export function isGuestSurface(surface: string | null | undefined): surface is GuestSurface {
+	return typeof surface === "string" && (GUEST_SURFACES as readonly string[]).includes(surface);
+}
+
+/** A task's Graph ID as the ultrathink uplift mints it. */
+export const GRAPH_ID_PATTERN = /^ut-[a-z0-9]+-[0-9a-f]{8}$/;
+
 export const SURFACES = [
 	"claude-code",
 	"cursor",
@@ -71,6 +102,8 @@ export const SURFACES = [
 	// dispatcher) emit under this reviewed system surface with payload.runtime
 	// naming the job. EVENT_KINDS is unchanged. See docs/event-vocabulary.md.
 	"substrate",
+	// Guest seats, last so no earlier position moves. See docs/guest-tenants.md.
+	...GUEST_SURFACES,
 ] as const;
 export type Surface = (typeof SURFACES)[number];
 

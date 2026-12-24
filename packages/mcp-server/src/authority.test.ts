@@ -23,7 +23,7 @@ import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp.
 import { createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
 import { Substrate } from "./service.ts";
-import { SURFACES, SWARM_SURFACES, type SubstrateEvent } from "./types.ts";
+import { GUEST_SURFACES, SURFACES, SWARM_SURFACES, type SubstrateEvent } from "./types.ts";
 
 // Generated for each run, so no token-shaped literal sits in the repository.
 const HERMES_TOKEN = `hermes-${randomUUID()}`;
@@ -233,7 +233,7 @@ describe("the signed sender is the authenticated caller", () => {
 describe("the swarm surfaces", () => {
 	test("are the swarm agents, in A01..A30 order, after the original 12, with substrate last", () => {
 		expect(SURFACES.slice(12, 12 + SWARM_SURFACES.length)).toEqual([...SWARM_SURFACES]);
-		expect(SURFACES.at(-1)).toBe("substrate");
+		expect(SURFACES.at(-GUEST_SURFACES.length - 1)).toBe("substrate");
 		expect(SWARM_SURFACES[0]).toBe("swarm-a01-orch");
 		expect(SWARM_SURFACES[4]).toBe("swarm-a05-be");
 		expect(SWARM_SURFACES.at(-1)).toBe("swarm-a30-custody");
