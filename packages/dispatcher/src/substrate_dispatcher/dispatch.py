@@ -18,7 +18,7 @@ launch; the packet, not the prompt, is the replayable record of what was dispatc
 
 from __future__ import annotations
 
-import time
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +37,9 @@ EVENT_RETRYABLE_MARKERS = frozenset({"host-unreachable", "at-capacity", "graph-b
 # ``dispatch.failed`` (kind warning). Transient states emit nothing.
 # A hold and its resume also go on the node as ``loop.transition`` events (emit_transition).
 TRANSITION_READ_LIMIT = 500
+# Serialises the read-then-emit window in-process; cross-process duplicates collapse on the
+# deterministic idempotency key (seq + to_state), so a racing emitter replays as a no-op.
+_TRANSITION_LOCK = threading.Lock()
 
 DISPATCHABLE_SURFACES = frozenset({"hermes", "claude-code"})
 COMMENT_PREFIX = "substrate-dispatcher:"
@@ -202,6 +205,16 @@ def emit_failed(
 def emit_transition(
     mcp: Any, *, graph_id: str, node_id: str, identifier: str, held: bool, reason: str, log: Log
 ) -> None:
+    with _TRANSITION_LOCK:
+        _emit_transition_locked(
+            mcp, graph_id=graph_id, node_id=node_id, identifier=identifier,
+            held=held, reason=reason, log=log,
+        )
+
+
+def _emit_transition_locked(
+    mcp: Any, *, graph_id: str, node_id: str, identifier: str, held: bool, reason: str, log: Log
+) -> None:
     """Record a hold (``PHASE_BLOCKED``) or its resume (``PHASE_QUEUED``) on the node, fail-open.
 
     ``from_state`` and ``seq`` continue the graph's stored transitions; a ledger that cannot be
@@ -221,6 +234,11 @@ def emit_transition(
         return
     events = reply.get("events") if isinstance(reply, dict) else None
     if not isinstance(events, list):
+        return
+    if len(events) >= TRANSITION_READ_LIMIT:
+        # A full window may hide this node's latest transition and the graph's true last seq;
+        # emitting from it could duplicate a seq or miss the PHASE_BLOCKED/AUDITED guard.
+        log(f"events_query window full for {graph_id}; transition skipped (fail-open)")
         return
     last_seq, node_seq, from_state = -1, -1, None
     for event in events:
@@ -262,7 +280,7 @@ def emit_transition(
                 "correlation_id": f"dispatch:{graph_id}:{node_id}",
                 "actor": "substrate-dispatcher",
                 "evidence_refs": [],
-                "idempotency_key": f"dispatch:{graph_id}:{node_id}:{time.time_ns()}"[-128:],
+                "idempotency_key": f"dispatch:{graph_id}:{node_id}:{last_seq + 1}:{to_state}"[-128:],
                 "wall_ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                 "seq": last_seq + 1,
                 "schema_version": "1",
@@ -610,10 +628,14 @@ def _launch_recorded(
         if not refused.may_be_open:
             registry.forget_launch(candidate.issue_id)
         raise
-    except Exception:
-        # A hermes launch that raised started no process; a VM task may be open.
+    except OSError:
+        # Spawn-level failure (missing binary, permission denied): no process started.
+        # Other exceptions may follow a successful spawn (post-spawn bookkeeping), so the
+        # record stays and hold_orphans/readopt resolve it instead of relaunching blindly.
         if candidate.surface != sessions.VM_SURFACE:
             registry.forget_launch(candidate.issue_id)
+        raise
+    except Exception:
         raise
 
 

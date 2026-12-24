@@ -128,7 +128,11 @@ def landed_claim(
     if node.get("claimed_by") == session.surface and _claim_is_fresh(node, time.time() if now is None else now):
         return ("claimed_by", node.get("claim_session"))
     new_session = _new_claim_session(session, bodies)
-    if node.get("state") in LANDED_STATES and session.launch_state not in LANDED_STATES:
+    if (
+        node.get("state") in LANDED_STATES
+        and isinstance(session.launch_state, str)
+        and session.launch_state not in LANDED_STATES
+    ):
         return ("state", new_session)
     if new_session is not None:
         return ("comment", new_session)
@@ -203,8 +207,8 @@ def read_held(state_dir: Path, log: Log) -> dict[str, dict]:
         except FileNotFoundError:
             continue
         except OSError as exc:
-            log(f"{name} unreadable ({type(exc).__name__}); held issues may be relaunched")
-            return {}
+            log(f"{name} unreadable ({type(exc).__name__}); falling back to the next held source")
+            continue
         try:
             data = json.loads(raw)
         except ValueError:
@@ -217,16 +221,24 @@ def read_held(state_dir: Path, log: Log) -> dict[str, dict]:
                 for issue_id in data
                 if isinstance(issue_id, str)
             }
-        log(f"{name} corrupt; starting with no held issues")
-        return {}
+        log(f"{name} corrupt; falling back to the next held source")
+        continue
     return {}
 
 
 def find_held(held: dict[str, dict], ref: str) -> str | None:
-    """The issue id of the held record named by issue id or Linear identifier."""
+    """The issue id of the held record named by issue id or Linear identifier (case-insensitive)."""
     if ref in held:
         return ref
-    return next((issue_id for issue_id, record in held.items() if record.get("identifier") == ref), None)
+    folded = ref.casefold()
+    return next(
+        (
+            issue_id
+            for issue_id, record in held.items()
+            if issue_id.casefold() == folded or (record.get("identifier") or "").casefold() == folded
+        ),
+        None,
+    )
 
 
 def request_resume(state_dir: Path, ref: str) -> None:
@@ -268,15 +280,20 @@ class SessionRegistry:
         if self._vm_tasks_path is not None:
             self._load_vm_tasks()
 
-    def _save_held(self) -> None:
+    def _save_held(self) -> bool:
         """Atomically persist the held records (0600); the legacy list goes once they are on disk."""
         if self._state_dir is None:
-            return
+            return True
         try:
             _write_private_json(self._state_dir / HELD_FILE, self.held)
-            (self._state_dir / LEGACY_GIVEN_UP_FILE).unlink(missing_ok=True)
         except OSError as exc:
             self._log(f"held.json save failed ({type(exc).__name__}); restart protection may relaunch")
+            return False
+        try:
+            (self._state_dir / LEGACY_GIVEN_UP_FILE).unlink(missing_ok=True)
+        except OSError as exc:
+            self._log(f"legacy given_up.json unlink failed ({type(exc).__name__}); held.json already saved")
+        return True
 
     def _load_vm_tasks(self) -> None:
         """Re-read the persisted VM task records before the first tick (D43-A); corrupt starts empty."""
@@ -331,7 +348,11 @@ class SessionRegistry:
             )
 
     def name_held(self, issue_id: str, identifier: str) -> None:
-        """Fill in the identifier a legacy held record lacks, so it can be resumed by name."""
+        """Fill in the identifier a legacy held record lacks, so it can be resumed by name.
+
+        Legacy records carry no graph/node, so their later resume transition is skipped
+        (apply_resumes logs it) — a documented fail-open degradation, not a silent guess.
+        """
         record = self.held.get(issue_id)
         if record is not None and not record.get("identifier"):
             record["identifier"] = identifier
@@ -350,6 +371,16 @@ class SessionRegistry:
         if self._state_dir is None:
             return
         for request in sorted((self._state_dir / RESUME_DIR).glob("*")):
+            # Never follow or unlink planted entries blindly: only plain files with a valid
+            # ref are requests; anything else is logged and left for an operator, and one
+            # bad entry must not block later resumes.
+            try:
+                if request.is_symlink() or not request.is_file() or not RESUME_REF_RE.fullmatch(request.name):
+                    self._log(f"resume {request.name}: invalid request entry; left in place")
+                    continue
+            except OSError as exc:
+                self._log(f"resume {request.name}: unreadable request entry ({type(exc).__name__}); skipped")
+                continue
             issue_id = find_held(self.held, request.name)
             if issue_id in self._sessions:
                 continue
@@ -359,12 +390,18 @@ class SessionRegistry:
                 record = self.held.pop(issue_id)
                 self._save_held()
                 self._log(f"resume {request.name}: hold ({record.get('reason')}) released")
-                dispatch.emit_transition(
-                    mcp, graph_id=record.get("graph_id", ""), node_id=record.get("node_id", ""),
-                    identifier=record.get("identifier", ""), held=False,
-                    reason=record.get("reason", ""), log=self._log,
-                )
-            request.unlink(missing_ok=True)
+                if not record.get("graph_id") or not record.get("node_id"):
+                    self._log(f"resume {request.name}: legacy hold without graph/node; transition skipped")
+                else:
+                    dispatch.emit_transition(
+                        mcp, graph_id=record["graph_id"], node_id=record["node_id"],
+                        identifier=record.get("identifier") or request.name, held=False,
+                        reason=record.get("reason", ""), log=self._log,
+                    )
+            try:
+                request.unlink(missing_ok=True)
+            except OSError as exc:
+                self._log(f"resume {request.name}: request unlink failed ({type(exc).__name__}); will retry")
 
     def hold_orphans(self, *, mcp: Any, linear: Any, log: Log) -> None:
         """Resolve Hermes launch records that have no session: the process that ran them is gone.
@@ -379,19 +416,35 @@ class SessionRegistry:
             if issue_id in self.held:
                 self._forget_vm_task(issue_id)
                 continue
+            key = _vm_key(record["graph_id"], record["node_id"])
             try:
                 node = _node(mcp.graph_get(record["graph_id"]), record["node_id"])
-                landed = node.get("state") in LANDED_STATES and record.get("launch_state") not in LANDED_STATES
+                landed = (
+                    node.get("state") in LANDED_STATES
+                    and isinstance(record.get("launch_state"), str)
+                    and record["launch_state"] not in LANDED_STATES
+                )
                 bodies = [] if landed else linear.comment_bodies(issue_id)
-            except Exception as exc:  # noqa: BLE001 — decided again next pass
-                log(f"{identifier}: restart decision deferred: {type(exc).__name__}: {exc}")
-                continue
+                self._vm_failures.pop(key, None)
+            except Exception as exc:  # noqa: BLE001 — decided again next pass, bounded (F-7)
+                failures = self._vm_failures.get(key, 0) + 1
+                self._vm_failures[key] = failures
+                if failures < READOPT_UNREACHABLE_LIMIT:
+                    log(f"{identifier}: restart decision deferred: {type(exc).__name__}: {exc}")
+                    continue
+                # Evidence stayed unreadable for READOPT_UNREACHABLE_LIMIT passes: fail closed
+                # (hold) rather than consume a slot forever, and free the pending record.
+                log(f"{identifier}: restart evidence unreachable {failures} times; holding (fail-closed)")
+                node, landed, bodies = {}, False, []
             if landed:
                 log(f"{identifier}: node landed ({node['state']}) although its session ended with the dispatcher")
                 self._forget_vm_task(issue_id)
                 continue
             log(f"{identifier}: hermes session ended with the previous dispatcher; holding")
-            self._comment_once(linear, issue_id, identifier, bodies, "host-restart", log)
+            if not self._comment_once(linear, issue_id, identifier, bodies, "host-restart", log):
+                # Keep the record so the marker comment is retried next pass, not lost forever.
+                log(f"{identifier}: host-restart comment not posted; restart decision deferred")
+                continue
             self._hold_and_unlabel(
                 linear, mcp, issue_id=issue_id, identifier=identifier, graph_id=record["graph_id"],
                 node_id=record["node_id"], reason="host-restart",
@@ -672,13 +725,16 @@ class SessionRegistry:
     def _comment_once(
         self, linear: Any, issue_id: str, identifier: str, bodies: list[str], marker: str, log: Log,
         **fields: str,
-    ) -> None:
+    ) -> bool:
+        """True when the marker is already posted or was just posted; False when posting failed."""
         if any(dispatch.tag(marker) in body for body in bodies):
-            return
+            return True
         try:
             linear.comment(issue_id, dispatch.comment_body(marker, **fields))
         except Exception as exc:  # noqa: BLE001
             log(f"{identifier}: {marker} comment failed: {type(exc).__name__}: {exc}")
+            return False
+        return True
 
     def _give_up(self, linear: Any, mcp: Any, session: Session, reason: str, log: Log) -> None:
         self._hold_and_unlabel(
@@ -703,8 +759,12 @@ class SessionRegistry:
         except Exception as exc:  # noqa: BLE001 — retried on every later reap
             log(f"{issue_id}: dispatch label removal failed, will retry: {type(exc).__name__}: {exc}")
             return False
-        if self.held.get(issue_id, {}).pop("label_pending", None) is not None:
-            self._save_held()
+        pending = self.held.get(issue_id, {}).pop("label_pending", None)
+        if pending is not None and not self._save_held():
+            # Save failed: restore the pending marker so reap retries (removal is idempotent)
+            # instead of losing the retry obligation on restart.
+            if issue_id in self.held:
+                self.held[issue_id]["label_pending"] = pending
         return True
 
 
