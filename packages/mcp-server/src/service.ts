@@ -438,7 +438,7 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
-import { ROOM_WAKE_BUDGET_MS, ROOM_WAKE_PAGES_MAX, roomNotice, roomWakeTargets } from "./room-wake.ts";
+import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
 // phase-F24:begin
 import { enqueueStagedDirective } from "./planning/steering-tools.ts";
 import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
@@ -2475,8 +2475,8 @@ export class Substrate {
 	readonly steeringWaiters: SteeringWaiters;
 	private readonly deltaRun: DeltaRunner | null;
 	private rooms: DeltaRooms | null = null;
-	/** v1.20 HC-20: the room wakes now running, by sender, task and recipient. */
-	private readonly roomWakes = new Map<string, Promise<number>>();
+	/** v1.20 HC-20: one lane per sender and task, so two room wakes never check for an unread notice at once. Only its `serialize` is used. */
+	private readonly roomWakes = new SteeringIdempotency<never>();
 
 	/** `stores` is a test seam; production always builds them from config. */
 	constructor(
@@ -11428,24 +11428,20 @@ export class Substrate {
 	}
 
 	/**
-	 * v1.20 HC-20: the number of the post's recipient sessions that hold an unread notice, or null when it is not known (agent messaging is off, or
-	 * the wake outlived {@link ROOM_WAKE_BUDGET_MS}; it then finishes on its own). Posts alike while one wake runs share it, so they cannot queue
-	 * the same notice twice. Never throws: the message is delivered whether or not anyone could be woken.
+	 * v1.20 HC-20: the number of the post's recipient sessions that hold an unread notice, or null when it is not known: agent messaging is off, or the
+	 * wake outlived {@link ROOM_WAKE_BUDGET_MS}, counted from here so that time spent waiting in the lane is part of it. A wake past its budget queues
+	 * nothing more and frees its lane. Never throws: the message is delivered whether or not anyone could be woken.
 	 */
 	private async wakeRoom(graphId: string, from: Surface, to: string | null): Promise<number | null> {
 		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return null;
-		const key = JSON.stringify([from, graphId, to]);
-		let work = this.roomWakes.get(key);
-		if (work === undefined) {
-			work = this.noticeRoom(graphId, from, to).finally(() => this.roomWakes.delete(key));
-			this.roomWakes.set(key, work);
-		}
+		const cutoff = new AbortController();
 		const deadline = sharedDeadline(ROOM_WAKE_BUDGET_MS, "room wake");
 		try {
-			return await deadline.race(work);
+			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, cutoff.signal)));
 		} catch (cause) {
-			process.stderr.write(`[substrate] room wake not awaited: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
-			return null;
+			cutoff.abort();
+			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			return cause instanceof DeadlineError ? null : 0;
 		} finally {
 			deadline.clear();
 		}
@@ -11455,50 +11451,48 @@ export class Substrate {
 	 * Queues the room notice to the live sessions of the post's recipients, in the task's repository. It rides the steering queue as an agent-authored
 	 * annotate, so the inbox's agent allowlist, hazard filter, rate limits and audit apply.
 	 */
-	private async noticeRoom(graphId: string, from: Surface, to: string | null): Promise<number> {
-		try {
-			const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
-			// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
-			if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
-			const candidates = to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface];
-			const recipients = new Set<string>(candidates.filter((surface) => authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
-			// The listing is ordered by session id, so every page is read before the newest are chosen.
-			const live: LiveSessionMetadata[] = [];
-			let cursor: string | undefined;
-			for (let page = 0; page < ROOM_WAKE_PAGES_MAX; page++) {
-				const listed = await this.liveSessions.listMetadata({ repoId: repo, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
-				if (!listed.ok) return 0;
-				live.push(...listed.sessions);
-				cursor = listed.nextCursor;
-				if (cursor === undefined) break;
+	private async noticeRoom(graphId: string, from: Surface, to: string | null, cutoff: AbortSignal): Promise<number> {
+		const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
+		// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
+		if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
+		const candidates = to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface];
+		const recipients = new Set<string>(candidates.filter((surface) => authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
+		// The listing is ordered by session id, so every page is read before the newest are chosen; the budget bounds the reading.
+		const live: LiveSessionMetadata[] = [];
+		let cursor: string | undefined;
+		do {
+			const listed = await this.liveSessions.listMetadata({ repoId: repo, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
+			if (!listed.ok) return 0;
+			live.push(...listed.sessions);
+			cursor = listed.nextCursor;
+		} while (cursor !== undefined && !cutoff.aborted);
+		const body = roomNotice(graphId, from);
+		const inbox = this.steering.inbox;
+		const sessions: string[] = [];
+		const directives: string[] = [];
+		const refused = new Set<string>();
+		let holding = 0;
+		for (const target of roomWakeTargets(live, recipients)) {
+			if (cutoff.aborted) break;
+			// An unread notice already says what this one would. Only for a sender that could still queue one: any other goes to the inbox and is refused.
+			if (inbox?.isAgentPrincipal(from) && inbox.queuedFor(target.session_id).some(({ record }) => record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body)) {
+				holding += 1;
+				continue;
 			}
-			const body = roomNotice(graphId, from, to !== null);
-			const inbox = this.steering.inbox;
-			const sessions: string[] = [];
-			const directives: string[] = [];
-			const refused = new Set<string>();
-			let holding = 0;
-			for (const target of roomWakeTargets(live, recipients)) {
-				// An unread notice already says what this one would. Only for a sender that could still queue one: any other goes to the inbox and is refused.
-				if (inbox?.isAgentPrincipal(from) && inbox.queuedFor(target.session_id).some(({ record }) => record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body)) {
-					holding += 1;
-					continue;
-				}
-				const result = await enqueueAgentMessage(this.steering, from, { target_session_id: target.session_id, action: "annotate", body });
-				if (result.status === "queued") {
-					holding += 1;
-					sessions.push(target.session_id);
-					directives.push(result.directive_id);
-				} else refused.add(result.status === "refused" ? result.error.code : result.status);
-			}
-			if (sessions.length > 0 || refused.size > 0) {
-				await this.emit({ surface: from, kind: "note", graph_id: graphId, repo, summary: `room ${graphId}: noticed ${sessions.length} session(s)`, payload: { action: "room.wake", to: to ?? "room", sessions, directive_ids: directives, ...(refused.size > 0 ? { refused: [...refused].sort() } : {}) } });
-			}
-			return holding;
-		} catch (cause) {
-			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
-			return 0;
+			const result = await enqueueAgentMessage(this.steering, from, { target_session_id: target.session_id, action: "annotate", body });
+			if (result.status === "queued") {
+				holding += 1;
+				sessions.push(target.session_id);
+				directives.push(result.directive_id);
+			} else refused.add(result.status === "refused" ? result.error.code : result.status);
 		}
+		if (sessions.length > 0 || refused.size > 0) {
+			// The notices are queued by now, so a ledger that cannot take this note does not change the count.
+			await this.emit({ surface: from, kind: "note", graph_id: graphId, repo, summary: `room ${graphId}: noticed ${sessions.length} session(s)`, payload: { action: "room.wake", to: to ?? "room", sessions, directive_ids: directives, ...(refused.size > 0 ? { refused: [...refused].sort() } : {}) } }).catch((cause) => {
+				process.stderr.write(`[substrate] room wake not recorded: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			});
+		}
+		return holding;
 	}
 
 	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */

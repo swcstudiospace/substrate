@@ -457,7 +457,7 @@ describe("waking a room's recipients", () => {
 		expect(reply.body).toMatchObject({ ok: true, woken: 1 });
 		const notices = h.queued(h.peer.sessionId);
 		expect(notices).toHaveLength(1);
-		expect(notices[0]).toMatchObject({ action: "annotate", author: { principalId: "omp", kind: "agent" }, body: roomNotice(GRAPH, "omp", true) });
+		expect(notices[0]).toMatchObject({ action: "annotate", author: { principalId: "omp", kind: "agent" }, body: roomNotice(GRAPH, "omp") });
 		expect(notices[0]?.body).not.toContain("migration");
 		for (const quiet of [h.own, h.elsewhere, h.outsider]) expect(h.queued(quiet.sessionId)).toEqual([]);
 		expect(h.ledger.byAction("room.wake")).toHaveLength(1);
@@ -474,7 +474,7 @@ describe("waking a room's recipients", () => {
 	test("a post to the room notices every other listed surface", async () => {
 		const h = await harness();
 		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, text: "hello all" })).body).toMatchObject({ woken: 1 });
-		expect(h.queued(h.peer.sessionId)[0]?.body).toBe(roomNotice(GRAPH, "omp", false));
+		expect(h.queued(h.peer.sessionId)[0]?.body).toBe(roomNotice(GRAPH, "omp"));
 		expect(h.queued(h.own.sessionId)).toEqual([]);
 		expect(h.queued(h.outsider.sessionId)).toEqual([]);
 	});
@@ -522,12 +522,24 @@ describe("waking a room's recipients", () => {
 		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).body).toMatchObject({ woken: 1 });
 	});
 
-	test("a session registry that hangs does not hold the post", async () => {
+	test("a room post and a directed post by one sender about one task share the unread notice", async () => {
 		const h = await harness();
-		(h.substrate.liveSessions as unknown as { listMetadata: () => Promise<never> }).listMetadata = () => new Promise<never>(() => {});
+		await Promise.all([h.substrate.roomPost("omp", { graph_id: GRAPH, text: "one" }), h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "two" })]);
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
+		expect(h.queued(h.peer.sessionId)[0]?.body).toContain("source inbox and source room");
+	});
+
+	test("a session registry that hangs holds neither the post nor the next one", async () => {
+		const h = await harness();
+		const registry = h.substrate.liveSessions as LiveSessionAuthority;
+		const working = registry.listMetadata.bind(registry);
+		registry.listMetadata = () => new Promise<never>(() => {});
 		const reply = await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" });
 		expect(reply.body).toMatchObject({ ok: true });
 		expect(reply.body).not.toHaveProperty("woken");
+		registry.listMetadata = working;
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "y" })).body).toMatchObject({ woken: 1 });
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
 	}, 15_000);
 
 	test("one post notices a bounded number of sessions, newest first", () => {
