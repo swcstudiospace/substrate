@@ -62,7 +62,8 @@ sudo infra/vps/enable-guest.sh friend 3
 ```
 
 The tokens are in `/etc/substrate/guests/friend.tokens` (root only, one `surface token` line per agent). Hand each
-agent its own line over a private channel. The script prints the MCP URL.
+agent its own line over a private channel. The script prints the MCP URL. An add that fails restores the previous
+settings; if it had already asked for the restart, its seats stay used.
 
 ## The guest's MCP client
 

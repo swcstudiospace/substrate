@@ -139,12 +139,15 @@ describe("enable-guest.sh", () => {
 		expect(existsSync(h.tokens("friend"))).toBe(false);
 	});
 
-	test("an unhealthy restart puts the env file back and leaves no token file", () => {
+	test("an unhealthy restart puts the env file back, leaves no token file and never reissues the seat", () => {
 		// The first health check fails, the one after the restore passes.
-		const h = harness('grep -q SUBSTRATE_GUEST_TENANTS "$SUBSTRATE_ENV_FILE" && exit 1; exit 0');
+		const h = harness('grep -q "friend:" "$SUBSTRATE_ENV_FILE" && exit 1; exit 0');
 		expect(h.run("friend", "1").status).not.toBe(0);
-		expect(readFileSync(h.envFile, "utf8")).toBe(BASE_ENV);
+		// The server was restarted with guest-01's token, so only the burn survives the restore.
+		expect(readFileSync(h.envFile, "utf8")).toBe(`${BASE_ENV}SUBSTRATE_GUEST_USED_SEATS=guest-01\n`);
 		expect(existsSync(h.tokens("friend"))).toBe(false);
+		expect(h.run("acme", "1").status).toBe(0);
+		expect(h.value("SUBSTRATE_GUEST_TENANTS")).toBe("acme:guest-02");
 	});
 
 	test("refuses a second add of a tenant and more agents than there are seats", () => {

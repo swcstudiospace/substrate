@@ -8,8 +8,10 @@
 # Adding picks free guest surfaces, mints a token for each, puts them in the
 # tenant, writes the tokens to a root-only file (never to stdout), restarts
 # substrate-mcp and checks health. An add that fails puts the previous env file
-# back and restarts again. A seat once given out is never given out again
-# (SUBSTRATE_GUEST_USED_SEATS): the next holder could supersede its memory rows.
+# back and restarts again; if it got as far as the first restart, its seats stay
+# used, since the server may have accepted their tokens. A seat once given out is
+# never given out again (SUBSTRATE_GUEST_USED_SEATS): the next holder could
+# supersede its memory rows.
 # A removed seat is also listed in SUBSTRATE_GUEST_RETIRED_SEATS, which the
 # server enforces itself.
 #
@@ -310,12 +312,14 @@ fi
 
 backup=""
 wrote_tokens=0
+restarting=0
 rollback_on_exit() {
 	local status=$?
 	trap - EXIT
 	if [[ $status -ne 0 && -n $backup ]]; then
 		if [[ $wrote_tokens == 1 ]]; then rm -f -- "$token_file"; fi
-		if install_env_file "$backup" && restart_and_check; then
+		# Once a restart was asked for, a server may have taken these tokens: the seats stay used.
+		if install_env_file "$backup" && { [[ $restarting == 0 ]] || list_edit SUBSTRATE_GUEST_USED_SEATS add "${surfaces[@]}"; } && restart_and_check; then
 			rm -f -- "$backup"
 			say "the previous env file is restored" >&2
 		else
@@ -344,6 +348,7 @@ env_set SUBSTRATE_GUEST_TENANTS "${tenants:+$tenants;}$tenant:$joined"
 if is_on SUBSTRATE_DELTA_ROOMS; then list_edit SUBSTRATE_DELTA_SURFACES add "${surfaces[@]}"; fi
 if [[ -n $scopes_json ]]; then env_set SUBSTRATE_REPO_SCOPES "$scopes_json"; fi
 
+restarting=1
 restart_and_check || die "substrate-mcp did not come up with the guest settings"
 trap - EXIT
 
