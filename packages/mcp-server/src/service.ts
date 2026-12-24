@@ -2408,9 +2408,6 @@ export class Substrate {
 	/** Phase 100 (F1): epoch ms of the last planning pass that ingested without failure; null until one completes. Feeds the `state_freshness_lag_seconds` gauge. */
 	private lastStateReflectAtMs: number | null = null;
 	private stateReflectPending: StateReflectQueue | null = null;
-	private stateReflectQueueKey: { lightrag: LightragConfig; docsStateFile: string } | null = null;
-	/** Last STATE-reflect queue flush (epoch ms); no-op planning refreshes flush waiting docs at most once a minute. */
-	private lastStateReflectFlushAtMs = 0;
 	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
 	private lastStateFreshness: StateFreshnessReading = { lagSeconds: null, stale: false, reason: "unknown: no freshness read yet" };
 	/** G49: reduced stamp of the last verifyGraph verdict in this process (real-clock ms + ok/trusted only, never the full verdict). In-memory only: a restart resets it to null, which the fabric reads as never verified. Stamped with Date.now(), not opts.now, because the fabric ages the stamp against the real now() — a test-injected clock would corrupt that age. */
@@ -14524,12 +14521,8 @@ export class Substrate {
 		const trigger = planningIngestTrigger(pages, this.planningHashes, roots);
 		process.stderr.write(`[substrate] planning refresh (${reason}): scanned ${pages.length} page(s), triggered=${trigger.triggered ? "yes" : "no"}, reason=${trigger.reason}, changed=${trigger.keys.length}\n`);
 		if (!trigger.triggered) {
-			// Nothing changed: flush waiting reflect documents only if a queue already exists and a minute has passed, so frequent no-op refreshes do not burn their attempts (and no queue/store is created for an empty pass).
-			const pendingQueue = this.stateReflectPending;
-			if (pendingQueue !== null && pendingQueue.size > 0 && Date.now() - this.lastStateReflectFlushAtMs >= 60_000) {
-				this.lastStateReflectFlushAtMs = Date.now();
-				await pendingQueue.flush();
-			}
+			// Nothing changed, but a reflect document may still be waiting for the plane.
+			await this.stateReflectQueue()?.flush();
 			return;
 		}
 			const pending = new Set(trigger.keys);
@@ -14627,7 +14620,6 @@ export class Substrate {
 				},
 			});
 		}
-		this.lastStateReflectFlushAtMs = Date.now();
 		await stateQueue?.flush();
 			if (ingestOk) this.lastStateReflectAtMs = Date.now();
 		this.lastPlanningHash = planningContentHash(pages);
@@ -14656,16 +14648,12 @@ export class Substrate {
 	private stateReflectQueue(): StateReflectQueue | null {
 		const { lightrag, docsStateFile } = this.config;
 		if (lightrag === null || docsStateFile === null) return null;
-		// Key the cache on the config it captured: a changed LightRAG config or state file rebuilds the queue instead of ingesting through the stale closure/store.
-		const key = this.stateReflectQueueKey;
-		if (this.stateReflectPending === null || key === null || key.lightrag !== lightrag || key.docsStateFile !== docsStateFile) {
-			if (this.stateReflectPending !== null && this.stateReflectPending.size > 0) process.stderr.write(`[substrate] state reflect queue reset — config changed, ${this.stateReflectPending.size} waiting document(s) dropped\n`);
+		if (this.stateReflectPending === null) {
 			const store = fileStateIngestStore(docsStateFile.replace(/[^/]+$/, ".lightrag_ingest_state.json"));
 			this.stateReflectPending = new StateReflectQueue(
 				(doc) => ingestStateReflectDocument(lightrag, doc, this.lightragFetch, store),
 				(line) => process.stderr.write(redact(line)),
 			);
-			this.stateReflectQueueKey = { lightrag, docsStateFile };
 		}
 		return this.stateReflectPending;
 	}

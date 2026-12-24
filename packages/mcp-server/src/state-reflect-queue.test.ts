@@ -1,7 +1,7 @@
 /** The STATE reflect queue: what the docs plane cannot take yet waits, and every drop is logged. */
 import { describe, expect, test } from "bun:test";
 import type { StateIngestOutcome, StateReflectDocument } from "./state-ingest.ts";
-import { STATE_REFLECT_MAX_ATTEMPTS, STATE_REFLECT_QUEUE_MAX, StateReflectQueue } from "./state-reflect-queue.ts";
+import { STATE_REFLECT_MAX_ATTEMPTS, STATE_REFLECT_QUEUE_MAX, STATE_REFLECT_RETRY_MS, StateReflectQueue } from "./state-reflect-queue.ts";
 
 function doc(name: string, content = "body"): StateReflectDocument {
 	return {
@@ -16,26 +16,43 @@ function doc(name: string, content = "body"): StateReflectDocument {
 }
 
 const OK: StateIngestOutcome = { ok: true, track_id: "t", doc_ids: ["d"] };
-const BUSY: StateIngestOutcome = { ok: false, reason: "lightrag delete busy", last_good: null, retryable: true };
+const BUSY: StateIngestOutcome = { ok: false, reason: "lightrag delete busy", last_good: null, retryable: true, busy: true };
+const STALLED: StateIngestOutcome = { ok: false, reason: "old copy not gone yet", last_good: null, retryable: true };
 const REFUSED: StateIngestOutcome = { ok: false, reason: "state-ingest refused", last_good: null };
 
 describe("StateReflectQueue", () => {
-	test("a busy plane keeps every document, does not block later ones, and the next flush delivers them", async () => {
+	test("a busy plane keeps every document and the next flush delivers them", async () => {
 		const sent: string[] = [];
 		let busy = true;
+		let clock = 0;
 		const queue = new StateReflectQueue(async (d) => {
 			sent.push(d.name);
 			return busy ? BUSY : OK;
-		}, () => {});
+		}, () => {}, () => clock);
 		queue.add(doc("a"));
 		queue.add(doc("b"));
 		await queue.flush();
-		expect(sent).toEqual(["a", "b"]);
+		expect(sent).toEqual(["a"]);
 		expect(queue.size).toBe(2);
 		busy = false;
+		clock = STATE_REFLECT_RETRY_MS;
 		await queue.flush();
-		expect(sent).toEqual(["a", "b", "a", "b"]);
+		expect(sent).toEqual(["a", "a", "b"]);
 		expect(queue.size).toBe(0);
+	});
+
+	test("a stall on one document does not hold up the rest, and it is not offered again within the retry gap", async () => {
+		const sent: string[] = [];
+		const queue = new StateReflectQueue(async (d) => {
+			sent.push(d.name);
+			return d.name === "a" ? STALLED : OK;
+		}, () => {}, () => 0);
+		queue.add(doc("a"));
+		queue.add(doc("b"));
+		await queue.flush();
+		await queue.flush();
+		expect(sent).toEqual(["a", "b"]);
+		expect(queue.size).toBe(1);
 	});
 
 	test("a newer version replaces the one waiting", async () => {
@@ -62,9 +79,13 @@ describe("StateReflectQueue", () => {
 
 	test("attempts and size are bounded, and each drop is logged", async () => {
 		const lines: string[] = [];
-		const queue = new StateReflectQueue(async () => BUSY, (line) => lines.push(line));
+		let clock = 0;
+		const queue = new StateReflectQueue(async () => BUSY, (line) => lines.push(line), () => clock);
 		queue.add(doc("a"));
-		for (let pass = 0; pass < STATE_REFLECT_MAX_ATTEMPTS; pass++) await queue.flush();
+		for (let pass = 0; pass < STATE_REFLECT_MAX_ATTEMPTS; pass++) {
+			clock = pass * STATE_REFLECT_RETRY_MS;
+			await queue.flush();
+		}
 		expect(queue.size).toBe(0);
 		expect(lines.at(-1)).toContain("failed a");
 		for (let index = 0; index <= STATE_REFLECT_QUEUE_MAX; index++) queue.add(doc(`d${index}`));
