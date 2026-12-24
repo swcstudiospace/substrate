@@ -79,10 +79,7 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 	if (!Array.isArray(sources)) {
 		return { ok: false, reason: "invalid", detail: "sources must be an array" };
 	}
-	if (sources.length === 0) {
-		// Empty is refused, never a vacuous ok: a caller asking for provenance of a no-hit answer must not mistake zero sources for a complete export.
-		return { ok: false, reason: "invalid", detail: "no sources to export: an empty recall has no provenance" };
-	}
+	// Empty stays a successful empty export ({ ok: true, sources: [] }): the shipped contract a no-hit recall with export_provenance:true relies on; refusing it would break those callers.
 	if (sources.length > RECALL_PROVENANCE_MAX_SOURCES) {
 		return { ok: false, reason: "oversize", detail: `${sources.length} sources exceed the ${RECALL_PROVENANCE_MAX_SOURCES} cap` };
 	}
@@ -146,13 +143,14 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
  */
 export function withProvenanceExport<R extends { results: readonly ProvenanceableHit[] }>(reply: R, wanted: boolean): R & { provenance_export?: RecallProvenanceExport } {
 	if (!wanted) return reply;
-	// Route by shape/state (F-1): an as-of answered reply carries items, not results; sending it through the hits path mints an invalid synthetic source.
 	const candidate = reply as unknown as { state?: unknown; items?: readonly AsOfProvenanceableItem[]; results?: readonly ProvenanceableHit[] };
-	if (!Array.isArray(candidate.results) && candidate.state === "answered" && Array.isArray(candidate.items)) {
+	// Guard on success only: a reply carrying a state is an as-of reply, and only an answered one is augmented — a refusal (rejected/refused/unavailable) passes through unchanged, even if it happens to carry items or results.
+	if ("state" in candidate) {
+		if (candidate.state !== "answered") return reply;
 		return withAsOfProvenanceExport(reply as unknown as { items: readonly AsOfProvenanceableItem[] }, wanted) as R & { provenance_export?: RecallProvenanceExport };
 	}
-	if (!Array.isArray(candidate.results)) return { ...reply, provenance_export: exportRecallProvenance([{ plane: "", id: "", text: "" }]) };
-	// Empty results refuse via exportRecallProvenance (F-2), same as the as-of variant with empty items.
+	// Live replies carry no state: only a results array is a success to augment; anything else is left unchanged rather than gaining a synthetic export on an error reply.
+	if (!Array.isArray(candidate.results)) return reply;
 	return { ...reply, provenance_export: exportRecallProvenance(recallRefsOfHits(reply.results)) };
 }
 
@@ -172,7 +170,8 @@ export interface AsOfProvenanceableItem {
  */
 export function withAsOfProvenanceExport<R extends { items: readonly AsOfProvenanceableItem[] }>(reply: R, wanted: boolean): R & { provenance_export?: RecallProvenanceExport } {
 	if (!wanted) return reply;
-	// Empty items refuse via exportRecallProvenance (F-2), same as withProvenanceExport with empty results.
+	// Never augment a refusal: a reply naming a non-answered state passes through unchanged.
+	if ("state" in reply && (reply as unknown as { state?: unknown }).state !== "answered") return reply;
 	if (!Array.isArray(reply.items)) return { ...reply, provenance_export: exportRecallProvenance([{ plane: "", id: "", text: "" }]) };
 	const refs: RecallSourceRef[] = reply.items.map((item) =>
 		item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.text === "string"

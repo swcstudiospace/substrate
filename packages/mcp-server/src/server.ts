@@ -1647,7 +1647,7 @@ export function createHttpServer(
 				return;
 			}
 			const repo = "repo" in parsed && typeof parsed.repo === "string" ? parsed.repo : undefined;
-			const fields: Record<string, unknown> = { query: parsed.query };
+			const fields: Record<string, unknown> = { query: parsed.query, ...("as_of" in parsed ? { as_of: parsed.as_of } : {}) };
 			if (!(await auditedRest(res, observability, surface, "memory_recall", repo === undefined ? fields : { ...fields, repo }))) return;
 			const memoryScope = await substrate.scopedRepoRefusal("memory_recall", surface, repo ?? null, true);
 			if (memoryScope !== null) {
@@ -1655,10 +1655,11 @@ export function createHttpServer(
 				return;
 			}
 			const exportProvenance = "export_provenance" in parsed && parsed.export_provenance === true;
-			// Route by as_of/state (F-1): an as-of answered reply has items, not results, so it takes the as-of export; the live path takes the hits export.
-			if ("as_of" in parsed && typeof parsed.as_of === "string") {
-				const answer = await substrate.recallAsOf({ query: parsed.query, as_of: parsed.as_of }, surface, repo);
-				sendJson(res, 200, answer.state === "answered" ? withAsOfProvenanceExport(answer, exportProvenance) : answer);
+			// Any present as_of takes the as-of path through the validated fields (query already checked above; as_of unchecked, so a non-string is refused by recallAsOf, never silently answered live). Only answered is 200 — rejected/refused/unavailable map to error statuses, matching the MCP handler's isError on non-answered.
+			if ("as_of" in parsed) {
+				const answer = await substrate.recallAsOf({ query: fields.query as string, as_of: fields.as_of as string }, surface, repo);
+				const status = answer.state === "answered" ? 200 : answer.state === "rejected" ? 400 : answer.state === "refused" ? 502 : 503;
+				sendJson(res, status, answer.state === "answered" ? withAsOfProvenanceExport(answer, exportProvenance) : answer);
 				return;
 			}
 			sendJson(res, 200, withProvenanceExport(await substrate.recallMemories(fields, surface, repo), exportProvenance));

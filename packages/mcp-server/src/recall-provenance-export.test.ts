@@ -60,6 +60,14 @@ describe("XFD-80 provenance export for memory answers", () => {
 		// F-1: withProvenanceExport routes an answered as-of reply by shape to the items export.
 		const routed = withProvenanceExport({ state: "answered", items: [{ plane: "index", id: "e1", text: "then text" }] } as never, true);
 		expect(routed.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1" }] });
+		// F-3: an answered shape with a stray results array still routes by state to items; a refusal carrying items/results is never augmented.
+		const stray = withProvenanceExport({ state: "answered", items: [{ plane: "index", id: "e1", text: "then text" }], results: [{ bank: "hindsight", id: "x1", text: "stray" }] } as never, true);
+		expect(stray.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1" }] });
+		for (const refusal of [{ state: "refused", reason: "chain-broken", items: [{ plane: "index", id: "e1", text: "then text" }] }, { state: "rejected", reason: "as-of-disabled" }, { state: "unavailable", reason: "down", results: [] }]) {
+			expect(withProvenanceExport(refusal as never, true)).not.toHaveProperty("provenance_export");
+			expect(withAsOfProvenanceExport(refusal as never, true)).not.toHaveProperty("provenance_export");
+		}
+		expect(withProvenanceExport({ error: "boom" } as never, true)).not.toHaveProperty("provenance_export");
 	});
 
 	test("F-4: malformed derived hits fail closed into a refused export, never a throw", () => {
@@ -73,11 +81,11 @@ describe("XFD-80 provenance export for memory answers", () => {
 		for (const bad of [null, undefined, {}, "hits", 1]) {
 			expect(exportRecallProvenance(recallRefsOfHits(bad as never))).toMatchObject({ ok: false, reason: "invalid" });
 		}
-		// F-2: empty is refused consistently, never a vacuous ok indistinguishable from a missing/partial export.
-		expect(exportRecallProvenance(recallRefsOfHits([]))).toMatchObject({ ok: false, reason: "invalid" });
-		expect(exportRecallProvenance([])).toMatchObject({ ok: false, reason: "invalid" });
-		expect(withProvenanceExport({ results: [] }, true).provenance_export).toMatchObject({ ok: false, reason: "invalid" });
-		expect(withAsOfProvenanceExport({ items: [] }, true).provenance_export).toMatchObject({ ok: false, reason: "invalid" });
+		// F-2 (restored contract): empty stays a successful empty export, as shipped callers with a no-hit recall expect.
+		expect(exportRecallProvenance(recallRefsOfHits([]))).toEqual({ ok: true, sources: [], bytes: 2 });
+		expect(exportRecallProvenance([])).toEqual({ ok: true, sources: [], bytes: 2 });
+		expect(withProvenanceExport({ results: [] }, true).provenance_export).toEqual({ ok: true, sources: [], bytes: 2 });
+		expect(withAsOfProvenanceExport({ items: [] }, true).provenance_export).toEqual({ ok: true, sources: [], bytes: 2 });
 	});
 
 	test("oversize source count is refused whole, never truncated", () => {
@@ -205,6 +213,14 @@ describe("memory_recall export_provenance (XFD-80)", () => {
 			expect(plain).not.toHaveProperty("provenance_export");
 			const exported = await recall({ query: "lease", export_provenance: true });
 			expect(exported.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "sub-cursor", id: "h1", hash: recallContentHash("fence the lease") }] });
+			// F-1: a refused as-of (flag off here) is an error status, never 200, and gains no provenance_export; a non-string as_of is refused the same way instead of falling through to live recall.
+			for (const body of [{ query: "lease", as_of: "2026-01-01T00:00:00Z", export_provenance: true }, { query: "lease", as_of: 123 }]) {
+				const resp = await fetch(url, { method: "POST", headers: { authorization: "Bearer [REDACTED]", "content-type": "application/json" }, body: JSON.stringify(body) });
+				expect(resp.status).toBe(400);
+				const refused = (await resp.json()) as Record<string, unknown>;
+				expect(refused).toMatchObject({ state: "rejected" });
+				expect(refused).not.toHaveProperty("provenance_export");
+			}
 		} finally {
 			// Await the close callback (dropping idle keep-alive sockets first) so the port is released
 			// before env is restored and the next test file runs.
