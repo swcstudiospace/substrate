@@ -898,7 +898,7 @@ export function createHttpServer(
 					timer = setTimeout(() => resolve(false), SUPERSET_DENIAL_APPEND_TIMEOUT_MS);
 				});
 				const appended = observability.audit
-					.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: "unauthenticated", args: suppressed > 0 ? { suppressed } : {} })
+					.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: suppressed > 0 ? `unauthenticated; ${suppressed} more suppressed` : "unauthenticated", args: {} })
 					.then((result) => result.written)
 					.catch(() => false);
 				const written = await Promise.race([appended, timeout]);
@@ -1372,25 +1372,15 @@ export function createHttpServer(
 
 			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
 			if (req.method === "POST" && url.pathname === "/superset/alert") {
-				try {
-					const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
-					if (answer.status === 401 && (caller.surface === null || caller.surface === "" || caller.surface === "anonymous")) recordDenialOnce("superset_alert");
-					send(res, answer.status, answer.body, answer.contentType, answer.headers);
-				} catch (cause) {
-					if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") recordDenialOnce("superset_alert");
-					throw cause;
-				}
+				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
+				if (answer.status === 401) recordDenialOnce("superset_alert");
+				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/superset/view") {
-				try {
-					const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
-					if (answer.status === 401 && (caller.surface === null || caller.surface === "" || caller.surface === "anonymous")) recordDenialOnce("superset_view");
-					send(res, answer.status, answer.body, answer.contentType, answer.headers);
-				} catch (cause) {
-					if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") recordDenialOnce("superset_view");
-					throw cause;
-				}
+				const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
+				if (answer.status === 401) recordDenialOnce("superset_view");
+				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
 

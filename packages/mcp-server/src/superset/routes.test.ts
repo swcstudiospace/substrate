@@ -149,7 +149,7 @@ describe("denials (XFD-84)", () => {
 		await until(() => observability.audit.recent().length >= 32);
 		const records = observability.audit.recent().filter((record) => record.tool === "superset_view");
 		expect(records).toHaveLength(32);
-		expect(records.some((record) => (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
+		expect(records.some((record) => record.reason === "unauthenticated; 5 more suppressed")).toBe(true);
 	});
 
 	test("a wrong method to a superset path on a closed server is an audited 401 denial, not an unaudited probe", async () => {
@@ -173,7 +173,7 @@ describe("denials (XFD-84)", () => {
 		at += 60_000;
 		await fetch(`${url}/superset/view?dashboard=ledger`);
 		await until(() => observability.audit.recent().length >= 33);
-		const summaries = observability.audit.recent().map((record) => ({ tool: record.tool, suppressed: (record.args as { suppressed?: number } | undefined)?.suppressed })).filter((record) => record.suppressed !== undefined);
+		const summaries = observability.audit.recent().flatMap((record) => { const count = record.reason?.match(/; (\d+) more suppressed$/)?.[1]; return count === undefined ? [] : [{ tool: record.tool, suppressed: Number(count) }]; });
 		expect(summaries).toContainEqual({ tool: "superset_view", suppressed: 10 });
 		expect(summaries).toContainEqual({ tool: "superset_alert", suppressed: 10 });
 		// Window two: suppress near its end so the flush timer is due in 1ms of real time. A request-side rollover
@@ -182,8 +182,8 @@ describe("denials (XFD-84)", () => {
 		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
 		await Bun.sleep(30);
 		at += 2;
-		await until(() => observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 6));
-		expect(observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 6)).toBe(true);
+		await until(() => observability.audit.recent().some((record) => record.tool === "superset_view" && record.reason === "unauthenticated; 6 more suppressed"));
+		expect(observability.audit.recent().some((record) => record.tool === "superset_view" && record.reason === "unauthenticated; 6 more suppressed")).toBe(true);
 	});
 
 	test("a timer that fires early reschedules when only superset_alert denials are suppressed", async () => {
@@ -194,8 +194,8 @@ describe("denials (XFD-84)", () => {
 		for (let i = 0; i < 5; i++) await fetch(`${url}/superset/alert`, { ...alert });
 		await Bun.sleep(30);
 		at += 2;
-		await until(() => observability.audit.recent().some((record) => record.tool === "superset_alert" && (record.args as { suppressed?: number } | undefined)?.suppressed === 5));
-		expect(observability.audit.recent().some((record) => record.tool === "superset_alert" && (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
+		await until(() => observability.audit.recent().some((record) => record.tool === "superset_alert" && record.reason === "unauthenticated; 5 more suppressed"));
+		expect(observability.audit.recent().some((record) => record.tool === "superset_alert" && record.reason === "unauthenticated; 5 more suppressed")).toBe(true);
 	});
 
 	test("closing the server flushes suppressed denials instead of stranding them on the timer", async () => {
@@ -203,8 +203,8 @@ describe("denials (XFD-84)", () => {
 		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
 		await until(() => observability.audit.recent().filter((record) => record.tool === "superset_view").length >= 30);
 		await new Promise<void>((resolve) => server.close(() => resolve()));
-		await until(() => observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 5));
-		expect(observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
+		await until(() => observability.audit.recent().some((record) => record.tool === "superset_view" && record.reason === "unauthenticated; 5 more suppressed"));
+		expect(observability.audit.recent().some((record) => record.tool === "superset_view" && record.reason === "unauthenticated; 5 more suppressed")).toBe(true);
 	});
 
 	test("a failed summary append restores its suppressed count instead of dropping it", async () => {
@@ -220,8 +220,8 @@ describe("denials (XFD-84)", () => {
 		observability.audit.append = original;
 		at += 60_000;
 		await fetch(`${url}/superset/view?dashboard=ledger`);
-		await until(() => observability.audit.recent().some((record) => (record.args as { suppressed?: number } | undefined)?.suppressed === 5));
-		expect(observability.audit.recent().some((record) => (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
+		await until(() => observability.audit.recent().some((record) => record.reason === "unauthenticated; 5 more suppressed"));
+		expect(observability.audit.recent().some((record) => record.reason === "unauthenticated; 5 more suppressed")).toBe(true);
 	});
 
 	test("a hung audit append does not delay the 401", async () => {

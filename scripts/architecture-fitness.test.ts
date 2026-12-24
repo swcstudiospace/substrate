@@ -944,40 +944,25 @@ function treePathsNamed(dir: string, fileName: string, out: string[], seen: Set<
 function manifestPaths(dir: string, out: string[]): string[] {
 	return treePathsNamed(dir, "package.json", out);
 }
-/** Markers that a file actually implements the DataPlane contract (planes/plane-kit.ts), including
- * factory/object-literal implementations annotated `: DataPlane`; the stem/token predicate in
- * `isPlaneImplementationOutsidePlanes` keeps plain consumers outside `planes/` from flagging. */
-const PLANE_IMPL_MARKERS = [/\bimplements\s+DataPlane\b/, /\bextends\s+PlaneCore\b/, /:\s*DataPlane\b/];
+/** Markers that a file implements the DataPlane contract (planes/plane-kit.ts): a class, or an object or factory body
+ * annotated `: DataPlane`. A value merely typed against it (`const plane: DataPlane = build()`) is a consumer. */
+const PLANE_IMPL_MARKERS = [/\bimplements\s+DataPlane\b/, /\bextends\s+PlaneCore\b/, /:\s*DataPlane\s*(?:=\s*)?\{/];
 
 function implementsDataPlane(path: string): boolean {
 	const text = readFileSync(path, "utf8");
 	return PLANE_IMPL_MARKERS.some((marker) => marker.test(text));
 }
 
-let cachedPlaneStems: Set<string> | undefined;
-/** Stems of the non-test source files inside `planes/` (a second `nats.ts` outside is a plant). */
-function planeStems(): Set<string> {
-	if (cachedPlaneStems === undefined) {
-		cachedPlaneStems = new Set(sourceFiles(PLANES, []).map((file) => file.split("/").pop()!.replace(/\.ts$/, "")));
-	}
-	return cachedPlaneStems;
-}
-
 /**
  * R5 predicate: is this repo-relative path a plane implementation outside
- * `planes/`? A file counts only when it actually implements DataPlane AND its
- * stem carries a plane/planes/dataplane token or equals a `planes/` stem, so a
- * consumer typed against DataPlane outside `planes/` never flags. Tests and
- * fixtures may hold fakes.
+ * `planes/`? Any source file under mcp-server that carries a DataPlane marker
+ * counts, whatever its name; tests and fixtures may hold fakes.
  */
 function isPlaneImplementationOutsidePlanes(rel: string, implementsPlane: boolean): boolean {
-	if (!implementsPlane) return false;
 	if (!rel.startsWith("packages/mcp-server/src/")) return false;
 	if (rel.startsWith("packages/mcp-server/src/planes/")) return false;
 	if (rel.includes("/__fixtures__/") || rel.endsWith(".test.ts")) return false;
-	const stem = rel.split("/").pop()!.replace(/\.ts$/, "");
-	const tokens = stem.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase().split(/[^a-z0-9]+/);
-	return tokens.includes("plane") || tokens.includes("planes") || tokens.includes("dataplane") || planeStems().has(stem);
+	return implementsPlane;
 }
 
 describe("architecture fitness", () => {
@@ -1046,27 +1031,22 @@ describe("architecture fitness", () => {
 	test("R5: plane implementation files live in planes/", () => {
 		// Planted: a new implementation outside planes/ is flagged under any name;
 		// the same file inside planes/, a test fake and a non-implementation are not.
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/nats.ts", true)).toBe(true);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/milvus.ts", true)).toBe(true);
 		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", true)).toBe(true);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/nats.ts", true)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/nats.test.ts", true)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/nats.ts", true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/milvus.ts", true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/milvus.test.ts", true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/milvus.ts", true)).toBe(false);
 		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", false)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", true)).toBe(false);
-		// A factory/object annotated `: DataPlane` is an implementation too, not only class forms.
-		expect(PLANE_IMPL_MARKERS.some((marker) => marker.test("export const foo: DataPlane = {"))).toBe(true);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", PLANE_IMPL_MARKERS.some((marker) => marker.test("export const foo: DataPlane = {")))).toBe(true);
-		// Exceptions are a subset of what is found: a new plant outside the list fails, and a
-		// listed file that is renamed/removed (now absent from `found`) also fails as stale.
-		const allowed = new Set<string>([]);
+		const marked = (source: string): boolean => PLANE_IMPL_MARKERS.some((marker) => marker.test(source));
+		expect(["class A implements DataPlane {", "class B extends PlaneCore {", "export const c: DataPlane = {", "function make(): DataPlane {"].map(marked)).toEqual([true, true, true, true]);
+		expect(["const plane: DataPlane = buildPlane();", "interface Door { plane: DataPlane }"].map(marked)).toEqual([false, false]);
 		const found: string[] = [];
 		for (const file of files) {
 			const rel = relPath(file);
 			if (!rel.startsWith("packages/mcp-server/src/") || rel.startsWith("packages/mcp-server/src/planes/")) continue;
 			if (isPlaneImplementationOutsidePlanes(rel, implementsDataPlane(file))) found.push(rel);
 		}
-		expect(found.filter((rel) => !allowed.has(rel))).toEqual([]);
-		expect([...allowed].filter((rel) => !found.includes(rel))).toEqual([]);
+		expect(found).toEqual([]);
 	});
 
 	test("R3: every source file that calls fetch bounds the call in the same file, except listed pass-throughs", () => {
