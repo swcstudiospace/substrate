@@ -1,0 +1,15 @@
+[Unit]
+Description=Run the Langfuse maintenance daily, 04:47 UTC (substrate-langfuse-maintain.service; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Daily, matching the default --since-hours=24 scoring and curation window.
+# Staged, not installed: copying this file and
+# `systemctl enable --now substrate-langfuse-maintain.timer` are operator steps.
+OnCalendar=*-*-* 04:47:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=substrate-langfuse-maintain.service
+
+[Install]
+WantedBy=timers.target
