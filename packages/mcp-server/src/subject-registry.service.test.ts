@@ -34,7 +34,7 @@ describe("the subject-registry snapshot (XFD-10)", () => {
 		}
 	});
 
-	test("a snapshot others can write, or one past the size cap, is refused and the static registry stays in force", async () => {
+	test("a snapshot others can write, one past the size cap, or a FIFO is refused and the static registry stays in force", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "registry-"));
 		const body = JSON.stringify({ version: FABRIC_SUBJECTS_VERSION, entries: FABRIC_SUBJECTS });
 		const shared = join(dir, "shared.json");
@@ -42,8 +42,10 @@ describe("the subject-registry snapshot (XFD-10)", () => {
 		chmodSync(shared, 0o666);
 		const huge = join(dir, "huge.json");
 		writeFileSync(huge, " ".repeat(1_048_577) + body);
+		const fifo = join(dir, "fifo.json");
+		Bun.spawnSync(["mkfifo", fifo]);
 		try {
-			for (const path of [shared, huge]) {
+			for (const path of [shared, huge, fifo]) {
 				const substrate = await running(path);
 				expect(substrate.fabricSources().subjectRegistry?.()).toMatchObject({ source: "static", fallback: "unreachable" });
 				await substrate.stopFabricDataplane();
@@ -103,7 +105,7 @@ describe("the subject-registry snapshot (XFD-10)", () => {
 		expect(natsRow({ ...probed, probe: "failed" as const }, "2026-12-24T00:00:00.000Z", view).state).toBe("unavailable");
 	});
 
-	test("a malformed snapshot file does not reject NATS-off boot and reads degraded (F-1/F-3)", async () => {
+	test("a malformed snapshot file does not reject start and reads degraded", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "registry-"));
 		const path = join(dir, "registry.json");
 		writeFileSync(path, "{not json");

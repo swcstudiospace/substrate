@@ -8,8 +8,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { KERNEL_VERSION } from "@continuum/kernel";
-import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
@@ -1176,13 +1176,21 @@ const SUBJECT_REGISTRY_REFRESH_MS = 60_000;
 const SUBJECT_REGISTRY_MAX_BYTES = 1_048_576;
 
 /**
- * Reads the operator's snapshot, refusing anything but a regular file of bounded size that others cannot write. The
- * cache's validation pins every static entry's class, so the file can only add subjects.
+ * Reads the operator's snapshot through one open handle, so what is checked is what is read: a regular file of bounded
+ * size, owned by this user or root, that others cannot write. `SubjectRegistryCache` then rejects a snapshot that drops
+ * or reclassifies a static subject, so the file can only add subjects.
  */
 async function loadSubjectSnapshot(path: string): Promise<SubjectRegistrySnapshot> {
-	const info = await stat(path);
-	if (!info.isFile() || info.size > SUBJECT_REGISTRY_MAX_BYTES || (info.mode & 0o002) !== 0) throw new Error("subject registry snapshot refused");
-	return (await Bun.file(path).json()) as SubjectRegistrySnapshot;
+	// Non-blocking, so a FIFO at the path opens at once and is refused instead of holding boot.
+	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const info = await handle.stat();
+		const ownerOk = info.uid === 0 || info.uid === process.getuid?.();
+		if (!info.isFile() || info.size > SUBJECT_REGISTRY_MAX_BYTES || (info.mode & 0o002) !== 0 || !ownerOk) throw new Error("subject registry snapshot refused");
+		return JSON.parse(await handle.readFile("utf8")) as SubjectRegistrySnapshot;
+	} finally {
+		await handle.close();
+	}
 }
 
 /**
@@ -8533,27 +8541,23 @@ export class Substrate {
 		// phase-G1:end
 	}
 
-	/** XFD-10: loads the operator's snapshot and reloads it each minute; a failed or stale one leaves the static registry in force. Never rejects: a malformed snapshot must not take down boot (including NATS-off boot, which previously could not fail here). */
+	/** XFD-10: loads the operator's snapshot once and reloads it each minute. A failed or stale one leaves the static registry in force and is logged; nothing here rejects. */
 	private async startSubjectRegistry(): Promise<void> {
 		const path = this.config.fabricDataplane.subjectRegistryFile;
-		if (path === null) return;
-		// Clear the previous timer before swapping caches, so a failed refresh below cannot leave it refreshing a detached cache.
-		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
-		this.subjectRegistryTimer = null;
+		if (path === null || this.subjectRegistry !== null) return;
 		const cache = new SubjectRegistryCache({ load: () => loadSubjectSnapshot(path), ttlMs: SUBJECT_REGISTRY_TTL_MS });
 		this.subjectRegistry = cache;
-		// SubjectRegistryCache.refresh() is documented never to reject (bad JSON -> unreachable, bad shape -> invalid, both served by the static registry); guard anyway so no registry fault can reject startFabricDataplane.
-		try {
+		let reported: string | null = null;
+		const refresh = async (): Promise<void> => {
 			await cache.refresh();
-		} catch {
-			// Static registry stays in force via view(); boot continues.
-		}
-		// A stop or a second start during refresh superseded this cache; do not resurrect a timer for it.
+			const { fallback } = cache.view();
+			if (fallback !== null && fallback !== reported) process.stderr.write(`[substrate] subject registry: the static registry is in force (${fallback})\n`);
+			reported = fallback;
+		};
+		await refresh();
+		// A stop during the first load: do not start a timer for a cache nobody reads.
 		if (this.subjectRegistry !== cache) return;
-		this.subjectRegistryTimer = setInterval(() => {
-			if (this.subjectRegistry !== cache) return;
-			void cache.refresh().catch(() => {});
-		}, SUBJECT_REGISTRY_REFRESH_MS);
+		this.subjectRegistryTimer = setInterval(() => void refresh(), SUBJECT_REGISTRY_REFRESH_MS);
 		this.subjectRegistryTimer.unref?.();
 	}
 

@@ -2643,11 +2643,10 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 
 /**
  * The boot seam for the fabric dataplane: `start` is called with the configured server only when `SUBSTRATE_NATS` is not off.
- * Off never dials, but a configured subject-registry snapshot still loads (XFD-10), so off with a registry file calls
- * `start` (which loads the registry and returns without dialing); off with no file never calls `start`.
+ * Off never calls `start`, so nothing dials.
  */
 export async function bootFabricDataplane(settings: FabricDataplaneSettings, start: (servers: string | null) => Promise<void>): Promise<void> {
-	if (settings.nats === "off" && settings.subjectRegistryFile === null) return;
+	if (settings.nats === "off") return;
 	await start(settings.natsUrl);
 }
 
