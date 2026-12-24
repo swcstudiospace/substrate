@@ -17,14 +17,19 @@ for module in entrypoint error instruction lib pda processor state; do
 done
 sha256sum --check --strict l1-block-info.sha256
 
-# Build scripts run in the container, so it gets the sources read-only and no writable path on the host:
-# the program comes back on standard output.
+# Two steps, so that no crate's build code ever has a network: downloading runs no crate code, and the
+# build then runs offline. Neither container has a writable host path: the program comes back on stdout.
+registry=$(docker volume create)
+trap 'docker volume rm --force "$registry" >/dev/null' EXIT
+in_image() { # run a step on a private copy of the sources
+  docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+    -v "$PWD/l1-block-info:/src:ro" -v "$registry:/usr/local/cargo/registry" "$@"
+}
+copy='cp -r /src/Cargo.toml /src/Cargo.lock /src/src /build/ && cd /build'
+in_image "$IMAGE" sh -ec "$copy && cargo fetch --locked >&2"
 rm -f l1_block_info.so
-docker run --rm --cap-drop ALL --security-opt no-new-privileges -v "$PWD/l1-block-info:/src:ro" "$IMAGE" sh -ec '
-  cp -r /src/Cargo.toml /src/Cargo.lock /src/src /build/
-  cd /build
-  cargo build-sbf -- --locked >&2
-  cat target/deploy/l1_block_info.so' > l1_block_info.so.part
+in_image --network none "$IMAGE" sh -ec "$copy && cargo build-sbf --offline -- --locked >&2 && cat target/deploy/l1_block_info.so" \
+  > l1_block_info.so.part
 echo "$PROGRAM_SHA256  l1_block_info.so.part" | sha256sum --check --strict
 chmod 644 l1_block_info.so.part
 mv l1_block_info.so.part l1_block_info.so

@@ -47,6 +47,8 @@ services:
         "--l1-rpc-url", "http://l1:8545",
         "--enable-sequencer", "--enable-faucet", "--full-rpc-api", "--no-genesis-fetch",
         "--max-ledger-shreds", "50000000",
+        # Faucet limits, in lamports: 10 SOL a request, 600 SOL a minute.
+        "--faucet-time-slice", "60", "--faucet-per-time-cap", "600000000000", "--faucet-per-request-cap", "10000000000",
       ]
     user: "65534:65534"
     environment: { RUST_LOG: "info,solana_metrics=warn" }

@@ -36,7 +36,10 @@ data availability or fraud proofs.
 ## Pieces
 
 - `compose.yaml`: `l1` (Anvil), `node` (SOON under QEMU), `rpc` (nginx, the only thing with a published port;
-  it refuses requests that do not address it as `127.0.0.1` or `localhost`, and cross-origin browser calls).
+  it refuses requests that do not address it as `127.0.0.1` or `localhost`, and cross-origin browser calls,
+  and allows 100 requests a second). There is no log-in: anything running on this server, or tunnelled to it, is
+  trusted. The faucet gives at most 10 SOL a request and 600 SOL a minute, and the ledger is capped at
+  50 million shreds.
   `l1` and `node` sit on an internal network with no route out.
 - `setup.sh`: keys, L1 stand-ins, genesis (with the L1 block info account and program), then the stack.
 - `programs/build.sh`: builds the L1 block info program from `soonlabs/kona-soon` at a pinned commit.
