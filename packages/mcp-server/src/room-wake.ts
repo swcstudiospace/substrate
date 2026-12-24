@@ -12,6 +12,11 @@ import type { LiveSessionMetadata } from "./planning/steering-sessions-store.ts"
 /** The most sessions one post notices, newest first: a room of idle sessions must not spend the sender's whole rate allowance. */
 export const ROOM_WAKE_SESSIONS_MAX = 8;
 
+/** The longest `room_post` waits for the wake before answering without `woken`. */
+export const ROOM_WAKE_BUDGET_MS = 2000;
+/** Pages of 200 live sessions read for one repository, a bound far above any real count. */
+export const ROOM_WAKE_PAGES_MAX = 10;
+
 /** The notice. The same post by the same sender gives the same text, which is how an unread one is recognised and not queued twice. */
 export function roomNotice(graphId: string, from: string, directed: boolean): string {
 	const source = directed ? "inbox" : "room";

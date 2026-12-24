@@ -13,6 +13,7 @@ import type { GreptimeClient } from "./greptime.ts";
 import type { IndexStore } from "./index-store.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
 import { STEERING_AGENT_PRINCIPALS_ENV } from "./planning/steering.ts";
+import type { LiveSessionAuthority } from "./planning/steering-sessions-store.ts";
 import { ROOM_WAKE_SESSIONS_MAX, roomNotice, roomWakeTargets } from "./room-wake.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
@@ -505,6 +506,29 @@ describe("waking a room's recipients", () => {
 		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).status).toBe(502);
 		expect(h.queued(h.peer.sessionId)).toEqual([]);
 	});
+
+	test("posts made at the same moment queue one notice", async () => {
+		const h = await harness();
+		const replies = await Promise.all(["one", "two", "three"].map((text) => h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text })));
+		for (const reply of replies) expect(reply.body).toMatchObject({ woken: 1 });
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
+	});
+
+	test("every page of the session registry is read before the newest are chosen", async () => {
+		const h = await harness();
+		const registry = h.substrate.liveSessions as LiveSessionAuthority;
+		const whole = registry.listMetadata.bind(registry);
+		registry.listMetadata = async (query) => (query.cursor === undefined ? { ok: true, sessions: [], nextCursor: "next" } : whole({ repoId: query.repoId, limit: query.limit }));
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).body).toMatchObject({ woken: 1 });
+	});
+
+	test("a session registry that hangs does not hold the post", async () => {
+		const h = await harness();
+		(h.substrate.liveSessions as unknown as { listMetadata: () => Promise<never> }).listMetadata = () => new Promise<never>(() => {});
+		const reply = await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" });
+		expect(reply.body).toMatchObject({ ok: true });
+		expect(reply.body).not.toHaveProperty("woken");
+	}, 15_000);
 
 	test("one post notices a bounded number of sessions, newest first", () => {
 		const sessions = Array.from({ length: ROOM_WAKE_SESSIONS_MAX + 3 }, (_, n) => ({ session_id: `s${n}`, surface: "muse" as const, repo_id: "acme/app", state: "ACTIVE" as const, updated_at: new Date(NOW + n * 1000).toISOString(), expires_at: new Date(NOW + 60_000).toISOString() }));

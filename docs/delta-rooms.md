@@ -28,8 +28,8 @@ sent to. An unregistered Graph ID's room is open to every surface in `SUBSTRATE_
 ## Waking the recipient
 
 A post is read with `room_read`. With `SUBSTRATE_PLANNING_STEERING` and `SUBSTRATE_STEERING_MESSAGING` on, a delivered post also queues a notice to the
-recipient's live sessions, which they see at their next boundary. The reply's `woken` says how many sessions hold an unread notice. Off, the reply has no
-`woken` and an agent sees a message when it next looks.
+recipient's live sessions, which they see at their next boundary. The reply's `woken` says how many sessions hold an unread notice. It is absent when
+messaging is off, and when queuing took longer than 2 seconds (it then finishes on its own). An agent that was not noticed sees a message when it next looks.
 
 - **Wordless.** The service writes the whole notice from the Graph ID and the sender's surface name. Nothing the sender typed goes through the queue.
 - **Who.** `to`, or for a room post every other surface in `SUBSTRATE_DELTA_SURFACES`; only sessions live in the task's repository (as the graph index
@@ -38,7 +38,7 @@ recipient's live sessions, which they see at their next boundary. The reply's `w
 - **Limits.** The notice is an agent-authored `annotate`, so the sender must be in the steering agent principals, and the queue's hazard filter, rate
   limits and audit apply. One post notices at most 8 sessions, the most recently updated first, and a session that has not acknowledged the last
   notice from the same sender about the same task gets no second one.
-- **Never blocks the post.** If nobody can be woken the message is still delivered. What was queued or refused is recorded as `room.wake` on the ledger.
+- **Never blocks the post.** The reply waits at most 2 seconds for the notices. If nobody can be woken the message is still delivered. What was queued or refused is recorded as `room.wake` on the ledger.
 
 ## Trust
 
