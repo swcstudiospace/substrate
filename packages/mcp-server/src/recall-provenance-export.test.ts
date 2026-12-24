@@ -113,28 +113,48 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "t".repeat(70_000) }])).toMatchObject({ ok: false, reason: "oversize" });
 	});
 
-	test("F-2: withProvenanceExport exports only hits with valid refs; a hit lacking bank/id/text no longer refuses the whole export", () => {
-		const reply = withProvenanceExport(
+	test("a hit lacking bank/id/text (or whitespace-only text) refuses the whole export, never a silent partial ok", () => {
+		for (const bad of [
+			{ bank: "", id: "", text: "" },
+			null,
+			{ bank: "index", id: "i1", text: "   " },
+			{ bank: "sub-cursor", id: "h2", text: "second valid hit", related: [{ commit: 1 }] },
+		]) {
+			const reply = withProvenanceExport({ results: [{ bank: "sub-cursor", id: "h1", text: "fence the lease" }, bad] as never }, true);
+			expect(reply.provenance_export).toMatchObject({ ok: false, reason: "invalid" });
+		}
+		const full = withProvenanceExport(
 			{
 				results: [
 					{ bank: "sub-cursor", id: "h1", text: "fence the lease" },
-					{ bank: "", id: "", text: "" },
-					null,
-					{ bank: "index", id: "i1", text: "   " },
-					{ bank: "sub-cursor", id: "h2", text: "second valid hit", related: [{ commit: 1 }] },
-				] as never,
+					{ bank: "sub-cursor", id: "h2", text: "second valid hit" },
+				],
 			},
 			true,
 		);
-		expect(reply.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "sub-cursor", id: "h1", hash: recallContentHash("fence the lease") }] });
+		expect(full.provenance_export).toEqual({
+			ok: true,
+			sources: [
+				{ plane: "sub-cursor", id: "h1", hash: recallContentHash("fence the lease") },
+				{ plane: "sub-cursor", id: "h2", hash: recallContentHash("second valid hit") },
+			],
+			bytes: (full.provenance_export as { bytes: number }).bytes,
+		});
 		expect(withProvenanceExport({ results: [{ bank: "b", id: "i", text: "t" }] }, false)).not.toHaveProperty("provenance_export");
 	});
 
-	test("F-1: an answered as-of reply carries provenance_export over its items on the index plane", () => {
-		const answered = { state: "answered" as const, as_of: "2026-01-01T00:00:00.000Z", items: [{ id: "e1", text: "then text", seq: 1, at: "2026-01-01T00:00:00.000Z" }, { id: "", text: "" }], as_of_seq: 1, chain_head: null, notice: "n" };
+	test("F-1: an answered as-of reply carries provenance_export over its items on the plane each item names", () => {
+		const answered = { state: "answered" as const, as_of: "2026-01-01T00:00:00.000Z", items: [{ plane: "index", id: "e1", text: "then text", seq: 1, at: "2026-01-01T00:00:00.000Z" }], as_of_seq: 1, chain_head: null, notice: "n" };
 		const exported = withAsOfProvenanceExport(answered, true);
 		expect(exported.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1", hash: recallContentHash("then text") }] });
 		expect(withAsOfProvenanceExport(answered, false)).not.toHaveProperty("provenance_export");
+		// No fabricated plane: an item naming no plane, a malformed item, or an empty id/text refuses whole.
+		for (const items of [[{ id: "e1", text: "then text" }], [{ plane: "hindsight", id: "", text: "then text" }], [null]]) {
+			expect(withAsOfProvenanceExport({ items: items as never }, true).provenance_export).toMatchObject({ ok: false, reason: "invalid" });
+		}
+		// A non-index plane carried by the item is exported as that plane, never rewritten to index.
+		const other = withAsOfProvenanceExport({ items: [{ plane: "hindsight", id: "e9", text: "then text" }] }, true);
+		expect(other.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "hindsight", id: "e9" }] });
 	});
 
 	test("invalid sources (empty plane/id/text, overlong ref) are refused", () => {
@@ -148,10 +168,13 @@ describe("XFD-80 provenance export for memory answers", () => {
 describe("memory_recall export_provenance (XFD-80)", () => {
 	test("the flag adds each hit's bank, id and content hash; without it the reply is unchanged", async () => {
 		const saved = { url: process.env.HINDSIGHT_URL, key: process.env.HINDSIGHT_API_KEY, banks: process.env.HINDSIGHT_BANKS };
+		// The service reads Hindsight reach from process.env at recall time (planes/hindsight.ts, D26-02), so
+		// this test must set it there; the same values also go in the explicit env object below so loadConfig
+		// and observability see them without depending on the mutation. Restored in the finally.
 		Object.assign(process.env, { HINDSIGHT_URL: "http://fake", HINDSIGHT_API_KEY: "test-bearer", HINDSIGHT_BANKS: "sub-cursor" });
 		const hindsight = new HindsightFake();
 		hindsight.seed("sub-cursor", [{ id: "h1", text: "fence the lease", document_id: "mwd_h1", tags: ["cursor"], metadata: {}, score: 0.9 }]);
-		const env = { SUBSTRATE_TOKEN_CURSOR: "tok-cursor" };
+		const env = { SUBSTRATE_TOKEN_CURSOR: "tok-cursor", HINDSIGHT_URL: "http://fake", HINDSIGHT_API_KEY: "test-bearer", HINDSIGHT_BANKS: "sub-cursor" };
 		const config = loadConfig(env);
 		const observability = createObservability(config, env);
 		const server = createHttpServer(new Substrate(config, { index: null, greptime: null, hindsightFetch: hindsight.fetch }, observability.observer), config, observability);
@@ -168,7 +191,10 @@ describe("memory_recall export_provenance (XFD-80)", () => {
 			const exported = await recall({ query: "lease", export_provenance: true });
 			expect(exported.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "sub-cursor", id: "h1", hash: recallContentHash("fence the lease") }] });
 		} finally {
-			server.close();
+			// Await the close callback (dropping idle keep-alive sockets first) so the port is released
+			// before env is restored and the next test file runs.
+			server.closeIdleConnections?.();
+			await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
 			for (const [name, value] of [["HINDSIGHT_URL", saved.url], ["HINDSIGHT_API_KEY", saved.key], ["HINDSIGHT_BANKS", saved.banks]] as const) {
 				if (value === undefined) delete process.env[name];
 				else process.env[name] = value;

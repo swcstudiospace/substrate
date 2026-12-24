@@ -5,7 +5,9 @@
  * Usage: bun scripts/golden-recall-eval.ts --twin --fixtures <file.json> [--baseline <file.json>] [--surface <surface>]
  *
  * Run it in the environment of the twin being judged: it reads the plane settings from there and issues recall reads
- * only. Fixtures are `[{ "query": "...", "expected": { "anda": ["..."], "hindsight": ["..."] } }]`; the baseline is
+ * only. `--twin` alone is not proof of a twin: the environment must also carry `SUBSTRATE_GOLDEN_RECALL_TWIN=on`
+ * (set it in the twin's env file, never in a production one), or the script refuses before reading any plane.
+ * Fixtures are `[{ "query": "...", "expected": { "anda": ["..."], "hindsight": ["..."] } }]`; the baseline is
  * hits per plane, `{ "anda": 3 }`. The report is printed as JSON; a regression is a finding in it, never a failed exit.
  * Exit 0 = report printed, 2 = usage or unreadable input.
  */
@@ -25,13 +27,17 @@ for (let i = 0; i < args.length; i++) {
 	const arg = args[i] ?? "";
 	if (arg === "--twin") twin = true;
 	else if (arg === "--fixtures" || arg === "--baseline" || arg === "--surface") {
-		if (options.has(arg)) usage(`${arg} needs one value`);
+		if (options.has(arg)) usage(`${arg} given more than once; exactly one value is allowed`);
 		const value = args[++i];
-		if (value === undefined || value.startsWith("--")) usage(`${arg} needs one value`);
+		// Only a missing value, or the next known flag in its place, is a usage error: a value that
+		// merely starts with "--" (e.g. an unusual fixture path) is taken as the value it is.
+		if (value === undefined || value === "--twin" || value === "--fixtures" || value === "--baseline" || value === "--surface") usage(`${arg} needs one value`);
 		options.set(arg, value);
 	} else usage(`unknown argument ${arg}`);
 }
 if (!twin) usage("--twin is required: the eval runs against a twin, not production");
+if ((process.env.SUBSTRATE_GOLDEN_RECALL_TWIN ?? "").trim().toLowerCase() !== "on")
+	usage("--twin is not proof of a twin: set SUBSTRATE_GOLDEN_RECALL_TWIN=on in the twin's environment (never production's) before running");
 
 const readJson = async (path: string): Promise<unknown> => {
 	try {
@@ -66,7 +72,7 @@ const validBaseline = (value: unknown): value is Partial<Record<GoldenPlane, num
 if (!validBaseline(baseline)) usage("the baseline must map planes to finite non-negative integer hit counts per plane");
 
 const surface = options.get("--surface") ?? null;
-if (surface !== null && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(surface)) usage(`--surface must be a surface name (lowercase slug, 1-64 chars), not ${JSON.stringify(surface)}`);
+if (surface !== null && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(surface)) usage(`--surface must be a surface name (letters/digits/-/_ slug, 1-64 chars, no leading - or _), not ${JSON.stringify(surface)}`);
 
 const substrate = new Substrate(loadConfig(), { index: null, greptime: null });
 const report = await substrate.goldenRecallEval(fixtures as GoldenRecallFixture[], baseline as Partial<Record<GoldenPlane, number>>, surface);

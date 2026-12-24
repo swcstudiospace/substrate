@@ -59,6 +59,8 @@ export type AsOfSupersession =
 
 /** A candidate entry the query matched, superseded entries included, as the index holds it. */
 export interface AsOfCandidate {
+	/** The plane this candidate was searched on (the index search stamps `"index"`); carried to the item so provenance never fabricates it. Absent refuses provenance export. */
+	plane?: string;
 	id: string;
 	text: string;
 	scope?: string | undefined;
@@ -85,6 +87,8 @@ export interface AsOfDeps {
 
 /** One memory visible at the requested instant: its text, redacted, and the seq and receipt time it was logged under. */
 export interface AsOfItem {
+	/** The plane the candidate was searched on, as stamped by the search; `""` when the search stamped none, which refuses provenance export rather than guessing. */
+	plane: string;
 	id: string;
 	text: string;
 	seq: number;
@@ -192,7 +196,7 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		if (candidate === undefined) continue;
 		const replacedAt = supersededMs.get(candidate.id);
 		if (replacedAt !== undefined && replacedAt <= asOfMs) continue;
-		items.push({ id: candidate.id, text: redact(candidate.text), seq, at: receipt.recorded_at });
+		items.push({ plane: candidate.plane ?? "", id: candidate.id, text: redact(candidate.text), seq, at: receipt.recorded_at });
 	}
 	// A visible item superseded at an unknown instant cannot be shown or hidden correctly, so the whole answer is refused.
 	for (const receipt of visible) {
