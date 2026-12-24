@@ -113,7 +113,9 @@ export function createLangfuseClient(config: LangfuseConfig, options: LangfuseCl
 				await response.body?.cancel();
 				throw new LangfuseError(response.status, method, path);
 			}
-			return await response.json();
+			// A delete may succeed with 204 or an empty body; any other empty reply is still a broken one.
+			const payload = await response.text();
+			return method === "DELETE" && payload === "" ? null : JSON.parse(payload);
 		}
 	};
 
@@ -129,7 +131,11 @@ export function createLangfuseClient(config: LangfuseConfig, options: LangfuseCl
 				// A short or empty page is not the end; only an absent cursor is.
 				if (typeof meta.cursor !== "string" || meta.cursor === "") return { truncated: false };
 				cursor = meta.cursor;
-			} else if (typeof meta.totalPages !== "number" || page >= meta.totalPages) return { truncated: false };
+			} else {
+				// Without it, later pages would be dropped silently and a partial set read as complete.
+				if (typeof meta.totalPages !== "number") throw new Error(`langfuse GET ${path} returned no page count`);
+				if (page >= meta.totalPages) return { truncated: false };
+			}
 		}
 		return { truncated: true };
 	};

@@ -26,8 +26,13 @@ needs LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY`;
 
 export const KEEP_TAG = "keep";
 const DELETE_BATCH = 50;
-/** Traces younger than this may still be receiving spans, so they are not scored yet. */
+/** Traces younger than this may still be receiving spans, so they are not scored or curated yet. */
 const SETTLE_MS = 15 * 60_000;
+/**
+ * Langfuse does not require UUIDs: a score id is any string of 1 to 800 characters without a carriage return
+ * (`idSchema`), a dataset item id any string of 1 to 255 (`publicApiIdSchema`; unbounded on v3).
+ */
+const ID_HEX_CHARS = 32;
 const DAY_MS = 86_400_000;
 const REPORTED_IDS = 20;
 const ITEM_TEXT_MAX = 8_000;
@@ -77,7 +82,7 @@ interface TraceRow {
 
 /** Stable across runs, so a rerun upserts instead of adding a second score or dataset item. */
 export function hashedId(...parts: string[]): string {
-	return createHash("sha256").update(JSON.stringify(["substrate-maint", ...parts])).digest("hex").slice(0, 32);
+	return createHash("sha256").update(JSON.stringify(["substrate-maint", ...parts])).digest("hex").slice(0, ID_HEX_CHARS);
 }
 
 function text(value: unknown): string {
@@ -121,17 +126,28 @@ async function scanTraces(run: Run, from: Date | null, to: Date, withOutput: boo
 	);
 }
 
-/** Trace id to its number of ERROR observations since `from`. */
-async function scanErrors(run: Run, from: Date): Promise<{ errors: Map<string, number>; truncated: boolean }> {
+/**
+ * The span score and curate work on: it ends one settle period ago. It reaches back one settle period more than
+ * `--since-hours`, so the daily timer's start jitter leaves no gap; rescoring is an upsert and curation skips known traces.
+ */
+function settledWindow(run: Run): { from: Date; to: Date } {
+	const to = run.now.getTime() - SETTLE_MS;
+	return { from: new Date(to - run.options.sinceHours * 3_600_000 - SETTLE_MS), to: new Date(to) };
+}
+
+/** Trace id to its number of ERROR observations that started in [from, to). */
+async function scanErrors(run: Run, from: Date, to: Date): Promise<{ errors: Map<string, number>; truncated: boolean }> {
 	const errors = new Map<string, number>();
-	// Observation routes name the window fromStartTime/toStartTime on v1 and v2 alike; only the v1 *trace* list uses fromTimestamp.
-	const query: Record<string, string> = { level: "ERROR", fromStartTime: from.toISOString(), toStartTime: run.now.toISOString(), limit: run.v4 ? "500" : "100" };
+	// GetObservationsV1Query and Observations v2 both take fromStartTime/toStartTime (fromTimestamp is the v1 *trace* list).
+	const query: Record<string, string> = { level: "ERROR", fromStartTime: from.toISOString(), toStartTime: to.toISOString(), limit: run.v4 ? "500" : "100" };
 	const { truncated } = await run.client.scan(
 		run.v4 ? "/api/public/v2/observations" : "/api/public/observations",
 		query,
 		(raw) => {
 			const id = text(raw.traceId);
-			if (id !== "" && raw.level === "ERROR") errors.set(id, (errors.get(id) ?? 0) + 1);
+			const at = Date.parse(text(raw.startTime));
+			// Checked here as well as by the server, so a row outside the window is never curated or scored.
+			if (id !== "" && raw.level === "ERROR" && at >= from.getTime() && at < to.getTime()) errors.set(id, (errors.get(id) ?? 0) + 1);
 			return true;
 		},
 		run.v4 ? "cursor" : "page",
@@ -158,16 +174,19 @@ export interface ScoreReport {
 	errorsTruncated: boolean;
 }
 
-async function scoreTask(run: Run): Promise<ScoreReport> {
-	const from = new Date(run.now.getTime() - run.options.sinceHours * 3_600_000);
+/** A writing task puts its section in `out` before its first write, so a failure part way still reports what landed. */
+async function scoreTask(run: Run, out: MaintainReport): Promise<void> {
+	const { from, to } = settledWindow(run);
 	const traces = new Map<string, TraceRow>();
-	await scanTraces(run, from, new Date(run.now.getTime() - SETTLE_MS), true, (trace) => {
+	await scanTraces(run, from, to, true, (trace) => {
 		if (!traces.has(trace.id)) traces.set(trace.id, trace);
 		return traces.size < run.options.maxTraces;
 	});
-	const failing = traces.size === 0 ? null : await scanErrors(run, from);
+	// Errors up to now: a settled trace may have failed in a span that started recently.
+	const failing = traces.size === 0 ? null : await scanErrors(run, from, run.now);
 	const errorsTruncated = failing?.truncated ?? false;
 	const report: ScoreReport = { traces: traces.size, scores: 0, written: 0, errorsTruncated };
+	out.score = report;
 	for (const trace of traces.values()) {
 		const values: Array<[string, boolean]> = [["maint.has_output", trace.hasOutput]];
 		if (failing !== null && !errorsTruncated) values.push(["maint.error_free", !failing.errors.has(trace.id)]);
@@ -181,7 +200,6 @@ async function scoreTask(run: Run): Promise<ScoreReport> {
 			report.written += 1;
 		}
 	}
-	return report;
 }
 
 /** Redacted, then bounded. Langfuse v4 returns input and output as raw strings, so JSON is parsed first for key-based redaction. */
@@ -226,19 +244,23 @@ export interface CurateReport {
 	ids: string[];
 }
 
-async function curateTask(run: Run): Promise<CurateReport> {
+async function curateTask(run: Run, out: MaintainReport): Promise<void> {
 	const { dataset, maxItems, apply } = run.options;
-	const from = new Date(run.now.getTime() - run.options.sinceHours * 3_600_000);
-	const { errors } = await scanErrors(run, from);
+	const { from, to } = settledWindow(run);
+	const { errors } = await scanErrors(run, from, to);
 	const report: CurateReport = { failing: errors.size, alreadyCurated: 0, added: 0, ids: [] };
-	if (errors.size === 0) return report;
+	if (errors.size === 0) {
+		out.curate = report;
+		return;
+	}
 	// An existing item is left alone, so a reviewer's edits survive.
 	const referenced = await datasetTraceIds(run);
 	const fresh = [...errors.keys()].filter((id) => !referenced.has(id));
 	report.alreadyCurated = errors.size - fresh.length;
 	const selected = fresh.slice(0, maxItems);
 	report.ids = selected.map((traceId) => hashedId("item", dataset, traceId));
-	if (!apply || selected.length === 0) return report;
+	out.curate = report;
+	if (!apply || selected.length === 0) return;
 	try {
 		await run.client.request("GET", `/api/public/v2/datasets/${encodeURIComponent(dataset)}`);
 	} catch (cause) {
@@ -258,7 +280,6 @@ async function curateTask(run: Run): Promise<CurateReport> {
 		});
 		report.added += 1;
 	}
-	return report;
 }
 
 export interface PromptReport {
@@ -268,20 +289,25 @@ export interface PromptReport {
 	manyVersions: string[];
 }
 
-async function promptsTask(run: Run): Promise<PromptReport> {
+async function promptsTask(run: Run, out: MaintainReport): Promise<void> {
 	const report: PromptReport = { total: 0, noProductionLabel: [], stale: [], manyVersions: [] };
 	const staleBefore = run.now.getTime() - STALE_PROMPT_DAYS * DAY_MS;
-	// v2 is served by both majors; v4 deprecates it in favour of v3/prompts for the next major.
-	// Unlike v3/prompts it is page-numbered (meta.totalPages) and returns one row per prompt name, with `versions` listing its version numbers.
-	await run.client.scan("/api/public/v2/prompts", { limit: "100" }, (prompt) => {
+	// Both majors serve /v2/prompts (v4 deprecates it for v3/prompts, removed in the major after).
+	// Unlike v3/prompts it is page-numbered (meta.totalPages; the scan throws without it) and returns
+	// one row per prompt name (PromptMeta), with `versions` listing that name's version numbers.
+	const { truncated } = await run.client.scan("/api/public/v2/prompts", { limit: "100" }, (prompt) => {
 		const name = redact(text(prompt.name));
 		report.total += 1;
 		if (!strings(prompt.labels).includes("production")) report.noProductionLabel.push(name);
-		if (Date.parse(text(prompt.lastUpdatedAt)) < staleBefore) report.stale.push(name);
-		if (Array.isArray(prompt.versions) && prompt.versions.length > MANY_VERSIONS) report.manyVersions.push(name); // PromptMeta.versions: number[], one row per name
+		// PromptMeta requires both fields: without them the shape changed, and an empty report would hide that.
+		const updatedAt = Date.parse(text(prompt.lastUpdatedAt));
+		if (Number.isNaN(updatedAt) || !Array.isArray(prompt.versions)) throw new Error("langfuse prompt list row has no lastUpdatedAt or versions");
+		if (updatedAt < staleBefore) report.stale.push(name);
+		if (prompt.versions.length > MANY_VERSIONS) report.manyVersions.push(name);
 		return true;
 	});
-	return report;
+	if (truncated) throw new Error("prompts exceed the page cap; the report would be partial");
+	out.prompts = report;
 }
 
 export interface CostReport {
@@ -292,7 +318,7 @@ export interface CostReport {
 	status: "normal" | "anomaly" | "insufficient-baseline";
 }
 
-async function costTask(run: Run): Promise<CostReport> {
+async function costTask(run: Run, out: MaintainReport): Promise<void> {
 	const today = Date.parse(`${run.now.toISOString().slice(0, 10)}T00:00:00Z`);
 	const day = (back: number) => new Date(today - back * DAY_MS).toISOString().slice(0, 10);
 	const query = {
@@ -314,7 +340,7 @@ async function costTask(run: Run): Promise<CostReport> {
 	const baselineUsd = ((baseline[COST_BASELINE_DAYS / 2 - 1] ?? 0) + (baseline[COST_BASELINE_DAYS / 2] ?? 0)) / 2;
 	const status =
 		baseline.filter((cost) => cost > 0).length < 3 ? "insufficient-baseline" : latestUsd > Math.max(COST_ANOMALY_FLOOR_USD, baselineUsd * COST_ANOMALY_FACTOR) ? "anomaly" : "normal";
-	return { day: day(1), latestUsd, baselineUsd, status };
+	out.cost = { day: day(1), latestUsd, baselineUsd, status };
 }
 
 export interface PruneReport {
@@ -328,17 +354,17 @@ export interface PruneReport {
 	ids: string[];
 }
 
-/** Every trace id carrying the keep tag on any observation (v4 tags are per observation). */
+/** Every trace id the server matches to the keep tag on any observation (v4 tags are per observation). */
 async function keptTraceIds(run: Run): Promise<Set<string>> {
 	const ids = new Set<string>();
 	if (!run.v4) return ids;
 	const filter = JSON.stringify([{ type: "arrayOptions", column: "tags", operator: "any of", value: [KEEP_TAG] }]);
 	const { truncated } = await run.client.scan(
 		"/api/public/v2/observations",
-		// Observations v2 returns `tags` (the trace's) in the trace_context group, not in basic.
-		{ filter, fields: "core,trace_context", limit: "1000" },
+		// The filter alone decides: no tag field is requested or re-read, so protection cannot hinge on field groups.
+		{ filter, fields: "core", limit: "1000" },
 		(row) => {
-			if (strings(row.tags).includes(KEEP_TAG)) ids.add(text(row.traceId));
+			ids.add(text(row.traceId));
 			return true;
 		},
 		"cursor",
@@ -347,7 +373,7 @@ async function keptTraceIds(run: Run): Promise<Set<string>> {
 	return ids;
 }
 
-async function pruneTask(run: Run): Promise<PruneReport> {
+async function pruneTask(run: Run, out: MaintainReport): Promise<void> {
 	const { retentionDays, maxDelete, apply } = run.options;
 	const cutoff = new Date(run.now.getTime() - retentionDays * DAY_MS);
 	const referenced = await datasetTraceIds(run);
@@ -374,13 +400,13 @@ async function pruneTask(run: Run): Promise<PruneReport> {
 		capped: truncated || ids.length >= maxDelete,
 		ids,
 	};
-	if (!apply) return report;
+	out.prune = report;
+	if (!apply) return;
 	for (let at = 0; at < ids.length; at += DELETE_BATCH) {
 		const traceIds = ids.slice(at, at + DELETE_BATCH);
 		await run.client.request("DELETE", "/api/public/traces", { body: { traceIds } });
 		report.deleted += traceIds.length;
 	}
-	return report;
 }
 
 export interface MaintainReport {
@@ -526,11 +552,11 @@ export async function main(argv: readonly string[], io: MaintainIo): Promise<num
 		const run: Run = { client, options, v4: report.api === "v4", now: io.now() };
 		for (const task of options.tasks) {
 			try {
-				if (task === "score") report.score = await scoreTask(run);
-				else if (task === "curate") report.curate = await curateTask(run);
-				else if (task === "prompts") report.prompts = await promptsTask(run);
-				else if (task === "cost") report.cost = await costTask(run);
-				else if (task === "prune") report.prune = await pruneTask(run);
+				if (task === "score") await scoreTask(run, report);
+				else if (task === "curate") await curateTask(run, report);
+				else if (task === "prompts") await promptsTask(run, report);
+				else if (task === "cost") await costTask(run, report);
+				else if (task === "prune") await pruneTask(run, report);
 			} catch (cause) {
 				io.stderr(`${task} failed: ${describe(cause)}`);
 				report.failed.push(task);

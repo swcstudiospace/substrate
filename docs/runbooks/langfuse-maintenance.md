@@ -9,8 +9,8 @@ With no task named, all run in this order.
 | Task | Reads | Writes under apply |
 |---|---|---|
 | `health` | `/api/public/health` (always runs; its version picks the routes) | none |
-| `score` | traces older than 15 minutes within `--since-hours`, ERROR observations | BOOLEAN scores `maint.has_output` and `maint.error_free`; ids are hashed from trace and name, so a rerun updates them |
-| `curate` | ERROR observations within `--since-hours` | redacted items in `--dataset`, at most `--max-items`; a trace already referenced by any dataset item is left alone |
+| `score` | traces started in the `--since-hours` (plus 15 minutes of overlap) ending 15 minutes ago, ERROR observations | BOOLEAN scores `maint.has_output` and `maint.error_free`; ids are hashed from trace and name, so a rerun updates them |
+| `curate` | ERROR observations that started in the same window as `score` | redacted items in `--dataset`, at most `--max-items`; a trace already referenced by any dataset item is left alone |
 | `prompts` | prompt list | none: reports prompts with no `production` label, not updated for 180 days, or with more than 20 versions |
 | `cost` | daily cost, 15 complete UTC days | none: flags yesterday when it exceeds 3 times the 14-day median and 1 USD |
 | `prune` | traces older than `--retention-days` | deletes at most `--max-delete` traces, 50 per call |
