@@ -746,6 +746,21 @@ describe("TaskService phases and repropose", () => {
 		expect(edges(h)).toEqual(["held->PHASE_QUEUED", "PHASE_QUEUED->executing", "executing->passed"]);
 	});
 
+	test("a task held by a kill that then lands drops the hold and cites its completion", async () => {
+		const h = harness({ graphNode: { claimed_by: null, claim_session: null, state: "completed" } });
+		await h.service.openTask(openBody());
+		await h.service.kill(GID, NID);
+		await h.settlePrompt("cancelled");
+		await h.service.flushTransitions(GID, NID);
+		expect(h.store.get(GID, NID)).toMatchObject({ phase: "landed", hold_reason: null });
+		const landed = h.named("events_emit").map((c) => {
+			// The fake records arguments as unknown; this is the event TaskService sent.
+			const event = c.args[0] as { payload: { action: string; evidence?: string } };
+			return event.payload;
+		});
+		expect(landed.find((p) => p.action === "host.task.landed")?.evidence).toBe("graph_complete");
+	});
+
 	test("a repropose with an unreadable graph claims and prompts nothing", async () => {
 		const store = new MemoryTaskStore();
 		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));

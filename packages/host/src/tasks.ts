@@ -829,7 +829,6 @@ export class TaskService {
 			r.turn_in_flight = false;
 			r.released = true;
 			r.landed_evidence = "graph_complete";
-			r.hold_reason = null;
 			if (r.last_stop_reason === null) r.last_stop_reason = "end_turn";
 			r.exit_code = r.last_error ? 1 : 0;
 		});
@@ -881,7 +880,6 @@ export class TaskService {
 		if (previous && node.state === "completed") {
 			this.update(gid, nid, (r) => {
 				r.landed_evidence = "graph_complete";
-				r.hold_reason = null;
 			});
 			return { status: 409, body: { error: "the graph node is already completed; the task has landed" } };
 		}
@@ -1065,7 +1063,7 @@ export class TaskService {
 					r.last_error = String(cause);
 					r.exit_code = 1;
 					if (evidence) r.landed_evidence ??= evidence;
-					r.hold_reason ??= r.landed_evidence ? null : `prompt failed: ${String(cause)}`;
+					r.hold_reason ??= `prompt failed: ${String(cause)}`;
 				});
 				this.log(`[substrate-host] prompt failed ${key}: ${String(cause)}`);
 				await this.releaseOnce(gid, nid);
@@ -1235,6 +1233,8 @@ export class TaskService {
 	/** The one writer of `phase`: queue the edge, save both in one write, then send. */
 	private persist(record: TaskRecord): void {
 		const to = phaseOf(record);
+		// A landed task carries no hold, so the landing cites its completion evidence and not an earlier hold.
+		if (to === "landed") record.hold_reason = null;
 		if (to === "landed" && record.phase === "gated") this.leaveGate(record, "completed");
 		const from = record.phase ?? "proposed";
 		if (from !== to) {
