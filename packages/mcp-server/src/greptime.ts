@@ -2234,7 +2234,11 @@ export class GreptimeClient {
 		);
 	}
 
-	/** Created on first use, not by `migrate`, so a deployment with SUBSTRATE_EVM_ANCHOR off has no such table. */
+	/**
+	 * Created on first use, not by `migrate`, so a deployment with SUBSTRATE_EVM_ANCHOR off has no such table. A row's identity
+	 * in GreptimeDB is the primary key tags plus the TIME INDEX, so this keeps one row per (`chain_id`, `period_start`): another
+	 * hour or chain is another row, and a re-insert of the same pair replaces it (last write wins).
+	 */
 	async ensureEvmAnchorsTable(): Promise<void> {
 		await this.sql(
 			`CREATE TABLE IF NOT EXISTS "anchors_evm" ("period_start" TIMESTAMP TIME INDEX, "chain_id" BIGINT, "memo" STRING, "tx_hash" STRING, "sender" STRING, "nonce" BIGINT, "from_block" BIGINT, "block_number" BIGINT, "anchored_at" TIMESTAMP, PRIMARY KEY ("chain_id"))`,

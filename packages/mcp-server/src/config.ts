@@ -1526,6 +1526,16 @@ function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig
 	} catch (cause) {
 		problems.push(`SUBSTRATE_EVM_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
 	}
+	const witnessRpcUrl = env.SUBSTRATE_EVM_WITNESS_RPC_URL?.trim() || null;
+	if (witnessRpcUrl !== null) {
+		try {
+			assertEvmRpcUrl(witnessRpcUrl);
+			// The same host twice is one source, not a witness.
+			if (URL.canParse(rpcUrl) && new URL(witnessRpcUrl).hostname === new URL(rpcUrl).hostname) problems.push("SUBSTRATE_EVM_WITNESS_RPC_URL must name another host than the primary RPC URL");
+		} catch (cause) {
+			problems.push(`SUBSTRATE_EVM_WITNESS_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
+		}
+	}
 	const genesis = env.SUBSTRATE_EVM_GENESIS?.trim().toLowerCase() || preset.genesisHash;
 	const genesisHash = genesis !== null && isEvmHash(genesis) ? genesis : null;
 	if (genesisHash === null) problems.push(`SUBSTRATE_EVM_GENESIS must be the 0x genesis block hash of ${network}`);
@@ -1538,6 +1548,7 @@ function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig
 		chainId: preset.chainId,
 		genesisHash,
 		rpcUrl,
+		witnessRpcUrl,
 		addresses: listed.filter(isEvmAddress),
 		keystorePath: env.SUBSTRATE_EVM_KEYSTORE?.trim() || null,
 		passwordFile: env.SUBSTRATE_EVM_PASSWORD_FILE?.trim() || null,

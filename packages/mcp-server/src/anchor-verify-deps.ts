@@ -125,6 +125,8 @@ export interface EvmPorts {
 	config: EvmAnchorConfig;
 	/** Built lazily, so a refused configuration never constructs one. */
 	rpc: () => EvmRpc;
+	/** The second endpoint, when SUBSTRATE_EVM_WITNESS_RPC_URL is set. */
+	witness?: { rpc: () => EvmRpc; breaker: PlaneBreaker } | null;
 	/** The `anchors_evm` row of one hour on the configured chain. */
 	readRow(hourStartMs: number): Promise<EvmAnchorRow | null>;
 	/** One breaker per chain, living as long as the service. */
@@ -600,6 +602,7 @@ async function withQuorum<R extends { status: string; reasons: string[]; hour_st
 			config: evm.config,
 			breaker: evm.evmBreaker,
 			rpc: evm.rpc,
+			witness: evm.witness ?? null,
 			readRow: (hourStartMs) => evm.readRow(hourStartMs),
 			listHourLeaves: (hourStartMs) => ledger.hourLeaves(hourStartMs),
 			nowMs: ports.nowMs(),
@@ -612,10 +615,13 @@ async function withQuorum<R extends { status: string; reasons: string[]; hour_st
 	);
 	// `settleSignerGap` only ever writes a member of CHECKPOINT_VERIFY_STATUSES.
 	const status = solana.status as CheckpointVerifyStatus;
+	// At quorum 1 one endpoint's word must not stand in for a chain A that is not anchored: it counts as unverified.
+	const uncorroborated = evm.config.quorum === 1 && status !== "anchored" && chain.status === "anchored" && !chain.witnessed;
+	const reasons = uncorroborated ? ["anchored according to one unwitnessed RPC endpoint, which does not count without chain A"] : chain.reasons;
 	return {
 		...solana,
-		status: combineAnchorVerdicts(status, chain.status, evm.config.quorum),
-		reasons: [...solana.reasons.map((reason) => `solana: ${reason}`), ...chain.reasons.map((reason) => `evm: ${reason}`)],
+		status: combineAnchorVerdicts(status, uncorroborated ? "unverified" : chain.status, evm.config.quorum),
+		reasons: [...solana.reasons.map((reason) => `solana: ${reason}`), ...reasons.map((reason) => `evm: ${reason}`)],
 		chains: { quorum: evm.config.quorum, solana: { status, reasons: solana.reasons }, evm: chain },
 	};
 }
@@ -657,7 +663,7 @@ export async function anchorEvidenceFor(
 		if (result.signer_set !== undefined) observe?.(result.signer_set);
 		const detail = result.reasons[0];
 		let proof = "evidence" in result ? result.evidence.signature : null;
-		// Anchored by chain B alone (quorum 1): the proof is chain B's transaction, not an unconfirmed Solana signature.
+		// Anchored by witnessed chain B alone (quorum 1): the proof is chain B's transaction, not an unconfirmed Solana signature.
 		if ("chains" in result && result.chains !== undefined && result.chains.solana.status !== "anchored") proof = result.chains.evm.tx_hash;
 		return { status: result.status, proof_ref: result.status === "anchored" ? proof : null, ...(detail !== undefined ? { detail } : {}) };
 	} catch (cause) {

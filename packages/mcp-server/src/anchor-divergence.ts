@@ -7,7 +7,8 @@
  * - `devnet`: the root the anchor memo committed on devnet, read back through the read-only RPC from the transaction signature
  *   the Greptime anchor row names. The devnet guard (`assertDevnetRpcUrl`) refuses a non-devnet URL before any RPC is built.
  * - `evm` (only with SUBSTRATE_EVM_ANCHOR on): the root in the calldata of the hour's chain B transaction, after the chain id
- *   and genesis gate. With no devnet head it is the chain head the two ledgers are compared with.
+ *   and genesis gate. With no devnet head the two ledgers are also compared with it. It is one endpoint's word, so it only
+ *   ever adds a divergence: the ledger-to-ledger comparison below still runs.
  *
  * A head that cannot be read is `null` (unknown): it is never a divergence and never healthy, and it keeps the result out of
  * `agree`. A known head that disagrees with the devnet head is a divergence named for that head. With no devnet head, two known
@@ -169,7 +170,7 @@ export interface HeadSources {
 	/** Chain B; absent when SUBSTRATE_EVM_ANCHOR is off. */
 	evm?: {
 		config: EvmAnchorConfig;
-		rpc: () => Pick<EvmRpc, "chainId" | "genesisHash" | "transaction">;
+		rpc: () => Pick<EvmRpc, "chainId" | "genesisHash" | "transaction" | "receipt">;
 		readRow(periodStartMs: number): Promise<EvmAnchorRow | null>;
 		evmBreaker: PlaneBreaker;
 	};
@@ -232,6 +233,8 @@ function evmHeadRead({ config, rpc, readRow, evmBreaker }: NonNullable<HeadSourc
 		await guardChain(evmBreaker, () => assertEvmChain(client, { chainId: config.chainId, genesisHash }));
 		const tx = await guardChain(evmBreaker, () => client.transaction(row.tx_hash));
 		if (tx === null || tx.blockNumber === null || tx.to !== tx.from || !config.addresses.includes(tx.from)) return null;
+		const receipt = await guardChain(evmBreaker, () => client.receipt(row.tx_hash));
+		if (receipt === null || !receipt.succeeded) return null;
 		return rootOfMemo(calldataToMemo(tx.input), periodStartMs, parseMemo(row.memo)?.count);
 	};
 }
@@ -257,7 +260,9 @@ function divergenceKinds(heads: Heads): DivergenceKind[] {
 		if (heads.greptime !== null && heads.greptime !== anchor) kinds.push("greptime");
 		if (heads.timescale !== null && heads.timescale !== anchor) kinds.push("timescale");
 		if (evm !== null && evm !== anchor) kinds.push("evm");
-	} else if (heads.greptime !== null && heads.timescale !== null && heads.greptime !== heads.timescale) {
+	}
+	// Without devnet's head the ledgers are still compared with each other: an unwitnessed chain B head may not replace that.
+	if (heads.devnet === null && heads.greptime !== null && heads.timescale !== null && heads.greptime !== heads.timescale) {
 		kinds.push("greptime-timescale");
 	}
 	return kinds;

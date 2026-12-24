@@ -38,6 +38,8 @@ export interface EvmAnchorConfig {
 	/** Null only with a `problem` (expchain with no SUBSTRATE_EVM_GENESIS). */
 	genesisHash: string | null;
 	rpcUrl: string;
+	/** A second endpoint, on another host, that must agree before chain B counts without chain A. Null when unset. */
+	witnessRpcUrl: string | null;
 	/** Lowercase. The first signs new anchors; every one is accepted when verifying. */
 	addresses: string[];
 	keystorePath: string | null;
@@ -92,8 +94,9 @@ export interface EvmJobResult {
 }
 
 /**
- * The row's transaction once its hash was lost: the sender's transaction with the recorded nonce. A whole window read without
- * a hit moves the row's start block past it, so the next run searches on.
+ * The row's transaction once its hash was lost: the sender's transaction with the recorded nonce. One run reads at most
+ * EVM_SCAN_BLOCKS blocks, to bound its RPC calls; the window is not fixed: once all of it exists and holds no hit, the row's
+ * stored start block moves past it, so successive runs walk forward until they reach the block that mined the transaction.
  */
 async function findByNonce(deps: EvmJobDeps, row: EvmAnchorRow): Promise<(EvmTransaction & { hash: string }) | null> {
 	const head = await guardChain(deps.breaker, () => deps.rpc.blockNumber());
@@ -228,12 +231,16 @@ export interface EvmChainEvidence {
 	anchored_root: string | null;
 	count: number | null;
 	reasons: string[];
+	/** True when the witness endpoint reported the same mined transaction as the primary one. */
+	witnessed: boolean;
 }
 
 export interface EvmVerifyDeps {
 	config: EvmAnchorConfig;
 	breaker: PlaneBreaker;
 	rpc: () => EvmRpc;
+	/** The second endpoint (SUBSTRATE_EVM_WITNESS_RPC_URL), behind its own breaker so its outage never trips the primary's. */
+	witness?: { rpc: () => EvmRpc; breaker: PlaneBreaker } | null;
 	readRow(hourStartMs: number): Promise<EvmAnchorRow | null>;
 	listHourLeaves(hourStartMs: number): Promise<readonly { event_id: string; hash: string }[]>;
 	nowMs: number;
@@ -244,12 +251,12 @@ export interface EvmVerifyDeps {
 /**
  * Chain B's verdict on one event of one hour. Never throws.
  *
- * Accepted trust: the chain id, genesis, transaction and receipt all come from the one configured RPC endpoint. Whoever
- * controls it can fabricate `anchored`, which SUBSTRATE_ANCHOR_QUORUM=1 accepts on its own; quorum 2 also requires chain A.
+ * Nothing an endpoint says is proven. `witnessed` is false unless a second endpoint reported the same mined transaction; the
+ * caller does not let an unwitnessed `anchored` stand in for chain A. A witness that contradicts the primary is `unverified`.
  */
 export async function verifyEvmAnchor(deps: EvmVerifyDeps, hour: number | null, eventId: string, eventHash: string): Promise<EvmChainEvidence> {
 	const { config, nowMs } = deps;
-	const evidence: EvmChainEvidence = { status: "unverified", network: config.network, chain_id: config.chainId, tx_hash: null, block_number: null, signer: null, anchored_root: null, count: null, reasons: [] };
+	const evidence: EvmChainEvidence = { status: "unverified", network: config.network, chain_id: config.chainId, tx_hash: null, block_number: null, signer: null, anchored_root: null, count: null, reasons: [], witnessed: false };
 	const result = (status: CheckpointVerifyStatus, ...reasons: string[]): EvmChainEvidence => ({ ...evidence, status, reasons });
 	const { genesisHash } = config;
 	// Fixed text: the detail names configuration and belongs in the boot warnings, not in a tool reply.
@@ -280,7 +287,7 @@ export async function verifyEvmAnchor(deps: EvmVerifyDeps, hour: number | null, 
 		transaction = await guardChain(deps.breaker, () => rpc.transaction(hash));
 		if (transaction !== null) receipt = await guardChain(deps.breaker, () => rpc.receipt(hash));
 	} catch (cause) {
-		return result("unverified", `the chain could not be read: ${describe(cause)}`);
+		return result("unverified", `the chain could not be read: ${describe(cause)}`); // result() copies evidence as of this call: tx_hash only; block and signer are set after these reads.
 	}
 	if (transaction === null) return result("unverified", "the chain does not know the anchor transaction");
 	if (receipt === null) return result(young ? "pending" : "unverified", "the anchor transaction is not mined");
@@ -304,5 +311,27 @@ export async function verifyEvmAnchor(deps: EvmVerifyDeps, hour: number | null, 
 		if (memo.count !== leaves.length) findings.push(`the chain memo counts ${memo.count} events, the ledger holds ${leaves.length}`);
 		if (!leaves.some((leaf) => leaf.event_id === eventId && leaf.hash === eventHash)) findings.push("the event is not a member of its hour's leaves with its hash");
 	}
-	return findings.length > 0 ? result("mismatch", ...findings) : result("anchored");
+	if (findings.length > 0) return result("mismatch", ...findings);
+	const { witness } = deps;
+	if (witness === undefined || witness === null) return result("anchored");
+	try {
+		const second = witness.rpc();
+		await guardChain(witness.breaker, () => assertEvmChain(second, { chainId: config.chainId, genesisHash }));
+		const seen = await guardChain(witness.breaker, () => second.transaction(hash));
+		const mined = seen === null ? null : await guardChain(witness.breaker, () => second.receipt(hash));
+		if (seen === null || mined === null) return result("anchored");
+		const agrees =
+			seen.from === transaction.from &&
+			seen.to === transaction.to &&
+			seen.input === transaction.input &&
+			seen.zeroValue === transaction.zeroValue &&
+			mined.succeeded === receipt.succeeded &&
+			mined.blockNumber === receipt.blockNumber;
+		if (!agrees) return result("unverified", "the witness RPC endpoint disagrees about the anchor transaction");
+	} catch {
+		// An unreadable witness corroborates nothing and contradicts nothing.
+		return result("anchored");
+	}
+	evidence.witnessed = true;
+	return result("anchored");
 }

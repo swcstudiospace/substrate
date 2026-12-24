@@ -9957,17 +9957,29 @@ export class Substrate {
 	// phase-115m:end
 
 	/** The per-chain breakers of two-chain verification: they outlive the per-call ports. */
-	private anchorBreakers: { solana: PlaneBreaker; evm: PlaneBreaker } | null = null;
+	private anchorBreakers: { solana: PlaneBreaker; evm: PlaneBreaker; witness: PlaneBreaker } | null = null;
 
 	/** Chain B's reads, or null when SUBSTRATE_EVM_ANCHOR is off. */
 	private evmPorts(): EvmPorts | null {
 		const config = this.config.evmAnchor;
 		if (config === null) return null;
-		this.anchorBreakers ??= { solana: new PlaneBreaker(), evm: new PlaneBreaker() };
+		this.anchorBreakers ??= { solana: new PlaneBreaker(), evm: new PlaneBreaker(), witness: new PlaneBreaker() };
 		const greptime = this.greptime;
 		let rpc: EvmRpc | null = null;
+		let second: EvmRpc | null = null;
+		const { witnessRpcUrl } = config;
 		return {
 			config,
+			witness:
+				witnessRpcUrl === null
+					? null
+					: {
+							rpc: () => {
+								second ??= createEvmRpc({ url: witnessRpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS });
+								return second;
+							},
+							breaker: this.anchorBreakers.witness,
+						},
 			rpc: () => {
 				rpc ??= createEvmRpc({ url: config.rpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS });
 				return rpc;

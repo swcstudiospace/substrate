@@ -475,9 +475,13 @@ to loopback. The genesis hash is pinned for `amoy` and `sepolia`; for `expchain`
 set `SUBSTRATE_EVM_GENESIS` to the hash of block 0, taken from a source other
 than the RPC endpoint you configure.
 
-**Trust.** Chain B reads are not proven: the RPC endpoint is trusted for the
-transaction and its receipt. Whoever controls it can fabricate `anchored`; set
-`SUBSTRATE_ANCHOR_QUORUM=2` if one chain's endpoint must not be enough.
+**Trust.** Chain B reads are not proven: an RPC endpoint is taken at its word for
+the transaction and its receipt. So at quorum 1 an `anchored` from one endpoint
+does not count while chain A is not `anchored`. To let chain B count on its own,
+set `SUBSTRATE_EVM_WITNESS_RPC_URL` to an endpoint of another operator (another
+host is required): both must report the same mined transaction, and one that
+contradicts the other makes chain B `unverified`. `SUBSTRATE_ANCHOR_QUORUM=2`
+requires both chains.
 
 **Sending.** After the Solana pass, `anchor-run.ts` takes each hour of the last 7
 days that has an `anchors` row and no mined chain B transaction (at most 24 per
@@ -510,11 +514,13 @@ or `mismatch`, like chain A. Unreachable, reset (genesis differs), unknown
 transaction and an open circuit breaker (one per chain) are `unverified`; only a
 readable chain that contradicts the ledger is `mismatch`. The result's `status`
 combines both under `SUBSTRATE_ANCHOR_QUORUM` (`1`, the default, or `2`):
-`mismatch` on either chain wins; else `anchored` once that many chains are, else
+`mismatch` on either chain wins; else `anchored` once that many chains are (an
+unwitnessed chain B counts as `unverified` when it would be the only one), else
 `pending` while enough may still land, else `unverified` while enough are merely
 unreadable, else `unanchored`. `chains` shows each chain's status, reasons and
 transaction. The divergence sweep (`SUBSTRATE_LEDGER_DIVERGENCE`) gains an `evm`
-head. `substrate verify` and re-anchoring remain Solana-only.
+head, which can add an alert but never removes the comparison of the two ledgers.
+`substrate verify` and re-anchoring remain Solana-only.
 
 Chain B follows chain A's rows: an hour Solana never anchored is not sent to the
 second chain.

@@ -26,6 +26,7 @@ const CONFIG: EvmAnchorConfig = {
 	chainId: 80002,
 	genesisHash: GENESIS,
 	rpcUrl: "https://rpc.example.test",
+	witnessRpcUrl: null,
 	addresses: [ME],
 	keystorePath: "/k/keystore",
 	passwordFile: "/k/pw",
@@ -225,12 +226,13 @@ describe("chain B verdict", () => {
 	});
 });
 
-function ports(evmRpc: FakeRpc, quorum: 1 | 2 | null): AnchorVerifyPorts {
+function ports(evmRpc: FakeRpc, quorum: 1 | 2 | null, witness: FakeRpc | null = null): AnchorVerifyPorts {
 	const bare = { id: "evt_a", ts: PERIOD, surface: "substrate", kind: "note", session_id: null, graph_id: null, node_id: null, linear: null, repo: null, branch: null, actor: null, summary: "s", payload: {}, prev: null } as unknown as Omit<SubstrateEvent, "hash">;
 	const event: SubstrateEvent = { ...bare, hash: eventHash(bare) };
 	const leaves = [{ event_id: "evt_a", hash: event.hash, ingested_at: H + 1 }];
 	const memo = formatMemo({ periodStartMs: H, rootHex: merkleRootHex([event.hash]), count: 1 });
 	evmRpc.txs.set(HASH, tx({ input: memoToCalldata(memo) }));
+	witness?.txs.set(HASH, tx({ input: memoToCalldata(memo) }));
 	const ledger = {
 		eventsByIds: async () => [event],
 		cursorPosition: async () => ({ ingestedAt: H + 1 }),
@@ -255,16 +257,43 @@ function ports(evmRpc: FakeRpc, quorum: 1 | 2 | null): AnchorVerifyPorts {
 		nowMs: () => NOW,
 		...(quorum === null
 			? {}
-			: { evm: { config: { ...CONFIG, quorum }, rpc: () => evmRpc, readRow: async () => ({ ...intent, memo, tx_hash: HASH, block_number: 100 }), solanaBreaker: new PlaneBreaker(), evmBreaker: new PlaneBreaker() } }),
+			: {
+					evm: {
+						config: { ...CONFIG, quorum },
+						rpc: () => evmRpc,
+						witness: witness === null ? null : { rpc: () => witness, breaker: new PlaneBreaker() },
+						readRow: async () => ({ ...intent, memo, tx_hash: HASH, block_number: 100 }),
+						solanaBreaker: new PlaneBreaker(),
+						evmBreaker: new PlaneBreaker(),
+					},
+				}),
 	};
 }
 
 describe("two chains through verification", () => {
-	test("with Solana unreachable, quorum 1 is anchored by chain B and quorum 2 is unverified", async () => {
-		const one = await verifyEventRef(ports(new FakeRpc(), 1), "evt_a");
-		expect(one).toMatchObject({ status: "anchored", chains: { solana: { status: "unverified" }, evm: { status: "anchored" } } });
-		const two = await verifyEventRef(ports(new FakeRpc(), 2), "evt_a");
+	test("with Solana unreachable, quorum 1 is anchored by a witnessed chain B and quorum 2 is unverified", async () => {
+		const one = await verifyEventRef(ports(new FakeRpc(), 1, new FakeRpc()), "evt_a");
+		expect(one).toMatchObject({ status: "anchored", chains: { solana: { status: "unverified" }, evm: { status: "anchored", witnessed: true } } });
+		const two = await verifyEventRef(ports(new FakeRpc(), 2, new FakeRpc()), "evt_a");
 		expect(two.status).toBe("unverified");
+	});
+
+	test("one endpoint alone, or with an unreadable witness, does not stand in for chain A", async () => {
+		const down = new FakeRpc();
+		down.down = true;
+		for (const witness of [null, down]) {
+			const result = await verifyEventRef(ports(new FakeRpc(), 1, witness), "evt_a");
+			expect(result).toMatchObject({ status: "unverified", chains: { evm: { status: "anchored", witnessed: false } } });
+		}
+	});
+
+	test("a witness that reports another block makes chain B unverified", async () => {
+		const witness = new FakeRpc();
+		const wired = ports(new FakeRpc(), 1, witness);
+		const reported = witness.txs.get(HASH);
+		witness.txs.set(HASH, tx({ ...reported, blockNumber: 101 }));
+		const result = await verifyEventRef(wired, "evt_a");
+		expect(result).toMatchObject({ status: "unverified", chains: { evm: { status: "unverified", witnessed: false } } });
 	});
 
 	test("off: no chain B I/O, no chains field and no evm head", async () => {
@@ -290,5 +319,6 @@ describe("chain B config", () => {
 		const refused = loadConfig({ ...on, SUBSTRATE_EVM_RPC_URL: "https://u:sekret@rpc.example.test" }).evmAnchor?.problem ?? "";
 		expect(refused).toContain("SUBSTRATE_EVM_RPC_URL");
 		expect(refused).not.toContain("sekret");
+		expect(loadConfig({ ...on, SUBSTRATE_EVM_RPC_URL: "https://rpc.example.test/a", SUBSTRATE_EVM_WITNESS_RPC_URL: "https://rpc.example.test/b" }).evmAnchor?.problem).toContain("SUBSTRATE_EVM_WITNESS_RPC_URL");
 	});
 });
