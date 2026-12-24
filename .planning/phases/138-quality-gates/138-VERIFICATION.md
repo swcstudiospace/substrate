@@ -1,13 +1,13 @@
 ---
 phase: 138-quality-gates
 verified: 2026-12-24T00:00:00Z
-status: gaps_found
-score: 7/10 must-haves verified
+status: human_needed
+score: 8/10 must-haves verified (XFD-93 closed 2026-12-24)
 behavior_unverified: 0
 overrides_applied: 0
 gaps:
   - truth: "XFD-93: a plane file outside planes/ makes architecture fitness fail"
-    status: partial
+    status: resolved
     reason: "R5 flags a DataPlane implementation outside planes/ only when its stem carries a plane/planes/dataplane token or equals an existing planes/ stem. A new packages/mcp-server/src/milvus.ts that implements DataPlane or extends PlaneCore passes."
     artifacts:
       - path: "scripts/architecture-fitness.test.ts"
@@ -26,6 +26,11 @@ human_verification:
     why_human: "Owner-held decision"
 ---
 
+## Update 2026-12-24: XFD-93 closed
+
+- `e4e96940` (#491): R5 now flags any `DataPlane` implementation outside `planes/`, whatever its file name (`scripts/architecture-fitness.test.ts`).
+- The gap-closure PRs #491 to #494 and #496 were merged by owner override below Muse 5/5 with green CI; XFD-96 and XFD-97 should count them as such.
+
 # Phase 138: Quality gates and delivery — Verification Report
 
 **Phase goal:** XFD-91..100. **Status:** gaps_found. Initial verification.
@@ -38,7 +43,7 @@ Method: static goal-backward reading of the code in `.wt/continue`. No tests or 
 | --- | --- | --- | --- |
 | XFD-91 skips reported, never a false pass | satisfied | `scripts/verify.ts:170-196` (gate list, `skipNote`), printed at `:276`; live suites use `describe.skip` | `scripts/verify.test.ts:77-106`, `:272-281` |
 | XFD-92 ratchets, no new suppressions | satisfied | `scripts/code-ratchet.ts:316-330` (compare), Biome step `.github/workflows/ci.yml:77` | `scripts/code-ratchet.test.ts:532-533` (real tree against baseline), `scripts/biome-config.test.ts:40-54` |
-| XFD-93 fitness rules | **gap** | R2 and R4 (xstate) present; R5 `scripts/architecture-fitness.test.ts:953-976`, `:1041-1078` is too narrow | R2 `:996`, R4 planted `:1122-1230` |
+| XFD-93 fitness rules | satisfied (2026-12-24) | scripts/architecture-fitness.test.ts R5 | R2, R4 |
 | XFD-94 flag-registry completeness | satisfied | `packages/mcp-server/src/flag-registry.ts`, `flag-registry-scan.ts` | `flag-registry.test.ts:42-100`, `scripts/config-reference.test.ts:49-100` |
 | XFD-95 docs revision | satisfied (warning below) | `docs/data-planes.md:11-28` (reconciliation table, env names only), `:368-381` (hosted read copies) | `scripts/docs-lint.test.ts:189-190` (links and titles on the real tree). No test asserts row coverage; checked by reading |
 | XFD-96 one phase, one PR, proof commands | satisfied (process) | `.github/pull_request_template.md:9-17`, `:27-29`; `AGENTS.md:11` | Template is the stated proof; no test. PR history is a human item |
