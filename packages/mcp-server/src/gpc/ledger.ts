@@ -50,13 +50,22 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		// UNIQUE KEY (id) makes the store refuse a duplicate id, closing the SELECT-then-INSERT race in
 		// `append`. Only a parser rejection falls back to the plain table: the Databend client collapses a
 		// Failed/query error (the v1.2.881 parser rejecting UNIQUE KEY) to `bad-response`, while auth and
-		// transient failures keep their own reasons. Falling back on any failure would mask the original
-		// error and could create the plain table here while another instance creates the UNIQUE one.
-		const unique = await run(`CREATE TABLE IF NOT EXISTS ${table} (${columns}, UNIQUE KEY (id)) ENGINE = Fuse`);
+		// transient failures keep their own reasons. `bad-response` alone is not proof of parser rejection,
+		// so it is not fallen back on blindly: the UNIQUE create is retried once (a transient failure then
+		// succeeds as UNIQUE), and before any plain create the table's existence is probed — a peer that
+		// already created the table (UNIQUE or plain) wins and no plain table is created here. A plain
+		// create that itself fails returns the original UNIQUE error, so a shared failure (columns, engine,
+		// DDL permission) is never masked as ready.
+		const uniqueSql = `CREATE TABLE IF NOT EXISTS ${table} (${columns}, UNIQUE KEY (id)) ENGINE = Fuse`;
+		let unique = await run(uniqueSql);
+		if (!unique.ok && unique.reason === "bad-response") unique = await run(uniqueSql);
 		if (!unique.ok && unique.reason !== "bad-response") return unique;
 		if (!unique.ok) {
-			const plain = await run(`CREATE TABLE IF NOT EXISTS ${table} (${columns}) ENGINE = Fuse`);
-			if (!plain.ok) return unique;
+			const existing = await run(`SELECT table_name FROM information_schema.tables WHERE table_schema = '${db}' AND table_name = '${GPC_LEDGER_TABLE}'`);
+			if (!(existing.ok && existing.value.length > 0)) {
+				const plain = await run(`CREATE TABLE IF NOT EXISTS ${table} (${columns}) ENGINE = Fuse`);
+				if (!plain.ok) return unique;
+			}
 		}
 		// Existing tables predate seq: add it. Fatal, not best effort — append and heads name seq, so a
 		// store that refuses the alter must not be marked ready. Read-only heads on such a legacy store
@@ -110,21 +119,32 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// tail row keeps its old node_seq while inserted records carry fresh ones — (at, node_seq, id) then favours
 			// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
 			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
-			// Dedup by id alone first (one row per id globally, as append treats an id under any graph as known):
-			// on a store without UNIQUE KEY a raced duplicate must not inflate count(*), however its other
-			// columns differ. arg_max per id picks the winner by the head ordering; to_state breaks a full tie.
-			// Ordering is the multi-arg arg_max over (seq, at, source_key, id) — legacy seq is 0 (NOT NULL DEFAULT 0),
-			// so ties fall through to at/source_key/id — not a tuple(...) comparison over mixed types. A store
-			// whose table predates seq (and refuses the alter in ensure) has no seq column at all: only then,
-			// on the `bad-response` a missing column answers, retry without seq so read-only heads still serve.
+			// Dedup by id first, inside this graph (filter before grouping, as heads did before dedup existed):
+			// on a store without UNIQUE KEY a raced duplicate under another graph must not suppress the row
+			// stored under this graph. arg_max per id picks the winner by the head ordering, with to_state,
+			// graph_id and node_id appended so a full ordering tie is still deterministic. Ordering is a
+			// single tuple(...) key to a two-arg arg_max over (seq, at, source_key, id, ...) — legacy seq is
+			// 0 (NOT NULL DEFAULT 0), so ties fall through to at/source_key/id. A multi-arg arg_max is not
+			// used: in Databend the extra args are carried values returned as a tuple (the last arg is the
+			// key), so arg_max(column, keys..., to_state) / arg_max(to_state, keys...) would not carry the
+			// column deterministically and on a full tie of the named keys picks arbitrarily. The outer
+			// arg_max likewise keys on tuple(..., to_state), so its to_state is the max on a full tie.
+			// A store whose table predates seq (and refuses the alter in ensure) has no seq column at all:
+			// the with-seq query then answers `bad-response`, but so does any transient failure, and the
+			// client exposes no finer reason. So a `bad-response` is only retried seq-less after probing
+			// information_schema.columns and finding no seq column; if seq exists (or the probe fails) the
+			// original failure propagates instead of silently reordering by (at, source_key).
 			const headSql = (withSeq: boolean): string => {
-				const outerKeys = withSeq ? "seq, at, source_key, id" : "at, source_key, id";
+				const orderKeys = withSeq ? "seq, at, source_key, id" : "at, source_key, id";
 				const carried = withSeq ? ["graph_id", "node_id", "to_state", "seq", "at", "source_key"] : ["graph_id", "node_id", "to_state", "at", "source_key"];
-				const deduped = `SELECT id, ${carried.map((column) => `arg_max(${column}, ${outerKeys}, to_state) AS ${column}`).join(", ")} FROM ${table} GROUP BY id`;
-				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, ${outerKeys}) AS state FROM (${deduped}) WHERE graph_id = ${literal(graphId)} GROUP BY node_id`;
+				const deduped = `SELECT id, ${carried.map((column) => `arg_max(${column}, tuple(${orderKeys}, to_state, graph_id, node_id)) AS ${column}`).join(", ")} FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY id`;
+				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state FROM (${deduped}) GROUP BY node_id`;
 			};
 			let rows = await run(headSql(true));
-			if (!rows.ok && rows.reason === "bad-response") rows = await run(headSql(false));
+			if (!rows.ok && rows.reason === "bad-response") {
+				const probe = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = '${db}' AND table_name = '${GPC_LEDGER_TABLE}' AND column_name = 'seq'`);
+				if (probe.ok && probe.value.length === 0) rows = await run(headSql(false));
+			}
 			if (!rows.ok) return rows;
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},

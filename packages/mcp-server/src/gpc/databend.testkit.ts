@@ -7,6 +7,10 @@ export interface FakeDatabendOptions {
 	uniqueCreateStatus?: number;
 	/** ALTER answers Failed and the seq-naming heads query fails, as a legacy table without seq does. */
 	alterFails?: boolean;
+	/** That many initial UNIQUE KEY creates answer Failed (transient), then the create succeeds. */
+	uniqueCreateBadResponses?: number;
+	/** That many initial with-seq heads queries answer Failed (transient bad-response), then they succeed. */
+	headsBadResponses?: number;
 }
 
 type FakeRow = { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string; seq: number };
@@ -20,6 +24,9 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	const statements: string[] = [];
 	const state = { down: false };
 	let uniqueId = false;
+	let tableExists = false;
+	let uniqueBadResponses = options.uniqueCreateBadResponses ?? 0;
+	let headsBadResponses = options.headsBadResponses ?? 0;
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
 	const failed = (message: string) => Response.json({ state: "Failed", schema: [], data: [], error: { message } });
 	const effective = (): Array<{ id: string; row: FakeRow }> => {
@@ -39,12 +46,21 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		statements.push(sql);
 		if (sql.includes("CREATE TABLE") && sql.includes("UNIQUE KEY (id)")) {
 			if (options.uniqueCreateStatus !== undefined) return new Response("", { status: options.uniqueCreateStatus });
+			if (uniqueBadResponses > 0) {
+				uniqueBadResponses -= 1;
+				return failed("transient bad-response");
+			}
 			if (options.rejectUniqueKey === true) return failed("syntax error: unexpected UNIQUE KEY (parser rejects UNIQUE KEY)");
 			uniqueId = true;
+			tableExists = true;
 		}
+		if (sql.includes("CREATE TABLE") && !sql.includes("UNIQUE KEY (id)")) tableExists = true;
+		if (sql.includes("information_schema.columns")) return reply(["column_name"], options.alterFails === true ? [] : [["seq"]]);
+		if (sql.includes("information_schema.tables")) return reply(["table_name"], tableExists ? [["continuum_transitions"]] : []);
 		if (options.alterFails === true && sql.startsWith("ALTER TABLE")) return failed("alter table refused");
 		if (sql.startsWith("SELECT id")) return reply(["id", "graph_id"], effective().filter(({ id }) => sql.includes(`'${id}'`)).map(({ id, row }) => [id, row.graph_id]));
 		if (sql.startsWith("INSERT INTO")) {
+			tableExists = true;
 			const parsed = [...sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '(?:[^']*)', (\d+)/g)];
 			// Tuples land one by one. With UNIQUE KEY (id) a duplicate stops the insert there — tuples before
 			// it stay landed (partial write), as a refused block leaves earlier blocks behind — so a ledger
@@ -60,20 +76,26 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			return reply([], []);
 		}
 		if (sql.includes("GROUP BY node_id")) {
-			const withSeq = sql.includes("arg_max(to_state, seq,");
+			const withSeq = sql.includes("tuple(seq,") || sql.includes("arg_max(to_state, seq,");
+			if (withSeq && headsBadResponses > 0) {
+				headsBadResponses -= 1;
+				return failed("transient bad-response");
+			}
 			if (options.alterFails === true && withSeq) return failed("unknown column seq");
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
-			const keyOf = (id: string, row: FakeRow) => (withSeq ? `${String(row.seq).padStart(12, "0")}\0${row.at}\0${row.source_key}\0${id}\0${row.to_state}` : `${row.at}\0${row.source_key}\0${id}\0${row.to_state}`);
-			// Dedup by id alone, globally, winner by the head ordering; then filter graph and group by node.
+			// Mirrors the ledger's single tuple(...) arg_max key: the head ordering, then to_state,
+			// graph_id and node_id, so a full tie deterministically carries the max to_state's row.
+			const keyOf = (id: string, row: FakeRow) => (withSeq ? [String(row.seq).padStart(12, "0"), row.at, row.source_key, id, row.to_state, row.graph_id, row.node_id] : [row.at, row.source_key, id, row.to_state, row.graph_id, row.node_id]).join("\0");
+			// Filter by graph first, then dedup by id within the graph, winner by the head ordering.
 			const byId = new Map<string, { id: string; row: FakeRow; key: string }>();
 			for (const { id, row } of effective()) {
+				if (row.graph_id !== graph) continue;
 				const key = keyOf(id, row);
 				const current = byId.get(id);
 				if (current === undefined || key >= current.key) byId.set(id, { id, row, key });
 			}
 			const heads = new Map<string, { count: number; key: string; to_state: string }>();
 			for (const { row, key } of byId.values()) {
-				if (row.graph_id !== graph) continue;
 				const head = heads.get(row.node_id);
 				if (head === undefined) heads.set(row.node_id, { count: 1, key, to_state: row.to_state });
 				else {

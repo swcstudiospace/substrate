@@ -69,6 +69,11 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			// On a UNIQUE KEY store the raced append is refused by the store itself; the plain-table
 			// dedup path is forced and asserted in the fake-endpoint unit tests below, not here.
 			expect(heads.ok && [...heads.value].sort()).toEqual([["legacy0", { node_seq: 2, state: "held" }], ["legacyseq", { node_seq: 2, state: "landed" }], ["raced", { node_seq: 1, state: "active" }]]);
+			// A raced duplicate differing only in to_state: on a plain store it lands and must dedup to the
+			// max to_state ("landed"); on a UNIQUE store the insert is refused and the head is unchanged.
+			const dup = await client.query(`INSERT INTO ${database}.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at, seq) VALUES ('${raced.id}', '${raced.graph_id}', 'raced', 1, 'ACTIVATE', 'proposed', 'landed', NULL, NULL, '${raced.at}', '${raced.source_key}', '2026-12-23T00:00:00.000Z', ${raced.seq ?? 0})`, 30_000);
+			const afterDup = await ledger.heads(`${RUN}.g/1`);
+			expect(afterDup.ok && afterDup.value.get("raced")).toEqual({ node_seq: 1, state: dup.ok ? "landed" : "active" });
 		} finally {
 			expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
 			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
@@ -117,6 +122,64 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1", { ensure: false });
 		expect(heads.ok && [...heads.value].sort()).toEqual([["legacy", { node_seq: 2, state: "held" }]]);
-		expect(databend.statements.some((s) => s.includes("arg_max(to_state, at, source_key, id)"))).toBe(true);
+		expect(databend.statements.some((s) => s.includes("arg_max(to_state, tuple(at, source_key, id, to_state))"))).toBe(true);
+	});
+
+	test("duplicates differing only in to_state dedup deterministically to the max to_state's row", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		// Same id, seq, at and source_key; only to_state (and thus the winning node) differs.
+		expect((await rawInsert(client, [
+			tuple("ut-tie-1#0", "ut-g/1", "tieA", "held", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-tie-1#0", "ut-g/1", "tieB", "landed", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+		])).ok).toBe(true);
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && [...heads.value].sort()).toEqual([["tieB", { node_seq: 1, state: "landed" }]]);
+	});
+
+	test("a duplicate under another graph does not suppress this graph's row", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		// The other-graph row outranks this graph's on every ordering key, yet each graph keeps its own.
+		expect((await rawInsert(client, [
+			tuple("ut-x-1#0", "ut-g/1", "mine", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-x-1#0", "ut-other/1", "theirs", "landed", "2026-12-24T00:00:00.000Z", "ut-a", 9),
+		])).ok).toBe(true);
+		const mine = await ledger.heads("ut-g/1");
+		expect(mine.ok && [...mine.value].sort()).toEqual([["mine", { node_seq: 1, state: "active" }]]);
+		const theirs = await ledger.heads("ut-other/1");
+		expect(theirs.ok && [...theirs.value].sort()).toEqual([["theirs", { node_seq: 1, state: "landed" }]]);
+	});
+
+	test("a transient bad-response on the UNIQUE create is retried as UNIQUE, never downgraded to plain", async () => {
+		const databend = fakeDatabend({ uniqueCreateBadResponses: 1 });
+		const ledger = createGpcLedger(createDatabendClient(cfg, { fetch: databend.fetch }), "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect(databend.statements.filter((s) => s.includes("CREATE TABLE") && s.includes("UNIQUE KEY"))).toHaveLength(2);
+		expect(databend.statements.some((s) => s.includes("CREATE TABLE") && !s.includes("UNIQUE KEY"))).toBe(false);
+	});
+
+	test("a peer-created table is used as-is when the UNIQUE create is rejected, with no plain create", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		// A peer's rows already landed: the table exists before this instance ensures.
+		expect((await rawInsert(client, [tuple("ut-peer-1#0", "ut-g/1", "peer", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])).ok).toBe(true);
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect(databend.statements.some((s) => s.includes("CREATE TABLE") && !s.includes("UNIQUE KEY"))).toBe(false);
+	});
+
+	test("a transient bad-response in heads propagates when seq exists, with no seq-less retry", async () => {
+		const databend = fakeDatabend({ headsBadResponses: 1 });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		const rec: GpcRecord = { ...record("plain", 1, "active"), id: "ut-transient-1#0", graph_id: "ut-g/1" };
+		expect((await ledger.append([rec])).ok).toBe(true);
+		expect(await ledger.heads("ut-g/1")).toEqual({ ok: false, reason: "bad-response" });
+		expect(databend.statements.some((s) => s.includes("arg_max(to_state, tuple(at, source_key, id, to_state))"))).toBe(false);
 	});
 });
