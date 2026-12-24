@@ -307,6 +307,30 @@ describe("the planning refresh pacing", () => {
 	});
 });
 
+describe("pages the ingest gates refuse", () => {
+	// Built at run time so no secret-shaped string sits in the repository.
+	const leaked = `paste ${["sk", "proj", "abcdefghij1234567890"].join("-")} here`;
+
+	test("they are never sent, so the pages behind them are ingested, and a fixed one goes out on the next pass", async () => {
+		for (let i = 0; i < 200; i++) writeFileSync(join(dir, ".planning", `a-${String(i).padStart(3, "0")}.md`), `# Refused ${i}\n\n${leaked}\n`);
+		writeFileSync(join(dir, ".planning", "z-last.md"), "# Last\n\nBehind every refused page.\n");
+		const store = memoryPlanningHashStore();
+		const run = server(ON, store);
+		await run.refresh();
+		expect(run.batches.flat().sort()).toEqual([ROADMAP, STATE, ".planning/z-last.md"].sort());
+
+		run.batches.length = 0;
+		run.events.length = 0;
+		await run.refresh();
+		expect(run.batches).toEqual([]);
+		expect(run.events).toEqual([]);
+
+		writeFileSync(join(dir, ".planning", "a-000.md"), "# Refused 0\n\nThe key is gone.\n");
+		await run.refresh();
+		expect(run.batches.flat()).toEqual([".planning/a-000.md"]);
+	});
+});
+
 describe("the planning pass switch", () => {
 	test("off: no pass runs at boot, the poll timer never starts, and nothing is read or written", async () => {
 		const intervals = spyOn(globalThis, "setInterval");

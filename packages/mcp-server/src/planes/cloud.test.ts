@@ -113,6 +113,10 @@ describe("boot settings", () => {
 		const refused: Record<string, string>[] = [
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=prefer") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-ca") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full&ssl=require") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full&tls=disable") },
 			{ SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
 			{ SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: `https://${AUTH}@${SENTINEL.host}.${SUFFIX}` },
@@ -132,6 +136,15 @@ describe("boot settings", () => {
 		expect(message({ SUBSTRATE_DATABEND: "on" })).toContain("SUBSTRATE_DATABEND");
 		expect(message({ ...twin, SUBSTRATE_DATABEND: "enforce" })).toContain("DATABEND_URL");
 		expect(message({ DATABEND_CLOUD_URL: `http://${SENTINEL.host}.${SUFFIX}`, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_DATABEND: "shadow" })).not.toContain(SENTINEL.host);
+	});
+
+	test("a plaintext TEI or Anda URL under a listed suffix refuses boot even in warn mode, without naming the host", () => {
+		const env = { SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX };
+		for (const variable of ["TEI_URL", "ANDA_NEXUS_URL"]) {
+			const refusal = message({ ...env, [variable]: `http://${SENTINEL.host}.${SUFFIX}:8080` });
+			expect(refusal).toContain(`${variable} is a plaintext URL`);
+			expect(refusal).not.toContain(SENTINEL.host);
+		}
 	});
 
 	test("under a listed suffix plaintext refuses boot, and so does an authoritative store, in warn mode too", () => {

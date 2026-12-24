@@ -28,9 +28,9 @@ progress:
 
 ## Milestone v1.19 XFD audit (2026-12-23)
 
-- Phases 129–138 are implemented on `main` (merged by the 2026-12-23 merge train; `#475` restored the build). Verified 2026-12-24: 61 features satisfied, 21 gaps, 18 parked. Audit: `v1.19-MILESTONE-AUDIT.md`, status `gaps_found`; six phases not deployed. Not completed.
+- Phases 129–138 are implemented on `main` (merged by the 2026-12-23 merge train; `#475` restored the build). Verified 2026-12-24, then XFD-03, 10, 72, 77, 79, 80 and 93 closed by #491 to #494 and #496 (owner override below Muse 5/5): 68 satisfied, 14 gaps, 18 parked. Audit: `v1.19-MILESTONE-AUDIT.md`, status `gaps_found`; six phases not deployed. Not completed.
 - Outside phases: Graph Phase Continuum (ADR 0028, `#471`), Solana devnet anchoring repaired (`#472`).
-- Next, owner: deploy `release-20261223-8b7512e3`; answer the open HITL items.
+- Next, owner: deploy `release-20261223-8b7512e3` (it predates the 2026-12-24 gap closures); answer the open HITL items.
 
 ## Milestone v1.17 MF closure (2026-12-17)
 

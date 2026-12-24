@@ -348,6 +348,8 @@ function classifyThrown(cause: unknown): DatabendReason {
 		if (status > 499) return "unavailable";
 		return "bad-response";
 	}
+	// Bun refuses a 3xx under `redirect: "error"` by throwing with this code: the server answered, wrongly.
+	if (cause instanceof Error && (cause as { code?: unknown }).code === "UnexpectedRedirect") return "bad-response";
 	// Pagination-shape failures raised by followDatabendPages are a bad response, not unavailability.
 	if (errorMessage(cause).startsWith("databend:")) return "bad-response";
 	if (isTimeout(cause)) return "timeout";
@@ -466,6 +468,8 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 				},
 				body: JSON.stringify({ sql }),
 				signal: controller.signal,
+				// The endpoint was validated at boot; a redirect would send the query and credentials somewhere it was not.
+				redirect: "error",
 			});
 		} catch (cause) {
 			return { ok: false, reason: classifyThrown(cause) };
@@ -486,7 +490,7 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 		}
 		try {
 			body = await followDatabendPages(body, async (path) => {
-				const page = await state.fetchImpl(`${config.url}${path}`, { method: "GET", headers, signal: controller.signal });
+				const page = await state.fetchImpl(`${config.url}${path}`, { method: "GET", headers, signal: controller.signal, redirect: "error" });
 				if (!page.ok) throw new Error(`databend page http ${page.status}`);
 				return page.json();
 			});
