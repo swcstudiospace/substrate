@@ -12,6 +12,7 @@ import {
 	MAX_RESUMES,
 	MemoryTaskStore,
 	parseApprovalTimeoutMs,
+	phaseOf,
 	pollCode,
 	reconcileSandboxes,
 	RESUME_TEXT,
@@ -50,7 +51,7 @@ type PromptInput = Parameters<VmHandle["sessions"]["prompt"]>[0];
 function harness(opts: {
 	graphNode?: { claimed_by: string | null; claim_session: string | null; state?: string } | null;
 	/** events_emit answers in call order; exhausted queue answers stored:true. */
-	emits?: Array<{ stored: boolean; error?: string }>;
+	emits?: Array<{ stored: boolean; error?: string; buffered?: boolean }>;
 	claimed?: boolean;
 	openThrows?: string;
 	modelRouteThrows?: string;
@@ -860,6 +861,46 @@ describe("TaskService phases and repropose", () => {
 		expect(h.named("graphRelease")).toHaveLength(1);
 		expect(store.get(GID, NID)).toMatchObject({ phase: "held", attempt: 2, released: true, turn_in_flight: false });
 		expect(store.get(GID, NID)?.hold_reason).toContain("launch failed");
+	});
+
+	test("a stored landed phase without evidence never reads landed", () => {
+		expect(phaseOf(taskRecord({ turn_in_flight: false, phase: "landed", landed_evidence: null }))).not.toBe("landed");
+		expect(phaseOf(taskRecord({ turn_in_flight: false, phase: "landed", landed_evidence: "graph_complete" }))).toBe("landed");
+	});
+
+	test("concurrent releaseOnce calls release the claim once", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ released: false }));
+		const h = harness({ store });
+		await Promise.all([h.service.releaseOnce(GID, NID), h.service.releaseOnce(GID, NID)]);
+		expect(h.named("graphRelease")).toHaveLength(1);
+		expect(store.get(GID, NID)?.released).toBe(true);
+	});
+
+	test("a buffered transition stays queued until stored (symmetric with the receipt)", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, phase: "held", hold_reason: "lease lost", transition_seq: 1, outbox: [{ seq: 1, from: "active", to: "held", at: "2026-09-25T12:00:00.000Z", reason: "lease lost" }] }));
+		const h = harness({ store, emits: [{ stored: false, buffered: true }] });
+		await h.service.flushTransitions(GID, NID);
+		expect(store.get(GID, NID)?.outbox).toHaveLength(1);
+		await h.service.flushTransitions(GID, NID);
+		expect(store.get(GID, NID)?.outbox).toEqual([]);
+	});
+
+	test("a store.save that lands then throws on the first persist leaves no zombie running record", async () => {
+		class ThrowAfterSaveStore extends MemoryTaskStore {
+			armed = true;
+			override save(record: TaskRecord): void {
+				super.save(record);
+				if (this.armed && record.turn_in_flight) { this.armed = false; throw new Error("save threw after landing"); }
+			}
+		}
+		const h = harness({ store: new ThrowAfterSaveStore() });
+		const result = await h.service.openTask(openBody());
+		expect(result.status).toBe(502);
+		expect(h.named("graphRelease")).toHaveLength(1);
+		expect(h.store.get(GID, NID)).toMatchObject({ phase: "held", released: true, turn_in_flight: false });
+		expect(h.store.get(GID, NID)?.hold_reason).toContain("launch failed");
 	});
 
 	test("a repropose that fails before prompting releases its new claim and leaves the task held", async () => {
