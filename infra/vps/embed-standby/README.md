@@ -85,6 +85,19 @@ Dev vs prod: VPS is the development endpoint; desktop installs are production. R
 - Control characters other than tab, newline and carriage return are removed. A `dispatch_id` must be printable, not blank, and at most 200 characters.
 - Only the connection that accepted a dispatch can add events to it. If that connection is lost, the live connection takes over, so a bridge that reconnects can flush its events. If it reconnects before the loss is noticed, its events are held until the old connection closes or times out (120 s by default).
 
+### Durable dispatch queue and records
+
+Both are off unless set, and need `bridge_lifecycle.py` and `bridge_store.py` next to `standby.py` (stdlib only).
+
+| Variable | Effect |
+|---|---|
+| `BRIDGE_NATS_URL_FILE` | File holding `nats://<token>@127.0.0.1:<port>` (loopback only; mode 600). Each dispatch is written to the `SESSION_DISPATCH` JetStream stream before it is sent, and removed when it ends or the caller is told it was not accepted. |
+| `BRIDGE_SUBSTRATE_URL`, `BRIDGE_SUBSTRATE_TOKEN_FILE` | Each step (accepted, claimed, completed, failed, cancelled) is recorded with `POST /events`: surface `substrate`, `payload.runtime` `session-provider`, ids only and never a prompt. The file holds the `substrate` surface token. Substrate carries the events to JetStream and Databend like any other. |
+
+After a restart, accepted dispatches reattach when Muse reconnects, unclaimed kanbanos handoffs are offered again, and dispatches Muse never accepted are sent again with the same `idempotency_key`, which Muse deduplicates. The caller that sent it is gone by then, so a reply arriving after a restart is not delivered; the outcome is still recorded.
+
+The stream keeps one record per dispatch, at most 24 hours. It holds the prompt only until Muse accepts (or a driver claims a kanbanos handoff). Anyone holding the broker token can read it, so keep the broker config readable by its service only. A broker or Substrate that does not answer never refuses a dispatch.
+
 ## Parity and swap drill
 
 ```sh

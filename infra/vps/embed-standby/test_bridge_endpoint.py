@@ -23,6 +23,7 @@ _token_file.write(TOKEN + "\n")
 _token_file.close()
 os.environ["BEARER_TOKEN_FILE"] = _token_file.name
 
+import bridge_lifecycle  # noqa: E402
 import standby  # noqa: E402
 
 
@@ -90,6 +91,25 @@ def _fulfil(sock, invoke, text="ok", dispatch_id="dispatch-1", terminal="COMPLET
 
 def _message_texts(payload: dict) -> list:
     return [e["payload"]["text"] for e in payload["events"] if e["class"] == "message"]
+
+
+class _RecordingStore:
+    """The durable store as the lifecycle uses it, keeping every write in order."""
+
+    def __init__(self, records=()):
+        self.records = {record["key"]: record for record in records}
+        self.writes = []
+
+    def put(self, key, record):
+        self.records[key] = dict(record)
+        self.writes.append((record["state"], "prompt" in record.get("arguments", {})))
+
+    def drop(self, key):
+        self.records.pop(key, None)
+        self.writes.append(("drop", False))
+
+    def load(self):
+        return [dict(record) for record in self.records.values()]
 
 
 class BridgeEndpointTest(unittest.TestCase):
@@ -1582,6 +1602,84 @@ class BridgeEndpointTest(unittest.TestCase):
         standby._poison_bridge_connection(live["wfile"], live["send_lock"])
         self.assertEqual(self._finish_dispatch(pending)[0], 503)
         self.assertLess(time.monotonic() - start, 3)  # default dispatch timeout is 30 s
+
+    def _with_lifecycle(self, store):
+        events = []
+        standby._LIFECYCLE = bridge_lifecycle.Lifecycle(store, events.append)
+        self.addCleanup(setattr, standby, "_LIFECYCLE", None)
+        return events
+
+    def test_a_dispatch_is_recorded_until_it_ends_without_its_prompt_after_acceptance(self):
+        store = _RecordingStore()
+        events = self._with_lifecycle(store)
+        sock = self._greeted()
+        pending = self._start_dispatch("a secret prompt")
+        _fulfil(sock, self._read_invoke(sock), dispatch_id="d-1")
+        self.assertEqual(self._finish_dispatch(pending)[0], 200)
+        self.assertTrue(standby._LIFECYCLE.drain())
+        # Write-ahead with the prompt, accepted without it, then gone.
+        self.assertEqual(store.writes, [("pending", True), ("accepted", False), ("drop", False)])
+        self.assertEqual([(e["kind"], e["surface"], e["payload"]["action"]) for e in events],
+                         [("note", "substrate", "dispatch"), ("note", "substrate", "complete")])
+        self.assertNotIn("a secret prompt", json.dumps(events))
+
+    def test_a_dispatch_the_caller_saw_refused_is_not_kept_for_replay(self):
+        store = _RecordingStore()
+        events = self._with_lifecycle(store)
+        sock = self._greeted()
+        pending = self._start_dispatch()
+        _send_invoke_result(sock, self._read_invoke(sock), {"error_code": "busy"}, status=429)
+        self.assertEqual(self._finish_dispatch(pending)[0], 429)
+        self.assertTrue(standby._LIFECYCLE.drain())
+        self.assertEqual(store.records, {})
+        self.assertEqual(events, [])
+
+    def test_a_retry_after_the_dispatch_ended_leaves_nothing_to_replay(self):
+        store = _RecordingStore()
+        events = self._with_lifecycle(store)
+        sock = self._greeted()
+        body = {"prompt": "once", "idempotency_key": "k-retry", "tool_surface": "kanbanos"}
+        for attempt, outcome in enumerate(({}, {"duplicate_suppressed": True})):
+            result = {}
+            thread = threading.Thread(
+                target=lambda: result.__setitem__("value", self._request("POST", "/bridge/dispatch", body)))
+            thread.start()
+            _send_invoke_result(sock, self._read_invoke(sock),
+                                {"outcome": "accepted", "dispatch_id": "d-r", **outcome})
+            thread.join(timeout=10)
+            self.assertIn(result["value"][0], (200, 202), attempt)
+            if not attempt:
+                _send_event(sock, "d-r", 1, "job.stage", {"status": "COMPLETED"})
+                self._sync(sock)
+        self.assertTrue(standby._LIFECYCLE.drain())
+        self.assertEqual(store.records, {})
+        self.assertEqual([e["payload"]["action"] for e in events], ["dispatch", "complete"])
+
+    def test_after_a_restart_handoffs_return_and_unsent_dispatches_are_sent_with_their_key(self):
+        store = _RecordingStore([
+            {"v": 1, "state": "accepted", "key": "k-old", "correlation_id": "c-old", "dispatch_id": "d-old",
+             "tool_surface": "kanbanos", "claimed": False, "arguments": {"prompt": "resume me", "tier": "ember"}},
+            {"v": 1, "state": "pending", "key": "k-unsent", "correlation_id": "c-unsent",
+             "arguments": {"prompt": "never sent", "tier": "ember", "reason": ""}},
+        ])
+        events = self._with_lifecycle(store)
+        standby._restore_dispatches(standby._LIFECYCLE)
+        status, payload = self._request("GET", "/bridge/driver/pending")
+        self.assertEqual([(h["dispatch_id"], h["prompt"]) for h in payload["handoffs"]], [("d-old", "resume me")])
+        sock = self._greeted()
+        invoke = self._read_invoke(sock)
+        self.assertEqual((invoke["body"]["idempotency_key"], invoke["body"]["arguments"]["prompt"]),
+                         ("k-unsent", "never sent"))
+        _fulfil(sock, invoke, dispatch_id="d-new")
+        _send_event(sock, "d-old", 1, "job.stage", {"status": "COMPLETED"})
+        self._sync(sock)
+        deadline = time.monotonic() + 5
+        while store.records and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(standby._LIFECYCLE.drain())
+        self.assertEqual(store.records, {})
+        self.assertEqual(sorted((e["payload"]["dispatch_id"], e["payload"]["action"]) for e in events),
+                         [("d-new", "complete"), ("d-new", "dispatch"), ("d-old", "complete")])
 
 
 if __name__ == "__main__":
