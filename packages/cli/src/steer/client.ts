@@ -547,18 +547,24 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		flush();
 		const plainBody = jsonObject(text);
 		const candidates = plainBody === undefined ? sseCandidates : [...sseCandidates, plainBody];
-		// Prefer the envelope echoing our id (numeric 1 or string "1"); otherwise a sole response-shaped
-		// candidate (result/error, no method) is the only reply this stream can be. A candidate carrying a
-		// `method` is a server-to-client request (e.g. ping), never our reply, even when it echoes id 1 or
-		// bears a result-shaped sibling: only a response-shaped candidate may be selected by id.
+		// Only the envelope echoing our id (numeric 1 or string "1") is our reply. A sole response-shaped
+		// candidate with any other (or no) id is a stray/interleaved frame, never our reply, so it is rejected
+		// below as no JSON-RPC reply. A candidate carrying a `method` is a server-to-client request (e.g. ping),
+		// never our reply, even when it echoes id 1 or bears a result-shaped sibling: only a response-shaped
+		// candidate may be selected by id.
 		const isResponse = (c: Rec): boolean => c.method === undefined && (isRec(c.result) || isRec(c.error));
-		const envelope = candidates.find((c) => (c.id === 1 || c.id === "1") && isResponse(c)) ?? (candidates.filter(isResponse).length === 1 ? candidates.find(isResponse) : undefined);
+		const envelope = candidates.find((c) => (c.id === 1 || c.id === "1") && isResponse(c));
 		if (envelope === undefined) {
 			if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
 			return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);
 		}
 		// Preserve a JSON-RPC error envelope even on 401/403; raw server text is never echoed (failure() plain()s it).
-		if (isRec(envelope.error)) return failure("refused", `${name} was refused: ${typeof envelope.error.message === "string" ? envelope.error.message : "the server returned a JSON-RPC error"}`, status);
+		// A 5xx is a server-error whatever shape the body has: the HTTP class decides, so the same 500 is never
+		// refused for one body shape and a server-error for another.
+		if (isRec(envelope.error)) {
+			if (status >= 500) return failure("server-error", `HTTP ${status}: the server could not complete the request`, status);
+			return failure("refused", `${name} was refused: ${typeof envelope.error.message === "string" ? envelope.error.message : "the server returned a JSON-RPC error"}`, status);
+		}
 		const result = isRec(envelope.result) ? envelope.result : {};
 		// structuredContent wins; else the first text block that parses as an object (not just content[0]).
 		let body: Rec | undefined = isRec(result.structuredContent) ? result.structuredContent : undefined;
@@ -570,8 +576,11 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 			}
 		}
 		const bodyError = typeof body?.error === "string" ? `${body.error}${typeof body.problem === "string" ? `: ${body.problem}` : ""}` : undefined;
+		// A 5xx is a server-error whatever the body claims (ok:true, an error body, or isError): classify by
+		// HTTP status first so one 500 cannot be refused for one body shape and a server-error for another.
+		if (status >= 500) return failure("server-error", `HTTP ${status}: the server could not complete the request`, status);
 		if (result.isError === true || (body !== undefined && body.ok !== true)) {
-			// A tool-level refusal is a refusal at any HTTP status (even 500): never mask it, never leak raw text.
+			// A tool-level refusal below 5xx is a refusal: never leak raw text.
 			return failure("refused", `${name} was refused: ${bodyError ?? "no detail"}`, status);
 		}
 		if (body?.ok === true) {

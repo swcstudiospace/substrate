@@ -1709,7 +1709,31 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(s.out).toEqual([]);
 	});
 
-	test("string id, data: without space, structuredContent and later content blocks are accepted; 401 RPC errors and 500 refusals are preserved without leaking raw text", async () => {
+	test("a sole response with an unrelated, string-other or missing id is not taken for the tools/call reply", async () => {
+		for (const id of [2, "2", "other", undefined] as const) {
+			const r = rig(); retain(r);
+			const envelope: Record<string, unknown> = { jsonrpc: "2.0", result: { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] } };
+			if (id !== undefined) envelope.id = id;
+			r.reply = () => json(envelope);
+			expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
+			expect(r.out).toEqual([]);
+		}
+	});
+
+	test("every 500 body shape is a server-error (exit 1), while a sub-5xx tool refusal stays exit 3", async () => {
+		const shapes: Array<[Response, number]> = [
+			[new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "steering-messaging.not-found" }) }] } }), { status: 500 }), EXIT_FAILED],
+			[json({ jsonrpc: "2.0", id: 1, error: { message: "rpc-boom" } }, 500), EXIT_FAILED],
+			[new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "steering-messaging.not-found" }) }] } }), { status: 400 }), EXIT_REFUSED],
+		];
+		for (const [reply, exit] of shapes) {
+			const r = rig(); retain(r); r.reply = () => reply.clone();
+			expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(exit);
+			expect(r.out).toEqual([]);
+		}
+	});
+
+	test("string id, data: without space, structuredContent and later content blocks are accepted; 401 RPC errors are preserved without leaking raw text", async () => {
 		const r = rig(); retain(r);
 		r.reply = () => new Response(`data:${JSON.stringify({ jsonrpc: "2.0", id: "1", result: { content: [{ type: "text", text: "hi" }, { type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] } })}\n\n`);
 		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "  padded  ")).toBe(EXIT_DONE);
@@ -1723,7 +1747,8 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(text(t.err)).toContain("rpc-denied");
 		const u = rig(); retain(u);
 		u.reply = () => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: "raw\nleak\u001b[2J" }] } }), { status: 500 });
-		expect(await steer(u, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(await steer(u, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		expect(text(u.err)).toContain("HTTP 500: the server could not complete the request");
 		expect(text(u.err)).not.toContain("leak"); expect(text(u.err)).not.toContain("\u001b");
 		const v = rig(); retain(v);
 		v.reply = () => json({ jsonrpc: "2.0", id: 1, error: { message: `bad\u001b[2J\u009b31m${"x".repeat(500)}` } }, 401);
