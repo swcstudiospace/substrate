@@ -39,6 +39,7 @@ import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/
 import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { alertRoute, viewRoute } from "./superset/routes.ts";
+import { withProvenanceExport } from "./recall-provenance-export.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { auditMode } from "@substrate/audit";
 import { MAX_NEARDUP_ITEMS, MAX_NEARDUP_TEXT_CHARS } from "@substrate/corpus";
@@ -1684,7 +1685,8 @@ export function createHttpServer(
 				sendJson(res, memoryScope.status, memoryScope.body);
 				return;
 			}
-			sendJson(res, 200, await substrate.recallMemories(fields, surface, repo));
+			const exportProvenance = "export_provenance" in parsed && parsed.export_provenance === true;
+			sendJson(res, 200, withProvenanceExport(await substrate.recallMemories(fields, surface, repo), exportProvenance));
 			return;
 		}
 
