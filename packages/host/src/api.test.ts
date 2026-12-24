@@ -67,6 +67,10 @@ function fakeService() {
 			calls.push(`terminate ${gid}/${nid}`);
 			return tasks.has(`${gid}/${nid}`);
 		},
+		repropose: async (gid, nid) => {
+			const found = tasks.get(`${gid}/${nid}`);
+			return found ? { status: 202, body: found } : { status: 404, body: { error: "no task" } };
+		},
 		kill: async (gid, nid) => {
 			calls.push(`kill ${gid}/${nid}`);
 			return tasks.has(`${gid}/${nid}`);
@@ -165,6 +169,11 @@ describe("substrate-host API", () => {
 		expect((await post(`/tasks/${GID}/n9/terminate`)).status).toBe(404);
 		expect(fake.calls).toContain(`terminate ${GID}/${NID}`);
 		expect(fake.calls).toContain(`kill ${GID}/${NID}`);
+	});
+
+	test("repropose passes the service's status through", async () => {
+		expect((await post(`/tasks/${GID}/${NID}/repropose`)).status).toBe(202);
+		expect((await post(`/tasks/${GID}/n9/repropose`)).status).toBe(404);
 	});
 
 	test("unknown routes are 404", async () => {
