@@ -135,10 +135,6 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 					sendJson(res, 400, { error: "invalid graph_id or node_id in path" });
 					return;
 				}
-				if (verb && req.method !== "POST") {
-					sendJson(res, 404, { error: `no route for ${req.method} ${url.pathname}` });
-					return;
-				}
 				if (!verb && req.method === "GET") {
 					const status = await service.status(gid, nid);
 					if (!status) sendJson(res, 404, { error: `no task ${gid}/${nid}` });

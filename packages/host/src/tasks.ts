@@ -62,7 +62,7 @@ export type SeededFile = { path: string; sha256: string; bytes: number };
 export type TaskPhase = "proposed" | "active" | "gated" | "held" | "landed";
 
 /** A phase edge not yet accepted by the event ledger. */
-export type PendingTransition = { seq: number; from: TaskPhase; to: TaskPhase; at: string; reason: string; receipt?: string };
+export type PendingTransition = { seq: number; from: TaskPhase; to: TaskPhase; at: string; reason: string };
 
 /** An earlier attempt of the same node, kept when a held task is reproposed. */
 export type ArchivedAttempt = Pick<
@@ -695,12 +695,10 @@ export class TaskService {
 	 * The single release path (D32-03): every terminal state funnels here, and the record's
 	 * `released` flag makes a second call a no-op. Never throws — a refused transport is logged.
 	 */
-	async releaseOnce(graphId: string, nodeId: string, attempt?: number): Promise<void> {
+	async releaseOnce(graphId: string, nodeId: string): Promise<void> {
 		const key = `${graphId}/${nodeId}`;
 		const record = this.deps.store.get(graphId, nodeId);
-		// An attempt-scoped release from a superseded turn must not touch the new attempt.
-		if (attempt !== undefined && (record?.attempt ?? 1) !== attempt) return;
-		if (record?.released && attempt === undefined) return;
+		if (record?.released) return;
 		await this.deps.substrate
 			.graphRelease(graphId, nodeId, HOST_SURFACE, record?.session_id ?? nodeId)
 			.catch((cause: unknown) => this.log(`[substrate-host] release ${key} failed: ${String(cause)}`));
@@ -826,15 +824,11 @@ export class TaskService {
 			return { completed: false, reason: String(cause) };
 		}
 		if (!reply.completed) return { completed: false, reason: reply.reason ?? "refused" };
-		// Landing needs the graph node itself completed (the same gate the settle paths enforce);
-		// a completed reply whose node still reads uncompleted lands nothing.
-		const evidence = (await this.completionEvidence(graphId, nodeId)) ?? (reply.node?.state === "completed" ? "graph_complete" : null);
-		if (!evidence) return { completed: false, reason: "graph_complete without a completed graph node" };
 		this.clearHeartbeat(graphId, nodeId);
 		this.update(graphId, nodeId, (r) => {
 			r.turn_in_flight = false;
 			r.released = true;
-			r.landed_evidence = evidence;
+			r.landed_evidence = "graph_complete";
 			r.hold_reason = null;
 			if (r.last_stop_reason === null) r.last_stop_reason = "end_turn";
 			r.exit_code = r.last_error ? 1 : 0;
@@ -875,13 +869,8 @@ export class TaskService {
 				});
 				return { status: 409, body: { error: "the graph node is already completed; the task has landed" } };
 			}
-			// Re-read after the evidence await: a concurrent terminate/kill/repropose may have moved it.
-			const fresh = this.deps.store.get(graphId, nodeId);
-			if (!fresh || fresh.phase !== "held" || (fresh.attempt ?? 1) !== (record.attempt ?? 1)) {
-				return { status: 409, body: { error: `task is ${fresh?.phase ?? "gone"}; only a held task can be reproposed` } };
-			}
-			const req = { graph_id: graphId, node_id: nodeId, identifier: fresh.identifier, repo: fresh.repo, worktree: worktreeFor(graphId) };
-			return await this.launch(req, fresh);
+			const req = { graph_id: graphId, node_id: nodeId, identifier: record.identifier, repo: record.repo, worktree: worktreeFor(graphId) };
+			return await this.launch(req, record);
 		} finally {
 			this.reproposing.delete(key);
 		}
@@ -905,10 +894,7 @@ export class TaskService {
 		// record is saved is released directly.
 		let saved = false;
 		const abandonClaim = async (): Promise<void> => {
-			// Saved (the new record reads released:false) and unsaved-fresh go through releaseOnce scoped
-			// to this attempt, so a stale released flag can never skip releasing the new claim; only an
-			// unsaved repropose (the held record still reads released:true) releases directly.
-			if (!previous || saved) return this.releaseOnce(gid, nid, attempt);
+			if (!previous || saved) return this.releaseOnce(gid, nid);
 			await this.deps.substrate
 				.graphRelease(gid, nid, HOST_SURFACE, nid)
 				.catch((cause: unknown) => this.log(`[substrate-host] release ${gid}/${nid} failed: ${String(cause)}`));
@@ -958,12 +944,6 @@ export class TaskService {
 			}
 
 			if (previous) {
-				// Let any still-settling prior turn finish folding in before its record is replaced, and
-				// re-check it is still the held attempt being reproposed (not terminated/killed meanwhile).
-				const prior = this.turns.get(`${gid}/${nid}`);
-				if (prior) await prior.catch(() => undefined);
-				const current = this.deps.store.get(gid, nid);
-				if (!current || current.phase !== "held" || (current.attempt ?? 1) !== (previous.attempt ?? 1)) throw new Error("task is no longer held; repropose aborted before prompting");
 				// The held attempt's session may still be loaded or prompting; both calls are best effort.
 				await handle.sessions.cancelPrompt({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} cancel: ${String(cause)}`));
 				await handle.sessions.unload({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} unload: ${String(cause)}`));
@@ -1056,7 +1036,7 @@ export class TaskService {
 				const evidence = await this.completionEvidence(gid, nid);
 				if (superseded()) return;
 				this.clearHeartbeat(gid, nid);
-				this.updateIfAttempt(gid, nid, attempt, (r) => {
+				this.update(gid, nid, (r) => {
 					r.turn_in_flight = false;
 					r.last_stop_reason = result.stopReason;
 					r.exit_code = pollCode(r);
@@ -1066,7 +1046,7 @@ export class TaskService {
 					}
 				});
 				this.log(`[substrate-host] turn ended ${key} stop=${result.stopReason}`);
-				await this.releaseOnce(gid, nid, attempt);
+				await this.releaseOnce(gid, nid);
 				await this.backstopSync(gid, nid);
 			})
 			.catch(async (cause: unknown) => {
@@ -1079,7 +1059,7 @@ export class TaskService {
 				}
 				const evidence = await this.completionEvidence(gid, nid);
 				if (superseded()) return;
-				this.updateIfAttempt(gid, nid, attempt, (r) => {
+				this.update(gid, nid, (r) => {
 					r.turn_in_flight = false;
 					r.last_error = String(cause);
 					r.exit_code = 1;
@@ -1087,7 +1067,7 @@ export class TaskService {
 					r.hold_reason ??= r.landed_evidence ? null : `prompt failed: ${String(cause)}`;
 				});
 				this.log(`[substrate-host] prompt failed ${key}: ${String(cause)}`);
-				await this.releaseOnce(gid, nid, attempt);
+				await this.releaseOnce(gid, nid);
 				await this.backstopSync(gid, nid);
 			})
 			.finally(() => {
@@ -1161,14 +1141,10 @@ export class TaskService {
 			// Released mid-turn (terminate, then a restart before the turn settled): no prompt will ever report it.
 			if (record.turn_in_flight && record.released && record.exit_code === null) {
 				this.holdFailed(gid, nid, "released while the turn was in flight");
-				await this.releaseOnce(gid, nid);
 			}
 		}
 		for (const interrupted of interruptedTasks(this.deps.store.list())) {
 			const { graph_id: gid, node_id: nid } = interrupted;
-			// Re-read: the pre-loop may have just held this record (live-reference stores alias the snapshot).
-			const fresh = this.deps.store.get(gid, nid);
-			if (!fresh?.turn_in_flight || fresh.released || fresh.exit_code !== null) continue;
 			const key = `${gid}/${nid}`;
 			if (interrupted.resumes >= MAX_RESUMES) {
 				this.holdFailed(gid, nid, `resume limit reached (${MAX_RESUMES})`);
@@ -1249,17 +1225,11 @@ export class TaskService {
 	/** The one writer of `phase`: queue the edge, save both in one write, then send. */
 	private persist(record: TaskRecord): void {
 		const from = record.phase ?? "proposed";
-		let to = phaseOf(record);
-		// A terminal record that reached held without an explicit reason (an update() caller that
-		// only cleared turn_in_flight) gets one stamped here, so held never rests on phaseOf alone.
-		if (to === "held" && !record.hold_reason) record.hold_reason = record.last_error ?? "turn ended without recorded completion evidence";
+		const to = phaseOf(record);
 		if (from !== to) {
-			// Only an active node can land: walk through active explicitly, advancing phase between edges.
-			if (to === "landed" && from !== "active") {
-				this.queueTransition(record, from, "active", "completed");
-				record.phase = "active";
-			}
-			this.queueTransition(record, record.phase ?? from, to, record.hold_reason ?? record.landed_evidence ?? to);
+			// Only an active node can land.
+			if (to === "landed" && from !== "active") this.queueTransition(record, from, "active", "completed");
+			this.queueTransition(record, to === "landed" ? "active" : from, to, record.hold_reason ?? record.landed_evidence ?? to);
 			record.phase = to;
 		}
 		this.deps.store.save(record);
@@ -1285,22 +1255,8 @@ export class TaskService {
 			const base = { kind: "note", graph_id: graphId, node_id: nodeId, session_id: nodeId };
 			const evidence: string[] = [];
 			if (item.to === "landed") {
-				// A landing cites a stored event of this graph. The receipt id is persisted on the queued
-				// item before the transition emit, and the receipt emit carries an idempotency key, so a
-				// crash/restart reuses the same receipt instead of minting duplicates.
-				let receipt = item.receipt;
-				if (!receipt) {
-					receipt = await this.emit({
-						...base,
-						summary: `host task ${nodeId} completed`,
-						payload: { action: "host.task.landed", evidence: item.reason, idempotency_key: `host:${sha256(`${graphId}/${nodeId}`).slice(0, 32)}:receipt:${item.seq}` },
-					});
-					const withReceipt = this.deps.store.get(graphId, nodeId);
-					if (withReceipt) {
-						for (const pending of withReceipt.outbox ?? []) if (pending.seq === item.seq) pending.receipt = receipt;
-						this.deps.store.save(withReceipt);
-					}
-				}
+				// A landing cites a stored event of this graph.
+				const receipt = await this.emit({ ...base, summary: `host task ${nodeId} completed`, payload: { action: "host.task.landed", evidence: item.reason } });
 				evidence.push(`event:${receipt}`);
 			}
 			await this.emit({
@@ -1341,15 +1297,6 @@ export class TaskService {
 	update(graphId: string, nodeId: string, change: (record: TaskRecord) => void): TaskRecord | null {
 		const record = this.deps.store.get(graphId, nodeId);
 		if (!record) return null;
-		change(record);
-		this.persist(record);
-		return record;
-	}
-
-	/** update() that refuses after the attempt was replaced, so a late settle never writes into the new attempt. */
-	private updateIfAttempt(graphId: string, nodeId: string, attempt: number, change: (record: TaskRecord) => void): TaskRecord | null {
-		const record = this.deps.store.get(graphId, nodeId);
-		if (!record || (record.attempt ?? 1) !== attempt) return null;
 		change(record);
 		this.persist(record);
 		return record;
