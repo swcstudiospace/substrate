@@ -282,7 +282,7 @@ def test_host_refused_becomes_one_once_only_comment_without_a_session_or_give_up
     posted = linear.named("comment")
     assert len(posted) == 1 and posted[0][2] == f"{COMMENT_PREFIX} [host-refused] {MARKERS['host-refused']}"
     assert "already claimed" not in posted[0][2]  # the host's text stays in the journal
-    assert registry.active_issue_ids() == set() and registry.given_up == set()
+    assert registry.active_issue_ids() == set() and registry.held == {}
     assert len(refusing.calls) == 2 and decisions[0].action == "launch"
     assert any("[host-refused]" in line and "already claimed" in line for line in lines)
 
@@ -294,7 +294,7 @@ def test_host_unreachable_marker_is_retried_next_tick(env_file):
     run_tick(linear, mcp, env_file=env_file, registry=registry, launch_fn=down)
     posted = linear.named("comment")
     assert len(posted) == 1 and "[host-unreachable]" in posted[0][2] and "retry" in posted[0][2]
-    assert len(down.calls) == 2 and registry.given_up == set()
+    assert len(down.calls) == 2 and registry.held == {}
 
 
 def test_make_launch_fn_composes_checkout_ensure_launch_in_order():
@@ -379,7 +379,7 @@ def test_invalid_node_id_comments_once_creates_no_worktree_and_is_not_retried(en
     assert ensured == []
     posted = linear.named("comment")
     assert len(posted) == 1 and posted[0][2].startswith(f"{COMMENT_PREFIX} [invalid-ids]")
-    assert registry.given_up == {"i-1"} and registry.active_issue_ids() == set()
+    assert set(registry.held) == {"i-1"} and registry.active_issue_ids() == set()
     assert mcp.calls == ["i-1"]  # the second tick never resolved it again
     assert [d.action for d in decisions] == ["skip"]
     assert any("[invalid-ids]" in line for line in lines)
@@ -444,13 +444,13 @@ def test_prelaunch_comment_read_failure_launches_nothing_and_next_tick_decides_a
 
 
 def test_decide_skips_an_issue_the_registry_gave_up_on():
-    decision = decide(cand(), found=FOUND, active_issue_ids=set(), capacity_left=2, given_up={"i-1"})
-    assert decision.action == "skip" and "gave up" in decision.reason
+    decision = decide(cand(), found=FOUND, active_issue_ids=set(), capacity_left=2, held={"i-1"})
+    assert decision.action == "skip" and "resume" in decision.reason
 
 
 def test_given_up_issue_is_not_resolved_or_launched(env_file):
     registry = SessionRegistry()
-    registry.given_up.add("i-1")
+    registry.hold("i-1", identifier="SWC-1", graph_id=GID, node_id="n1", reason="claim-timeout")
     linear, mcp = FakeLinear([cand()]), FakeMcp()
     decisions, _, _, launch_fn = run_tick(linear, mcp, env_file=env_file, registry=registry)
     assert [d.action for d in decisions] == ["skip"]

@@ -2,8 +2,9 @@
 
 A dispatched Hermes session either lands its claim or ends without one. A session that ends
 without a claim — its process exits first, or CLAIM_TIMEOUT_SECONDS pass — gets one Linear
-comment, loses its ``dispatch:<surface>`` label and joins ``given_up``, which tick never
-relaunches while the dispatcher runs.
+comment, loses its ``dispatch:<surface>`` label and its issue is held: tick never launches a held
+issue, across restarts, until an operator resumes it (``substrate_dispatcher resume <issue>``).
+A Hermes session that a dispatcher restart cut off before its node landed is held the same way.
 
 Landed-claim evidence is any of: the node's ``claimed_by`` is the session's surface; the node
 reached a LANDED_STATES state it did not have at launch; or a 02-01 Mirror.claim comment
@@ -41,7 +42,14 @@ READOPT_UNREACHABLE_LIMIT = 60
 # The 15-minute claim timeout: a younger record's 404 means the host may still be opening the task.
 PENDING_GRACE_S = 900
 VM_SURFACE = "claude-code"
+# Launch records of every surface; the name predates the Hermes records.
 VM_TASKS_FILE = "vm_tasks.json"
+HELD_FILE = "held.json"
+# The pre-hold list of issue ids, read while held.json does not exist yet.
+LEGACY_GIVEN_UP_FILE = "given_up.json"
+RESUME_DIR = "resume"
+# A Linear identifier or issue id, safe as a resume request file name.
+RESUME_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 VM_RECORD_TEXT_FIELDS = (
     "issue_id", "identifier", "graph_id", "node_id", "surface", "dispatch_label_id", "repo",
 )
@@ -146,19 +154,24 @@ def _valid_vm_record(record: object) -> bool:
     claim_session = record.get("claim_session")
     if claim_session is not None and not isinstance(claim_session, str):
         return False
+    if not isinstance(record.get("launch_state"), (str, type(None))):
+        return False
     prior = record.get("prior_claim_sessions", [])
     return isinstance(prior, list) and all(isinstance(sid, str) for sid in prior)
 
 
 def _vm_record(
     *, issue_id: str, identifier: str, graph_id: str, node_id: str, dispatch_label_id: str,
-    repo: str, started_at: float, prior_claim_sessions: frozenset[str],
+    surface: str, repo: str, started_at: float, launch_state: str | None,
+    prior_claim_sessions: frozenset[str],
 ) -> dict:
-    """The persisted VM task record: ids, the start time and prior claim session ids only."""
+    """The persisted launch record: ids, the start time, the node state at launch and prior claim
+    session ids only."""
     return {
         "issue_id": issue_id, "identifier": identifier, "graph_id": graph_id, "node_id": node_id,
-        "surface": VM_SURFACE, "dispatch_label_id": dispatch_label_id, "started_at": started_at,
-        "repo": repo, "prior_claim_sessions": sorted(prior_claim_sessions),
+        "surface": surface, "dispatch_label_id": dispatch_label_id, "started_at": started_at,
+        "repo": repo, "launch_state": launch_state,
+        "prior_claim_sessions": sorted(prior_claim_sessions),
     }
 
 
@@ -182,16 +195,59 @@ def _write_private_json(path: Path, payload: object) -> None:
         raise
 
 
+def read_held(state_dir: Path, log: Log) -> dict[str, dict]:
+    """The persisted held records by Linear issue id; the legacy given-up list while none exist."""
+    for name in (HELD_FILE, LEGACY_GIVEN_UP_FILE):
+        try:
+            raw = (state_dir / name).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            log(f"{name} unreadable ({type(exc).__name__}); held issues may be relaunched")
+            return {}
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if name == HELD_FILE and isinstance(data, dict) and all(isinstance(r, dict) for r in data.values()):
+            return data
+        if name == LEGACY_GIVEN_UP_FILE and isinstance(data, list):
+            return {
+                issue_id: {"identifier": "", "graph_id": "", "node_id": "", "reason": "given-up", "origin": "active"}
+                for issue_id in data
+                if isinstance(issue_id, str)
+            }
+        log(f"{name} corrupt; starting with no held issues")
+        return {}
+    return {}
+
+
+def find_held(held: dict[str, dict], ref: str) -> str | None:
+    """The issue id of the held record named by issue id or Linear identifier."""
+    if ref in held:
+        return ref
+    return next((issue_id for issue_id, record in held.items() if record.get("identifier") == ref), None)
+
+
+def request_resume(state_dir: Path, ref: str) -> None:
+    """Ask the dispatcher loop, which owns the held records, to resume one issue on its next pass."""
+    if not RESUME_REF_RE.fullmatch(ref):
+        raise ValueError(f"invalid issue reference {ref!r}")
+    requests = state_dir / RESUME_DIR
+    requests.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (requests / ref).touch(mode=0o600)
+
 
 class SessionRegistry:
     """Dispatched sessions by Linear issue id: at most ``max_sessions``, one per issue (D-14).
 
     A terminated session keeps its slot until its process has exited or been killed.
-    The given-up set survives a restart (D24-05, DISP-06): with ``state_dir`` the
-    registry loads ``given_up.json`` (0600, atomic replace) at construction and saves
-    on every give-up, so a new process never relaunches a given-up issue. VM tasks
-    (claude-code) are recorded in ``vm_tasks.json`` the same way until their session
-    leaves, and ``readopt`` re-adopts the ones substrate-host still holds (D43-A).
+    Held issues survive a restart (D24-05, DISP-06): with ``state_dir`` the registry
+    loads ``held.json`` (0600, atomic replace) at construction and saves on every
+    change, so a new process never relaunches a held issue. Every launch is recorded
+    in ``vm_tasks.json`` the same way until its session leaves: ``readopt`` re-adopts
+    the VM tasks substrate-host still holds (D43-A), and ``hold_orphans`` holds the
+    Hermes sessions that ended with the previous process.
     """
 
     def __init__(
@@ -200,58 +256,27 @@ class SessionRegistry:
     ) -> None:
         self.max_sessions = max_sessions
         self._sessions: dict[str, Session] = {}
-        self.given_up: set[str] = set()
-        self.pending_label_removal: dict[str, str] = {}
+        self.held: dict[str, dict] = {}
         self._log: Log = log or (lambda line: print(f"[substrate-dispatcher] {line}", file=sys.stderr))
         self._host = host
         self._vm_tasks: dict[str, dict] = {}
         self._vm_failures: dict[str, int] = {}
-        self._given_up_path = Path(state_dir) / "given_up.json" if state_dir is not None else None
-        self._vm_tasks_path = Path(state_dir) / VM_TASKS_FILE if state_dir is not None else None
-        if self._given_up_path is not None:
-            self._load_given_up()
+        self._state_dir = Path(state_dir) if state_dir is not None else None
+        self._vm_tasks_path = self._state_dir / VM_TASKS_FILE if self._state_dir is not None else None
+        if self._state_dir is not None:
+            self.held = read_held(self._state_dir, self._log)
         if self._vm_tasks_path is not None:
             self._load_vm_tasks()
 
-    def _load_given_up(self) -> None:
-        """Re-read the persisted given-up set before the first tick (D24-05)."""
-        assert self._given_up_path is not None
-        try:
-            raw = self._given_up_path.read_text(encoding="utf-8")
-        except FileNotFoundError:
+    def _save_held(self) -> None:
+        """Atomically persist the held records (0600); the legacy list goes once they are on disk."""
+        if self._state_dir is None:
             return
+        try:
+            _write_private_json(self._state_dir / HELD_FILE, self.held)
+            (self._state_dir / LEGACY_GIVEN_UP_FILE).unlink(missing_ok=True)
         except OSError as exc:
-            self._log(f"given_up.json unreadable ({type(exc).__name__}); restart protection may relaunch")
-            return
-        try:
-            ids = json.loads(raw)
-        except ValueError:
-            self._log("given_up.json corrupt; starting with an empty given-up set")
-            return
-        if isinstance(ids, list):
-            self.given_up.update(i for i in ids if isinstance(i, str))
-        else:
-            self._log("given_up.json corrupt; starting with an empty given-up set")
-
-    def _save_given_up(self) -> None:
-        """Atomically persist the given-up set (0600); a crash between add and fsync may relaunch once."""
-        assert self._given_up_path is not None
-        tmp = self._given_up_path.with_suffix(".json.tmp")
-        try:
-            self._given_up_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(sorted(self.given_up), fh)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, self._given_up_path)
-        except OSError as exc:
-            self._log(f"given_up.json save failed ({type(exc).__name__}); restart protection may relaunch")
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            self._log(f"held.json save failed ({type(exc).__name__}); restart protection may relaunch")
 
     def _load_vm_tasks(self) -> None:
         """Re-read the persisted VM task records before the first tick (D43-A); corrupt starts empty."""
@@ -281,16 +306,101 @@ class SessionRegistry:
         except OSError as exc:
             self._log(f"vm_tasks.json save failed ({type(exc).__name__}); restart re-adoption may be stale")
 
-    def give_up(self, issue_id: str) -> None:
-        """Record a give-up and persist it when a state dir is configured.
+    def hold(
+        self, issue_id: str, *, identifier: str, graph_id: str, node_id: str, reason: str,
+        mcp: Any = None, origin: str = "active", label_id: str | None = None,
+    ) -> None:
+        """Hold an issue until an operator resumes it, and record the hold on its node.
 
-        The VM task record goes first, so a crash between the two saves can only leave an issue
-        given up without its VM task record.
+        The hold is saved before the launch record goes, so a crash between the two saves leaves
+        a held issue, never a forgotten one. ``label_id`` is a dispatch label still to be removed.
         """
+        record = {
+            "identifier": identifier, "graph_id": graph_id, "node_id": node_id,
+            "reason": reason, "origin": origin, "held_at": time.time(),
+        }
+        if label_id is not None:
+            record["label_pending"] = label_id
+        self.held[issue_id] = record
+        self._save_held()
         self._forget_vm_task(issue_id)
-        self.given_up.add(issue_id)
-        if self._given_up_path is not None:
-            self._save_given_up()
+        if mcp is not None:
+            dispatch.emit_transition(
+                mcp, graph_id=graph_id, node_id=node_id, identifier=identifier,
+                held=True, reason=reason, log=self._log,
+            )
+
+    def name_held(self, issue_id: str, identifier: str) -> None:
+        """Fill in the identifier a legacy held record lacks, so it can be resumed by name."""
+        record = self.held.get(issue_id)
+        if record is not None and not record.get("identifier"):
+            record["identifier"] = identifier
+            self._save_held()
+
+    @property
+    def pending_label_removal(self) -> dict[str, str]:
+        """Held issues whose dispatch label is still to be removed: issue id to label id."""
+        return {i: r["label_pending"] for i, r in self.held.items() if r.get("label_pending")}
+
+    def apply_resumes(self, *, mcp: Any) -> None:
+        """Release the holds an operator asked to resume; call before each tick.
+
+        A request for an issue whose terminated session has not exited yet waits for it.
+        """
+        if self._state_dir is None:
+            return
+        for request in sorted((self._state_dir / RESUME_DIR).glob("*")):
+            issue_id = find_held(self.held, request.name)
+            if issue_id in self._sessions:
+                continue
+            if issue_id is None:
+                self._log(f"resume {request.name}: not held; request dropped")
+            else:
+                record = self.held.pop(issue_id)
+                self._save_held()
+                self._log(f"resume {request.name}: hold ({record.get('reason')}) released")
+                dispatch.emit_transition(
+                    mcp, graph_id=record.get("graph_id", ""), node_id=record.get("node_id", ""),
+                    identifier=record.get("identifier", ""), held=False,
+                    reason=record.get("reason", ""), log=self._log,
+                )
+            request.unlink(missing_ok=True)
+
+    def hold_orphans(self, *, mcp: Any, linear: Any, log: Log) -> None:
+        """Resolve Hermes launch records that have no session: the process that ran them is gone.
+
+        A node that reached a landed state since launch drops its record; any other is held
+        (``host-restart``). Unread evidence keeps the record, and so the slot, for a later pass.
+        """
+        for record in list(self._vm_tasks.values()):
+            issue_id, identifier = record["issue_id"], record["identifier"]
+            if record["surface"] == VM_SURFACE or issue_id in self._sessions:
+                continue
+            if issue_id in self.held:
+                self._forget_vm_task(issue_id)
+                continue
+            try:
+                node = _node(mcp.graph_get(record["graph_id"]), record["node_id"])
+                landed = node.get("state") in LANDED_STATES and record.get("launch_state") not in LANDED_STATES
+                bodies = [] if landed else linear.comment_bodies(issue_id)
+            except Exception as exc:  # noqa: BLE001 — decided again next pass
+                log(f"{identifier}: restart decision deferred: {type(exc).__name__}: {exc}")
+                continue
+            if landed:
+                log(f"{identifier}: node landed ({node['state']}) although its session ended with the dispatcher")
+                self._forget_vm_task(issue_id)
+                continue
+            log(f"{identifier}: hermes session ended with the previous dispatcher; holding")
+            self._comment_once(linear, issue_id, identifier, bodies, "host-restart", log)
+            self._hold_and_unlabel(
+                linear, mcp, issue_id=issue_id, identifier=identifier, graph_id=record["graph_id"],
+                node_id=record["node_id"], reason="host-restart",
+                label_id=record["dispatch_label_id"], log=log,
+            )
+            dispatch.emit_failed(
+                mcp, graph_id=record["graph_id"], node_id=record["node_id"],
+                identifier=identifier, reason="host-restart", log=log,
+            )
 
     def add(self, session: Session) -> None:
         if session.issue_id in self._sessions:
@@ -298,31 +408,29 @@ class SessionRegistry:
         if self._held_slots(except_issue=session.issue_id) >= self.max_sessions:
             raise ValueError(f"at capacity ({self.max_sessions} sessions)")
         self._sessions[session.issue_id] = session
-        if session.surface == VM_SURFACE:
-            self._remember_vm_task(session)
-
-    def _remember_vm_task(self, session: Session) -> None:
-        """Record an opened VM task so a restarted dispatcher can re-adopt it: ids and times only."""
         self._put_vm_record(_vm_record(
             issue_id=session.issue_id, identifier=session.identifier, graph_id=session.graph_id,
-            node_id=session.node_id, dispatch_label_id=session.dispatch_label_id, repo=session.repo,
-            started_at=session.started_at, prior_claim_sessions=session.prior_claim_sessions,
+            node_id=session.node_id, surface=session.surface,
+            dispatch_label_id=session.dispatch_label_id, repo=session.repo,
+            started_at=session.started_at, launch_state=session.launch_state,
+            prior_claim_sessions=session.prior_claim_sessions,
         ))
 
-    def note_vm_launch(
-        self, *, issue_id: str, identifier: str, graph_id: str, node_id: str,
-        dispatch_label_id: str, repo: str, prior_claim_sessions: frozenset[str],
+    def note_launch(
+        self, *, issue_id: str, identifier: str, graph_id: str, node_id: str, surface: str,
+        dispatch_label_id: str, repo: str, launch_state: str | None,
+        prior_claim_sessions: frozenset[str],
     ) -> None:
-        """Write a VM task's record before its launch call, so a dispatcher that dies inside the
-        launch re-adopts the task on its next start. ``started_at`` is provisional: add() replaces the
+        """Write a launch record before the launch call, so a dispatcher that dies inside the
+        launch still knows of it on its next start. ``started_at`` is provisional: add() replaces the
         record with the launch's own start time."""
         self._put_vm_record(_vm_record(
             issue_id=issue_id, identifier=identifier, graph_id=graph_id, node_id=node_id,
-            dispatch_label_id=dispatch_label_id, repo=repo, started_at=time.time(),
-            prior_claim_sessions=prior_claim_sessions,
+            surface=surface, dispatch_label_id=dispatch_label_id, repo=repo, started_at=time.time(),
+            launch_state=launch_state, prior_claim_sessions=prior_claim_sessions,
         ))
 
-    def forget_vm_launch(self, issue_id: str) -> None:
+    def forget_launch(self, issue_id: str) -> None:
         """A launch that raised drops its pending record."""
         self._forget_vm_task(issue_id)
 
@@ -332,9 +440,7 @@ class SessionRegistry:
             self._save_vm_tasks()
 
     def _remember_claim(self, session: Session) -> None:
-        """Persist a VM task's landed-claim evidence so a restarted dispatcher keeps it."""
-        if session.surface != VM_SURFACE:
-            return
+        """Persist the landed-claim evidence so a restarted dispatcher keeps it."""
         record = self._vm_tasks.get(_vm_key(session.graph_id, session.node_id))
         if record is None:
             return
@@ -344,7 +450,7 @@ class SessionRegistry:
             self._save_vm_tasks()
 
     def _drop_session(self, issue_id: str) -> None:
-        """A session leaves the registry; its VM task record leaves with it (D43-A)."""
+        """A session leaves the registry; its launch record leaves with it (D43-A)."""
         del self._sessions[issue_id]
         self._forget_vm_task(issue_id)
 
@@ -362,7 +468,7 @@ class SessionRegistry:
         return self._sessions.get(issue_id)
 
     def active_issue_ids(self) -> set[str]:
-        """Live sessions and pending VM tasks: a task awaiting re-adoption is never launched again."""
+        """Live sessions and pending records: a launch awaiting resolution is never repeated."""
         return set(self._sessions) | {record["issue_id"] for record in self._vm_tasks.values()}
 
     def active_graph_ids(self) -> set[str]:
@@ -404,7 +510,7 @@ class SessionRegistry:
         }
         for key, record in list(self._vm_tasks.items()):
             issue_id, graph_id, node_id = record["issue_id"], record["graph_id"], record["node_id"]
-            if key in live_keys or issue_id in self._sessions:
+            if record["surface"] != VM_SURFACE or key in live_keys or issue_id in self._sessions:
                 continue
             if len(self._sessions) >= self.max_sessions:
                 return
@@ -435,7 +541,6 @@ class SessionRegistry:
                 )
                 self._forget_vm_task(issue_id)
                 continue
-            # launch_state stays None: the node's state at launch was never recorded.
             self._sessions[issue_id] = Session(
                 issue_id=issue_id,
                 identifier=record["identifier"],
@@ -448,6 +553,7 @@ class SessionRegistry:
                 started_at=record["started_at"],
                 log_path=TASKS_DIR / f"{graph_id}--{node_id}.json",
                 repo=record["repo"],
+                launch_state=record.get("launch_state"),
                 claimed_at=record.get("claimed_at"),
                 claim_session=record.get("claim_session"),
                 prior_claim_sessions=frozenset(record.get("prior_claim_sessions", [])),
@@ -457,7 +563,7 @@ class SessionRegistry:
 
     def reap(self, now: float, *, mcp: Any, linear: Any, log: Log) -> None:
         """Retry failed label removals, then watch, time out, kill or remove every session."""
-        for issue_id, label_id in list(self.pending_label_removal.items()):
+        for issue_id, label_id in self.pending_label_removal.items():
             if self._remove_label(linear, issue_id, label_id, log):
                 log(f"{issue_id}: dispatch label removed on retry")
         for session in list(self._sessions.values()):
@@ -528,8 +634,10 @@ class SessionRegistry:
 
         if code is not None:
             log(f"{session.identifier}: hermes pid {session.pid} exited (code {code}) without a claim")
-            self._comment_once(linear, session, bodies, "exited-unclaimed", log, code=str(code))
-            self._give_up(linear, session, log)
+            self._comment_once(
+                linear, session.issue_id, session.identifier, bodies, "exited-unclaimed", log, code=str(code)
+            )
+            self._give_up(linear, mcp, session, "exited-unclaimed", log)
             dispatch.emit_failed(
                 mcp, graph_id=session.graph_id, node_id=session.node_id,
                 identifier=session.identifier, reason="exited-unclaimed", log=log,
@@ -538,8 +646,8 @@ class SessionRegistry:
             return
 
         log(f"{session.identifier}: no claim within {CLAIM_TIMEOUT_SECONDS} s; terminating pid {session.pid}")
-        self._comment_once(linear, session, bodies, "claim-timeout", log)
-        self._give_up(linear, session, log)
+        self._comment_once(linear, session.issue_id, session.identifier, bodies, "claim-timeout", log)
+        self._give_up(linear, mcp, session, "claim-timeout", log)
         dispatch.emit_failed(
             mcp, graph_id=session.graph_id, node_id=session.node_id,
             identifier=session.identifier, reason="claim-timeout", log=log,
@@ -562,27 +670,41 @@ class SessionRegistry:
         )
 
     def _comment_once(
-        self, linear: Any, session: Session, bodies: list[str], marker: str, log: Log, **fields: str
+        self, linear: Any, issue_id: str, identifier: str, bodies: list[str], marker: str, log: Log,
+        **fields: str,
     ) -> None:
         if any(dispatch.tag(marker) in body for body in bodies):
             return
         try:
-            linear.comment(session.issue_id, dispatch.comment_body(marker, **fields))
+            linear.comment(issue_id, dispatch.comment_body(marker, **fields))
         except Exception as exc:  # noqa: BLE001
-            log(f"{session.identifier}: {marker} comment failed: {type(exc).__name__}: {exc}")
+            log(f"{identifier}: {marker} comment failed: {type(exc).__name__}: {exc}")
 
-    def _give_up(self, linear: Any, session: Session, log: Log) -> None:
-        self.give_up(session.issue_id)
-        self._remove_label(linear, session.issue_id, session.dispatch_label_id, log)
+    def _give_up(self, linear: Any, mcp: Any, session: Session, reason: str, log: Log) -> None:
+        self._hold_and_unlabel(
+            linear, mcp, issue_id=session.issue_id, identifier=session.identifier,
+            graph_id=session.graph_id, node_id=session.node_id, reason=reason,
+            label_id=session.dispatch_label_id, log=log,
+        )
+
+    def _hold_and_unlabel(
+        self, linear: Any, mcp: Any, *, issue_id: str, identifier: str, graph_id: str, node_id: str,
+        reason: str, label_id: str, log: Log,
+    ) -> None:
+        self.hold(
+            issue_id, identifier=identifier, graph_id=graph_id, node_id=node_id, reason=reason,
+            label_id=label_id, mcp=mcp,
+        )
+        self._remove_label(linear, issue_id, label_id, log)
 
     def _remove_label(self, linear: Any, issue_id: str, label_id: str, log: Log) -> bool:
         try:
             linear.remove_label(issue_id, label_id)
         except Exception as exc:  # noqa: BLE001 — retried on every later reap
-            self.pending_label_removal[issue_id] = label_id
             log(f"{issue_id}: dispatch label removal failed, will retry: {type(exc).__name__}: {exc}")
             return False
-        self.pending_label_removal.pop(issue_id, None)
+        if self.held.get(issue_id, {}).pop("label_pending", None) is not None:
+            self._save_held()
         return True
 
 

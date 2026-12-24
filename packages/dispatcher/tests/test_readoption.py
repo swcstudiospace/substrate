@@ -257,17 +257,27 @@ def test_readoption_never_exceeds_max_sessions_and_the_rest_stay_recorded(tmp_pa
     assert roomy.get("i-3") is not None  # the record held back by the cap was still there
 
 
-def test_hermes_sessions_are_never_written_to_vm_tasks_json(tmp_path, env_file):
+def test_hermes_records_are_never_readopted_from_the_host(tmp_path, env_file):
     state, world, lines = tmp_path / "state", HostWorld(), []
     registry = registry_for(state, world, lines)
     linear, mcp = FakeLinear([cand()]), FakeMcp()
     run_tick(linear, mcp, env_file=env_file, registry=registry)
-    assert registry.get("i-1") is not None
-    assert not (state / "vm_tasks.json").exists()
 
     rebooted = registry_for(state, world, lines)
     rebooted.readopt()
-    assert rebooted.active_issue_ids() == set() and world.posts == 0
+    assert rebooted.get("i-1") is None and world.posts == 0
+    assert rebooted.active_issue_ids() == {"i-1"}  # pending hold_orphans, never relaunched
+
+
+def test_a_hermes_launch_that_raises_leaves_no_record(tmp_path, env_file):
+    state, world, lines = tmp_path / "state", HostWorld(), []
+    registry = registry_for(state, world, lines)
+
+    def broken(candidate, found):
+        raise OSError("no such binary")
+
+    run_tick(FakeLinear([cand()]), FakeMcp(), env_file=env_file, registry=registry, launch_fn=broken)
+    assert registry_for(state, world, lines).active_issue_ids() == set()
 
 
 def test_a_corrupt_vm_tasks_json_starts_empty_and_logs_once(tmp_path):
@@ -300,7 +310,7 @@ def test_a_give_up_removes_the_vm_task_record_so_a_restart_does_not_readopt_it(t
     started = first.get("i-1").started_at
 
     first.reap(started + 900.0, mcp=mcp, linear=linear, log=lines.append)  # claim timeout: give up
-    assert first.given_up == {"i-1"}
+    assert set(first.held) == {"i-1"}
     assert registry_for(state, world, lines).active_issue_ids() == set()
 
 
@@ -366,7 +376,7 @@ def test_a_restored_session_keeps_the_claim_evidence_it_recorded_before_the_rest
 
     reap_mcp, reap_linear = ReapMcp(default=dict(FOUND)), FakeLinear()
     second.reap(original.started_at + 20.0, mcp=reap_mcp, linear=reap_linear, log=lines.append)
-    assert second.get("i-1") is None and second.given_up == set()
+    assert second.get("i-1") is None and second.held == {}
     assert reap_linear.named("comment") == [] and reap_mcp.events == []
 
 

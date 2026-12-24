@@ -15,8 +15,15 @@ from substrate_dispatcher.dispatch import make_launch_fn
 from substrate_dispatcher.sessions import SessionRegistry
 from substrate_dispatcher.worktree import WorktreeRefused
 from test_dispatch import (  # noqa: F401 — env_file is a fixture
-    GID, FakeLinear, FakeMcp, cand, env_file, launched,
+    GID, FakeLinear, FakeMcp, cand, env_file, launched, session,
 )
+
+
+class GraphMcp(FakeMcp):
+    """FakeMcp with graph_get: node n1 is unstarted."""
+
+    def graph_get(self, graph_id: str) -> dict:
+        return {"graph_id": graph_id, "nodes": [{"node_id": "n1", "state": "unstarted"}]}
 
 
 class Recorder:
@@ -138,6 +145,39 @@ def test_worktree_refused_through_the_loop_comments_once(env_file):
     posted = linear.named("comment")
     assert len(posted) == 1 and "[low-disk]" in posted[0][2]
     assert registry.active_issue_ids() == set()
+
+
+@pytest.mark.parametrize("dry_run, held", [(False, {"i-1"}), (True, set())], ids=["real", "dry-run"])
+def test_only_a_real_loop_holds_the_sessions_a_restart_cut_off(tmp_path, env_file, dry_run, held):
+    SessionRegistry(state_dir=tmp_path).add(session())
+    registry = SessionRegistry(state_dir=tmp_path)
+    linear = FakeLinear()
+    cli.run_loop(
+        linear=linear, mcp=GraphMcp(), registry=registry, launch_fn=lambda *_: None,
+        env_file=env_file, environ={}, sleep=lambda s: None, iterations=1, dry_run=dry_run,
+        log=lambda _line: None,
+    )
+    assert set(registry.held) == held
+    assert bool(linear.named("comment")) is not dry_run
+
+
+def test_resume_files_a_request_the_loop_applies(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path)
+    SessionRegistry(state_dir=tmp_path).hold(
+        "i-1", identifier="SWC-1", graph_id=GID, node_id="n1", reason="claim-timeout"
+    )
+    assert cli.main(["resume", "SWC-1"]) == 0
+
+    registry = SessionRegistry(state_dir=tmp_path)
+    registry.apply_resumes(mcp=FakeMcp())
+    assert registry.held == {}
+
+
+def test_resume_of_an_issue_that_is_not_held_exits_1(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path)
+    assert cli.main(["resume", "SWC-404"]) == 1
+    assert "SWC-404 is not held" in capsys.readouterr().err
+    assert not (tmp_path / "resume").exists()
 
 
 @pytest.fixture

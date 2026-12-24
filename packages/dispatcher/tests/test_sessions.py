@@ -17,6 +17,7 @@ from substrate_dispatcher.sessions import (
     SessionRegistry,
     claim_comment_sessions,
     landed_claim,
+    request_resume,
 )
 from test_dispatch import (  # noqa: F401 — env_file is a fixture
     GID, FakeLinear, FakeMcp, FakeProc, RecordingLaunch, cand, env_file, run_tick, session,
@@ -64,7 +65,7 @@ def assert_untouched(registry, s, linear):
     assert posted(linear) == []
     assert linear.named("remove_label") == []
     assert s.proc.signals == []
-    assert registry.given_up == set()
+    assert registry.held == {}
 
 
 # --- timeout -----------------------------------------------------------------------------
@@ -88,7 +89,7 @@ def test_timeout_comments_removes_label_terminates_and_holds_slot():
     assert linear.named("remove_label") == [("remove_label", "i-1", "l-hermes")]
     assert s.proc.signals == ["terminate"]
     assert s.terminated_at == CLAIM_TIMEOUT_SECONDS
-    assert registry.given_up == {"i-1"}
+    assert set(registry.held) == {"i-1"}
     assert registry.capacity_left() == capacity and registry.active_issue_ids() == {"i-1"}
 
     # Exits inside the grace window: no SIGKILL, removed quietly, slot freed.
@@ -289,7 +290,7 @@ def test_unclaimed_exit_comments_once_removes_label_and_gives_up():
     assert "[exited-unclaimed]" in bodies[0] and "exited (code 1)" in bodies[0]
     assert linear.named("remove_label") == [("remove_label", "i-1", "l-hermes")]
     assert registry.active_issue_ids() == set() and registry.capacity_left() == 2
-    assert registry.given_up == {"i-1"}
+    assert set(registry.held) == {"i-1"}
 
 
 def test_unclaimed_exit_comment_is_once_only():
@@ -298,7 +299,7 @@ def test_unclaimed_exit_comment_is_once_only():
     s.proc.code = 1
     reap(30)
     assert posted(linear) == []
-    assert len(linear.named("remove_label")) == 1 and registry.given_up == {"i-1"}
+    assert len(linear.named("remove_label")) == 1 and set(registry.held) == {"i-1"}
 
 
 @pytest.mark.parametrize("broken", ["graph_get", "comment_bodies"])
@@ -322,7 +323,7 @@ def test_unread_evidence_defers_the_decision_to_the_next_reap(broken, trigger):
     reap(now + 30)
     marker = "[exited-unclaimed]" if trigger == "exit" else "[claim-timeout]"
     assert len(posted(linear)) == 1 and marker in posted(linear)[0]
-    assert registry.given_up == {"i-1"}
+    assert set(registry.held) == {"i-1"}
 
 
 def test_failed_label_removal_is_retried_and_the_issue_is_not_relaunched(env_file):
@@ -330,7 +331,7 @@ def test_failed_label_removal_is_retried_and_the_issue_is_not_relaunched(env_fil
     s.proc.code = 1
     reap(30)
     assert registry.pending_label_removal == {"i-1": "l-hermes"}
-    assert registry.given_up == {"i-1"} and registry.active_issue_ids() == set()
+    assert set(registry.held) == {"i-1"} and registry.active_issue_ids() == set()
 
     # Label still on the issue: the next tick skips it and never launches.
     tick_linear = FakeLinear([cand()])
@@ -395,7 +396,7 @@ def test_remote_task_claimed_by_the_host_then_ended_is_removed_quietly(code):
     host.exit_code = code
     reap(60)
     assert registry.active_issue_ids() == set() and registry.capacity_left() == 2
-    assert posted(linear) == [] and linear.named("remove_label") == [] and registry.given_up == set()
+    assert posted(linear) == [] and linear.named("remove_label") == [] and registry.held == {}
     assert linear.calls == []  # the claim was proven by graph_get; Linear never consulted
     assert any(f"pid 0 exited (code {code}) after its claim (session n1)" in l for l in lines)
     assert host.posts == []
@@ -411,7 +412,7 @@ def test_remote_task_host_unreachable_three_reaps_after_the_claim_frees_the_slot
     assert registry.active_issue_ids() == {"i-1"} and registry.capacity_left() == 1
     reap(120)
     assert registry.active_issue_ids() == set() and registry.capacity_left() == 2
-    assert linear.calls == [] and registry.given_up == set()
+    assert linear.calls == [] and registry.held == {}
     assert any("exited (code 2) after its claim" in l for l in lines)
 
 
@@ -426,7 +427,7 @@ def test_unclaimed_remote_task_hits_the_unchanged_claim_timeout_then_terminate_a
     assert len(bodies) == 1 and "[claim-timeout]" in bodies[0]
     assert linear.named("remove_label") == [("remove_label", "i-1", "l-claude-code")]
     assert host.posts == ["terminate"] and s.terminated_at == CLAIM_TIMEOUT_SECONDS
-    assert registry.given_up == {"i-1"} and registry.active_issue_ids() == {"i-1"}
+    assert set(registry.held) == {"i-1"} and registry.active_issue_ids() == {"i-1"}
 
     reap(CLAIM_TIMEOUT_SECONDS + TERMINATE_GRACE_SECONDS - 1)
     assert host.posts == ["terminate"]
@@ -439,37 +440,175 @@ def test_unclaimed_remote_task_hits_the_unchanged_claim_timeout_then_terminate_a
     assert registry.active_issue_ids() == set() and len(posted(linear)) == 1
 
 
-def test_given_up_survives_a_restart_via_given_up_json(tmp_path):
-    from substrate_dispatcher.sessions import SessionRegistry
+def hold_one(registry, issue_id: str = "i-9") -> None:
+    registry.hold(issue_id, identifier="SWC-9", graph_id=GID, node_id="n1", reason="claim-timeout")
 
+
+def test_a_held_issue_survives_a_restart_with_its_node_and_reason(tmp_path):
     state_dir = tmp_path / "dispatcher"
-    first = SessionRegistry(state_dir=state_dir)
-    first.give_up("i-9")
-    assert (state_dir / "given_up.json").exists()
-    assert (state_dir / "given_up.json").read_text().strip() == '["i-9"]'
+    hold_one(SessionRegistry(state_dir=state_dir))
 
-    second = SessionRegistry(state_dir=state_dir)
-    assert second.given_up == {"i-9"}
+    record = SessionRegistry(state_dir=state_dir).held["i-9"]
+    assert (record["identifier"], record["graph_id"], record["node_id"]) == ("SWC-9", GID, "n1")
+    assert (record["reason"], record["origin"]) == ("claim-timeout", "active")
 
 
-def test_given_up_json_is_0600_and_missing_file_means_empty(tmp_path):
+def test_held_json_is_0600_and_missing_file_means_nothing_held(tmp_path):
     import stat
-
-    from substrate_dispatcher.sessions import SessionRegistry
 
     state_dir = tmp_path / "dispatcher"
     registry = SessionRegistry(state_dir=state_dir)
-    assert registry.given_up == set()
-    registry.give_up("i-1")
-    assert stat.S_IMODE((state_dir / "given_up.json").stat().st_mode) == 0o600
+    assert registry.held == {}
+    hold_one(registry)
+    assert stat.S_IMODE((state_dir / "held.json").stat().st_mode) == 0o600
 
 
-def test_give_up_without_state_dir_stays_memory_only():
-    from substrate_dispatcher.sessions import SessionRegistry
+def test_a_legacy_given_up_list_is_held_and_replaced_on_the_next_save(tmp_path):
+    state_dir = tmp_path / "dispatcher"
+    state_dir.mkdir()
+    (state_dir / "given_up.json").write_text('["i-1"]')
 
-    registry = SessionRegistry()
-    registry.give_up("i-1")
-    assert registry.given_up == {"i-1"}
+    registry = SessionRegistry(state_dir=state_dir)
+    assert set(registry.held) == {"i-1"}
+    hold_one(registry)
+    assert not (state_dir / "given_up.json").exists()
+    assert set(SessionRegistry(state_dir=state_dir).held) == {"i-1", "i-9"}
+
+
+def test_a_label_still_to_be_removed_is_retried_after_a_restart(tmp_path):
+    state_dir = tmp_path / "dispatcher"
+    first = SessionRegistry(state_dir=state_dir)
+    first.add(session(proc=FakeProc(code=1)))
+    linear = FakeLinear(fail={"remove_label": RuntimeError("503")})
+    first.reap(10.0, mcp=FakeGraph(), linear=linear, log=lambda _line: None)
+
+    second = SessionRegistry(state_dir=state_dir)
+    assert second.pending_label_removal == {"i-1": "l-hermes"}
+    linear.fail.clear()
+    second.reap(20.0, mcp=FakeGraph(), linear=linear, log=lambda _line: None)
+    assert SessionRegistry(state_dir=state_dir).pending_label_removal == {}
+
+
+# --- restart: hermes sessions that ended with the previous dispatcher ----------------------
+
+
+def restarted(tmp_path, *, launch_state: str = "unstarted"):
+    """A registry started after a dispatcher that was watching one hermes session."""
+    state_dir = tmp_path / "dispatcher"
+    SessionRegistry(state_dir=state_dir).add(session(launch_state=launch_state))
+    return state_dir, SessionRegistry(state_dir=state_dir)
+
+
+def test_a_hermes_session_cut_off_by_a_restart_is_held_not_relaunched(tmp_path, env_file):
+    state_dir, registry = restarted(tmp_path)
+    linear = FakeLinear([cand()])
+    registry.hold_orphans(mcp=FakeGraph(claimed_by="hermes"), linear=linear, log=lambda _line: None)
+
+    assert registry.held["i-1"]["reason"] == "host-restart"
+    assert len(posted(linear)) == 1 and "[host-restart]" in posted(linear)[0]
+    assert linear.named("remove_label") == [("remove_label", "i-1", "l-hermes")]
+    decisions, _, _, launch_fn = run_tick(linear, FakeMcp(), env_file=env_file, registry=registry)
+    assert [d.action for d in decisions] == ["skip"] and launch_fn.calls == []
+    assert set(SessionRegistry(state_dir=state_dir).held) == {"i-1"}
+
+
+def test_a_node_that_landed_before_the_restart_is_not_held(tmp_path):
+    _, registry = restarted(tmp_path)
+    linear = FakeLinear()
+    registry.hold_orphans(mcp=FakeGraph(state="completed"), linear=linear, log=lambda _line: None)
+
+    assert registry.held == {} and registry.active_issue_ids() == set()
+    assert linear.calls == []
+
+
+@pytest.mark.parametrize("broken", ["graph_get", "comment_bodies"])
+def test_an_unread_restart_decision_keeps_the_record_and_its_slot(tmp_path, broken):
+    _, registry = restarted(tmp_path)
+    mcp, linear = FakeGraph(), FakeLinear()
+    if broken == "graph_get":
+        mcp.fail = RuntimeError("mcp down")
+    else:
+        linear.fail["comment_bodies"] = RuntimeError("linear 503")
+    registry.hold_orphans(mcp=mcp, linear=linear, log=lambda _line: None)
+    assert registry.held == {} and registry.active_issue_ids() == {"i-1"} and registry.capacity_left() == 1
+
+    mcp.fail = None
+    linear.fail.clear()
+    registry.hold_orphans(mcp=mcp, linear=linear, log=lambda _line: None)
+    assert set(registry.held) == {"i-1"} and registry.capacity_left() == 2
+
+
+# --- explicit resume ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ref", ["SWC-9", "i-9"])
+def test_a_resume_request_releases_the_hold_for_the_next_tick(tmp_path, env_file, ref):
+    state_dir = tmp_path / "dispatcher"
+    registry = SessionRegistry(state_dir=state_dir)
+    hold_one(registry)
+    request_resume(state_dir, ref)
+
+    registry.apply_resumes(mcp=FakeMcp())
+    assert registry.held == {} and SessionRegistry(state_dir=state_dir).held == {}
+    linear = FakeLinear([cand("i-9", "SWC-9")])
+    _, _, _, launch_fn = run_tick(linear, FakeMcp(), env_file=env_file, registry=registry)
+    assert len(launch_fn.calls) == 1
+
+
+def test_a_resume_waits_for_the_terminated_session_to_exit(tmp_path):
+    state_dir = tmp_path / "dispatcher"
+    registry = SessionRegistry(state_dir=state_dir)
+    s = session()
+    registry.add(s)
+    linear, mcp = FakeLinear(), FakeGraph()
+    registry.reap(CLAIM_TIMEOUT_SECONDS, mcp=mcp, linear=linear, log=lambda _line: None)
+    request_resume(state_dir, "i-1")
+
+    registry.apply_resumes(mcp=mcp)
+    assert set(registry.held) == {"i-1"}
+    s.proc.code = -15
+    registry.reap(CLAIM_TIMEOUT_SECONDS + 1, mcp=mcp, linear=linear, log=lambda _line: None)
+    registry.apply_resumes(mcp=mcp)
+    assert registry.held == {}
+
+
+class LedgerGraph(FakeGraph):
+    """FakeGraph with a transition ledger: events_query reads it, events_emit appends to it."""
+
+    def __init__(self, *payloads: dict, **node):
+        super().__init__(**node)
+        self.payloads = list(payloads)
+
+    def call(self, tool: str, arguments: dict):
+        if tool == "events_query":
+            return {"events": [{"payload": p} for p in reversed(self.payloads)]}
+        if arguments["payload"].get("action") == "loop.transition":
+            self.payloads.append(arguments["payload"])
+        return {"stored": True}
+
+
+def moved(node_id: str, to_state: str, seq: int) -> dict:
+    return {"action": "loop.transition", "node_id": node_id, "to_state": to_state, "seq": seq}
+
+
+def test_a_hold_and_its_resume_continue_the_graphs_stored_transitions(tmp_path):
+    state_dir = tmp_path / "dispatcher"
+    registry = SessionRegistry(state_dir=state_dir)
+    mcp = LedgerGraph(moved("n1", "PHASE_EXECUTING", 3), moved("n2", "PHASE_PLANNED", 4))
+    registry.hold("i-9", identifier="SWC-9", graph_id=GID, node_id="n1", reason="claim-timeout", mcp=mcp)
+    request_resume(state_dir, "SWC-9")
+    registry.apply_resumes(mcp=mcp)
+
+    assert [(p["from_state"], p["to_state"], p["seq"]) for p in mcp.payloads[2:]] == [
+        ("PHASE_EXECUTING", "PHASE_BLOCKED", 5),
+        ("PHASE_BLOCKED", "PHASE_QUEUED", 6),
+    ]
+
+
+def test_an_audited_node_gets_no_hold_transition():
+    mcp = LedgerGraph(moved("n1", "PHASE_AUDITED", 7))
+    SessionRegistry().hold("i-9", identifier="SWC-9", graph_id=GID, node_id="n1", reason="host-restart", mcp=mcp)
+    assert len(mcp.payloads) == 1
 
 
 def test_claude_code_remote_task_exit_without_claim_gives_up_once():
@@ -481,7 +620,7 @@ def test_claude_code_remote_task_exit_without_claim_gives_up_once():
     assert len(bodies) == 1 and "[exited-unclaimed]" in bodies[0]
     assert bodies[0].startswith("substrate-dispatcher: ")
     assert linear.named("remove_label") == [("remove_label", "i-1", "l-claude-code")]
-    assert registry.given_up == {"i-1"} and registry.active_issue_ids() == set()
+    assert set(registry.held) == {"i-1"} and registry.active_issue_ids() == set()
     reap(60.0)  # the session is gone: no second comment, no second removal
     assert posted(linear) == bodies and len(linear.named("remove_label")) == 1
 
@@ -506,10 +645,9 @@ def test_claim_timeout_give_up_emits_dispatch_failed():
     mcp = EventGraph()
     lines: list[str] = []
     registry.reap(CLAIM_TIMEOUT_SECONDS, mcp=mcp, linear=linear, log=lines.append)
-    assert registry.given_up == {"i-1"}
-    assert len(mcp.events) == 1
-    tool, args = mcp.events[0]
-    assert tool == "events_emit" and args["kind"] == "warning"
+    assert set(registry.held) == {"i-1"}
+    [(tool, args)] = [e for e in mcp.events if e[1].get("kind") == "warning"]
+    assert tool == "events_emit"
     assert args["payload"]["reason"] == "claim-timeout"
     assert args["graph_id"] == GID and args["surface"] == "substrate"
 
@@ -522,9 +660,9 @@ def test_exited_unclaimed_give_up_emits_dispatch_failed():
     mcp = EventGraph()
     lines: list[str] = []
     registry.reap(10.0, mcp=mcp, linear=linear, log=lines.append)
-    assert registry.given_up == {"i-1"}
-    assert len(mcp.events) == 1
-    assert mcp.events[0][1]["payload"]["reason"] == "exited-unclaimed"
+    assert set(registry.held) == {"i-1"}
+    warnings = [a for _, a in mcp.events if a.get("kind") == "warning"]
+    assert [a["payload"]["reason"] for a in warnings] == ["exited-unclaimed"]
 
 
 def test_stale_claim_by_same_surface_is_not_landed():
@@ -553,15 +691,15 @@ def test_missing_expiry_keeps_old_rule():
     assert landed_claim(s, node, []) == ("claimed_by", None)
 
 
-def test_corrupt_given_up_json_logs_and_starts_empty(tmp_path):
+def test_corrupt_held_json_logs_and_starts_empty(tmp_path):
     from substrate_dispatcher.sessions import SessionRegistry
 
     state_dir = tmp_path / "dispatcher"
     state_dir.mkdir()
-    (state_dir / "given_up.json").write_text("not json{[")
+    (state_dir / "held.json").write_text("not json{[")
     lines: list[str] = []
     registry = SessionRegistry(state_dir=state_dir, log=lines.append)
-    assert registry.given_up == set()
+    assert registry.held == {}
     assert any("corrupt" in line for line in lines)
 
 
@@ -572,6 +710,6 @@ def test_unwritable_state_dir_logs_save_failure(tmp_path, monkeypatch):
     lines: list[str] = []
     registry = SessionRegistry(state_dir=state_dir, log=lines.append)
     monkeypatch.setattr("os.replace", lambda *a, **k: (_ for _ in ()).throw(OSError("denied")))
-    registry.give_up("i-1")
-    assert registry.given_up == {"i-1"}
+    hold_one(registry, "i-1")
+    assert set(registry.held) == {"i-1"}
     assert any("save failed" in line for line in lines)

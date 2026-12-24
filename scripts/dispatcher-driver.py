@@ -268,7 +268,7 @@ def main() -> int:
     check("s2 no comment or label removal on landing",
           world.comments.get("i-1", []) == [] and world.label_removals == [])
     check("s2 landed exit is success not give-up",
-          "i-1" not in reg.given_up and reg.active_issue_ids() == set())
+          "i-1" not in reg.held and reg.active_issue_ids() == set())
     check("s2 success logged", any("after its claim" in line for line in lines))
 
     # -- S3: exit without claim gives up ----------------------------------
@@ -284,13 +284,13 @@ def main() -> int:
     check("s3 exited-unclaimed comment",
           len(world.comments.get("i-3", [])) == 1 and "[exited-unclaimed]" in world.comments["i-3"][0])
     check("s3 label removed", ("i-3", "l-hermes-3") in world.label_removals)
-    check("s3 given up", "i-3" in reg3.given_up and reg3.active_issue_ids() == set())
+    check("s3 given up", "i-3" in reg3.held and reg3.active_issue_ids() == set())
     check("s3 failed event",
           any(e.get("payload", {}).get("reason") == "exited-unclaimed" for e in world.events.get(g3, [])))
 
     # -- S4: restart never relaunches a give-up ---------------------------
     reg4 = SessionRegistry(state_dir=state_dir)
-    check("s4 give-up re-read", "i-3" in reg4.given_up)
+    check("s4 give-up re-read", "i-3" in reg4.held)
     n_find = len(world.graph_find_calls)
     world.candidates = [issue(3)]
     decisions = run_tick(reg4)
@@ -340,7 +340,7 @@ def main() -> int:
     settle(reg6)
     reg6.reap(3001.0, mcp=mcp, linear=linear, log=log)
     check("s6 late claim lands as success",
-          "i-6" not in reg6.given_up and reg6.active_issue_ids() == set()
+          "i-6" not in reg6.held and reg6.active_issue_ids() == set()
           and any("after its claim" in line for line in lines))
 
     # -- S7: invalid ids refuse before any worktree -----------------------
@@ -351,7 +351,7 @@ def main() -> int:
     run_tick(reg7)
     check("s7 invalid-ids comment",
           any("[invalid-ids]" in b for b in world.comments.get("i-7", [])))
-    check("s7 invalid-ids given up", "i-7" in reg7.given_up)
+    check("s7 invalid-ids given up", "i-7" in reg7.held)
     check("s7 no worktree left behind", not (trees_root / g7).exists())
 
     # -- S8: refusal vocabulary -------------------------------------------
@@ -449,6 +449,9 @@ def main() -> int:
                 open_task=client.launch,
             )
 
+    # S9/S10 leave unreaped hermes sessions behind; their launch records would hold slots below.
+    (state_dir / "vm_tasks.json").unlink(missing_ok=True)
+
     def run_cc_tick(registry, launch_fn, dry_run=False):
         del lines[:]
         return tick(
@@ -475,7 +478,7 @@ def main() -> int:
     host11.exit_code = 0
     reg11.reap(4001.0, mcp=mcp, linear=linear, log=log)
     check("s11 landed exit is success not give-up",
-          "i-21" not in reg11.given_up and reg11.active_issue_ids() == set()
+          "i-21" not in reg11.held and reg11.active_issue_ids() == set()
           and world.comments.get("i-21", []) == [] and world.label_removals.count(("i-21", "l-claude-code-21")) == 0)
     check("s11 success logged", any("after its claim" in line for line in lines))
 
@@ -495,7 +498,7 @@ def main() -> int:
     check("s12 failed event once",
           sum(1 for e in world.events.get(g12, []) if e.get("payload", {}).get("reason") == "host-refused") == 1)
     check("s12 no session no give-up",
-          reg12.active_issue_ids() == set() and "i-22" not in reg12.given_up)
+          reg12.active_issue_ids() == set() and "i-22" not in reg12.held)
 
     # S13: host-unreachable (down) retries with a comment but no event.
     g13 = gid("cc-down")
@@ -511,7 +514,7 @@ def main() -> int:
     check("s13 host-unreachable emits nothing",
           all(e.get("payload", {}).get("reason") != "host-unreachable"
               for evts in world.events.values() for e in evts))
-    check("s13 still retried never gave up", "i-23" not in reg13.given_up)
+    check("s13 still retried never gave up", "i-23" not in reg13.held)
 
     # S14: VM task exits without a landed claim -> exited-unclaimed + label removal + give-up.
     g14 = gid("cc-unclaimed")
@@ -527,7 +530,7 @@ def main() -> int:
           len(world.comments.get("i-24", [])) == 1 and "[exited-unclaimed]" in world.comments["i-24"][0])
     check("s14 label removed", ("i-24", "l-claude-code-24") in world.label_removals)
     check("s14 given up with failed event",
-          "i-24" in reg14.given_up
+          "i-24" in reg14.held
           and any(e.get("payload", {}).get("reason") == "exited-unclaimed" for e in world.events.get(g14, [])))
 
     # S15: 900 s without evidence -> claim-timeout, terminate posted to the fake host.
@@ -546,7 +549,7 @@ def main() -> int:
           any("[claim-timeout]" in b for b in world.comments.get("i-25", [])))
     check("s15 terminate posted to the fake host", host15.posts == ["terminate"])
     check("s15 label removed and given up",
-          ("i-25", "l-claude-code-25") in world.label_removals and "i-25" in reg15.given_up)
+          ("i-25", "l-claude-code-25") in world.label_removals and "i-25" in reg15.held)
 
     # S16: double-launch guards — active issue skipped (no second POST), restart never relaunches.
     g16 = gid("cc-double")
@@ -562,7 +565,7 @@ def main() -> int:
     check("s16 no second POST", len(host16.bodies) == posts16)
     host16.exit_code = 1
     reg16.reap(6000.0, mcp=mcp, linear=linear, log=log)
-    check("s16 give-up persisted", "i-26" in SessionRegistry(state_dir=state_dir).given_up)
+    check("s16 give-up persisted", "i-26" in SessionRegistry(state_dir=state_dir).held)
     host16b = FakeHostTransport(payload={
         "graph_id": g16, "node_id": "n1", "session_id": "n1", "state": "waiting", "exit_code": None})
     world.candidates = [issue(26, "claude-code")]

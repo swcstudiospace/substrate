@@ -44,6 +44,8 @@ EXPECTED_MARKERS = frozenset({
     "quota-burn",
     # queued skips: re-decided every tick, commented once per issue.
     "at-capacity", "graph-busy", "already-running",
+    # held phase: a restart that cut off a hermes session holds the issue and says so once.
+    "host-restart",
 })
 
 
@@ -168,7 +170,7 @@ def test_claude_code_landed_claim_counts_as_success_for_each_evidence_shape(tmp_
         registry.reap(30.0, mcp=mcp, linear=linear, log=lines.append)
         assert any("after its claim (session S9)" in line for line in lines)
 
-    assert registry.active_issue_ids() == set() and registry.given_up == set()
+    assert registry.active_issue_ids() == set() and registry.held == {}
     assert linear.named("comment") == [] and linear.named("remove_label") == []
 
 
@@ -185,7 +187,7 @@ def test_claude_code_refusal_comments_once_with_host_text_in_journal_only(tmp_pa
     assert posted[0][2] == f"substrate-dispatcher: [host-refused] {MARKERS['host-refused']}"
     assert "already claimed" not in posted[0][2]
     assert any("[host-refused]" in line and "already claimed" in line for line in lines + lines2)
-    assert registry.active_issue_ids() == set() and registry.given_up == set()
+    assert registry.active_issue_ids() == set() and registry.held == {}
     assert world.requests == 2 and decisions[0].action == "launch"
     failed = [a for t, a in mcp.events if a.get("payload", {}).get("reason") == "host-refused"]
     assert len(failed) == 1 and failed[0]["kind"] == "warning"
@@ -202,7 +204,7 @@ def test_claude_code_connect_failure_retries_next_tick_with_comment_but_no_event
     posted = linear.named("comment")
     assert len(posted) == 1 and "[host-unreachable]" in posted[0][2]
     assert mcp.events == []  # silent: no dispatch.failed for the retryable marker
-    assert registry.given_up == set() and registry.active_issue_ids() == set() and world.requests == 2
+    assert registry.held == {} and registry.active_issue_ids() == set() and world.requests == 2
 
 
 def test_claude_code_auth_rejection_drops_the_record_so_no_task_is_adopted(tmp_path, env_file):
@@ -212,7 +214,7 @@ def test_claude_code_auth_rejection_drops_the_record_so_no_task_is_adopted(tmp_p
     linear = FakeLinear([cand(identifier="SWC-9", surface="claude-code")])
     registry = SessionRegistry(state_dir=state_dir)
     launch_via_tick(world, mcp, linear, env_file, registry, tmp_path)
-    assert registry.active_issue_ids() == set() and registry.given_up == set()
+    assert registry.active_issue_ids() == set() and registry.held == {}
     assert SessionRegistry(state_dir=state_dir).active_issue_ids() == set()
     posted = linear.named("comment")
     assert len(posted) == 1 and "[host-unreachable]" in posted[0][2]
@@ -231,7 +233,7 @@ def test_claude_code_accepted_but_unreadable_reply_keeps_its_record_and_is_not_r
     assert len(posted) == 2 and "[host-unreachable]" in posted[0][2] and "[already-running]" in posted[1][2]
     assert mcp.events == []  # silent: no dispatch.failed for the retryable markers
     # The host answered 200, so it may have opened the task: the record holds the slot, the second tick posts only the once-only already-running marker and does not POST again.
-    assert registry.given_up == set() and registry.active_issue_ids() == {"i-1"} and world.requests == 1
+    assert registry.held == {} and registry.active_issue_ids() == {"i-1"} and world.requests == 1
 
 
 def test_claude_code_exited_unclaimed_gives_up_removes_label_and_never_relaunches(tmp_path, env_file):
@@ -248,12 +250,12 @@ def test_claude_code_exited_unclaimed_gives_up_removes_label_and_never_relaunche
     posted = linear.named("comment")
     assert len(posted) == 1 and "[exited-unclaimed]" in posted[0][2]
     assert linear.named("remove_label") == [("remove_label", "i-1", "l-claude-code")]
-    assert registry.given_up == {"i-1"} and registry.active_issue_ids() == set()
+    assert set(registry.held) == {"i-1"} and registry.active_issue_ids() == set()
     failed = [a for t, a in mcp.events if a.get("payload", {}).get("reason") == "exited-unclaimed"]
     assert len(failed) == 1
 
     rebooted = SessionRegistry(state_dir=state_dir)
-    assert rebooted.given_up == {"i-1"}
+    assert set(rebooted.held) == {"i-1"}
     world2 = FakeHostWorld()
     mcp2 = ClaimMcp(default=dict(FOUND))
     decisions, _, _, launch_b = launch_via_tick(
@@ -276,4 +278,4 @@ def test_claude_code_claim_timeout_gives_up_like_the_hermes_path(tmp_path, env_f
     registry.reap(started + 900.0, mcp=mcp, linear=linear, log=lines.append)
     assert any("[claim-timeout]" in c[2] for c in linear.named("comment"))
     assert linear.named("remove_label") == [("remove_label", "i-1", "l-claude-code")]
-    assert registry.given_up == {"i-1"}
+    assert set(registry.held) == {"i-1"}
