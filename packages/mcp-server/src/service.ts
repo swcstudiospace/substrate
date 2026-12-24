@@ -7372,23 +7372,17 @@ export class Substrate {
 			}
 			// XFD-77: a hit served from the index or Hindsight that other planes also returned keeps their provenance.
 			// It rides beside the hits, so the authoritative entries are passed through untouched.
-			const servedIdsByText = new Map<string, string[]>();
+			const servedIds = new Map<string, string>();
 			for (const hit of [...context.entries, ...merged.derived, ...extra]) {
 				const key = normalizeRecallText(hit.text);
-				const ids = servedIdsByText.get(key) ?? [];
-				if (!ids.includes(hit.id)) ids.push(hit.id);
-				servedIdsByText.set(key, ids);
+				if (!servedIds.has(key)) servedIds.set(key, hit.id);
 			}
-			const provenanceById = new Map<string, Map<string, NonNullable<SourceHit["sources"]>[number]>>();
-			for (const hit of outcome.composed.hits) {
-				if (hit.sources === undefined) continue;
-				for (const id of servedIdsByText.get(normalizeRecallText(hit.text)) ?? []) {
-					const sources = provenanceById.get(id) ?? new Map<string, NonNullable<SourceHit["sources"]>[number]>();
-					for (const source of hit.sources) sources.set(`${source.plane}\u0000${source.id ?? ""}\u0000${source.hash}\u0000${source.stale === true ? "stale" : ""}`, source);
-					provenanceById.set(id, sources);
-				}
-			}
-			const provenance = [...provenanceById.entries()].map(([id, sources]) => ({ id, sources: [...sources.values()] }));
+			const provenance = outcome.composed.hits.flatMap((hit) => {
+				const id = servedIds.get(normalizeRecallText(hit.text));
+				// Only a merge of distinct planes is provenance worth adding; one plane already names itself on the hit.
+				const planes = new Set(hit.sources?.map((source) => source.plane));
+				return hit.sources === undefined || id === undefined || planes.size < 2 ? [] : [{ id, sources: hit.sources }];
+			});
 			if (extra.length === 0 && provenance.length === 0) return merged;
 			return { ...merged, derived: [...merged.derived, ...extra], ...(provenance.length > 0 ? { recall_provenance: provenance } : {}) };
 		} catch {
