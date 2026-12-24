@@ -171,7 +171,7 @@ import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRI
 import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph, type VerdictNode } from "./verdict-graph.ts";
 // insights:begin
 import type { HtilQuestionRow } from "./loop-htil-bus.ts";
-import type { Loaded as InsightRead } from "./insights/types.ts";
+import type { Loaded as InsightRead, RecentMemoryReceipt } from "./insights/types.ts";
 // insights:end
 // phase-J4:end
 // phase-J5:begin
@@ -302,7 +302,7 @@ import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type 
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
 import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
 import { CANARY_INTERVAL_MS, CANARY_PLANE_DEADLINE_MS, andaPlanePort, type GoldenCanaryOutcome, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
-import { loadGoldenSet } from "./canary-golden-set.ts";
+import { type GoldenSet, loadGoldenSet } from "./canary-golden-set.ts";
 import { type CanaryPlane, type CanaryPlanePort, startCanaryTimer } from "./canary-golden.ts";
 import { evaluateGoldenRecall, GOLDEN_PLANES, type GoldenEvalReport, type GoldenPlane, type GoldenRecallFixture } from "./golden-recall-eval.ts";
 import { type LessonDeps, type LessonsMode, writeLaneLesson } from "./lessons.ts";
@@ -403,13 +403,13 @@ import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
 import { parseTailnetTeiConfig, tailnetToTeiConfig } from "./tailnet-tei-config.ts";
-import { createEmbedRouter, EMBED_SPILLOVER_DEFAULTS } from "./embed-router.ts";
+import { createEmbedRouter, EMBED_SPILLOVER_DEFAULTS, type EmbedPlaneSnapshot } from "./embed-router.ts";
 import { planeEconomicsRows } from "./embed-economics.ts";
 import { createLightragBulkPlane, type LightragBulkPlane } from "./planes/lightrag-bulk.ts";
 import { corpusNeardupReply } from "./corpus/neardup.ts";
 import { driftedFiles } from "./corpus/ingest.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
-import { type CrossRepoDeps, type CrossRepoReply, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
+import { type CrossRepoDeps, type CrossRepoOperation, type CrossRepoReply, crossRepoStatus as crossRepoOperationOf, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
 import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
 import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, isGovernedScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
@@ -5603,6 +5603,69 @@ export class Substrate {
 			if (allowed) open.push(question);
 		}
 		return { ok: true, data: open };
+	}
+
+	/** The newest in-force memory entries `surface` may read: the recent page less forgotten rows, under the grants a memory search applies. */
+	async insightRecentMemory(surface: Surface, limit: number): Promise<InsightRead<MemoryEntry[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const recent = await index.memoryEntriesRecent(limit);
+		const forgotten = await index.forgottenEntryIds(recent.map((entry) => entry.id));
+		const held = recent.filter((entry) => !forgotten.has(entry.id) && this.memoryScopeAllows(surface, entry.scope, "read"));
+		return { ok: true, data: (await this.memoryReplyInGrant({ entries: held }, surface)).entries, ...(recent.length >= limit ? { partial: `newest-${limit}-entries` } : {}) };
+	}
+
+	/** The newest cross-repository operations whose every repository `surface` is granted, as `cross_repo_status` would answer each. */
+	async insightCrossRepo(surface: Surface, limit: number): Promise<InsightRead<CrossRepoOperation[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const keys = await index.recentCrossRepoKeys(limit);
+		const deps: CrossRepoDeps = { scope: this.config.repoScope, surface, store: index.crossRepoStore() };
+		const operations: CrossRepoOperation[] = [];
+		for (const key of keys) {
+			const operation = await crossRepoOperationOf(key, deps);
+			if (operation !== null) operations.push(operation);
+		}
+		return { ok: true, data: operations, ...(keys.length >= limit ? { partial: `newest-${limit}-operations` } : {}) };
+	}
+
+	/** The fabric outbox backlog. Unlike {@link fabricOutboxLag}, a server with no outbox is an absence, not an empty backlog. */
+	async insightOutboxLag(): Promise<InsightRead<{ pending: number; oldestCreatedAt: string | null; relayDrained: boolean }>> {
+		return this.fabricOutbox === null ? { ok: false, reason: "outbox-not-configured" } : { ok: true, data: await this.fabricOutboxLag() };
+	}
+
+	/** The newest memory write receipts, for an operator: they span every writer's bank. */
+	async insightMemoryReceipts(limit: number): Promise<InsightRead<RecentMemoryReceipt[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		if (!(await index.memoryReceiptsTablePresent())) return { ok: false, reason: "memory-receipts.disabled" };
+		const data = await index.recentMemoryReceipts(limit);
+		return { ok: true, data, ...(data.length >= limit ? { partial: `newest-${limit}-receipts` } : {}) };
+	}
+
+	/** How many bearer tokens each surface holds, and how many of them are operator tokens. Counts only, never a token. */
+	insightTokenInventory(): Array<{ surface: Surface; tokens: number; operator_tokens: number }> {
+		const held = new Map<Surface, { surface: Surface; tokens: number; operator_tokens: number }>();
+		for (const [token, surface] of this.config.tokens) {
+			const row = held.get(surface) ?? { surface, tokens: 0, operator_tokens: 0 };
+			row.tokens += 1;
+			if (this.config.operatorTokens.has(token)) row.operator_tokens += 1;
+			held.set(surface, row);
+		}
+		return [...held.values()];
+	}
+
+	/** The configured golden recall set the canary runs. */
+	insightGoldenSet(): InsightRead<GoldenSet> {
+		const file = this.config.canaryGoldenFile;
+		if (file === null) return { ok: false, reason: "golden-set-not-configured" };
+		const set = loadGoldenSet(file);
+		return set === null ? { ok: false, reason: "golden-set-unreadable" } : { ok: true, data: set };
+	}
+
+	/** The embed router's per-plane state and accounting since start. */
+	insightEmbeddingPlanes(): EmbedPlaneSnapshot[] {
+		return [...this.embeddings.planes()];
 	}
 	// insights:end
 
