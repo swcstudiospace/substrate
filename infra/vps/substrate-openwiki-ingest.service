@@ -1,0 +1,43 @@
+[Unit]
+Description=Agent Substrate OpenWiki ingest: regenerate the wiki when origin/main has moved (substrate-openwiki-ingest.timer; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/scripts/openwiki-ingest.ts
+
+[Service]
+Type=oneshot
+# One pass: fetch main into a private bare mirror and exit at once when that commit was already ingested. Does nothing
+# unless the environment file sets SUBSTRATE_OPENWIKI=on. A oneshot may wait for the generation (SUBSTRATE_OPENWIKI_WAIT_S);
+# the timer starts no second run meanwhile. Staged, not installed (docs/openwiki.md). git reaches the private repository
+# through the stored credential under HOME=/root.
+EnvironmentFile=-/etc/substrate/substrate-openwiki.env
+Environment=HOME=/root
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/openwiki-ingest.ts
+
+StateDirectory=substrate/openwiki
+StateDirectoryMode=0755
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-openwiki-ingest
+
+Slice=substrate.slice
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryMax=1G
+TasksMax=256
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/substrate/openwiki
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
