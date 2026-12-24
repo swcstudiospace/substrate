@@ -11573,7 +11573,7 @@ export class Substrate {
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
 		const sent = await this.sendRoomMessage(gate, to, trimmed); // Delivery first: the board mirrors only what the room accepted.
-		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: trimmed });
+		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: redact(trimmed) });
 		return sent;
 	}
 

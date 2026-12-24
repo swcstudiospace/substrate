@@ -143,6 +143,26 @@ describe("review regressions", () => {
 		expect(JSON.parse(service.calls[4]?.body ?? "[]")[2]).toHaveLength(SPACETIME_TEXT_MAX);
 	});
 
+	test("a body that fails to cancel changes neither a landed write nor a refused one", async () => {
+		const samples: PlaneCallSample[] = [];
+		let status = 200;
+		const service = fakeService(async () => {
+			const body = new ReadableStream({
+				cancel() {
+					throw new Error("stream reset");
+				},
+			});
+			return new Response(body, { status });
+		});
+		const plane = new SpacetimePlane({ settings: settings(), fetch: service.fetch, observe: (sample) => samples.push(sample) });
+		plane.clearPresence({ surface: "omp", sessionId: "s1" });
+		await plane.drain();
+		status = 500;
+		plane.clearPresence({ surface: "omp", sessionId: "s1" });
+		await plane.drain();
+		expect(samples.map((sample) => sample.outcome)).toEqual(["ok", "error"]);
+	});
+
 	test("a throwing observer never reaches the caller when a write is dropped", async () => {
 		const gate = Promise.withResolvers<Response>();
 		const service = fakeService(() => gate.promise);

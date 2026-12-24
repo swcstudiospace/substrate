@@ -72,7 +72,8 @@ export class SpacetimePlane extends PlaneCore {
 				redirect: "error",
 				signal: AbortSignal.timeout(deadlineMs),
 			});
-			await response.body?.cancel();
+			// The status is the answer; draining the unused body is best-effort and must not turn a landed write into a failure.
+			await response.body?.cancel().catch(() => {});
 			if (!response.ok) throw new Error(`spacetime ${response.status}`);
 		};
 		super({
