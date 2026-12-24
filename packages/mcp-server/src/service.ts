@@ -17186,6 +17186,7 @@ export class Substrate {
 		return {
 			ok: true,
 			mode: "naive",
+			...(answered.lexicalOnly === undefined ? {} : { partial: `lexical only: ${answered.lexicalOnly}` }),
 			chunks: answered.chunks.map((chunk) => ({
 				title: redact(chunk.document_name),
 				content: redact(chunk.content).slice(0, LIGHTRAG_SNIPPET_CAP),

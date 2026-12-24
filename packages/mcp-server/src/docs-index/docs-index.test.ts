@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { ingestDocs, type IngestDeps, type IngestRecord } from "../docs-ingest.ts";
-import { searchDocs, type SearchDeps } from "../docs-search.ts";
+import { searchDocs, searchReplyStorable, type SearchDeps } from "../docs-search.ts";
 import type { EventInput } from "../types.ts";
 import { CHUNK_MAX_CHARS, chunkMarkdown } from "./chunk.ts";
 import { fakeEmbedder } from "./fake-embedder.ts";
@@ -258,6 +258,21 @@ describe("docs_ingest then docs_search on the index", () => {
 			{ dataset: "agent-substrate", pages: [{ path: "docs/a.md", source_url: URL_B, body: "a" }] },
 		);
 		expect(outcome).toMatchObject({ ok: false, reason: "doc-index-not-configured" });
+	});
+
+	test("a search without the semantic ranking names every dataset as partial, and is not stored", async () => {
+		const reply = await searchDocs(
+			{
+				config: null,
+				backend: "index",
+				datasetNames: ["agent-substrate"],
+				indexRetrieve: async () => ({ ok: true, chunks: [], lexicalOnly: "embedding timeout" }),
+				emit: async () => undefined,
+			},
+			"anything",
+		);
+		expect(reply.degraded_datasets).toEqual([{ dataset: "agent-substrate", reason: "lexical only: embedding timeout" }]);
+		expect(searchReplyStorable(reply)).toBe(false);
 	});
 
 	test("an unconfigured index search is degraded with its reason", async () => {
