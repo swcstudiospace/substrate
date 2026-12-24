@@ -8,7 +8,9 @@ import { searchDocs, type SearchDeps } from "../docs-search.ts";
 import type { EventInput } from "../types.ts";
 import { CHUNK_MAX_CHARS, chunkMarkdown } from "./chunk.ts";
 import { fakeEmbedder } from "./fake-embedder.ts";
-import { createDocsIndex, docIndexDocumentId, QUERY_INSTRUCTION, recallDatasets, type DocEmbedder, type DocsIndex } from "./index.ts";
+import { createDocsIndex, docIndexDocumentId, MAX_QUESTION_CHARS, QUERY_INSTRUCTION, type DocEmbedder, type DocsIndex } from "./index.ts";
+import { namedDataset, pageTitle } from "./ingest.ts";
+import { recallDatasets } from "./repo-datasets.ts";
 import { fuseRanks, hasIterativeScan, memoryDocIndexStore } from "./store.ts";
 
 const URL_A = "file:///repos/agent-substrate/.planning/phases/12/12-PLAN.md";
@@ -62,16 +64,32 @@ describe("fuseRanks", () => {
 		expect([hasIterativeScan("0.6.0"), hasIterativeScan("0.8.7"), hasIterativeScan("1.0")]).toEqual([false, true, true]);
 	});
 
-	test("serves the same text once", () => {
-		expect(fuseRanks([[hit("a", "same"), hit("b", "same")]], 10).map((entry) => entry.documentId)).toEqual(["a"]);
+	test("serves a moved copy of a file once, and shared text of two different files twice", () => {
+		const at = (documentId: string, sourceUrl: string) => ({ ...hit(documentId, "same"), sourceUrl });
+		expect(fuseRanks([[at("a", "file:///x/phases/12-PLAN.md"), at("b", "file:///x/milestones/12-PLAN.md")]], 10).map((entry) => entry.documentId)).toEqual(["a"]);
+		expect(fuseRanks([[at("a", "file:///x/one.md"), at("b", "file:///x/two.md")]], 10)).toHaveLength(2);
 	});
 });
 
 describe("recallDatasets", () => {
-	test("narrows recall to the caller's repository when it is a dataset", () => {
+	test("narrows recall to the caller's repository, and gives a repository with no pages nothing", () => {
 		expect(recallDatasets(["a", "b"], "owner/b")).toEqual(["b"]);
-		expect(recallDatasets(["a", "b"], "owner/c")).toEqual(["a", "b"]);
+		expect(recallDatasets(["a", "b"], "Owner/Renamed", new Map([["owner/renamed", ["a"]]]))).toEqual(["a"]);
+		expect(recallDatasets(["a", "b"], "owner/c")).toEqual([]);
 		expect(recallDatasets(["a", "b"], undefined)).toEqual(["a", "b"]);
+	});
+});
+
+describe("page names", () => {
+	test("titles a page by its first real heading, not a comment", () => {
+		expect(pageTitle("---\n# yaml comment\n---\n\n```sh\n# shell\n```\n\n# Real\n\ntext", "a.md")).toBe("a.md: Real");
+		expect(pageTitle("no heading", "a.md")).toBe("a.md");
+	});
+
+	test("takes a dataset by name or by its own identity only", () => {
+		expect(namedDataset("agent-substrate")).toBe("agent-substrate");
+		expect(namedDataset("swcstudiospace/agent-substrate")).toBe("agent-substrate");
+		expect(namedDataset("someone/agent-substrate")).toBeNull();
 	});
 });
 
@@ -111,6 +129,25 @@ describe("createDocsIndex", () => {
 		expect(await createDocsIndex({ store, passages: down, queries: down }).write(page)).toEqual({ ok: false, reason: "doc index: embedding not-configured" });
 		const narrow: DocEmbedder = { embed: async (texts) => ({ ok: true, model: "m", vectors: texts.map(() => new Float32Array(8)) }) };
 		expect(await createDocsIndex({ store, passages: narrow, queries: narrow }).write(page)).toMatchObject({ ok: false });
+		expect(await store.stats()).toEqual({ documents: 0, chunks: 0 });
+	});
+
+	test("replaces a page that lost all its text, and cuts an oversized question", async () => {
+		const embedder = fakeEmbedder();
+		const docs = index(embedder);
+		await docs.write(page);
+		expect(await docs.write({ ...page, body: "\n", sha256: "s2", version: 2 })).toMatchObject({ ok: true, chunks: 1 });
+		expect((await docs.header("agent-substrate", URL_A))?.model).toBe("fake-bow");
+		await docs.retrieve("x".repeat(MAX_QUESTION_CHARS + 50), ["agent-substrate"]);
+		expect(embedder.texts.at(-1)?.length).toBe(QUERY_INSTRUCTION.length + MAX_QUESTION_CHARS);
+	});
+
+	test("refuses a short or non-finite embedding answer", async () => {
+		const store = memoryDocIndexStore();
+		const short: DocEmbedder = { embed: async () => ({ ok: true, model: "m", vectors: [] }) };
+		expect(await createDocsIndex({ store, passages: short, queries: short }).write(page)).toMatchObject({ ok: false });
+		const nan: DocEmbedder = { embed: async (texts) => ({ ok: true, model: "m", vectors: texts.map(() => new Float32Array(384).fill(Number.NaN)) }) };
+		expect(await createDocsIndex({ store, passages: nan, queries: nan }).write(page)).toMatchObject({ ok: false });
 		expect(await store.stats()).toEqual({ documents: 0, chunks: 0 });
 	});
 

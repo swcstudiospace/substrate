@@ -45,6 +45,8 @@ describe.skipIf(!url)("bunDocIndexStore", () => {
 	test("round-trips a header and replaces a page whole", async () => {
 		await store.put(document("a.md", ["the lease outbox announces changes", "quoted text, with a \"quote\" and a \\ backslash"]));
 		expect(await store.header(run, "a.md")).toEqual({ documentId: `idx-${run}-a.md`, sha256: "sha-1", version: 1, model: "fake-bow" });
+		const first = (await sql`select content from doc_index_chunks where dataset = ${run} order by ordinal`) as { content: string }[];
+		expect(first.map((row) => row.content)).toEqual(["the lease outbox announces changes", "quoted text, with a \"quote\" and a \\ backslash"]);
 		await store.put(document("a.md", ["the warehouse replicates nightly"], 2));
 		expect((await store.header(run, "a.md"))?.version).toBe(2);
 		const rows = (await sql`select content from doc_index_chunks where dataset = ${run}`) as { content: string }[];

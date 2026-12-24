@@ -9,6 +9,7 @@ import type { IngestDeps, IngestOutcome, IngestPage, IngestPageResult, IngestRec
 import { datasetIdentity } from "../dataset-identity.ts";
 import { planningScrapeStateForOutcome } from "../docs-planning-pages.ts";
 import { redact } from "../redact.ts";
+import { chunkMarkdown } from "./chunk.ts";
 import { docIndexDocumentId, type DocsIndex } from "./index.ts";
 
 /** The key prefix of a document-index ingest record, so it never stands in for a LightRAG upload of the same page. */
@@ -37,17 +38,28 @@ export interface DocIndexIngest {
 	conflict(keyOf: (sourceUrl: string) => string, savedOf: (sourceUrl: string) => IngestRecord | undefined): { page: string; stale: object } | undefined;
 }
 
-/** The page's own title: its first heading, else its path. */
+/** The page's own title: its path, and its first heading as the chunker reads it (never a comment in front matter or a fence). */
 export function pageTitle(body: string, path: string): string {
-	const heading = /^ {0,3}#[ \t]+(.+?)[ \t#]*$/m.exec(body)?.[1]?.trim();
-	return heading === undefined || heading === "" ? path : `${path}: ${heading}`.slice(0, 200);
+	const heading = chunkMarkdown(body).find((chunk) => chunk.headingPath !== "")?.headingPath.split(" > ")[0];
+	return heading === undefined ? path : `${path}: ${heading}`.slice(0, 200);
+}
+
+/**
+ * The configured dataset a call names: `name`, or `owner/name` only when that is the dataset's own identity, so one
+ * repository's owner prefix cannot be used to write another's pages.
+ */
+export function namedDataset(value: string): string | null {
+	const slash = value.indexOf("/");
+	if (slash < 0) return value;
+	const name = value.slice(slash + 1);
+	return datasetIdentity(name) === value ? name : null;
 }
 
 export async function ingestIntoDocIndex(deps: IngestDeps, index: DocsIndex, input: { dataset: string; commit?: string }, sessionId: string, shared: DocIndexIngest): Promise<IngestOutcome> {
 	if (deps.surface === null) return shared.refuse("unauthenticated");
 	// The gate is the configured set, as on the LightRAG path; `owner/name` names the dataset `name`.
-	const dataset = input.dataset.includes("/") ? input.dataset.slice(input.dataset.indexOf("/") + 1) : input.dataset;
-	if (!deps.knownDatasets.includes(dataset)) return shared.refuse("unknown-dataset");
+	const dataset = namedDataset(input.dataset);
+	if (dataset === null || !deps.knownDatasets.includes(dataset)) return shared.refuse("unknown-dataset");
 	const datasetId = datasetIdentity(dataset);
 	const keyOf = (sourceUrl: string): string => `${INDEX_RECORD_PREFIX}${datasetId}::${sourceUrl}`;
 

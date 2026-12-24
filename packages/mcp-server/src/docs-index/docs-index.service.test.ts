@@ -10,8 +10,11 @@ import { join } from "node:path";
 import { loadConfig, resolveDocsBackend } from "../config.ts";
 import { normalizeEvent } from "../event.ts";
 import { applicableMigrationSteps } from "../index-store.ts";
+import { planningSessionId } from "../planning/checkout.ts";
+import { nodePlanningFs } from "../planning/fs.ts";
 import { memoryPlanningHashStore, type PlanningHashStore } from "../planning-hash-store.ts";
 import { Substrate } from "../service.ts";
+import { datasetsByOrigin } from "./repo-datasets.ts";
 import { fakeVector } from "./fake-embedder.ts";
 import { memoryDocIndexStore, type DocIndexStore } from "./store.ts";
 
@@ -87,5 +90,15 @@ describe("the index backend", () => {
 		const ingest = spyOn(second.substrate, "ingestDocs");
 		await second.refresh();
 		expect(ingest).not.toHaveBeenCalled();
+	});
+
+	test("maps each checkout's origin to its dataset, so recall finds a repository named unlike its directory", async () => {
+		for (const args of [["init", "-q"], ["remote", "add", "origin", "https://github.com/Owner/Renamed.git"]]) {
+			expect(Bun.spawnSync(["git", "-C", dir, ...args]).exitCode).toBe(0);
+		}
+		const fs = nodePlanningFs();
+		const key = planningSessionId(fs, dir);
+		const origins = await datasetsByOrigin([{ root: dir, key }], Promise.resolve({ datasetOf: new Map([[key, "the-directory"]]), datasets: ["the-directory"] }), fs);
+		expect(origins.get("owner/renamed")).toEqual(["the-directory"]);
 	});
 });

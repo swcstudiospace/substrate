@@ -103,12 +103,15 @@ export function fuseRanks(rankings: readonly (readonly Unscored[])[], limit: num
 		});
 	}
 	const ordered = [...fused.values()].sort((left, right) => right.sum - left.sum || left.hit.sourceUrl.localeCompare(right.hit.sourceUrl) || left.hit.ordinal - right.hit.ordinal);
-	const texts = new Set<string>();
+	// A copy is the same text under the same file name (a plan moved into an archive folder): boilerplate that two different
+	// files share is served from both.
+	const copies = new Set<string>();
 	const hits: DocIndexHit[] = [];
 	for (const { hit, sum } of ordered) {
 		if (hits.length >= limit) break;
-		if (texts.has(hit.content)) continue;
-		texts.add(hit.content);
+		const copy = `${hit.sourceUrl.slice(hit.sourceUrl.lastIndexOf("/") + 1)}\0${hit.content}`;
+		if (copies.has(copy)) continue;
+		copies.add(copy);
 		hits.push({ ...hit, score: Math.min(1, sum / RRF_BEST) });
 	}
 	return hits;
@@ -212,7 +215,7 @@ function hitOf(row: HitRow): Unscored {
 
 /** Whether this pgvector keeps scanning an HNSW index until a filtered query has its rows (`hnsw.iterative_scan`, 0.8.0 on). */
 export function hasIterativeScan(version: string): boolean {
-	const [major = 0, minor = 0] = version.split(".").map(Number);
+	const [major = 0, minor = 0] = version.split(".").map((part) => Number.parseInt(part, 10));
 	return major > 0 || minor >= 8;
 }
 
@@ -264,7 +267,7 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 				join doc_index_documents d on d.document_id = c.document_id
 				cross join asked
 				where c.dataset in ${sql(datasets)} and c.tsv @@ asked.q
-				order by ts_rank_cd(c.tsv, asked.q, 32) desc, c.document_id, c.ordinal
+				order by ts_rank_cd(c.tsv, asked.q, 32) desc, d.source_url, c.ordinal
 				limit ${depth}`) as HitRow[];
 			let semantic: HitRow[] = [];
 			if (query.vector !== null && query.model !== null) {
@@ -286,7 +289,7 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 							order by c.embedding <=> ${literal}::vector
 							limit ${depth}
 						)
-						select * from nearest order by distance, document_id, ordinal`;
+						select * from nearest order by distance, source_url, ordinal`;
 				})) as HitRow[];
 			}
 			return fuseRanks([lexical.map(hitOf), semantic.map(hitOf)], query.limit);

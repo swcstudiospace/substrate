@@ -12,6 +12,8 @@ import type { TeiEmbedOptions } from "../planes/tei.ts";
 import { chunkMarkdown, MAX_CHUNKS_PER_DOCUMENT } from "./chunk.ts";
 import { DOC_INDEX_DIMENSIONS, type DocIndexHeader, type DocIndexStats, type DocIndexStore } from "./store.ts";
 
+/** A question longer than this is cut: the embedding model reads far less, and a longer text query only costs the database. */
+export const MAX_QUESTION_CHARS = 2000;
 /** The instruction bge-small-en-v1.5 expects in front of a search query (never in front of a passage). */
 export const QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: ";
 /** The most chunks one search returns. */
@@ -68,15 +70,6 @@ export interface DocsIndex {
 	stats(): Promise<DocIndexStats>;
 }
 
-/**
- * The datasets the documents leg of memory recall reads: the caller's own repository when it is one of them (so a recall in one
- * project is not filled with another's pages), else every known dataset.
- */
-export function recallDatasets(known: readonly string[], repo: string | undefined): readonly string[] {
-	const name = repo?.slice(repo.lastIndexOf("/") + 1);
-	return name !== undefined && known.includes(name) ? [name] : known;
-}
-
 /** Stable per page and dataset, so a replacement keeps the page's id. */
 export function docIndexDocumentId(dataset: string, sourceUrl: string): string {
 	return `idx-${createHash("sha256").update(`${dataset}\0${sourceUrl}`).digest("hex").slice(0, 40)}`;
@@ -91,14 +84,19 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 
 	async function write(page: DocIndexPage): Promise<DocIndexWrite> {
 		const chunks = chunkMarkdown(page.body);
+		// A page with no text is still the newest version of its URL: it replaces the old chunks and stays findable by name.
+		if (chunks.length === 0) chunks.push({ headingPath: "", content: page.title });
 		if (chunks.length > MAX_CHUNKS_PER_DOCUMENT) return { ok: false, reason: `doc index: page has more than ${MAX_CHUNKS_PER_DOCUMENT} chunks` };
 		const documentId = docIndexDocumentId(page.dataset, page.sourceUrl);
 		const inputs = chunks.map((chunk) => `${page.title}\n${chunk.headingPath}\n\n${chunk.content}`);
 		const vectors: Float32Array[] = [];
 		let model = "";
 		for (let from = 0; from < inputs.length; from += EMBED_BATCH) {
-			const answered = await deps.passages.embed(inputs.slice(from, from + EMBED_BATCH), { timeoutMs: PAGE_EMBED_TIMEOUT_MS });
+			const batch = inputs.slice(from, from + EMBED_BATCH);
+			const answered = await deps.passages.embed(batch, { timeoutMs: PAGE_EMBED_TIMEOUT_MS });
 			if (!answered.ok) return { ok: false, reason: `doc index: embedding ${answered.reason}` };
+			if (answered.vectors.length !== batch.length) return { ok: false, reason: "doc index: the embedding service answered a different number of vectors" };
+			if (answered.vectors.some((vector) => !vector.every(Number.isFinite))) return { ok: false, reason: "doc index: the embedding service answered a vector that is not finite" };
 			if (answered.vectors.some((vector) => vector.length !== DOC_INDEX_DIMENSIONS)) {
 				return { ok: false, reason: `doc index: the embedding model is not ${DOC_INDEX_DIMENSIONS} wide` };
 			}
@@ -124,7 +122,8 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 		return { ok: true, documentId, chunks: chunks.length };
 	}
 
-	async function retrieve(question: string, datasets: readonly string[], limit: number = DOC_INDEX_SEARCH_LIMIT): Promise<DocIndexRetrieval> {
+	async function retrieve(asked: string, datasets: readonly string[], limit: number = DOC_INDEX_SEARCH_LIMIT): Promise<DocIndexRetrieval> {
+		const question = asked.slice(0, MAX_QUESTION_CHARS);
 		let vector: Float32Array | null = null;
 		let model: string | null = null;
 		let lexicalOnly: string | undefined;

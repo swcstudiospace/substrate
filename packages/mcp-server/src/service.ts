@@ -428,7 +428,8 @@ import { corpusGapsReply, corpusReflectReply, docsFeedbackReply, type FeedbackSt
 import { RETRIEVAL_SWEEP_BATCH, type ReflectStore } from "./corpus/reflect-store.ts";
 import { RETRIEVAL_SWEEP_INTERVAL_MS, RetrievalRecorder, retrievalRowOf, sweepExpiredRetrievals, type RecorderCounters } from "./corpus/telemetry.ts";
 import { CorpusSloState, DOCS_CANARY_ACTION, DOCS_CANARY_SURFACE, type CorpusRefresh } from "./corpus/slo.ts";
-import { createDocsIndex, recallDatasets, type DocsIndex } from "./docs-index/index.ts";
+import { createDocsIndex, type DocsIndex } from "./docs-index/index.ts";
+import { datasetsByOrigin, recallDatasets } from "./docs-index/repo-datasets.ts";
 import type { DocIndexStore } from "./docs-index/store.ts";
 import { memoryPlanningHashStore, planningDestinationKey, planningPageKey, type PlanningHashStore } from "./planning-hash-store.ts";
 import { RailwayClient } from "./railway.ts";
@@ -2402,6 +2403,8 @@ export class Substrate {
 	private docsIngestSeen = new Map<string, IngestRecord>();
 	/** The document index (ADR 0029), when it is the docs backend and there is a database to keep it in; else null. */
 	private docsIndex: DocsIndex | null = null;
+	/** Each planning checkout's origin repository to its datasets, for recall on the document index; read once, at first use. */
+	private recallOrigins: Promise<ReadonlyMap<string, readonly string[]>> | null = null;
 	/** In-flight page uploads by record key, tagged with the uploading sha. */
 	private docsIngestFlight = new Map<string, { task: Promise<PageSettlement>; sha: string }>();
 	/** Ingest-record hydration from the state file; awaited once per process. */
@@ -7703,7 +7706,10 @@ export class Substrate {
 	private async indexHits(query: string, limit: number, repo?: string): Promise<SourceHit[]> {
 		const index = this.docsIndex;
 		if (index === null || this.config.repoScope.enforced) return [];
-		const answered = await index.retrieve(query, recallDatasets(await this.knownDocsDatasets(), repo), limit);
+		this.recallOrigins ??= datasetsByOrigin(this.config.planningCheckouts, this.docsRegistry, nodePlanningFs());
+		const datasets = recallDatasets(await this.knownDocsDatasets(), repo, await this.recallOrigins);
+		if (datasets.length === 0) return [];
+		const answered = await index.retrieve(query, datasets, limit);
 		if (!answered.ok) throw new Error(answered.reason);
 		return answered.chunks.map((chunk): SourceHit => ({
 			source: "lightrag",

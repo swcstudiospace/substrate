@@ -31,12 +31,15 @@ interface Block {
 }
 
 function blocksOf(body: string): Block[] {
-	const lines = body.replace(/\r\n?/g, "\n").split("\n");
+	const lines = body.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
 	const blocks: Block[] = [];
 	const trail: { level: number; title: string }[] = [];
 	let current: string[] = [];
 	let at = 0;
-	const headingPath = (): string => trail.map((entry) => entry.title).join(" > ").slice(0, HEADING_PATH_MAX_CHARS);
+	const headingPath = (): string => {
+		const joined = trail.map((entry) => entry.title).join(" > ");
+		return joined.length <= HEADING_PATH_MAX_CHARS ? joined : joined.slice(0, safeCut(joined, HEADING_PATH_MAX_CHARS));
+	};
 	// A heading (and any sub-heading straight under it) waits for the text it introduces rather than becoming a chunk alone.
 	const onlyHeadings = (): boolean => current.length > 0 && current.every((line) => line === "" || HEADING.test(line));
 	const flush = (): void => {
@@ -46,7 +49,7 @@ function blocksOf(body: string): Block[] {
 	};
 	// Front matter is one block: its `#` comments are not headings.
 	if (lines[0] === "---") {
-		const end = lines.indexOf("---", 1);
+		const end = lines.findIndex((line, at) => at > 0 && (line === "---" || line === "..."));
 		if (end > 0) {
 			current = lines.slice(0, end + 1);
 			flush();
