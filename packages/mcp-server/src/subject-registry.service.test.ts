@@ -61,7 +61,8 @@ describe("the subject-registry snapshot (XFD-10)", () => {
 			// F-2: a null nats snapshot (plane not yet running) still carries the registry field.
 			const notStarted = await gatherFabricFacts({ ...substrate.fabricSources(), natsSnapshot: () => null });
 			expect(notStarted.nats).toMatchObject({ state: "unknown", registry: { source: "snapshot", fallback: null } });
-			const noSource = await gatherFabricFacts({ ...substrate.fabricSources(), natsSnapshot: undefined });
+			const { natsSnapshot: _omitted, ...withoutNats } = substrate.fabricSources();
+			const noSource = await gatherFabricFacts(withoutNats);
 			expect(noSource.nats).toMatchObject({ state: "unknown", registry: { source: "snapshot", fallback: null } });
 			await substrate.stopFabricDataplane();
 			expect(substrate.fabricSources().subjectRegistry?.()).toBeNull();
