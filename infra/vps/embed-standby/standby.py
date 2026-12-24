@@ -494,7 +494,8 @@ def _add_driver_handoff_locked(handoff: dict) -> None:
 
 
 def _drop_driver_handoff_locked(dispatch_id: str) -> None:
-    if _DRIVER_HANDOFFS.pop(dispatch_id, None) is None or _DRIVER_STATE_DIR is None:
+    _DRIVER_HANDOFFS.pop(dispatch_id, None)
+    if _DRIVER_STATE_DIR is None:
         return
     try:
         os.remove(_driver_handoff_path(dispatch_id))
@@ -750,7 +751,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
             return 503, {"error": "no live bridge"}
         # Refused before the bridge sees it: no accepted handoff is ever dropped.
         if ((tool_surface or "").strip().lower() == "kanbanos"
-                and sum(1 for h in _DRIVER_HANDOFFS.values() if not _driver_handoff_held(h)) >= BRIDGE_DRIVER_HANDOFFS_MAX):
+                and len(_DRIVER_HANDOFFS) >= BRIDGE_DRIVER_HANDOFFS_MAX):
             return 503, {"error": "driver handoff queue full"}
         invoke_id = str(uuid.uuid4())
         correlation_id = (correlation_id or "").strip() or f"kb-{invoke_id[:12]}"
@@ -1638,17 +1639,17 @@ class StandbyHandler(BaseHTTPRequestHandler):
         status, result_body = _bridge_invoke(path, invoke_body)
         if not _invoke_refused(status, result_body):
             segments = [unquote(seg) for seg in path.split("/") if seg]
-            if len(segments) != 3:
-                self._send_json(200, {"status": status, "body": result_body})
-                return
-            _, dispatch_id, action = segments
-            with _BRIDGE_STATE_LOCK:
-                handoff = _DRIVER_HANDOFFS.get(dispatch_id)
-                if action == "complete":
-                    _drop_driver_handoff_locked(dispatch_id)
-                elif handoff is not None and handoff.get("claimed"):
-                    handoff["claimed_at"] = time.time()
-                    _save_driver_handoff_locked(handoff)
+            if len(segments) == 3:
+                _, dispatch_id, action = segments
+                with _BRIDGE_STATE_LOCK:
+                    handoff = _DRIVER_HANDOFFS.get(dispatch_id)
+                    # Lease model: only a claimed, not-held handoff may be renewed or completed.
+                    if handoff is not None and handoff.get("claimed") and not _driver_handoff_held(handoff):
+                        if action == "complete":
+                            _drop_driver_handoff_locked(dispatch_id)
+                        else:
+                            handoff["claimed_at"] = time.time()
+                            _save_driver_handoff_locked(handoff)
         self._send_json(200, {"status": status, "body": result_body})
 
     def _post_openai(self) -> None:

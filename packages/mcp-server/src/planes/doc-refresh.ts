@@ -19,7 +19,8 @@
  * F5 handoff: every finished doc yields a {@link RefreshOutcome}
  * (`docKey`, `outcome`, `cursor`, `attempts`) for F5 steering to consume.
  */
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { outboxBackoffMs } from "../outbox-file.ts";
 import { redact } from "../redact.ts";
@@ -218,7 +219,7 @@ export class DebounceCoalescer {
 		const existing = this.pending.get(event.docKey);
 		if (existing === undefined) {
 			this.pending.set(event.docKey, { firstAt: this.now(), latest: event });
-		} else {
+		} else if (event.cursor > existing.latest.cursor) {
 			existing.latest = event;
 		}
 	}
@@ -309,14 +310,22 @@ export class HeldDocStore {
 	}
 
 	hold(doc: HeldDoc): void {
-		this.withLock(() => this.write([...this.list().filter((held) => held.docKey !== doc.docKey), doc]));
+		this.withLock((assertHeld) => {
+			const docs = [...this.list().filter((held) => held.docKey !== doc.docKey), doc];
+			assertHeld();
+			this.write(docs);
+		});
 	}
 
 	release(docKey: string): void {
-		this.withLock(() => {
+		if (!this.list().some((doc) => doc.docKey === docKey)) return;
+		this.withLock((assertHeld) => {
 			const held = this.list();
 			const kept = held.filter((doc) => doc.docKey !== docKey);
-			if (kept.length !== held.length) this.write(kept);
+			if (kept.length !== held.length) {
+				assertHeld();
+				this.write(kept);
+			}
 		});
 	}
 
@@ -332,11 +341,14 @@ export class HeldDocStore {
 	 * is stolen. A lock that cannot be taken throws, like a held-file
 	 * failure, so no caller advances past a doc that was not recorded.
 	 */
-	private withLock(fn: () => void): void {
+	private withLock(fn: (assertHeld: () => void) => void): void {
 		const lockPath = `${this.path}.lock`;
 		mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-		const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-		const deadline = Date.now() + 15_000; // > stale threshold, so a waiter can steal a dead lock
+		const token = `${process.pid}:${randomUUID()}`;
+		// Never busy-wait (Atomics.wait blocks the event loop of the long-lived
+		// server): a contended lock fails fast like any held-file failure, so
+		// the caller leaves its cursor put and retries next cycle. The critical
+		// section is synchronous, so a lock older than the stale threshold is dead.
 		for (;;) {
 			try {
 				const fd = openSync(lockPath, "wx", 0o600);
@@ -347,20 +359,27 @@ export class HeldDocStore {
 				let retryNow = false;
 				try {
 					if (Date.now() - statSync(lockPath).mtimeMs > 10_000) {
-						unlinkSync(lockPath);
-						retryNow = true;
+						const stolen = readFileSync(lockPath, "utf8");
+						const current = statSync(lockPath);
+						if (Date.now() - current.mtimeMs > 10_000 && readFileSync(lockPath, "utf8") === stolen) {
+							unlinkSync(lockPath);
+							retryNow = true;
+						}
 					}
 				} catch {
-					// The holder released it between the open and the stat: try again at once.
 					retryNow = true;
 				}
 				if (retryNow) continue;
-				if (Date.now() >= deadline) throw new Error(`doc-refresh held file ${this.path} is locked`);
-				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+				throw new Error(`doc-refresh held file ${this.path} is locked`);
 			}
 		}
+		const assertHeld = (): void => {
+			if (readFileSync(lockPath, "utf8") !== token) throw new Error(`doc-refresh held file ${this.path} lock was stolen`);
+			const now = new Date();
+			utimesSync(lockPath, now, now);
+		};
 		try {
-			fn();
+			fn(assertHeld);
 		} finally {
 			try {
 				// Ownership token: never unlink another holder's recreated lock.
@@ -430,12 +449,10 @@ export class DocRefresher {
 				await this.sleep(outboxBackoffMs(attempts - 1, this.backoff, this.random));
 			}
 		}
-		try {
-			this.held.release(docKey);
-		} catch (cause) {
-			// Ingest landed; a held-file failure must not fail the refresh (the held entry remains for a later retry).
-			process.stderr.write(`[substrate] doc-refresh held release failed: ${reasonOf(cause)}\n`);
-		}
+		// A release failure propagates (release is a no-op when nothing was held):
+		// otherwise the stale entry would be re-ingested by --retry-held while the
+		// caller advances its cursor past it. The cycle then stays held.
+		this.held.release(docKey);
 		return { docKey, outcome: "refreshed", cursor, attempts };
 	}
 

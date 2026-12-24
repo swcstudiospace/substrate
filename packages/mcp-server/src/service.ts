@@ -4228,6 +4228,11 @@ export class Substrate {
 		if (judged.event.session_id !== null) await this.settleParkedSession(judged.event.session_id);
 		// ADR 0028: the check and the append share the graph's turn, so two writers cannot both pass on the same state.
 		return continuum.turn(judged.graphId, async () => {
+			// Re-check inside the turn (settling here would re-enter the turn via delivery):
+			// a predecessor parked between settle and turn must not be judged around.
+			if (judged.event.session_id !== null && this.eventBuffer.tipOf(normalizeIdentifier(judged.event.session_id) ?? judged.event.session_id) !== null) {
+				return { event: judged.event, stored: false, error: "continuum: a parked predecessor of this session appeared before judging; retry the emit" };
+			}
 			const refused = await continuum.refusal(judged.graphId, [judged.candidate]);
 			if (refused !== null) return { event: judged.event, stored: false, error: `continuum: ${refused.code}: ${refused.detail}` };
 			// The judged snapshot, not the caller's (mutable) input: what passed the gate is what is appended.
@@ -6196,6 +6201,11 @@ export class Substrate {
 		}
 		if (byGraph.size === 0) return write(inputs);
 		const checked = async (): Promise<EmitBatchResult> => {
+			for (const session of new Set(inputs.map((input) => normalizeIdentifier(input?.session_id)))) {
+				if (session !== null && this.eventBuffer.tipOf(session) !== null) {
+					return { ok: false, error: "event-batch.refused", problem: `continuum: a parked predecessor of session ${session} appeared before judging; retry the batch with the same batch_key` };
+				}
+			}
 			for (const [graphId, items] of byGraph) {
 				const refused = await continuum.refusal(graphId, items.map((item) => item.candidate), batchReceipts?.get(graphId));
 				if (refused === null) continue;
@@ -9417,11 +9427,16 @@ export class Substrate {
 		// parks lands behind the session's tip, so skipping the settle never reorders an event.
 		if (this.settlingSessions.has(session)) return; // re-entrant settle (e.g. via deliverBufferedEvent) would recurse/reorder
 		this.settlingSessions.add(session);
+		const drain = this.eventBuffer.drainSession(session, (event) => this.deliverBufferedEvent(greptime, event));
+		const releaseGuard = (): void => void this.settlingSessions.delete(session);
+		// Hold the guard until the drain itself settles, not until the budget
+		// timeout abandons it: a background drain must not race a second drain.
+		void drain.then(releaseGuard, releaseGuard);
 		try {
 			const budget = greptime.timeoutMs > 0 ? greptime.timeoutMs : DEFAULT_TIMEOUT_MS;
-			await settledWithin(this.eventBuffer.drainSession(session, (event) => this.deliverBufferedEvent(greptime, event)), budget);
-		} finally {
-			this.settlingSessions.delete(session);
+			await settledWithin(drain, budget);
+		} catch {
+			// drainSession delivery failures are recorded by the buffer; never throw here.
 		}
 	}
 

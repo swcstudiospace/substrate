@@ -143,6 +143,7 @@ export async function runDocRefreshPollCycle(deps: DocRefreshCycleDeps): Promise
 export async function runDocRefreshPollOnce(deps: DocRefreshCycleDeps): Promise<DocRefreshPollOutcome> {
 	const coalescer = coalescerOf(deps);
 	const refresher = refresherOf(deps);
+	const beforeCycle = loadCursor(deps.cursorPath);
 	const cycle = await runDocRefreshPollCycle({ ...deps, coalescer, refresher });
 	if (cycle.held) return cycle;
 	let flushed: RefreshOutcome[];
@@ -150,9 +151,16 @@ export async function runDocRefreshPollOnce(deps: DocRefreshCycleDeps): Promise<
 	try {
 		flushed = await refresher.refreshDue(pendingFlush);
 	} catch (cause) {
-		// flush() already cleared the coalescer: re-observe so a transient held-file failure cannot lose these docs.
-		for (const event of pendingFlush) coalescer.observe(event);
+		// flush() cleared the coalescer and the cycle may already have stored a cursor
+		// past these events: pull it back to one below the oldest flushed event (never
+		// below the pre-cycle cursor) so a restart re-delivers them. Re-observing would
+		// only survive in this process.
 		(deps.report ?? stderrReport)(`doc-refresh: drain failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+		if (pendingFlush.length > 0) {
+			const restored = Math.max(beforeCycle, Math.min(...pendingFlush.map((event) => event.cursor)) - 1);
+			if (restored < loadCursor(deps.cursorPath)) storeCursor(deps.cursorPath, restored);
+			return { ...cycle, held: true, cursor: restored };
+		}
 		return { ...cycle, held: true };
 	}
 	if (flushed.length === 0) return cycle;
