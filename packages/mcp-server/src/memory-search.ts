@@ -27,7 +27,7 @@ export interface MergedMemoryResults {
 	reason?: string;
 	/** XFD-65: derived stores the recall router did not ask, with why. Absent while the router is off or skipped none. */
 	skipped_stores?: RecallRoute["skipped"];
-	/** XFD-77: for a served hit that several recall planes returned, each plane that contributed, keyed by the served hit's id. */
+	/** XFD-77: for a served hit that several recall planes returned, each plane that contributed, keyed by the served hit's id. One entry per served id, so two served hits sharing a normalized text keep separate provenance. */
 	recall_provenance?: { id: string; sources: RecallPlaneProvenance[] }[];
 }
 
