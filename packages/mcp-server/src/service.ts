@@ -440,6 +440,7 @@ import { completionStoreView, type CompletionStoreView } from "./planning/checkp
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
 import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
+import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
 // phase-F24:begin
 import { enqueueStagedDirective } from "./planning/steering-tools.ts";
 import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
@@ -647,7 +648,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
-import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -2506,6 +2507,8 @@ export class Substrate {
 	readonly steeringWaiters: SteeringWaiters;
 	private readonly deltaRun: DeltaRunner | null;
 	private rooms: DeltaRooms | null = null;
+	/** v1.20 HC-11: what the rooms delivered, noted once. */
+	private readonly roomRecorder = new RoomRecorder(this.roomLedger());
 	/** v1.20 HC-20: one lane per sender and task, so two room wakes never check for an unread notice at once. Only its `serialize` is used. */
 	private readonly roomWakes = new SteeringIdempotency<never>();
 
@@ -11511,12 +11514,14 @@ export class Substrate {
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
 		const text = redact(trimmed);
-		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: "room.post", to: to ?? "room", text } }).catch(() => null);
+		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
+		const words = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { withheld: "registered-scope" } : { text };
+		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...words } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
 		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
 		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
 		if (reply.status !== 200) {
-			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: "room.post_failed", to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
+			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
 			return reply;
 		}
 		const woken = await this.wakeRoom(gate.graphId, gate.surface, to);
@@ -11584,7 +11589,7 @@ export class Substrate {
 		}
 		if (sessions.length > 0 || refused.size > 0) {
 			// The notices are queued by now, so a ledger that cannot take this note does not change the count.
-			await this.emit({ surface: from, kind: "note", graph_id: graphId, repo, summary: `room ${graphId}: noticed ${sessions.length} session(s)`, payload: { action: "room.wake", to: to ?? "room", sessions, directive_ids: directives, ...(refused.size > 0 ? { refused: [...refused].sort() } : {}) } }).catch((cause) => {
+			await this.emit({ surface: from, kind: "note", graph_id: graphId, repo, summary: `room ${graphId}: noticed ${sessions.length} session(s)`, payload: { action: ROOM_WAKE_ACTION, to: to ?? "room", sessions, directive_ids: directives, ...(refused.size > 0 ? { refused: [...refused].sort() } : {}) } }).catch((cause) => {
 				process.stderr.write(`[substrate] room wake not recorded: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
 			});
 		}
@@ -11600,9 +11605,40 @@ export class Substrate {
 		const source = input.source === "room" ? "room" : "inbox";
 		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
 		return this.roomReply(async () => {
-			const messages = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
-			return { graph_id: gate.graphId, source, notice: DELTA_ROOM_NOTICE, messages: messages.map((message) => ({ from: redact(message.from), text: redact(message.text) })) };
+			const history = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
+			const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text) }));
+			await this.recordRoomMessages(gate.graphId, history.thread_id, source === "room" ? "room" : gate.surface, messages);
+			return { graph_id: gate.graphId, source, notice: DELTA_ROOM_NOTICE, messages: messages.map(({ from, text, id, sent_at }) => ({ from, text, message_id: id, sent_at })) };
 		});
+	}
+
+	/** v1.20 HC-11: notes what a read delivered. Never throws and waits at most {@link ROOM_RECORD_BUDGET_MS}: the messages are returned either way, and what was not noted in time is noted by a later read. */
+	private async recordRoomMessages(graphId: string, threadId: string, to: string, messages: readonly RoomMessage[]): Promise<void> {
+		const cutoff = new AbortController();
+		const deadline = sharedDeadline(ROOM_RECORD_BUDGET_MS, "room record");
+		try {
+			await deadline.race(this.roomRecorder.record(graphId, threadId, to, messages, cutoff.signal));
+		} catch (cause) {
+			cutoff.abort();
+			process.stderr.write(`[substrate] room record not finished: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+		} finally {
+			deadline.clear();
+		}
+	}
+
+	private roomLedger(): RoomLedger {
+		return {
+			recorded: async (session) => {
+				const read = await this.queryEvents({ session_id: session, order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				return read.events.flatMap((event) => (event.payload?.["action"] === ROOM_MESSAGE_ACTION && typeof event.payload["message_id"] === "string" ? [event.payload["message_id"]] : []));
+			},
+			append: async (session, delivery) => {
+				const repo = scopeRepoId((await this.index?.getGraph(delivery.graph_id).catch(() => null))?.repo ?? null);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: delivery.graph_id, session_id: session, ...(repo === "" ? {} : { repo }), summary: `room ${delivery.graph_id}: ${delivery.from} to ${delivery.to}`, payload: { ...delivery } }).catch(() => null);
+				return written?.stored === true;
+			},
+		};
 	}
 	// delta-rooms:end
 

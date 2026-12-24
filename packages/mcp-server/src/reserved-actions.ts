@@ -48,6 +48,7 @@ import { DRILL_DIVERGENCE_ACTION } from "./drills.ts";
 import { EVENT_GATE_ACTION } from "./event-gate.ts";
 import { EVENT_SCHEMA_ACTION } from "./event-schema.ts";
 import { PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EXPIRED_ACTION, PHASE_STAGED_ACTION } from "./steering-phase.ts";
+import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_WAKE_ACTION } from "./room-record.ts";
 
 export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ANCHOR_SIGNER_ROTATE_ACTION,
@@ -112,6 +113,11 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ACTIONS_WORK_ORDER_FAILED_ACTION,
 	// F21 (SPE-51539): a phase snapshot is the state a resuming agent starts from, so it is written only by the service itself.
 	LOOP_PHASE_SNAPSHOT_ACTION,
+	// v1.20 HC-20, HC-11: what agents said to each other and who was noticed; the room recorder reads its own notes back.
+	ROOM_POST_ACTION,
+	ROOM_POST_FAILED_ACTION,
+	ROOM_WAKE_ACTION,
+	ROOM_MESSAGE_ACTION,
 ]);
 
 /**

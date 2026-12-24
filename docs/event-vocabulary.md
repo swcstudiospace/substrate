@@ -521,6 +521,15 @@ only the bus's own server-side emits write them (through the `htil_ask`
 truth; these events are its routing mirror. The read surface is the
 `htil_queue` MCP tool.
 
+## Delta rooms (v1.20, behind `SUBSTRATE_DELTA_ROOMS`)
+
+All four are reserved (`RESERVED_NOTE_ACTIONS`): only the service writes them for an agent. See [delta-rooms.md](delta-rooms.md).
+
+- `room.post` (kind `note`): a message accepted for sending, under the sender's surface. Payload: `action`, `to`, and the redacted `text`, or `withheld` for a task whose `graph:<id>` scope is registered.
+- `room.post_failed` (kind `note`): that message was not delivered. Payload: `action`, `to`, `reason`.
+- `room.wake` (kind `note`): notices queued for a post's recipients. Payload: `action`, `to`, `sessions`, `directive_ids` and, when some were not queued, `refused`.
+- `room.message` (kind `note`): one message a read took from a thread, once, on the chain `room-msg:<thread id>`. Payload: `action`, `graph_id`, `thread_id`, `message_id`, `from`, `to`, `sent_at`. Nothing of the text.
+
 ## Agent message receipts (Substrate 40 F11, SPE-51524)
 
 An agent-to-agent message (`steering_message`, behind `SUBSTRATE_STEERING_MESSAGING`) is a steering directive; its receipts are three notes on the message's own session chain, `steering-msg:<directive id>`, so each message's trail verifies as its own chain. No new `EVENT_KIND`. All three are reserved (`RESERVED_NOTE_ACTIONS`): a sender relies on them, so `events_emit` and `POST /events` refuse them and only the service writes them.
