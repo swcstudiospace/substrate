@@ -95,7 +95,7 @@ function refresherOf(deps: DocRefreshCycleDeps): DocRefresher {
 }
 
 /** Try every held doc again, on demand: a success releases it, a spent budget holds it anew. The cursor does not move. */
-export async function retryHeldDocs(deps: DocRefreshCycleDeps): Promise<RefreshOutcome[]> {
+export function retryHeldDocs(deps: DocRefreshCycleDeps): Promise<RefreshOutcome[]> {
 	return refresherOf(deps).refreshDue(deps.held.list().map(({ docKey, cursor }) => ({ docKey, cursor })));
 }
 
