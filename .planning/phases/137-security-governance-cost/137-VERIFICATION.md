@@ -104,6 +104,11 @@ human_verification:
     why_human: "Depends on an open PR and the hosted SpacetimeDB Cloud account"
 ---
 
+## Update 2026-12-24: XFD-84 partly closed
+
+- `e4e96940` (#491): a denied `/superset/view` or `/superset/alert` call now leaves a `denied` audit record, capped per route (merged by owner override below Muse 5/5 with green CI).
+- Still open: Superset's own UI accounts have no substrate-principal mapping, and the SpacetimeDB leg waits on #477.
+
 # Phase 137: Security, governance and cost — Verification Report
 
 **Phase Goal:** XFD-81..90 acceptance met by implemented and wired code.
