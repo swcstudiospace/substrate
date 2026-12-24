@@ -915,13 +915,15 @@ export function createHttpServer(
 		supersetDenials = { since: at, written: 0, suppressed: supersetDenials.suppressed };
 		flushSuppressedOnRollover();
 	};
+	let supersetDenialsClosed = false;
 	const scheduleSupersetDenialFlush = (): void => {
-		if (supersetDenialTimer !== null) return;
+		if (supersetDenialsClosed || supersetDenialTimer !== null) return;
 		const delay = Math.max(0, supersetDenials.since + 60_000 - now());
 		supersetDenialTimer = setTimeout(() => {
 			supersetDenialTimer = null;
+			if (supersetDenialsClosed) return;
 			rollSupersetDenialWindow(now());
-			if (supersetDenials.suppressed.superset_view > 0 || supersetDenials.superset_alert > 0) scheduleSupersetDenialFlush();
+			if (supersetDenials.suppressed.superset_view > 0 || supersetDenials.suppressed.superset_alert > 0) scheduleSupersetDenialFlush();
 		}, delay);
 		supersetDenialTimer.unref?.();
 	};
@@ -2831,6 +2833,13 @@ export function createHttpServer(
 		refusalLog.stop();
 		loopLag.stop();
 		leaseSweeper?.stop();
+		// Suppressed Superset denials are flushed now, not left to an unref'd timer that shutdown can strand or fire after close.
+		if (supersetDenialTimer !== null) {
+			clearTimeout(supersetDenialTimer);
+			supersetDenialTimer = null;
+		}
+		supersetDenialsClosed = true;
+		flushSuppressedOnRollover();
 		// A held `GET /steering/wait` would keep `close` waiting for its connection: end every waiter so none outlives the server.
 		substrate.steeringWaiters.closeAll();
 		// A request still in flight can finish after the timers stop. Flush once more when
@@ -2838,6 +2847,8 @@ export function createHttpServer(
 		return close((err?: Error) => {
 			anonymousLog.flush();
 			refusalLog.flush();
+			// An in-flight denial suppressed after the first flush still lands before close completes.
+			flushSuppressedOnRollover();
 			callback?.(err);
 		});
 	}) as typeof server.close;
