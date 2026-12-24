@@ -240,6 +240,16 @@ export interface RoomThreads {
 export interface RoomMessage {
 	from: string;
 	text: string;
+	/** Delta's own id for the item, the same on every replay of the thread. */
+	id: string;
+	/** When Delta says it was sent; null when Delta gives no time. */
+	sent_at: string | null;
+}
+
+/** What a read found: the thread it came from and the newest messages in it. */
+export interface RoomHistory {
+	thread_id: string;
+	messages: RoomMessage[];
 }
 
 type Json = Record<string, unknown>;
@@ -295,8 +305,20 @@ function roomMessage(line: Json | undefined, inboxes: ReadonlyMap<string, string
 	if (content === null || typeof content.text !== "string") return null;
 	const [, attributes = "", words = ""] = FRAME.exec(content.text) ?? [];
 	const from = inboxes.get(SENDER_ID.exec(attributes)?.[1] ?? "");
-	if (from === undefined) return null;
-	return { from, text: defuseMarkup(words.replace(/&(?:lt|gt|amp);/g, (entity) => ENTITIES[entity] ?? entity).trim()) };
+	if (from === undefined || item === null || typeof item.id !== "string") return null;
+	const sentAt = typeof item.created_at === "number" && Number.isFinite(item.created_at) ? new Date(item.created_at) : null;
+	return { from, text: defuseMarkup(words.replace(/&(?:lt|gt|amp);/g, (entity) => ENTITIES[entity] ?? entity).trim()), id: item.id, sent_at: sentAt === null || Number.isNaN(sentAt.getTime()) ? null : sentAt.toISOString() };
+}
+
+/**
+ * Whether a `thread watch` item follows on from what the stream has already given. Delta (0.33.0) names each item's predecessor in `after_id`, so an
+ * item without an id, or one naming a predecessor not yet seen, means part of the history is missing. Records the item's id in `seen`.
+ */
+function follows(item: Json, seen: Set<string>): boolean {
+	if (typeof item.id !== "string" || item.id === "") return false;
+	const whole = typeof item.after_id !== "string" || seen.has(item.after_id);
+	seen.add(item.id);
+	return whole;
 }
 
 export class DeltaRooms {
@@ -359,19 +381,25 @@ export class DeltaRooms {
 		});
 	}
 
-	/** The newest messages delivered to `surface`'s inbox, or to the room, oldest first. */
-	async read(graphId: string, surface: string, source: "inbox" | "room", limit: number): Promise<RoomMessage[]> {
+	/**
+	 * The newest messages delivered to `surface`'s inbox, or to the room, oldest first. A history with a hole in it is refused
+	 * (`delta-history-gap`), never answered short.
+	 */
+	async read(graphId: string, surface: string, source: "inbox" | "room", limit: number): Promise<RoomHistory> {
 		return this.fresh(graphId, [surface], () => this.list(graphId, surface, source, limit));
 	}
 
-	private async list(graphId: string, surface: string, source: "inbox" | "room", limit: number): Promise<RoomMessage[]> {
+	private async list(graphId: string, surface: string, source: "inbox" | "room", limit: number): Promise<RoomHistory> {
 		const mine = await this.open(graphId, surface);
 		const inboxes = new Map<string, string>();
 		for (const name of this.surfaces) inboxes.set(await this.inbox(graphId, mine.room, name), name);
 		const newest: RoomMessage[] = [];
 		let live = false;
+		let whole = true;
+		const seen = new Set<string>();
+		const thread = source === "room" ? mine.room : mine.inbox;
 		// Taken line by line and cut to `limit` as it goes, so a long history costs time only.
-		await this.command(["thread", "watch", source === "room" ? mine.room : mine.inbox], {
+		await this.command(["thread", "watch", thread], {
 			timeoutMs: WATCH_TIMEOUT_MS,
 			take: (line) => {
 				const object = jsonObjects(line)[0];
@@ -379,13 +407,15 @@ export class DeltaRooms {
 					live = true;
 					return true;
 				}
+				if (object?.type === "item" && isRecord(object.item) && !follows(object.item, seen)) whole = false;
 				const message = roomMessage(object, inboxes);
 				if (message !== null && newest.push(message) > limit) newest.shift();
 				return false;
 			},
 		});
 		if (!live) throw new DeltaError("delta-protocol", "Delta did not finish listing the thread");
-		return newest;
+		if (!whole) throw new DeltaError("delta-history-gap", "Delta's history of the thread has a hole in it");
+		return { thread_id: thread, messages: newest };
 	}
 
 	/** Forget the cached thread ids when work on them fails, so a thread removed on Delta's side is asked for again. */

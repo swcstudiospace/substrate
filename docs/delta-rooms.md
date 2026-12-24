@@ -57,7 +57,8 @@ inbox directly, and that message was never redacted or recorded here. Protect th
 Delta stores thread contents on its own service, not on this host. So, in order:
 
 1. the text is redacted by [the one redactor](redaction.md);
-2. it is recorded on the ledger as a `note` with `action: room.post`, and if the ledger does not store it, nothing is sent;
+2. it is recorded on the ledger as a `note` with `action: room.post`, and if the ledger does not store it, nothing is sent. For a task whose
+   `graph:<id>` scope is registered, the note holds the text's length and SHA-256 and not the text, because the ledger has readers the scope excludes;
 3. it is handed to the Delta CLI on stdin.
 
 The ledger records what was accepted for sending. If Delta then fails, the call answers `delta-rooms-failed` and a second note, `room.post_failed`, is recorded.
@@ -66,6 +67,18 @@ surface.
 
 The CLI gets `HOME`, `PATH` and `LANG` and nothing else from the service's environment, and runs in an empty directory, so Delta has no checkout to
 sync.
+
+## What is recorded
+
+Each message a read takes from a thread is noted once on the ledger as `action: room.message`, on the thread's own chain `room-msg:<thread id>`, keyed by
+Delta's item id, so reading again or after a restart adds nothing. The note holds the Graph ID, thread id, message id, sender, recipient (`to`: a surface,
+or `room`), the time Delta gives, and the text's length and SHA-256. It never holds the words: they stay in the thread, behind `room_read` and the task's
+memory scope. It holds no join link either, because a join link grants access; a member opens the thread with `delta thread show <thread id>`.
+
+A message nobody has read is not noted yet. If the ledger cannot say what it already holds, nothing is written and the next read tries again. The read
+returns its messages either way, and waits at most 2 seconds for the note.
+
+A history with a hole in it (an item naming a predecessor that Delta did not list) fails the read with `delta-history-gap`. A read never answers short.
 
 ## Turning it on
 
