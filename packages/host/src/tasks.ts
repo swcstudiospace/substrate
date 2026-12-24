@@ -72,7 +72,7 @@ export type ArchivedAttempt = Pick<
 
 /** Continuation prompts one attempt may get across host restarts before it is held. */
 export const MAX_RESUMES = 3;
-/** Transitions kept while the ledger refuses or cannot be reached; beyond this, the oldest non-terminal whose coalesced successor stays legal is dropped (and logged) — transitions needed to reach a queued landed are retained, never dropped into a gap. */
+/** Transitions kept while the ledger refuses or cannot be reached; the oldest non-terminal is dropped (and logged) beyond this. */
 const OUTBOX_MAX = 32;
 /** Bounded wait for a superseded prior turn after it has been cancelled/unloaded before repropose replaces its record. */
 const PRIOR_TURN_SETTLE_TIMEOUT_MS = 2000;
@@ -111,8 +111,6 @@ export type TaskRecord = {
 	/** Written only by TaskService's persist, from `phaseOf`. */
 	phase?: TaskPhase;
 	hold_reason?: string | null;
-	/** Generation bumped every time a hold is created after the record exists, so a repropose can tell a hold created during its awaits (e.g. a kill) from the hold it started from. */
-	hold_seq?: number;
 	/** What shows the node was completed; non-null means `landed`. */
 	landed_evidence?: string | null;
 	/** 1 for the first launch, +1 per repropose. */
@@ -150,7 +148,6 @@ export function withRecordDefaults(record: TaskRecord): TaskRecord {
 	record.outbox ??= [];
 	record.landed_evidence ??= null;
 	record.hold_reason ??= null;
-	record.hold_seq ??= 0;
 	record.pending_approvals ??= [];
 	// Reconcile the stored phase with the fields on every load: a record saved by older code (or
 	// written bypassing persist) can carry a stale `phase` that phaseOf would not produce.
@@ -682,8 +679,6 @@ export class TaskService {
 	private launching = new Set<string>();
 	/** Per-task tail of the outbox drain, so transitions reach the ledger in order. */
 	private flushes = new Map<string, Promise<void>>();
-	/** Per-key turn generation: bumped to fence a still-pending turn the host has abandoned (launch-failure settle timeout), so its late settle touches nothing. */
-	private turnEpochs = new Map<string, number>();
 
 	constructor(deps: TaskServiceDeps) {
 		this.deps = deps;
@@ -811,7 +806,6 @@ export class TaskService {
 			r.last_error = "lease lost";
 			r.exit_code = 1;
 			r.hold_reason ??= "lease lost";
-			r.hold_seq = (r.hold_seq ?? 0) + 1;
 		});
 		this.log(`[substrate-host] turn failed ${key}: lease lost`);
 		return "failed-closed";
@@ -883,10 +877,6 @@ export class TaskService {
 	async repropose(graphId: string, nodeId: string): Promise<OpenResult> {
 		const key = `${graphId}/${nodeId}`;
 		const record = this.deps.store.get(graphId, nodeId);
-		// Captured as primitives before any await: a kill in the evidence/launch windows bumps
-		// hold_seq (and may set hold_reason), and the re-checks below must refuse to relaunch.
-		const holdSeqAtStart = record?.hold_seq ?? 0;
-		const holdReasonAtStart = record?.hold_reason ?? null;
 		if (!record) return { status: 404, body: { error: `no task ${key}` } };
 		if (phaseOf(record) !== "held") return { status: 409, body: { error: `task is ${phaseOf(record)}; only a held task can be reproposed` } };
 		if (this.reproposing.has(key)) return { status: 409, body: { error: "a repropose of this task is already running" } };
@@ -910,7 +900,7 @@ export class TaskService {
 			}
 			// Re-read after the evidence await: a concurrent terminate/kill/repropose may have moved it.
 			const fresh = this.deps.store.get(graphId, nodeId);
-			if (!fresh || phaseOf(fresh) !== "held" || (fresh.attempt ?? 1) !== (record.attempt ?? 1) || (fresh.hold_seq ?? 0) !== holdSeqAtStart || (fresh.hold_reason ?? null) !== holdReasonAtStart) {
+			if (!fresh || phaseOf(fresh) !== "held" || (fresh.attempt ?? 1) !== (record.attempt ?? 1)) {
 				return { status: 409, body: { error: `task is ${fresh ? phaseOf(fresh) : "gone"}; only a held task can be reproposed` } };
 			}
 			const req = { graph_id: graphId, node_id: nodeId, identifier: fresh.identifier, repo: fresh.repo, worktree: worktreeFor(graphId) };
@@ -933,11 +923,6 @@ export class TaskService {
 	}
 
 	private async launchInner(req: OpenRequest, previous: TaskRecord | null): Promise<OpenResult> {
-		// Primitives captured before any await: a kill during the awaits below bumps hold_seq, and the re-checks must abort rather than overwrite it.
-		const prevHoldSeq = previous?.hold_seq ?? 0;
-		const prevHoldReason = previous?.hold_reason ?? null;
-		const heldUnchanged = (r: TaskRecord | null): boolean =>
-			!!previous && !!r && phaseOf(r) === "held" && (r.attempt ?? 1) === (previous.attempt ?? 1) && (r.hold_seq ?? 0) === prevHoldSeq && (r.hold_reason ?? null) === prevHoldReason;
 		const { graph_id: gid, node_id: nid } = req;
 		const attempt = (previous?.attempt ?? 0) + 1;
 		const graph = await this.deps.substrate.graphGet(gid);
@@ -1027,7 +1012,7 @@ export class TaskService {
 					]);
 				}
 				const current = this.deps.store.get(gid, nid);
-				if (!heldUnchanged(current)) throw new Error("task is no longer held; repropose aborted before prompting");
+				if (!current || phaseOf(current) !== "held" || (current.attempt ?? 1) !== (previous.attempt ?? 1)) throw new Error("task is no longer held; repropose aborted before prompting");
 			}
 			await handle.sessions.open({
 				sessionId: nid,
@@ -1093,16 +1078,11 @@ export class TaskService {
 				}
 				const started = this.turns.get(key);
 				if (started) {
-					let turnSettled = false;
 					await Promise.race([
-						started.catch(() => undefined).then(() => { turnSettled = true; }),
+						started.catch(() => undefined),
 						new Promise<void>((resolve) => { const t = setTimeout(resolve, PRIOR_TURN_SETTLE_TIMEOUT_MS); t.unref?.(); }),
 					]);
-					if (!turnSettled) {
-						// Fence the still-pending turn: bump its generation so the late settle is superseded (same-attempt fencing alone would let it overwrite this held record and re-run backstopSync).
-						this.turnEpochs.set(key, (this.turnEpochs.get(key) ?? 0) + 1);
-						if (this.turns.get(key) === started) this.turns.delete(key);
-					}
+					if (this.turns.get(key) === started) this.turns.delete(key);
 				}
 				this.update(gid, nid, (r) => {
 					r.turn_in_flight = false;
@@ -1128,10 +1108,8 @@ export class TaskService {
 		this.startHeartbeat(record.graph_id, record.node_id);
 		const { graph_id: gid, node_id: nid } = record;
 		const attempt = record.attempt ?? 1;
-		const epoch = (this.turnEpochs.get(key) ?? 0) + 1;
-		this.turnEpochs.set(key, epoch);
-		// A turn of an attempt that was since reproposed — or a generation the launch-failure path abandoned after its settle timeout — must not touch the record.
-		const superseded = () => (this.deps.store.get(gid, nid)?.attempt ?? 1) !== attempt || this.turnEpochs.get(key) !== epoch;
+		// A turn of an attempt that was since reproposed must not touch the new one.
+		const superseded = () => (this.deps.store.get(gid, nid)?.attempt ?? 1) !== attempt;
 		// Only the prompt await sits in the try: bookkeeping (release/backstop/store save) runs
 		// in its own try below, so a throw there is logged, never re-caught as a prompt failure
 		// (which would rewrite a successful turn to exit_code=1/last_error and possibly hold it).
@@ -1161,8 +1139,9 @@ export class TaskService {
 						r.last_stop_reason = result!.stopReason;
 						r.exit_code = pollCode(r);
 						if (evidence) r.landed_evidence ??= evidence;
-						if (r.landed_evidence) r.hold_reason = null;
-						else r.hold_reason ??= result!.stopReason === "end_turn" ? "turn ended without completion evidence" : `turn stopped: ${result!.stopReason}`;
+						if (!r.landed_evidence) {
+							r.hold_reason ??= result!.stopReason === "end_turn" ? "turn ended without completion evidence" : `turn stopped: ${result!.stopReason}`;
+						}
 					});
 					this.log(`[substrate-host] turn ended ${key} stop=${result.stopReason}`);
 				} else {
@@ -1171,8 +1150,7 @@ export class TaskService {
 						r.last_error = String(failure);
 						r.exit_code = 1;
 						if (evidence) r.landed_evidence ??= evidence;
-						if (r.landed_evidence) r.hold_reason = null;
-						else r.hold_reason ??= `prompt failed: ${String(failure)}`;
+						r.hold_reason ??= r.landed_evidence ? null : `prompt failed: ${String(failure)}`;
 					});
 					this.log(`[substrate-host] prompt failed ${key}: ${String(failure)}`);
 				}
@@ -1359,34 +1337,18 @@ export class TaskService {
 		record.transition_seq = (record.transition_seq ?? 0) + 1;
 		outbox.push({ seq: record.transition_seq, from, to, at: this.now().toISOString(), reason });
 		if (outbox.length > OUTBOX_MAX) {
-			// Terminal transitions are never droppable, and neither are their non-terminal
-			// predecessors: dropping held->proposed->active under a landed would emit
-			// active->landed from a state the ledger never reached. A droppable item is the
-			// oldest non-terminal with no landed downstream, a successor to coalesce into, and
-			// a coalesced edge (dropped.from -> successor.to) the continuum accepts; dropping
-			// rewrites successor.from to dropped.from so the queued chain stays continuous.
-			// (held->active/gated is excluded: whether RESUME may land there depends on the
-			// hold's origin, which the record does not carry.) If nothing is droppable, retain
-			// over the soft cap and log — never crash persist over a ledger backlog.
-			const firstLanded = outbox.findIndex((pending) => pending.to === "landed");
-			const coalesceSafe = (from: TaskPhase, to: TaskPhase): boolean => {
-				if (from === "landed") return false;
-				if (to === "landed") return from === "active";
-				if (from === "proposed") return true;
-				if (from === "active") return to !== "proposed";
-				if (from === "gated") return to !== "proposed";
-				return to === "held" || to === "proposed";
-			};
-			const dropIndex = outbox.findIndex((pending, index) => {
-				const successor = outbox[index + 1];
-				return pending.to !== "landed" && successor !== undefined && (firstLanded < 0 || firstLanded < index) && coalesceSafe(pending.from, successor.to);
-			});
+			// Terminal transitions are never droppable: a landed edge lost here would leave a
+			// landed record with no loop.transition on the ledger. Drop the oldest non-terminal
+			// instead; if every queued transition is terminal, fail closed rather than discard one.
+			const dropIndex = outbox.findIndex((pending) => pending.to !== "landed");
 			if (dropIndex < 0) {
-				this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: retaining terminal transition seq ${record.transition_seq} and its predecessors; ${outbox.length} queued until the ledger drains`);
+				// Bounded non-throwing path: never crash persist (and lose the phase save) over a
+				// ledger backlog. Retain every terminal transition — the outbox may exceed the
+				// soft cap until the ledger drains — and log the overflow.
+				this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: retaining terminal transition seq ${record.transition_seq}; ${outbox.length} queued until the ledger drains`);
 				return;
 			}
 			const dropped = outbox.splice(dropIndex, 1)[0];
-			outbox[dropIndex].from = dropped.from;
 			this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: dropped seq ${dropped.seq}`);
 		}
 	}
@@ -1684,10 +1646,7 @@ export class TaskService {
 			r.turn_in_flight = false;
 			if (r.last_stop_reason === null) r.last_stop_reason = "killed";
 			r.exit_code = pollCode(r);
-			if (!r.landed_evidence) {
-				r.hold_reason ??= "killed";
-				r.hold_seq = (r.hold_seq ?? 0) + 1;
-			}
+			if (!r.landed_evidence) r.hold_reason ??= "killed";
 		});
 		this.log(`[substrate-host] task killed ${graphId}/${nodeId}`);
 		return true;
