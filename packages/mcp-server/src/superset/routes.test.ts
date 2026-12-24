@@ -114,6 +114,26 @@ describe("the embedded view needs the API's own identity", () => {
 	});
 });
 
+describe("denials (XFD-84)", () => {
+	test("a caller substrate does not know is denied with a record, on a closed server and on an open one", async () => {
+		for (const extra of [{}, { SUBSTRATE_ALLOW_ANONYMOUS: "1" }]) {
+			const { url, observability } = await start({ ...twin().env, ...extra });
+			expect((await fetch(`${url}/superset/view?dashboard=ledger`)).status).toBe(401);
+			expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: "Bearer tok-nobody" } })).status).toBe(401);
+			expect(observability.audit.recent().map(({ tool, decision, surface, reason }) => ({ tool, decision, surface, reason }))).toEqual([
+				{ tool: "superset_view", decision: "denied", surface: "unknown", reason: "unauthenticated" },
+				{ tool: "superset_alert", decision: "denied", surface: "unknown", reason: "unauthenticated" },
+			]);
+		}
+	});
+
+	test("the records are capped, so an unauthenticated flood cannot grow the chain without bound", async () => {
+		const { url, observability } = await start(twin().env);
+		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
+		expect(observability.audit.recent().filter((record) => record.tool === "superset_view")).toHaveLength(30);
+	});
+});
+
 describe("the embedded view's iframe src", () => {
 	const view = { title: "Ledger", token: "tok", nonce: "nonce" };
 

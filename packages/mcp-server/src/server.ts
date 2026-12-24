@@ -837,6 +837,10 @@ function sendLiveRefusal(res: ServerResponse, answer: unknown, headers: Record<s
 	send(res, 200, JSON.stringify(answer), "application/json", headers);
 }
 
+/** Audit tool names of the Superset routes, for their denial records. */
+const SUPERSET_AUDIT_TOOLS: Readonly<Record<string, "superset_view" | "superset_alert">> = { "/superset/view": "superset_view", "/superset/alert": "superset_alert" };
+const SUPERSET_DENIAL_RECORDS_PER_MINUTE = 30;
+
 export function createHttpServer(
 	substrate: Substrate,
 	config: SubstrateConfig,
@@ -873,6 +877,25 @@ export function createHttpServer(
 	let healthFlight: Promise<HealthMemo> | null = null;
 	// uplift-4 S6: `/slo/history` answers, 15 s per validated request, one read per key in flight.
 	const historyMemo = new MetricHistoryMemo(now);
+	// XFD-84: a denied `/superset/*` call leaves a `denied` record. The count is capped per minute because an
+	// unauthenticated caller can trigger it; the next record carries how many were suppressed.
+	let supersetDenials = { since: 0, written: 0, suppressed: 0 };
+	const recordSupersetDenial = async (tool: "superset_view" | "superset_alert"): Promise<void> => {
+		const at = now();
+		if (at - supersetDenials.since >= 60_000) supersetDenials = { since: at, written: 0, suppressed: supersetDenials.suppressed };
+		if (supersetDenials.written >= SUPERSET_DENIAL_RECORDS_PER_MINUTE) {
+			supersetDenials.suppressed += 1;
+			return;
+		}
+		supersetDenials.written += 1;
+		const { suppressed } = supersetDenials;
+		supersetDenials.suppressed = 0;
+		const written = await observability.audit
+			.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: "unauthenticated", args: suppressed > 0 ? { suppressed } : {} })
+			.then((appended) => appended.written)
+			.catch(() => false);
+		observability.instruments.recordAudit({ decision: "denied", written });
+	};
 	// uplift-3 N3: the bucket per surface × class, on the cache plane. The
 	// decision is recorded through the same observer the service reports to.
 	const admission = new Admission(config.admission, {
@@ -1002,6 +1025,8 @@ export function createHttpServer(
 			(!openHealth && !config.allowAnonymous && surface === null)
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
+			const supersetTool = SUPERSET_AUDIT_TOOLS[url.pathname];
+			if (supersetTool !== undefined) await recordSupersetDenial(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
 		}
@@ -1254,11 +1279,13 @@ export function createHttpServer(
 			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
 			if (req.method === "POST" && url.pathname === "/superset/alert") {
 				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
+				if (answer.status === 401) await recordSupersetDenial("superset_alert");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/superset/view") {
 				const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
+				if (answer.status === 401) await recordSupersetDenial("superset_view");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
