@@ -16,6 +16,7 @@ import { type FabricOutbox, type OutboxMessage, postgresFabricTx } from "./fabri
 import type { RecallFeedbackRow, RecallFeedbackWrite, RecallFeedbackWriteResult, RecallIssuedWrite } from "./recall-feedback.ts";
 import type { RecallIntent } from "./brief-recall-intent.ts";
 import type { BanditArmWrite, BanditSnapshotRow } from "./recall-bandit.ts";
+import type { RecentMemoryReceipt } from "./insights/types.ts";
 // phase-113a:end
 import {
 	TERMINAL_GRAPH_STATUSES,
@@ -2087,6 +2088,28 @@ export class IndexStore implements MemoryStore {
 	async memoryReceiptsTablePresent(): Promise<boolean> {
 		const rows = (await this.sql`select to_regclass('memory_receipts') is not null as present`) as Array<{ present: boolean }>;
 		return rows[0]?.present === true;
+	}
+
+	/** The newest `limit` memory write receipts, each with whether the ledger write under its key names the same hash. Read only after {@link memoryReceiptsTablePresent}. */
+	async recentMemoryReceipts(limit: number): Promise<RecentMemoryReceipt[]> {
+		const rows = (await this.sql`
+			select r.bank, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash
+			from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key
+			order by r.recorded_at desc, r.bank, r.dedupe_key
+			limit ${limit}`) as Array<{ bank: string; event_hash: string; anchor_period: string | null; recorded_at: Date | string; entry_id: string | null; entry_hash: string | null }>;
+		return rows.map((row) => ({
+			bank: row.bank,
+			recorded_at: new Date(row.recorded_at).toISOString(),
+			anchor_period: row.anchor_period,
+			entry_id: row.entry_id,
+			hash_matches: row.entry_hash === null ? null : row.entry_hash === row.event_hash,
+		}));
+	}
+
+	/** The keys of the newest `limit` cross-repository operations. Reading one, with its grant check, stays with the operation store. */
+	async recentCrossRepoKeys(limit: number): Promise<string[]> {
+		const rows = (await this.sql`select op_key from cross_repo_operations order by updated_at desc, op_key limit ${limit}`) as Array<{ op_key: string }>;
+		return rows.map((row) => row.op_key);
 	}
 
 	/** Mandatory durable security authority over this pool; historical restart-cache rows cannot grant access. */
