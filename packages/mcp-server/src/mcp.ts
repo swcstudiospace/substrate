@@ -4113,7 +4113,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "Send a message in a Delta room",
 			description:
 				"Send a message to another surface's inbox on this task, or to the room when `to` is omitted. The text is redacted and recorded on the ledger, then delivered through delta.dev, which stores it " +
-				"off this host. A message the ledger cannot record is not sent. Delivery does not wake the recipient: it reads its inbox with room_read.",
+				"off this host. A message the ledger cannot record is not sent. With agent messaging on, the recipient's live sessions get a wordless notice on the steering queue (`woken` counts them); otherwise it reads its inbox with room_read when it next looks.",
 			inputSchema: {
 				graph_id: z.string().describe("ut-<ts36>-<8hex>"),
 				to: z.string().optional().describe("The receiving surface; omit to post to the room."),

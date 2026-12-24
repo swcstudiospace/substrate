@@ -10,6 +10,11 @@ import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { createDeltaRunner, DeltaRooms, type DeltaRunner, type DeltaRunOptions, defuseMarkup, parseDeltaRoomsConfig, trustedExecutable } from "./delta-rooms.ts";
 import type { GreptimeClient } from "./greptime.ts";
+import type { IndexStore } from "./index-store.ts";
+import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
+import { STEERING_AGENT_PRINCIPALS_ENV } from "./planning/steering.ts";
+import type { LiveSessionAuthority } from "./planning/steering-sessions-store.ts";
+import { ROOM_WAKE_SESSIONS_MAX, roomNotice, roomWakeTargets } from "./room-wake.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
 
@@ -424,5 +429,123 @@ describe("the room tools' gates", () => {
 		const { substrate } = make(on, ledger, delta);
 		expect(await substrate.roomPost("omp", { graph_id: GRAPH, text: "hello" })).toMatchObject({ status: 502, body: { error: "delta-rooms-failed", reason: "unavailable" } });
 		expect(ledger.events.some((event) => JSON.stringify(event).includes("room.post_failed"))).toBe(true);
+	});
+});
+
+describe("waking a room's recipients", () => {
+	const NOW = 1_800_000_000_000;
+	const env = { SUBSTRATE_DELTA_ROOMS: "on", SUBSTRATE_DELTA_ORG: "org_1", SUBSTRATE_DELTA_SURFACES: "omp,muse,claude-code", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "omp", SUBSTRATE_STEERING_MESSAGING: "on" };
+
+	async function harness(over: Record<string, string> = {}, repo: string | null = "acme/app") {
+		const authority = createTestLiveSessionAuthority({ nowMs: NOW });
+		const issue = (surface: "omp" | "muse" | "grok-bot", repoId = "acme/app") => issueLiveSession(authority, { caller: { surface, isOperator: false }, repoId });
+		const own = await issue("omp");
+		const peer = await issue("muse");
+		const elsewhere = await issue("muse", "acme/other");
+		const outsider = await issue("grok-bot");
+		const ledger = new FakeLedger();
+		const delta = fakeDelta();
+		const index = { getGraph: async () => ({ repo, nodes: [] }) } as unknown as IndexStore;
+		const substrate = new Substrate(loadConfig({ ...env, ...over }), { index, greptime: ledger as unknown as GreptimeClient, steering: { history: { append: async () => undefined }, liveSessions: authority, nowMs: () => NOW }, deltaRun: delta.run });
+		const queued = (sessionId: string) => substrate.steering.inbox?.queuedFor(sessionId).map(({ record }) => record.directive) ?? [];
+		return { substrate, ledger, delta, own, peer, elsewhere, outsider, queued };
+	}
+
+	test("a post queues one wordless notice on the recipient's session in the task's repository, and nowhere else", async () => {
+		const h = await harness();
+		const reply = await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "the migration is wrong, look at line 40" });
+		expect(reply.body).toMatchObject({ ok: true, woken: 1 });
+		const notices = h.queued(h.peer.sessionId);
+		expect(notices).toHaveLength(1);
+		expect(notices[0]).toMatchObject({ action: "annotate", author: { principalId: "omp", kind: "agent" }, body: roomNotice(GRAPH, "omp") });
+		expect(notices[0]?.body).not.toContain("migration");
+		for (const quiet of [h.own, h.elsewhere, h.outsider]) expect(h.queued(quiet.sessionId)).toEqual([]);
+		expect(h.ledger.byAction("room.wake")).toHaveLength(1);
+	});
+
+	test("a second post before the notice is acknowledged queues nothing more", async () => {
+		const h = await harness();
+		await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "one" });
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "two" })).body).toMatchObject({ woken: 1 });
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
+		expect(h.ledger.byAction("room.wake")).toHaveLength(1);
+	});
+
+	test("a post to the room notices every other listed surface", async () => {
+		const h = await harness();
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, text: "hello all" })).body).toMatchObject({ woken: 1 });
+		expect(h.queued(h.peer.sessionId)[0]?.body).toBe(roomNotice(GRAPH, "omp"));
+		expect(h.queued(h.own.sessionId)).toEqual([]);
+		expect(h.queued(h.outsider.sessionId)).toEqual([]);
+	});
+
+	test("a sender outside the agent principals is delivered but wakes nobody, and the refusal is on the ledger", async () => {
+		const h = await harness({ [STEERING_AGENT_PRINCIPALS_ENV]: "hermes" });
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).body).toMatchObject({ ok: true, woken: 0 });
+		expect(h.queued(h.peer.sessionId)).toEqual([]);
+		expect(h.ledger.byAction("room.wake")[0]?.payload).toMatchObject({ sessions: [], refused: ["agent-author-refused"] });
+	});
+
+	test("a task with no recorded repository wakes nobody", async () => {
+		const h = await harness({}, null);
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).body).toMatchObject({ ok: true, woken: 0 });
+		expect(h.queued(h.peer.sessionId)).toEqual([]);
+	});
+
+	test("with agent messaging off the reply has no woken and nothing is queued", async () => {
+		const h = await harness({ SUBSTRATE_STEERING_MESSAGING: "off" });
+		const reply = await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" });
+		expect(reply.body).toMatchObject({ ok: true });
+		expect(reply.body).not.toHaveProperty("woken");
+		expect(h.queued(h.peer.sessionId)).toEqual([]);
+	});
+
+	test("a delivery that fails wakes nobody", async () => {
+		const h = await harness();
+		h.delta.faults.send = true;
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).status).toBe(502);
+		expect(h.queued(h.peer.sessionId)).toEqual([]);
+	});
+
+	test("posts made at the same moment queue one notice", async () => {
+		const h = await harness();
+		const replies = await Promise.all(["one", "two", "three"].map((text) => h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text })));
+		for (const reply of replies) expect(reply.body).toMatchObject({ woken: 1 });
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
+	});
+
+	test("every page of the session registry is read before the newest are chosen", async () => {
+		const h = await harness();
+		const registry = h.substrate.liveSessions as LiveSessionAuthority;
+		const whole = registry.listMetadata.bind(registry);
+		registry.listMetadata = async (query) => (query.cursor === undefined ? { ok: true, sessions: [], nextCursor: "next" } : whole({ repoId: query.repoId, limit: query.limit }));
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).body).toMatchObject({ woken: 1 });
+	});
+
+	test("a room post and a directed post by one sender about one task share the unread notice", async () => {
+		const h = await harness();
+		await Promise.all([h.substrate.roomPost("omp", { graph_id: GRAPH, text: "one" }), h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "two" })]);
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
+		expect(h.queued(h.peer.sessionId)[0]?.body).toContain("source inbox and source room");
+	});
+
+	test("a session registry that hangs holds neither the post nor the next one", async () => {
+		const h = await harness();
+		const registry = h.substrate.liveSessions as LiveSessionAuthority;
+		const working = registry.listMetadata.bind(registry);
+		registry.listMetadata = () => new Promise<never>(() => {});
+		const reply = await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" });
+		expect(reply.body).toMatchObject({ ok: true });
+		expect(reply.body).not.toHaveProperty("woken");
+		registry.listMetadata = working;
+		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "y" })).body).toMatchObject({ woken: 1 });
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
+	}, 15_000);
+
+	test("one post notices a bounded number of sessions, newest first", () => {
+		const sessions = Array.from({ length: ROOM_WAKE_SESSIONS_MAX + 3 }, (_, n) => ({ session_id: `s${n}`, surface: "muse" as const, repo_id: "acme/app", state: "ACTIVE" as const, updated_at: new Date(NOW + n * 1000).toISOString(), expires_at: new Date(NOW + 60_000).toISOString() }));
+		const picked = roomWakeTargets(sessions, new Set(["muse"]));
+		expect(picked).toHaveLength(ROOM_WAKE_SESSIONS_MAX);
+		expect(picked[0]?.session_id).toBe(`s${ROOM_WAKE_SESSIONS_MAX + 2}`);
 	});
 });
