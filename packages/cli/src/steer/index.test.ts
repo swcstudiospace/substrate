@@ -1636,7 +1636,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 	test("receipts and mark-read prove the caller's session with the argument names each tool takes", async () => {
 		const r = rig();
 		retain(r);
-		r.reply = (call) => rpc(call.body?.params?.name === "steering_mark_read" ? { ok: true, directive_id: "d-7" } : { ok: true, receipt: { directive_id: "d-7" } });
+		r.reply = (call) => rpc((call.body?.params as { name?: string } | undefined)?.name === "steering_mark_read" ? { ok: true, directive_id: "d-7" } : { ok: true, receipt: { directive_id: "d-7" } });
 		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
 		expect(await steer(r, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
 		expect(r.calls.map((call) => call.body?.params)).toEqual([
@@ -1699,7 +1699,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		const r = rig(); retain(r);
 		r.reply = () => new Response(`data:${JSON.stringify({ jsonrpc: "2.0", id: "1", result: { content: [{ type: "text", text: "hi" }, { type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] } })}\n\n`);
 		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "  padded  ")).toBe(EXIT_DONE);
-		expect((defined(r.calls[0]?.body?.params?.arguments) as { body: string }).body).toBe("padded");
+		expect((defined((r.calls[0]?.body?.params as { arguments?: unknown } | undefined)?.arguments) as { body: string }).body).toBe("padded");
 		const s = rig(); retain(s);
 		s.reply = () => json({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-7" } } });
 		expect(await steer(s, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
