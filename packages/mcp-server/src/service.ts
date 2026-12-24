@@ -455,7 +455,8 @@ import { enqueueAgentMessage } from "./planning/steering-tools.ts";
 import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
 import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
 import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
-import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
+import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, ROOM_WATCH_ACTION, ROOM_WATCH_SESSION, ROOM_WATCHED_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
+import { RoomWatcher, type WatchedThread } from "./room-watch.ts";
 // phase-F24:begin
 import { enqueueStagedDirective } from "./planning/steering-tools.ts";
 import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
@@ -2533,6 +2534,8 @@ export class Substrate {
 	private rooms: DeltaRooms | null = null;
 	/** v1.20 HC-11: what the rooms delivered, noted once. */
 	private readonly roomRecorder = new RoomRecorder(this.roomLedger());
+	/** v1.20 HC-23: the watch bridge; null until started, and always with `SUBSTRATE_DELTA_WATCH` off. */
+	private roomWatcher: RoomWatcher | null = null;
 	/** v1.20 HC-20: one lane per sender and task, so two room wakes never check for an unread notice at once. Only its `serialize` is used. */
 	private readonly roomWakes = new SteeringIdempotency<never>();
 	/** v1.20 HC-30 to HC-33: one move per task at a time. */
@@ -11732,7 +11735,7 @@ export class Substrate {
 	/** The refusal for a room call, or the rooms client and who is calling. */
 	private roomGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
 		const refuse = (status: number, error: string, problem: string) => ({ status, body: { ok: false, error, problem } });
-		const { mode, organization, cli, surfaces } = this.config.deltaRooms;
+		const { mode, surfaces } = this.config.deltaRooms;
 		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
 		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
 		const guest = isGuestSurface(callerSurface);
@@ -11742,15 +11745,22 @@ export class Substrate {
 		// Who may use a task's room is who may use the task's memory scope (F14): an unregistered `graph:<id>` is open, a registered one is its owner's and grantees'.
 		const denied = this.memoryScopeGate(route, callerSurface, `graph:${rawGraphId}`, access);
 		if (denied !== null) return refuse(403, denied, MEMORY_SCOPE_REFUSAL_MESSAGES[denied]);
-		if (this.rooms === null) {
-			if (organization === "" || surfaces.length === 0 || (cli === "" && this.deltaRun === null)) return refuse(503, "delta-rooms-unconfigured", "set SUBSTRATE_DELTA_ORG, SUBSTRATE_DELTA_SURFACES and SUBSTRATE_DELTA_CLI");
-			if (this.deltaRun === null) {
-				const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
-				if ("distrust" in checked) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`);
-			}
-			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, this.config.deltaRooms, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
+		const client = this.roomsClient();
+		if (typeof client === "string") return refuse(503, "delta-rooms-unconfigured", client);
+		return { rooms: client, surface: callerSurface, graphId: rawGraphId };
+	}
+
+	/** The one rooms client, or what is missing to build it. */
+	private roomsClient(): DeltaRooms | string {
+		if (this.rooms !== null) return this.rooms;
+		const { organization, cli, surfaces } = this.config.deltaRooms;
+		if (organization === "" || surfaces.length === 0 || (cli === "" && this.deltaRun === null)) return "set SUBSTRATE_DELTA_ORG, SUBSTRATE_DELTA_SURFACES and SUBSTRATE_DELTA_CLI";
+		if (this.deltaRun === null) {
+			const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
+			if ("distrust" in checked) return `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`;
 		}
-		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
+		this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, this.config.deltaRooms, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
+		return this.rooms;
 	}
 
 	/** The hourly allowance, charged only once a call is otherwise good: a malformed one spends nothing. */
@@ -11774,7 +11784,9 @@ export class Substrate {
 		if (!("rooms" in gate)) return gate;
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
-		return this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
+		const opened = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
+		if (opened.status === 200) this.watchRoom(gate, gate.surface);
+		return opened;
 	}
 
 	/**
@@ -11826,6 +11838,7 @@ export class Substrate {
 			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
 			return reply;
 		}
+		this.watchRoom(gate, to ?? gate.surface);
 		// A guest's plain post notices nobody. Its huddle turns do, on purpose: a huddle on a shared graph is where we meet, and
 		// the notice carries none of its words. The count of our sessions is never told to a guest.
 		const guest = isGuestSurface(gate.surface);
@@ -11887,7 +11900,7 @@ export class Substrate {
 		for (const target of roomWakeTargets(live, recipients)) {
 			if (cutoff.aborted) break;
 			// An unread notice already says what this one would. Only for a sender that could still queue one: any other goes to the inbox and is refused.
-			if (inbox?.isAgentPrincipal(from) && inbox.queuedFor(target.session_id).some(({ record }) => record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body)) {
+			if (inbox?.isAgentPrincipal(from) && (await this.holdsUnread(inbox.queuedFor(target.session_id).flatMap(({ record }) => (record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body ? [record.directive.id] : []))))) {
 				holding += 1;
 				continue;
 			}
@@ -11907,6 +11920,108 @@ export class Substrate {
 		return holding;
 	}
 
+	/** Whether one of these queued notices is still unread: the target's `steering_mark_read` ends its hold on later ones, as an acknowledgement does. */
+	private async holdsUnread(directiveIds: readonly string[]): Promise<boolean> {
+		for (const id of directiveIds) {
+			if (this.messagesRead.has(id)) continue;
+			// The receipt is on the ledger, so a restart does not forget it.
+			const chain = await this.queryEvents({ session_id: `steering-msg:${id}`, order: "desc", include_payload: true, limit: 10 });
+			if (!chain.events.some((event) => event.payload?.["action"] === MESSAGE_READ_ACTION)) return true;
+		}
+		return false;
+	}
+
+	/** v1.20 HC-23: resumes the watch on the threads used before. Does nothing unless rooms, the watch and agent messaging are all on. */
+	startRoomWatch(): void {
+		const { mode, watch } = this.config.deltaRooms;
+		if (mode === "off" || !watch || this.roomWatcher !== null) return;
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) {
+			process.stderr.write("[substrate] room watch off: it needs SUBSTRATE_PLANNING_STEERING and SUBSTRATE_STEERING_MESSAGING=on\n");
+			return;
+		}
+		const rooms = this.roomsClient();
+		if (typeof rooms === "string") {
+			process.stderr.write(`[substrate] room watch off: ${rooms}\n`);
+			return;
+		}
+		this.roomWatcher = this.newRoomWatcher(rooms);
+		void this.roomWatcher.resume();
+	}
+
+	async stopRoomWatch(): Promise<void> {
+		await this.roomWatcher?.stop();
+		this.roomWatcher = null;
+	}
+
+	/** Watches the room and `surface`'s inbox of a task just used. Never holds or fails the call that used it. */
+	private watchRoom({ rooms, graphId }: { rooms: DeltaRooms; graphId: string }, surface: string): void {
+		const watcher = this.roomWatcher;
+		if (watcher === null) return;
+		void rooms.open(graphId, surface).then(
+			({ room, inbox }) => {
+				watcher.follow({ graphId, threadId: room, to: null });
+				watcher.follow({ graphId, threadId: inbox, to: surface });
+			},
+			(cause: unknown) => {
+				process.stderr.write(`[substrate] room watch: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			},
+		);
+	}
+
+	private newRoomWatcher(rooms: DeltaRooms): RoomWatcher {
+		const note = async (session: string, graphId: string, summary: string, payload: Record<string, unknown>): Promise<boolean> => {
+			const repo = scopeRepoId((await this.index?.getGraph(graphId).catch(() => null))?.repo ?? null);
+			const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: session, ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
+			return written?.stored === true;
+		};
+		const chainOf = (threadId: string) => `${ROOM_WATCH_SESSION}:${threadId}`;
+		return new RoomWatcher({
+			watch: (thread, sink, signal) =>
+				// A typed message has no sending surface; the service names itself as the notice's sender.
+				rooms.watch(thread.graphId, thread.threadId, { live: () => sink.live(), message: ({ id, from, typed }) => sink.message({ id, from: typed ? "substrate" : from }) }, signal),
+			threads: async () => {
+				const read = await this.queryEvents({ session_id: ROOM_WATCH_SESSION, order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				const threads = new Map<string, WatchedThread>();
+				for (const event of read.events) {
+					const payload: Record<string, unknown> = event.payload ?? {};
+					const { action, graph_id: graphId, thread_id: threadId, to } = payload;
+					if (action !== ROOM_WATCH_ACTION || typeof graphId !== "string" || typeof threadId !== "string" || threads.has(threadId)) continue;
+					threads.set(threadId, { graphId, threadId, to: typeof to === "string" ? to : null });
+				}
+				return [...threads.values()];
+			},
+			remember: (thread) => note(ROOM_WATCH_SESSION, thread.graphId, `room ${thread.graphId}: watching a thread`, { action: ROOM_WATCH_ACTION, graph_id: thread.graphId, thread_id: thread.threadId, to: thread.to }),
+			seen: async (threadId) => {
+				const read = await this.queryEvents({ session_id: chainOf(threadId), order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				const notes = read.events.filter((event) => event.payload?.["action"] === ROOM_WATCHED_ACTION);
+				// The completion marker is the oldest note: on a chain that fills the read it has fallen out of it, so the baseline was made.
+				return { baselined: notes.some((event) => event.payload?.["message_id"] === null) || notes.length === ROOM_RECORD_IDS_MAX, ids: notes.flatMap((event) => {
+					const id = event.payload?.["message_id"];
+					return typeof id === "string" ? [id] : [];
+				}) };
+			},
+			mark: (thread, messageId) => note(chainOf(thread.threadId), thread.graphId, `room ${thread.graphId}: watched`, { action: ROOM_WATCHED_ACTION, thread_id: thread.threadId, message_id: messageId }),
+			notice: async (thread, from) => (await this.wakeRoom(thread.graphId, from as Surface, thread.to as Surface | null)) !== null,
+			delay: (ms, signal) =>
+				new Promise((resolve) => {
+					const done = () => {
+						clearTimeout(timer);
+						signal.removeEventListener("abort", done);
+						resolve();
+					};
+					const timer = setTimeout(done, ms);
+					timer.unref();
+					if (signal.aborted) done();
+					else signal.addEventListener("abort", done, { once: true });
+				}),
+			log: (line) => {
+				process.stderr.write(`[substrate] room watch: ${redact(line).slice(0, 200)}\n`);
+			},
+		});
+	}
+
 	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
 	async roomRead(callerSurface: Surface | null, input: { graph_id?: unknown; source?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		const gate = this.roomGate(callerSurface, input.graph_id, "read", "room_read");
@@ -11917,6 +12032,7 @@ export class Substrate {
 		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
 		return this.roomReply(async () => {
 			const history = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
+			this.watchRoom(gate, gate.surface);
 			const messages = await this.deliverRoomMessages(gate.graphId, history, source === "room" ? "room" : gate.surface, gate.surface);
 			// Guests and ours share a thread by design (docs/guest-tenants.md); the reader is told when some of it comes from outside.
 			const notice = messages.some((message) => "author" in message) ? DELTA_ROOM_PEOPLE_NOTICE : DELTA_ROOM_NOTICE;

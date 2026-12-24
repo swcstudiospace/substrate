@@ -29,7 +29,7 @@ describe("delta rooms settings", () => {
 	test("off unless SUBSTRATE_DELTA_ROOMS is on", () => {
 		expect(parseDeltaRoomsConfig({}).mode).toBe("off");
 		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_ROOMS: "shadow" }).mode).toBe("off");
-		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_ROOMS: " ON ", SUBSTRATE_DELTA_ORG: " org_1 ", SUBSTRATE_DELTA_CLI: "/opt/delta" })).toEqual({ mode: "on", organization: "org_1", cli: "/opt/delta", surfaces: [], invitees: [], operators: [], refusedInvitees: 0, trustServerAccount: false });
+		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_ROOMS: " ON ", SUBSTRATE_DELTA_ORG: " org_1 ", SUBSTRATE_DELTA_CLI: "/opt/delta" })).toEqual({ mode: "on", organization: "org_1", cli: "/opt/delta", surfaces: [], invitees: [], operators: [], refusedInvitees: 0, trustServerAccount: false, watch: false });
 		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_INVITEES: " a@example.com,--help@x.y, nobody,a@example.com,b@-x.com,c@host,d@x@y.com", SUBSTRATE_DELTA_OPERATORS: "user_1, ,user_2" })).toMatchObject({ invitees: ["a@example.com"], refusedInvitees: 5, operators: ["user_1", "user_2"] });
 		expect(parseDeltaRoomsConfig({ SUBSTRATE_DELTA_SURFACES: " omp, muse ,omp,nobody," }).surfaces).toEqual(["omp", "muse"]);
 	});
@@ -768,5 +768,76 @@ describe("the record of what a room delivered", () => {
 		await substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "two" });
 		for (const thread of delta.byId.values()) if (thread.delivered.length === 2) thread.hole = true;
 		expect((await substrate.roomRead("muse", { graph_id: GRAPH })).body).toMatchObject({ ok: false, reason: "delta-history-gap" });
+	});
+});
+
+describe("two surfaces in a room, and the watch bridge", () => {
+	const NOW = 1_800_000_000_000;
+	const env = { SUBSTRATE_DELTA_ROOMS: "on", SUBSTRATE_DELTA_ORG: "org_1", SUBSTRATE_DELTA_SURFACES: "omp,muse", SUBSTRATE_DELTA_WATCH: "on", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "omp,muse", SUBSTRATE_STEERING_MESSAGING: "on" };
+
+	async function world() {
+		const authority = createTestLiveSessionAuthority({ now: () => NOW });
+		const omp = await issueLiveSession(authority, { caller: { surface: "omp", isOperator: false }, repoId: "acme/app" });
+		const muse = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: "acme/app" });
+		const ledger = new FakeLedger();
+		const delta = fakeDelta();
+		const index = { getGraph: async () => ({ repo: "acme/app", nodes: [] }) } as unknown as IndexStore;
+		/** A watch that stays open after the history, as the real one does. */
+		const held: typeof delta.run = async (args, options) => {
+			const result = await delta.run(args, options);
+			if (args[1] === "watch" && options.signal !== undefined && !options.signal.aborted) await new Promise<void>((resolve) => options.signal?.addEventListener("abort", () => resolve(), { once: true }));
+			return result;
+		};
+		const boot = () => new Substrate(loadConfig(env), { index, greptime: ledger as unknown as GreptimeClient, steering: { history: { append: async () => undefined }, liveSessions: authority, nowMs: () => NOW }, deltaRun: held });
+		return { omp, muse, ledger, delta, boot };
+	}
+	const queued = (substrate: Substrate, sessionId: string) => substrate.steering.inbox?.queuedFor(sessionId).map(({ record }) => record.directive) ?? [];
+	const until = async (done: () => boolean) => {
+		for (let n = 0; n < 400 && !done(); n += 1) await Bun.sleep(5);
+		expect(done()).toBe(true);
+	};
+
+	test("a notice marked read no longer holds back the next one, so an exchange goes on", async () => {
+		const { omp, muse, boot } = await world();
+		const substrate = boot();
+		await substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "one" });
+		const first = queued(substrate, muse.sessionId)[0];
+		if (first === undefined) throw new Error("no notice");
+		await substrate.steeringMarkRead({ surface: "muse", isOperator: false }, { directive_id: first.id, session_id: muse.sessionId, session_binding: muse.sessionBinding });
+		await substrate.roomPost("muse", { graph_id: GRAPH, to: "omp", text: "two" });
+		await substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "three" });
+		expect(queued(substrate, omp.sessionId)).toHaveLength(1);
+		expect(queued(substrate, muse.sessionId)).toHaveLength(2);
+	});
+
+	test("a message sent past room_post while the service was down is noticed once after the restart", async () => {
+		const { muse, ledger, delta, boot } = await world();
+		const before = boot();
+		before.startRoomWatch();
+		await before.roomOpen("omp", { graph_id: GRAPH });
+		await before.roomOpen("muse", { graph_id: GRAPH });
+		// The room and both inboxes have had their baseline.
+		await until(() => ledger.byAction("room.watched").length >= 3);
+		await before.stopRoomWatch();
+		const from = delta.byExternal.get(`agent:${GRAPH}:omp`);
+		const to = delta.byExternal.get(`agent:${GRAPH}:muse`);
+		if (from === undefined || to === undefined) throw new Error("missing threads");
+		to.delivered.push({ sender: from.name, senderId: from.id, text: "typed past the bridge" });
+
+		const restarted = boot();
+		restarted.startRoomWatch();
+		await until(() => queued(restarted, muse.sessionId).length === 1);
+		expect(queued(restarted, muse.sessionId)[0]?.body).toBe(roomNotice(GRAPH, "omp"));
+		await until(() => ledger.byAction("room.watched").length >= 4);
+		await restarted.stopRoomWatch();
+
+		const again = boot();
+		again.startRoomWatch();
+		const watches = () => delta.calls.filter((call) => call.args[1] === "watch").length;
+		const seen = watches();
+		await until(() => watches() >= seen + 3);
+		await Bun.sleep(20);
+		expect(queued(again, muse.sessionId)).toEqual([]);
+		await again.stopRoomWatch();
 	});
 });

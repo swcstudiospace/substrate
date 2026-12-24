@@ -45,6 +45,8 @@ export interface DeltaRoomsConfig {
 	 * a peer agent included, can write an operator instruction, which is warned once at start.
 	 */
 	trustServerAccount: boolean;
+	/** `SUBSTRATE_DELTA_WATCH`: hold a watch on the room threads in use and notice their new messages. */
+	watch: boolean;
 }
 
 export const DELTA_ROOM_SOURCE = "substrate";
@@ -95,12 +97,16 @@ export function parseDeltaRoomsConfig(env: Record<string, string | undefined>): 
 		refusedInvitees: invitees.length - addresses.length,
 		operators,
 		trustServerAccount: env.SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT?.trim().toLowerCase() === "on",
+		watch: env.SUBSTRATE_DELTA_WATCH?.trim().toLowerCase() === "on",
 	};
 }
 
 export interface DeltaRunOptions {
 	stdin?: string;
-	timeoutMs: number;
+	/** Omitted for a stream held open: only `signal` or `take` end it. */
+	timeoutMs?: number;
+	/** Aborting kills the command. */
+	signal?: AbortSignal;
 	/**
 	 * Take stdout line by line, for a stream that never ends on its own; answer true to stop the command. Taken lines are not kept, so a long stream
 	 * costs no more memory than what the caller keeps of it.
@@ -215,7 +221,10 @@ export function createDeltaRunner(cli: string, env: Record<string, string | unde
 			child.kill("SIGKILL");
 			closeOutput();
 		};
-		const timer = setTimeout(() => abandon("timed out"), options.timeoutMs);
+		const timer = options.timeoutMs === undefined ? undefined : setTimeout(() => abandon("timed out"), options.timeoutMs);
+		const stop = () => abandon("was stopped");
+		if (options.signal?.aborted) stop();
+		else options.signal?.addEventListener("abort", stop, { once: true });
 		let drain: ReturnType<typeof setTimeout> | undefined;
 		void child.exited.then(() => {
 			drain = setTimeout(closeOutput, PIPE_GRACE_MS);
@@ -258,6 +267,7 @@ export function createDeltaRunner(cli: string, env: Record<string, string | unde
 		} finally {
 			clearTimeout(timer);
 			clearTimeout(drain);
+			options.signal?.removeEventListener("abort", stop);
 		}
 	};
 }
@@ -552,6 +562,26 @@ export class DeltaRooms {
 		} catch {
 			return null;
 		}
+	}
+
+	/**
+	 * Holds `thread watch` on `thread`, a room or inbox of `graphId`, until Delta ends it or `signal` aborts. `message` gets each message a read of
+	 * the thread would return, without its words; `live` is called once, when the history has been replayed.
+	 */
+	async watch(graphId: string, thread: string, sink: { message: (message: { id: string; from: string; typed: boolean }) => void; live: () => void }, signal: AbortSignal): Promise<void> {
+		const room = await this.room(graphId);
+		const inboxes = new Map<string, string>();
+		for (const name of this.surfaces) if (this.seated(graphId, name)) inboxes.set(await this.inbox(graphId, room, name), name);
+		await this.command(["thread", "watch", thread], {
+			signal,
+			take: (line) => {
+				const object = jsonObjects(line)[0];
+				if (object?.type === "live") sink.live();
+				const message = roomMessage(object, inboxes) ?? (this.operators.size > 0 ? typedMessage(object, this.operators) : null);
+				if (message !== null) sink.message({ id: message.id, from: message.from, typed: message.author !== undefined });
+				return false;
+			},
+		});
 	}
 
 	/** Replay `thread` and keep the last `limit` agent messages and the last `limit` typed ones `pick` finds in it, in thread order. */
