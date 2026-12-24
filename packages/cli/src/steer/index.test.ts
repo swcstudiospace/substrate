@@ -1660,10 +1660,46 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(r.calls).toHaveLength(0);
 	});
 
+	test("a notification before the tools/call response on the stream is skipped for the matching id", async () => {
+		const r = rig();
+		retain(r);
+		const notification = { jsonrpc: "2.0", method: "notifications/message", params: { result: { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "wrong", to_session_id: LIVE_ID }) }] } } };
+		const response = { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] } };
+		r.reply = () => new Response(`event: message\ndata: ${JSON.stringify(notification)}\n\ndata: ${JSON.stringify(response)}\n\n`);
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_DONE);
+		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
+	});
+
+	test("ok:true on a non-2xx status is not success", async () => {
+		for (const [status, exit] of [[500, EXIT_FAILED], [404, EXIT_REFUSED]] as const) {
+			const r = rig();
+			retain(r);
+			r.reply = () => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID }) }] } }), { status });
+			expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(exit);
+			expect(r.out).toEqual([]);
+		}
+	});
+
+	test("ok:true without the fields the print needs is a bad response, not a fabricated success", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({ ok: true });
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
+		expect(text(r.err)).toContain("directive_id");
+		expect(r.out).toEqual([]);
+		const s = rig();
+		retain(s);
+		s.reply = () => rpc({ ok: true });
+		expect(await steer(s, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		expect(text(s.err)).toContain("receipt");
+		expect(s.out).toEqual([]);
+	});
+
 	test("bad arguments are refused before anything is sent", async () => {
 		const r = rig();
 		retain(r);
 		for (const argv of [
+			["message", "--session", LIVE_ID, "--to", "sess-1", "--action", "annotate", "--body", "x"],
 			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "pause", "--body", "x"],
 			["message", "--session", LIVE_ID, "--action", "annotate", "--body", "x"],
 			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x".repeat(1_025)],

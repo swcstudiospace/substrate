@@ -198,7 +198,7 @@ function validate(parsed: ParsedSteer): string | undefined {
 
 	if (sub === "message") {
 		const to = flag(parsed, "to");
-		if (to === undefined || !SESSION_ID_PATTERN.test(to)) return "message needs --to SESSION";
+		if (to === undefined || !LIVE_SESSION_ID_PATTERN.test(to)) return "message needs --to with a server-issued live handle (ls_ followed by 64 lowercase hexadecimal characters)";
 		const action = flag(parsed, "action");
 		if (action === undefined || !AGENT_MESSAGE_ACTIONS.includes(action)) return `message needs --action ${AGENT_MESSAGE_ACTIONS.join("|")}`;
 		const body = flag(parsed, "body");
@@ -424,9 +424,14 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 					? await client.receipts({ ...own, directiveId })
 					: await client.markRead({ ...own, directiveId });
 			if (!result.ok) return failed(result);
+			const sentDirective = result.value.directive_id;
+			const sentTo = result.value.to_session_id;
+			const receipt = result.value.receipt;
+			if (parsed.sub === "message" && (typeof sentDirective !== "string" || sentDirective.trim().length === 0 || typeof sentTo !== "string" || sentTo.trim().length === 0)) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid directive_id and to_session_id" });
+			if (parsed.sub === "receipts" && (typeof receipt !== "object" || receipt === null)) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
 			if (json) jsonLine(result.value);
-			else if (parsed.sub === "message") deps.out(`sent ${plain(String(result.value.directive_id), 128)} to ${plain(String(result.value.to_session_id), 128)}\n`);
-			else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(result.value.receipt, null, 2)}\n`);
+			else if (parsed.sub === "message") deps.out(`sent ${plain(sentDirective as string, 128)} to ${plain(sentTo as string, 128)}\n`);
+			else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(receipt, null, 2)}\n`);
 			else deps.out(`marked ${directiveId} read\n`);
 			return EXIT_DONE;
 		}

@@ -536,14 +536,21 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		}
 		if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
 		if (text.length > MAX_RESPONSE_CHARS) return failure("bad-response", `the response is larger than ${MAX_RESPONSE_CHARS} characters`, status);
-		const envelope = jsonObject(text.split("\n").find((line) => line.startsWith("data: "))?.slice(6) ?? text);
+		// The response is the envelope whose id matches this request (1): notifications and pings on the same
+		// stream carry no such id (or another one) and must never be read as the tools/call answer.
+		const dataLines = text.split("\n").filter((line) => line.startsWith("data: "));
+		const candidates = dataLines.length > 0 ? dataLines.map((line) => jsonObject(line.slice(6))).filter((candidate): candidate is Rec => candidate !== undefined) : [jsonObject(text)].filter((candidate): candidate is Rec => candidate !== undefined);
+		const envelope = candidates.find((candidate) => candidate.id === 1);
 		if (envelope === undefined) return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);
 		if (isRec(envelope.error)) return failure("refused", `${name} was refused: ${String(envelope.error.message)}`, status);
 		const result = isRec(envelope.result) ? envelope.result : {};
 		const first: unknown = Array.isArray(result.content) ? result.content[0] : undefined;
 		const said = isRec(first) && typeof first.text === "string" ? first.text : "";
 		const body = jsonObject(said);
-		if (result.isError !== true && body?.ok === true) return { ok: true, value: body };
+		if (result.isError !== true && body?.ok === true) {
+			if (status < 200 || status >= 300) return status >= 500 ? failure("server-error", `HTTP ${status}: the server could not complete the request`, status) : failure("refused", `HTTP ${status}: the server refused the request`, status);
+			return { ok: true, value: body };
+		}
 		const reason = typeof body?.error === "string" ? `${body.error}${typeof body.problem === "string" ? `: ${body.problem}` : ""}` : said || "no detail";
 		return failure("refused", `${name} was refused: ${reason}`, status);
 	}
