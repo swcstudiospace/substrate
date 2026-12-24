@@ -1,6 +1,6 @@
 /** The ledger's SQL and the flow's subjects against real stores. Each half skips unless its scratch store is named. */
 import { describe, expect, test } from "bun:test";
-import { createDatabendClient } from "../planes/databend.ts";
+import { createDatabendClient, escapeDatabendString } from "../planes/databend.ts";
 import { connectNatsPort, NatsPlane } from "../planes/nats.ts";
 import { fakeDatabend } from "./databend.testkit.ts";
 import { createGpcFlow } from "./flow.ts";
@@ -10,6 +10,9 @@ import type { GpcRecord } from "./machine.ts";
 const NATS = process.env.SUBSTRATE_TEST_NATS_URL?.trim();
 const DATABEND = process.env.SUBSTRATE_TEST_DATABEND_URL?.trim();
 const RUN = `ut-gpc-${Date.now().toString(36)}`;
+
+/** Heads entries sorted explicitly by node_id (never by coercing [key, object] entries to strings). */
+const byNode = (heads: ReadonlyMap<string, unknown>) => [...heads.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRecord {
 	return { id: `${RUN}-${node}-${nodeSeq}#0`, graph_id: `${RUN}.g/1`, node_id: node, node_seq: nodeSeq, event: "ACTIVATE", from_state: "proposed", to_state: to, origin: null, evidence_ref: null, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-${nodeSeq}`, seq: nodeSeq };
@@ -40,7 +43,7 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			expect(await ledger.append(records)).toEqual({ ok: true, value: records.map((r) => r.id) });
 			expect(await ledger.append([...records, record("n2", 2, "landed")])).toEqual({ ok: true, value: [`${RUN}-n2-2#0`] });
 			const heads = await ledger.heads(`${RUN}.g/1`);
-			expect(heads.ok && [...heads.value].sort()).toEqual([["n'1", { node_seq: 2, state: "held" }], ["n2", { node_seq: 2, state: "landed" }]]);
+			expect(heads.ok && byNode(heads.value)).toEqual([["n'1", { node_seq: 2, state: "held" }], ["n2", { node_seq: 2, state: "landed" }]]);
 		} finally {
 			expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
 			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
@@ -68,12 +71,19 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			const heads = await ledger.heads(`${RUN}.g/1`);
 			// On a UNIQUE KEY store the raced append is refused by the store itself; the plain-table
 			// dedup path is forced and asserted in the fake-endpoint unit tests below, not here.
-			expect(heads.ok && [...heads.value].sort()).toEqual([["legacy0", { node_seq: 2, state: "held" }], ["legacyseq", { node_seq: 2, state: "landed" }], ["raced", { node_seq: 1, state: "active" }]]);
+			expect(heads.ok && byNode(heads.value)).toEqual([["legacy0", { node_seq: 2, state: "held" }], ["legacyseq", { node_seq: 2, state: "landed" }], ["raced", { node_seq: 1, state: "active" }]]);
+			// Which store path this live store took is read from its own CREATE statement and asserted
+			// outright, so a regression in UNIQUE enforcement cannot hide behind a branch that passes either way.
+			const shown = await client.query(`SHOW CREATE TABLE ${database}.continuum_transitions`, 30_000);
+			expect(shown.ok).toBe(true);
+			const hasUnique = shown.ok && JSON.stringify(shown.value).includes("UNIQUE KEY");
 			// A raced duplicate differing only in to_state: on a plain store it lands and must dedup to the
 			// max to_state ("landed"); on a UNIQUE store the insert is refused and the head is unchanged.
-			const dup = await client.query(`INSERT INTO ${database}.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at, seq) VALUES ('${raced.id}', '${raced.graph_id}', 'raced', 1, 'ACTIVATE', 'proposed', 'landed', NULL, NULL, '${raced.at}', '${raced.source_key}', '2026-12-23T00:00:00.000Z', ${raced.seq ?? 0})`, 30_000);
+			const lit = (value: string) => `'${escapeDatabendString(value)}'`;
+			const dup = await client.query(`INSERT INTO ${database}.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at, seq) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, 'raced', 1, 'ACTIVATE', 'proposed', 'landed', NULL, NULL, ${lit(raced.at)}, ${lit(raced.source_key)}, '2026-12-23T00:00:00.000Z', ${raced.seq ?? 0})`, 30_000);
+			expect(dup.ok).toBe(!hasUnique);
 			const afterDup = await ledger.heads(`${RUN}.g/1`);
-			expect(afterDup.ok && afterDup.value.get("raced")).toEqual({ node_seq: 1, state: dup.ok ? "landed" : "active" });
+			expect(afterDup.ok && afterDup.value.get("raced")).toEqual({ node_seq: 1, state: hasUnique ? "active" : "landed" });
 		} finally {
 			expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
 			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
@@ -115,7 +125,8 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		const databend = fakeDatabend({ alterFails: true });
 		const client = createDatabendClient(cfg, { fetch: databend.fetch });
 		const ledger = createGpcLedger(client, "gpc_ut");
-		expect((await ledger.ensure()).ok).toBe(false);
+		// The refused ALTER no longer fails ensure: the legacy store is ready seq-less (append omits seq, heads order seq-less).
+		expect((await ledger.ensure()).ok).toBe(true);
 		expect((await rawInsert(client, [
 			tuple("ut-legacy-1#0", "ut-g/1", "legacy", "landed", "2026-12-22T00:00:00.000Z", "ut-a", 9),
 			tuple("ut-legacy-2#0", "ut-g/1", "legacy", "held", "2026-12-23T00:00:00.000Z", "ut-b", 0),
