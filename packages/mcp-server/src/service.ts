@@ -405,7 +405,7 @@ import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply
 import { type CrossRepoDeps, type CrossRepoReply, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
 import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
-import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
+import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, isGovernedScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
 import type { AnchorVerifier } from "./corpus/anchor.ts";
 import { CorpusRootKeeper, type RootClock } from "./corpus/root.ts";
 import type { CorpusStore } from "./corpus/store.ts";
@@ -11572,21 +11572,30 @@ export class Substrate {
 		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
-		const sent = await this.sendRoomMessage(gate, to, trimmed);
+		const sent = await this.sendRoomMessage(gate, to, trimmed); // Delivery first: the board mirrors only what the room accepted.
 		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: trimmed });
 		return sent;
 	}
 
-	/** The live board for a task's words, or null: off, or the task's scope is registered and so has readers it excludes (ADR 0030). */
+	/**
+	 * Whether a task's words have restricted readers. Resolved as {@link memoryScopeGate} resolves `graph:<id>`: the canonical form,
+	 * looked up exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
+	 */
+	private taskScopeGoverned(graphId: string): boolean {
+		const scope = canonicalMemoryScope(`graph:${graphId}`);
+		return scope === null || isGovernedScope(this.memoryScopeState(), scope);
+	}
+
+	/** The live board for a task's words, or null: off, or the task's words have restricted readers (ADR 0030). */
 	private boardFor(graphId: string): SpacetimePlane | null {
-		return this.config.memoryScope.registry.has(`graph:${graphId}`) ? null : this.spacetime;
+		return this.taskScopeGoverned(graphId) ? null : this.spacetime;
 	}
 
 	/** Redacts, records, delivers and wakes: the one way words leave for a room. `wake` narrows who is noticed; omitted, the recipients are. */
 	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[]): Promise<{ status: number; body: Record<string, unknown> }> {
 		const text = redact(words);
 		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
-		const stored = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { withheld: "registered-scope" } : { text };
+		const stored = this.taskScopeGoverned(gate.graphId) ? { withheld: "registered-scope" } : { text };
 		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
 		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
@@ -11748,9 +11757,11 @@ export class Substrate {
 		const others = [...new Set(named)].filter((name) => name !== gate.surface);
 		if (others.length === 0) return invalid("a huddle needs at least one other surface");
 		if (!others.every((name) => (this.config.deltaRooms.surfaces as readonly string[]).includes(name) && readers(name))) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "every surface must be in SUBSTRATE_DELTA_SURFACES and may read this task's room" } };
-		const opened = await this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
-		if (opened.status === 200) this.boardFor(gate.graphId)?.openHuddle({ graphId: gate.graphId, huddleId: String(opened.body["huddle_id"]), openedBy: gate.surface, participants: [gate.surface, ...others], question: question.words, ttlS: minutes * 60 });
-		return opened;
+		const reply = await this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
+		const huddleId = reply.body["huddle_id"];
+		// Without an id there is nothing later turns could be matched to, so nothing is mirrored.
+		if (reply.status === 200 && typeof huddleId === "string" && huddleId !== "") this.boardFor(gate.graphId)?.openHuddle({ graphId: gate.graphId, huddleId, openedBy: gate.surface, participants: [gate.surface, ...others], question: question.words, ttlS: minutes * 60 });
+		return reply;
 	}
 
 	/** `huddle_say`: one turn, sent to the room. */
@@ -12370,10 +12381,13 @@ export class Substrate {
 			return { status: refusal.status, body: refusal.body };
 		}
 		const board = this.presenceBoardOf();
+		// Presence names no task, so once any memory scope is registered it may describe restricted work: nothing of it, not even who is
+		// active on which repository, is mirrored (ADR 0030).
+		const mirror = this.config.memoryScope.registry.size > 0 ? null : this.spacetime;
 		if (input.clear === true) {
 			const cleared = board.clear(callerSurface, sessionId);
 			// Sent even when this process held nothing: the mirror can still hold a focus published before a restart.
-			this.spacetime?.clearPresence({ surface: callerSurface, sessionId });
+			mirror?.clearPresence({ surface: callerSurface, sessionId });
 			return { status: 200, body: { ok: true, cleared } };
 		}
 		const rawFiles = input.files === undefined ? [] : input.files;
@@ -12392,10 +12406,7 @@ export class Substrate {
 		if (typeof intentRaw !== "string" || intentRaw.length > PRESENCE_MAX_INTENT) return invalid(`intent must be text of at most ${PRESENCE_MAX_INTENT} characters`);
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()) }, this.config.presence.ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
-		// Presence names no task, so once any memory scope is registered it may describe restricted work: the mirror then learns who
-		// is active on which repository, and none of the words (ADR 0030).
-		const withheld = this.config.memoryScope.registry.size > 0;
-		this.spacetime?.publishPresence({ surface: callerSurface, sessionId, repo, files: withheld ? [] : files, intent: withheld ? "" : outcome.entry.intent, ttlS: this.config.presence.ttlS });
+		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS: this.config.presence.ttlS });
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 

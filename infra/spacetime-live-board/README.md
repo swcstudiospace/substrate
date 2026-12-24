@@ -10,7 +10,8 @@ over that one.
 | `huddle` | one row per huddle: question, participants, state, summary |
 | `huddle_message` | huddle turns and room posts (`huddle_id` empty), bodies capped at 4000 characters |
 
-Messages and huddles are removed after 24 hours.
+Messages and huddles are removed after 24 hours. The module caps every string at 4000 characters, every list at 50 entries and
+every TTL at 24 hours. While any memory scope is registered on the server, no presence is mirrored.
 
 ## Publish (operator)
 
@@ -33,10 +34,12 @@ spacetime call substrate-live-board set_writer "\"<identity>\"" --server mainclo
 ```
 
 The `token` is the value for `SUBSTRATE_SPACETIME_TOKEN`; keep it out of logs and files in the repository. To rotate it,
-create another identity and call `set_writer` again: the old one is refused from then on.
+create another identity and call `set_writer` again: the old one is refused from then on. Do that at once if the token may have
+leaked: its holder can write forged rows that look like the server's.
 
 Then set `SUBSTRATE_SPACETIME=shadow` (or `on`), `SUBSTRATE_SPACETIME_DB=substrate-live-board` and
-`SUBSTRATE_SPACETIME_TOKEN`, and restart the server.
+`SUBSTRATE_SPACETIME_TOKEN`, and restart the server. A module published before it had the `ping` reducer must be published
+again, or the server's probe reports the board down.
 
 ## Access
 

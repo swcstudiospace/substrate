@@ -123,7 +123,7 @@ describe("live board mirror", () => {
 });
 
 describe("live board mirror under a memory scope", () => {
-	test("a registered scope keeps presence intent and file paths on the host", async () => {
+	test("a registered scope keeps all presence on the host", async () => {
 		const sent: string[] = [];
 		const config = loadConfig({ SUBSTRATE_PRESENCE: "on", SUBSTRATE_SPACETIME: "on", SUBSTRATE_SPACETIME_DB: "board", SUBSTRATE_SPACETIME_TOKEN: "t", SUBSTRATE_MEMORY_SCOPE_REGISTRY: JSON.stringify({ "graph:restricted": { kind: "programme", owner: "omp" } }) });
 		const spacetimeFetch = async (_url: string, init: RequestInit): Promise<Response> => {
@@ -132,7 +132,8 @@ describe("live board mirror under a memory scope", () => {
 		};
 		const substrate = new Substrate(config, { index: null, greptime: null, spacetimeFetch });
 		expect((await substrate.presencePublish("omp", publish)).status).toBe(200);
+		expect((await substrate.presencePublish("omp", { ...publish, clear: true })).status).toBe(200);
 		await substrate.spacetime?.drain();
-		expect(sent.map((body) => JSON.parse(body))).toEqual([["omp", "s1", publish.repo, [], "", config.presence.ttlS]]);
+		expect(sent).toEqual([]);
 	});
 });

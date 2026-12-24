@@ -122,6 +122,13 @@ describe("mirror", () => {
 });
 
 describe("review regressions", () => {
+	test("the probe calls the writer-only reducer, so a refused token reads as down", async () => {
+		const service = fakeService(async () => new Response(null, { status: 403 }));
+		const plane = new SpacetimePlane({ settings: settings(), fetch: service.fetch });
+		expect(await plane.probe()).toMatchObject({ ok: false });
+		expect(service.calls.map((call) => [call.url, call.body])).toEqual([["https://maincloud.spacetimedb.com/v1/database/substrate-live-board/call/ping", "[]"]]);
+	});
+
 	test("every string argument is redacted and capped, not only the free text", async () => {
 		const service = fakeService();
 		const plane = new SpacetimePlane({ settings: settings(), fetch: service.fetch });

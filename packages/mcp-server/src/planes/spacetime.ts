@@ -50,6 +50,8 @@ export class SpacetimePlane extends PlaneCore {
 	/** Writes discarded because too many were already waiting. */
 	dropped = 0;
 	private closed = false;
+	/** The one shutdown, so a second close() waits for the first instead of starting another. */
+	private closing: Promise<void> | null = null;
 	/** Set once shutdown has stopped waiting: writes still queued are not sent. */
 	private abandoned = false;
 
@@ -75,9 +77,10 @@ export class SpacetimePlane extends PlaneCore {
 		};
 		super({
 			name: "spacetime",
-			// The kit's modes are off, shadow and enforce; this plane writes the same way in both of its live modes.
+			// The kit's modes are off, shadow and enforce; this plane writes the same way in both of its live modes, so `on` is enforce.
 			mode: settings === null ? "off" : settings.mode === "on" ? "enforce" : "shadow",
-			probePort: () => request("", { method: "GET" }),
+			// The probe takes the writes' own path: the module's `ping` answers only the writer, so a refused token or an unpublished module reads as down.
+			probePort: () => request("/call/ping", { method: "POST", body: "[]" }),
 			closePort: async () => {},
 			deadlineMs,
 			observe: options.observe,
@@ -112,9 +115,14 @@ export class SpacetimePlane extends PlaneCore {
 		await this.tail;
 	}
 
-	/** Refuses new writes, gives the queued ones one deadline to land, then closes the plane. */
-	override async close(): Promise<void> {
+	/** Refuses new writes at once, gives the queued ones one deadline to land, then closes the plane. Safe to call again. */
+	override close(): Promise<void> {
 		this.closed = true;
+		this.closing ??= this.shutDown();
+		return this.closing;
+	}
+
+	private async shutDown(): Promise<void> {
 		if (this.mode !== "off") await bounded(() => this.drain(), this.deadlineMs);
 		this.abandoned = true;
 		await super.close();
@@ -128,7 +136,7 @@ export class SpacetimePlane extends PlaneCore {
 			try {
 				this.report?.({ plane: this.name, op: reducer, outcome: "open", durationMs: 0 });
 			} catch {
-				// A throwing observer must not fail the caller, whose own operation has already succeeded.
+				// Swallowed as on the queued path: the caller's own operation has already succeeded. Nothing reaches here once close() began.
 			}
 			return;
 		}

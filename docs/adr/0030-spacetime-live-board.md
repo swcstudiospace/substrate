@@ -20,7 +20,7 @@ record.
 3. **No secrets or ledger data.** Only the fields the module declares are sent, redacted by the server and again at the
    adapter. No ledger events, memory, tokens or credentials. A task whose memory scope is registered has restricted readers,
    so none of its room or huddle words are mirrored.
-   Presence names no task, so while any memory scope is registered its intent and file paths are not mirrored either.
+   Presence names no task, so while any memory scope is registered none of it is mirrored, neither publishes nor clears.
 4. **Never in the caller's way.** Writes are queued, sent in order under a deadline and a breaker, and dropped when the queue
    is full. A failure shows in the plane metrics and nowhere else.
 5. **Access.** Tables are private; the board reducers accept only a writer identity that the publisher names. The server holds
