@@ -158,7 +158,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SOLANA_RPC_URL` | string | https://api.devnet.solana.com | URL | public devnet | mcp-server/config.ts | yes |
 | `SUBSTRATE_EVM_ANCHOR` | toggle | off | on \| 1 \| true \| yes (case-insensitive; anything else is off) | off: no EVM I/O, no anchors_evm table, and anchoring, verification and the divergence sweep are unchanged. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_EVM_ANCHOR_NETWORK` | mode | amoy | amoy \| sepolia \| expchain | Polygon Amoy (chain id 80002). See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
-| `SUBSTRATE_EVM_RPC_URL` | string | the network's public testnet endpoint | http(s) testnet URL without userinfo, query or fragment | the network's public testnet endpoint. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_EVM_RPC_URL` | string | the network's public testnet endpoint | https testnet URL (http to loopback only) without userinfo, query or fragment | the network's public testnet endpoint. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_EVM_GENESIS` | string | pinned for amoy and sepolia | 0x and 64 hex | the pinned genesis hash; expchain has none, so chain B is refused there until it is set. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_EVM_ANCHOR_ADDRESS` | string | none | comma-separated 0x addresses; the first signs | with SUBSTRATE_EVM_ANCHOR on, chain B is refused. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_EVM_KEYSTORE` | path | none | absolute path of a Foundry keystore file | nothing is sent on chain B. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |

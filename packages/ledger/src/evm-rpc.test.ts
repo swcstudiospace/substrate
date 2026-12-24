@@ -19,7 +19,7 @@ describe("evm chain gate", () => {
 	});
 
 	test("URLs with credentials, a query or a mainnet host are refused without being echoed", () => {
-		for (const url of ["https://user:pw@rpc.example.test", "https://rpc.example.test/?apikey=sekret", "https://polygon-mainnet.example.test", "ftp://rpc.example.test"]) {
+		for (const url of ["https://user:pw@rpc.example.test", "https://rpc.example.test/?apikey=sekret", "https://polygon-mainnet.example.test", "ftp://rpc.example.test", "http://rpc.example.test", "http://127.0.0.1.example.test"]) {
 			expect(() => assertEvmRpcUrl(url)).toThrow();
 		}
 		try {
@@ -27,6 +27,20 @@ describe("evm chain gate", () => {
 		} catch (cause) {
 			expect(String(cause)).not.toContain("sekret");
 		}
+	});
+
+	test("plain http is accepted to loopback only", () => {
+		for (const url of ["http://localhost:8545", "http://127.0.0.1:8545", "http://[::1]:8545"]) expect(() => assertEvmRpcUrl(url)).not.toThrow();
+	});
+
+	test("a value above 2^53 wei parses as non-zero, and a missing block is an error, not an empty one", async () => {
+		const address = `0x${"1".repeat(40)}`;
+		const wire = { from: address, to: address, input: "0x", value: "0xde0b6b3a7640000", nonce: "0x1", blockNumber: "0x2" };
+		const replying = (result: unknown) =>
+			createEvmRpc({ url: "https://rpc.example.test", timeoutMs: 100, fetchImpl: Object.assign(async () => Response.json({ result }), { preconnect: fetch.preconnect }) });
+		expect((await replying(wire).transaction(GENESIS))?.zeroValue).toBe(false);
+		expect((await replying({ ...wire, value: "0x0" }).transaction(GENESIS))?.zeroValue).toBe(true);
+		await expect(replying(null).blockTransactions(2)).rejects.toThrow("not available");
 	});
 
 	test("a transport failure names the method and never the URL", async () => {

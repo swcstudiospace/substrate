@@ -4,7 +4,7 @@
  *
  * Adopt before send: a row with the sender, nonce and start block is written BEFORE `cast send`, so a lost hash or a crash
  * leaves enough to find the transaction again. A retry resends only with the recorded nonce (at most one can be mined), or with
- * a new one once the chain shows that nonce went to some other transaction.
+ * a new one once the chain shows that nonce went to some other transaction, or that the transaction reverted.
  *
  * All chain I/O runs behind the chain's breaker. A failure to read is never `mismatch`.
  */
@@ -51,7 +51,7 @@ export interface EvmAnchorConfig {
 export const EVM_RPC_TIMEOUT_MS = 8_000;
 const EVM_LOOKBACK_MS = 7 * 24 * 3_600_000;
 const EVM_MAX_HOURS_PER_RUN = 24;
-/** Blocks searched, from the recorded start block, for a transaction whose hash was lost. */
+/** Blocks searched per run, from the row's start block, for a transaction whose hash was lost. */
 export const EVM_SCAN_BLOCKS = 300;
 const RECEIPT_POLLS = 10;
 const RECEIPT_POLL_MS = 3_000;
@@ -91,19 +91,25 @@ export interface EvmJobResult {
 	failed: number;
 }
 
-/** The row's transaction once its hash was lost: the sender's transaction with the recorded nonce. */
+/**
+ * The row's transaction once its hash was lost: the sender's transaction with the recorded nonce. A whole window read without
+ * a hit moves the row's start block past it, so the next run searches on.
+ */
 async function findByNonce(deps: EvmJobDeps, row: EvmAnchorRow): Promise<(EvmTransaction & { hash: string }) | null> {
 	const head = await guardChain(deps.breaker, () => deps.rpc.blockNumber());
-	for (let n = row.from_block; n <= Math.min(head, row.from_block + EVM_SCAN_BLOCKS); n++) {
+	const end = row.from_block + EVM_SCAN_BLOCKS;
+	for (let n = row.from_block; n <= Math.min(head, end); n++) {
 		const found = (await guardChain(deps.breaker, () => deps.rpc.blockTransactions(n))).find((tx) => tx.from === row.sender && tx.nonce === row.nonce);
 		if (found !== undefined) return found;
 	}
+	if (head >= end) await deps.ledger.insertEvmAnchor({ ...row, from_block: end + 1 });
 	return null;
 }
 
 /**
- * Anchors on chain B every hour of the lookback that chain A has a row for and chain B has no mined transaction for. Never
- * throws: the first failure stops the run and is counted, and the next run resumes from the rows.
+ * Anchors on chain B every hour of the lookback that chain A has a row for and chain B has no succeeded transaction for.
+ * Never throws: a failure is counted and stops the run, except a lost transaction not yet found, which skips only its hour.
+ * The next run resumes from the rows.
  */
 export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 	const { ledger, rpc, config, breaker } = deps;
@@ -134,30 +140,41 @@ export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 		for (const hour of todo) {
 			const period = hour.period_start;
 			const intent = rows.get(period);
-			const mined = async (row: EvmAnchorRow, hash: string, blockNumber: number): Promise<void> => {
-				await ledger.insertEvmAnchor({ ...row, tx_hash: hash, block_number: blockNumber, anchored_at: new Date(now).toISOString() });
+			/** Records `row` as mined only on a succeeded receipt: a reverted transaction anchored nothing. */
+			const settle = async (row: EvmAnchorRow, hash: string): Promise<"mined" | "pending" | "reverted"> => {
+				const receipt = await guardChain(breaker, () => rpc.receipt(hash));
+				if (receipt === null) return "pending";
+				if (!receipt.succeeded) return "reverted";
+				await ledger.insertEvmAnchor({ ...row, tx_hash: hash, block_number: receipt.blockNumber, anchored_at: new Date(now).toISOString() });
+				return "mined";
+			};
+			/** False when the earlier transaction reverted, so the hour has to be sent again. */
+			const adopt = async (row: EvmAnchorRow, hash: string): Promise<boolean> => {
+				const outcome = await settle(row, hash);
+				if (outcome === "mined") result.adopted += 1;
+				else if (outcome === "pending") result.pending += 1;
+				return outcome !== "reverted";
 			};
 			let reuseNonce: number | null = null;
 			if (intent !== undefined) {
 				const calldata = memoToCalldata(intent.memo);
 				const known = intent.tx_hash === "" ? null : await guardChain(breaker, () => rpc.transaction(intent.tx_hash));
 				if (known !== null) {
-					if (known.blockNumber === null) result.pending += 1;
-					else {
-						await mined(intent, intent.tx_hash, known.blockNumber);
-						result.adopted += 1;
-					}
-					continue;
-				}
-				if ((await guardChain(breaker, () => rpc.transactionCount(intent.sender, "latest"))) > intent.nonce) {
-					const found = await findByNonce(deps, intent);
-					if (found === null) return fail(`${period}: nonce ${intent.nonce} is used but its transaction was not found; nothing sent`);
-					if (found.to === intent.sender && found.input === calldata && found.blockNumber !== null) {
-						await mined(intent, found.hash, found.blockNumber);
-						result.adopted += 1;
+					if (known.blockNumber === null) {
+						result.pending += 1;
 						continue;
 					}
-					// The nonce went to another transaction, so this anchor was never mined.
+					if (await adopt(intent, intent.tx_hash)) continue;
+					// Reverted: its nonce is spent and nothing was anchored.
+				} else if ((await guardChain(breaker, () => rpc.transactionCount(intent.sender, "latest"))) > intent.nonce) {
+					const found = await findByNonce(deps, intent);
+					if (found === null) {
+						// The nonce is spent, so later hours can be sent without colliding with this one.
+						fail(`${period}: nonce ${intent.nonce} is used but its transaction was not found yet; nothing sent for this hour`);
+						continue;
+					}
+					if (found.to === intent.sender && found.input === calldata && (await adopt(intent, found.hash))) continue;
+					// The nonce went to another transaction or to a reverted one, so this hour is not anchored.
 				} else if ((await guardChain(breaker, () => rpc.transactionCount(intent.sender, "pending"))) > intent.nonce && intent.tx_hash === "") {
 					result.pending += 1;
 					continue;
@@ -183,14 +200,14 @@ export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 				return parseCastTxHash(sent.stdout);
 			});
 			await ledger.insertEvmAnchor({ ...row, tx_hash: hash });
-			let receipt: EvmReceipt | null = null;
-			for (let poll = 0; receipt === null && poll < RECEIPT_POLLS; poll++) {
-				if (poll > 0) await sleep(RECEIPT_POLL_MS);
-				receipt = await guardChain(breaker, () => rpc.receipt(hash));
+			let outcome = await settle(row, hash);
+			for (let poll = 1; outcome === "pending" && poll < RECEIPT_POLLS; poll++) {
+				await sleep(RECEIPT_POLL_MS);
+				outcome = await settle(row, hash);
 			}
-			if (receipt === null) result.pending += 1;
+			if (outcome === "reverted") return fail(`${period}: transaction ${hash} reverted`);
+			if (outcome === "pending") result.pending += 1;
 			else {
-				await mined(row, hash, receipt.blockNumber);
 				result.anchored += 1;
 				process.stdout.write(`[anchor-evm] ${period} anchored ${hash}\n`);
 			}
@@ -224,7 +241,12 @@ export interface EvmVerifyDeps {
 	maxLeaves: number;
 }
 
-/** Chain B's verdict on one event of one hour. Never throws. */
+/**
+ * Chain B's verdict on one event of one hour. Never throws.
+ *
+ * Accepted trust: the chain id, genesis, transaction and receipt all come from the one configured RPC endpoint. Whoever
+ * controls it can fabricate `anchored`, which SUBSTRATE_ANCHOR_QUORUM=1 accepts on its own; quorum 2 also requires chain A.
+ */
 export async function verifyEvmAnchor(deps: EvmVerifyDeps, hour: number | null, eventId: string, eventHash: string): Promise<EvmChainEvidence> {
 	const { config, nowMs } = deps;
 	const evidence: EvmChainEvidence = { status: "unverified", network: config.network, chain_id: config.chainId, tx_hash: null, block_number: null, signer: null, anchored_root: null, count: null, reasons: [] };

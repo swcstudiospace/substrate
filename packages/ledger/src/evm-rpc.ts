@@ -1,8 +1,9 @@
 /**
  * Chain B of the two-chain anchor: an EVM testnet. Reads are plain fetch JSON-RPC with a per-call timeout; the one write is a
  * 0-value self-transaction carrying the anchor memo as calldata, signed by Foundry's `cast` from a keystore whose path and
- * password-file path are the only things passed (nothing here opens either). The endpoint is public and untrusted: every
- * response is checked, and no error message carries the URL or a response body.
+ * password-file path are the only things passed (nothing here opens either). Every response is shape-checked, but nothing is
+ * proven: no signature recovery or inclusion proof, so a read is only as honest as the configured endpoint. No error message
+ * carries the URL or a response body.
  */
 
 import { isAbsolute } from "node:path";
@@ -12,7 +13,10 @@ export const EVM_NETWORKS = {
 	/** Polygon Amoy. */
 	amoy: { chainId: 80002, rpcUrl: "https://polygon-amoy-bor-rpc.publicnode.com", genesisHash: "0x7202b2b53c5a0836e773e319d18922cc756dd67432f9a1f65352b61f4406c697" },
 	sepolia: { chainId: 11155111, rpcUrl: "https://ethereum-sepolia-rpc.publicnode.com", genesisHash: "0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9" },
-	/** Polyhedra EXPchain testnet. No genesis hash is pinned: the operator supplies it. */
+	/**
+	 * Polyhedra EXPchain testnet. No genesis hash is pinned: the operator supplies it, from a source other than the RPC
+	 * endpoint. A hash read from that endpoint only detects a later reset, not an endpoint serving its own chain.
+	 */
 	expchain: { chainId: 18880, rpcUrl: "https://expchain.polyhedra.network/rpc0-testnet", genesisHash: null },
 } as const;
 export type EvmNetwork = keyof typeof EVM_NETWORKS;
@@ -38,7 +42,10 @@ export function isEvmHash(value: string): boolean {
 	return HASH_RE.test(value.toLowerCase());
 }
 
-/** Refuses an RPC URL that is not http(s), carries userinfo, a query or a fragment, or names mainnet. Never echoes the URL. */
+/**
+ * Refuses an RPC URL that is not https (plain http only to loopback), carries userinfo, a query or a fragment, or names
+ * mainnet. Never echoes the URL.
+ */
 export function assertEvmRpcUrl(url: string): void {
 	let parsed: URL;
 	try {
@@ -46,7 +53,9 @@ export function assertEvmRpcUrl(url: string): void {
 	} catch {
 		throw new EvmRpcError("RPC URL is not a valid absolute URL");
 	}
-	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new EvmRpcError("RPC URL scheme is not http(s)");
+	const loopback = /^(localhost|\[::1\]|127(\.\d+){3})$/.test(parsed.hostname);
+	// Chain B verdicts rest on these replies, so they never cross a network in the clear.
+	if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) throw new EvmRpcError("RPC URL scheme is not https (http is allowed to loopback only)");
 	if (parsed.username !== "" || parsed.password !== "" || /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(url)) throw new EvmRpcError("RPC URL must not carry userinfo");
 	if (url.includes("?") || url.includes("#")) throw new EvmRpcError("RPC URL must not carry a query or a fragment");
 	if (/mainnet/i.test(parsed.hostname)) throw new EvmRpcError("RPC host names a mainnet; chain B is testnet only");
@@ -77,7 +86,7 @@ export interface EvmRpc {
 	transaction(hash: string): Promise<EvmTransaction | null>;
 	receipt(hash: string): Promise<EvmReceipt | null>;
 	transactionCount(address: string, tag: "latest" | "pending"): Promise<number>;
-	/** The block's transactions with their hashes; empty when the node does not have the block. */
+	/** The block's transactions with their hashes; throws when the node does not have the block. */
 	blockTransactions(blockNumber: number): Promise<Array<EvmTransaction & { hash: string }>>;
 }
 
@@ -103,7 +112,8 @@ function parseTransaction(value: unknown): EvmTransaction {
 		from: text(value.from, ADDRESS_RE, "transaction sender"),
 		to: value.to === null ? null : text(value.to, ADDRESS_RE, "transaction recipient"),
 		input: text(value.input, /^0x[0-9a-f]*$/, "transaction input"),
-		zeroValue: quantity(value.value, "transaction value") === 0,
+		// Wei routinely exceeds 2^53, so the value is compared as text and never converted to a number.
+		zeroValue: /^0x0+$/i.test(text(value.value, QUANTITY_RE, "transaction value")),
 		nonce: quantity(value.nonce, "transaction nonce"),
 		blockNumber: value.blockNumber === null || value.blockNumber === undefined ? null : quantity(value.blockNumber, "transaction block"),
 	};
@@ -155,7 +165,8 @@ export function createEvmRpc({ url, timeoutMs, fetchImpl = fetch }: { url: strin
 		transactionCount: async (address, tag) => quantity(await call("eth_getTransactionCount", [address, tag]), "transaction count"),
 		blockTransactions: async (blockNumber) => {
 			const found = await block(`0x${blockNumber.toString(16)}`, true);
-			if (found === null) return [];
+			// Never "no transactions": a scan must not move past a block it could not read.
+			if (found === null) throw new EvmRpcError("block is not available");
 			if (!Array.isArray(found.transactions)) throw new EvmRpcError("block transactions are malformed");
 			return found.transactions.map((tx: unknown) => ({ ...parseTransaction(tx), hash: text(isRecord(tx) ? tx.hash : null, HASH_RE, "transaction hash") }));
 		},

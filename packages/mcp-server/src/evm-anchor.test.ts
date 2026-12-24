@@ -44,6 +44,7 @@ class FakeRpc implements EvmRpc {
 	latest = 5;
 	pending = 5;
 	txs = new Map<string, EvmTransaction>();
+	reverted = new Set<string>();
 	private touch<T>(value: T): Promise<T> {
 		this.calls++;
 		return this.down ? Promise.reject(new Error("unreachable")) : Promise.resolve(value);
@@ -54,7 +55,7 @@ class FakeRpc implements EvmRpc {
 	transaction = (hash: string) => this.touch(this.txs.get(hash) ?? null);
 	receipt = (hash: string) => {
 		const found = this.txs.get(hash);
-		return this.touch(found?.blockNumber == null ? null : { succeeded: true, blockNumber: found.blockNumber });
+		return this.touch(found?.blockNumber == null ? null : { succeeded: !this.reverted.has(hash), blockNumber: found.blockNumber });
 	};
 	transactionCount = (_address: string, tag: "latest" | "pending") => this.touch(tag === "latest" ? this.latest : this.pending);
 	blockTransactions = (n: number) => this.touch([...this.txs].filter(([, t]) => t.blockNumber === n).map(([hash, t]) => ({ ...t, hash })));
@@ -63,7 +64,7 @@ class FakeRpc implements EvmRpc {
 const solanaRow: AnchorRow = { period_start: PERIOD, period_end: hourIso(H + HOUR_MS), root: "0".repeat(64), event_count: 2, memo: MEMO, tx_sig: "5".repeat(88), signer: "S", cluster: "devnet", slot: 1, anchored_at: PERIOD, stale_hashes: null };
 const intent: EvmAnchorRow = { period_start: PERIOD, chain_id: 80002, memo: MEMO, tx_hash: "", sender: ME, nonce: 5, from_block: 99, block_number: null, anchored_at: PERIOD };
 
-function job(seed: EvmAnchorRow | null = null) {
+function job(seed: EvmAnchorRow | null = null, hours: AnchorRow[] = [solanaRow]) {
 	const rpc = new FakeRpc();
 	const stored: EvmAnchorRow[] = seed === null ? [] : [seed];
 	const argvs: string[][] = [];
@@ -77,8 +78,8 @@ function job(seed: EvmAnchorRow | null = null) {
 		runEvmAnchorJob({
 			ledger: {
 				ensureEvmAnchorsTable: async () => {},
-				anchorsBetween: async () => [solanaRow],
-				evmAnchorsBetween: async () => stored.slice(-1),
+				anchorsBetween: async () => hours,
+				evmAnchorsBetween: async () => [...new Map(stored.map((row) => [row.period_start, row])).values()],
 				insertEvmAnchor: async (row) => {
 					stored.push(row);
 				},
@@ -132,6 +133,38 @@ describe("chain B job", () => {
 		w.rpc.latest = 6;
 		expect(await w.run()).toMatchObject({ failed: 1 });
 		expect(w.sends()).toHaveLength(0);
+	});
+
+	test("a reverted transaction is not anchored, and the hour is sent again with a new nonce", async () => {
+		const w = job({ ...intent, tx_hash: HASH });
+		w.rpc.latest = 6;
+		w.rpc.pending = 6;
+		w.rpc.txs.set(HASH, tx());
+		w.rpc.reverted.add(HASH);
+		expect(await w.run()).toEqual({ anchored: 0, adopted: 0, pending: 0, failed: 1 });
+		const argv = w.sends()[0] ?? [];
+		expect(argv[argv.indexOf("--nonce") + 1]).toBe("6");
+		expect(w.stored.every((row) => row.block_number === null)).toBe(true);
+	});
+
+	test("searches past the first window on the next run for a late-mined lost transaction", async () => {
+		const w = job(intent);
+		w.rpc.latest = 6;
+		w.rpc.head = 1_000;
+		w.rpc.txs.set(HASH, tx({ blockNumber: 550 }));
+		expect(await w.run()).toMatchObject({ failed: 1, adopted: 0 });
+		expect(await w.run()).toMatchObject({ failed: 0, adopted: 1 });
+		expect(w.stored.at(-1)).toMatchObject({ tx_hash: HASH, block_number: 550 });
+		expect(w.sends()).toHaveLength(0);
+	});
+
+	test("an hour whose lost transaction is not found does not block later hours", async () => {
+		const later = { ...solanaRow, period_start: hourIso(H + HOUR_MS) };
+		const w = job(intent, [solanaRow, later]);
+		w.rpc.latest = 6;
+		w.rpc.pending = 6;
+		expect(await w.run()).toMatchObject({ failed: 1, anchored: 1 });
+		expect(w.stored.at(-1)).toMatchObject({ period_start: later.period_start, block_number: 100 });
 	});
 
 	test.each([

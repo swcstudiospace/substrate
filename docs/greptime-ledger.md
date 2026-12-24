@@ -470,16 +470,23 @@ Off by default. Off: no EVM I/O, no `anchors_evm` table, and anchoring,
 80002, the default), `sepolia` (11155111) or `expchain` (Polyhedra EXPchain
 testnet, 18880). `SUBSTRATE_EVM_RPC_URL` replaces the public endpoint. Every read
 and send is gated on the chain id and the genesis hash; mainnet chain ids and
-URLs with userinfo, a query or a fragment are refused. The genesis hash is pinned
-for `amoy` and `sepolia`; for `expchain` set `SUBSTRATE_EVM_GENESIS` to the hash
-of block 0 of a node you trust.
+URLs with userinfo, a query or a fragment are refused, as is plain `http` except
+to loopback. The genesis hash is pinned for `amoy` and `sepolia`; for `expchain`
+set `SUBSTRATE_EVM_GENESIS` to the hash of block 0, taken from a source other
+than the RPC endpoint you configure.
+
+**Trust.** Chain B reads are not proven: the RPC endpoint is trusted for the
+transaction and its receipt. Whoever controls it can fabricate `anchored`; set
+`SUBSTRATE_ANCHOR_QUORUM=2` if one chain's endpoint must not be enough.
 
 **Sending.** After the Solana pass, `anchor-run.ts` takes each hour of the last 7
 days that has an `anchors` row and no mined chain B transaction (at most 24 per
 run) and sends the row's memo as the calldata of a 0-value self-transaction with
 `cast send --keystore --password-file`. A row in `anchors_evm` (sender, nonce,
 start block) is written before the send, so a retry finds the earlier transaction
-or reuses its nonce and an hour is never anchored twice. A chain B failure is
+or reuses its nonce and an hour is never anchored twice. A reverted transaction is
+not recorded as anchored and the hour is sent again. A lost hash is searched for
+300 blocks per run; meanwhile later hours are still sent. A chain B failure is
 logged as `[anchor-evm] …` and never changes the job's exit code. `--dry-run`
 skips chain B.
 
