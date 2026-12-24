@@ -1,10 +1,10 @@
 {
-  "briefHash": "80e5851339b0361a9c04a85a24fb0c0465648b763e38e2772127fafb6da9fc12",
+  "briefHash": "96a84971c731442962c60daef5f9e0553a73ae409e1ecd5b75356d5ef94e20e2",
   "verdict": {
-    "briefHash": "80e5851339b0361a9c04a85a24fb0c0465648b763e38e2772127fafb6da9fc12",
+    "briefHash": "96a84971c731442962c60daef5f9e0553a73ae409e1ecd5b75356d5ef94e20e2",
     "repo": "swcstudiospace/substrate",
     "pr": 532,
-    "headSha": "e5fdce5e089e5caf2a1b8f9c9d5edaa3fd5dcabf",
+    "headSha": "3ddd1dc3b026a09a6271a1a5803b927fff7309a1",
     "round": 2,
     "score": {
       "score": 4,
@@ -25,16 +25,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 532,
-        "headSha": "e5fdce5e089e5caf2a1b8f9c9d5edaa3fd5dcabf",
+        "headSha": "3ddd1dc3b026a09a6271a1a5803b927fff7309a1",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/planning/steering-store.ts"
         },
-        "title": "Deterministic eventId `steering:<len>:<directiveId>:<transition>` is predictable, and a pre-existing row in the shared `ordered_event_log` makes `bunSteeringAuditSql.insertAbsent` throw `SteeringEvent",
-        "body": "Deterministic eventId `steering:<len>:<directiveId>:<transition>` is predictable, and a pre-existing row in the shared `ordered_event_log` makes `bunSteeringAuditSql.insertAbsent` throw `SteeringEventCollisionError`, rolling back the legitimate `planning_steering_audit` row in the same transaction. The collision is then reported as `AUDIT_CONFLICT` for the victim directive/transition, so a forged/legacy event row permanently blocks that audit write (denial of durable steering) even though the audit key itself is free.\n\nChain: 1) Attacker who can write any row into the shared ordered_event_log (another surface/producer or direct DB write access scoped to that table) predicts a victim directiveId (or pre-plants ids for likely future directives) and inserts event_id=`steering:<codepoints>:<victimId>:queued`. 2) Victim steering flow calls SteeringAuditSink.record/append -> bunSteeringAuditSql.insertAbsent opens sql.begin, inserts the audit row, then inserts the ordered event with ON CONFLICT DO NOTHING returning 0 rows. 3) Adapter throws SteeringEventCollisionError; transaction rolls back the audit row. 4) writeAuditRow maps it to SteeringAuditConflictError/AUDIT_CONFLICT, never inserted:false. 5) Every retry derives the same deterministic event_id and collides again until manual cleanup of ordered_event_log, so the victim directive transition is never durably audited/queued.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: shadow-2.json incumbentOnly security entry for steering-store.ts describing a forged/legacy ordered_event_log row bearing the deterministic eventId for a victim (directiveId, transition), plus the diff's own collision-throws-and-rolls-back code\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The fix for the pre-insert rollback replaces a throw with `insert into ordered_event_log ... on conflict (event_id) do nothing` and discards the result without comparing the held row to the legitimate",
+        "body": "The fix for the pre-insert rollback replaces a throw with `insert into ordered_event_log ... on conflict (event_id) do nothing` and discards the result without comparing the held row to the legitimate event. A forged pre-existing row therefore silently suppresses the real event while `SteeringAuditSink` still reports inserted:true, leaving ordered-log consumers acting on attacker-chosen kind/surface/graph_id/seq/occurred_at (wrong-session wake-up, wrong attribution, or a missed wake-up) despite a correct audit row.\n\nChain: 1) Event ids are deterministic and documented in the diff as guessable by anyone who knows a directiveId: `steering:<codepoint-len>:<directiveId>:<transition>`. 2) An attacker able to write any writer's row into the shared `ordered_event_log` pre-inserts that id for a victim directive/transition, with forged graph_id (another/empty session), surface (e.g. `author:human`), seq, and occurred_at. 3) The victim flow calls `bunSteeringAuditSql.insertAbsent`; the audit insert succeeds, then the event insert hits `on conflict (event_id) do nothing`, returns no row, and the adapter ignores that result and commits. 4) `writeAuditRow` returns inserted:true with no content comparison of the held event. 5) Consumers of the shared ordered log see only the forged/absent-for-this-graph event: wake-up/ordering/attribution based on that log is poisoned or lost while the audit trail claims success, a split-brain the atomic write was meant to prevent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the diff's own comment acknowledges the deterministic id is guessable to any writer of the shared log, and the Bun adapter code discards the ON CONFLICT DO NOTHING returning value without ever validating the pre-existing event's fields\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -46,16 +46,16 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 532,
-        "headSha": "e5fdce5e089e5caf2a1b8f9c9d5edaa3fd5dcabf",
+        "headSha": "3ddd1dc3b026a09a6271a1a5803b927fff7309a1",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/planning/steering-store.ts"
         },
-        "title": "An acknowledgement written before its queued audit row exists (or for a legacy queued row with null delivery_sequence) commits its audit row in `bunSteeringAuditSql` but inserts no ordered_event hint,",
-        "body": "An acknowledgement written before its queued audit row exists (or for a legacy queued row with null delivery_sequence) commits its audit row in `bunSteeringAuditSql` but inserts no ordered_event hint, silently breaking the atomic audit+event invariant the change claims. A later queued row for the same directive inherits/orders only itself, leaving the acknowledgement absent from the shared ordered log that consumers use for wake-up/ordering.\n\nChain: 1) Attacker or faulty peer who can trigger an acknowledgement transition for a directiveId before the queued transition is durably written (race, replayed ack, or legacy directive with null delivery_sequence). 2) orderedEventOf gives the ack seq=null. 3) In the transaction, written.length===1 but the queued-sequence lookup `select delivery_sequence ... transition='queued'` finds no row (or null), so seq stays null and the `if (seq !== null)` block skips the ordered_event_log insert without error. 4) Audit row commits eventless while callers see ok/inserted:true. 5) Ordered-log consumers never see steering.<directiveId>.acknowledged, so wake-up/ordering/reconciliation based on ordered_event_log misses the ack despite the audit row existing - split-brain the atomic-write design was meant to prevent.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the diff's Bun-adapter test 'omits the hint when none exists' explicitly asserts eventValues==[] for a null-seq ack with no queued sequence, confirming the eventless-commit path is reachable by design\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The ack-before-queued/legacy fallback resolves a null seq from unvalidated shared-log state: `seq = coalesce(max(seq),0)+1` for the event's graph_id, with no upper-bound or sanity check on the resolve",
+        "body": "The ack-before-queued/legacy fallback resolves a null seq from unvalidated shared-log state: `seq = coalesce(max(seq),0)+1` for the event's graph_id, with no upper-bound or sanity check on the resolved value (caller seqs are validated in the adapter, the resolved seq is not), and an acknowledgement with a queued row inherits that row's seq, duplicating the queued event's seq within the graph. Attacker-controlled or concurrent rows in the shared log therefore poison ordering or resurrect the rollback DoS through the fallback path.\n\nChain: 1) Attacker with write access to the shared `ordered_event_log` (the threat model the diff itself assumes) inserts a row for the victim's graph_id/targetSessionId with an extreme seq (e.g. near the column maximum), or triggers many high-seq rows. 2) A victim acknowledgement arrives before its queued row (or for a legacy null-sequence queued row), so `event.seq` is null and the queued-sequence lookup finds nothing. 3) Inside the audit transaction the adapter computes `max(seq)+1` from the poisoned log; the resulting seq is orders of magnitude beyond real delivery sequences (or overflows the DB integer type on insert). 4) Either the insert throws and the whole transaction, including the audit row, rolls back on every retry with the same poisoned frontier (permanent AUDIT failure until manual log cleanup, the original F-1 DoS via a new path), or it commits at the poisoned seq so ordered-log consumers advancing a contiguous/watermark cursor never reach the ack in order. 5) Concurrent ack-before-queued writes for the same graph likewise read the same max(seq) and can commit duplicate seq values (conflict handling covers only event_id), compounding the ordering loss.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: adapter validates caller-supplied seqs (positive safe integer) before the transaction but applies no bound check to the fallback `max(seq)+1` value read from the shared ordered_event_log, and its on-conflict clause covers event_id only\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -202,8 +202,8 @@
         }
       ]
     },
-    "synthesisAt": 1798155750325,
-    "signature": "2e5a14e7f55f83ae759b303ec9f71deb87b26d105420ccf7d4753c4273d401c1"
+    "synthesisAt": 1798156285644,
+    "signature": "a3b63de46114255c1a37dab4c64667730a19a67660f8d4227680454f3f616065"
   },
   "panelScore": {
     "score": 4,
@@ -220,13 +220,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 3,
+    "openMinors": 5,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -249,19 +249,21 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/planning/steering-store.ts|security|An acknowledgement written before its queued audit row exists (or for a legacy queued row with null delivery_sequence) c",
-      "packages/mcp-server/src/planning/steering-store.ts|security|Deterministic eventId `steering:<len>:<directiveId>:<transition>` is predictable, and a pre-existing row in the shared `"
+      "packages/mcp-server/src/planning/steering-store.ts|security|The ack-before-queued/legacy fallback resolves a null seq from unvalidated shared-log state: `seq = coalesce(max(seq),0)",
+      "packages/mcp-server/src/planning/steering-store.ts|security|The fix for the pre-insert rollback replaces a throw with `insert into ordered_event_log ... on conflict (event_id) do n"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|Acknowledgement events are silently omitted when no queued delivery_sequence exists: orderedEventOf sets seq=null for ac",
-      "packages/mcp-server/src/planning/steering-store.ts|security|A pre-existing row in the shared ordered_event_log with the deterministic eventId for a victim directive makes the legit",
-      "packages/mcp-server/src/planning/steering-store.ts|security|Deterministic eventId steering:<len>:<directiveId>:<transition> is guessable for any known directiveId. Any writer able "
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|Bun adapter resolves a null-seq ack event by inheriting the queued row's delivery_sequence (or graph frontier max+1), so",
+      "packages/mcp-server/src/planning/steering-store.ts|security|For a null-seq acknowledgement with no queued sequence, the adapter computes the event seq as coalesce(max(seq),0)+1 for",
+      "packages/mcp-server/src/planning/steering-store.ts|security|Pre-existing deterministic eventId is now silently swallowed via ON CONFLICT DO NOTHING: an attacker who pre-inserts ste",
+      "packages/mcp-server/src/planning/steering-store.ts|security|The Bun adapter fixes the rollback DoS by making a pre-existing event_id an idempotent no-op, but it never checks whethe",
+      "packages/mcp-server/src/planning/steering-store.ts|security|The frontier fallback reads max(seq) for the graph with a plain SELECT and no locking clause, then inserts max+1 with no"
     ]
   },
   "perLens": [
@@ -302,7 +304,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-532-e5fdce5e089e",
+    "runId": "ci-swcstudiospace/substrate-532-3ddd1dc3b026",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

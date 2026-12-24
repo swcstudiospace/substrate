@@ -21,14 +21,18 @@
  *   are one atomic write ({@link SteeringAuditSql.insertAbsent}, a single transaction in the Bun adapter):
  *   either both land or neither does, so a crash or a lost reply can never leave a durable audit row with
  *   no event. An acknowledgement (or a legacy queued row) carries no delivery sequence of its own: the Bun
- *   adapter resolves it in the same transaction, inheriting the queued row's sequence, or — when no queued
- *   sequence exists (ack-before-queued, pre-column rows) — the next sequence for the graph, never omitting
- *   the event and never storing a sentinel such as -1/0. The event id is a length-prefixed derivation of
+ *   adapter resolves it in the same transaction as `max(queued sequence, graph frontier) + 1`, so the
+ *   acknowledgement's event seq is strictly greater than its queued event's seq and every seq already held
+ *   for the graph — never the queued seq itself (two events with one `(graph_id, seq)` would order
+ *   ambiguously), never omitting the event and never storing a sentinel such as -1/0. The frontier also
+ *   seeds later delivery-sequence allocation (see `maxDeliverySequences`), so a sequence an acknowledgement
+ *   consumed is not handed out again to the next queued directive. The event id is a length-prefixed derivation of
  *   `(directive_id, transition)`, so a directive id containing `:` cannot forge another directive's event id.
  *   The prefix counts Unicode code points (not UTF-16 code units or UTF-8 bytes), so consumers must parse it
  *   by code point. The id is deterministic, hence guessable to anyone who knows the directive id: a
- *   pre-existing `event_id` in the shared log is therefore an idempotent no-op on the event half (the audit
- *   row still lands), never a conflict that rolls the victim row back. Structural fields only — no body, no
+ *   pre-existing `event_id` in the shared log is checked field-by-field — identical fields are an idempotent
+ *   no-op, any mismatch is a {@link SteeringEventCollisionError} that rolls the pair back, never silent
+ *   acceptance of a forged row. Structural fields only — no body, no
  *   payload text (the F5 rule for that table).
  * - No environment reads by the sink. The SQL port is injected. The one env reader here,
  *   {@link steeringAuditTableEnabled}, is called by configuration, never by the sink.
@@ -106,10 +110,10 @@ export interface SteeringSavedRow {
  * transition's kind, a namespaced surface (see `orderedEventOf`), the target session as the graph, and the
  * directive's delivery sequence, or null when the transition carries none (an acknowledgement, or a queued
  * row written before the column existed). Null is never a real sequence: delivery sequences start at 1. The
- * Bun adapter resolves a null here inside the same transaction — inheriting the directive's queued row
- * sequence, or the next sequence for the graph (max `seq` + 1) when none exists — and always writes the
- * event, instead of storing a sentinel such as -1, which would pollute the shared log's ordering ahead of
- * its seq-0 default rows.
+ * Bun adapter resolves a null here inside the same transaction as `max(queued row sequence, graph
+ * frontier) + 1` under a per-graph advisory lock, and always writes the event, instead of storing a
+ * sentinel such as -1, which would pollute the shared log's ordering ahead of its seq-0 default rows, or
+ * the queued seq itself, which would give two events one `(graph_id, seq)`.
  */
 export interface OrderedEventRow {
 	eventId: string;
@@ -263,11 +267,11 @@ export class SteeringAuditConflictError extends Error {
 }
 
 /**
- * Legacy port error: the event half of an atomic write named an `event_id` already held. The Bun adapter
- * no longer throws this — a pre-existing id (which anyone who knows the directive id can guess and
- * pre-insert into the shared log) is an idempotent no-op on the event half, so it cannot roll the audit
- * row back and denial-of-service its writer. Retained for ports that still surface the failure; the sink
- * preserves its `AUDIT_CONFLICT` code through the generic failure path.
+ * The event half of an atomic write named an `event_id` already held by a row whose fields differ from
+ * this write's. The Bun adapter throws this (rolling the audit row back with it) rather than silently
+ * keeping a pre-inserted, forged row: the deterministic id is guessable, so a mismatch is a detection,
+ * never a quiet split-brain where the audit row lands `inserted: true` beside forged event fields. A held
+ * row with identical fields is the only idempotent no-op.
  */
 export class SteeringEventCollisionError extends Error {
 	readonly code = "AUDIT_CONFLICT";
@@ -491,9 +495,9 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 			if (stored?.payloadSha256 === row.payloadSha256) return { ok: true, value: { inserted: false } };
 			return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
 		} catch (cause) {
-			// A pre-existing event_id is an idempotent no-op in the Bun adapter, never a collision throw.
-			// A legacy port that still throws one lands here: recoverOrFail reports a matching saved row
-			// as recorded, otherwise the original failure (its AUDIT_CONFLICT code preserved by errnoCode).
+			// A mismatched pre-existing event_id lands here as a collision: recoverOrFail reports a matching
+			// saved row as recorded (a lost reply after a commit), otherwise the original failure, its
+			// AUDIT_CONFLICT code preserved by errnoCode. A rolled-back collision has no saved row.
 			return this.recoverOrFail(row, cause);
 		}
 	}
@@ -546,32 +550,41 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 				// Only a row this call wrote gets an event: on a same-key repeat or conflict (written.length !== 1)
 				// the event insert is skipped outright, not left to an event_id collision to suppress — a different
 				// payload must never add an orphan event to a write the caller reports as AUDIT_CONFLICT.
-				// A null event seq (an acknowledgement) inherits the directive's queued sequence here, in the
-				// same transaction, so the hint orders with its own directive instead of ahead of seq-0 rows.
+				// A null event seq (an acknowledgement, or a legacy queued row) is resolved here, in the same
+				// transaction, never to the queued seq itself: two events sharing one (graph_id, seq) order
+				// ambiguously. The advisory lock serializes this graph's allocations so two concurrent
+				// transactions cannot both read the same frontier and both take frontier + 1.
 				if (written.length === 1) {
 					let seq = event.seq;
 					if (seq === null) {
+						await tx`select pg_advisory_xact_lock(hashtext(${event.graphId}))`;
 						const queued = await tx`select delivery_sequence from planning_steering_audit where directive_id = ${row.directiveId} and transition = 'queued'`;
-						const inherited = integerOrNull(queued[0]?.delivery_sequence);
-						if (inherited !== null && inherited >= 1) {
-							seq = inherited;
-						} else {
-							// No queued sequence exists (ack-before-queued, or a row written before the column):
-							// the event is still written, at the next sequence for this graph in the same
-							// transaction — never omitted (wake-up consumers would miss the transition) and
-							// never a -1/0 sentinel ahead of real sequences.
-							const frontier = await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`;
-							seq = (integerOrNull(frontier[0]?.max_seq) ?? 0) + 1;
-						}
+						const queuedSeq = integerOrNull(queued[0]?.delivery_sequence);
+						const frontier = await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`;
+						const frontierSeq = integerOrNull(frontier[0]?.max_seq) ?? 0;
+						seq = Math.max(queuedSeq !== null && queuedSeq >= 1 ? queuedSeq : 0, frontierSeq) + 1;
 					}
-					// A pre-existing event_id is an idempotent no-op on the event half (on conflict do
-					// nothing): the deterministic id is guessable, so failing the transaction would let
-					// any writer of the shared log pre-insert it and permanently roll this audit row back.
-					await tx`
+					const insertedEvent = await tx`
 						insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
 						values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${seq}, ${event.occurredAt})
 						on conflict (event_id) do nothing
 						returning event_id`;
+					if (insertedEvent.length === 0) {
+						// The deterministic, guessable id was already held. Identical fields are an idempotent
+						// no-op (a retry, or a pre-insert that carried exactly this event); any mismatch means
+						// the held row is not this write's event — throw, rolling the audit row back with it,
+						// rather than reporting inserted:true beside forged kind/surface/graph/seq fields.
+						const heldRows = await tx`select kind, surface, graph_id, seq, occurred_at from ordered_event_log where event_id = ${event.eventId}`;
+						const held = heldRows[0] as Record<string, unknown> | undefined;
+						const identical =
+							held !== undefined &&
+							String(held.kind) === event.kind &&
+							String(held.surface) === event.surface &&
+							String(held.graph_id) === event.graphId &&
+							integerOrNull(held.seq) === seq &&
+							new Date(held.occurred_at as string | number | Date).getTime() === event.occurredAt.getTime();
+						if (!identical) throw new SteeringEventCollisionError(event.eventId);
+					}
 				}
 				return written.length === 1;
 			});
@@ -698,10 +711,18 @@ export function bunSteeringAuditReadSql(sql: SQL): SteeringAuditReadSql {
 			return integerOrNull(rows[0]?.max_sequence) ?? 0;
 		},
 		async maxDeliverySequences(): Promise<ReadonlyMap<string, number>> {
-			const rows = await sql`select target_session_id, max(delivery_sequence) as max_sequence from planning_steering_audit where delivery_sequence is not null group by target_session_id`;
+			// Union with the ordered-event frontier: a null-seq acknowledgement consumed frontier + 1 there
+			// (never the queued seq), so seeding delivery sequences from the audit table alone would hand
+			// that same seq to the next queued directive and recreate the (graph_id, seq) collision.
+			const rows = await sql`
+				select session_id, max(max_sequence) as max_sequence from (
+					select target_session_id as session_id, max(delivery_sequence) as max_sequence from planning_steering_audit where delivery_sequence is not null group by target_session_id
+					union all
+					select graph_id as session_id, max(seq) as max_sequence from ordered_event_log group by graph_id
+				) as frontiers group by session_id`;
 			const floors = new Map<string, number>();
 			for (const row of rows as Array<Record<string, unknown>>) {
-				const sessionId = textOrNull(row.target_session_id);
+				const sessionId = textOrNull(row.session_id);
 				const maxSequence = integerOrNull(row.max_sequence);
 				if (sessionId !== null && maxSequence !== null) floors.set(sessionId, maxSequence);
 			}
