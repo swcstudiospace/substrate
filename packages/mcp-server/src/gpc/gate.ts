@@ -8,7 +8,11 @@ import { type GpcTransition, transitionFromPayload } from "./machine.ts";
 
 export type GpcJudged = { event: SubstrateEvent; graphId: string; candidate: GpcTransition } | { event: SubstrateEvent; problem: string };
 
-/** A transition that could not be normalized, echoed back as the refused event. It is answered, never stored. */
+/**
+ * A transition that could not be normalized, echoed back as the refused event. It is answered, never stored.
+ * The double cast is deliberate: the reply must carry the caller's input unchanged, and filling in the missing event
+ * fields would invent an id, a time and a hash for something the ledger never held.
+ */
 export function unjudgedEvent(input: EventInput): SubstrateEvent {
 	return input as unknown as SubstrateEvent;
 }

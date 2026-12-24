@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import type { RandomBytes, RollbackTranscriptOutcome } from "../../../mcp-server/src/session-events.ts";
 import { seeded } from "../../../worktree-snapshot/src/testkit.ts";
+import { isRecord } from "../guards.ts";
 import type {
 	AnchorStatus,
 	ClientFailure,
@@ -181,20 +182,43 @@ export interface FetchLog {
 	tools: string[];
 }
 
+function hasStrings(value: Record<string, unknown>, ...keys: string[]): boolean {
+	return keys.every((key) => typeof value[key] === "string");
+}
+
+function isCheckpointRequest(value: unknown): value is RecordCheckpointRequest {
+	return isRecord(value) && hasStrings(value, "session_id", "ckpt_id", "trigger", "git_tree", "manifest_sha256") && typeof value.seq === "number";
+}
+
+function isPlanRequest(value: unknown): value is PlanRollbackRequest {
+	return isRecord(value) && hasStrings(value, "session_id", "target_ckpt_id");
+}
+
+function isCommitRequest(value: unknown): value is CommitRollbackRequest {
+	return isRecord(value) && hasStrings(value, "session_id", "rollback_id", "target_ckpt_id") && (value.outcome === "committed" || value.outcome === "refused");
+}
+
+/** The tool name and arguments of one `tools/call` body. */
+function toolCall(body: string): { name: string; args: unknown } {
+	const call: unknown = JSON.parse(body);
+	if (!isRecord(call) || !isRecord(call.params) || typeof call.params.name !== "string") throw new Error("not a tools/call body");
+	return { name: call.params.name, args: call.params.arguments };
+}
+
 /**
  * A fetch that speaks the server's wire format over a `FakeServer`: an unreachable server (`network`)
  * throws like a failed connection, `unauthorized` is an HTTP 401, anything else is an `{ok:false}` tool answer.
  */
 export function fetchFor(server: FakeServer, log?: FetchLog): FetchLike {
 	return async (_url, init) => {
-		const call = JSON.parse(init.body) as { params: { name: string; arguments: Record<string, unknown> } };
-		const { name, arguments: args } = call.params;
+		const { name, args } = toolCall(init.body);
 		log?.authorization.push(init.headers.authorization);
 		log?.tools.push(name);
 		let result: ClientResult<object>;
-		if (name === "session_checkpoint") result = await server.recordCheckpoint(args as unknown as RecordCheckpointRequest);
-		else if (name === "session_rollback_plan") result = await server.planRollback(args as unknown as PlanRollbackRequest);
-		else result = await server.commitRollback(args as unknown as CommitRollbackRequest);
+		if (name === "session_checkpoint" && isCheckpointRequest(args)) result = await server.recordCheckpoint(args);
+		else if (name === "session_rollback_plan" && isPlanRequest(args)) result = await server.planRollback(args);
+		else if (name === "session_rollback_commit" && isCommitRequest(args)) result = await server.commitRollback(args);
+		else throw new Error(`unexpected ${name} call`);
 		let payload: object;
 		if (result.ok) {
 			payload = { ok: true, ...result.value };

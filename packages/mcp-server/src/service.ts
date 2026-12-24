@@ -475,6 +475,7 @@ import { nextQueuedDirective, SteeringWaiters, type SteeringWaitResult } from ".
 import { listRestDirectives, steeringUnavailable, SteeringReadUnavailableError, STEERING_ACKNOWLEDGED_HISTORY_LIMIT, type DirectivesQuery, type DurableAcknowledged, type RestDirective, type SessionsQuery, type WaitQuery } from "./planning/steering-rest.ts";
 import type { AuditOutcome, McpToolCall } from "./observe.ts";
 import { z } from "zod";
+import { isRecord } from "./corpus/validate.ts";
 import { composeLiveSections, type BriefSteeringInput, type BriefWorktreesInput } from "./brief-sessions.ts";
 import { assembleSessionContext, HANDOFF_READ_LIMIT, OPEN_GRAPHS_READ_LIMIT, planningChangedCount, SESSION_CONTEXT_BUDGET_MS, type SessionContext, type SessionContextRequest } from "./session-context.ts";
 import { assembleSessionSnapshot, gateSnapshotScope, SESSION_SNAPSHOT_MAX_REPOS, snapshotNotAllowed } from "./session-snapshot.ts";
@@ -710,6 +711,7 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 	const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
 	let payload: Record<string, unknown> = {};
 	try {
+		// Kept cast: a caller's scalar or array payload is stored as given and is part of the hashed bytes, so narrowing it here would break verification.
 		payload = row.payload ? (JSON.parse(String(row.payload)) as Record<string, unknown>) : {};
 	} catch {
 		payload = {};
@@ -16589,11 +16591,12 @@ export class Substrate {
 				candidates === null
 					? null
 					: candidates.some((row) => {
-							let payload: Record<string, unknown> = {};
+							let payload: Record<string, unknown> | undefined;
 							try {
-								payload = row.payload ? (JSON.parse(String(row.payload)) as Record<string, unknown>) : {};
+								const parsed: unknown = row.payload ? JSON.parse(String(row.payload)) : undefined;
+								if (isRecord(parsed)) payload = parsed;
 							} catch {
-								payload = {};
+								payload = undefined;
 							}
 							const sha = extractCommitSha(String(row.summary ?? ""), payload);
 							return shaMatches(sha, git.sha) || shaMatches(sha, git.short_sha);
