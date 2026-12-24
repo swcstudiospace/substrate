@@ -1688,6 +1688,20 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
 	});
 
+	test("a reply spanned over data: lines beside other SSE events is matched within its own event (F-1)", async () => {
+		const r = rig();
+		retain(r);
+		const result = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" }) }] };
+		const envelope = JSON.stringify({ jsonrpc: "2.0", id: 1, result });
+		const cut = envelope.indexOf(',"result"') + 1;
+		r.reply = () => new Response(
+			`data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } })}\n\n` +
+			`data: ${envelope.slice(0, cut)}\ndata: ${envelope.slice(cut)}\n\n` +
+			`data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 2 } })}\n\n`);
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_DONE);
+		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
+	});
+
 	test("an SSE stream with no id-matched reply is not a reply: id-less and mismatched-id payloads are never trusted", async () => {
 		const result = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-9", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" }) }] };
 		for (const stream of [
@@ -1719,6 +1733,25 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		retain(already);
 		already.reply = () => rpc({ ok: true, directive_id: "d-7", already: true });
 		expect(await steer(already, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
+	});
+
+	test("ok:true with malformed queued_at/to_surface/read_at or receipt kind/at is not success (F-2)", async () => {
+		const validMessage = { ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" };
+		for (const [argv, body] of [
+			[["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x"], { ...validMessage, queued_at: "x" }],
+			[["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x"], { ...validMessage, queued_at: "" }],
+			[["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x"], { ...validMessage, to_surface: "" }],
+			[["receipts", "d-7", "--session", LIVE_ID], { ok: true, receipt: { directive_id: "d-7", receipts: [{ kind: "bogus", at: "2026-01-01T01:00:00.000Z" }] } }],
+			[["receipts", "d-7", "--session", LIVE_ID], { ok: true, receipt: { directive_id: "d-7", receipts: [{ kind: "queued", at: "" }] } }],
+			[["mark-read", "d-7", "--session", LIVE_ID], { ok: true, directive_id: "d-7", read_at: "x" }],
+			[["mark-read", "d-7", "--session", LIVE_ID], { ok: true, directive_id: "d-7", read_at: "" }],
+		] as const) {
+			const each = rig();
+			retain(each);
+			each.reply = () => rpc(body);
+			expect(await steer(each, ...argv)).toBe(EXIT_FAILED);
+			expect(each.out).toEqual([]);
+		}
 	});
 
 	test("a token-shaped secret in a tool error is never echoed; only allow-listed codes are (F-2)", async () => {

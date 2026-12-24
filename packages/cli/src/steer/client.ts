@@ -207,18 +207,27 @@ const isTimestamp = (value: unknown): value is Timestamp => (typeof value === "s
 
 /** The JSON-RPC envelope of an MCP reply: a plain JSON body, or the `data:` payload of an SSE reply (optional space, CRLF tolerated). */
 function envelopeObject(text: string): Rec | undefined {
-	const payloads = text
-		.split(/\r\n|\r|\n/)
-		.filter((line) => line.startsWith("data:"))
-		.map((line) => line.slice(5).replace(/^ /, ""));
-	if (payloads.length === 0) return jsonObject(text);
+	// Group `data:` lines per SSE event (blank-line delimited; a new event field also starts one):
+	// only an event's own lines join, so a spanned reply beside a progress notification never
+	// concatenates two JSON texts and fails to parse.
+	const events: string[] = [];
+	let current: string[] = [];
+	const flush = (): void => {
+		if (current.length > 0) events.push(current.join("\n"));
+		current = [];
+	};
+	for (const line of text.split(/\r\n|\r|\n/)) {
+		if (line === "") flush();
+		else if (line.startsWith("data:")) current.push(line.slice(5).replace(/^ /, ""));
+		else if (current.length > 0 && (line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:"))) flush();
+	}
+	flush();
+	if (events.length === 0) return jsonObject(text);
 	// A stream may carry notifications/progress/pings before the reply: select only the payload for our
 	// request id (1) that carries `result`/`error`, never the first parseable object. A payload spanning
-	// data: lines joins back together and is matched the same way. An id-less or mismatched-id payload is
-	// never trusted, even when no id-matched payload exists.
-	const parsed = payloads.map((payload) => jsonObject(payload)).filter((value): value is Rec => value !== undefined);
-	const joined = jsonObject(payloads.join("\n"));
-	const candidates = [...parsed, ...(joined === undefined ? [] : [joined])];
+	// data: lines joins back together within its event and is matched the same way. An id-less or
+	// mismatched-id payload is never trusted, even when no id-matched payload exists.
+	const candidates = events.map((payload) => jsonObject(payload)).filter((value): value is Rec => value !== undefined);
 	const hasReply = (value: Rec): boolean => "result" in value || "error" in value;
 	return candidates.find((value) => value.id === 1 && hasReply(value));
 }
@@ -251,7 +260,7 @@ const isLifecycleTime = (value: unknown): value is string => typeof value === "s
 
 const RECEIPT_KINDS = new Set(["queued", "delivered", "read", "applied", "declined"]);
 /** The field a tool's `ok:true` body is missing/wrong, per the server's actual success shape; undefined when complete. */
-function toolSuccessMissing(name: string, args: Record<string, string>, body: Rec): string | undefined {
+export function toolSuccessMissing(name: string, args: Record<string, string>, body: Rec): string | undefined {
 	const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0;
 	if (name === "steering_message") {
 		if (!nonEmpty(body.directive_id)) return "directive_id";
