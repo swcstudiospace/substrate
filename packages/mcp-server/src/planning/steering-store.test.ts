@@ -10,7 +10,6 @@ import {
 	SteeringAuditConflictError,
 	SteeringAuditError,
 	SteeringAuditSink,
-	SteeringEventCollisionError,
 	bunSteeringAuditSql,
 	type OrderedEventRow,
 	type SteeringAuditRow,
@@ -54,15 +53,13 @@ class FakeAuditSql implements SteeringAuditSql {
 		const stagedEvent = { ...event };
 		// Mid-transaction failure after the first insert: the staged row is discarded, never committed.
 		if (this.failEvent !== null) throw this.failEvent;
-		// Mirrors the Bun adapter: an eventId already held when this call writes a new audit row is a
-		// collision (legacy/manual row), never a silent dedup. Refuse before committing either half.
-		if (this.events.some((saved) => saved.eventId === stagedEvent.eventId)) {
-			throw new SteeringEventCollisionError(stagedEvent.eventId);
-		}
+		// Mirrors the Bun adapter: a pre-existing (guessable) eventId is an idempotent no-op on the
+		// event half — the audit row still lands, so pre-inserting the id cannot roll it back (DoS).
+		const eventAlreadyHeld = this.events.some((saved) => saved.eventId === stagedEvent.eventId);
 		// Commit both halves together.
 		this.saved.set(key, stagedSaved);
 		this.rows.push(stagedRow);
-		this.events.push(stagedEvent);
+		if (!eventAlreadyHeld) this.events.push(stagedEvent);
 		if (this.loseReplyAfterCommit) {
 			if (this.readBackDownAfterCommit) this.failReadBack = Object.assign(new Error("read-back reset"), { code: "ECONNRESET" });
 			throw Object.assign(new Error("reply lost after commit"), { code: "ECONNRESET" });
@@ -271,9 +268,10 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		await expect(wrote.port.insertAbsent(row, event)).resolves.toBe(true);
 		expect(wrote.statements.some((s) => s.includes("ordered_event_log"))).toBe(true);
 
-		// A pre-existing event_id fails the write instead of committing the audit row eventless.
+		// A pre-existing (guessable) event_id is an idempotent no-op on the event half: the audit row
+		// still lands, so pre-inserting the id into the shared log cannot roll the victim row back.
 		const collide = fakeAdapter(1, 0);
-		await expect(collide.port.insertAbsent(row, event)).rejects.toThrow("ordered event id collision");
+		await expect(collide.port.insertAbsent(row, event)).resolves.toBe(true);
 
 		// Transactional fake: begin stages statements and discards them when the callback throws,
 		// so a successful audit insert followed by a failing event insert rolls the audit row back.
@@ -360,7 +358,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		expect(new Set(sql.events.map((e) => e.eventId)).size).toBe(sql.events.length);
 	});
 
-	test("the fake refuses an eventId collision carrying a different payload instead of silently dropping the second event", async () => {
+	test("a pre-existing eventId is an idempotent no-op on the event half: the second audit row still lands, with no second event", async () => {
 		const sql = new FakeAuditSql();
 		const row = (directiveId: string): SteeringAuditRow => ({
 			directiveId, transition: "queued", outcome: null, confirmed: null, authorPrincipal: HUMAN, authorKind: "human",
@@ -370,8 +368,10 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		});
 		const event: OrderedEventRow = { eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) };
 		await expect(sql.insertAbsent(row("d-1"), event)).resolves.toBe(true);
-		await expect(sql.insertAbsent(row("d-2"), { ...event, seq: 2 })).rejects.toThrow("ordered event id collision");
-		expect(sql.rows.map((r) => r.directiveId)).toEqual(["d-1"]);
+		// Same eventId under a different audit key (e.g. pre-inserted by another writer of the shared
+		// log): no throw, no rollback — the audit row lands and the held event is left untouched.
+		await expect(sql.insertAbsent(row("d-2"), { ...event, seq: 2 })).resolves.toBe(true);
+		expect(sql.rows.map((r) => r.directiveId)).toEqual(["d-1", "d-2"]);
 		expect(sql.events).toHaveLength(1);
 	});
 
@@ -388,17 +388,17 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		}
 	});
 
-	test("an event-id collision on a new audit key is a typed AUDIT_CONFLICT, not a generic unavailable failure", async () => {
+	test("a pre-inserted guessable event id cannot roll back the victim audit row (no AUDIT_CONFLICT)", async () => {
 		const sql = new FakeAuditSql();
-		// Legacy/manual event row already holding the id this write derives.
+		// Another writer of the shared log pre-inserted the deterministic id this write derives.
 		sql.events.push({ eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) });
 		const result = await new SteeringAuditSink(sql).record(queuedEntry());
-		expect(result.ok).toBe(false);
-		if (result.ok) return;
-		expect(result.error).toBeInstanceOf(SteeringAuditConflictError);
-		expect(result.error.code).toBe("AUDIT_CONFLICT");
-		expect(sql.rows).toHaveLength(0);
-		await expect(new SteeringAuditSink(sql).append(queuedEntry())).rejects.toThrow(SteeringAuditConflictError);
+		expect(result).toEqual({ ok: true, value: { inserted: true } });
+		expect(sql.rows).toHaveLength(1);
+		// The held event is untouched and no duplicate is added; append stays a success on retry.
+		expect(sql.events).toHaveLength(1);
+		await expect(new SteeringAuditSink(sql).append(queuedEntry())).resolves.toBeUndefined();
+		expect(sql.rows).toHaveLength(1);
 	});
 
 	test("the Bun adapter refuses a SQL handle without begin() at construction", () => {
@@ -406,7 +406,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		expect(() => bunSteeringAuditSql(bare)).toThrow(TypeError);
 	});
 
-	test("the Bun adapter inherits the queued sequence for a null-seq acknowledgement, and omits the hint when none exists", async () => {
+	test("the Bun adapter inherits the queued sequence for a null-seq acknowledgement, and falls back to the graph frontier (max seq + 1) when none exists", async () => {
 		const ackRow: SteeringAuditRow = {
 			directiveId: "d-1", transition: "acknowledged", outcome: "applied", confirmed: true, authorPrincipal: null, authorKind: null,
 			targetSessionId: WORKER, bodyRedacted: null, action: null, priority: null, planPhase: null, planPlan: null,
@@ -414,12 +414,13 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(3_000),
 		};
 		const ackEvent: OrderedEventRow = { eventId: "steering:3:d-1:acknowledged", kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: null, occurredAt: new Date(3_000) };
-		const adapterWithQueuedSeq = (queuedSeq: number | null) => {
+		const adapterWithQueuedSeq = (queuedSeq: number | null | undefined, maxSeq = 41) => {
 			const eventValues: unknown[][] = [];
 			const tx = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
 				const text = strings.join(" ");
-				if (text.includes("ordered_event_log")) { eventValues.push(values); return [{ event_id: 1 }]; }
-				if (text.includes("select delivery_sequence")) return [{ delivery_sequence: queuedSeq }];
+				if (text.includes("insert into ordered_event_log")) { eventValues.push(values); return [{ event_id: 1 }]; }
+				if (text.includes("max(seq)")) return [{ max_seq: maxSeq }];
+				if (text.includes("select delivery_sequence")) return queuedSeq === undefined ? [] : [{ delivery_sequence: queuedSeq }];
 				return [{ id: 1 }];
 			}) as unknown as SQL;
 			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
@@ -432,9 +433,21 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		expect(inherited.eventValues[0]).toContain(7);
 		expect(inherited.eventValues[0]).not.toContain(-1);
 
+		// Legacy queued row with a null sequence: the event is still written, at the graph
+		// frontier + 1 — never omitted, and never a -1/0 sentinel.
 		const none = adapterWithQueuedSeq(null);
 		await expect(none.port.insertAbsent(ackRow, ackEvent)).resolves.toBe(true);
-		expect(none.eventValues).toEqual([]);
+		expect(none.eventValues).toHaveLength(1);
+		expect(none.eventValues[0]).toContain(42);
+		expect(none.eventValues[0]).not.toContain(-1);
+		expect(none.eventValues[0]).not.toContain(0);
+
+		// Ack-before-queued (no queued row at all): same fallback, in the same transaction.
+		const absent = adapterWithQueuedSeq(undefined, 0);
+		await expect(absent.port.insertAbsent(ackRow, ackEvent)).resolves.toBe(true);
+		expect(absent.eventValues).toHaveLength(1);
+		expect(absent.eventValues[0]).toContain(1);
+		expect(absent.eventValues[0]).not.toContain(-1);
 	});
 
 	test("the Bun adapter refuses a sentinel-colliding event sequence (-1/0) before opening a transaction", async () => {

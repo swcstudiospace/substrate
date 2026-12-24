@@ -20,9 +20,15 @@
  * - Ordered. A transition's audit row and its ordered-event hint in `ordered_event_log` (migration 52, F5)
  *   are one atomic write ({@link SteeringAuditSql.insertAbsent}, a single transaction in the Bun adapter):
  *   either both land or neither does, so a crash or a lost reply can never leave a durable audit row with
- *   no event. The event id is a length-prefixed derivation of `(directive_id, transition)`, so a directive
- *   id containing `:` cannot forge another directive's event id. The prefix counts Unicode code points
- *   (not UTF-16 code units or UTF-8 bytes), so consumers must parse it by code point. Structural fields only — no body, no
+ *   no event. An acknowledgement (or a legacy queued row) carries no delivery sequence of its own: the Bun
+ *   adapter resolves it in the same transaction, inheriting the queued row's sequence, or — when no queued
+ *   sequence exists (ack-before-queued, pre-column rows) — the next sequence for the graph, never omitting
+ *   the event and never storing a sentinel such as -1/0. The event id is a length-prefixed derivation of
+ *   `(directive_id, transition)`, so a directive id containing `:` cannot forge another directive's event id.
+ *   The prefix counts Unicode code points (not UTF-16 code units or UTF-8 bytes), so consumers must parse it
+ *   by code point. The id is deterministic, hence guessable to anyone who knows the directive id: a
+ *   pre-existing `event_id` in the shared log is therefore an idempotent no-op on the event half (the audit
+ *   row still lands), never a conflict that rolls the victim row back. Structural fields only — no body, no
  *   payload text (the F5 rule for that table).
  * - No environment reads by the sink. The SQL port is injected. The one env reader here,
  *   {@link steeringAuditTableEnabled}, is called by configuration, never by the sink.
@@ -98,11 +104,12 @@ export interface SteeringSavedRow {
 /**
  * One ordered event hint as the event log stores it (migration 52). Structural fields only: the steering
  * transition's kind, a namespaced surface (see `orderedEventOf`), the target session as the graph, and the
- * directive's delivery sequence, or null when the transition carries none (an acknowledgement). Null is
- * never a real sequence: delivery sequences start at 1. The Bun adapter resolves a null here by inheriting
- * the directive's queued row sequence inside the same transaction; when no queued sequence exists (a row
- * written before the column existed) it omits the hint instead of storing a sentinel such as -1, which
- * would pollute the shared log's ordering ahead of its seq-0 default rows.
+ * directive's delivery sequence, or null when the transition carries none (an acknowledgement, or a queued
+ * row written before the column existed). Null is never a real sequence: delivery sequences start at 1. The
+ * Bun adapter resolves a null here inside the same transaction — inheriting the directive's queued row
+ * sequence, or the next sequence for the graph (max `seq` + 1) when none exists — and always writes the
+ * event, instead of storing a sentinel such as -1, which would pollute the shared log's ordering ahead of
+ * its seq-0 default rows.
  */
 export interface OrderedEventRow {
 	eventId: string;
@@ -256,9 +263,11 @@ export class SteeringAuditConflictError extends Error {
 }
 
 /**
- * The event half of an atomic write named an `event_id` already held (a legacy/manual row): the transaction
- * rolled the audit row back with it. Carries `AUDIT_CONFLICT`, so the sink reports a conflict for the audit
- * row it was writing, never a generic unavailable failure with no driver code.
+ * Legacy port error: the event half of an atomic write named an `event_id` already held. The Bun adapter
+ * no longer throws this — a pre-existing id (which anyone who knows the directive id can guess and
+ * pre-insert into the shared log) is an idempotent no-op on the event half, so it cannot roll the audit
+ * row back and denial-of-service its writer. Retained for ports that still surface the failure; the sink
+ * preserves its `AUDIT_CONFLICT` code through the generic failure path.
  */
 export class SteeringEventCollisionError extends Error {
 	readonly code = "AUDIT_CONFLICT";
@@ -482,12 +491,9 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 			if (stored?.payloadSha256 === row.payloadSha256) return { ok: true, value: { inserted: false } };
 			return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
 		} catch (cause) {
-			// An event-id collision rolled this row back; report the conflict with its code instead of
-			// falling through recoverOrFail, whose read-back finds no row under this key and would
-			// surface a generic SteeringAuditError (UNKNOWN) misread as audit-unavailable on retry.
-			if (cause instanceof SteeringEventCollisionError || errnoCode(cause) === "AUDIT_CONFLICT") {
-				return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
-			}
+			// A pre-existing event_id is an idempotent no-op in the Bun adapter, never a collision throw.
+			// A legacy port that still throws one lands here: recoverOrFail reports a matching saved row
+			// as recorded, otherwise the original failure (its AUDIT_CONFLICT code preserved by errnoCode).
 			return this.recoverOrFail(row, cause);
 		}
 	}
@@ -547,21 +553,25 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 					if (seq === null) {
 						const queued = await tx`select delivery_sequence from planning_steering_audit where directive_id = ${row.directiveId} and transition = 'queued'`;
 						const inherited = integerOrNull(queued[0]?.delivery_sequence);
-						seq = inherited !== null && inherited >= 1 ? inherited : null;
+						if (inherited !== null && inherited >= 1) {
+							seq = inherited;
+						} else {
+							// No queued sequence exists (ack-before-queued, or a row written before the column):
+							// the event is still written, at the next sequence for this graph in the same
+							// transaction — never omitted (wake-up consumers would miss the transition) and
+							// never a -1/0 sentinel ahead of real sequences.
+							const frontier = await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`;
+							seq = (integerOrNull(frontier[0]?.max_seq) ?? 0) + 1;
+						}
 					}
-					// No real sequence exists to order by (a queued row written before the column): omit the
-					// hint rather than store a -1 sentinel in the shared log. A lost hint only costs wake-up
-					// latency (migration 52); the audit row itself is the source of truth and still stands.
-					if (seq !== null) {
-						const eventWritten = await tx`
-							insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
-							values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${seq}, ${event.occurredAt})
-							on conflict (event_id) do nothing
-							returning event_id`;
-						// A pre-existing event_id (legacy/manual row) must fail the transaction, not commit the
-						// audit row eventless: throwing here rolls both halves back.
-						if (eventWritten.length !== 1) throw new SteeringEventCollisionError(event.eventId);
-					}
+					// A pre-existing event_id is an idempotent no-op on the event half (on conflict do
+					// nothing): the deterministic id is guessable, so failing the transaction would let
+					// any writer of the shared log pre-insert it and permanently roll this audit row back.
+					await tx`
+						insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
+						values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${seq}, ${event.occurredAt})
+						on conflict (event_id) do nothing
+						returning event_id`;
 				}
 				return written.length === 1;
 			});

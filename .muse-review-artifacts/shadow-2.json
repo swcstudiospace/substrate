@@ -1,28 +1,69 @@
 {
-  "briefHash": "17072bfdde3f255a768c2d98942a6654221efedfef47d936aa483f4bb724d3b8",
+  "briefHash": "80e5851339b0361a9c04a85a24fb0c0465648b763e38e2772127fafb6da9fc12",
   "verdict": {
-    "briefHash": "17072bfdde3f255a768c2d98942a6654221efedfef47d936aa483f4bb724d3b8",
+    "briefHash": "80e5851339b0361a9c04a85a24fb0c0465648b763e38e2772127fafb6da9fc12",
     "repo": "swcstudiospace/substrate",
     "pr": 532,
-    "headSha": "6f32889a0687707b036edc36cbb63cb5a5db2e0c",
+    "headSha": "e5fdce5e089e5caf2a1b8f9c9d5edaa3fd5dcabf",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 532,
+        "headSha": "e5fdce5e089e5caf2a1b8f9c9d5edaa3fd5dcabf",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/planning/steering-store.ts"
+        },
+        "title": "Deterministic eventId `steering:<len>:<directiveId>:<transition>` is predictable, and a pre-existing row in the shared `ordered_event_log` makes `bunSteeringAuditSql.insertAbsent` throw `SteeringEvent",
+        "body": "Deterministic eventId `steering:<len>:<directiveId>:<transition>` is predictable, and a pre-existing row in the shared `ordered_event_log` makes `bunSteeringAuditSql.insertAbsent` throw `SteeringEventCollisionError`, rolling back the legitimate `planning_steering_audit` row in the same transaction. The collision is then reported as `AUDIT_CONFLICT` for the victim directive/transition, so a forged/legacy event row permanently blocks that audit write (denial of durable steering) even though the audit key itself is free.\n\nChain: 1) Attacker who can write any row into the shared ordered_event_log (another surface/producer or direct DB write access scoped to that table) predicts a victim directiveId (or pre-plants ids for likely future directives) and inserts event_id=`steering:<codepoints>:<victimId>:queued`. 2) Victim steering flow calls SteeringAuditSink.record/append -> bunSteeringAuditSql.insertAbsent opens sql.begin, inserts the audit row, then inserts the ordered event with ON CONFLICT DO NOTHING returning 0 rows. 3) Adapter throws SteeringEventCollisionError; transaction rolls back the audit row. 4) writeAuditRow maps it to SteeringAuditConflictError/AUDIT_CONFLICT, never inserted:false. 5) Every retry derives the same deterministic event_id and collides again until manual cleanup of ordered_event_log, so the victim directive transition is never durably audited/queued.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: shadow-2.json incumbentOnly security entry for steering-store.ts describing a forged/legacy ordered_event_log row bearing the deterministic eventId for a victim (directiveId, transition), plus the diff's own collision-throws-and-rolls-back code\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 532,
+        "headSha": "e5fdce5e089e5caf2a1b8f9c9d5edaa3fd5dcabf",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/planning/steering-store.ts"
+        },
+        "title": "An acknowledgement written before its queued audit row exists (or for a legacy queued row with null delivery_sequence) commits its audit row in `bunSteeringAuditSql` but inserts no ordered_event hint,",
+        "body": "An acknowledgement written before its queued audit row exists (or for a legacy queued row with null delivery_sequence) commits its audit row in `bunSteeringAuditSql` but inserts no ordered_event hint, silently breaking the atomic audit+event invariant the change claims. A later queued row for the same directive inherits/orders only itself, leaving the acknowledgement absent from the shared ordered log that consumers use for wake-up/ordering.\n\nChain: 1) Attacker or faulty peer who can trigger an acknowledgement transition for a directiveId before the queued transition is durably written (race, replayed ack, or legacy directive with null delivery_sequence). 2) orderedEventOf gives the ack seq=null. 3) In the transaction, written.length===1 but the queued-sequence lookup `select delivery_sequence ... transition='queued'` finds no row (or null), so seq stays null and the `if (seq !== null)` block skips the ordered_event_log insert without error. 4) Audit row commits eventless while callers see ok/inserted:true. 5) Ordered-log consumers never see steering.<directiveId>.acknowledged, so wake-up/ordering/reconciliation based on ordered_event_log misses the ack despite the audit row existing - split-brain the atomic-write design was meant to prevent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the diff's Bun-adapter test 'omits the hint when none exists' explicitly asserts eventValues==[] for a null-seq ack with no queued sequence, confirming the eventless-commit path is reachable by design\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -42,7 +83,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -57,12 +98,12 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,20 +202,18 @@
         }
       ]
     },
-    "synthesisAt": 1798155072766,
-    "signature": "d132e2cd6ed32f6425142f71b3b006bb6b40457c093408194c7c9cc56c01c2d8"
+    "synthesisAt": 1798155750325,
+    "signature": "2e5a14e7f55f83ae759b303ec9f71deb87b26d105420ccf7d4753c4273d401c1"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
@@ -184,10 +223,10 @@
     "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 1,
+    "openMajors": 0,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -215,10 +254,14 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/planning/steering-store.ts|security|An acknowledgement written before its queued audit row exists (or for a legacy queued row with null delivery_sequence) c",
+      "packages/mcp-server/src/planning/steering-store.ts|security|Deterministic eventId `steering:<len>:<directiveId>:<transition>` is predictable, and a pre-existing row in the shared `"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering-durable.test.ts|test-quality|The idempotentAppendSql helper swaps store.sql with a bare async function that has no begin(), but bunSteeringAuditSql n",
-      "packages/mcp-server/src/planning/steering-store.ts|security|A forged/legacy row in the shared ordered_event_log bearing the deterministic eventId for a victim (directiveId, transit"
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|Acknowledgement events are silently omitted when no queued delivery_sequence exists: orderedEventOf sets seq=null for ac",
+      "packages/mcp-server/src/planning/steering-store.ts|security|A pre-existing row in the shared ordered_event_log with the deterministic eventId for a victim directive makes the legit",
+      "packages/mcp-server/src/planning/steering-store.ts|security|Deterministic eventId steering:<len>:<directiveId>:<transition> is guessable for any known directiveId. Any writer able "
     ]
   },
   "perLens": [
@@ -245,9 +288,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -259,7 +302,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-532-6f32889a0687",
+    "runId": "ci-swcstudiospace/substrate-532-e5fdce5e089e",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
