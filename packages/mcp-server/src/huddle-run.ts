@@ -17,6 +17,7 @@ import {
 	huddleAsOf,
 	huddleDue,
 } from "./huddle.ts";
+import { isGuestSurface } from "./types.ts";
 
 export interface HuddleReply {
 	status: number;
@@ -39,6 +40,8 @@ export interface HuddlePorts {
 const refuse = (status: number, error: string, problem: string, more: Record<string, unknown> = {}): HuddleReply => ({ status, body: { ok: false, error, problem, ...more } });
 const unreadable = () => refuse(503, "huddle-unreadable", "the ledger could not say what the task's huddle is, so nothing was changed");
 const unrecorded = () => refuse(503, "huddle-unrecorded", "the ledger did not store the move, so it was not made");
+/** Whether `surface` is one of ours acting on a huddle a guest opened, which it may end or replace whoever was asked. */
+const overGuest = (huddle: Huddle, surface: string) => isGuestSurface(huddle.opened_by) && !isGuestSurface(surface);
 
 export class HuddleRunner {
 	private readonly lanes = new Map<string, Promise<unknown>>();
@@ -73,7 +76,7 @@ export class HuddleRunner {
 		if (read === null) return unreadable();
 		const { huddle } = read;
 		if (huddle === null || huddle.huddle_id !== huddleId) return refuse(404, "huddle-unknown", "that is not the task's current huddle");
-		if (!huddle.participants.includes(surface)) return refuse(403, "huddle-not-participant", "this surface is not in the huddle");
+		if (!huddle.participants.includes(surface) && !(closing && overGuest(huddle, surface))) return refuse(403, "huddle-not-participant", "this surface is not in the huddle");
 		// Whoever closed it may close it again: that sends the summary once more, which is how a send that was missed or cut short is made good.
 		if (huddle.state === "landed" && !(closing && huddle.closed_by === surface)) return refuse(409, "huddle-closed", "the huddle is closed");
 		return { huddle };
@@ -90,10 +93,13 @@ export class HuddleRunner {
 			const read = await this.current(graphId);
 			if (read === null) return unreadable();
 			const before = read.huddle;
+			// A new huddle replaces the old one, which could then never be closed: a guest does not replace one of ours before its summary is kept.
+			if (before !== null && before.state !== "landed" && isGuestSurface(surface) && !isGuestSurface(before.opened_by)) return refuse(409, "huddle-open", `the task's huddle is ${before.opened_by}'s and not closed yet`, { huddle_id: before.huddle_id });
 			if (before !== null && before.state === "active") {
 				const due = huddleDue(before, this.now());
-				if (due === null) return refuse(409, "huddle-open", "the task already has an open huddle", { huddle_id: before.huddle_id });
-				await this.hold(before, due);
+				// One of ours takes the slot from a guest's running huddle.
+				if (due !== null) await this.hold(before, due);
+				else if (!overGuest(before, surface)) return refuse(409, "huddle-open", "the task already has an open huddle", { huddle_id: before.huddle_id });
 			}
 			const id = this.newId();
 			const openedAt = this.now();
@@ -144,8 +150,10 @@ export class HuddleRunner {
 			const found = await this.mine(graphId, huddleId, surface, true);
 			if (!("huddle" in found)) return found;
 			const huddle = huddleAsOf(found.huddle, this.now());
-			// While it runs, ending it is the opener's call; once held, any participant may, so an absent opener strands nothing.
-			if (huddle.state === "active" && huddle.opened_by !== surface) return refuse(403, "huddle-not-opener", `only ${huddle.opened_by} may close the huddle while it is open`);
+			// Closing decides what task memory keeps, and a guest's close keeps nothing: it never closes a huddle one of ours opened.
+			if (isGuestSurface(surface) && !isGuestSurface(huddle.opened_by)) return refuse(403, "huddle-not-opener", `a guest may not close a huddle ${huddle.opened_by} opened`);
+			// While it runs, ending it is the opener's call (or ours, of a guest's); once held, any participant may, so an absent opener strands nothing.
+			if (huddle.state === "active" && huddle.opened_by !== surface && !overGuest(huddle, surface)) return refuse(403, "huddle-not-opener", `only ${huddle.opened_by} may close the huddle while it is open`);
 			let event = huddle.closed_event;
 			if (event === null) {
 				const due = huddleDue(found.huddle, this.now());

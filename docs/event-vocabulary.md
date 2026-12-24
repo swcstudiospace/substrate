@@ -20,16 +20,17 @@ These apply to every source:
   are `zcode` (reviewed agent surface after `rivet-agentos`, v1.10 phase 87),
   `duet` (reviewed agent surface after the swarm block),
   `corpus` (reviewed system surface for the corpus pipeline, owner ruling
-  2026-12-25), `substrate` (host jobs, operator decision 2026-10-08) and
-  the 15 reviewed swarm
+  2026-12-25), `substrate` (host jobs, operator decision 2026-10-08), the guest
+  seats `guest-01` … `guest-16` after it (see [guest-tenants.md](guest-tenants.md))
+  and the 15 reviewed swarm
   surfaces `swarm-a16-cloud` … `swarm-a30-custody` (`REVIEWED_SURFACE_ADDITIONS` in
   `scripts/phase-close-check.ts`). `normalizeEvent`
   keeps refusing anything else. A source with no fitting surface is not
   emitted under a wrong one: it is dropped and counted by its emitter.
 - **Host jobs emit as `substrate`.** The hourly anchor, the skills sync, the
-  dispatcher and any other non-agent host job emit under surface `substrate`,
+  dispatcher, the session provider and any other non-agent host job emit under surface `substrate`,
   with `payload.runtime` naming the job (`anchor`, `skills-sync`,
-  `dispatcher`, …). A `substrate` token is bound to its surface exactly like a
+  `dispatcher`, `session-provider`, …). A `substrate` token is bound to its surface exactly like a
   swarm token. `attributedSurface` refuses it naming any other surface.
 - **`payload.action` is the discriminator** for events a component records
   about itself, following the existing use (`action: "expired"` on the reap
@@ -196,6 +197,10 @@ These apply to every source:
 | `railway.monitor` | 45 | — | — | — | — | — | no |
 | `railway.scale_suggest` | 45 | — | — | — | — | — | no |
 | `railway.cost` | 45 | — | — | — | — | — | no |
+| `session-provider.dispatched` | 129 | `note` | `substrate` | `dispatch` | `session-provider` | — | no |
+| `session-provider.claimed` | 129 | `note` | `substrate` | `claim` | `session-provider` | — | no |
+| `session-provider.completed` | 129 | `note` | `substrate` | `complete` | `session-provider` | — | no |
+| `session-provider.failed` | 129 | `warning` | `substrate` | `fail, cancel` | `session-provider` | — | no |
 
 <!-- event-sources:end -->
 
