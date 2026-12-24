@@ -794,7 +794,7 @@ describe("TaskService phases and repropose", () => {
 
 	test("F-6: a stale stored phase is recomputed — a held-by-fields record with phase='active' reproposes", async () => {
 		const store = new MemoryTaskStore();
-		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "active" }));
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "active", hold_reason: "lease lost" }));
 		const h = harness({ store });
 		expect((await h.service.status(GID, NID))?.phase).toBe("held");
 		expect((await h.service.repropose(GID, NID)).status).toBe(202);
@@ -814,6 +814,7 @@ describe("TaskService phases and repropose", () => {
 		const store = new MemoryTaskStore();
 		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
 		const h = harness({ store, graphNode: { claimed_by: null, claim_session: null, state: "completed" }, graphGetFailures: 1 });
+		h.leases.persist(GID, NID, { lease_id: h.leaseId, acquiredAtMs: 0, ttlSeconds: 900 });
 		expect((await h.service.repropose(GID, NID)).status).toBe(409);
 		expect(h.prompts).toHaveLength(0);
 		expect(store.get(GID, NID)).toMatchObject({ phase: "landed", landed_evidence: "graph_complete" });
