@@ -17,6 +17,7 @@ import {
 	extractPlanningGraphHint,
 	batchIngestPages,
 	ingestDocs,
+	ingestPageRefusal,
 	isPlanningPage,
 	loadIngestRecords,
 	nodeIo,
@@ -82,6 +83,39 @@ const PAGE = {
 	source_url: "https://example.com/agent-substrate/data-planes",
 	body: "The substrate is the only door to the data planes.",
 };
+
+describe("ingestPageRefusal", () => {
+	test("answers for each scanned planning page what the ingest call that posts it answers", async () => {
+		// Built at run time so no secret-shaped string sits in the repository.
+		const leaked = `paste ${["sk", "proj", "abcdefghij1234567890"].join("-")} here`;
+		const checkout = mkdtempSync(join(tmpdir(), "ingest-gate-"));
+		try {
+			mkdirSync(join(checkout, ".planning", "phases", "01-base"), { recursive: true });
+			writeFileSync(join(checkout, ".planning", "STATE.md"), "# State\n\nAll clear.\n");
+			writeFileSync(join(checkout, ".planning", "NOTES.md"), `# Notes\n\n${leaked}\n`);
+			writeFileSync(join(checkout, ".planning", "phases", "01-base", "01-01-PLAN.md"), `---\nphase: 01-base\n---\n\n# Plan\n\n${leaked}\n`);
+			const pages = await scanIngestPages(checkout, [".planning/"]);
+			expect(pages.map((page) => page.path).sort()).toEqual([".planning/NOTES.md", ".planning/STATE.md", ".planning/phases/01-base/01-01-PLAN.md"]);
+			const answers: Array<string | undefined> = [];
+			// The refresh posts each scanned page under its checkout.
+			for (const page of pages.map((scanned) => ({ ...scanned, checkout: "wt" }))) {
+				const { ingest } = harness(new LightragFake(), { roots: [".planning/"] });
+				const outcome = await ingest({ dataset: "agent-substrate", pages: [page] });
+				const posted = outcome.ok ? undefined : outcome.reason;
+				expect(ingestPageRefusal(page, [".planning/"])).toBe(posted);
+				answers.push(posted);
+			}
+			expect(answers.filter((reason) => reason === "secret-findings")).toHaveLength(2);
+			expect(answers.filter((reason) => reason === undefined)).toHaveLength(1);
+		} finally {
+			rmSync(checkout, { recursive: true, force: true });
+		}
+	});
+
+	test("refuses an oversize page on its own, whatever the call holds", () => {
+		expect(ingestPageRefusal({ ...PAGE, body: "x".repeat(INGEST_PAGE_MAX_BYTES + 1) })).toBe("page-too-large");
+	});
+});
 
 describe("docs_ingest gates", () => {
 	test("ingests a clean page with metadata and a note event", async () => {
