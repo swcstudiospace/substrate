@@ -307,16 +307,8 @@ export async function gatherFabricFacts(
 		eventBusEnabled: snapshot.eventBus.enabled,
 		outbox: { parked: outbox.size, oldestAt: outbox.oldestAt },
 		outboxRelay: outboxRelayRead,
-		nats: (() => {
-			const snap = sources.natsSnapshot?.();
-			const registry = sources.subjectRegistry?.() ?? null;
-			if (snap !== null && snap !== undefined) return natsRow(snap, checkedAt, registry);
-			const offSnapshot = { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 };
-			// Source present but null: the plane exists but has not started yet. Kept distinct from the no-source case below (both read unknown via the off snapshot; the gather-level test pins both) so a future change to natsState(off) cannot silently reclassify not-yet-started as off/ok without touching this branch.
-			if (sources.natsSnapshot !== undefined) return natsRow(offSnapshot, checkedAt, registry);
-			// No NATS source wired at all: the same off row, unknown until a probe answers.
-			return natsRow(offSnapshot, checkedAt, registry);
-		})(),
+		// A source that is absent, or a plane not started yet, reads as the off row: unknown until a probe answers.
+		nats: natsRow(sources.natsSnapshot?.() ?? { mode: "off", probe: null, lastCall: null, breaker: "closed", published: 0, failed: 0, skipped: 0 }, checkedAt, sources.subjectRegistry?.() ?? null),
 		planes: (() => { if (planeSnapshotMap === undefined) return undefined; return PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => planeRow(name, planeSnapshotMap[name] ?? null, checkedAt)); })(),
 		...(showbackRows !== undefined ? { showback: showbackRows } : {}),
 		recallEnhance: sources.recallEnhanceStats?.() ?? undefined,

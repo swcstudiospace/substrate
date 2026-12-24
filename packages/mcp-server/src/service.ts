@@ -491,7 +491,7 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
 import { OutboxShedGate } from "./fabric/outbox-shed.ts";
-import { FABRIC_SUBJECTS, SubjectRegistryCache } from "./fabric/subjects.ts";
+import { FABRIC_SUBJECTS, SubjectRegistryCache, type SubjectRegistrySnapshot } from "./fabric/subjects.ts";
 import { FanOutPublisher } from "./fabric/fanout.ts";
 import { SequenceGapDetector, flushSequenceGapAlert } from "./fabric/sequence-gap.ts";
 import { redpandaPublisher } from "./cdc-relay.ts";
@@ -1172,6 +1172,18 @@ const CORPUS_STATUS_DEADLINE_MS = 3_000;
 /** XFD-10: a registry snapshot older than this is stale; it is reloaded each minute. */
 const SUBJECT_REGISTRY_TTL_MS = 300_000;
 const SUBJECT_REGISTRY_REFRESH_MS = 60_000;
+/** A registry snapshot is a few kilobytes; a larger file is not one. */
+const SUBJECT_REGISTRY_MAX_BYTES = 1_048_576;
+
+/**
+ * Reads the operator's snapshot, refusing anything but a regular file of bounded size that others cannot write. The
+ * cache's validation pins every static entry's class, so the file can only add subjects.
+ */
+async function loadSubjectSnapshot(path: string): Promise<SubjectRegistrySnapshot> {
+	const info = await stat(path);
+	if (!info.isFile() || info.size > SUBJECT_REGISTRY_MAX_BYTES || (info.mode & 0o002) !== 0) throw new Error("subject registry snapshot refused");
+	return (await Bun.file(path).json()) as SubjectRegistrySnapshot;
+}
 
 /**
  * One closed UTC hour of the ledger, digested in ingest order for the hourly anchor.
@@ -8528,7 +8540,7 @@ export class Substrate {
 		// Clear the previous timer before swapping caches, so a failed refresh below cannot leave it refreshing a detached cache.
 		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
 		this.subjectRegistryTimer = null;
-		const cache = new SubjectRegistryCache({ load: () => Bun.file(path).json(), ttlMs: SUBJECT_REGISTRY_TTL_MS });
+		const cache = new SubjectRegistryCache({ load: () => loadSubjectSnapshot(path), ttlMs: SUBJECT_REGISTRY_TTL_MS });
 		this.subjectRegistry = cache;
 		// SubjectRegistryCache.refresh() is documented never to reject (bad JSON -> unreachable, bad shape -> invalid, both served by the static registry); guard anyway so no registry fault can reject startFabricDataplane.
 		try {

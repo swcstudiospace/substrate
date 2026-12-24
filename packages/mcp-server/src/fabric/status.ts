@@ -281,7 +281,8 @@ export function natsRow(snapshot: NatsSnapshot, checkedAt: string, registry: Reg
 	const state = natsState(snapshot);
 	const row: NatsStatusRow = { resource: "nats", state, mode: snapshot.mode, breaker: snapshot.breaker, source: "nats.probe", checkedAt };
 	if (registry === null) return row;
-	// A snapshot that is stale or unreachable leaves the static registry in force; the row says so rather than reading ok.
+	// A snapshot that is stale or unreachable leaves the static registry in force; the row says so rather than reading ok
+	// (the cache's view is degraded on every fallback, a stale snapshot included).
 	// That applies also when the NATS state is unknown (off or not yet probed) with a configured registry file: a consumer alerting on `state` alone must see degraded, not unknown hiding the stale snapshot in the nested field. Already-degraded/unavailable rows keep their (worse or equal) state.
 	return { ...row, state: registry.status === "degraded" && (state === "ok" || state === "unknown") ? "degraded" : state, registry: { source: registry.source, version: registry.version, fallback: registry.fallback } };
 }

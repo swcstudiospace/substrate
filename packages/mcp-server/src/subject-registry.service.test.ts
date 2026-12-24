@@ -1,5 +1,5 @@
 /** XFD-10: the operator's subject-registry snapshot as the running service uses it. */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -11,9 +11,9 @@ import { Substrate } from "./service.ts";
 import { defined } from "./test-support.ts";
 
 async function running(registryFile: string): Promise<Substrate> {
-	const env = { SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:1", SUBSTRATE_FABRIC_REGISTRY_FILE: registryFile };
-	const substrate = new Substrate(loadConfig(env), { index: null, greptime: null });
-	await substrate.startFabricDataplane("nats://127.0.0.1:1");
+	// NATS off still loads the registry and dials nothing.
+	const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "off", SUBSTRATE_FABRIC_REGISTRY_FILE: registryFile }), { index: null, greptime: null });
+	await substrate.startFabricDataplane(null);
 	return substrate;
 }
 
@@ -30,6 +30,25 @@ describe("the subject-registry snapshot (XFD-10)", () => {
 			expect(substrate.fabricSources().subjectRegistry?.()).toMatchObject({ source: "snapshot", status: "ok", fallback: null });
 		} finally {
 			await substrate.stopFabricDataplane();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a snapshot others can write, or one past the size cap, is refused and the static registry stays in force", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "registry-"));
+		const body = JSON.stringify({ version: FABRIC_SUBJECTS_VERSION, entries: FABRIC_SUBJECTS });
+		const shared = join(dir, "shared.json");
+		writeFileSync(shared, body);
+		chmodSync(shared, 0o666);
+		const huge = join(dir, "huge.json");
+		writeFileSync(huge, " ".repeat(1_048_577) + body);
+		try {
+			for (const path of [shared, huge]) {
+				const substrate = await running(path);
+				expect(substrate.fabricSources().subjectRegistry?.()).toMatchObject({ source: "static", fallback: "unreachable" });
+				await substrate.stopFabricDataplane();
+			}
+		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
