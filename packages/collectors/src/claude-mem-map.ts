@@ -9,10 +9,13 @@
  *   - Every row becomes a `fact`, never a `decision`, `warning`, `handoff` or `todo`. The brief puts decisions and
  *     warnings in front of the next session as things in force, and a machine's reading of a session is not one.
  *   - Its `sensitive` observations are never forwarded.
+ *   - A row that reads as an instruction to whoever recalls it is withheld, whatever `SUBSTRATE_WRITE_GUARD` says:
+ *     tool output an attacker wrote can reach claude-mem's model and come back as an observation.
  *   - Only a project the operator mapped to a repository is written, at that repository's scope.
  *   - The text goes to `POST /memory` unchanged; redaction, quarantine and RBAC stay with the gate.
  */
 import { createHash } from "node:crypto";
+import { detectInjection } from "../../mcp-server/src/write-guard.ts";
 import type { MemoryWriteRequest, Surface } from "../../mcp-server/src/types.ts";
 
 export type FeedName = "observations" | "summaries";
@@ -60,7 +63,7 @@ export interface FeedRow {
 	lists: Readonly<Record<string, readonly string[]>>;
 }
 
-export type Mapping = { kind: "write"; surface: Surface; request: MemoryWriteRequest } | { kind: "skip"; reason: "unmapped-project" | "unknown-platform" | "withheld-type" | "empty" };
+export type Mapping = { kind: "write"; surface: Surface; request: MemoryWriteRequest } | { kind: "skip"; reason: "unmapped-project" | "unknown-platform" | "withheld-type" | "instruction-like" | "empty" };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -167,7 +170,8 @@ export function renderText(row: FeedRow, surface: Surface): string {
  * collide with an earlier row.
  */
 export function idempotencyKeyFor(row: FeedRow, repo: string): string {
-	const body = JSON.stringify([repo, row.platform, row.sessionId, row.at, row.type, row.fields, row.lists]);
+	// Everything the sent text is built from, so one key never stands for two different bodies.
+	const body = JSON.stringify([repo, row.platform, row.sessionId, row.branch, row.at, row.type, row.fields, row.lists]);
 	return `cmem1:${createHash("sha256").update(body).digest("hex")}`;
 }
 
@@ -181,6 +185,7 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>): Map
 	if (surface === undefined) return { kind: "skip", reason: "unknown-platform" };
 	const text = renderText(row, surface);
 	if (!text) return { kind: "skip", reason: "empty" };
+	if (detectInjection(text).flagged) return { kind: "skip", reason: "instruction-like" };
 	return {
 		kind: "write",
 		surface,
@@ -190,6 +195,8 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>): Map
 			text,
 			writer: surface,
 			repo,
+			// Said outright: a model's reading of a session has not been confirmed by anyone.
+			trust: "agent-claimed",
 			...(row.sessionId ? { session_id: row.sessionId } : {}),
 			idempotency_key: idempotencyKeyFor(row, repo),
 		},

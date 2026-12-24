@@ -54,7 +54,12 @@ If it is damaged the collector stops instead of starting over at now.
 | observation (any type but `sensitive`) | `fact` at `repo:<owner/repo>` |
 | session summary | `fact` at `repo:<owner/repo>` |
 | `sensitive` observation, user prompts, raw tool output, images | never read or never sent |
+| a row that reads as an instruction to whoever recalls it | skipped, counted as `instruction-like` |
 | `platform_source` `claude` | written as `claude-code`; `codex`, `cursor`, `grok-build`, `grok-bot`, `hermes`, `muse`, `omp`, `opencode` and `pi` keep their names; any other source is skipped |
+
+Every write claims `agent-claimed` trust. Text an attacker put in a tool's output can still shape what
+claude-mem's model writes; the rule-based instruction check catches the blunt cases, not a plausible false
+statement, so treat these entries as leads to check.
 
 Everything is a `fact`, never a `decision` or a `warning`, so a machine's reading of a session does not appear
 in a brief as something in force. Each body opens with a line saying it is machine-distilled and unchecked.
@@ -66,7 +71,7 @@ memory text cap.
 A row is marked done only when the gate has answered for it for good (stored, parked for a
 reviewer, or refused for what the row itself holds). An outage, a bad token, a missing token file or a missing grant holds that project's feed: the
 collector prints why and retries the same row on the next pass, so nothing is dropped. `--once` exits 1 while
-anything is held.
+anything is held. A dry run names any surface with no token and exits 0; it exits 1 only if it cannot read.
 
 ## Limits
 

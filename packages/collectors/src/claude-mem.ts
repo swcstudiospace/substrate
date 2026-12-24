@@ -125,6 +125,16 @@ export function loadState(path: string, now: number): CollectorState {
 	return { since: raw["since"], feeds };
 }
 
+/**
+ * The state a run starts from. It is saved before the first pass (never by a dry run), so a process that dies in
+ * that pass keeps what it was asked for: a first run's starting time, or a backfill's reach back to the beginning.
+ */
+export function openState(path: string, now: number, options: { backfill: boolean; dryRun: boolean }): CollectorState {
+	const state = options.backfill ? { since: 0, feeds: {} } : loadState(path, now);
+	if (!options.dryRun) saveState(path, state);
+	return state;
+}
+
 export function saveState(path: string, state: CollectorState): void {
 	mkdirSync(dirname(path), { recursive: true });
 	const temp = `${path}.${process.pid}.tmp`;
@@ -183,6 +193,7 @@ const PERMANENT_DENIALS: ReadonlySet<string> = new Set(["guard.injection", "text
 export function verdictFor(status: number, reason: string): Verdict {
 	if (status === 200) return { kind: "stored" };
 	if (status === 422 || (status === 409 && reason === "review.required")) return { kind: "quarantined" };
+	// `idempotency.reused` settles too: the key covers all the text sent, so the row is already stored, under another writer.
 	if (status === 409) return reason === "write.in-flight" ? { kind: "retry", reason } : { kind: "refused" };
 	if (status === 400 || status === 413 || (status === 403 && PERMANENT_DENIALS.has(reason))) return { kind: "refused" };
 	return { kind: "retry", reason: reason || `status ${status}` };
@@ -259,7 +270,8 @@ export function summarise(report: PassReport, dryRun: boolean): string {
 		.map(([reason, count]) => `${reason} ${count}`)
 		.join(", ");
 	const head = dryRun ? `would write ${report.planned}` : `stored ${report.stored}, quarantined ${report.quarantined}, refused ${report.refused}`;
-	return `[claude-mem-collector] ${head}${skipped ? `, skipped ${skipped}` : ""}`;
+	const held = report.blocked.length > 0 ? `, ${dryRun ? "would hold" : "held"} ${report.blocked.length} feed(s)` : "";
+	return `[claude-mem-collector] ${head}${held}${skipped ? `, skipped ${skipped}` : ""}`;
 }
 
 async function main(): Promise<number> {
@@ -280,18 +292,15 @@ async function main(): Promise<number> {
 		fetch: (url, init) => fetch(url, init),
 		bearer: (surface) => resolveBearer(surface),
 	};
-	const state = loadState(settings.stateFile, Date.now());
-	if (args.includes("--backfill")) {
-		state.since = 0;
-		state.feeds = {};
-	}
+	const state = openState(settings.stateFile, Date.now(), { backfill: args.includes("--backfill"), dryRun });
 	for (;;) {
-		let blocked = true;
+		let failed = true;
 		try {
 			const report = await pass(settings, deps, state, { dryRun });
-			blocked = report.blocked.length > 0;
+			// A dry run holds nothing: it names what a real run would hold and still succeeds.
+			failed = !dryRun && report.blocked.length > 0;
 			const moved = report.stored + report.quarantined + report.refused + report.planned;
-			if (!watch || moved > 0) process.stdout.write(`${summarise(report, dryRun)}\n`);
+			if (!watch || moved > 0 || report.blocked.length > 0) process.stdout.write(`${summarise(report, dryRun)}\n`);
 			for (const line of report.blocked) process.stderr.write(`[claude-mem-collector] held ${line}\n`);
 		} catch (cause) {
 			process.stderr.write(`[claude-mem-collector] ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
@@ -299,7 +308,7 @@ async function main(): Promise<number> {
 			// Saved after a failed pass too: rows the gate already answered for stay done.
 			if (!dryRun) saveState(settings.stateFile, state);
 		}
-		if (!watch) return blocked ? 1 : 0;
+		if (!watch) return failed ? 1 : 0;
 		await new Promise((resolve) => setTimeout(resolve, POLL_MS));
 	}
 }
