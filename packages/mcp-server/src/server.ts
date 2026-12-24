@@ -837,7 +837,7 @@ function sendLiveRefusal(res: ServerResponse, answer: unknown, headers: Record<s
 	send(res, 200, JSON.stringify(answer), "application/json", headers);
 }
 
-/** Audit tool names of the Superset routes, for their denial records, keyed by `method pathname` like the route handlers. */
+/** Audit tool names of the Superset routes, for their denial records, keyed by `method pathname`. */
 const SUPERSET_AUDIT_TOOLS: Readonly<Record<string, "superset_view" | "superset_alert">> = { "GET /superset/view": "superset_view", "POST /superset/alert": "superset_alert" };
 const SUPERSET_DENIAL_RECORDS_PER_MINUTE = 30;
 
@@ -877,109 +877,25 @@ export function createHttpServer(
 	let healthFlight: Promise<HealthMemo> | null = null;
 	// uplift-4 S6: `/slo/history` answers, 15 s per validated request, one read per key in flight.
 	const historyMemo = new MetricHistoryMemo(now);
-	// XFD-84: a denied `/superset/*` call leaves a `denied` record. The count is capped per minute because an
-	// unauthenticated caller can trigger it; suppressed denials are flushed as their own summary record on
-	// window rollover (by the next denial or by the expiry timer), never lost when a flood stops.
-	// Reservation is synchronous; the append is queued fire-and-forget so a slow/hung audit never delays the 401.
-	type SupersetTool = "superset_view" | "superset_alert";
-	type SupersetWindow = { since: number; written: number; suppressed: Record<SupersetTool, number> };
-	let supersetDenials: SupersetWindow = { since: 0, written: 0, suppressed: { superset_view: 0, superset_alert: 0 } };
-	let supersetDenialQueue: Promise<void> = Promise.resolve();
-	let supersetDenialTimer: ReturnType<typeof setTimeout> | null = null;
-	const SUPERSET_DENIAL_APPEND_TIMEOUT_MS = 2_000;
-	const appendSupersetDenial = (tool: SupersetTool, suppressed: number, onFailure?: () => void): void => {
-		// A hung append must not block the queue (or the 401) forever: race it against a timeout,
-		// and give the reserved quota back on failure/timeout so a broken audit does not keep
-		// suppressing beyond the intended rate limit.
-		supersetDenialQueue = supersetDenialQueue
-			.then(async () => {
-				let timer: ReturnType<typeof setTimeout> | undefined;
-				const timeout = new Promise<false>((resolve) => {
-					timer = setTimeout(() => resolve(false), SUPERSET_DENIAL_APPEND_TIMEOUT_MS);
-				});
-				const appended = observability.audit
-					.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: suppressed > 0 ? `unauthenticated; ${suppressed} more suppressed` : "unauthenticated", args: {} })
-					.then((result) => result.written)
-					.catch(() => false);
-				const written = await Promise.race([appended, timeout]);
-				if (timer !== undefined) clearTimeout(timer);
-				if (!written) onFailure?.();
-				observability.instruments.recordAudit({ decision: "denied", written });
-			})
-			.catch(() => undefined);
-		void supersetDenialQueue;
-	};
-	const flushSuppressed = (from: SupersetWindow): void => {
-		// Summaries describe the previous window; they do not spend the new window's quota.
-		for (const tool of ["superset_view", "superset_alert"] as const) {
-			const suppressed = from.suppressed[tool];
-			if (suppressed === 0) continue;
-			from.suppressed[tool] = 0;
-			appendSupersetDenial(tool, suppressed, () => {
-				supersetDenials.suppressed[tool] += suppressed;
-				scheduleSupersetDenialFlush();
-			});
-		}
-	};
-	const flushSuppressedOnRollover = (): void => flushSuppressed(supersetDenials);
-	const rollSupersetDenialWindow = (at: number): void => {
-		if (at - supersetDenials.since < 60_000) return;
-		if (supersetDenialTimer !== null) {
-			clearTimeout(supersetDenialTimer);
-			supersetDenialTimer = null;
-		}
-		const previous = supersetDenials;
-		supersetDenials = { since: at, written: 0, suppressed: { superset_view: 0, superset_alert: 0 } };
-		flushSuppressed(previous);
-	};
-	let supersetDenialsClosed = false;
-	const scheduleSupersetDenialFlush = (): void => {
-		if (supersetDenialsClosed || supersetDenialTimer !== null) return;
-		// Clamp to one window: a backwards clock jump must not push the flush past a minute
-		// (and an unref'd timer could let the process exit first), so the timer stays ref'd.
-		const delay = Math.min(60_000, Math.max(0, supersetDenials.since + 60_000 - now()));
-		supersetDenialTimer = setTimeout(() => {
-			supersetDenialTimer = null;
-			if (supersetDenialsClosed) return;
-			rollSupersetDenialWindow(now());
-			if (supersetDenials.suppressed.superset_view > 0 || supersetDenials.suppressed.superset_alert > 0) scheduleSupersetDenialFlush();
-		}, delay);
-	};
-	const recordSupersetDenial = (tool: SupersetTool): void => {
-		rollSupersetDenialWindow(now());
-		if (supersetDenialsClosed) {
-			// Close drains and flushes the live window, so accumulate instead of queueing a
-			// new append behind the drain.
-			supersetDenials.suppressed[tool] += 1;
-			return;
-		}
+	// XFD-84: a denied `/superset/*` call leaves a `denied` audit record, at most 30 a minute because an
+	// unauthenticated caller triggers it; past that the audit metric still counts each one. The append is not awaited,
+	// so a slow or hung audit chain never delays the 401.
+	let supersetDenials = { since: 0, written: 0 };
+	const recordSupersetDenial = (tool: "superset_view" | "superset_alert"): void => {
+		const at = now();
+		if (at - supersetDenials.since >= 60_000) supersetDenials = { since: at, written: 0 };
 		if (supersetDenials.written >= SUPERSET_DENIAL_RECORDS_PER_MINUTE) {
-			// Flush the other tool's suppressed count now so it cannot strand if no further
-			// denial for that tool arrives after a request-side rollover clears the timer.
-			const other: SupersetTool = tool === "superset_view" ? "superset_alert" : "superset_view";
-			if (supersetDenials.suppressed[other] > 0) {
-				const otherSuppressed = supersetDenials.suppressed[other];
-				supersetDenials.suppressed[other] = 0;
-				appendSupersetDenial(other, otherSuppressed, () => {
-					supersetDenials.suppressed[other] += otherSuppressed;
-					scheduleSupersetDenialFlush();
-				});
-			}
-			supersetDenials.suppressed[tool] += 1;
-			scheduleSupersetDenialFlush();
+			observability.instruments.recordAudit({ decision: "denied", written: false });
 			return;
 		}
 		supersetDenials.written += 1;
-		const windowRef = supersetDenials;
-		const suppressed = supersetDenials.suppressed[tool];
-		supersetDenials.suppressed[tool] = 0;
-		appendSupersetDenial(tool, suppressed, () => {
-			if (supersetDenials === windowRef && windowRef.written > 0) windowRef.written -= 1;
-			if (suppressed > 0) {
-				supersetDenials.suppressed[tool] += suppressed;
-				scheduleSupersetDenialFlush();
-			}
-		});
+		void observability.audit
+			.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: "unauthenticated", args: {} })
+			.then(
+				(appended) => appended.written,
+				() => false,
+			)
+			.then((written) => observability.instruments.recordAudit({ decision: "denied", written }));
 	};
 	// uplift-3 N3: the bucket per surface × class, on the cache plane. The
 	// decision is recorded through the same observer the service reports to.
@@ -1046,15 +962,6 @@ export function createHttpServer(
 		const claim = { surface: "none" };
 		// Set when the request is answered as the host's own liveness probe.
 		let selfProbe = false;
-		// Exactly one Superset denial record per request: the early 401 filter and
-		// the route handlers are mutually exclusive today (the filter returns), and
-		// this guard keeps it so if either path changes.
-		let supersetDenialRecorded = false;
-		const recordDenialOnce = (tool: "superset_view" | "superset_alert"): void => {
-			if (supersetDenialRecorded) return;
-			supersetDenialRecorded = true;
-			recordSupersetDenial(tool);
-		};
 		res.on("close", () => {
 			span.setAttribute("http.response.status_code", res.statusCode);
 			if (res.statusCode >= 500) span.fail(`HTTP ${res.statusCode}`);
@@ -1119,8 +1026,8 @@ export function createHttpServer(
 			(!openHealth && !config.allowAnonymous && surface === null)
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
-			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`] ?? (url.pathname === "/superset/view" ? "superset_view" : url.pathname === "/superset/alert" ? "superset_alert" : undefined);
-			if (supersetTool !== undefined) recordDenialOnce(supersetTool);
+			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
+			if (supersetTool !== undefined) recordSupersetDenial(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
 		}
@@ -1373,13 +1280,13 @@ export function createHttpServer(
 			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
 			if (req.method === "POST" && url.pathname === "/superset/alert") {
 				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
-				if (answer.status === 401) recordDenialOnce("superset_alert");
+				if (answer.status === 401) recordSupersetDenial("superset_alert");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/superset/view") {
 				const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
-				if (answer.status === 401) recordDenialOnce("superset_view");
+				if (answer.status === 401) recordSupersetDenial("superset_view");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
@@ -2875,13 +2782,6 @@ export function createHttpServer(
 		refusalLog.stop();
 		loopLag.stop();
 		leaseSweeper?.stop();
-		// Suppressed Superset denials are flushed now, not left to an unref'd timer that shutdown can strand or fire after close.
-		if (supersetDenialTimer !== null) {
-			clearTimeout(supersetDenialTimer);
-			supersetDenialTimer = null;
-		}
-		supersetDenialsClosed = true;
-		flushSuppressedOnRollover();
 		// A held `GET /steering/wait` would keep `close` waiting for its connection: end every waiter so none outlives the server.
 		substrate.steeringWaiters.closeAll();
 		// A request still in flight can finish after the timers stop. Flush once more when
@@ -2889,20 +2789,7 @@ export function createHttpServer(
 		return close((err?: Error) => {
 			anonymousLog.flush();
 			refusalLog.flush();
-			// An in-flight denial suppressed after the first flush still lands before close completes:
-			// flush, then drain the (timeout-bounded) queue, flushing once more for any denial an
-			// in-flight request recorded while draining.
-			void (async () => {
-				// Each append is itself bounded by SUPERSET_DENIAL_APPEND_TIMEOUT_MS, so awaiting
-				// the queue (not racing it) drains slow appends; failures restore their suppressed
-				// count to the live window, so loop until clean, bounded against a broken audit.
-				for (let i = 0; i < 3; i++) {
-					flushSuppressedOnRollover();
-					await supersetDenialQueue;
-					if (supersetDenials.suppressed.superset_view === 0 && supersetDenials.suppressed.superset_alert === 0) break;
-				}
-				callback?.(err);
-			})();
+			callback?.(err);
 		});
 	}) as typeof server.close;
 	return server;
