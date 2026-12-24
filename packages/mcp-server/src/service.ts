@@ -493,6 +493,7 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
 import { OutboxShedGate } from "./fabric/outbox-shed.ts";
+import { EnvelopeConsumer } from "./fabric/envelope-consumer.ts";
 import { FABRIC_SUBJECTS, SubjectRegistryCache, type SubjectRegistrySnapshot } from "./fabric/subjects.ts";
 import { FanOutPublisher } from "./fabric/fanout.ts";
 import { SequenceGapDetector, flushSequenceGapAlert } from "./fabric/sequence-gap.ts";
@@ -2332,6 +2333,8 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
+	/** XFD-03: the envelope-check pull consumer, when `SUBSTRATE_FABRIC_CONSUMER` is on. */
+	private envelopeConsumer: EnvelopeConsumer | null = null;
 	/** XFD-09: the relay's per-plane fan-out verdicts/compare, when the CDC sink is on. Read via `fabricFanOutStatus()`. */
 	fabricFanOut: FanOutPublisher | null = null;
 
@@ -8559,6 +8562,10 @@ export class Substrate {
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
 		await plane?.probe();
+		if (this.config.fabricDataplane.fabricConsumer && plane !== null) {
+			this.envelopeConsumer = new EnvelopeConsumer({ plane, registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
+			this.envelopeConsumer.start();
+		}
 		if (this.fabricOutbox === null) return;
 		if (plane === null) {
 			process.stderr.write(`[substrate] fabric dataplane: NATS unreachable, outbox relay started with failing publish so enqueues keep draining and recording failures\n`);
@@ -8867,6 +8874,8 @@ export class Substrate {
 		// phase-G19:begin
 		this.stopDrills();
 		// phase-G19:end
+		await this.envelopeConsumer?.stop();
+		this.envelopeConsumer = null;
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
 		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. It enqueues the
