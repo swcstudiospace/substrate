@@ -1681,6 +1681,25 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertEqual(sorted((e["payload"]["dispatch_id"], e["payload"]["action"]) for e in events),
                          [("d-new", "complete"), ("d-new", "dispatch"), ("d-old", "complete")])
 
+    def test_a_replay_muse_already_had_is_not_offered_now_or_after_another_restart(self):
+        # The pending record may be a copy, or its accepted write may have failed after a driver had the prompt.
+        store = _RecordingStore([
+            {"v": 1, "state": "pending", "key": "k-had", "correlation_id": "c-had",
+             "arguments": {"prompt": "done before", "tier": "ember", "tool_surface": "kanbanos"}},
+        ])
+        self._with_lifecycle(store)
+        standby._restore_dispatches(standby._LIFECYCLE)
+        sock = self._greeted()
+        _send_invoke_result(sock, self._read_invoke(sock),
+                            {"outcome": "accepted", "dispatch_id": "d-had", "duplicate_suppressed": True})
+        self._sync(sock)
+        self.assertTrue(standby._LIFECYCLE.drain())
+        self.assertEqual(self._request("GET", "/bridge/driver/pending")[1]["handoffs"], [])
+        record = store.records["k-had"]
+        self.assertEqual((record["state"], "arguments" in record), ("accepted", False))
+        _send_event(sock, "d-had", 1, "job.stage", {"status": "COMPLETED"})  # ends the replay's wait
+        self._sync(sock)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,10 +5,12 @@ loopback broker only. Dispatch records live in their own stream holding one mess
 (``max_msgs_per_subject=1``): each new state replaces the last. The stream is created when absent and never altered.
 
 Every record is sealed with keys derived from the bridge token (an HMAC-SHA256 counter keystream, then an HMAC tag over
-the subject and ciphertext). Whoever holds the broker token can neither read a queued prompt nor add a dispatch the
-bridge would replay. A record that does not verify, or is older than the stream keeps records, is ignored.
+the subject and ciphertext). Whoever holds the broker token can neither read a queued prompt nor add a dispatch of
+their own. A record that does not verify, that the broker stored long after it was sealed (a copy published again), or
+that is older than the stream keeps records, is ignored.
 """
 import base64
+import calendar
 import hashlib
 import hmac
 import ipaddress
@@ -26,6 +28,7 @@ MAX_BYTES = 64 * 1024 * 1024
 _NO_MESSAGE = 10037
 _NO_STREAM = 10059
 _LOAD_LIMIT = 10_000  # messages one restore examines
+_STORE_SKEW_S = 60  # sealing to storing: one request, on one host's clock
 _SEALED_V1 = b"\x01"  # then a 16-byte nonce, a 32-byte tag and the ciphertext
 
 
@@ -163,7 +166,7 @@ class DispatchStore:
     def put(self, key: str, record: dict) -> None:
         self.ensure_stream()
         subject = subject_for(key)
-        reply = json.loads(self._client.request(subject, self._seal(subject, record)))
+        reply = json.loads(self._client.request(subject, self._seal(subject, {**record, "sealed_at": time.time()})))
         if reply.get("stream") != STREAM:
             raise NatsError("the dispatch record was not stored")
 
@@ -193,9 +196,12 @@ class DispatchStore:
                 break
             seq = message["seq"] + 1
             record = self._open(message["subject"], base64.b64decode(message.get("data", "")))
-            if record is None:
+            # The broker's own UTC time of storing, to the second.
+            stored_at = calendar.timegm(time.strptime(message["time"][:19], "%Y-%m-%dT%H:%M:%S"))
+            if record is None or stored_at - record.pop("sealed_at", 0) > _STORE_SKEW_S:
                 ignored += 1
-                self._api(f"STREAM.PURGE.{STREAM}", {"filter": message["subject"]})
+                # This message only: the subject may still hold a record that verifies.
+                self._api(f"STREAM.MSG.DELETE.{STREAM}", {"seq": message["seq"]})
             elif record.get("at", 0) > time.time() - MAX_AGE_S:
                 records.pop(message["subject"], None)
                 records[message["subject"]] = record

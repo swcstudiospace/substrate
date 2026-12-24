@@ -642,7 +642,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
     written: list = []
     try:
         status, payload = _send_dispatch(prompt, tier, reason, title, board_ref, correlation_id, idempotency_key,
-                                         tool_surface, workspace, tool_allowlist, tool_denylist, replaying, written)
+                                         tool_surface, workspace, tool_allowlist, tool_denylist, written)
     except Exception:
         if written:  # the caller sees a failure: the write-ahead record must not be replayed
             _LIFECYCLE.abandoned(idempotency_key)
@@ -654,7 +654,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
 
 def _send_dispatch(prompt: str, tier: str, reason: str, title: str, board_ref: str, correlation_id: str,
                    idempotency_key: str, tool_surface: str, workspace: str, tool_allowlist, tool_denylist,
-                   replaying: bool, written: list) -> tuple[int, dict]:
+                   written: list) -> tuple[int, dict]:
     """Dispatch to the Muse bridge via the contract v1 invoke envelope.
 
     Sends {"type":"invoke","method":"POST","path":"/dispatch", body with
@@ -800,9 +800,9 @@ def _send_dispatch(prompt: str, tier: str, reason: str, title: str, board_ref: s
     buf = slot["buffer"]
     if (
         tool_surface == "kanbanos"
-        # A replayed record was still pending, so no driver ever saw it (the flush below): offer it even when Muse
-        # reports a duplicate.
-        and (replaying or not body.get("duplicate_suppressed"))
+        # A duplicate is never offered again, a replay included: a record still pending does not prove no driver
+        # saw it (a failed store write, a copy published again).
+        and not body.get("duplicate_suppressed")
         and not buf["done"].is_set()
     ):
         # KanbanOS-session fulfilment is asynchronous by construction:
@@ -1358,6 +1358,8 @@ class StandbyHandler(BaseHTTPRequestHandler):
                                     result = cleaned
                                     if not refused and _dispatch_id_valid(minted):
                                         slot["dispatch_id"] = minted
+                                        if "sent" in slot:
+                                            slot["sent"]["duplicate"] = bool(result["body"].get("duplicate_suppressed"))
                                         _accept_dispatch_locked(slot, minted)
                             slot["result"] = result
                             slot["event"].set()

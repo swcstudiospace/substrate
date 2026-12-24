@@ -3,6 +3,7 @@
 The broker test runs only when SUBSTRATE_TEST_NATS_URL names a JetStream broker; it is skipped otherwise.
 """
 import base64
+import http.client
 import json
 import os
 import pathlib
@@ -88,6 +89,45 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue(lifecycle.drain())
         self.assertEqual([e["payload"]["action"] for e in events], ["dispatch", "complete"])
 
+    def test_a_write_the_broker_did_not_take_is_repeated(self):
+        # A claim and an end that stay unrecorded would be offered again after a restart.
+        class Flaky(_Store):
+            failures = 0
+
+            def put(self, key, record):
+                self._fail_once()
+                super().put(key, record)
+
+            def drop(self, key):
+                self._fail_once()
+                super().drop(key)
+
+            def _fail_once(self):
+                if self.failures:
+                    self.failures -= 1
+                    raise OSError("unreachable")
+
+        previous = bridge_lifecycle._STORE_RETRY_S
+        bridge_lifecycle._STORE_RETRY_S = 0.01
+        self.addCleanup(setattr, bridge_lifecycle, "_STORE_RETRY_S", previous)
+        store = Flaky()
+        lifecycle = bridge_lifecycle.Lifecycle(store)
+
+        def eventually(condition):
+            deadline = time.monotonic() + 5
+            while not condition() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return condition()
+
+        lifecycle.accepted("d", _sent())
+        self.assertTrue(lifecycle.flush())
+        store.failures = 1
+        lifecycle.claimed("d")
+        self.assertTrue(eventually(lambda: store.records["k"]["claimed"]))
+        store.failures = 1
+        lifecycle.finished("d", "COMPLETED")
+        self.assertTrue(eventually(lambda: not store.records))
+
     def test_a_stalled_substrate_does_not_delay_the_store(self):
         release = threading.Event()
         self.addCleanup(release.set)
@@ -105,6 +145,7 @@ class _FakeBroker:
         self.messages = []  # (seq, subject, data)
         self.seq = 0
         self.per_subject = per_subject  # max_msgs_per_subject=1
+        self.stored_at = {}  # seq -> time of storing, when not now
 
     def request(self, subject, payload):
         if subject.startswith("$JS.API.STREAM.CREATE."):
@@ -114,17 +155,23 @@ class _FakeBroker:
         if subject.startswith("$JS.API.STREAM.PURGE."):
             self.messages = [m for m in self.messages if m[1] != json.loads(payload)["filter"]]
             return b"{}"
+        if subject.startswith("$JS.API.STREAM.MSG.DELETE."):
+            self.messages = [m for m in self.messages if m[0] != json.loads(payload)["seq"]]
+            return b"{}"
         if subject.startswith("$JS.API.STREAM.MSG.GET."):
             start = json.loads(payload)["seq"]
             found = sorted(m for m in self.messages if m[0] >= start)
             if not found:
                 return json.dumps({"error": {"err_code": 10037, "description": "no message found"}}).encode()
             seq, name, data = found[0]
-            return json.dumps({"message": {"seq": seq, "subject": name, "data": base64.b64encode(data).decode()}}).encode()
+            stored = time.strftime("%Y-%m-%dT%H:%M:%S.000000001Z", time.gmtime(self.stored_at.get(seq)))
+            return json.dumps({"message": {"seq": seq, "subject": name, "time": stored,
+                                           "data": base64.b64encode(data).decode()}}).encode()
         self.seq += 1
         if self.per_subject:
             self.messages = [m for m in self.messages if m[1] != subject]
         self.messages.append((self.seq, subject, payload))
+        self.stored_at[self.seq] = time.time()
         return json.dumps({"stream": bridge_store.STREAM, "seq": self.seq}).encode()
 
 
@@ -162,6 +209,23 @@ class SealedStoreTest(unittest.TestCase):
         for state in ("pending", "accepted"):
             store.put("k", {"v": 1, "state": state, "key": "k", "at": time.time()})
         self.assertEqual([r["state"] for r in store.load()], ["accepted"])
+
+    def test_a_sealed_record_published_again_later_is_not_replayed(self):
+        self.store.put("k", {"v": 1, "state": "pending", "key": "k", "at": time.time()})
+        ((_, subject, blob),) = self.broker.messages
+        self.store.drop("k")
+        self.broker.request(subject, blob)
+        self.broker.stored_at[self.broker.seq] = time.time() + 3600
+        self.assertEqual(self.store.load(), [])
+        self.assertEqual(self.broker.messages, [])
+
+    def test_removing_what_does_not_verify_keeps_the_record_beside_it(self):
+        broker = _FakeBroker(per_subject=False)
+        store = bridge_store.DispatchStore(broker, "bridge-token")
+        broker.request(bridge_store.subject_for("k"), b"garbage")
+        store.put("k", {"v": 1, "state": "pending", "key": "k", "at": time.time()})
+        self.assertEqual([r["state"] for r in store.load()], ["pending"])
+        self.assertEqual([r["state"] for r in store.load()], ["pending"])
 
     def test_a_record_older_than_the_stream_keeps_is_ignored(self):
         self.store.put("old", {"v": 1, "state": "pending", "key": "old", "at": time.time() - bridge_store.MAX_AGE_S - 1})
@@ -216,6 +280,24 @@ class EmitterTest(unittest.TestCase):
         keys = [body["idempotency_key"] for _, _, body in _Substrate.seen]
         self.assertEqual(keys[0], keys[1])
         self.assertEqual([body["payload"]["action"] for _, _, body in _Substrate.seen], ["dispatch", "dispatch", "claim"])
+
+
+class AnswerTest(unittest.TestCase):
+    def test_an_answer_that_is_not_http_is_retried(self):
+        sent = []
+
+        def emit(event):
+            sent.append(event)
+            if len(sent) == 1:
+                raise http.client.BadStatusLine("garbage")
+
+        previous = bridge_lifecycle._RETRY_DELAY_S
+        bridge_lifecycle._RETRY_DELAY_S = 0
+        self.addCleanup(setattr, bridge_lifecycle, "_RETRY_DELAY_S", previous)
+        lifecycle = bridge_lifecycle.Lifecycle(None, emit)
+        lifecycle.accepted("d", _sent())
+        self.assertTrue(lifecycle.drain())
+        self.assertEqual(len(sent), 2)
 
 
 class LabelTest(unittest.TestCase):

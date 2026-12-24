@@ -10,9 +10,11 @@ cleanup. Both halves are off unless configured:
 - ``BRIDGE_SUBSTRATE_URL`` with ``BRIDGE_SUBSTRATE_TOKEN_FILE``: each step is recorded as a Substrate event under the
   ``substrate`` surface (runtime ``session-provider``), so it reaches JetStream and Databend with every other event.
 
-A broker or Substrate that does not answer never refuses a dispatch: the failure is logged, and events are retried.
+A broker or Substrate that does not answer never refuses a dispatch: the failure is logged, then the store write and
+the event are tried again.
 """
 import hashlib
+import http.client
 import json
 import os
 import queue
@@ -28,6 +30,7 @@ from bridge_store import DispatchStore, NatsClient, is_loopback
 RUNTIME = "session-provider"
 _EVENT_QUEUE_MAX = 1000
 _STORE_WAIT_S = 5.0  # how long a dispatch waits for the store before going ahead without it
+_STORE_RETRY_S = 5.0  # how long an idle store thread waits before it repeats a write the broker did not take
 _EVENT_ATTEMPTS = 3
 _RETRY_DELAY_S = 1.0
 _VERBS = {"dispatch": "accepted", "claim": "claimed by a driver", "complete": "completed", "fail": "failed", "cancel": "cancelled"}
@@ -92,6 +95,8 @@ class Lifecycle:
         self._emit = emit
         self._records: dict[str, dict] = {}  # accepted, unfinished dispatches by id; only the store thread writes it
         self._first_at: dict[str, float] = {}  # restored unsent dispatches: a replay keeps their original age
+        # Writes the broker has not taken, by key: the record to put, or None to drop. Only the store thread uses it.
+        self._owed: dict[str, dict | None] = {}
         self._steps: queue.Queue = queue.Queue()  # unbounded: a dropped step would leave a dispatch on the broker
         self._events: queue.Queue = queue.Queue(maxsize=_EVENT_QUEUE_MAX)
         for work in (self._steps, self._events):
@@ -154,33 +159,46 @@ class Lifecycle:
 
     def _run(self, work: queue.Queue) -> None:
         while True:
-            handler, args = work.get()
+            try:
+                handler, args = work.get(timeout=_STORE_RETRY_S if work is self._steps and self._owed else None)
+            except queue.Empty:
+                handler, args = self._settle, ()
             try:
                 handler(*args)
             except Exception as error:  # one failed step must not end the thread
                 _log(f"{handler.__name__} failed: {type(error).__name__}")
 
-    def _store_put(self, record: dict) -> None:
+    def _write(self, key: str, record: dict | None) -> bool:
+        """Put the record, or drop it when None; a write the broker does not take is kept to be repeated."""
+        self._owed.pop(key, None)  # a newer write supersedes; a failed one goes behind the others
         if self.store is None:
-            return
+            return True
         try:
-            self.store.put(record["key"], record)
+            if record is None:
+                self.store.drop(key)
+            else:
+                self.store.put(key, record)
         except Exception as error:
-            _log(f"could not store a {record['state']} dispatch ({type(error).__name__})")
+            what = "drop a dispatch record" if record is None else f"store a {record['state']} dispatch"
+            _log(f"could not {what} ({type(error).__name__}); trying again later")
+            self._owed[key] = record
+            return False
+        return True
 
-    def _store_drop(self, key: str) -> None:
-        if self.store is None:
-            return
-        try:
-            self.store.drop(key)
-        except Exception as error:
-            _log(f"could not drop a dispatch record ({type(error).__name__}); it ages out in 24 h")
+    def _store(self, key: str, record: dict | None) -> None:
+        if self._write(key, record):
+            self._settle()  # the broker answers
+
+    def _settle(self) -> None:
+        for key, record in list(self._owed.items()):
+            if not self._write(key, record):
+                return
 
     def _pending(self, key: str, correlation_id: str, arguments: dict) -> None:
         if any(record["key"] == key for record in self._records.values()):
             return  # a retry of an accepted dispatch: its record must not go back to pending
-        self._store_put({"v": 1, "state": "pending", "key": key, "correlation_id": correlation_id,
-                         "arguments": arguments, "at": self._first_at.get(key, time.time())})
+        self._store(key, {"v": 1, "state": "pending", "key": key, "correlation_id": correlation_id,
+                          "arguments": arguments, "at": self._first_at.get(key, time.time())})
 
     def _accepted(self, dispatch_id: str, sent: dict) -> None:
         arguments = sent["arguments"]
@@ -190,10 +208,13 @@ class Lifecycle:
         known = self._records.get(dispatch_id)
         if known is not None and known.get("claimed"):
             record["claimed"] = True
-        elif record["tool_surface"] == "kanbanos":
-            record["arguments"] = arguments  # the driver still needs the prompt
+        elif (known is not None and "arguments" in known) or (
+                known is None and record["tool_surface"] == "kanbanos" and not sent.get("duplicate")):
+            # The driver still needs the prompt. A duplicate this process does not know is never handed off, so a
+            # restart must not offer it either.
+            record["arguments"] = arguments
         self._records[dispatch_id] = record
-        self._store_put(record)
+        self._store(record["key"], record)
         if known is None:
             self._record_event("dispatch", dispatch_id, record)
 
@@ -202,19 +223,19 @@ class Lifecycle:
         if record is not None:
             record["claimed"] = True
             record.pop("arguments", None)
-            self._store_put(record)
+            self._store(record["key"], record)
         self._record_event("claim", dispatch_id, record or {})
 
     def _finished(self, dispatch_id: str, status: str) -> None:
         record = self._records.pop(dispatch_id, None)
         if record is None:
             return
-        self._store_drop(record["key"])
+        self._store(record["key"], None)
         self._record_event(_TERMINAL_ACTIONS.get(status, "fail"), dispatch_id, record)
 
     def _abandoned(self, key: str) -> None:
         if not any(record["key"] == key for record in self._records.values()):
-            self._store_drop(key)
+            self._store(key, None)
 
     def _record_event(self, action: str, dispatch_id: str, record: dict) -> None:
         if self._emit is None:
@@ -235,7 +256,7 @@ class Lifecycle:
                 if error.code < 500:
                     _log(f"Substrate refused a {action} event: HTTP {error.code}")
                     return
-            except OSError:
+            except (OSError, http.client.HTTPException):  # unreachable, or an answer that is not HTTP
                 pass
             if attempt < _EVENT_ATTEMPTS:
                 time.sleep(_RETRY_DELAY_S * attempt)
