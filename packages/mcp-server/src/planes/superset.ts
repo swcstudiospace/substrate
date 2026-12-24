@@ -13,6 +13,10 @@ export interface SupersetSettings {
 	url: string;
 	username: string;
 	password: string;
+	/** `SUBSTRATE_SUPERSET_WEBHOOK_SECRET`: the password Superset's alert webhook sends by HTTP Basic. Unset, the route takes a bearer only. */
+	webhookSecret?: string;
+	/** `SUBSTRATE_SUPERSET_BROWSER_SIGNIN=on`: a browser may open the view with HTTP Basic, a surface token as the password. */
+	browserSignIn?: true;
 }
 
 /** The settings, or null while the flag is off. Throws {@link PlaneConfigError} naming the variable only. */
@@ -24,12 +28,23 @@ export function loadSupersetSettings(env: Record<string, string | undefined>): S
 	const password = env.SUBSTRATE_SUPERSET_PASSWORD ?? "";
 	if (username === "") throw new PlaneConfigError("SUBSTRATE_SUPERSET_USER is required while SUBSTRATE_SUPERSET is on");
 	if (password === "") throw new PlaneConfigError("SUBSTRATE_SUPERSET_PASSWORD is required while SUBSTRATE_SUPERSET is on");
-	return { url: parsePlaneUrl("SUBSTRATE_SUPERSET_URL", env.SUBSTRATE_SUPERSET_URL), username, password };
+	const webhookSecret = env.SUBSTRATE_SUPERSET_WEBHOOK_SECRET ?? "";
+	// It travels in the userinfo of a URL, so only characters that need no escaping there.
+	if (webhookSecret !== "" && !WEBHOOK_SECRET.test(webhookSecret)) throw new PlaneConfigError("SUBSTRATE_SUPERSET_WEBHOOK_SECRET must be 32 to 128 letters, digits, - or _");
+	const browserSignIn = env.SUBSTRATE_SUPERSET_BROWSER_SIGNIN?.trim().toLowerCase() === "on";
+	return {
+		url: parsePlaneUrl("SUBSTRATE_SUPERSET_URL", env.SUBSTRATE_SUPERSET_URL),
+		username,
+		password,
+		...(webhookSecret === "" ? {} : { webhookSecret }),
+		...(browserSignIn ? { browserSignIn } : {}),
+	};
 }
 
 /** A chart query can take the warehouse a few seconds; the page that waits for it is an operator's. */
 export const SUPERSET_DEADLINE_MS = 15_000;
 const SLUG = /^[a-z][a-z0-9-]{0,63}$/;
+const WEBHOOK_SECRET = /^[A-Za-z0-9_-]{32,128}$/;
 
 export interface SupersetDatabase {
 	name: string;
