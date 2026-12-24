@@ -342,15 +342,15 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		await sink.append(queuedEntry({ id: "a:queued" }));
 		await sink.append({ event: "acknowledged", atMs: 3_000, directiveId: "a", targetSessionId: WORKER, outcome: "applied", confirmed: false });
 		expect(sql.events.map((e) => e.eventId)).toEqual(["steering:8:a:queued:queued", "steering:1:a:acknowledged"]);
-		// A length-like prefix inside the id (`1:a`) parses by its stated length (4), never as another (id, transition).
+		// A length-like prefix inside the id (`1:a`) parses by its stated length (3), never as another (id, transition).
 		await sink.append(queuedEntry({ id: "1:a" }));
 		await sink.append({ event: "acknowledged", atMs: 3_000, directiveId: "1:a", targetSessionId: WORKER, outcome: "applied", confirmed: false });
 		await sink.append(queuedEntry());
 		expect(sql.events.map((e) => e.eventId)).toEqual([
 			"steering:8:a:queued:queued",
 			"steering:1:a:acknowledged",
-			"steering:4:1:a:queued",
-			"steering:4:1:a:acknowledged",
+			"steering:3:1:a:queued",
+			"steering:3:1:a:acknowledged",
 			"steering:3:d-1:queued",
 		]);
 		// The prefix counts code points: "a😀" is 2 code points but 3 UTF-16 code units.
@@ -404,7 +404,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			const statements: string[] = [];
 			const tx = (async (strings: TemplateStringsArray) => { statements.push(strings.join(" ")); return [{ id: 1 }]; }) as unknown as SQL;
 			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
-			await expect(bunSteeringAuditSql(sql).insertAbsent(row, { ...event, seq })).rejects.toThrow(RangeError);
+			await expect(bunSteeringAuditSql(sql).insertAbsent(row, { ...event, seq: seq as unknown as number })).rejects.toThrow(RangeError);
 			expect(statements).toEqual([]);
 		}
 	});
