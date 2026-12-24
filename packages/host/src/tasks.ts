@@ -148,16 +148,13 @@ export function withRecordDefaults(record: TaskRecord): TaskRecord {
 	record.outbox ??= [];
 	record.landed_evidence ??= null;
 	record.hold_reason ??= null;
-	record.pending_approvals ??= [];
-	// Reconcile the stored phase with the fields on every load: a record saved by older code (or
-	// written bypassing persist) can carry a stale `phase` that phaseOf would not produce.
-	// A legacy finished record carries no verified completion evidence here (a clean
-	// exit_code=0/end_turn turn may never have completed its node), so it is held;
-	// repropose re-checks the graph and lands it only if the node actually completed.
-	if (!record.turn_in_flight && !record.landed_evidence && !record.hold_reason) {
-		record.hold_reason = record.last_error ?? "finished without recorded completion evidence";
+	if (record.phase === undefined) {
+		// A legacy finished record carries no verified completion evidence here (a clean
+		// exit_code=0/end_turn turn may never have completed its node), so it is held;
+		// repropose re-checks the graph and lands it only if the node actually completed.
+		if (!record.turn_in_flight) record.hold_reason = record.last_error ?? "finished without recorded completion evidence";
+		record.phase = phaseOf(record);
 	}
-	record.phase = phaseOf(record);
 	return record;
 }
 
@@ -838,9 +835,8 @@ export class TaskService {
 		}
 		if (!reply.completed) return { completed: false, reason: reply.reason ?? "refused" };
 		// Landing needs the graph node itself completed (the same gate the settle paths enforce);
-		// a completed reply whose node still reads uncompleted lands nothing. Never infer
-		// landing from the reply payload: it may be stale or mismatched.
-		const evidence = await this.settleCompletionEvidence(graphId, nodeId);
+		// a completed reply whose node still reads uncompleted lands nothing.
+		const evidence = (await this.completionEvidence(graphId, nodeId)) ?? (reply.node?.state === "completed" ? "graph_complete" : null);
 		if (!evidence) return { completed: false, reason: "graph_complete without a completed graph node" };
 		this.clearHeartbeat(graphId, nodeId);
 		this.update(graphId, nodeId, (r) => {
@@ -878,19 +874,11 @@ export class TaskService {
 		const key = `${graphId}/${nodeId}`;
 		const record = this.deps.store.get(graphId, nodeId);
 		if (!record) return { status: 404, body: { error: `no task ${key}` } };
-		if (phaseOf(record) !== "held") return { status: 409, body: { error: `task is ${phaseOf(record)}; only a held task can be reproposed` } };
+		if (record.phase !== "held") return { status: 409, body: { error: `task is ${record.phase}; only a held task can be reproposed` } };
 		if (this.reproposing.has(key)) return { status: 409, body: { error: "a repropose of this task is already running" } };
 		this.reproposing.add(key);
 		try {
-			// Retry an unavailable graph read like the settle path; if it stays unknown, do not
-			// re-launch a node that may already be completed — leave the task held to retry.
-			let lookup = await this.completionLookup(graphId, nodeId);
-			for (let attempt = 0; lookup.unknown && !lookup.evidence && attempt + 1 < COMPLETION_EVIDENCE_ATTEMPTS; attempt++) {
-				await new Promise<void>((resolve) => { const t = setTimeout(resolve, 100); t.unref?.(); });
-				lookup = await this.completionLookup(graphId, nodeId);
-			}
-			if (lookup.unknown && !lookup.evidence) return { status: 409, body: { error: "completion check unavailable; the held task was not reproposed" } };
-			if (lookup.evidence) {
+			if (await this.completionEvidence(graphId, nodeId)) {
 				this.update(graphId, nodeId, (r) => {
 					r.landed_evidence = "graph_complete";
 					r.hold_reason = null;
@@ -900,8 +888,8 @@ export class TaskService {
 			}
 			// Re-read after the evidence await: a concurrent terminate/kill/repropose may have moved it.
 			const fresh = this.deps.store.get(graphId, nodeId);
-			if (!fresh || phaseOf(fresh) !== "held" || (fresh.attempt ?? 1) !== (record.attempt ?? 1)) {
-				return { status: 409, body: { error: `task is ${fresh ? phaseOf(fresh) : "gone"}; only a held task can be reproposed` } };
+			if (!fresh || fresh.phase !== "held" || (fresh.attempt ?? 1) !== (record.attempt ?? 1)) {
+				return { status: 409, body: { error: `task is ${fresh?.phase ?? "gone"}; only a held task can be reproposed` } };
 			}
 			const req = { graph_id: graphId, node_id: nodeId, identifier: fresh.identifier, repo: fresh.repo, worktree: worktreeFor(graphId) };
 			return await this.launch(req, fresh);
@@ -962,10 +950,9 @@ export class TaskService {
 		}
 		this.log(`[substrate-host] lease persisted for ${gid}/${nid}: yes`);
 
-		let handle: VmHandle | undefined;
 		try {
 			const brief = await this.deps.substrate.brief(gid, req.repo);
-			handle = this.deps.vmFor(gid);
+			const handle = this.deps.vmFor(gid);
 			await this.deps.ensureModelRoute(handle, gid);
 
 			const prompt = renderPrompt({
@@ -1012,7 +999,7 @@ export class TaskService {
 					]);
 				}
 				const current = this.deps.store.get(gid, nid);
-				if (!current || phaseOf(current) !== "held" || (current.attempt ?? 1) !== (previous.attempt ?? 1)) throw new Error("task is no longer held; repropose aborted before prompting");
+				if (!current || current.phase !== "held" || (current.attempt ?? 1) !== (previous.attempt ?? 1)) throw new Error("task is no longer held; repropose aborted before prompting");
 			}
 			await handle.sessions.open({
 				sessionId: nid,
@@ -1067,23 +1054,8 @@ export class TaskService {
 			return { status: 202, body: await this.statusOf(record) };
 		} catch (cause) {
 			if (saved) {
-				// The task exists but was never (fully) prompted: record the outcome, or it would read as running forever.
+				// The task exists but was never prompted: record the outcome, or it would read as running forever.
 				this.clearHeartbeat(gid, nid);
-				// Cancel/unload any prompt started before the throw (like the repropose prior-turn
-				// path) and give it a bounded window to settle, so the update/release below cannot
-				// race a still-running prompt a later repropose would then collide with.
-				if (handle) {
-					await handle.sessions.cancelPrompt({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] launch failure ${gid}/${nid} cancel: ${String(cause)}`));
-					await handle.sessions.unload({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] launch failure ${gid}/${nid} unload: ${String(cause)}`));
-				}
-				const started = this.turns.get(key);
-				if (started) {
-					await Promise.race([
-						started.catch(() => undefined),
-						new Promise<void>((resolve) => { const t = setTimeout(resolve, PRIOR_TURN_SETTLE_TIMEOUT_MS); t.unref?.(); }),
-					]);
-					if (this.turns.get(key) === started) this.turns.delete(key);
-				}
 				this.update(gid, nid, (r) => {
 					r.turn_in_flight = false;
 					r.last_error = String(cause);
@@ -1225,13 +1197,9 @@ export class TaskService {
 		if (this.resumedThisBoot) return 0;
 		this.resumedThisBoot = true;
 		let sent = 0;
-		for (const snapshot of this.deps.store.list()) {
-			const { graph_id: gid, node_id: nid } = snapshot;
-			// Await the drain before any hold/release update on this record: a fire-and-forget
-			// flush races those updates and can persist a stale whole-record snapshot over them.
-			if (snapshot.outbox?.length) await this.flushTransitions(gid, nid);
-			// Re-read: the awaited flush (and live-reference stores) may have moved the record.
-			const record = this.deps.store.get(gid, nid) ?? snapshot;
+		for (const record of this.deps.store.list()) {
+			const { graph_id: gid, node_id: nid } = record;
+			if (record.outbox?.length) void this.flushTransitions(gid, nid);
 			// Released mid-turn (terminate, then a restart before the turn settled): no prompt will ever report it.
 			if (record.turn_in_flight && record.released && record.exit_code === null) {
 				this.holdFailed(gid, nid, "released while the turn was in flight");
@@ -1341,13 +1309,7 @@ export class TaskService {
 			// landed record with no loop.transition on the ledger. Drop the oldest non-terminal
 			// instead; if every queued transition is terminal, fail closed rather than discard one.
 			const dropIndex = outbox.findIndex((pending) => pending.to !== "landed");
-			if (dropIndex < 0) {
-				// Bounded non-throwing path: never crash persist (and lose the phase save) over a
-				// ledger backlog. Retain every terminal transition — the outbox may exceed the
-				// soft cap until the ledger drains — and log the overflow.
-				this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: retaining terminal transition seq ${record.transition_seq}; ${outbox.length} queued until the ledger drains`);
-				return;
-			}
+			if (dropIndex < 0) throw new Error(`transition outbox full ${record.graph_id}/${record.node_id}: refusing to drop a terminal transition`);
 			const dropped = outbox.splice(dropIndex, 1)[0];
 			this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: dropped seq ${dropped.seq}`);
 		}
@@ -1361,18 +1323,12 @@ export class TaskService {
 		// only cleared turn_in_flight) gets one stamped here, so held never rests on phaseOf alone.
 		if (to === "held" && !record.hold_reason) record.hold_reason = record.last_error ?? "turn ended without recorded completion evidence";
 		if (from !== to) {
-			try {
-				// Only an active node can land: walk through active explicitly, advancing phase between edges.
-				if (to === "landed" && from !== "active") {
-					this.queueTransition(record, from, "active", "completed");
-					record.phase = "active";
-				}
-				this.queueTransition(record, record.phase ?? from, to, record.hold_reason ?? record.landed_evidence ?? to);
-			} catch (cause) {
-				// A ledger backlog must not lose the phase change: the transition stays queued
-				// on the record (queueTransition pushes before it can fail) and the save proceeds.
-				this.log(`[substrate-host] transition queue ${record.graph_id}/${record.node_id} failed: ${String(cause)} (transition retained in outbox)`);
+			// Only an active node can land: walk through active explicitly, advancing phase between edges.
+			if (to === "landed" && from !== "active") {
+				this.queueTransition(record, from, "active", "completed");
+				record.phase = "active";
 			}
+			this.queueTransition(record, record.phase ?? from, to, record.hold_reason ?? record.landed_evidence ?? to);
 			record.phase = to;
 		}
 		this.deps.store.save(record);
@@ -1593,7 +1549,6 @@ export class TaskService {
 		}
 		return {
 			...record,
-			phase: phaseOf(record),
 			exit_code: pollCode(record, state),
 			state,
 			latest_sequence: latest,
