@@ -2498,6 +2498,8 @@ export interface FabricDataplaneSettings {
 	natsStream: string | null;
 	/** `SUBSTRATE_FABRIC_OUTBOX=on`: the outbox relay runs (with `SUBSTRATE_NATS` not off). */
 	fabricOutbox: boolean;
+	/** `SUBSTRATE_FABRIC_CONSUMER=on`: the envelope-check pull consumer runs (with `SUBSTRATE_NATS` not off, XFD-03). */
+	fabricConsumer: boolean;
 	/** `SUBSTRATE_FABRIC_REGISTRY_FILE`: an operator's subject-registry snapshot (XFD-10), or null for the static registry. */
 	subjectRegistryFile: string | null;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_GATE=on`: the ledger TTL step is gated on a verified manifest for every period. */
@@ -2631,6 +2633,7 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		natsStreamMaxBytes,
 		natsStream: env.SUBSTRATE_NATS_STREAM?.trim() || null,
 		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
+		fabricConsumer: (env.SUBSTRATE_FABRIC_CONSUMER?.trim().toLowerCase() ?? "") === "on",
 		subjectRegistryFile: env.SUBSTRATE_FABRIC_REGISTRY_FILE?.trim() || null,
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
