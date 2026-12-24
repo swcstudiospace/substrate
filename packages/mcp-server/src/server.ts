@@ -889,7 +889,8 @@ export function createHttpServer(
 		supersetDenialQueue = supersetDenialQueue
 			.then(async () => {
 				const written = await observability.audit
-					.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: "unauthenticated", args: suppressed > 0 ? { suppressed } : {} })
+					// The record keeps no arguments, so the suppressed count goes in the reason.
+					.append({ surface: "unknown", tool, transport: "rest", graph_id: null, node_id: null, session_id: null, decision: "denied", mode: "fail-open", reason: suppressed > 0 ? `unauthenticated; ${suppressed} more suppressed` : "unauthenticated", args: {} })
 					.then((appended) => appended.written)
 					.catch(() => false);
 				observability.instruments.recordAudit({ decision: "denied", written });
