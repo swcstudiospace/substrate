@@ -92,9 +92,14 @@ describe("guest tenant configuration", () => {
 	});
 });
 
+// Generated per run: a literal token value in a tracked file trips the secret lock (store-lock.test.ts).
+const OMP_TOKEN = `tok-omp-${crypto.randomUUID()}`;
+const FRIEND_TOKEN = `tok-friend-${crypto.randomUUID()}`;
+const UNLISTED_TOKEN = `tok-unlisted-${crypto.randomUUID()}`;
+
 describe("the HTTP door", () => {
 	async function serve() {
-		const { substrate, config } = make({ SUBSTRATE_TOKEN_OMP: "tok-omp-0123456789", SUBSTRATE_TOKEN_GUEST_01: "tok-friend-0123456789", SUBSTRATE_TOKEN_GUEST_05: "tok-unlisted-0123456789" });
+		const { substrate, config } = make({ SUBSTRATE_TOKEN_OMP: OMP_TOKEN, SUBSTRATE_TOKEN_GUEST_01: FRIEND_TOKEN, SUBSTRATE_TOKEN_GUEST_05: UNLISTED_TOKEN });
 		const observability: Observability = createObservability(config, {});
 		await observability.start();
 		const server = createHttpServer(substrate, config, observability);
@@ -128,7 +133,7 @@ describe("the HTTP door", () => {
 		const { request } = await serve();
 		for (const path of [...routes, "/mcp", "/healthz", "/livez"]) {
 			for (const method of ["GET", "POST"]) {
-				const response = await request("tok-unlisted-0123456789", path, method, method === "POST" ? rpc("tools/list") : undefined);
+				const response = await request(UNLISTED_TOKEN, path, method, method === "POST" ? rpc("tools/list") : undefined);
 				expect([path, method, response.status]).toEqual([path, method, 403]);
 				expect(await response.json()).toMatchObject({ error: "guest-refused", reason: "guest-unassigned" });
 			}
@@ -139,27 +144,27 @@ describe("the HTTP door", () => {
 		const { request } = await serve();
 		for (const path of routes.filter((path) => path !== "/mcp" && path !== "/healthz")) {
 			for (const method of ["GET", "POST"]) {
-				const response = await request("tok-friend-0123456789", path, method, method === "POST" ? {} : undefined);
+				const response = await request(FRIEND_TOKEN, path, method, method === "POST" ? {} : undefined);
 				expect([path, method, response.status]).toEqual([path, method, 403]);
 				expect(await response.json()).toMatchObject({ reason: "guest-route" });
 			}
 		}
-		expect((await request("tok-friend-0123456789", "/healthz", "GET")).status).not.toBe(403);
+		expect((await request(FRIEND_TOKEN, "/healthz", "GET")).status).not.toBe(403);
 	});
 
 	test("every registered tool outside the allowlist is refused with a typed reason, and so is every other method", async () => {
 		const { substrate, request } = await serve();
 		const every = await toolNames(substrate, "omp");
 		for (const tool of [...every.filter((name) => !GUEST_TOOLS.has(name)), "a_tool_added_next_year"]) {
-			const response = await request("tok-friend-0123456789", "/mcp", "POST", rpc("tools/call", { name: tool, arguments: {} }));
+			const response = await request(FRIEND_TOKEN, "/mcp", "POST", rpc("tools/call", { name: tool, arguments: {} }));
 			const body = (await response.json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
 			expect([tool, body.result.isError, JSON.parse(body.result.content[0]?.text ?? "{}").reason]).toEqual([tool, true, "guest-tool"]);
 		}
 		for (const method of ["resources/list", "prompts/list", "logging/setLevel"]) {
-			const response = await request("tok-friend-0123456789", "/mcp", "POST", rpc(method));
+			const response = await request(FRIEND_TOKEN, "/mcp", "POST", rpc(method));
 			expect(await response.json()).toMatchObject({ error: { data: { code: "guest-method" } } });
 		}
-		const batch = await request("tok-friend-0123456789", "/mcp", "POST", [rpc("tools/list"), { ...rpc("tools/call", { name: "events_query", arguments: {} }), id: 2 }]);
+		const batch = await request(FRIEND_TOKEN, "/mcp", "POST", [rpc("tools/list"), { ...rpc("tools/call", { name: "events_query", arguments: {} }), id: 2 }]);
 		expect(await batch.json()).toMatchObject([{ id: 1, error: { data: { code: "batch-not-dispatched" } } }, { id: 2, result: { isError: true } }]);
 	});
 });
