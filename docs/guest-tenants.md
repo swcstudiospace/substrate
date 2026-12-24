@@ -24,6 +24,10 @@ Over HTTP a guest reaches `/mcp` and `/healthz` and nothing else.
   of our sessions were woken. A guest's huddle turn can leave our sessions the usual wordless room notice only if an
   operator adds that guest surface to `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`; `enable-guest.sh` does not.
 - Use `repo:`, `graph:` or `global` memory, or act as another surface.
+- Run or list insights (`insight_*`, `/insights`), or link or list memory banks. A guest's recall follows no bank edge.
+
+A guest's room posts and huddle words appear on our [live board](adr/0030-spacetime-live-board.md) like ours, redacted, and
+under the same rule: none from a task whose memory scope is registered.
 
 A guest's event starts no automation of ours (planning ingest, docs canary, wake-up hint, anchor formation, loop
 checkpoint), whatever it names.

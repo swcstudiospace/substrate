@@ -103,3 +103,37 @@ describe("presence on", () => {
 		}
 	});
 });
+
+describe("live board mirror", () => {
+	test("a failing SpacetimeDB never fails the publish, and only redacted text reaches it", async () => {
+		const sent: string[] = [];
+		const config = loadConfig({ SUBSTRATE_PRESENCE: "on", SUBSTRATE_SPACETIME: "on", SUBSTRATE_SPACETIME_DB: "board", SUBSTRATE_SPACETIME_TOKEN: "t" });
+		const spacetimeFetch = async (_url: string, init: RequestInit): Promise<Response> => {
+			sent.push(String(init.body));
+			throw new Error("down");
+		};
+		const substrate = new Substrate(config, { index: null, greptime: null, spacetimeFetch });
+		const published = await substrate.presencePublish("omp", { ...publish, intent: "use token ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD to push" });
+		expect(published.status).toBe(200);
+		expect((await substrate.presencePublish("omp", { ...publish, clear: true })).body).toMatchObject({ ok: true, cleared: true });
+		await substrate.spacetime?.drain();
+		expect(sent).toHaveLength(2);
+		expect(sent.join("")).not.toContain("ghp_");
+	});
+});
+
+describe("live board mirror under a memory scope", () => {
+	test("a registered scope keeps all presence on the host", async () => {
+		const sent: string[] = [];
+		const config = loadConfig({ SUBSTRATE_PRESENCE: "on", SUBSTRATE_SPACETIME: "on", SUBSTRATE_SPACETIME_DB: "board", SUBSTRATE_SPACETIME_TOKEN: "t", SUBSTRATE_MEMORY_SCOPE_REGISTRY: JSON.stringify({ "graph:restricted": { kind: "programme", owner: "omp" } }) });
+		const spacetimeFetch = async (_url: string, init: RequestInit): Promise<Response> => {
+			sent.push(String(init.body));
+			return new Response(null, { status: 200 });
+		};
+		const substrate = new Substrate(config, { index: null, greptime: null, spacetimeFetch });
+		expect((await substrate.presencePublish("omp", publish)).status).toBe(200);
+		expect((await substrate.presencePublish("omp", { ...publish, clear: true })).status).toBe(200);
+		await substrate.spacetime?.drain();
+		expect(sent).toEqual([]);
+	});
+});

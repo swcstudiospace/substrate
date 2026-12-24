@@ -2,7 +2,7 @@
  * Huddles (v1.20 HC-30 to HC-33): the states the notes fold to, and the tools over a fake ledger and a fake Delta, so what is tested is that a huddle
  * ends at its limits, takes one turn at a time, and tells every participant how it ended.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { loadConfig } from "./config.ts";
 import { fakeDelta } from "./delta-rooms.test-support.ts";
 import type { GreptimeClient } from "./greptime.ts";
@@ -278,4 +278,42 @@ describe("the huddle tools", () => {
 		expect(ledger.byAction(ROOM_POST_ACTION)).toHaveLength(3);
 	});
 
+	test("the live board gets an open task's words, and none of a task whose memory scope is registered", async () => {
+		const mirrored = async (over: Record<string, string>) => {
+			const reducers: string[] = [];
+			const spacetimeFetch = async (url: string): Promise<Response> => {
+				reducers.push(url.slice(url.lastIndexOf("/") + 1));
+				return new Response(null, { status: 200 });
+			};
+			const config = loadConfig({ ...env, SUBSTRATE_SPACETIME: "on", SUBSTRATE_SPACETIME_DB: "board", SUBSTRATE_SPACETIME_TOKEN: "t", ...over });
+			const substrate = new Substrate(config, { index: null, greptime: new FakeLedger() as unknown as GreptimeClient, steering: { history: null, liveSessions: null }, deltaRun: fakeDelta().run, spacetimeFetch });
+			const opened = await substrate.huddleOpen("omp", { graph_id: GRAPH, question: "q", surfaces: ["muse"] });
+			const id = opened.body["huddle_id"];
+			expect((await substrate.huddleSay("muse", { graph_id: GRAPH, huddle_id: id, text: "turn" })).status).toBe(200);
+			expect((await substrate.huddleClose("omp", { graph_id: GRAPH, huddle_id: id, summary: "done" })).status).toBe(200);
+			expect((await substrate.roomPost("omp", { graph_id: GRAPH, text: "after" })).status).toBe(200);
+			await substrate.spacetime?.drain();
+			return reducers;
+		};
+		expect(await mirrored({})).toEqual(["huddle_open", "huddle_post", "huddle_close", "huddle_post"]);
+		const scope = `graph:${GRAPH}`;
+		expect(
+			await mirrored({
+				SUBSTRATE_MEMORY_SCOPE_REGISTRY: JSON.stringify({ [scope]: { kind: "programme", owner: "omp" } }),
+				SUBSTRATE_MEMORY_SCOPE_GRANTS: JSON.stringify([{ scope, grantee: "muse", access: "read-write", granted_by: "operator", granted_at: "2026-01-01T00:00:00.000Z" }]),
+			}),
+		).toEqual([]);
+	});
+
+	test("a room post is redacted before the server hands it to the live board", async () => {
+		const config = loadConfig({ ...env, SUBSTRATE_SPACETIME: "on", SUBSTRATE_SPACETIME_DB: "board", SUBSTRATE_SPACETIME_TOKEN: "t" });
+		const substrate = new Substrate(config, { index: null, greptime: new FakeLedger() as unknown as GreptimeClient, steering: { history: null, liveSessions: null }, deltaRun: fakeDelta().run, spacetimeFetch: async () => new Response(null, { status: 200 }) });
+		if (substrate.spacetime === null) throw new Error("no board");
+		const post = spyOn(substrate.spacetime, "post");
+		const secret = `ghp_${"a".repeat(36)}`;
+		expect((await substrate.roomPost("omp", { graph_id: GRAPH, text: `token ${secret}` })).status).toBe(200);
+		expect(post).toHaveBeenCalledTimes(1);
+		expect(post.mock.calls[0]?.[0].body).not.toContain(secret);
+		await substrate.spacetime.drain();
+	});
 });

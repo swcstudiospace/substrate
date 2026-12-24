@@ -44,6 +44,8 @@ Step 69 `recall_decay_state` (v1.17 phase 116) creates `recall_decay_state`. It 
 
 Step 70 `doc_index` (ADR 0029) creates the `vector` extension and the tables `doc_index_documents` and `doc_index_chunks`. It is opt-in (`SUBSTRATE_DOCS_BACKEND=index`) and additive, every statement guarded with `if not exists`. `9231f43` never reads them, so they stay inert after a rollback and nothing has to be dropped; rolling back also returns docs search to LightRAG.
 
+Step 71 `memory_banks` creates the tables `memory_banks` and `memory_bank_edges`. It is additive (`create table if not exists`) and unconditional, and rows are written only while `HINDSIGHT_BANK_TOPOLOGY` is on. `9231f43` never reads them, so they stay inert after a rollback and nothing has to be dropped.
+
 Step 66 `memory_receipts` (v1.17 phase 115) creates `memory_receipts`, but only while `SUBSTRATE_MEMORY_RECEIPTS` is on (opt-in `memory-receipts`), so a deployment that never turned the flag on never creates it. It is additive (`create table if not exists`). `9231f43` never reads this table, so it stays inert after a rollback and nothing has to be dropped.
 
 | What stays | Written by | What `9231f43` does with it | Pinned by |

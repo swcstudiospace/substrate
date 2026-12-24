@@ -77,6 +77,7 @@ import type { IncomingMessage } from "node:http";
 import type { SubstrateConfig } from "./config.ts";
 import { registerMetricsHistoryMetrics } from "./metrics-history.ts";
 import { redact } from "./redact.ts";
+import { INSIGHT_ROUTE, routeKey } from "./insights/route.ts";
 import type { GraphTeachable, HourReport, Substrate, SubstrateObserver, VerifyOptions, VerifyVerdict } from "./service.ts";
 import { isGuestSurface, type Surface } from "./types.ts";
 
@@ -121,12 +122,15 @@ const KNOWN_ROUTES = [
 	"/events/dead-letters",
 	"/events/dead-letters/replay",
 	"/repo-scope/status",
+	"/insights",
+	INSIGHT_ROUTE,
 	"/superset/alert",
 	"/superset/view",
 ] as const;
 
 export function normalizeRoute(pathname: string): string {
-	return (KNOWN_ROUTES as readonly string[]).includes(pathname) ? pathname : "other";
+	const key = routeKey(pathname);
+	return (KNOWN_ROUTES as readonly string[]).includes(key) ? key : "other";
 }
 
 /**
@@ -709,6 +713,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"memory_write",
 	"memory_search",
 	"memory_recall",
+	"memory_bank_link",
+	"memory_bank_list",
 	"memory_pending",
 	"memory_verify",
 	"memory_provenance",
@@ -730,6 +736,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"verdict_trace",
 	"gate_precedent",
 	"gate_precedent_record",
+	// insights:begin
+	"insight_list",
+	"insight_run",
+	// insights:end
 	"diff_risk_record",
 	"diff_risk",
 	"failure_record",

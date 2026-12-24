@@ -168,7 +168,11 @@ import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, 
 import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
 // phase-G19:end
 // phase-J4:begin
-import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph } from "./verdict-graph.ts";
+import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph, type VerdictNode } from "./verdict-graph.ts";
+// insights:begin
+import type { HtilQuestionRow } from "./loop-htil-bus.ts";
+import type { Loaded as InsightRead } from "./insights/types.ts";
+// insights:end
 // phase-J4:end
 // phase-J5:begin
 import { findPrecedents, PRECEDENT_APPLIED_ACTION, PRECEDENT_SESSION_PREFIX, type PrecedentRow } from "./gate-precedent.ts";
@@ -283,7 +287,8 @@ import { runDodGate, type DodEvidence } from "./dod-gate.ts";
 import { nodeArtifact, type NodeArtifact } from "./node-artifact.ts";
 import { CAUSAL_WINDOW, LINKED_EVENTS, causalChain, graphLinks, type ReducedEvent } from "./memory-graph.ts";
 import { conflictKey, grantedToCaller, memoryExpiry, normalizeSubject, parseScope, visibleToCaller } from "./memory-policy.ts";
-import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallReply } from "./memory-recall.ts";
+import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallDeps, type RecallReply } from "./memory-recall.ts";
+import { linkBanks, listTopology, type BankLinkInput, type BankLinkReply, type BankListReply, type BankPolicy } from "./memory-banks.ts";
 // phase-113b:begin
 import { buildCausalChain, CAUSAL_DEADLINE_MS, CAUSAL_MAX_ROOTS, fitBecauseUnits, renderBecauseLines, type CausalReader } from "./brief-causal.ts";
 import { BANDIT_READ_MS, classifyIntent, DEFAULT_ROUTED_LIMIT, RECALL_SOURCE_NAMES, shareLimit, staticSourceMix, type RecallIntent, type RecallSourceMix } from "./brief-recall-intent.ts";
@@ -348,7 +353,7 @@ import {
 	type SessionRollbackDeps,
 } from "./session-rollback.ts";
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
-import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
+import { bankForSurface, hindsightBankPrefixFromEnv, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { LIGHTRAG_SNIPPET_CAP, lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
@@ -377,6 +382,7 @@ import { R2Counters } from "./r2.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { createSupersetPort, SupersetPlane, type SupersetPort } from "./planes/superset.ts";
+import { type SpacetimeFetch, SpacetimePlane } from "./planes/spacetime.ts";
 import { SupersetAlertBridge } from "./superset/alert-bridge.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
@@ -404,7 +410,7 @@ import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply
 import { type CrossRepoDeps, type CrossRepoReply, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
 import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
-import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
+import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, isGovernedScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
 import type { AnchorVerifier } from "./corpus/anchor.ts";
 import { CorpusRootKeeper, type RootClock } from "./corpus/root.ts";
 import type { CorpusStore } from "./corpus/store.ts";
@@ -429,6 +435,7 @@ import { RETRIEVAL_SWEEP_BATCH, type ReflectStore } from "./corpus/reflect-store
 import { RETRIEVAL_SWEEP_INTERVAL_MS, RetrievalRecorder, retrievalRowOf, sweepExpiredRetrievals, type RecorderCounters } from "./corpus/telemetry.ts";
 import { CorpusSloState, DOCS_CANARY_ACTION, DOCS_CANARY_SURFACE, type CorpusRefresh } from "./corpus/slo.ts";
 import { createDocsIndex, type DocsIndex } from "./docs-index/index.ts";
+import { createDocIndexBulkPlane } from "./corpus/index-plane.ts";
 import { datasetsByOrigin, recallDatasets } from "./docs-index/repo-datasets.ts";
 import type { DocIndexStore } from "./docs-index/store.ts";
 import { memoryPlanningHashStore, planningDestinationKey, planningPageKey, type PlanningHashStore } from "./planning-hash-store.ts";
@@ -2325,6 +2332,8 @@ export class Substrate {
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
 	readonly superset: SupersetPlane | null;
+	/** ADR 0030: the SpacetimeDB live board mirror, null while `SUBSTRATE_SPACETIME` is off. Written, never read. */
+	readonly spacetime: SpacetimePlane | null;
 	readonly supersetAlerts = new SupersetAlertBridge(() => this.natsPlane);
 	/** XFD-40: mismatch and lag counters per data class, for this process's lifetime. */
 	private readonly consistency = new ConsistencyTally();
@@ -2557,6 +2566,8 @@ export class Substrate {
 			extraPlanes?: ExtraPlanes;
 			/** Tests inject the Superset port; production builds the HTTP one from the settings. */
 			supersetPort?: SupersetPort;
+			/** Tests inject the `fetch` under the SpacetimeDB live board mirror. */
+			spacetimeFetch?: SpacetimeFetch;
 			// phase-120a:end
 			// phase-114b:begin
 			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
@@ -2850,6 +2861,7 @@ export class Substrate {
 		// phase-114b:end
 		this.extraPlanes = stores?.extraPlanes ?? null;
 		this.superset = config.superset === null ? null : new SupersetPlane({ port: stores?.supersetPort ?? createSupersetPort(config.superset), observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
+		this.spacetime = config.spacetime === null ? null : new SpacetimePlane({ settings: config.spacetime, fetch: stores?.spacetimeFetch, observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
 		// phase-120a:begin
 		// v1.18 phase 120 (NF10-NF15): built only when a recall intelligence switch is on; otherwise null and the memory search is unchanged.
 		this.recallEnhancer = !anyRecallEnhance(config.recallEnhance)
@@ -5362,6 +5374,28 @@ export class Substrate {
 
 	// phase-J6:begin
 	/** The observations of the newest {@link DIFF_RISK_WINDOW} gate runs, as the chain stands. */
+	/**
+	 * The observations `surface` may count, the one rule `diff_risk` and the insights share: under repository scope those of a
+	 * granted repository, plus those recorded with no repository (`repo: null`), which belong to none and are counted for every caller.
+	 */
+	private async grantedObservations(surface: Surface, observations: readonly Observation[]): Promise<Observation[]> {
+		if (!this.config.repoScope.enforced) return [...observations];
+		const memo = new Map<string, boolean>();
+		const seen: Observation[] = [];
+		for (const observation of observations) {
+			if (observation.repo !== null) {
+				let allowed = memo.get(observation.repo);
+				if (allowed === undefined) {
+					allowed = (await this.scopedRepoRefusal("diff_risk", surface, observation.repo, false)) === null;
+					memo.set(observation.repo, allowed);
+				}
+				if (!allowed) continue;
+			}
+			seen.push(observation);
+		}
+		return seen;
+	}
+
 	private async diffRiskObservations(): Promise<{ observations: Observation[] } | null> {
 		const read = await this.queryEvents({ session_id: DIFF_RISK_SESSION, order: "desc", include_payload: true, limit: DIFF_RISK_WINDOW });
 		if (read.error !== undefined) return null;
@@ -5408,20 +5442,7 @@ export class Substrate {
 		try {
 			const known = await this.diffRiskObservations();
 			if (known === null) return { status: 503, body: { ok: false, error: "diff-risk.unavailable", problem: "the observations could not be read" } };
-			const memo = new Map<string, boolean>();
-			const seen: Observation[] = [];
-			for (const observation of known.observations) {
-				if (typeof input.repo === "string" && observation.repo !== input.repo) continue;
-				if (observation.repo !== null && this.config.repoScope.enforced) {
-					let allowed = memo.get(observation.repo);
-					if (allowed === undefined) {
-						allowed = (await this.scopedRepoRefusal("diff_risk", caller.surface, observation.repo, false)) === null;
-						memo.set(observation.repo, allowed);
-					}
-					if (!allowed) continue;
-				}
-				seen.push(observation);
-			}
+			const seen = await this.grantedObservations(caller.surface, typeof input.repo === "string" ? known.observations.filter((observation) => observation.repo === input.repo) : known.observations);
 			const advice = adviseDiffRisk(shapeOfDiff(files.files), seen, typeof input.gate === "string" ? input.gate : undefined);
 			return { status: 200, body: { ok: true, ...advice, window: DIFF_RISK_WINDOW } };
 		} catch (cause) {
@@ -5503,6 +5524,86 @@ export class Substrate {
 		return { status: 200, body: { ok: true, patterns: library.slice(0, limit), total: library.length, window: FAILURE_WINDOW } };
 	}
 	// phase-J7:end
+	// insights:begin
+	/** The read ports the insight crossovers (docs/insights.md) need beyond the public tool replies. Each applies the same repository grant its tool applies. */
+
+	/**
+	 * Graphs touched in the last `days` whose repository `surface` is granted (and is `named`, when given), newest first, at most
+	 * `limit`. Only the newest 200 graphs are looked at: fewer than `limit` out of a full window is reported as partial.
+	 */
+	async insightGraphs(surface: Surface, days: number, limit: number, named?: string): Promise<InsightRead<Array<{ graph_id: string; repo: string }>>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const out: Array<{ graph_id: string; repo: string }> = [];
+		const recent = await this.recentGraphsPlaced(index, Date.now() - days * 86_400_000, 200);
+		const only = named?.toLowerCase();
+		for (const graph of recent) {
+			const repo = scopeRepoId(graph.repo);
+			if (only !== undefined && repo.toLowerCase() !== only) continue;
+			if (this.config.repoScope.enforced && !authorizeRepo(this.config.repoScope, surface, repo).ok) continue;
+			out.push({ graph_id: graph.graph_id, repo });
+			if (out.length >= limit) break;
+		}
+		return { ok: true, data: out, ...(recent.length >= 200 && out.length < limit ? { partial: "newest-200-graphs-only" } : {}) };
+	}
+
+	/** Every verdict node `surface` may see, from one bounded fold of the provenance chain. */
+	async insightVerdicts(surface: Surface): Promise<InsightRead<VerdictNode[]>> {
+		if (!this.config.verdicts) return { ok: false, reason: "verdicts.disabled" };
+		const { graph, truncated } = await this.verdictGraph();
+		if (truncated) return { ok: false, reason: "verdicts.too-large" };
+		const memo = new Map<string, boolean>();
+		const nodes: VerdictNode[] = [];
+		for (const node of graph.nodes.values()) if (await this.verdictVisible(surface, node, memo)) nodes.push(node);
+		return { ok: true, data: nodes };
+	}
+
+	/** The gate observations `diff_risk` would count for `surface`. */
+	async insightDiffRisk(surface: Surface): Promise<InsightRead<Observation[]>> {
+		if (!this.config.diffRisk) return { ok: false, reason: "diff-risk.disabled" };
+		const known = await this.diffRiskObservations();
+		return known === null ? { ok: false, reason: "diff-risk.unavailable" } : { ok: true, data: await this.grantedObservations(surface, known.observations) };
+	}
+
+	/** The failure-mode library as `surface` may see it. */
+	async insightFailures(surface: Surface): Promise<InsightRead<Pattern[]>> {
+		if (!this.config.failureModes) return { ok: false, reason: "failure-modes.disabled" };
+		const library = await this.failureLibrary(surface);
+		return library === null ? { ok: false, reason: "failure-modes.unavailable" } : { ok: true, data: library };
+	}
+
+	/** The answered HTIL questions `gate_precedent` would consider for `surface`. */
+	async insightPrecedents(surface: Surface): Promise<InsightRead<PrecedentRow[]>> {
+		if (!this.config.gatePrecedent) return { ok: false, reason: "gate-precedent.disabled" };
+		const rows = await this.visiblePrecedents(surface);
+		return rows === null ? { ok: false, reason: "index-not-configured" } : { ok: true, data: rows };
+	}
+
+	/** The caller's own teachables under the grants a memory search applies: each entry's memory-scope read grant, then its repository. */
+	async insightLessons(surface: Surface): Promise<InsightRead<MemoryEntry[]>> {
+		if (this.index === null) return { ok: false, reason: "index-not-configured" };
+		const held = (await this.teachablesForSurface(surface)).filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
+		return { ok: true, data: (await this.memoryReplyInGrant({ entries: held }, surface)).entries };
+	}
+
+	/** The open HTIL questions of graphs `surface` is granted. */
+	async insightOpenQuestions(surface: Surface): Promise<InsightRead<HtilQuestionRow[]>> {
+		const bus = this.index?.htilBus({});
+		if (bus === undefined) return { ok: false, reason: "index-not-configured" };
+		const memo = new Map<string, boolean>();
+		const open: HtilQuestionRow[] = [];
+		for (const { question } of (await bus.queue(Date.now())).items) {
+			let allowed = memo.get(question.graph_id);
+			if (allowed === undefined) {
+				allowed = (await this.scopedGraphRefusal("insight_run", surface, question.graph_id)) === null;
+				memo.set(question.graph_id, allowed);
+			}
+			if (allowed) open.push(question);
+		}
+		return { ok: true, data: open };
+	}
+	// insights:end
+
 
 	// phase-J8:begin
 	/**
@@ -6907,6 +7008,60 @@ export class Substrate {
 	}
 	// phase-116b:end
 
+	/** What `HINDSIGHT_BANK_TOPOLOGY=shadow` has seen since boot: recalls that looked edges up, the banks they would have added, and recalls whose edges were not read. */
+	private readonly bankShadow = { recalls: 0, would_add: 0, unread: 0 };
+
+	private bankPolicy(): BankPolicy {
+		return { mode: this.config.bankTopology, grants: this.config.memoryGrants, prefix: hindsightBankPrefixFromEnv(), fanout: hindsightBanksFromEnv() ?? [] };
+	}
+
+	/** The topology leg of one recall: nothing while the flag is off. Without an index the edges are unread, never silently absent. */
+	private recallTopology(index: IndexStore | null): Pick<RecallDeps, "topology"> {
+		const mode = this.config.bankTopology;
+		if (mode === "off") return {};
+		return {
+			topology: {
+				mode,
+				neighbours: async (from, reader) => {
+					if (index === null) throw new Error("bank edges need the index (SUBSTRATE_PG_URL)");
+					return index.memoryBankNeighbours(from, reader);
+				},
+				onShadow: (wouldAdd) => { // null: the edges were not read, counted apart so it never passes for "nothing to add".
+					if (wouldAdd === null) {
+						this.bankShadow.unread += 1;
+						return;
+					}
+					this.bankShadow.recalls += 1;
+					this.bankShadow.would_add += wouldAdd;
+				},
+			},
+		};
+	}
+
+	/** `memory_bank_link`: one edge, gated like a memory write, noted in the ledger. */
+	async memoryBankLink(callerSurface: Surface | null, isOperator: boolean, input: BankLinkInput): Promise<BankLinkReply> {
+		// No surface is the writer `unknown`, which holds no grant: refused before any write, so no write goes without the bump below.
+		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
+		const reply = await linkBanks(this.index, this.bankPolicy(), caller, input);
+		// A refusal wrote nothing: there is nothing to invalidate or note.
+		if (!reply.ok) return reply;
+		// An edge or a reader list changes what a recall may serve, so no cached one survives it.
+		await this.cache.bump(MEMORY_GENERATION_KEY);
+		const { from_bank, to_bank, kind, weight } = reply.edge;
+		// A link needs a write grant, which no caller without a surface holds; the check narrows the type.
+		if (callerSurface !== null) {
+			await this.emit({ surface: callerSurface, kind: "note", summary: `memory bank link ${from_bank} ${kind} ${to_bank}`, payload: { action: "memory.bank-link", from_bank, to_bank, kind, weight } }).catch(() => undefined);
+		}
+		return reply;
+	}
+
+	/** `memory_bank_list`: the banks and edges the caller may see, with the shadow counts under `shadow`. */
+	async memoryBankList(callerSurface: Surface | null, isOperator: boolean): Promise<BankListReply & { shadow?: { recalls: number; would_add: number; unread: number } }> {
+		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
+		const reply = await listTopology(this.index, this.bankPolicy(), caller);
+		return reply.ok && this.config.bankTopology === "shadow" ? { ...reply, shadow: { ...this.bankShadow } } : reply;
+	}
+
 	// phase-123b:begin
 	/**
 	 * NF27 (MF27): the per-bank memory health scorecard. `disabled` with `SUBSTRATE_MEMORY_HEALTH` off, and then no count is read.
@@ -8097,6 +8252,7 @@ export class Substrate {
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
+					...this.recallTopology(index),
 					// phase-F9:begin
 					...(this.config.recallTrustWeight ? { trust: () => this.surfaceVerdictRecords() } : {}),
 					// phase-F9:end
@@ -8129,7 +8285,7 @@ export class Substrate {
 		const reply = privateLive ? await load() : await this.cache.getOrLoad({
 			klass: "memory-search",
 			surface,
-			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
+			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.bankTopology === "enforce" ? { topology: "enforce" as const } : {}), ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
 			// An accepted memory write bumps the memory generation, so a fresh
 			// retain is never hidden behind a stale recall (D26-06a). The retain
 			// itself lands later: under `narrow` it bumps the recall generation,
@@ -8975,6 +9131,7 @@ export class Substrate {
 		await Promise.all([this.indexCloud?.close(), this.databendCloud?.close()]);
 		await this.natsPlane?.close();
 		this.natsPlane = null;
+		await this.spacetime?.close();
 	}
 
 	// phase-114b:begin
@@ -9143,7 +9300,7 @@ export class Substrate {
 			const breaker = configured[plane] ? this.planes.gate(plane).breaker : null;
 			if (breaker !== null) breakers[plane] = breaker.state();
 		}
-		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
+		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null, spacetime: this.spacetime?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
 		const [outbox, lag] = await Promise.all([
 			this.fabricOutbox === null ? null : within(() => this.fabricOutboxLag(), FABRIC_SOURCE_DEADLINE_MS),
 			gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }),
@@ -11599,14 +11756,30 @@ export class Substrate {
 		if (to !== null && (!mayUseGraphRoom(this.config.guests, to, gate.graphId) || this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
-		return this.sendRoomMessage(gate, to, trimmed);
+		const sent = await this.sendRoomMessage(gate, to, trimmed); // Delivery first: the board mirrors only what the room accepted.
+		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: redact(trimmed) });
+		return sent;
+	}
+
+	/**
+	 * Whether a task's words have restricted readers. Resolved as {@link memoryScopeGate} resolves `graph:<id>`: the canonical form,
+	 * looked up exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
+	 */
+	private taskScopeGoverned(graphId: string): boolean {
+		const scope = canonicalMemoryScope(`graph:${graphId}`);
+		return scope === null || isGovernedScope(this.memoryScopeState(), scope);
+	}
+
+	/** The live board for a task's words, or null: off, or the task's words have restricted readers (ADR 0030). A guest's words go to our board like ours, redacted. */
+	private boardFor(graphId: string): SpacetimePlane | null {
+		return this.taskScopeGoverned(graphId) ? null : this.spacetime;
 	}
 
 	/** Redacts, records, delivers and wakes: the one way words leave for a room. `wake` narrows who is noticed; omitted, the recipients are. */
 	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[]): Promise<{ status: number; body: Record<string, unknown> }> {
 		const text = redact(words);
 		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
-		const stored = this.config.memoryScope.registry.has(`graph:${gate.graphId}`) ? { withheld: "registered-scope" } : { text };
+		const stored = this.taskScopeGoverned(gate.graphId) ? { withheld: "registered-scope" } : { text };
 		const repo = this.guestSenderRepo(gate.surface);
 		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
@@ -11792,7 +11965,11 @@ export class Substrate {
 		const others = [...new Set(named)].filter((name) => name !== gate.surface);
 		if (others.length === 0) return invalid("a huddle needs at least one other surface");
 		if (!others.every((name) => (this.config.deltaRooms.surfaces as readonly string[]).includes(name) && mayJoin(name))) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "every surface must be in SUBSTRATE_DELTA_SURFACES and may read this task's room" } };
-		return this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
+		const reply = await this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
+		const huddleId = reply.body["huddle_id"];
+		// Without an id there is nothing later turns could be matched to, so nothing is mirrored.
+		if (reply.status === 200 && typeof huddleId === "string" && huddleId !== "") this.boardFor(gate.graphId)?.openHuddle({ graphId: gate.graphId, huddleId, openedBy: gate.surface, participants: [gate.surface, ...others], question: question.words, ttlS: minutes * 60 });
+		return reply;
 	}
 
 	/** `huddle_say`: one turn, sent to the room. */
@@ -11801,7 +11978,10 @@ export class Substrate {
 		if (!("rooms" in gate)) return gate;
 		const turn = this.huddleWords(input.text, "text");
 		if (!("words" in turn)) return turn;
-		return this.huddles.say({ graphId: gate.graphId, surface: gate.surface, huddleId: String(input.huddle_id ?? ""), words: turn.words });
+		const huddleId = String(input.huddle_id ?? "");
+		const said = await this.huddles.say({ graphId: gate.graphId, surface: gate.surface, huddleId, words: turn.words });
+		if (said.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId, sender: gate.surface, recipient: "room", body: turn.words });
+		return said;
 	}
 
 	/** `huddle_close`: ends it with a summary to each participant's inbox and to task memory. */
@@ -11810,7 +11990,10 @@ export class Substrate {
 		if (!("rooms" in gate)) return gate;
 		const summary = this.huddleWords(input.summary, "summary");
 		if (!("words" in summary)) return summary;
-		return this.huddles.close({ graphId: gate.graphId, surface: gate.surface, huddleId: String(input.huddle_id ?? ""), summary: summary.words });
+		const huddleId = String(input.huddle_id ?? "");
+		const closed = await this.huddles.close({ graphId: gate.graphId, surface: gate.surface, huddleId, summary: summary.words });
+		if (closed.status === 200) this.boardFor(gate.graphId)?.closeHuddle({ graphId: gate.graphId, huddleId, closedBy: gate.surface, summary: summary.words });
+		return closed;
 	}
 
 	/** `huddle_status`: the task's newest huddle as it stands now. */
@@ -12434,7 +12617,15 @@ export class Substrate {
 			return { status: refusal.status, body: refusal.body };
 		}
 		const board = this.presenceBoardOf();
-		if (input.clear === true) return { status: 200, body: { ok: true, cleared: board.clear(callerSurface, sessionId) } };
+		// Presence names no task, so once any memory scope is registered it may describe restricted work: nothing of it, not even who is
+		// active on which repository, is mirrored (ADR 0030).
+		const mirror = this.config.memoryScope.registry.size > 0 ? null : this.spacetime;
+		if (input.clear === true) {
+			const cleared = board.clear(callerSurface, sessionId);
+			// Sent even when this process held nothing: the mirror can still hold a focus published before a restart.
+			mirror?.clearPresence({ surface: callerSurface, sessionId });
+			return { status: 200, body: { ok: true, cleared } };
+		}
 		const rawFiles = input.files === undefined ? [] : input.files;
 		if (!Array.isArray(rawFiles) || rawFiles.length > PRESENCE_MAX_FILES || rawFiles.some((file) => typeof file !== "string")) {
 			return invalid(`files must be an array of at most ${PRESENCE_MAX_FILES} paths`);
@@ -12451,6 +12642,7 @@ export class Substrate {
 		if (typeof intentRaw !== "string" || intentRaw.length > PRESENCE_MAX_INTENT) return invalid(`intent must be text of at most ${PRESENCE_MAX_INTENT} characters`);
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()) }, this.config.presence.ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
+		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS: this.config.presence.ttlS });
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 
@@ -14460,8 +14652,10 @@ export class Substrate {
 	 */
 	private corpusDeps(): CorpusServiceDeps {
 		const lightrag = this.config.docsBackend === "lightrag" ? this.config.lightrag : null;
-		if (this.config.corpus.enabled && this.corpusPlaneCache === null && this.corpusSeam?.plane === undefined && lightrag !== null) {
-			this.corpusPlaneCache = createLightragBulkPlane(lightrag, { fetch: this.lightragFetch });
+		if (this.config.corpus.enabled && this.corpusPlaneCache === null && this.corpusSeam?.plane === undefined) {
+			// `docsIndex` is set only on the index backend.
+			if (this.docsIndex !== null) this.corpusPlaneCache = createDocIndexBulkPlane(this.docsIndex);
+			else if (lightrag !== null) this.corpusPlaneCache = createLightragBulkPlane(lightrag, { fetch: this.lightragFetch });
 		}
 		return {
 			settings: this.config.corpus,

@@ -7,6 +7,7 @@
  */
 import { type AnalyticsSettings, loadAnalyticsSettings } from "./analytics-settings.ts";
 import { type CognitionSettings, loadCognitionSettings } from "./cognition-settings.ts";
+import type { BankTopologyMode } from "./memory-banks.ts";
 import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
 import { loadCloudPlaneSettings, type CloudPlaneSettings } from "./planes/cloud-settings.ts";
@@ -14,6 +15,7 @@ import { type WriteGuardMode, parseWriteGuardMode } from "./write-guard.ts";
 import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { loadSupersetSettings, type SupersetSettings } from "./planes/superset.ts";
+import { loadSpacetimeSettings, type SpacetimeSettings } from "./planes/spacetime.ts";
 import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
 import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -116,6 +118,7 @@ import { gatePrecedentFromEnv } from "./gate-precedent.ts";
 // phase-J5:end
 // phase-J6:begin
 import { diffRiskFromEnv } from "./diff-risk.ts";
+import { insightsFromEnv } from "./insights/flag.ts";
 // phase-J6:end
 // phase-J3:begin
 import { loopReplayFromEnv } from "./loop-replay-trace.ts";
@@ -958,6 +961,8 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	/** `HINDSIGHT_BANK_TOPOLOGY`: one-hop recall along memory bank edges. `shadow` only counts what `enforce` would add. Off by default. */
+	bankTopology: BankTopologyMode;
 	// phase-F37:begin
 	/** F37 (SPE-51555): semantic phase retrieval. Off by default (`SUBSTRATE_PHASE_RETRIEVAL`). */
 	phaseRetrieval: boolean;
@@ -1044,6 +1049,8 @@ subgraphLibrary: boolean;
 	// phase-J6:begin
 	/** J6: diff-risk memory (F33). Off by default (`SUBSTRATE_DIFF_RISK`). */
 	diffRisk: boolean;
+	/** SUBSTRATE_INSIGHTS: the insight crossovers (docs/insights.md). Off by default: no tools, no routes. */
+	insights: boolean;
 	// phase-J6:end
 	// phase-J3:begin
 	/** J3: deterministic loop replay (F29). Off by default (`SUBSTRATE_LOOP_REPLAY`). */
@@ -1239,6 +1246,8 @@ subgraphLibrary: boolean;
 	extraPlanes: ExtraPlaneSettings;
 	/** `SUBSTRATE_SUPERSET=on` (v1.19 phase 133): the read-only Superset twin, or null while off. */
 	superset: SupersetSettings | null;
+	/** The SpacetimeDB live board mirror (ADR 0030); null while `SUBSTRATE_SPACETIME` is off. */
+	spacetime: SpacetimeSettings | null;
 	/** The hosted read copies (v1.19 phase 131): the index copy and the warehouse twin. Both off by default. */
 	cloudPlanes: CloudPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
@@ -1788,6 +1797,11 @@ export function loadRagMachineSettings(env: Record<string, string | undefined> =
 	};
 }
 
+function bankTopologyMode(value: string | undefined): BankTopologyMode {
+	const mode = value?.trim().toLowerCase();
+	return mode === "shadow" || mode === "enforce" ? mode : "off";
+}
+
 /** XFD-76 boot gate: `loadConfig` already refuses `enforce` without a recorded row; this re-checks a hand-built config at boot (index.ts) and wraps the refusal as a {@link ConfigError}. */
 export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallGreptimeMode" | "recallGreptimeEvidence">, env: Record<string, string | undefined> = process.env): void {
 	try {
@@ -1936,6 +1950,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		bankTopology: bankTopologyMode(env.HINDSIGHT_BANK_TOPOLOGY),
 		// phase-F37:begin
 		phaseRetrieval: (env.SUBSTRATE_PHASE_RETRIEVAL?.trim().toLowerCase() ?? "") === "on",
 		// phase-F37:end
@@ -1998,6 +2013,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J5:end
 		// phase-J6:begin
 		diffRisk: diffRiskFromEnv(env.SUBSTRATE_DIFF_RISK),
+		insights: insightsFromEnv(env.SUBSTRATE_INSIGHTS),
 		// phase-J6:end
 		// phase-J3:begin
 		loopReplay: loopReplayFromEnv(env.SUBSTRATE_LOOP_REPLAY),
@@ -2117,6 +2133,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		fabricDataplane: loadFabricDataplaneSettings(env),
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
 		superset: loadSupersetSettingsForBoot(env),
+		spacetime: loadSpacetimeSettingsForBoot(env),
 		cloudPlanes: loadCloudPlaneSettingsForBoot(env, dbEndpoints.cloudSuffixes),
 		recallEnhance: loadRecallEnhanceSettingsForBoot(env),
 		cognition: loadCognitionSettingsForBoot(env),
@@ -2598,6 +2615,15 @@ function loadGpcSettingsForBoot(env: Record<string, string | undefined>): GpcSet
 function loadExtraPlaneSettingsForBoot(env: Record<string, string | undefined>): ExtraPlaneSettings {
 	try {
 		return loadExtraPlaneSettings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+function loadSpacetimeSettingsForBoot(env: Record<string, string | undefined>): SpacetimeSettings | null {
+	try {
+		return loadSpacetimeSettings(env);
 	} catch (cause) {
 		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
 		throw cause;

@@ -12,6 +12,10 @@ import { BRIEF_PROFILES, BRIEF_STATES } from "@substrate/observability";
 import { CORPUS_PROTOCOL } from "@substrate/corpus";
 import { FEEDBACK_VERDICTS } from "./corpus/reflect-store.ts";
 import { z } from "zod";
+// insights:begin
+import { listInsights } from "./insights/registry.ts";
+import { runHostInsight } from "./insights/serve.ts";
+// insights:end
 import { BRIEF_SOURCES, chainBriefTrace } from "./brief.ts";
 import { CheckpointVerifyError } from "./checkpoint-verify.ts";
 import { parseBriefProfile } from "./brief-profile.ts";
@@ -50,6 +54,7 @@ import { SESSION_ID_RE } from "./planning/presence.ts";
 // phase-F11:end
 import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ActionsQueueError } from "./loop-actions-queue.ts";
 import { ConformanceError } from "./loop-conformance.ts";
+import { BANK_EDGE_KINDS, MAX_BANK_NAME } from "./memory-banks.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { ragRetryDelay } from "./rag-retry.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
@@ -1048,6 +1053,51 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				if (cause instanceof InvalidSearchError) return refusal(cause.message);
 				throw cause;
 			}
+		},
+	);
+
+	server.registerTool(
+		"memory_bank_link",
+		{
+			title: "Link two memory banks",
+			description:
+				"Record a directed edge between memory banks (sub-<surface>, sub-repo-<owner>--<name>, sub-topic-<slug>): under " +
+				"HINDSIGHT_BANK_TOPOLOGY=enforce a recall that reads `from_bank` also reads `to_bank`, one hop, when `to_bank` lists the caller " +
+				"as a reader. Only the owner of `from_bank` may link from it, and only a bank's owner sets its readers; only an operator registers " +
+				"a repo or topic bank, and a bank has at most 32 links out. Needs a memory write " +
+				"grant; refused `bank-topology-disabled` while the flag is off. A refusal writes nothing.",
+			inputSchema: {
+				from_bank: z.string().max(MAX_BANK_NAME),
+				to_bank: z.string().max(MAX_BANK_NAME),
+				kind: z.enum(BANK_EDGE_KINDS),
+				weight: z.number().min(0).max(1).optional().describe("ranks neighbours when more than 4 qualify; default 1"),
+				evidence_ref: z.string().optional().describe("an event id, commit or URL that supports the edge"),
+				mission: z.string().optional().describe("what `to_bank` is for"),
+				from_readers: z.array(z.string()).optional().describe("surfaces (or *) that may read `from_bank` over an edge; default: its owner"),
+				to_readers: z.array(z.string()).optional().describe("surfaces (or *) that may read `to_bank` over an edge; default: its owner"),
+			},
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.memoryBankLink(callerSurface, isOperator, args);
+			return reply.ok ? json(reply) : { ...json(reply), isError: true };
+		}, // `memory_bank_list` below is a read, yet asks for the same write grant: see its annotation.
+	);
+
+	server.registerTool(
+		"memory_bank_list",
+		{
+			title: "List memory banks and their links",
+			description:
+				"The registered banks you own or may read, and the edges among them (an operator sees all). Under " +
+				"HINDSIGHT_BANK_TOPOLOGY=shadow the reply also counts what enforce would have added to recalls. Needs a memory write grant.",
+			inputSchema: {},
+			// A read, gated on the grant linking needs: every known non-guest surface holds it by default, and guests cannot enumerate banks.
+			annotations: { readOnlyHint: true },
+		},
+		async () => {
+			const reply = await substrate.memoryBankList(callerSurface, isOperator);
+			return reply.ok ? json(reply) : { ...json(reply), isError: true };
 		},
 	);
 
@@ -5709,6 +5759,37 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 	);
 
+	// The admission, audit and metric tables name both tools whatever the flag says: an unregistered tool reaches no handler.
+	// insights:begin
+	// Two tools for every insight (docs/insights.md): the catalogue and one runner, never a tool per insight. Off: neither is registered.
+	if (substrate.config.insights) {
+		server.registerTool(
+			"insight_list",
+			{
+				title: "List the insights",
+				description: "The crossover insights over substrate data (loops, gates, coordination, memory, skills): id, title, the sources each joins, the authority it needs and whether you hold it. Run one with insight_run.",
+				inputSchema: {},
+				annotations: { readOnlyHint: true },
+			},
+			async () => json({ ok: true, insights: listInsights(liveCaller) }),
+		);
+		server.registerTool(
+			"insight_run",
+			{
+				title: "Run one insight",
+				description: "Runs an insight by id: a bounded table with a summary. `state` is ok, partial (a source was missing or cut; `reason` names it) or unavailable. `args` may carry repo (owner/name), limit (1-50), scope (court cases), ref, graph_id or pr_url (verdict trail).",
+				inputSchema: { id: z.string().max(100), args: z.record(z.string(), z.unknown()).optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async ({ id, args }) => {
+				const answer = await runHostInsight(substrate, liveCaller, id, args ?? {});
+				return answer.ok ? json(answer) : { ...json(answer), isError: true };
+			},
+		);
+	}
+	// insights:end
+
+	// Keep this call last: it removes every tool a guest may not use, so whatever is registered above is covered.
 	if (isGuestSurface(callerSurface)) confineGuestTools(server, substrate, substrate.config.guests, callerSurface);
 	return server;
 }
