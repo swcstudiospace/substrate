@@ -101,9 +101,10 @@ class LifecycleTest(unittest.TestCase):
 class _FakeBroker:
     """The JetStream calls the store makes, over an in-memory stream holding one message per subject."""
 
-    def __init__(self):
-        self.messages = {}  # subject -> (seq, data)
+    def __init__(self, per_subject=True):
+        self.messages = []  # (seq, subject, data)
         self.seq = 0
+        self.per_subject = per_subject  # max_msgs_per_subject=1
 
     def request(self, subject, payload):
         if subject.startswith("$JS.API.STREAM.CREATE."):
@@ -111,17 +112,19 @@ class _FakeBroker:
         if subject.startswith("$JS.API.STREAM.INFO."):
             return json.dumps({"state": {"last_seq": self.seq}}).encode()
         if subject.startswith("$JS.API.STREAM.PURGE."):
-            self.messages.pop(json.loads(payload)["filter"], None)
+            self.messages = [m for m in self.messages if m[1] != json.loads(payload)["filter"]]
             return b"{}"
         if subject.startswith("$JS.API.STREAM.MSG.GET."):
             start = json.loads(payload)["seq"]
-            found = sorted((seq, name, data) for name, (seq, data) in self.messages.items() if seq >= start)
+            found = sorted(m for m in self.messages if m[0] >= start)
             if not found:
                 return json.dumps({"error": {"err_code": 10037, "description": "no message found"}}).encode()
             seq, name, data = found[0]
             return json.dumps({"message": {"seq": seq, "subject": name, "data": base64.b64encode(data).decode()}}).encode()
         self.seq += 1
-        self.messages[subject] = (self.seq, payload)
+        if self.per_subject:
+            self.messages = [m for m in self.messages if m[1] != subject]
+        self.messages.append((self.seq, subject, payload))
         return json.dumps({"stream": bridge_store.STREAM, "seq": self.seq}).encode()
 
 
@@ -133,17 +136,32 @@ class SealedStoreTest(unittest.TestCase):
     def test_records_are_unreadable_on_the_broker_and_only_the_bridge_can_add_one(self):
         record = {"v": 1, "state": "pending", "key": "k", "arguments": {"prompt": "a private prompt"}, "at": time.time()}
         self.store.put("k", record)
-        ((seq, blob),) = self.broker.messages.values()
+        ((seq, subject, blob),) = self.broker.messages
         self.assertNotIn(b"private prompt", blob)
         self.assertEqual(self.store.load(), [record])
         # A plain forged record, a tampered one and a copy on another subject are all ignored.
-        self.broker.messages["session.dispatch.forged"] = (seq + 1, json.dumps(record).encode())
-        self.broker.messages["session.dispatch.tampered"] = (seq + 2, blob[:-1] + bytes([blob[-1] ^ 1]))
-        self.broker.messages["session.dispatch.moved"] = (seq + 3, blob)
-        self.broker.seq = seq + 3
+        # So is one that moves subject bytes into the nonce, which leaves the tag valid.
+        cut = len(bridge_store.SUBJECT_PREFIX) + 1
+        tail = subject[cut:].encode() + blob[1:17]
+        shifted = blob[:1] + tail[:16] + blob[17:49] + tail[16:] + blob[49:]
+        other = bridge_store.subject_for("other")
+        self.broker.messages += [
+            (seq + 1, other, json.dumps(record).encode()),
+            (seq + 2, bridge_store.subject_for("tampered"), blob[:-1] + bytes([blob[-1] ^ 1])),
+            (seq + 3, bridge_store.subject_for("moved"), blob),
+            (seq + 4, subject[:cut], shifted),
+        ]
+        self.broker.seq = seq + 4
         self.assertEqual(self.store.load(), [record])
-        self.assertEqual(list(self.broker.messages), [bridge_store.subject_for("k")])
+        self.assertEqual([m[1] for m in self.broker.messages], [subject])
         self.assertEqual(bridge_store.DispatchStore(self.broker, "another-token").load(), [])
+
+    def test_only_the_latest_record_of_a_dispatch_is_restored(self):
+        # A stream created elsewhere without the per-subject limit keeps superseded records too.
+        store = bridge_store.DispatchStore(_FakeBroker(per_subject=False), "bridge-token")
+        for state in ("pending", "accepted"):
+            store.put("k", {"v": 1, "state": state, "key": "k", "at": time.time()})
+        self.assertEqual([r["state"] for r in store.load()], ["accepted"])
 
     def test_a_record_older_than_the_stream_keeps_is_ignored(self):
         self.store.put("old", {"v": 1, "state": "pending", "key": "old", "at": time.time() - bridge_store.MAX_AGE_S - 1})

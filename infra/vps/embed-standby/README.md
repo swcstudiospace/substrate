@@ -96,7 +96,7 @@ Both are off unless set, and need `bridge_lifecycle.py` and `bridge_store.py` ne
 
 After a restart, accepted dispatches reattach when Muse reconnects, unclaimed kanbanos handoffs are offered again, and dispatches Muse never accepted are sent again with the same `idempotency_key`, which Muse deduplicates. The caller that sent it is gone by then, so a reply arriving after a restart is not delivered; the outcome is still recorded.
 
-The stream keeps one record per dispatch, at most 24 hours, and drops the prompt once Muse accepts (or a driver claims a kanbanos handoff). Records are sealed with keys derived from the bridge token (encrypted and authenticated), so the broker token alone can neither read a queued prompt nor add a dispatch the bridge would send. The queue therefore needs `LINK_TOKEN_FILE` or `BEARER_TOKEN_FILE`, and rotating that token discards what is queued. A broker or Substrate that does not answer never refuses a dispatch.
+The stream keeps one record per dispatch, at most 24 hours, and drops the prompt once Muse accepts (or a driver claims a kanbanos handoff). Records are sealed with keys derived from the bridge token (encrypted and authenticated), so the broker token alone can neither read a queued prompt nor add a dispatch the bridge would send. The queue therefore needs `LINK_TOKEN_FILE` or `BEARER_TOKEN_FILE`, and rotating that token discards what is queued. A broker or Substrate that does not answer never refuses a dispatch. Sealing does not make the broker trusted: a broker outage when a dispatch ends, or anyone who can write to the broker, can bring a finished dispatch back once after a restart (Muse deduplicates it; a kanbanos driver may see it again).
 
 ## Parity and swap drill
 

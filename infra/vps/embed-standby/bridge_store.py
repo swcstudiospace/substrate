@@ -130,6 +130,8 @@ class DispatchStore:
 
     def _open(self, subject: str, blob: bytes) -> dict | None:
         """The record, when this bridge sealed it for this subject; None otherwise."""
+        if len(subject) != len(SUBJECT_PREFIX) + 64:  # the tag covers subject then nonce: the split must be fixed
+            return None
         version, nonce, tag, body = blob[:1], blob[1:17], blob[17:49], blob[49:]
         expected = hmac.digest(self._authenticate, subject.encode() + nonce + body, "sha256")
         if version != _SEALED_V1 or not hmac.compare_digest(tag, expected):
@@ -177,7 +179,7 @@ class DispatchStore:
         """
         self.ensure_stream()
         last = self._api(f"STREAM.INFO.{STREAM}", None)["state"]["last_seq"]
-        records: list[dict] = []
+        records: dict[str, dict] = {}  # by subject: the latest wins, whatever the stream retains
         ignored = 0
         seq = 1
         for _ in range(_LOAD_LIMIT):
@@ -195,7 +197,8 @@ class DispatchStore:
                 ignored += 1
                 self._api(f"STREAM.PURGE.{STREAM}", {"filter": message["subject"]})
             elif record.get("at", 0) > time.time() - MAX_AGE_S:
-                records.append(record)
+                records.pop(message["subject"], None)
+                records[message["subject"]] = record
         if ignored:
             print(f"session provider: removed {ignored} dispatch records that did not verify", flush=True)
-        return records
+        return list(records.values())
