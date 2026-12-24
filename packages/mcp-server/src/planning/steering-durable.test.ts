@@ -44,6 +44,8 @@ import type { SessionStateOutcome } from "./steering-delivery.ts";
 import { loadConfig } from "../config.ts";
 import { auditToolCalls, createObservability } from "../observe.ts";
 import { Substrate } from "../service.ts";
+// [F-2] mirror steering-wiring.test.ts: the default audit sink is built over the IndexStore SQL handle.
+import { IndexStore } from "../index-store.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./live-session.test-support.ts";
 import { STEERING_ACKNOWLEDGED_HISTORY_LIMIT } from "./steering-rest.ts";
 import type { LiveSessionAuditPort } from "./steering-tools.ts";
@@ -1411,5 +1413,27 @@ describe("keyed replay and delivery sequence across a restart", () => {
 		sql.failInsert = null;
 		expect((await processOver(sql, clock).inbox.enqueue(directive({ id: "d-2" }), keyedFor(KEY))).ok).toBe(true);
 		expect(queuedIds(sql)).toEqual(["d-2"]);
+	});
+});
+
+/** [F-2] Mirrors `indexOverFakeConnection` in steering-wiring.test.ts, plus an inserted row for the audit insert. */
+function idempotentAppendSql(): { store: IndexStore; statements: string[] } {
+	const statements: string[] = [];
+	const store = new IndexStore("postgres://u@localhost/x");
+	const internals: { sql: unknown } = store as unknown as { sql: unknown };
+	const fakeSql = (((strings: TemplateStringsArray) => {
+		statements.push(strings.join("?"));
+		return Promise.resolve([{ id: 1 }]);
+	}) as unknown) as { begin: (callback: (tx: never) => Promise<unknown>) => Promise<unknown> };
+	fakeSql.begin = async (callback) => callback(fakeSql as never);
+	internals.sql = fakeSql;
+	return { store, statements };
+}
+
+describe("the default audit sink over a swapped SQL handle", () => {
+	test("default audit sink appends through the new SQL handle", async () => {
+		const { store, statements } = idempotentAppendSql();
+		await store.steeringAudit().append({ event: "acknowledged", atMs: T0, directiveId: "d-1", targetSessionId: WORKER, outcome: "declined", confirmed: false, reason: "timeout" });
+		expect(statements.some((statement) => statement.includes("insert into planning_steering_audit"))).toBe(true);
 	});
 });

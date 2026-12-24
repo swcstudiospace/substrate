@@ -1,10 +1,10 @@
 {
-  "briefHash": "80ae2536c63949576170f0eeff3da57c5243a3758def420d15d227a68f27ecc0",
+  "briefHash": "17072bfdde3f255a768c2d98942a6654221efedfef47d936aa483f4bb724d3b8",
   "verdict": {
-    "briefHash": "80ae2536c63949576170f0eeff3da57c5243a3758def420d15d227a68f27ecc0",
+    "briefHash": "17072bfdde3f255a768c2d98942a6654221efedfef47d936aa483f4bb724d3b8",
     "repo": "swcstudiospace/substrate",
     "pr": 532,
-    "headSha": "ff8a6c5ab06a38ca3746aece4fc4c7893f737357",
+    "headSha": "6f32889a0687707b036edc36cbb63cb5a5db2e0c",
     "round": 2,
     "score": {
       "score": 4,
@@ -27,7 +27,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "1 parts across 6 files"
+        "detail": "2 parts across 7 files"
       },
       {
         "stage": "ember",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1798154717926,
-    "signature": "b9f6c0580e05f1b46253477792f5ec47525a805afc9a99fcab15d5468f6da0d7"
+    "synthesisAt": 1798155072766,
+    "signature": "d132e2cd6ed32f6425142f71b3b006bb6b40457c093408194c7c9cc56c01c2d8"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 4,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,23 +205,20 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering-durable.test.ts|test-quality|Test fakes in anda-steering.service.test.ts, memory-push.service.test.ts, steering-wiring.test.ts, steering-durable.test",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|Bun adapter uses sql.begin() transaction, but existing callers/tests may pass a SQL object without begin (e.g. single-co",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|Event insert uses ON CONFLICT (event_id) DO NOTHING then checks returning length !==1 to throw collision. Under concurre",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|orderedEventOf throws RangeError for invalid deliverySequence, but writeAuditRow's try/catch only wraps insertAbsent/sav",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|seq sentinel -1 for null is stored in a NOT NULL seq column shared with other writers of ordered_event_log; consumers ex"
+      "packages/mcp-server/src/planning/steering-durable.test.ts|test-quality|The idempotentAppendSql helper swaps store.sql with a bare async function that has no begin(), but bunSteeringAuditSql n",
+      "packages/mcp-server/src/planning/steering-store.ts|security|A forged/legacy row in the shared ordered_event_log bearing the deterministic eventId for a victim (directiveId, transit"
     ]
   },
   "perLens": [
@@ -262,7 +259,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-532-ff8a6c5ab06a",
+    "runId": "ci-swcstudiospace/substrate-532-6f32889a0687",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
