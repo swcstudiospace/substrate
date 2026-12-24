@@ -26,7 +26,8 @@
  *   substrate spool status|flush             the collector event spool (docs/collectors.md, "Event spool")
  *   substrate session checkpoint|checkpoints|rollback|recover|sync   session checkpoints and rollback
  *       (exit 0 done, 1 failed, 2 usage, 3 refused, 4 files restored but the ledger commit is pending)
- *   substrate steer open|heartbeat|close|sessions|status|queue|ack|list|listen|context   Live Steering from a terminal (docs/live-steering.md)
+ *   substrate steer open|heartbeat|close|sessions|status|queue|ack|message|receipts|mark-read|list|listen|context
+ *                                                                        Live Steering from a terminal (docs/live-steering.md)
  *       (exit 0 done, 1 failed, 2 usage, 3 refused by the server: not an operator, rate limited, bad token)
  *   substrate corpus scan|plan|ingest|reflect|status|sync|watch|reconcile|hook|hint   the documentation corpus of every repository (docs/corpus.md, docs/corpus-watch.md, docs/corpus-reflect.md)
  *       (exit 0 done, 1 failed, 2 usage; ingest, reflect, sync and reconcile are dry runs until --execute; status --gaps lists unanswered queries)
