@@ -509,6 +509,7 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 				// commit again: the record stays (a bounded number of times) instead of being treated as delivered.
 				const retries = item.plane_retries === undefined ? 0 : item.plane_retries + 1;
 				const held = retries >= MAX_PLANE_RETRIES ? `plane-pending-exhausted: Hindsight deletes still pending after ${MAX_PLANE_RETRIES} retries` : undefined;
+				let persisted = true;
 				try {
 					// The digest the server accepted is kept, so an offline rollback (queued with a null digest) re-sends the very commit it recorded.
 					writePending(dir, {
@@ -519,14 +520,17 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 						...(held === undefined ? {} : { held }),
 					});
 				} catch {
+					persisted = false;
 					if (heldOriginal !== undefined) {
 						outcome.held.push({ id: item.id, reason: heldOriginal.held as string });
 						outcome.warnings.push(`plane-pending bookkeeping for rollback ${item.id} could not be persisted; the record remains held`);
 						continue;
 					}
 					// Bookkeeping only: the record is intact and the next sync sends the commit again.
+					// A fresh hold that could not be persisted must not be reported as held below.
+					outcome.warnings.push(`plane-pending bookkeeping for rollback ${item.id} could not be persisted; the record is not held and will be sent again`);
 				}
-				if (held !== undefined) {
+				if (held !== undefined && persisted) {
 					outcome.held.push({ id: item.id, reason: held });
 					outcome.warnings.push(
 						`plane-pending-exhausted: rollback ${item.id} is recorded (event ${eventId}) but the server still reports its Hindsight deletes pending after ${MAX_PLANE_RETRIES} retries; the pending record is held and a normal sync no longer sends it: check the Hindsight plane, then run \`substrate session sync --resume-held\``,
