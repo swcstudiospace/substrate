@@ -209,19 +209,6 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 		if (from > size) from = 0;
 		if (from === size) continue;
 
-		// Stale/char-based/rotated offsets may land mid-line or mid-character: drop to the next newline.
-		if (from > 0) {
-			let prev: Buffer;
-			try { prev = readTail(log.path, from - 1, 1); } catch { continue; }
-			if (prev.length === 1 && prev[0] !== 10) {
-				const rest = (() => { try { return readTail(log.path, from, size - from); } catch { return null; } })();
-				if (rest === null) continue;
-				const nl = rest.indexOf(10);
-				if (nl === -1) continue;
-				from += nl + 1;
-				if (from >= size) { offsets[log.path] = from; continue; }
-			}
-		}
 		let tail: Buffer;
 		try {
 			tail = readTail(log.path, from, size - from);

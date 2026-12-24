@@ -89,8 +89,6 @@ export type TaskRecord = {
 	phase_history?: PhaseTransitionRecord[];
 	/** Boot resumes stop when `resumes` reaches this; absent reads as MAX_BOOT_RESUMES. */
 	resume_ceiling?: number;
-	/** The substrate MCP URL seeded at open; absent on pre-key records (bare /mcp). */
-	substrate_mcp_url?: string;
 };
 
 /** Continuations a host restart may send one turn before the task is held. */
@@ -105,9 +103,9 @@ export function holdReason(record: Pick<TaskRecord, "phase_history">): string | 
 /** Apply one event to the task's kernel phase node; false (nothing changes) when the machine refuses it. */
 function transition(record: TaskRecord, event: PhaseEvent): boolean {
 	const node = createPhaseNode({ nodeId: record.node_id, title: record.identifier, owner: "substrate-host" });
-	if (!node.send({ type: "ACTIVATE", at: record.opened_at })) return false;
+	node.send({ type: "ACTIVATE", at: record.opened_at });
 	const held = holdReason(record);
-	if (held !== null && !node.send({ type: "HOLD", at: event.at, reason: held })) return false;
+	if (held !== null) node.send({ type: "HOLD", at: event.at, reason: held });
 	const next = node.send(event);
 	if (!next) return false;
 	record.phase_history = [...(record.phase_history ?? []), next];
@@ -894,7 +892,6 @@ export class TaskService {
 				sync_by: null,
 				approvals_allowed: 0,
 				approvals_denied: 0,
-				substrate_mcp_url: this.deps.substrateMcpUrl ?? SUBSTRATE_PROXY_URL,
 			};
 			this.deps.store.save(record);
 
@@ -1019,10 +1016,6 @@ export class TaskService {
 				await this.hold(gid, nid, `the turn was still in flight after ${interrupted.resumes} resumes`);
 				continue;
 			}
-			if (this.staleMcpUrl(interrupted)) {
-				await this.hold(gid, nid, "the session was opened before the substrate proxy key; drain and reopen it");
-				continue;
-			}
 			let handle: VmHandle;
 			try {
 				handle = this.deps.vmFor(gid);
@@ -1068,27 +1061,14 @@ export class TaskService {
 
 	/** Hold a task with its reason and release its lease; the record and the session are kept. */
 	private async hold(graphId: string, nodeId: string, reason: string): Promise<void> {
-		let held = false;
 		this.update(graphId, nodeId, (r) => {
 			if (!transition(r, { type: "HOLD", at: this.now().toISOString(), reason })) return;
-			held = true;
 			r.turn_in_flight = false;
 			r.last_error = `held: ${reason}`;
 			r.exit_code = 1;
 		});
-		if (!held) {
-			this.log(`[substrate-host] task ${graphId}/${nodeId} could not be held (phase transition refused): ${reason}`);
-			return;
-		}
 		await this.releaseOnce(graphId, nodeId);
 		this.log(`[substrate-host] task held ${graphId}/${nodeId}: ${reason}`);
-	}
-
-	/** The MCP URL a resumed session would still carry; pre-key records mismatch a keyed URL. */
-	private staleMcpUrl(record: TaskRecord): boolean {
-		const current = this.deps.substrateMcpUrl ?? SUBSTRATE_PROXY_URL;
-		if (record.substrate_mcp_url !== undefined) return record.substrate_mcp_url !== current;
-		return current !== SUBSTRATE_PROXY_URL;
 	}
 
 	/**
@@ -1099,10 +1079,9 @@ export class TaskService {
 		const key = `${graphId}/${nodeId}`;
 		const record = this.deps.store.get(graphId, nodeId);
 		if (!record) return { status: 404, body: { error: `no task ${key}` } };
-		if (holdReason(record) === null || record.last_stop_reason === "killed" || record.turn_in_flight || record.exit_code === 0 || (record.exit_code !== null && record.last_stop_reason !== null)) {
+		if (holdReason(record) === null || record.last_stop_reason === "killed") {
 			return { status: 409, body: { error: `task ${key} is not held` } };
 		}
-		if (this.staleMcpUrl(record)) return { status: 409, body: { error: `task ${key} was opened before the substrate proxy key; drain and reopen it` } };
 		if (this.resuming.has(key)) return { status: 409, body: { error: `task ${key} is already resuming` } };
 		this.resuming.add(key);
 		try {
@@ -1117,10 +1096,8 @@ export class TaskService {
 					.catch((cause: unknown) => this.log(`[substrate-host] release ${key} failed: ${String(cause)}`));
 				return { status: 409, body: { error: `task ${key} was not resumed` } };
 			}
-			let applied = false;
 			const resumed = this.update(graphId, nodeId, (r) => {
 				if (!transition(r, { type: "RESUME", at: this.now().toISOString() })) return;
-				applied = true;
 				r.resumes += 1;
 				r.resume_ceiling = r.resumes + MAX_BOOT_RESUMES;
 				r.prompt_count += 1;
@@ -1132,14 +1109,10 @@ export class TaskService {
 				r.last_error = null;
 				r.last_stop_reason = null;
 			});
-			if (!resumed || !applied) {
-				await this.deps.substrate.graphRelease(graphId, nodeId, HOST_SURFACE, record.session_id).catch((c: unknown) => this.log(`[substrate-host] release ${key} failed: ${String(c)}`));
-				return { status: resumed ? 409 : 404, body: { error: resumed ? `task ${key} was not resumed` : `no task ${key}` } };
-			}
+			if (!resumed) return { status: 404, body: { error: `no task ${key}` } };
 			this.startPrompt(handle, resumed, RESUME_TEXT, `${graphId}:${nodeId}:resume:${resumed.resumes}`);
 			this.log(`[substrate-host] resumed held task ${key}`);
-			try { return { status: 202, body: await this.statusOf(resumed) }; }
-			catch { return { status: 202, body: { ...resumed, state: "running", latest_sequence: null, history_events: null } }; }
+			return { status: 202, body: await this.statusOf(resumed) };
 		} catch (cause) {
 			this.log(`[substrate-host] resume ${key} failed: ${String(cause)}`);
 			return { status: 502, body: { error: String(cause) } };
