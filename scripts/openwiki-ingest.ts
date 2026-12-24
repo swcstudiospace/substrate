@@ -15,10 +15,18 @@ import { dirname, join } from "node:path";
 import { redact } from "../packages/mcp-server/src/redact.ts";
 
 const MAX_FILE_BYTES = 1_048_576;
+/** Blob bytes one `git cat-file --batch` may return; it is buffered whole. */
+const BATCH_BYTES = 32 * MAX_FILE_BYTES;
 const HTTP_TIMEOUT_MS = 60_000;
 const GIT_TIMEOUT_MS = 300_000;
 const POLL_MS = 30_000;
-const SECRET_NAME = /^(?:.*\.env|.*\.(?:pem|key|p12|pfx|jks|asc|gpg)|id_(?:rsa|ed25519|ecdsa).*|.*(?:credentials|keypair).*\.json|secrets?\.(?:json|ya?ml|toml))$/i;
+/** Env, key, certificate and keystore files, excluded by name alone. */
+const KEY_FILE = /\.(?:env|pem|key|p8|p12|pfx|p7b|p7c|crt|cer|der|jks|keystore|ppk|ovpn|kdbx|asc|gpg)$|^id_(?:rsa|dsa|ed25519|ecdsa)|^(?:kubeconfig|htpasswd)$/i;
+/** Data, config and extensionless files: where a secret is stored rather than handled or described. */
+const DATA_FILE = /^[^.]+$|\.(?:json|jsonc|ya?ml|toml|txt|ini|cfg|conf|properties|xml|csv|tsv)$/i;
+const SECRET_WORD = /credential|secret|keypair|private[-_]?key|service[-_]?account|(?<![a-z])(?:tokens?|auth|passwords?)(?![a-z])/i;
+const SECRET_DIR = /^(?:secrets?|credentials)$/i;
+const LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\])$/;
 
 /**
  * Where a tracked file is staged, or null when it must not leave the mirror.
@@ -29,7 +37,9 @@ export function stagedPath(path: string): string | null {
 	const segments = path.split("/");
 	if (segments[0] === ".planning") segments[0] = "planning-docs";
 	if (segments.some((segment) => segment === "node_modules" || segment.startsWith("."))) return null;
-	if (SECRET_NAME.test(segments.at(-1) ?? "")) return null;
+	const name = segments.at(-1) ?? "";
+	if (KEY_FILE.test(name)) return null;
+	if (DATA_FILE.test(name) && (SECRET_WORD.test(name) || segments.slice(0, -1).some((segment) => SECRET_DIR.test(segment)))) return null;
 	return segments.join("/");
 }
 
@@ -73,6 +83,15 @@ function required(value: string | undefined, name: string): string {
 	return trimmed;
 }
 
+/** The login and its bearer token cross this URL, so plain http is accepted only on this host. */
+function secureUrl(value: string): string {
+	const { protocol, hostname } = new URL(value);
+	if (protocol !== "https:" && !(protocol === "http:" && LOOPBACK.test(hostname))) {
+		throw new Error("SUBSTRATE_OPENWIKI_URL must be https, or http on loopback (docs/openwiki.md)");
+	}
+	return value.replace(/\/+$/, "");
+}
+
 function loadConfig(env: NodeJS.ProcessEnv, dryRun: boolean): Config {
 	const slug = env.SUBSTRATE_OPENWIKI_REPO?.trim() || "swcstudiospace/agent-substrate";
 	const [owner, name, ...rest] = slug.split("/");
@@ -82,7 +101,7 @@ function loadConfig(env: NodeJS.ProcessEnv, dryRun: boolean): Config {
 	// A dry run never talks to the server, so it needs no address or login.
 	const server = (value: string | undefined, key: string): string => (dryRun ? "" : required(value, key));
 	return {
-		url: server(env.SUBSTRATE_OPENWIKI_URL, "SUBSTRATE_OPENWIKI_URL").replace(/\/+$/, ""),
+		url: dryRun ? "" : secureUrl(required(env.SUBSTRATE_OPENWIKI_URL, "SUBSTRATE_OPENWIKI_URL")),
 		email: server(env.SUBSTRATE_OPENWIKI_EMAIL, "SUBSTRATE_OPENWIKI_EMAIL"),
 		password: server(env.SUBSTRATE_OPENWIKI_PASSWORD, "SUBSTRATE_OPENWIKI_PASSWORD"),
 		owner,
@@ -115,21 +134,55 @@ function syncMirror(config: Config): { mirror: string; head: string } {
 		// History may hold what HEAD no longer does, and the state dir is readable by the server.
 		chmodSync(mirror, 0o700);
 	}
-	git(["-C", mirror, "fetch", "--quiet", "--no-tags", config.repoUrl, "+refs/heads/main:refs/heads/main"]);
+	// `--`: a configured URL that starts with a dash must not be read as a git option.
+	git(["-C", mirror, "fetch", "--quiet", "--no-tags", "--", config.repoUrl, "+refs/heads/main:refs/heads/main"]);
 	return { mirror, head: git(["-C", mirror, "rev-parse", "refs/heads/main"]).toString().trim() };
 }
 
-/** The stageable regular files of a commit. Symlinks and submodules are dropped. */
-function listFiles(mirror: string, sha: string): { oid: string; path: string }[] {
-	const files: { oid: string; path: string }[] = [];
-	for (const entry of git(["-C", mirror, "ls-tree", "-r", "-z", "--full-tree", sha]).toString().split("\0")) {
+interface Blob {
+	oid: string;
+	path: string;
+}
+
+/**
+ * What staging a commit writes: its regular files, less the excluded, oversized and binary ones.
+ * Symlinks and submodules are dropped. Sizes come from the tree, so an oversized blob is never read.
+ */
+function* stageable(mirror: string, sha: string): Generator<{ path: string; content: Buffer }> {
+	let batch: Blob[] = [];
+	let bytes = 0;
+	for (const entry of git(["-C", mirror, "ls-tree", "-r", "-l", "-z", "--full-tree", sha]).toString().split("\0")) {
 		const tab = entry.indexOf("\t");
-		if (!entry.startsWith("100") || tab < 0) continue;
+		if (tab < 0) continue;
+		const [mode, , oid, sizeText] = entry.slice(0, tab).split(/ +/);
+		const size = Number(sizeText);
+		if ((mode !== "100644" && mode !== "100755") || !oid || size > MAX_FILE_BYTES) continue;
 		const path = stagedPath(entry.slice(tab + 1));
-		const oid = entry.slice(0, tab).split(" ")[2];
-		if (path !== null && oid) files.push({ oid, path });
+		if (path === null) continue;
+		if (bytes + size > BATCH_BYTES) {
+			yield* readBlobs(mirror, batch);
+			batch = [];
+			bytes = 0;
+		}
+		batch.push({ oid, path });
+		bytes += size;
 	}
-	return files;
+	yield* readBlobs(mirror, batch);
+}
+
+function* readBlobs(mirror: string, files: Blob[]): Generator<{ path: string; content: Buffer }> {
+	if (files.length === 0) return;
+	const blobs = git(["-C", mirror, "cat-file", "--batch"], Buffer.from(files.map((file) => `${file.oid}\n`).join("")));
+	let offset = 0;
+	for (const file of files) {
+		const headerEnd = blobs.indexOf("\n", offset);
+		const size = Number(blobs.toString("utf8", offset, headerEnd).split(" ")[2]);
+		if (headerEnd < 0 || !Number.isInteger(size)) throw new Error(`git cat-file returned no blob for ${file.path}`);
+		const content = blobs.subarray(headerEnd + 1, headerEnd + 1 + size);
+		offset = headerEnd + size + 2;
+		// Binaries are not wiki material.
+		if (!content.includes(0)) yield { path: file.path, content };
+	}
 }
 
 /**
@@ -140,21 +193,11 @@ function stage(config: Config, mirror: string, sha: string): number {
 	const target = join(config.stateDir, "source");
 	mkdirSync(target, { recursive: true });
 	for (const child of readdirSync(target)) rmSync(join(target, child), { recursive: true, force: true });
-	const files = listFiles(mirror, sha);
-	const blobs = git(["-C", mirror, "cat-file", "--batch"], Buffer.from(files.map((file) => `${file.oid}\n`).join("")));
-	let offset = 0;
 	let written = 0;
-	for (const file of files) {
-		const headerEnd = blobs.indexOf("\n", offset);
-		const size = Number(blobs.toString("utf8", offset, headerEnd).split(" ")[2]);
-		if (headerEnd < 0 || !Number.isInteger(size)) throw new Error(`git cat-file returned no blob for ${file.path}`);
-		const content = blobs.subarray(headerEnd + 1, headerEnd + 1 + size);
-		offset = headerEnd + size + 2;
-		// Binaries and very large files are not wiki material.
-		if (size > MAX_FILE_BYTES || content.includes(0)) continue;
+	for (const file of stageable(mirror, sha)) {
 		const destination = join(target, file.path);
 		mkdirSync(dirname(destination), { recursive: true });
-		writeFileSync(destination, redact(content.toString("utf8")));
+		writeFileSync(destination, redact(file.content.toString("utf8")));
 		written += 1;
 	}
 	return written;
@@ -197,7 +240,7 @@ async function connect(config: Config, fetcher: NonNullable<Deps["fetch"]>) {
 	/** Register the staging directory, or regenerate the registration that already points at it. */
 	const generate = async (exists: boolean): Promise<void> => {
 		if (!exists) {
-			await call("/api/v1/repositories/submit-local", {
+			const created = await call("/api/v1/repositories/submit-local", {
 				orgName: config.owner,
 				repoName: config.name,
 				localPath: config.serverPath,
@@ -206,6 +249,11 @@ async function connect(config: Config, fetcher: NonNullable<Deps["fetch"]>) {
 				isPublic: false,
 				generateSkill: false,
 			});
+			// Acceptance is the created repository itself; anything else, whatever its status code, was refused.
+			if (typeof field(created, "id") !== "string") {
+				const reason = field(created, "errorMessage") ?? field(created, "message");
+				throw new Error(`OpenWiki refused the submission: ${redact(String(reason)).slice(0, 200)}`);
+			}
 			return;
 		}
 		const answer = await call("/api/v1/repositories/regenerate", { owner: config.owner, repo: config.name });
@@ -251,26 +299,19 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 	const config = loadConfig(env, options.dryRun === true);
 	const { mirror, head } = syncMirror(config);
 	if (options.dryRun) {
-		for (const file of listFiles(mirror, head)) log(file.path);
+		for (const file of stageable(mirror, head)) log(file.path);
 		log(`dry run: ${head} would be staged from the files above`);
 		return "dry-run";
 	}
 
 	const statePath = join(config.stateDir, "state.json");
 	let state = readState(statePath);
-	const alreadyDone = (): Outcome | undefined => {
-		if (force) return undefined;
-		if (state.sha === head) return "up-to-date";
-		if (state.failedSha === head) {
-			log(`generation of ${head} failed earlier; fix OpenWiki, then run with --force`);
-			return "failed";
-		}
-		return undefined;
+	const failedEarlier = (): boolean => {
+		if (force || state.failedSha !== head) return false;
+		log(`generation of ${head} failed earlier; fix OpenWiki, then run with --force`);
+		return true;
 	};
-	if (!state.pendingSha) {
-		const done = alreadyDone();
-		if (done) return done;
-	}
+	if (!state.pendingSha && failedEarlier()) return "failed";
 
 	const wiki = await connect(config, deps.fetch ?? fetch);
 	let repo = await wiki.find();
@@ -291,13 +332,14 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 		state = settle(state, repo);
 		writeState(statePath, state);
 		if (state.pendingSha) return "pending";
-		if (state.sha === head && !force) return "ingested";
-		const done = alreadyDone();
-		if (done) return done;
+		if (!force && state.sha === head && repo?.status === "Completed") return "ingested";
+		if (failedEarlier()) return "failed";
 	} else if (busy(repo)) {
 		log("OpenWiki is already generating this repository; the next run tries again");
 		return "busy";
 	}
+	// The watermark alone is not enough: OpenWiki may have lost the wiki since (deleted, reset, failed rebuild).
+	if (!force && state.sha === head && repo?.status === "Completed") return "up-to-date";
 
 	const staged = stage(config, mirror, head);
 	log(`staged ${staged} files of ${head}`);

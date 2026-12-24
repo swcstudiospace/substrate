@@ -25,8 +25,11 @@ OpenDeepWiki service vendored in the Ultrathink repository (`kb/`); deploying it
 
 ## What is ingested
 
-The tracked files of `main`. Not staged: `node_modules/`, `.env` and `*.env` files, key, certificate, credential and
-secret files, every hidden path, binaries and files over 1 MiB. Text also passes the Substrate redactor.
+The tracked regular files of `main`. Not staged: `node_modules/`, `.env` and `*.env` files, key, certificate and keystore
+files, every hidden path, symlinks, binaries and files over 1 MiB. Data and config files (JSON, YAML, TOML, text and the
+like, or no extension) are also left out when their name mentions a credential, secret, token, password, auth, key pair,
+private key or service account, or when they sit under a `secrets/` or `credentials/` directory. Source and Markdown about
+those subjects stay. Text also passes the Substrate redactor.
 
 OpenWiki's generator ignores dot-prefixed paths, so `.planning/` appears in the wiki as **`planning-docs/`**.
 
@@ -34,7 +37,8 @@ OpenWiki's generator ignores dot-prefixed paths, so `.planning/` appears in the 
 
 | Situation | Result |
 | --- | --- |
-| `main` is the commit already ingested | `up-to-date`, nothing else happens |
+| `main` is the commit already ingested and OpenWiki holds it Completed | `up-to-date`, nothing else happens |
+| `main` is the commit already ingested but the wiki is gone or Failed | regenerated |
 | New commit | files staged, OpenWiki (re)generates, the watermark advances when it reports Completed |
 | OpenWiki unreachable or refuses | exit 1, watermark unchanged, the next run retries |
 | Generation reports Failed | exit 1, watermark unchanged; that commit is not retried without `--force` |
@@ -49,7 +53,7 @@ the old pages while it rebuilds them.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SUBSTRATE_OPENWIKI` | off | `on` enables the script |
-| `SUBSTRATE_OPENWIKI_URL` | none | OpenWiki API base URL |
+| `SUBSTRATE_OPENWIKI_URL` | none | OpenWiki API base URL: `https`, or `http` on loopback only |
 | `SUBSTRATE_OPENWIKI_EMAIL` | none | account that owns the repository in OpenWiki |
 | `SUBSTRATE_OPENWIKI_PASSWORD` | none | its password |
 | `SUBSTRATE_OPENWIKI_REPO` | `swcstudiospace/agent-substrate` | `owner/name` in OpenWiki |

@@ -21,6 +21,17 @@ describe("exclusion rules", () => {
 			".github/workflows/ci.yml",
 			".planning/.env",
 			".planning/secrets.json",
+			"credentials.yaml",
+			"credentials.txt",
+			"token.json",
+			"auth.json",
+			"my-secrets.yaml",
+			"service-account.json",
+			"private-key.txt",
+			"secrets/prod.yaml",
+			"certs/server.crt",
+			"certs/AuthKey.p8",
+			"vpn/client.ovpn",
 		];
 		expect(excluded.filter((path) => stagedPath(path) !== null)).toEqual([]);
 	});
@@ -29,6 +40,8 @@ describe("exclusion rules", () => {
 		expect(stagedPath(".planning/phases/01/PLAN.md")).toBe("planning-docs/phases/01/PLAN.md");
 		expect(stagedPath("packages/core/src/credentials.ts")).toBe("packages/core/src/credentials.ts");
 		expect(stagedPath("docs/secrets.md")).toBe("docs/secrets.md");
+		expect(stagedPath("packages/cli/src/token.ts")).toBe("packages/cli/src/token.ts");
+		expect(stagedPath("packages/corpus/authority.json")).toBe("packages/corpus/authority.json");
 	});
 });
 
@@ -53,7 +66,7 @@ describe("watermark", () => {
 
 	/** An OpenWiki that accepts a generation and then reports `finish`. */
 	function fakeWiki(finish: "Completed" | "Failed" | "Processing" | "down") {
-		const wiki = { finish, status: undefined as string | undefined, generations: [] as string[] };
+		const wiki = { finish, status: undefined as string | undefined, generations: [] as string[], refuse: false };
 		const fetch = async (url: string): Promise<Response> => {
 			const { pathname } = new URL(url);
 			if (wiki.finish === "down") return new Response("unavailable", { status: 503 });
@@ -63,9 +76,10 @@ describe("watermark", () => {
 				if (wiki.status !== undefined) wiki.status = wiki.finish;
 				return Response.json({ items });
 			}
+			if (wiki.refuse) return Response.json({ success: false, errorMessage: "path not allowed" });
 			wiki.generations.push(pathname.split("/").at(-1) ?? "");
 			wiki.status = "Pending";
-			return Response.json({ success: true });
+			return Response.json({ success: true, id: "repo-1" });
 		};
 		return Object.assign(wiki, { deps: { fetch, sleep: async () => {} } });
 	}
@@ -77,7 +91,7 @@ describe("watermark", () => {
 		git("init", "-q", "-b", "main");
 		env = {
 			SUBSTRATE_OPENWIKI: "on",
-			SUBSTRATE_OPENWIKI_URL: "http://wiki.invalid",
+			SUBSTRATE_OPENWIKI_URL: "https://wiki.invalid",
 			SUBSTRATE_OPENWIKI_EMAIL: "bot@example.invalid",
 			SUBSTRATE_OPENWIKI_PASSWORD: "not-a-real-password",
 			SUBSTRATE_OPENWIKI_REPO: "o/r",
@@ -144,6 +158,45 @@ describe("watermark", () => {
 		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
 		expect(watermark()).toEqual({ sha: head });
 		expect(wiki.generations).toEqual(["submit-local"]);
+	});
+
+	test("regenerates an ingested head when OpenWiki no longer holds a completed wiki", async () => {
+		commit("a.md", "a\n");
+		const wiki = fakeWiki("Completed");
+		await ingest(env, {}, wiki.deps);
+
+		wiki.status = undefined;
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		wiki.status = "Failed";
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		expect(wiki.generations).toEqual(["submit-local", "submit-local", "regenerate"]);
+	});
+
+	test("a refused submission is reported and records no pending generation", async () => {
+		commit("a.md", "a\n");
+		const wiki = fakeWiki("Completed");
+		wiki.refuse = true;
+
+		await expect(ingest(env, {}, wiki.deps)).rejects.toThrow("path not allowed");
+		expect(existsSync(join(root, "state", "state.json"))).toBe(false);
+	});
+
+	test("a dry run lists only what staging would write", async () => {
+		commit("big.txt", "a".repeat(1_048_577));
+		commit("bin.dat", "a\0b");
+		commit("a.md", "a\n");
+		const lines: string[] = [];
+
+		expect(await ingest(env, { dryRun: true }, { log: (line) => lines.push(line) })).toBe("dry-run");
+		expect(lines.slice(0, -1)).toEqual(["a.md"]);
+	});
+
+	test("the login is never sent over plain http to another host", async () => {
+		commit("a.md", "a\n");
+		const wiki = fakeWiki("Completed");
+
+		await expect(ingest({ ...env, SUBSTRATE_OPENWIKI_URL: "http://wiki.invalid" }, {}, wiki.deps)).rejects.toThrow("https");
+		expect(await ingest({ ...env, SUBSTRATE_OPENWIKI_URL: "http://127.0.0.1:8080" }, {}, wiki.deps)).toBe("ingested");
 	});
 
 	test("does nothing while the flag is unset", async () => {

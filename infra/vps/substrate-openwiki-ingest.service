@@ -7,7 +7,7 @@ ConditionPathExists=/opt/agent-substrate/current/scripts/openwiki-ingest.ts
 
 [Service]
 Type=oneshot
-# One pass: fetch main into a private bare mirror and exit at once when that commit was already ingested. Does nothing
+# One pass: fetch main into a private bare mirror and exit when OpenWiki already holds that commit's wiki. Does nothing
 # unless the environment file sets SUBSTRATE_OPENWIKI=on. A oneshot may wait for the generation (SUBSTRATE_OPENWIKI_WAIT_S);
 # the timer starts no second run meanwhile. Staged, not installed (docs/openwiki.md). git reaches the private repository
 # through the stored credential under HOME=/root.
