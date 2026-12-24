@@ -200,29 +200,46 @@ def _write_private_json(path: Path, payload: object) -> None:
 
 
 def read_held(state_dir: Path, log: Log) -> dict[str, dict]:
-    """The persisted held records by Linear issue id; the legacy given-up list while none exist."""
-    for name in (HELD_FILE, LEGACY_GIVEN_UP_FILE):
-        try:
-            raw = (state_dir / name).read_text(encoding="utf-8")
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            log(f"{name} unreadable ({type(exc).__name__}); falling back to the next held source")
-            continue
+    """The persisted held records by Linear issue id; the legacy given-up list while none exist.
+
+    A held.json that exists but is unreadable or corrupt fails closed to empty: falling
+    back to a legacy given_up.json whose unlink failed would resurrect ids already
+    resumed in held.json. The legacy list is read only when held.json does not exist.
+    """
+    try:
+        raw = (state_dir / HELD_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raw = None
+    except OSError as exc:
+        log(f"{HELD_FILE} unreadable ({type(exc).__name__}); starting with no held records")
+        return {}
+    if raw is not None:
         try:
             data = json.loads(raw)
         except ValueError:
             data = None
-        if name == HELD_FILE and isinstance(data, dict) and all(isinstance(r, dict) for r in data.values()):
+        if isinstance(data, dict) and all(isinstance(r, dict) for r in data.values()):
             return data
-        if name == LEGACY_GIVEN_UP_FILE and isinstance(data, list):
-            return {
-                issue_id: {"identifier": "", "graph_id": "", "node_id": "", "reason": "given-up", "origin": "active"}
-                for issue_id in data
-                if isinstance(issue_id, str)
-            }
-        log(f"{name} corrupt; falling back to the next held source")
-        continue
+        log(f"{HELD_FILE} corrupt; starting with no held records")
+        return {}
+    try:
+        raw = (state_dir / LEGACY_GIVEN_UP_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        log(f"{LEGACY_GIVEN_UP_FILE} unreadable ({type(exc).__name__}); starting with no held records")
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if isinstance(data, list):
+        return {
+            issue_id: {"identifier": "", "graph_id": "", "node_id": "", "reason": "given-up", "origin": "active"}
+            for issue_id in data
+            if isinstance(issue_id, str)
+        }
+    log(f"{LEGACY_GIVEN_UP_FILE} corrupt; starting with no held records")
     return {}
 
 
@@ -340,6 +357,7 @@ class SessionRegistry:
             record["label_pending"] = label_id
         self.held[issue_id] = record
         self._save_held()
+        self._vm_failures.pop(_vm_key(graph_id, node_id), None)
         self._forget_vm_task(issue_id)
         if mcp is not None:
             dispatch.emit_transition(
@@ -363,10 +381,13 @@ class SessionRegistry:
         """Held issues whose dispatch label is still to be removed: issue id to label id."""
         return {i: r["label_pending"] for i, r in self.held.items() if r.get("label_pending")}
 
-    def apply_resumes(self, *, mcp: Any) -> None:
+    def apply_resumes(self, *, mcp: Any, linear: Any = None) -> None:
         """Release the holds an operator asked to resume; call before each tick.
 
         A request for an issue whose terminated session has not exited yet waits for it.
+        A hold with a pending dispatch-label removal also waits: releasing it would lose
+        the removal retry, so the removal is attempted first (when linear is given) and
+        the resume is deferred until it succeeds.
         """
         if self._state_dir is None:
             return
@@ -386,6 +407,12 @@ class SessionRegistry:
                 continue
             if issue_id is None:
                 self._log(f"resume {request.name}: not held; request dropped")
+            elif self.held[issue_id].get("label_pending") and (
+                linear is None
+                or not self._remove_label(linear, issue_id, self.held[issue_id]["label_pending"], self._log)
+            ):
+                self._log(f"resume {request.name}: dispatch label removal pending; resume deferred")
+                continue
             else:
                 record = self.held.pop(issue_id)
                 self._save_held()
@@ -435,13 +462,13 @@ class SessionRegistry:
                 # Evidence stayed unreadable for READOPT_UNREACHABLE_LIMIT passes: fail closed
                 # (hold) rather than consume a slot forever, and free the pending record.
                 log(f"{identifier}: restart evidence unreachable {failures} times; holding (fail-closed)")
-                node, landed, bodies = {}, False, []
+                node, landed, bodies = {}, False, None
             if landed:
                 log(f"{identifier}: node landed ({node['state']}) although its session ended with the dispatcher")
                 self._forget_vm_task(issue_id)
                 continue
             log(f"{identifier}: hermes session ended with the previous dispatcher; holding")
-            if not self._comment_once(linear, issue_id, identifier, bodies, "host-restart", log):
+            if bodies is not None and not self._comment_once(linear, issue_id, identifier, bodies, "host-restart", log):
                 # Keep the record so the marker comment is retried next pass, not lost forever.
                 log(f"{identifier}: host-restart comment not posted; restart decision deferred")
                 continue

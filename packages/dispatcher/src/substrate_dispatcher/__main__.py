@@ -91,7 +91,7 @@ def run_loop(
         while not stop.is_set():
             if not dry_run:
                 try:
-                    registry.apply_resumes(mcp=mcp)
+                    registry.apply_resumes(mcp=mcp, linear=linear)
                 except Exception as exc:  # noqa: BLE001 — the loop outlives any one failure
                     log(f"resume failed: {type(exc).__name__}: {exc}")
                 try:
