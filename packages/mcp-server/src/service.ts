@@ -381,7 +381,7 @@ import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { DecisionEnvelope } from "./anda/decision-events.ts";
 import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
-import type { SourceHit } from "./anda/recall-compose.ts";
+import { RECALL_DEFAULT_PLANE_DEADLINES_MS, type SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 // phase-114a:begin
@@ -2767,6 +2767,8 @@ export class Substrate {
 						ledgerThreshold: andaConfig.ledgerThreshold,
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
+						// XFD-72: a late plane settles `timed-out` instead of holding the answer (LightRAG's own timeout is 180 s).
+						planeDeadlinesMs: RECALL_DEFAULT_PLANE_DEADLINES_MS,
 						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
 						...(andaSubmitMode === "enforce" && config.fabricDataplane.nats !== "off" && config.solana.pubkey !== null
 							? {
@@ -7368,8 +7370,19 @@ export class Substrate {
 				servedTexts.add(key);
 				extra.push({ bank: hit.source, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
 			}
-			if (extra.length === 0) return merged;
-			return { ...merged, derived: [...merged.derived, ...extra] };
+			// XFD-77: a hit served from the index or Hindsight that other planes also returned keeps their provenance.
+			// It rides beside the hits, so the authoritative entries are passed through untouched.
+			const servedIds = new Map<string, string>();
+			for (const hit of [...context.entries, ...merged.derived, ...extra]) {
+				const key = normalizeRecallText(hit.text);
+				if (!servedIds.has(key)) servedIds.set(key, hit.id);
+			}
+			const provenance = outcome.composed.hits.flatMap((hit) => {
+				const id = servedIds.get(normalizeRecallText(hit.text));
+				return hit.sources === undefined || id === undefined ? [] : [{ id, sources: hit.sources }];
+			});
+			if (extra.length === 0 && provenance.length === 0) return merged;
+			return { ...merged, derived: [...merged.derived, ...extra], ...(provenance.length > 0 ? { recall_provenance: provenance } : {}) };
 		} catch {
 			return merged;
 		}

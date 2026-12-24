@@ -7,6 +7,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { AndaFake } from "./anda-fake.ts";
+import { HindsightFake } from "./hindsight-fake.ts";
 import { type CacheRedis, ReadThroughCache } from "./cache.ts";
 import { loadConfig } from "./config.ts";
 import { loadExtraPlaneSettings } from "./planes/plane-settings.ts";
@@ -55,6 +56,38 @@ describe("memory_search Anda composition (Wave B)", () => {
 		expect(reply.derived).toEqual([]);
 		expect(fake.requests).toEqual([]);
 	});
+});
+
+describe("memory_search Anda composition (phase 136)", () => {
+	test("XFD-77: a memory Hindsight serves that the Nexus also returns keeps both planes' provenance", async () => {
+		const saved = { url: process.env.HINDSIGHT_URL, key: process.env.HINDSIGHT_API_KEY, banks: process.env.HINDSIGHT_BANKS };
+		Object.assign(process.env, { HINDSIGHT_URL: "http://fake", HINDSIGHT_API_KEY: "test-bearer", HINDSIGHT_BANKS: "sub-cursor" });
+		try {
+			const anda = new AndaFake();
+			anda.seed("sub-cursor", "Deploys happen on Fridays.");
+			const hindsight = new HindsightFake();
+			hindsight.seed("sub-cursor", [{ id: "h1", text: "Deploys happen on Fridays.", document_id: "mwd_h1", tags: ["cursor"], metadata: {}, score: 0.9 }]);
+			const substrate = new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8399", SUBSTRATE_ANDA: "enforce" }), { index: null, greptime: null, andaFetch: anda.fetch, hindsightFetch: hindsight.fetch });
+			const reply = await substrate.searchMemory("deploys happen", undefined, 10, false, "cursor");
+			expect(reply.derived.map((hit) => hit.id)).toEqual(["h1"]);
+			expect(reply.recall_provenance?.map(({ id, sources }) => ({ id, planes: sources.map((source) => source.plane).sort() }))).toEqual([{ id: "h1", planes: ["anda", "hindsight"] }]);
+		} finally {
+			for (const [name, value] of [["HINDSIGHT_URL", saved.url], ["HINDSIGHT_API_KEY", saved.key], ["HINDSIGHT_BANKS", saved.banks]] as const) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	});
+
+	test("XFD-72: a hung Nexus is cut at the recall deadline, not held until the client timeout", async () => {
+		const hung: typeof fetch = ((_input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+			new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)))) as typeof fetch;
+		const substrate = new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8399", SUBSTRATE_ANDA: "enforce", SUBSTRATE_ANDA_TIMEOUT_MS: "60000" }), { index: null, greptime: null, andaFetch: hung });
+		const started = performance.now();
+		const reply = await substrate.searchMemory("deploys happen", undefined, 10, false, "unattributed");
+		expect(performance.now() - started).toBeLessThan(15_000);
+		expect(reply.derived).toEqual([]);
+	}, 20_000);
 });
 
 describe("the recall router over memory_search (XFD-65)", () => {
