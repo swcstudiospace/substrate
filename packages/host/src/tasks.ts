@@ -124,10 +124,6 @@ export type TaskRecord = {
 
 export function phaseOf(record: TaskRecord): TaskPhase {
 	if (record.landed_evidence) return "landed";
-	// A stored terminal phase is never downgraded on load/reconcile: `landed` without
-	// (yet) evidence stays landed instead of lapsing to proposed/active/held, which
-	// would make a completed task reproposable.
-	if (record.phase === "landed") return "landed";
 	// Held is an explicit state (a hold_reason stamped by the path that ended the turn),
 	// never inferred from `!turn_in_flight`: a freshly proposed record before its first
 	// prompt, or one merely mid-launch, must not read held.
@@ -912,10 +908,7 @@ export class TaskService {
 				// completed by another attempt/session). Without its own lease file the
 				// evidence is not this task's, so leave it held instead of landing it.
 				const freshBound = this.deps.store.get(graphId, nodeId);
-				// Bound by attempt+hold generation, and by a live lease OR a legitimate release
-				// (complete()/releaseOnce set released and a lease store may evict on release):
-				// a completed held task must still land, not stay held forever for a missing file.
-				const bound = !!freshBound && (freshBound.attempt ?? 1) === (record.attempt ?? 1) && (freshBound.hold_seq ?? 0) === holdSeqAtStart && (freshBound.hold_reason ?? null) === holdReasonAtStart && (this.deps.leases.load(graphId, nodeId) !== null || freshBound.released === true);
+				const bound = !!freshBound && (freshBound.attempt ?? 1) === (record.attempt ?? 1) && (freshBound.hold_seq ?? 0) === holdSeqAtStart && (freshBound.hold_reason ?? null) === holdReasonAtStart && this.deps.leases.load(graphId, nodeId) !== null;
 				if (!bound) return { status: 409, body: { error: "completion evidence is not bound to this task's claim; the held task was not landed" } };
 				this.update(graphId, nodeId, (r) => {
 					r.landed_evidence = "graph_complete";
@@ -969,7 +962,6 @@ export class TaskService {
 		// A held record already reads as released, so a claim taken for a repropose that fails before the new
 		// record is saved is released directly.
 		let saved = false;
-		let promptStarted = false;
 		let claimReleased = false;
 		const abandonClaim = async (): Promise<void> => {
 			if (claimReleased) return;
@@ -1095,25 +1087,9 @@ export class TaskService {
 
 			await this.deps.ensureModelRoute(handle, gid);
 			this.startPrompt(handle, record, prompt, `${keyPrefix(record)}:1`);
-			promptStarted = true;
 			this.log(`[substrate-host] task opened ${gid}/${nid} (${req.identifier})`);
-			// Status construction is separated from the prompt start: a post-prompt
-			// statusOf failure must not roll back (cancel/fence/hold/release) a turn
-			// that was already sent — the caller gets 202 with the local record view.
-			try {
-				return { status: 202, body: await this.statusOf(record) };
-			} catch (cause) {
-				this.log(`[substrate-host] status construction ${gid}/${nid} failed after prompt start: ${String(cause)}`);
-				// The record was persisted before the prompt (saved=true), so the store re-read is non-null here.
-				const current = this.deps.store.get(gid, nid) as TaskRecord;
-				return { status: 202, body: { ...current, phase: phaseOf(current), exit_code: pollCode(current), state: "unknown", latest_sequence: null, history_events: null } };
-			}
+			return { status: 202, body: await this.statusOf(record) };
 		} catch (cause) {
-			if (promptStarted) {
-				this.log(`[substrate-host] launch ${gid}/${nid} error after prompt start (turn left running): ${String(cause)}`);
-				const current = this.deps.store.get(gid, nid) as TaskRecord;
-				return { status: 202, body: { ...current, phase: phaseOf(current), exit_code: pollCode(current), state: "unknown", latest_sequence: null, history_events: null } };
-			}
 			if (saved) {
 				// The task exists but was never (fully) prompted: record the outcome, or it would read as running forever.
 				this.clearHeartbeat(gid, nid);
@@ -1141,8 +1117,7 @@ export class TaskService {
 					r.turn_in_flight = false;
 					r.last_error = String(cause);
 					r.exit_code = 1;
-					if (r.landed_evidence) r.hold_reason = null;
-					else r.hold_reason = `launch failed: ${String(cause)}`;
+					r.hold_reason ??= `launch failed: ${String(cause)}`;
 				});
 			}
 			await abandonClaim();
@@ -1353,8 +1328,7 @@ export class TaskService {
 			r.exit_code = 1;
 			r.stale_approvals += r.pending_approvals.length;
 			r.pending_approvals = [];
-			if (r.landed_evidence) r.hold_reason = null;
-			else r.hold_reason = reason;
+			r.hold_reason ??= reason;
 		});
 	}
 
@@ -1453,13 +1427,8 @@ export class TaskService {
 		if (from !== to) {
 			try {
 				// Only an active node can land: walk through active explicitly, advancing phase between edges.
-				if (to === "landed") record.hold_reason = null;
 				if (to === "landed" && from !== "active") {
 					this.queueTransition(record, from, "active", "completed");
-					record.phase = "active";
-				} else if (to === "held" && from === "proposed") {
-					// PHASE_QUEUED has no direct edge to held in the continuum; walk via active.
-					this.queueTransition(record, from, "active", record.hold_reason ?? "active");
 					record.phase = "active";
 				}
 				this.queueTransition(record, record.phase ?? from, to, record.hold_reason ?? record.landed_evidence ?? to);
@@ -1551,15 +1520,11 @@ export class TaskService {
 
 	/** events_emit; returns the event id and whether the ledger stored it (vs merely buffered it). */
 	private async emitEvent(event: Record<string, unknown>): Promise<{ id: string; stored: boolean }> {
-		const reply = (await this.deps.substrate.call?.("events_emit", event)) as { id?: unknown; stored?: unknown; buffered?: unknown; deduped?: unknown; duplicate?: unknown; error?: unknown } | undefined;
-		// A deduped re-emit (crash between the first emit and saving its receipt) returns the
-		// original id without stored:true; that event IS on the ledger, so cite it instead of
-		// aborting the drain forever or storing a duplicate receipt.
-		const deduped = reply?.deduped === true || reply?.duplicate === true;
-		if (typeof reply?.id !== "string" || (reply.stored !== true && reply.buffered !== true && !deduped)) {
+		const reply = (await this.deps.substrate.call?.("events_emit", event)) as { id?: unknown; stored?: unknown; buffered?: unknown; error?: unknown } | undefined;
+		if (typeof reply?.id !== "string" || (reply.stored !== true && reply.buffered !== true)) {
 			throw new Error(`events_emit not stored: ${String(reply?.error ?? "no reply")}`);
 		}
-		return { id: reply.id, stored: reply.stored === true || deduped };
+		return { id: reply.id, stored: reply.stored === true };
 	}
 
 	/** events_emit; returns the event id, and throws unless the ledger stored or buffered it. */
