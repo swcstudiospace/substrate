@@ -298,7 +298,6 @@ describe("repo units", () => {
 			"substrate-offline-restore-drill.service",
 			"substrate-prod-databend.service",
 			"substrate-prod-dragonfly.service",
-			"substrate-prod-lightrag.service",
 			"substrate-prod-tei.service",
 			"substrate-replay.service",
 			"substrate-skills-bridge.service",

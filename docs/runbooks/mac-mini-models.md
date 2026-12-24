@@ -1,5 +1,7 @@
 # Runbook — Mac Mini models cutover (Qwen primary, bridge fallback)
 
+> **Retired (ADR 0029).** The operator removed the LightRAG service; this repository ships no LightRAG unit, probe or bridge. Kept as a record: do not run the steps below. Docs are served by the document index ([docs-search-ingest.md](../docs-search-ingest.md#document-index)); remove leftovers with `infra/vps/remove-lightrag.sh --dry-run`.
+
 | | |
 | --- | --- |
 | Scope | Point LightRAG graph/hybrid at the Mac Qwen 4B endpoint and enroll the Mac embed model in the Substrate tailnet plane. The Muse-CLI bridge stays running as the metered fallback. |

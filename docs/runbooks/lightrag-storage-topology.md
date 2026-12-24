@@ -1,5 +1,7 @@
 # Runbook — LightRAG storage topology, operator preflight and upgrade design
 
+> **Retired (ADR 0029).** The operator removed the LightRAG service; this repository ships no LightRAG unit, probe or bridge. Kept as a record: do not run the steps below. Docs are served by the document index ([docs-search-ingest.md](../docs-search-ingest.md#document-index)); remove leftovers with `infra/vps/remove-lightrag.sh --dry-run`.
+
 | | |
 | --- | --- |
 | Scope | Where LightRAG keeps its state when it is hosted as the docs plane, what an operator checks before the first ingest, and how an upgrade or an embedding change is done |

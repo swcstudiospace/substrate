@@ -86,6 +86,11 @@ export interface LightragBulkPlane {
 	 * shift a live id off the page it was on. `unknown` leaves the caller's row alone.
 	 */
 	lookupDocument(id: string, options?: { signal?: AbortSignal | undefined }): Promise<"present" | "absent" | "unknown">;
+	/**
+	 * Whether `documentId` is one this plane writes. A manifest row recorded by another backend is not held here, so its
+	 * document is sent again even when unchanged. Absent: every recorded id is this plane's.
+	 */
+	holdsDocument?(documentId: string): boolean;
 }
 
 // The reasons a failed outcome carries: `plane-unavailable`, `timeout`, `rejected`, `conflict`, `pipeline-failed`
