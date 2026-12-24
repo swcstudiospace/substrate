@@ -71,11 +71,13 @@ describe("planReplay", () => {
 });
 
 const LIVE_URL = process.env.SUBSTRATE_TEST_NATS_URL;
+/** A stream capturing `fabric.>` beside `continuum.>`, when the broker is laid out shared. */
+const SHARED_STREAM = process.env.SUBSTRATE_TEST_NATS_STREAM;
 
 // F-6: the reader uses an ordered consumer (`consumers.get(stream, options)` in @nats-io/jetstream 3.x; `Consumers` has no
 // `add`). Proven against a real broker rather than by reading the source text.
 describe.skipIf(LIVE_URL === undefined || LIVE_URL === "")("natsStreamReader on a live broker (SUBSTRATE_TEST_NATS_URL)", () => {
-	test("reads a closed range in order and stops at its end", async () => {
+	test.skipIf(SHARED_STREAM !== undefined)("reads a closed range in order and stops at its end", async () => {
 		const { connect } = await import("@nats-io/transport-node");
 		const { jetstream, jetstreamManager } = await import("@nats-io/jetstream");
 		const { ensureFabricStreamTemplate, jetStreamStreamAdmin } = await import("../planes/nats-stream.ts");
@@ -89,6 +91,22 @@ describe.skipIf(LIVE_URL === undefined || LIVE_URL === "")("natsStreamReader on 
 			await js.publish("fabric.lease.claim", "{}", { msgID: crypto.randomUUID() });
 			const report = await planReplay({ from: first, to: first + 1 }, natsStreamReader({ servers: LIVE_URL as string, idleMs: 1_000 }));
 			expect(report).toMatchObject({ total: 2, missing: 0, bySubject: { "fabric.alert.anomaly": 1, "fabric.lease.claim": 1 }, published: 0 });
+		} finally {
+			await nc.close();
+		}
+	});
+
+	test.skipIf(SHARED_STREAM === undefined)("counts only fabric messages on a shared stream", async () => {
+		const { connect } = await import("@nats-io/transport-node");
+		const { jetstream } = await import("@nats-io/jetstream");
+		const nc = await connect({ servers: LIVE_URL as string });
+		try {
+			const js = jetstream(nc);
+			const first = (await js.publish("fabric.lease.claim", "{}", { msgID: crypto.randomUUID() })).seq;
+			await js.publish("continuum.replay.test", "{}", { msgID: crypto.randomUUID() });
+			const last = (await js.publish("fabric.alert.anomaly", "{}", { msgID: crypto.randomUUID() })).seq;
+			const report = await planReplay({ from: first, to: last }, natsStreamReader({ servers: LIVE_URL as string, stream: SHARED_STREAM, idleMs: 1_000 }));
+			expect(report).toMatchObject({ total: 2, missing: 1, bySubject: { "fabric.alert.anomaly": 1, "fabric.lease.claim": 1 } });
 		} finally {
 			await nc.close();
 		}

@@ -8,12 +8,12 @@
  *
  * Ranges are bounded (`MAX_REPLAY_SPAN`) so an operator cannot walk the whole stream by accident.
  *
- * `natsStreamReader` is the live reader: an ordered consumer on FABRIC starting at `from`, stopped at `to` or when the
- * stream runs dry (`idleMs`). It opens a socket only when called.
+ * `natsStreamReader` is the live reader: an ordered consumer on the fabric subjects, starting at `from`, stopped at
+ * `to` or when the stream runs dry (`idleMs`). It opens a socket only when called.
  */
 import { DeliverPolicy, jetstream } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
-import { natsConnectOptions } from "../planes/nats.ts";
+import { FABRIC_SUBJECT_PREFIX, natsConnectOptions } from "../planes/nats.ts";
 import { FABRIC_STREAM_NAME } from "../planes/nats-stream.ts";
 import { subjectFamily } from "./subjects.ts";
 
@@ -42,7 +42,7 @@ export interface ReplayReport {
 	total: number;
 	/** Messages per registry family, sorted by family. */
 	bySubject: Record<string, number>;
-	/** Sequence numbers in the range the stream no longer holds (aged out, or never written). */
+	/** Sequence numbers in the range with no fabric message: aged out, never written, or another tenant's. */
 	missing: number;
 	published: 0;
 }
@@ -70,15 +70,18 @@ export async function planReplay(range: { from: number; to: number }, read: Stre
 	return { mode: "dry-run", from: range.from, to: range.to, total: seen.size, bySubject, missing: range.to - range.from + 1 - seen.size, published: 0 };
 }
 
-/** The live reader over an ordered consumer (`consumers.get` with options creates one; it is ephemeral and needs no cleanup). Stops at `to`, or after `idleMs` with nothing new. */
-/** `stream` is the stream the plane uses: FABRIC, or an operator's shared stream that captures `fabric.>`. */
+/**
+ * The live reader over an ordered consumer (`consumers.get` with options creates one; it is ephemeral and needs no
+ * cleanup). Stops at `to`, or after `idleMs` with nothing new. `stream` is the stream the plane uses: FABRIC, or an
+ * operator's shared stream, which carries other tenants' subjects too; only fabric ones are read.
+ */
 export function natsStreamReader(options: { servers: string; stream?: string | undefined; idleMs?: number; connectTimeoutMs?: number }): StreamReader {
 	return async function* read(from: number, to: number): AsyncIterable<StreamMessage> {
 		assertReplayRange(from, to);
 		// The same credential handling as the plane: a token or user in the URL is passed as an option.
 		const nc = await connect({ ...natsConnectOptions(options.servers), timeout: options.connectTimeoutMs ?? 5_000 });
 		try {
-			const consumer = await jetstream(nc).consumers.get(options.stream ?? FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from });
+			const consumer = await jetstream(nc).consumers.get(options.stream ?? FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from, filter_subjects: `${FABRIC_SUBJECT_PREFIX}>` });
 			let lastSeq = from - 1;
 			let consecutiveEmpty = 0;
 			while (true) {
