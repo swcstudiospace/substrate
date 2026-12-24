@@ -7371,7 +7371,9 @@ export class Substrate {
 				extra.push({ bank: hit.source, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
 			}
 			// XFD-77: a hit served from the index or Hindsight that other planes also returned keeps their provenance.
-			// It rides beside the hits, so the authoritative entries are passed through untouched.
+			// It rides beside the hits, so the authoritative entries are passed through untouched. The match key is the
+			// composer's own (normalizeRecallText equals the normalizeText it hashes: case and whitespace only), so there is one
+			// composed hit per key and at most one entry per served id; index entries take the id first.
 			const servedIds = new Map<string, string>();
 			for (const hit of [...context.entries, ...merged.derived, ...extra]) {
 				const key = normalizeRecallText(hit.text);
