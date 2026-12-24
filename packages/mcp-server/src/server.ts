@@ -2065,6 +2065,7 @@ export function createHttpServer(
 			// insights:begin
 			// The crossover insights (docs/insights.md). Off, the routes do not exist. The registry refuses a caller below an insight's authority.
 			if (substrate.config.insights && req.method === "GET" && url.pathname === "/insights") {
+				if (surface !== null && !(await auditedRest(res, observability, surface, "insight_list", {}))) return;
 				const reply = insightIndexResponse(caller, req.headers.accept ?? "");
 				send(res, reply.status, reply.body, reply.contentType);
 				return;

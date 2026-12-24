@@ -1,6 +1,5 @@
-/**
- * `substrate insights [id]`: the crossover insights (docs/insights.md) over `GET /insights` and `GET /insights/:id`. It reads nothing
- * itself; the server decides what the surface's token may see. Exit 0 done, 1 refused, unreachable or switched off, 2 usage.
+/** `substrate insights [id]`, a terminal client of the insight routes: prints what `GET /insights` (the catalogue) and `GET /insights/:id` (one insight) answer; docs/insights.md.
+ * It reads nothing itself; the server decides what the surface's token may see. Exit 0 done, 1 refused, unreachable or switched off, 2 usage.
  */
 import { parseArgs, str } from "./args.ts";
 

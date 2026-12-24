@@ -257,7 +257,7 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				const read = fromReply(await host.steeringReceipts(caller, { directive_id: directiveId }), trailBody);
 				if (!read.ok) return read;
 				const { repo, ...trail } = read.data.receipt;
-				if ((await host.scopedRepoRefusal("insight_run", surface, repo, true)) !== null) return { ok: false, reason: "repo-not-granted" };
+				if ((await host.scopedRepoRefusal("insight_run", surface, repo, true)) !== null) return { ok: false, reason: "repo-not-granted" }; // `surface` is never null here: runInsight refuses an unauthenticated caller before any port is built.
 				return { ok: true, data: trail };
 			}),
 		sessionNodeEvents: (sessionId, since) =>
