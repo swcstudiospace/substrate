@@ -29,8 +29,9 @@ OpenDeepWiki service vendored in the Ultrathink repository (`kb/`); deploying it
 The tracked regular files of `main`. Not staged: `node_modules/`, `.env` and `*.env` files, key, certificate and keystore
 files, every hidden path, symlinks, binaries, non-UTF-8 files and files over 1 MiB. Data and config files (JSON, YAML, TOML, text and the
 like, or no extension) are also left out when their name mentions a credential, secret, token, password, auth, OAuth, API
-key, JWK, key pair, private key or service account. Under a `secrets/` or `credentials/` directory only Markdown is staged.
-Backup copies (`.bak`, `.old`, `~`, ...) are judged by the original name. Source and Markdown about those subjects stay.
+key, JWK, key pair, private key or service account. Under a directory whose name ends in `secrets` or `credentials` only
+Markdown is staged. Backup copies (`.bak`, `.old`, `~`, ...) are judged by the original name. Source and Markdown about
+those subjects stay.
 
 Text also passes the Substrate redactor, which matches known credential shapes only. It is a backstop, not a guarantee: a
 secret written into source or prose in another shape reaches OpenWiki and its model provider, so it must not be committed.
@@ -49,7 +50,8 @@ OpenWiki's generator ignores dot-prefixed paths, so `.planning/` appears in the 
 | Generation outlasts the wait | `pending`; a later run advances the watermark once it has completed |
 | A generation is already running | `busy`; the next run tries again |
 
-A registration that OpenWiki does not report as private is refused. The state is `state.json` in the state directory. A regeneration is a full one: it spends model calls, and OpenWiki clears
+A registration that OpenWiki does not report as private, or that imports another directory than
+`SUBSTRATE_OPENWIKI_SERVER_PATH`, is refused. The state is `state.json` in the state directory. A regeneration is a full one: it spends model calls, and OpenWiki clears
 the old pages while it rebuilds them.
 
 ## Variables

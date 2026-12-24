@@ -41,6 +41,18 @@ describe("exclusion rules", () => {
 			"token.json ",
 			"infra/substrate.env.old",
 			"secrets/config.ts",
+			"config/accessToken.json",
+			"AuthTokens.json",
+			"PasswordStore.json",
+			"keyPair.json",
+			"usertoken.json",
+			"mypassword.yaml",
+			"mysecrets/prod.yaml",
+			"deploy/prod.env.local",
+			"deploy/kubeconfig.yaml",
+			"certs/keys.jwk",
+			"certs/server.pem.txt",
+			"secret.json.",
 		];
 		expect(excluded.filter((path) => stagedPath(path) !== null)).toEqual([]);
 	});
@@ -52,6 +64,8 @@ describe("exclusion rules", () => {
 		expect(stagedPath("docs/secrets/rotation.md")).toBe("docs/secrets/rotation.md");
 		expect(stagedPath("packages/cli/src/token.ts")).toBe("packages/cli/src/token.ts");
 		expect(stagedPath("packages/corpus/authority.json")).toBe("packages/corpus/authority.json");
+		expect(stagedPath("models/tokenizer.json")).toBe("models/tokenizer.json");
+		expect(stagedPath("src/env.test.ts")).toBe("src/env.test.ts");
 	});
 });
 
@@ -67,7 +81,7 @@ describe("watermark", () => {
 	};
 	const commit = (path: string, content: string) => {
 		mkdirSync(dirname(join(origin, path)), { recursive: true });
-		writeFileSync(join(origin, path), content);
+		writeFileSync(join(origin, path), content); // a real commit: the script reads git objects, never this worktree
 		git("add", "-f", path);
 		git("commit", "-qm", path);
 		return git("rev-parse", "HEAD");
@@ -85,6 +99,9 @@ describe("watermark", () => {
 			orgName: "o",
 			repoName: "r",
 			sourceType: "LocalDirectory",
+			/** The path the registration imports. */
+			localPath: join(root, "state", "source"),
+			token: "t",
 			isPublic: false,
 			/** Unrelated repositories listed ahead of the target. */
 			others: 0,
@@ -95,12 +112,13 @@ describe("watermark", () => {
 			// Every request is bounded and never follows a redirect with the credentials.
 			if (!init.signal || init.redirect !== "error") throw new Error("unsafe request");
 			if (wiki.finish === "down") return new Response("unavailable", { status: 503 });
-			if (pathname === "/api/auth/login") return Response.json({ success: true, data: { accessToken: "t" } });
+			if (pathname === "/api/auth/login") return Response.json({ success: true, data: { accessToken: wiki.token } });
 			if (pathname === "/api/v1/repositories/list") {
 				const all: object[] = Array.from({ length: wiki.others }, (_, i) => ({ orgName: "o", repoName: `r-${i}` }));
 				if (wiki.status !== undefined) {
 					const { orgName, repoName, isPublic } = wiki;
-					all.push({ orgName, repoName, isPublic, statusName: wiki.status, sourceTypeName: wiki.sourceType });
+					const sourceLocation = `local::${Buffer.from(wiki.localPath).toString("base64")}`;
+					all.push({ orgName, repoName, isPublic, sourceLocation, statusName: wiki.status, sourceTypeName: wiki.sourceType });
 				}
 				const size = Number(searchParams.get("pageSize"));
 				const start = (Number(searchParams.get("page")) - 1) * size;
@@ -112,6 +130,7 @@ describe("watermark", () => {
 			const action = pathname.split("/").at(-1) ?? "";
 			wiki.generations.push(action);
 			if (action === "regenerate") wiki.regenerated.push(JSON.parse(String(init.body)));
+			else wiki.localPath = JSON.parse(String(init.body)).localPath;
 			wiki.status = "Pending";
 			return Response.json({ success: true, id: wiki.id });
 		};
@@ -141,7 +160,7 @@ describe("watermark", () => {
 		commit(".planning/PLAN.md", "plan\n");
 		commit(".env", "A=1\n");
 		const first = commit("src/a.ts", "export const a = 1;\n");
-		const wiki = fakeWiki("Completed");
+		const wiki = fakeWiki("Completed"); // the busy, refused-registration and refused-login paths have their own tests below
 
 		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
 		expect(watermark().sha).toBe(first);
@@ -267,6 +286,29 @@ describe("watermark", () => {
 
 		expect(wiki.generations).toEqual([]);
 		expect(existsSync(join(root, "state", "state.json"))).toBe(false);
+	});
+
+	test("a registration that imports another directory is never regenerated", async () => {
+		commit("a.md", "a\n");
+		const wiki = fakeWiki("Completed");
+		Object.assign(wiki, { status: "Completed", localPath: "/etc" });
+
+		await expect(ingest(env, {}, wiki.deps)).rejects.toThrow("does not import");
+		expect(wiki.generations).toEqual([]);
+
+		// The same directory spelled with a trailing slash is the same import.
+		Object.assign(wiki, { status: "Completed", localPath: `${join(root, "state", "source")}/` });
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		expect(wiki.generations).toEqual(["regenerate"]);
+	});
+
+	test("a login that yields no token stops before any repository call", async () => {
+		commit("a.md", "a\n");
+		const wiki = fakeWiki("Completed");
+		wiki.token = "";
+
+		await expect(ingest(env, {}, wiki.deps)).rejects.toThrow("no access token");
+		expect(wiki.generations).toEqual([]);
 	});
 
 	test("staging that fails midway keeps the previous tree", async () => {

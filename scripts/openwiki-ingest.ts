@@ -12,8 +12,8 @@
  */
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isUtf8 } from "node:buffer";
-import { dirname, join } from "node:path";
-import { redact } from "../packages/mcp-server/src/redact.ts";
+import { dirname, join, resolve } from "node:path";
+import { redact } from "../packages/mcp-server/src/redact.ts"; // a backstop only: stagedPath() is what keeps secret files out
 
 const MAX_FILE_BYTES = 1_048_576;
 /** Blob bytes one `git cat-file --batch` may return; it is buffered whole. */
@@ -25,21 +25,24 @@ const POLL_MS = 30_000;
 const LIST_PAGE_SIZE = 100;
 const LIST_MAX_PAGES = 100;
 /** Env, key, certificate and keystore files, excluded by name alone. */
-const KEY_FILE = /\.(?:env|pem|key|p8|p12|pfx|p7b|p7c|crt|cer|der|jks|keystore|ppk|ovpn|kdbx|asc|gpg)$|^id_(?:rsa|dsa|ed25519|ecdsa)|^(?:kubeconfig|htpasswd)$/i;
+const KEY_FILE =
+	/\.(?:env|pem|key|p8|p12|pfx|p7b|p7c|crt|cer|der|jks|keystore|ppk|ovpn|kdbx|asc|gpg|jwks?)(?:\.txt)?$|\.env\.(?:local|dev|development|test|stage|staging|prod|production)$|^id_(?:rsa|dsa|ed25519|ecdsa)|^(?:kubeconfig|htpasswd)(?:\.(?:ya?ml|json|conf|txt))?$/i;
 /** Data, config and extensionless files: where a secret is stored rather than handled or described. */
 const DATA_FILE = /^[^.]+$|\.(?:json|jsonc|ya?ml|toml|txt|ini|cfg|conf|properties|xml|csv|tsv)$/i;
-const SECRET_WORD = /credential|secret|keypair|private[-_]?key|service[-_]?account|api[-_]?key|oauth|passwd|(?<![a-z])(?:tokens?|auth|passwords?|pwd|jwks?)(?![a-z])/i;
-const SECRET_DIR = /^(?:secrets?|credentials)$/i;
+/** Tested against the name with camelCase split into words; `auth`, `pwd` and `jwk` count only as whole words (not "author"). */
+const SECRET_WORD = /credential|secret|key[-_]?pair|private[-_]?key|service[-_]?account|api[-_]?key|oauth|passwd|password|token(?!i[sz])|(?<![a-z])(?:auth|pwd|jwks?)(?![a-z])/i;
+const CAMEL_BOUNDARY = /([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g;
+const SECRET_DIR = /(?:secrets?|credentials)$/i;
 /** A backup or editor copy holds what its original holds, so it is judged by the original's name. */
-const COPY_SUFFIX = /(?:\.(?:bak|old|orig|backup|save)|[~\s])+$/i;
+const COPY_SUFFIX = /(?:\.(?:bak|old|orig|backup|save)|[~.\s])+$/i;
 /** Matched against `URL.hostname`, which has already normalised other spellings of 127.0.0.1 and ::1. */
 const LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\])$/;
 
 /**
- * Where a tracked file is staged, or null when it must not leave the mirror.
+ * Where a tracked file is staged, or null when its path says it must not leave the mirror.
  * OpenWiki's generator skips every dot-prefixed path, so `.planning/` is staged
  * as `planning-docs/`; all other hidden paths (`.env*` among them) are left out.
- */
+ * A source file is kept whatever it is called: only the redactor guards a literal in it (docs/openwiki.md). */
 export function stagedPath(path: string): string | null {
 	const segments = path.split("/");
 	if (segments[0] === ".planning") segments[0] = "planning-docs";
@@ -49,7 +52,7 @@ export function stagedPath(path: string): string | null {
 	// Under secrets/ only Markdown is prose about secrets; any other file there may be one.
 	if (!/\.mdx?$/i.test(name) && segments.slice(0, -1).some((segment) => SECRET_DIR.test(segment))) return null;
 	// By name, source stays (it handles secrets rather than stores them); a literal in it is left to the redactor.
-	if (DATA_FILE.test(name) && SECRET_WORD.test(name)) return null;
+	if (DATA_FILE.test(name) && SECRET_WORD.test(name.replace(CAMEL_BOUNDARY, "$1$2-"))) return null;
 	return segments.join("/");
 }
 
@@ -81,14 +84,13 @@ interface Config {
 	stateDir: string;
 	serverPath: string;
 	polls: number;
-}
+} // `url` and `repoUrl` have passed secureUrl() and remoteUrl() before anything uses them
 
 interface WikiRepo {
 	/** As OpenWiki stores them: its list matches any case, `regenerate` only this one. */
 	owner: string;
 	name: string;
 	status: string;
-	sourceType: string;
 }
 
 function required(value: string | undefined, name: string): string {
@@ -131,7 +133,7 @@ function loadConfig(env: NodeJS.ProcessEnv, dryRun: boolean): Config {
 	const server = (value: string | undefined, key: string): string => (dryRun ? "" : required(value, key));
 	return {
 		url: dryRun ? "" : secureUrl(required(env.SUBSTRATE_OPENWIKI_URL, "SUBSTRATE_OPENWIKI_URL")),
-		email: server(env.SUBSTRATE_OPENWIKI_EMAIL, "SUBSTRATE_OPENWIKI_EMAIL"),
+		email: server(env.SUBSTRATE_OPENWIKI_EMAIL, "SUBSTRATE_OPENWIKI_EMAIL"), // only ever sent to the `url` validated above
 		password: server(env.SUBSTRATE_OPENWIKI_PASSWORD, "SUBSTRATE_OPENWIKI_PASSWORD"),
 		owner,
 		name,
@@ -152,12 +154,12 @@ function git(args: string[], stdin?: Buffer): Buffer {
 		env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh:file" },
 	});
 	if (run.exitCode !== 0) throw new Error(redact(`git ${args.join(" ")} failed: ${run.stderr.toString()}`).slice(0, 400));
-	return run.stdout;
+	return run.stdout; // raw bytes: blob contents are decoded only after the UTF-8 check
 }
 
 /** Fetch main into a private bare mirror (never a checkout) and return its head. */
 function syncMirror(config: Config): { mirror: string; head: string } {
-	const mirror = join(config.stateDir, "mirror.git");
+	const mirror = join(config.stateDir, "mirror.git"); // git() errors quote the argv; remoteUrl() refused any credential in it
 	if (!existsSync(config.stateDir)) {
 		mkdirSync(config.stateDir, { recursive: true });
 		// Other local users may not read the staged planning records. The server's bind mount of source/ is unaffected.
@@ -181,7 +183,7 @@ interface Blob {
 /**
  * What staging a commit writes: its regular UTF-8 files, less the excluded and oversized ones.
  * Symlinks and submodules are dropped. Sizes come from the tree, so an oversized blob is never read.
- */
+ * `sha` was fetched over an allowed transport only (git()). */
 function* stageable(mirror: string, sha: string): Generator<{ path: string; content: Buffer }> {
 	let batch: Blob[] = [];
 	let bytes = 0;
@@ -202,12 +204,12 @@ function* stageable(mirror: string, sha: string): Generator<{ path: string; cont
 		batch.push({ oid, path });
 		bytes += size;
 	}
-	yield* readBlobs(mirror, batch);
+	yield* readBlobs(mirror, batch); // the last, partly filled batch
 }
 
 function* readBlobs(mirror: string, files: Blob[]): Generator<{ path: string; content: Buffer }> {
 	if (files.length === 0) return;
-	const blobs = git(["-C", mirror, "cat-file", "--batch"], Buffer.from(files.map((file) => `${file.oid}\n`).join("")));
+	const blobs = git(["-C", mirror, "cat-file", "--batch"], Buffer.from(files.map((file) => `${file.oid}\n`).join(""))); // stageable() caps `files` at BATCH_BYTES, so buffering is bounded
 	let offset = 0;
 	for (const file of files) {
 		const headerEnd = blobs.indexOf("\n", offset);
@@ -239,7 +241,7 @@ function stage(config: Config, mirror: string, sha: string): number {
 		const destination = join(next, file.path);
 		mkdirSync(dirname(destination), { recursive: true });
 		// Redaction is deliberate: the staged copy may differ from main where a line looks like a credential.
-		writeFileSync(destination, redact(file.content.toString("utf8")));
+		writeFileSync(destination, redact(file.content.toString("utf8"))); // into `next`: a throw leaves `target` untouched
 		written += 1;
 	}
 	mkdirSync(target, { recursive: true });
@@ -248,7 +250,7 @@ function stage(config: Config, mirror: string, sha: string): number {
 	rmSync(next, { recursive: true });
 	return written;
 }
-
+/** One property of untrusted JSON, read without assuming the value's shape. */
 function field(value: unknown, key: string): unknown {
 	return typeof value === "object" && value !== null ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
 }
@@ -295,21 +297,30 @@ async function connect(config: Config, fetcher: NonNullable<Deps["fetch"]>) {
 			owner: String(field(match, "orgName")),
 			name: String(field(match, "repoName")),
 			status: String(field(match, "statusName")),
-			sourceType: String(field(match, "sourceTypeName")),
 		};
+		const sourceType = String(field(match, "sourceTypeName"));
+		if (sourceType !== "LocalDirectory") {
+			throw new Error(`OpenWiki already holds ${repo.owner}/${repo.name} as a ${sourceType} import; delete it there or set SUBSTRATE_OPENWIKI_REPO`);
+		}
 		// The wiki carries the planning records, and regenerating keeps whatever visibility the registration has.
 		if (field(match, "isPublic") !== false) {
 			throw new Error(`OpenWiki does not report ${repo.owner}/${repo.name} as private; make it private there before ingesting`);
 		}
+		// Regenerating rereads the registered path, so another one would publish files that never passed stagedPath().
+		// OpenWiki reports it as `local::` and the base64 of the full path.
+		const [scheme, encoded] = String(field(match, "sourceLocation")).split("::");
+		if (scheme !== "local" || !encoded || resolve(Buffer.from(encoded, "base64").toString("utf8")) !== resolve(config.serverPath)) {
+			throw new Error(`OpenWiki's ${repo.owner}/${repo.name} does not import ${config.serverPath}; delete it there or fix SUBSTRATE_OPENWIKI_SERVER_PATH`);
+		}
 		return repo;
 	};
 
-	/** Register the staging directory, or regenerate the registration that already points at it. */
+	/** Register the staging directory, or regenerate the registration find() matched (on any page) as already importing it. */
 	const generate = async (existing: WikiRepo | undefined): Promise<void> => {
 		if (!existing) {
 			const created = await call("/api/v1/repositories/submit-local", {
 				orgName: config.owner,
-				repoName: config.name,
+				repoName: config.name, // find() matches any case, so a differently cased registration never reaches here
 				localPath: config.serverPath,
 				branchName: "main",
 				languageCode: "en",
@@ -326,7 +337,7 @@ async function connect(config: Config, fetcher: NonNullable<Deps["fetch"]>) {
 			return;
 		}
 		const answer = await call("/api/v1/repositories/regenerate", { owner: existing.owner, repo: existing.name });
-		if (field(answer, "success") !== true) throw new Error(`OpenWiki refused to regenerate: ${redact(String(field(answer, "errorMessage"))).slice(0, 200)}`);
+		if (field(answer, "success") !== true) throw new Error(`OpenWiki refused to regenerate: ${redact(String(field(answer, "errorMessage") ?? field(answer, "message"))).slice(0, 200)}`);
 	};
 
 	return { find, generate };
@@ -359,14 +370,14 @@ function writeState(path: string, state: State): void {
  * Fold what OpenWiki says about the pending generation into the state. Only Completed advances the
  * watermark and only Failed blocks a retry; a vanished or unknown registration is generated again.
  */
-function settle(state: State, repo: WikiRepo | undefined): State {
+function settle(state: State, repo: WikiRepo | undefined): State { // called only while state.pendingSha is set
 	if (busy(repo)) return state;
 	if (repo?.status === "Completed") return { sha: state.pendingSha };
 	return { sha: state.sha, failedSha: repo?.status === "Failed" ? state.pendingSha : undefined };
 }
 
 export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean; dryRun?: boolean } = {}, deps: Deps = {}): Promise<Outcome> {
-	const log = deps.log ?? (() => {});
+	const log = deps.log ?? (() => {}); // silent unless the caller listens; the CLI passes console.log
 	const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
 	const force = options.force === true;
 	// Like the other toggles: any case or padding of "on"; everything else, "true" and "1" included, is off.
@@ -388,7 +399,7 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 	let state = readState(statePath);
 	// Decided without asking OpenWiki, so a wiki rebuilt by hand is still recorded only by --force.
 	const failedEarlier = (): boolean => {
-		if (force || state.failedSha !== head) return false;
+		if (force || state.failedSha !== head) return false; // by design a failed head waits for --force (docs/openwiki.md)
 		log(`generation of ${head} failed earlier; fix OpenWiki, then run with --force`);
 		return true;
 	};
@@ -396,10 +407,8 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 
 	const wiki = await connect(config, deps.fetch ?? fetch);
 	let repo = await wiki.find();
-	if (repo && repo.sourceType !== "LocalDirectory") {
-		throw new Error(`OpenWiki already holds ${config.owner}/${config.name} as a ${repo.sourceType} import; delete it there or set SUBSTRATE_OPENWIKI_REPO`);
-	}
 	// `polls` status reads, the first immediate, so the sleeps stay within SUBSTRATE_OPENWIKI_WAIT_S.
+	// After generate() that first read cannot be the previous run's Completed: regenerate commits Pending before it answers.
 	const waitForGeneration = async (): Promise<WikiRepo | undefined> => {
 		let current = await wiki.find();
 		for (let reads = 1; busy(current) && reads < config.polls; reads += 1) {
@@ -415,7 +424,7 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 		writeState(statePath, state);
 		if (state.pendingSha) return "pending";
 		// If main moved while that generation ran, fall through and generate the new head.
-		if (!force && state.sha === head && repo?.status === "Completed") return "ingested";
+		if (!force && state.sha === head && repo?.status === "Completed") return "ingested"; // the finished generation was this head
 		if (failedEarlier()) return "failed";
 	} else if (busy(repo)) {
 		log("OpenWiki is already generating this repository; the next run tries again");
