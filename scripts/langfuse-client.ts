@@ -15,6 +15,11 @@ export interface LangfuseConfig {
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+/** Whether a credential may be sent to this URL: https, or http that never leaves the machine. */
+export function isSecureTransport(url: URL): boolean {
+	return url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname));
+}
+
 /** The three LANGFUSE_* settings, or why they are unusable. Same host rule as the server's trace export. */
 export function readLangfuseConfig(env: Record<string, string | undefined>): LangfuseConfig | { problem: string } {
 	const host = env.LANGFUSE_HOST?.trim() ?? "";
@@ -32,7 +37,7 @@ export function readLangfuseConfig(env: Record<string, string | undefined>): Lan
 	} catch {
 		return { problem: "LANGFUSE_HOST is not a URL" };
 	}
-	if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) return { problem: "LANGFUSE_HOST must be https, or http on a loopback host" };
+	if (!isSecureTransport(url)) return { problem: "LANGFUSE_HOST must be https, or http on a loopback host" };
 	return { origin: url.origin, publicKey, secretKey };
 }
 
@@ -41,8 +46,9 @@ export class LangfuseError extends Error {
 		readonly status: number,
 		method: string,
 		path: string,
+		detail = "",
 	) {
-		super(`langfuse ${method} ${path} answered ${status}`);
+		super(`langfuse ${method} ${path} answered ${status}${detail}`);
 		this.name = "LangfuseError";
 	}
 }
@@ -87,6 +93,18 @@ function backoffMs(retryAfter: string | null, attempt: number): number {
 	return Math.min(MAX_BACKOFF_MS, Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 1000 * 2 ** attempt);
 }
 
+/** A successful reply's JSON. A delete may answer 204 or an empty body; any other empty reply is a broken one. */
+async function parseReply(response: Response, method: string, path: string): Promise<unknown> {
+	const payload = await response.text();
+	if (method === "DELETE" && payload === "") return null;
+	try {
+		return JSON.parse(payload);
+	} catch {
+		// The parser's message quotes the body, which can hold trace text.
+		throw new LangfuseError(response.status, method, path, " with a body that is not JSON");
+	}
+}
+
 export function createLangfuseClient(config: LangfuseConfig, options: LangfuseClientOptions): LangfuseClient {
 	const { fetchImpl, sleep, timeoutMs = 30_000, maxRetries = 5 } = options;
 	const authorization = `Basic ${Buffer.from(`${config.publicKey}:${config.secretKey}`).toString("base64")}`;
@@ -109,13 +127,9 @@ export function createLangfuseClient(config: LangfuseConfig, options: LangfuseCl
 				continue;
 			}
 			// 207 is a partly rejected batch: not a success.
-			if (!response.ok || response.status === 207) {
-				await response.body?.cancel();
-				throw new LangfuseError(response.status, method, path);
-			}
-			// A delete may succeed with 204 or an empty body; any other empty reply is still a broken one.
-			const payload = await response.text();
-			return method === "DELETE" && payload === "" ? null : JSON.parse(payload);
+			if (response.ok && response.status !== 207) return parseReply(response, method, path);
+			await response.body?.cancel();
+			throw new LangfuseError(response.status, method, path);
 		}
 	};
 
@@ -132,7 +146,8 @@ export function createLangfuseClient(config: LangfuseConfig, options: LangfuseCl
 				if (typeof meta.cursor !== "string" || meta.cursor === "") return { truncated: false };
 				cursor = meta.cursor;
 			} else {
-				// Without it, later pages would be dropped silently and a partial set read as complete.
+				// Without a count, later pages would be dropped silently. A count of 0 (an empty list) ends here too,
+				// after this page's rows were visited, so none are lost.
 				if (typeof meta.totalPages !== "number") throw new Error(`langfuse GET ${path} returned no page count`);
 				if (page >= meta.totalPages) return { truncated: false };
 			}

@@ -6,9 +6,10 @@
 # sandbox-class: A
 # exposure-ceiling: 5.0
 #
-# Class A: the job writes no file, so the whole filesystem is read-only (ProtectSystem=strict, already on the
-# unit) and /root becomes read-only (ProtectHome=read-only; this replaces the unit's ProtectHome=false). The
-# bun binary under /root/.local stays executable. User= stays unset (root) because bun lives there.
+# Class A: the job writes no file, so the whole filesystem is read-only and /root is read-only
+# (ProtectSystem=strict and ProtectHome=read-only, both already on the unit). The bun binary under
+# /root/.local stays executable. User= stays unset (root) because bun lives there. This file adds the kernel,
+# ABI and capability restrictions.
 #
 # Writes: none. Reads: /opt/agent-substrate/current and, read-only, the bun binary under /root.
 #

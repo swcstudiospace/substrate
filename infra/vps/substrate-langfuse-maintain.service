@@ -7,12 +7,14 @@ ConditionPathExists=/opt/agent-substrate/current/scripts/langfuse-maintain.ts
 
 [Service]
 Type=oneshot
+WorkingDirectory=/opt/agent-substrate/current
 # Needs LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY (without them
 # it exits 2 and makes no request). --apply-if-enabled writes to Langfuse only
 # when LANGFUSE_MAINT_APPLY=1; otherwise the run reads, reports and posts its one
 # summary event. See docs/runbooks/langfuse-maintenance.md.
+# Root only because bun lives under /root: the job writes no file, so /root is
+# read-only like the rest (ProtectHome=read-only, as on the other write-free sweeps).
 EnvironmentFile=-/etc/substrate/substrate.env
-WorkingDirectory=/opt/agent-substrate/current
 ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/langfuse-maintain.ts --apply-if-enabled
 TimeoutStartSec=1800
 
@@ -30,7 +32,7 @@ TasksMax=64
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=false
+ProtectHome=read-only
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

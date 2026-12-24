@@ -15,7 +15,9 @@ With no task named, all run in this order.
 | `cost` | daily cost, 15 complete UTC days | none: flags yesterday when it exceeds 3 times the 14-day median and 1 USD |
 | `prune` | traces older than `--retention-days` | deletes at most `--max-delete` traces, 50 per call |
 
-Prune never deletes a trace tagged `keep` or referenced by a dataset item. If it cannot read all of either set, it deletes nothing. Langfuse deletes asynchronously (typically within 15 minutes) and a deletion cannot be undone.
+Prune never deletes a trace tagged `keep` or referenced by a dataset item. It reads both sets when it selects traces and again before each delete call; if it cannot read all of either set, it deletes nothing further. A tag or reference added after that last read does not stop the call. Langfuse deletes asynchronously (typically within 15 minutes) and a deletion cannot be undone.
+
+`curate` removes recognised credentials from trace text (by JSON key and by pattern, in plain text too). It does not remove personal data written in prose, and a curated item keeps its source trace from being pruned until the item is deleted.
 
 Defaults: `--retention-days 90`, `--max-delete 500`, `--since-hours 24`, `--max-traces 500` (traces scored, up to two scores each), `--max-items 50`, `--dataset substrate-maint-failures`.
 
@@ -34,7 +36,7 @@ Langfuse Cloud removed the v1 trace, observation and metrics reads on 2026-11-16
 
 ## Set up
 
-1. In `/etc/substrate/substrate.env` set `LANGFUSE_HOST` (https, or http on loopback), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. The summary event uses the `substrate` bearer (`SUBSTRATE_TOKEN_SUBSTRATE`).
+1. In `/etc/substrate/substrate.env` set `LANGFUSE_HOST` (https, or http on loopback), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. The summary event uses the `substrate` bearer (`SUBSTRATE_TOKEN_SUBSTRATE`) and is sent to `SUBSTRATE_URL` only if that is https or http on loopback.
 2. Dry run from the release directory, with that environment loaded:
 
    ```sh
@@ -52,6 +54,6 @@ Langfuse Cloud removed the v1 trace, observation and metrics reads on 2026-11-16
 
 4. To let the scheduled run write, add `LANGFUSE_MAINT_APPLY=1` to the environment file. By hand, pass `--apply`.
 
-The optional sandbox drop-in is `infra/vps/substrate-langfuse-maintain.service.d/30-sandbox.conf.example`.
+The unit already mounts the filesystem and `/root` read-only. Also install the sandbox drop-in, `infra/vps/substrate-langfuse-maintain.service.d/30-sandbox.conf.example`, which drops capabilities and kernel access; its header has the test and install commands.
 
 Rollback: remove `LANGFUSE_MAINT_APPLY`, or `systemctl disable --now substrate-langfuse-maintain.timer`.

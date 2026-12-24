@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { redact, redactValue } from "../packages/mcp-server/src/redact.ts";
 import { resolveEmitBearer } from "./docs-golden.ts";
-import { createLangfuseClient, isRecord, type LangfuseClient, LangfuseError, readLangfuseConfig } from "./langfuse-client.ts";
+import { createLangfuseClient, isRecord, isSecureTransport, type LangfuseClient, LangfuseError, readLangfuseConfig } from "./langfuse-client.ts";
 
 export const TASKS = ["health", "score", "curate", "prompts", "cost", "prune"] as const;
 export type Task = (typeof TASKS)[number];
@@ -35,6 +35,8 @@ const SETTLE_MS = 15 * 60_000;
 const ID_HEX_CHARS = 32;
 const DAY_MS = 86_400_000;
 const REPORTED_IDS = 20;
+/** A Langfuse trace id is any string the SDK chose; the summary event carries at most this much of one. */
+const REPORTED_ID_CHARS = 200;
 const ITEM_TEXT_MAX = 8_000;
 const STALE_PROMPT_DAYS = 180;
 const MANY_VERSIONS = 20;
@@ -107,7 +109,8 @@ async function scanTraces(run: Run, from: Date | null, to: Date, withOutput: boo
 		id: text(id),
 		timestamp: text(timestamp),
 		tags: strings(source.tags),
-		hasOutput: source.output !== undefined && source.output !== null && source.output !== "",
+		// Only meaningful when the output was asked for: the prune's scan never requests it.
+		hasOutput: withOutput && (source.output ?? "") !== "",
 	});
 	const limit = run.v4 ? "500" : "100";
 	const path = run.v4 ? "/api/public/v2/observations" : "/api/public/traces";
@@ -170,7 +173,7 @@ export interface ScoreReport {
 	traces: number;
 	scores: number;
 	written: number;
-	/** The error list was cut off, so `error_free` was left out rather than guessed. */
+	/** The error list was cut off: only traces seen failing got `error_free` (false); no trace was scored true. */
 	errorsTruncated: boolean;
 }
 
@@ -182,17 +185,19 @@ async function scoreTask(run: Run, out: MaintainReport): Promise<void> {
 		if (!traces.has(trace.id)) traces.set(trace.id, trace);
 		return traces.size < run.options.maxTraces;
 	});
-	// Errors up to now: a settled trace may have failed in a span that started recently.
+	// Errors up to the start of this run: a settled trace may have failed in a span that started recently.
 	const failing = traces.size === 0 ? null : await scanErrors(run, from, run.now);
 	const errorsTruncated = failing?.truncated ?? false;
 	const report: ScoreReport = { traces: traces.size, scores: 0, written: 0, errorsTruncated };
 	out.score = report;
 	for (const trace of traces.values()) {
 		const values: Array<[string, boolean]> = [["maint.has_output", trace.hasOutput]];
-		if (failing !== null && !errorsTruncated) values.push(["maint.error_free", !failing.errors.has(trace.id)]);
+		// A failure that was seen is certain; its absence only when the whole error list was read.
+		const failed = failing?.errors.has(trace.id) ?? false;
+		if (failed || !errorsTruncated) values.push(["maint.error_free", !failed]);
+		report.scores += values.length;
+		if (!run.options.apply) continue;
 		for (const [name, pass] of values) {
-			report.scores += 1;
-			if (!run.options.apply) continue;
 			// The trace's own timestamp: Langfuse upserts on id and timestamp.
 			await run.client.request("POST", "/api/public/scores", {
 				body: { id: hashedId("score", trace.id, name), traceId: trace.id, name, value: pass ? 1 : 0, dataType: "BOOLEAN", timestamp: trace.timestamp },
@@ -202,17 +207,23 @@ async function scoreTask(run: Run, out: MaintainReport): Promise<void> {
 	}
 }
 
-/** Redacted, then bounded. Langfuse v4 returns input and output as raw strings, so JSON is parsed first for key-based redaction. */
-export function scrubContent(value: unknown): unknown {
-	let parsed = value;
-	if (typeof value === "string") {
-		try {
-			parsed = JSON.parse(value);
-		} catch {
-			parsed = value;
-		}
+/** The object or array a string encodes; any other value as it is, so `"123"` stays the string it was. */
+function decoded(value: unknown): unknown {
+	if (typeof value !== "string") return value ?? null;
+	try {
+		const parsed: unknown = JSON.parse(value);
+		return typeof parsed === "object" && parsed !== null ? parsed : value;
+	} catch {
+		return value;
 	}
-	const clean = redactValue(parsed ?? null);
+}
+
+/**
+ * Redacted, then bounded. Every string, plain text included, goes through the credential patterns; Langfuse v4 returns
+ * input and output as raw strings, so encoded JSON is decoded first for key-based redaction too.
+ */
+export function scrubContent(value: unknown): unknown {
+	const clean = redactValue(decoded(value));
 	const serialized = typeof clean === "string" ? clean : JSON.stringify(clean);
 	return serialized.length <= ITEM_TEXT_MAX ? clean : `${serialized.slice(0, ITEM_TEXT_MAX)}…`;
 }
@@ -354,22 +365,22 @@ export interface PruneReport {
 	ids: string[];
 }
 
-/** Every trace id the server matches to the keep tag on any observation (v4 tags are per observation). */
+/** Every trace id the server matches to the keep tag; on v4, on any observation (tags are per observation there). */
 async function keptTraceIds(run: Run): Promise<Set<string>> {
 	const ids = new Set<string>();
-	if (!run.v4) return ids;
 	const filter = JSON.stringify([{ type: "arrayOptions", column: "tags", operator: "any of", value: [KEEP_TAG] }]);
-	const { truncated } = await run.client.scan(
-		"/api/public/v2/observations",
-		// The filter alone decides: no tag field is requested or re-read, so protection cannot hinge on field groups.
-		{ filter, fields: "core", limit: "1000" },
+	// The filter alone decides: no tag field is re-read, so protection cannot hinge on field groups.
+	const query: Record<string, string> = run.v4 ? { filter, fields: "core", limit: "1000" } : { tags: KEEP_TAG, fields: "core", limit: "100" };
+	const tagScan = await run.client.scan(
+		run.v4 ? "/api/public/v2/observations" : "/api/public/traces",
+		query,
 		(row) => {
-			ids.add(text(row.traceId));
+			ids.add(text(run.v4 ? row.traceId : row.id));
 			return true;
 		},
-		"cursor",
+		run.v4 ? "cursor" : "page",
 	);
-	if (truncated) throw new Error("keep-tagged traces exceed the page cap; refusing to prune");
+	if (tagScan.truncated) throw new Error("keep-tagged traces exceed the page cap; refusing to prune");
 	return ids;
 }
 
@@ -381,14 +392,18 @@ async function pruneTask(run: Run, out: MaintainReport): Promise<void> {
 	const eligible = new Set<string>();
 	const keptTag = new Set<string>();
 	const keptDataset = new Set<string>();
+	/** An eligible trace beyond the cap was seen. */
+	let more = false;
 	// Kept traces do not count against the cap, so they cannot starve the ones behind them.
 	const { truncated } = await scanTraces(run, null, cutoff, false, (trace) => {
 		if (trace.tags.includes(KEEP_TAG) || tagged.has(trace.id)) {
 			keptTag.add(trace.id);
 			eligible.delete(trace.id);
 		} else if (referenced.has(trace.id)) keptDataset.add(trace.id);
-		else eligible.add(trace.id);
-		return eligible.size < maxDelete;
+		else if (eligible.size < maxDelete) eligible.add(trace.id);
+		else if (!eligible.has(trace.id)) more = true;
+		// Stops only once something is known to be left over, so the cap alone does not read as capped.
+		return !more;
 	});
 	const ids = [...eligible];
 	const report: PruneReport = {
@@ -397,13 +412,28 @@ async function pruneTask(run: Run, out: MaintainReport): Promise<void> {
 		deleted: 0,
 		keptTag: keptTag.size,
 		keptDataset: keptDataset.size,
-		capped: truncated || ids.length >= maxDelete,
+		capped: more || truncated,
 		ids,
 	};
 	out.prune = report;
 	if (!apply) return;
+	const spared = new Set<string>();
 	for (let at = 0; at < ids.length; at += DELETE_BATCH) {
-		const traceIds = ids.slice(at, at + DELETE_BATCH);
+		// Read again right before each irreversible call: a trace may have been tagged or curated since it was selected.
+		const nowReferenced = await datasetTraceIds(run);
+		const nowTagged = await keptTraceIds(run);
+		const traceIds = ids.slice(at, at + DELETE_BATCH).filter((id) => {
+			if (nowTagged.has(id)) keptTag.add(id);
+			else if (nowReferenced.has(id)) keptDataset.add(id);
+			else return true;
+			spared.add(id);
+			return false;
+		});
+		report.keptTag = keptTag.size;
+		report.keptDataset = keptDataset.size;
+		report.ids = ids.filter((id) => !spared.has(id));
+		report.eligible = report.ids.length;
+		if (traceIds.length === 0) continue;
 		await run.client.request("DELETE", "/api/public/traces", { body: { traceIds } });
 		report.deleted += traceIds.length;
 	}
@@ -422,7 +452,7 @@ export interface MaintainReport {
 }
 
 function reportedIds(ids: readonly string[]): string[] {
-	return ids.slice(0, REPORTED_IDS).map(redact);
+	return ids.slice(0, REPORTED_IDS).map((id) => redact(id).slice(0, REPORTED_ID_CHARS));
 }
 
 /** Counts and ids only: no prompt names, trace names or content. */
@@ -464,9 +494,15 @@ async function postSummary(io: MaintainIo, report: MaintainReport): Promise<void
 		return;
 	}
 	const base = (io.env.SUBSTRATE_URL?.trim() || "http://127.0.0.1:7410").replace(/\/+$/, "");
+	// The bearer goes only where the Langfuse keys may go. The URL itself is not echoed: it can carry a password.
+	if (!URL.canParse(base) || !isSecureTransport(new URL(base))) {
+		io.stderr("langfuse maintenance: summary not posted, SUBSTRATE_URL must be https, or http on a loopback host");
+		return;
+	}
 	try {
 		const response = await io.fetchImpl(`${base}/events`, {
 			method: "POST",
+			redirect: "error",
 			headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
 			body: JSON.stringify(summaryEvent(report, io.now().toISOString())),
 			signal: AbortSignal.timeout(10_000),
@@ -502,7 +538,7 @@ export function parseMaintainArgs(argv: readonly string[], env: Record<string, s
 	});
 	const unknown = positionals.filter((name) => !TASKS.some((task) => task === name));
 	if (unknown.length > 0) throw new Error(`unknown task: ${unknown.join(", ")}`);
-	return {
+	const options: MaintainOptions = {
 		// Always in TASKS order, so curation protects a trace before the prune looks at it.
 		tasks: TASKS.filter((task) => positionals.length === 0 || positionals.includes(task)),
 		apply: values.apply || (values["apply-if-enabled"] && env.LANGFUSE_MAINT_APPLY?.trim() === "1"),
@@ -512,8 +548,10 @@ export function parseMaintainArgs(argv: readonly string[], env: Record<string, s
 		sinceHours: positive("since-hours", values["since-hours"]),
 		maxTraces: positive("max-traces", values["max-traces"]),
 		maxItems: positive("max-items", values["max-items"]),
-		dataset: values.dataset,
+		dataset: values.dataset.trim(),
 	};
+	if (options.dataset === "") throw new Error("--dataset must not be empty");
+	return options;
 }
 
 function describe(cause: unknown): string {

@@ -56,7 +56,11 @@ function harness(fixture: Fixture, env: Record<string, string | undefined> = ENV
 			calls.push({ method, path: parsed.pathname, query: parsed.searchParams, body });
 			if (parsed.pathname === "/api/public/health") return Response.json({ status: "OK", version: fixture.version ?? "3.100.0" });
 			if (method !== "GET") return Response.json({});
-			if (parsed.pathname === "/api/public/traces") return list(fixture.traces ?? []);
+			if (parsed.pathname === "/api/public/traces") {
+				const tag = parsed.searchParams.get("tags");
+				const rows = fixture.traces ?? [];
+				return list(tag === null ? rows : rows.filter((row) => Array.isArray(row.tags) && row.tags.includes(tag)));
+			}
 			if (parsed.pathname.startsWith("/api/public/traces/")) return Response.json({ input: '{"password":"hunter2","q":"hi"}', output: "boom" });
 			if (parsed.pathname.endsWith("/observations")) {
 				const rows = fixture.observations?.(parsed.searchParams) ?? [];
@@ -130,6 +134,35 @@ describe("prune", () => {
 		expect(run.events[0]).toMatchObject({ payload: { prune: { deleted: 60, capped: true } } });
 	});
 
+	test("exactly as many old traces as the cap is not capped", async () => {
+		const run = harness({ traces: [trace("a", OLD), trace("b", OLD), trace("kept", OLD, ["keep"])] });
+		expect(await main(["prune", "--max-delete", "2"], run.io)).toBe(0);
+		expect(run.events[0]).toMatchObject({ payload: { prune: { eligible: 2, capped: false } } });
+	});
+
+	test("spares a trace tagged or curated after it was selected, before the batch that holds it", async () => {
+		const traces = Array.from({ length: 60 }, (_, index) => trace(`t${index}`, OLD));
+		const items: Array<Record<string, unknown>> = [];
+		const run = harness({ traces, items });
+		const inner = run.io.fetchImpl;
+		let deletes = 0;
+		run.io.fetchImpl = async (url, init) => {
+			const response = await inner(url, init);
+			// Protection added while the first batch is being deleted.
+			if (init.method === "DELETE" && ++deletes === 1) {
+				traces[55]?.tags.push("keep");
+				items.push({ sourceTraceId: "t56" });
+			}
+			return response;
+		};
+		expect(await main(["prune", "--apply"], run.io)).toBe(0);
+		const deleted = run.writes().flatMap((call) => Object(call.body).traceIds);
+		expect(deleted).toHaveLength(58);
+		expect(deleted).not.toContain("t55");
+		expect(deleted).not.toContain("t56");
+		expect(run.events[0]).toMatchObject({ payload: { prune: { eligible: 58, deleted: 58, keptTag: 1, keptDataset: 1 } } });
+	});
+
 	test("skips keep-tagged, dataset-referenced and in-retention traces without spending the cap on them", async () => {
 		const run = harness({
 			traces: [trace("kept", OLD, ["keep"]), trace("referenced", OLD), trace("young", RECENT), trace("gone", OLD)],
@@ -183,7 +216,31 @@ describe("prune", () => {
 	});
 });
 
+describe("summary event", () => {
+	test("the substrate bearer is not sent over plaintext to another host", async () => {
+		for (const url of ["http://substrate.example:7410", "not a url"]) {
+			const run = harness({}, { ...ENV, SUBSTRATE_URL: url });
+			expect(await main(["prompts"], run.io)).toBe(0);
+			expect(run.events).toEqual([]);
+			expect(run.errors.join()).toContain("SUBSTRATE_URL");
+		}
+		const secure = harness({}, { ...ENV, SUBSTRATE_URL: "https://substrate.example/" });
+		await main(["prompts"], secure.io);
+		expect(secure.events).toHaveLength(1);
+	});
+});
+
 describe("score", () => {
+	test("a cut-off error list still marks the traces seen failing, and marks none error free", async () => {
+		const run = harness({ traces: [trace("failing", RECENT), trace("unknown", RECENT)] });
+		const inner = run.io.fetchImpl;
+		// Every error page points at another one, so the scan hits its page cap.
+		run.io.fetchImpl = async (url, init) =>
+			new URL(url).pathname === "/api/public/observations" ? Response.json({ data: [failure("failing")], meta: { totalPages: 10_000 } }) : inner(url, init);
+		expect(await main(["score", "--apply"], run.io)).toBe(0);
+		const errorFree = run.writes().flatMap((call) => (Object(call.body).name === "maint.error_free" ? [[Object(call.body).traceId, Object(call.body).value]] : []));
+		expect(errorFree).toEqual([["failing", 0]]);
+	});
 	test("a rerun sends the same ids, timestamps and values", async () => {
 		const bodies = async () => {
 			const run = harness({ traces: [trace("new-trace", RECENT)], observations: () => [failure("new-trace")] });
@@ -237,6 +294,12 @@ describe("curate", () => {
 		expect(await main(["curate", "--apply"], run.io)).toBe(0);
 		expect(run.writes().flatMap((call) => (call.path === "/api/public/dataset-items" ? [Object(call.body).sourceTraceId] : []))).toEqual(["settled"]);
 		expect(run.calls.find((call) => call.path === "/api/public/observations")?.query.get("toStartTime")).toBe("2026-06-15T11:45:00.000Z");
+	});
+
+	test("redacts credentials in plain text and keeps a scalar-looking string as written", () => {
+		const password = ["hunter", "2"].join("");
+		expect(String(scrubContent(`login failed for postgres://app:${password}@db.internal/x`))).not.toContain(password);
+		expect(scrubContent("12345678901234567890")).toBe("12345678901234567890");
 	});
 
 	test("oversized content is bounded", () => {
@@ -302,6 +365,15 @@ describe("cost", () => {
 });
 
 describe("client", () => {
+	test("a reply that is not JSON fails without quoting the body", async () => {
+		const client = createLangfuseClient(
+			{ origin: "https://langfuse.example", publicKey: "p", secretKey: "s" },
+			{ sleep: async () => {}, fetchImpl: async () => new Response("tracetext <html>") },
+		);
+		const failure = await client.request("GET", "/api/public/health").catch((cause: unknown) => String(cause));
+		expect(failure).toContain("answered 200 with a body that is not JSON");
+		expect(failure).not.toContain("tracetext");
+	});
 	test("refuses a page-numbered reply without a page count rather than reading one page as all", async () => {
 		const client = createLangfuseClient(
 			{ origin: "https://langfuse.example", publicKey: "p", secretKey: "s" },
