@@ -162,7 +162,7 @@ describe("chain B verdict", () => {
 	test("a readable chain that contradicts the ledger is mismatch", async () => {
 		const rpc = new FakeRpc();
 		rpc.txs.set(HASH, tx());
-		const changed = [LEAVES[0]!, { event_id: "evt_b", hash: "3".repeat(64) }];
+		const changed = [...LEAVES.slice(0, 1), { event_id: "evt_b", hash: "3".repeat(64) }];
 		expect((await check(verifyDeps(rpc, { listHourLeaves: async () => changed }))).status).toBe("mismatch");
 		rpc.txs.set(HASH, tx({ from: `0x${"9".repeat(40)}`, to: `0x${"9".repeat(40)}` }));
 		expect((await check(verifyDeps(rpc))).status).toBe("mismatch");
