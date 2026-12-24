@@ -4,10 +4,8 @@
  * One STATE/SUMMARY document goes through the existing LightRAG client
  * (`uploadDocument` → `resolveDocumentIds` → `scanDocuments` + `pollParseStatus`;
  * a 409 same-name conflict deletes the document stored under this same name,
- * never another page's, and uploads once more). A conflict that cannot be
- * cleared yet (busy pipeline, delete still running, listing unreadable) is
- * `retryable`, so the caller keeps the document for a later pass; `busy` says
- * the whole pipeline is busy, not only this document. Success records `last_good_state_reflect` plus a freshness
+ * never another page's, waits for the pipeline and uploads once more — the
+ * delete-first path the client already owns, not a new route). Success records `last_good_state_reflect` plus a freshness
  * timestamp; failure keeps last-good, stamps `last_attempt` with the reason
  * (never a secret), and returns `{ ok: false, reason, last_good }` — it never
  * throws into an agent turn and never fails silently.
@@ -16,11 +14,13 @@
  * this same path). Storage is injected (`StateIngestStore`) so tests run fake;
  * `fileStateIngestStore` is the file-backed store over `.lightrag_ingest_state.json`.
  */
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { LightragConfig } from "./config.ts";
 import {
 	deleteDocuments,
+	documentName,
 	findDocumentIdByName,
 	LIGHTRAG_SAME_NAME_CONFLICT,
 	pollParseStatus,
@@ -31,6 +31,16 @@ import {
 } from "./planes/lightrag.ts";
 import { redact } from "./redact.ts";
 import { validateT0Provenance, type T0Provenance } from "./t0-provenance.ts";
+
+/**
+ * The document name one page's reflect copy is stored under: its own per page, so two phases' SUMMARY files or the
+ * docs ingest's copy never collide. The flattened key alone is not an identity (`a/b` and `a__b` read the same), so a
+ * digest of the key follows it.
+ */
+export function stateReflectDocumentName(pageKey: string): string {
+	const digest = createHash("sha256").update(pageKey).digest("hex").slice(0, 16);
+	return `state-reflect:${documentName(pageKey)}:${digest}`;
+}
 
 /** The last successfully ingested STATE reflection. */
 export interface LastGoodStateReflect {
@@ -63,7 +73,7 @@ export interface StateReflectDocument {
 
 export type StateIngestOutcome =
 	| { ok: true; track_id: string; doc_ids: string[] }
-	| { ok: false; reason: string; last_good: LastGoodStateReflect | null; retryable?: true; busy?: true };
+	| { ok: false; reason: string; last_good: LastGoodStateReflect | null };
 
 /** Injected durability: load is fail-open (missing/corrupt reads as empty). */
 export interface StateIngestStore {
@@ -108,6 +118,10 @@ export function fileStateIngestStore(path: string): StateIngestStore {
 	};
 }
 
+/** How long a delete may keep the pipeline busy before the re-upload is given up: about half a minute. */
+const DELETE_WAIT_POLLS = 30;
+const DELETE_WAIT_INTERVAL_MS = 1000;
+
 export interface StateIngestOptions {
 	timeoutMs?: number;
 	maxTrackPolls?: number;
@@ -136,11 +150,11 @@ export async function ingestStateReflectDocument(
 ): Promise<StateIngestOutcome> {
 	const nowMs = opts.nowMs ?? Date.now;
 	const stamp = (): string => new Date(nowMs()).toISOString();
-	const fail = async (reason: string, retryable?: boolean, busy?: boolean): Promise<StateIngestOutcome> => {
+	const fail = async (reason: string): Promise<StateIngestOutcome> => {
 		const file = await store.load().catch(() => emptyStateIngestFile());
 		const next: StateIngestFile = { ...file, last_attempt: { at: stamp(), ok: false, reason: cleanReason(reason) } };
 		await store.save(next).catch(() => {});
-		return { ok: false, reason: cleanReason(reason), last_good: file.last_good_state_reflect, ...(retryable === true ? { retryable } : {}), ...(busy === true ? { busy } : {}) };
+		return { ok: false, reason: cleanReason(reason), last_good: file.last_good_state_reflect };
 	};
 	try {
 		const proven = validateT0Provenance("context", doc.provenance);
@@ -160,19 +174,18 @@ export async function ingestStateReflectDocument(
 		if (!uploaded.ok && uploaded.conflict === true) {
 			// Only the document under this name may go: the last-good ids can belong to a different page.
 			const found = await findDocumentIdByName(config, doc.name, fetchImpl, timeoutMs);
-			if (!found.ok) return fail(`state-ingest 409 lookup failed: ${found.reason}`, true);
-			if (found.id !== null) {
-				const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
-				// `deleteDocuments` answers retryable only when the whole pipeline is busy.
-				if (!removed.ok) return fail(`state-ingest 409 delete-first failed: ${removed.reason}`, removed.retryable, removed.retryable);
-				// The delete runs in the pipeline: give it the chance to finish before the upload, which would 409 again.
-				await pollParseStatus(config, { dataset_id: "", document_id: found.id }, fetchImpl, {
-					...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
-				});
-				uploaded = await upload();
-			}
-			// A delete is accepted before it finishes (`deletion_started`), and a listing can trail the conflict.
-			if (!uploaded.ok && uploaded.conflict === true) return fail(`state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}; the old copy is not gone yet`, true);
+			if (!found.ok) return fail(`state-ingest 409 lookup failed: ${found.reason}`);
+			if (found.id === null) return fail(`state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}, but no document is listed under this name`);
+			const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
+			if (!removed.ok) return fail(`state-ingest 409 delete-first failed: ${removed.reason}`);
+			// The delete runs in the pipeline, and an upload before it finishes would 409 again.
+			const idle = await pollParseStatus(config, { dataset_id: "", document_id: found.id }, fetchImpl, {
+				maxPolls: DELETE_WAIT_POLLS,
+				intervalMs: DELETE_WAIT_INTERVAL_MS,
+				...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
+			});
+			if (!idle.ok) return fail(`state-ingest delete wait failed: ${idle.reason}`);
+			uploaded = await upload();
 		}
 		if (!uploaded.ok) return fail(`state-ingest upload failed: ${uploaded.reason}`);
 		const tracked = await resolveDocumentIds(config, uploaded.track_id, fetchImpl, {
