@@ -51,6 +51,17 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(outcome.sources[1]?.ref).toBeUndefined();
 	});
 
+	test("F-3: a hit missing bank maps to an invalid source (never a default plane); an index-plane hit exports as index", () => {
+		for (const noBank of [{ id: "i1", text: "index text" }, { bank: undefined, id: "i1", text: "index text" }, { bank: "", id: "i1", text: "index text" }]) {
+			expect(exportRecallProvenance(recallRefsOfHits([noBank] as never))).toMatchObject({ ok: false, reason: "invalid" });
+			expect(withProvenanceExport({ results: [noBank] as never }, true).provenance_export).toMatchObject({ ok: false, reason: "invalid" });
+		}
+		expect(withProvenanceExport({ results: [{ bank: "index", id: "e1", text: "index text" }] }, true).provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1" }] });
+		// F-1: withProvenanceExport routes an answered as-of reply by shape to the items export.
+		const routed = withProvenanceExport({ state: "answered", items: [{ plane: "index", id: "e1", text: "then text" }] } as never, true);
+		expect(routed.provenance_export).toMatchObject({ ok: true, sources: [{ plane: "index", id: "e1" }] });
+	});
+
 	test("F-4: malformed derived hits fail closed into a refused export, never a throw", () => {
 		for (const bad of [null, undefined, { bank: "b", id: "i", text: "t", related: [{ commit: 1 }] }, { bank: "b", id: "i", text: "t", related: [{}] }]) {
 			const refs = recallRefsOfHits([bad] as never);
@@ -62,7 +73,11 @@ describe("XFD-80 provenance export for memory answers", () => {
 		for (const bad of [null, undefined, {}, "hits", 1]) {
 			expect(exportRecallProvenance(recallRefsOfHits(bad as never))).toMatchObject({ ok: false, reason: "invalid" });
 		}
-		expect(exportRecallProvenance(recallRefsOfHits([]))).toMatchObject({ ok: true, sources: [] });
+		// F-2: empty is refused consistently, never a vacuous ok indistinguishable from a missing/partial export.
+		expect(exportRecallProvenance(recallRefsOfHits([]))).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(withProvenanceExport({ results: [] }, true).provenance_export).toMatchObject({ ok: false, reason: "invalid" });
+		expect(withAsOfProvenanceExport({ items: [] }, true).provenance_export).toMatchObject({ ok: false, reason: "invalid" });
 	});
 
 	test("oversize source count is refused whole, never truncated", () => {

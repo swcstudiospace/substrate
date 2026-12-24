@@ -39,7 +39,7 @@ import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/
 import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { alertRoute, viewRoute } from "./superset/routes.ts";
-import { withProvenanceExport } from "./recall-provenance-export.ts";
+import { withAsOfProvenanceExport, withProvenanceExport } from "./recall-provenance-export.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { auditMode } from "@substrate/audit";
 import { MAX_NEARDUP_ITEMS, MAX_NEARDUP_TEXT_CHARS } from "@substrate/corpus";
@@ -1655,6 +1655,12 @@ export function createHttpServer(
 				return;
 			}
 			const exportProvenance = "export_provenance" in parsed && parsed.export_provenance === true;
+			// Route by as_of/state (F-1): an as-of answered reply has items, not results, so it takes the as-of export; the live path takes the hits export.
+			if ("as_of" in parsed && typeof parsed.as_of === "string") {
+				const answer = await substrate.recallAsOf({ query: parsed.query, as_of: parsed.as_of }, surface, repo);
+				sendJson(res, 200, answer.state === "answered" ? withAsOfProvenanceExport(answer, exportProvenance) : answer);
+				return;
+			}
 			sendJson(res, 200, withProvenanceExport(await substrate.recallMemories(fields, surface, repo), exportProvenance));
 			return;
 		}
