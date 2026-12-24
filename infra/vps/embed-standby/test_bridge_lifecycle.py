@@ -19,6 +19,7 @@ import time
 import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import bridge_lifecycle  # noqa: E402
@@ -280,6 +281,20 @@ class SealedStoreTest(unittest.TestCase):
         self.assertEqual(self._restart(), [])
         self.store.put("k", {"v": 1, "state": "pending", "key": "k", "at": time.time()})
         self.assertEqual([r["state"] for r in self._restart()], ["pending"])
+
+    def test_a_write_ahead_stored_late_is_still_older_than_its_refusal(self):
+        first, written, second = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(second.set)
+        lifecycle = bridge_lifecycle.Lifecycle(self.store)
+        lifecycle._steps.put((first.wait, ()))  # the store is behind: pending() gives up and the dispatch is sent
+        with mock.patch.object(lifecycle, "flush", return_value=False):
+            lifecycle.pending("k", "c", _sent()["arguments"])
+        lifecycle._steps.put((written.set, ()))
+        lifecycle._steps.put((second.wait, ()))  # a crash here: the record is stored, its drop is not
+        lifecycle.abandoned("k")  # Muse refused it
+        first.set()
+        self.assertTrue(written.wait(5))
+        self.assertEqual(self._restart(), [])
 
     def test_a_refused_retry_does_not_end_the_accepted_dispatch_under_its_key(self):
         lifecycle, _, _ = self._accepted()
