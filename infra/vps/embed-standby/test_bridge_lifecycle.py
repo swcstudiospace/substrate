@@ -74,6 +74,19 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue(self.lifecycle.drain())
         self.assertEqual(self.store.records["k"]["state"], "accepted")
 
+    def test_a_retry_with_other_arguments_leaves_the_first_acceptance_standing(self):
+        self.lifecycle.accepted("d", _sent())
+        retry = _sent(surface="")
+        retry["arguments"].update(prompt="swapped", tier="spark")
+        self.lifecycle.accepted("d", {**retry, "duplicate": True})
+        self.lifecycle.claimed("d")
+        self.assertTrue(self.lifecycle.flush())
+        self.lifecycle.accepted("e", _sent(key="k2"))
+        self.lifecycle.accepted("e", {**retry, "key": "k2", "duplicate": True})
+        self.assertTrue(self.lifecycle.drain())
+        self.assertEqual(self.store.records["k2"]["arguments"], _sent()["arguments"])
+        self.assertEqual({e["payload"]["tier"] for e in self.events}, {"ember"})
+
     def test_failed_and_cancelled_dispatches_are_warnings(self):
         for dispatch_id, status in (("f", "FAILED"), ("x", "CANCELLED")):
             self.lifecycle.accepted(dispatch_id, _sent(key=dispatch_id, surface=""))

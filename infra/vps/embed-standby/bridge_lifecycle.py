@@ -53,7 +53,7 @@ def _clean(value, limit: int = 64) -> str:
 
 def event_for(action: str, dispatch_id: str, record: dict) -> dict:
     """The Substrate event for one step: ids and labels only, never the prompt or a reply.
-
+    Every id and label, ``dispatch_id`` and the session id built from it included, passes ``_clean`` first.
     Databend keeps the summary, not the payload, so tier and tool surface are in both. Ids and labels are cleaned
     and cut short (what a caller spells in the allowed characters is still only its claim); the idempotency key
     hashes the id as received, so two ids that clean alike stay two events."""
@@ -71,17 +71,15 @@ def event_for(action: str, dispatch_id: str, record: dict) -> dict:
         "summary": f"session provider dispatch {_VERBS[action]}{f' ({labels})' if labels else ''}: {dispatch_id}",
         "payload": payload,
         "idempotency_key": "sp:" + hashlib.sha256(f"{received}\n{action}".encode("utf-8", "surrogatepass")).hexdigest()[:40],
-    }
+    }  # ids and labels only; SubstrateEmitter sends it, over http:// to a loopback address alone
 
-
+# The emitter side: one POST per event, to the configured address and nowhere else.
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
     """A followed redirect turns the POST into a GET without the event, and takes the token along to wherever it
     points: refused, so it surfaces as an ``HTTPError``."""
-
     def redirect_request(self, *args):
         return None
-
-
+# Loopback is decided by parsing the address (is_loopback), and the token is checked before it reaches a header.
 class SubstrateEmitter:
     """Posts events with the surface token. Plain http:// is for loopback only, and trusts whoever holds that port
     on this host; use https:// where other local users or processes are not trusted."""
@@ -109,7 +107,7 @@ class SubstrateEmitter:
 
 class Lifecycle:
     def __init__(self, store: DispatchStore | None = None, emit=None) -> None:
-        self.store = store
+        self.store = store  # None: nothing survives a restart. Claims and ends are also noted off the broker
         self._emit = emit
         self._records: dict[str, dict] = {}  # accepted, unfinished dispatches by id; only the store thread writes it
         self._first_at: dict[str, float] = {}  # restored unsent dispatches: a replay keeps their original age
@@ -230,7 +228,7 @@ class Lifecycle:
                 return
 
     def _pending(self, key: str, correlation_id: str, arguments: dict) -> None:
-        if any(record["key"] == key for record in self._records.values()):
+        if any(record["key"] == key for record in self._records.values()):  # none once finished
             return  # a retry of an accepted dispatch: its record must not go back to pending
         self._store(key, {"v": 1, "state": "pending", "key": key, "correlation_id": correlation_id,
                           "arguments": arguments, "at": self._first_at.get(key, time.time())})
@@ -240,19 +238,19 @@ class Lifecycle:
         record = {"v": 1, "state": "accepted", "key": sent["key"], "correlation_id": sent["correlation_id"],
                   "dispatch_id": dispatch_id, "tier": arguments.get("tier", ""),
                   "tool_surface": arguments.get("tool_surface", ""), "claimed": False, "at": time.time()}
-        known = self._records.get(dispatch_id)
-        if known is not None and known.get("claimed"):
-            record["claimed"] = True
-        elif (known is not None and "arguments" in known) or (
-                known is None and record["tool_surface"] == "kanbanos" and not sent.get("duplicate")):
+        if dispatch_id in self._records:
+            # A retry, perhaps with other arguments under the same key: the first acceptance stands, or its prompt
+            # and labels could be swapped. A write-ahead under another key goes; this one's own record stays.
+            self._abandoned(sent["key"])
+            return
+        if record["tool_surface"] == "kanbanos" and not sent.get("duplicate"):
             # The driver still needs the prompt. A duplicate this process does not know is never handed off, so a
             # restart must not offer it either.
             record["arguments"] = arguments
-        self._records[dispatch_id] = record
+        self._records[dispatch_id] = record  # should its drop fail later, the "done" note keeps it dead
         self._store(record["key"], record)
-        # A retry is not a new step. (A retry of an ended dispatch does not get here: standby abandons it instead.)
-        if known is None:  # restored records are known too: accepting one again adds no second event
-            self._record_event("dispatch", dispatch_id, record)
+        # A retry of an ended dispatch does not get here: standby abandons it instead.
+        self._record_event("dispatch", dispatch_id, record)
 
     def _claimed(self, dispatch_id: str) -> None:
         record = self._records.get(dispatch_id)
@@ -261,7 +259,7 @@ class Lifecycle:
             record.pop("arguments", None)
             self._store(record["key"], record)
         self._record_event("claim", dispatch_id, record or {})
-
+    # Each step records its event after its store work, so a full or stalled event queue costs the event alone.
     def _finished(self, dispatch_id: str, status: str) -> None:
         record = self._records.pop(dispatch_id, None)
         if record is None:
@@ -272,8 +270,8 @@ class Lifecycle:
         self._note("ended", record["key"])
         self._store(record["key"], None)
         self._record_event(_TERMINAL_ACTIONS.get(status, "fail"), dispatch_id, record)
-
-    def _abandoned(self, key: str) -> None:
+    # Both drops go through _store, which owes a refused one and does not raise: the end is still recorded.
+    def _abandoned(self, key: str) -> None:  # no event; an unqueued or refused event elsewhere is logged whole by _unsent
         if not any(record["key"] == key for record in self._records.values()):
             self._store(key, None)
 

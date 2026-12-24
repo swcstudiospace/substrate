@@ -41,6 +41,8 @@ from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+# Annotations only, and never evaluated (the __future__ import above). The one runtime import is in
+# _lifecycle_from_env, so a lone standby.py with no lifecycle configured needs no sibling module.
 if TYPE_CHECKING:
     import bridge_lifecycle
 
@@ -634,12 +636,11 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
                      title: str = "", board_ref: str = "",
                      correlation_id: str = "", idempotency_key: str = "",
                      tool_surface: str = "", workspace: str = "",  # a replay passes these back from the sealed record
-                     tool_allowlist=None, tool_denylist=None, replaying: bool = False) -> tuple[int, dict]:
+                     tool_allowlist=None, tool_denylist=None, replaying: bool = False) -> tuple[int, dict]:  # replays stop at expiry
     """``_send_dispatch``, dropping the durable record when the caller is told the dispatch was not accepted,
     by a response or by an exception. ``written`` says whether a record was written ahead at all.
-
+    An acceptance reported during the send is queued ahead of any ``abandoned``, which leaves an accepted record be.
     A record reported written may still be queued for the store; ``abandoned`` is queued behind it, so it wins.
-
     A replay (no caller) keeps its record on a transient 503/504 or an exception, so a later process tries it again,
     until the record expires. A duplicate Muse reports is never offered to a driver again.
     """
@@ -1635,7 +1636,7 @@ def _lifecycle_from_env() -> bridge_lifecycle.Lifecycle | None:
 
 
 def _restore_dispatches(lifecycle: bridge_lifecycle.Lifecycle) -> None:
-    """Take back what an earlier process left.
+    """Take back what an earlier process left. Each replay thread ends by its record's expiry at the latest.
 
     Accepted dispatches get their buffers again, so Muse's re-sent events attach when it reconnects; unclaimed
     kanbanos handoffs are offered again; dispatches never accepted are sent again under the same idempotency key (a
@@ -1653,8 +1654,8 @@ def _restore_dispatches(lifecycle: bridge_lifecycle.Lifecycle) -> None:
                 _add_driver_handoff_locked({
                     "dispatch_id": dispatch_id, "prompt": arguments.get("prompt", ""),
                     "tier": arguments.get("tier", "ember"), "arguments": arguments,
-                    "claimed": False, "handed_off_at": record.get("at", time.time()),
-                })
+                    "claimed": False, "handed_off_at": record.get("at", time.time()),  # args never hold the key
+                })  # an argument left out of the record takes the dispatch default
     for record in pending:
         threading.Thread(target=_replay_dispatch, args=(record,), daemon=True).start()
     if accepted or pending:

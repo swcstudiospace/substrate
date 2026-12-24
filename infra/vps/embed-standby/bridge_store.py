@@ -117,7 +117,7 @@ class NatsClient:
                 b"CONNECT " + json.dumps(connect).encode() + b"\r\n"
                 + f"SUB {inbox} 1\r\nPUB {subject} {inbox} {len(payload)}\r\n".encode()
                 + payload + b"\r\n"
-            )
+            )  # _Reader below reads each reply whole, however it is split, within one deadline
             while True:
                 line = reader.line()
                 if line.startswith(b"MSG "):  # MSG <subject> <sid> [reply-to] <size>, then the payload and CRLF
@@ -135,9 +135,9 @@ def subject_for(key: str) -> str:
     """The subject of one dispatch; the caller's idempotency key is hashed into a single safe token. ``load`` keeps
     one record per such subject, whatever per-subject limit the stream really has."""
     return SUBJECT_PREFIX + hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()
-
-
-def _apply_keystream(key: bytes, nonce: bytes, data: bytes) -> bytes:
+# _open refuses a blob shorter than its 49-byte header, or one that does not verify, before any of it is decrypted.
+# The subject is checked with it: subject_for makes the one length the tag framing relies on.
+def _apply_keystream(key: bytes, nonce: bytes, data: bytes) -> bytes:  # secrecy only: load() judges freshness
     """``data`` XOR an HMAC-SHA256 counter keystream (its own inverse)."""
     stream = b"".join(hmac.digest(key, nonce + block.to_bytes(8, "big"), "sha256") for block in range((len(data) + 31) // 32))
     # One big-integer XOR. Base-256 conversion and XOR are linear in len(data) (only decimal text is quadratic).
@@ -161,7 +161,7 @@ class DispatchStore:  # one process per notes file; only load() rewrites it, bef
         except OSError as error:
             raise ValueError(f"BRIDGE_CLAIMS_FILE: cannot write {notes_path}: {error.strerror}") from None
         self._client = client
-        self._ensured = False
+        self._ensured = False  # records are small (a prompt is at most 64 KiB) and sealing is linear in size
         self._encrypt = hmac.digest(secret.encode(), b"session-dispatch:encrypt", "sha256")
         self._authenticate = hmac.digest(secret.encode(), b"session-dispatch:authenticate", "sha256")
 
@@ -200,7 +200,7 @@ class DispatchStore:  # one process per notes file; only load() rewrites it, bef
         nonce = os.urandom(16)  # fresh for every record: a keystream is never used twice
         body = _apply_keystream(self._encrypt, nonce, json.dumps(record).encode())  # encrypt, then authenticate
         return _SEALED_V1 + nonce + hmac.digest(self._authenticate, subject.encode() + nonce + body, "sha256") + body
-
+    # A stream without the per-subject limit keeps superseded blobs that verify too: load() takes the latest.
     def _open(self, subject: str, blob: bytes) -> dict | None:
         """The record, when this bridge sealed it for this subject; None otherwise."""
         # The tag covers subject then nonce, so both lengths must be fixed; 49 bytes are version, nonce and tag.
@@ -270,7 +270,7 @@ class DispatchStore:  # one process per notes file; only load() rewrites it, bef
         last = self._api(f"STREAM.INFO.{STREAM}", None)["state"]["last_seq"]
         records: dict[str, dict] = {}  # by subject: the latest wins, whatever the stream retains
         ignored = 0
-        seq = 1
+        seq = 1  # one GET each, never past last_seq or _LOAD_LIMIT; unverified ones are deleted as met
         for _ in range(_LOAD_LIMIT):
             message = self._next_message(seq)
             if message is None or message["seq"] > last:
