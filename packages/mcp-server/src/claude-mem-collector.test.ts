@@ -1,22 +1,23 @@
 /**
- * The collector against the REAL `substrate-mcp` HTTP handler and governance gate, over a scratch Postgres:
+ * The claude-mem collector (`packages/collectors/src/claude-mem.ts`) against the REAL `substrate-mcp` HTTP handler and governance gate, over a scratch Postgres:
  * a claude-mem row arrives as a governed `fact`, a re-read writes nothing, and a row holding a credential is
- * quarantined by the gate with the credential redacted. The claude-mem worker alone is a stub. Live only:
+ * quarantined by the gate with the credential redacted. The claude-mem worker alone is a stub. It lives here
+ * because only this package may name a memory table (`store-lock.test.ts`). Live only:
  *
- *     SUBSTRATE_TEST_PG_URL=postgres://… bun test claude-mem-live
+ *     SUBSTRATE_TEST_PG_URL=postgres://… bun test claude-mem-collector
  */
 import { SQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { loadConfig } from "../../mcp-server/src/config.ts";
-import { IndexStore } from "../../mcp-server/src/index-store.ts";
-import { createObservability } from "../../mcp-server/src/observe.ts";
-import { createHttpServer } from "../../mcp-server/src/server.ts";
-import { Substrate } from "../../mcp-server/src/service.ts";
-import { defined } from "../../mcp-server/src/test-support.ts";
-import { parseProjectMap } from "./claude-mem-map.ts";
-import { type CollectorState, pass, type Settings } from "./claude-mem.ts";
+import { loadConfig } from "./config.ts";
+import { IndexStore } from "./index-store.ts";
+import { createObservability } from "./observe.ts";
+import { createHttpServer } from "./server.ts";
+import { Substrate } from "./service.ts";
+import { defined } from "./test-support.ts";
+import { parseProjectMap } from "../../collectors/src/claude-mem-map.ts";
+import { type CollectorState, pass, type Settings } from "../../collectors/src/claude-mem.ts";
 
 const PG_URL = process.env.SUBSTRATE_TEST_PG_URL?.trim();
 const describeLive = PG_URL ? describe : describe.skip;
