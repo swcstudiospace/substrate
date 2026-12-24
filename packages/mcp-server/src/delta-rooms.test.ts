@@ -776,7 +776,7 @@ describe("two surfaces in a room, and the watch bridge", () => {
 	const env = { SUBSTRATE_DELTA_ROOMS: "on", SUBSTRATE_DELTA_ORG: "org_1", SUBSTRATE_DELTA_SURFACES: "omp,muse", SUBSTRATE_DELTA_WATCH: "on", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "omp,muse", SUBSTRATE_STEERING_MESSAGING: "on" };
 
 	async function world() {
-		const authority = createTestLiveSessionAuthority({ now: () => NOW });
+		const authority = createTestLiveSessionAuthority({ nowMs: NOW });
 		const omp = await issueLiveSession(authority, { caller: { surface: "omp", isOperator: false }, repoId: "acme/app" });
 		const muse = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: "acme/app" });
 		const ledger = new FakeLedger();
