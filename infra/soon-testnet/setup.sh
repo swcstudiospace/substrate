@@ -33,8 +33,6 @@ done
 # The node looks for these two under its storage path.
 in_data 'for k in identity faucet; do [ -s /data/store/keypair/$k.json ] || cp /data/keys/$k.json /data/store/keypair/$k.json; done'
 
-[ -s programs/l1_block_info.so ] || programs/build.sh
-
 docker compose up -d --wait l1
 py /scripts/stub_l1.py http://l1:8545 /data/keys/identity.json
 
@@ -43,6 +41,7 @@ if ! in_data '[ -s /data/rollup.json ]'; then
     echo "data/store/ledger exists without data/rollup.json; move it aside before setting up again" >&2
     exit 1
   fi
+  programs/build.sh # rebuilt for every new genesis, so the program always matches the pinned source
   pda=$(agave /usr/bin/solana find-program-derived-address \
     L1BLockinfo11111111111111111111111111111111 string:l1-block-info | tail -1)
   py /scripts/genesis_accounts.py http://l1:8545 "$pda" /data/store/accounts.yml
