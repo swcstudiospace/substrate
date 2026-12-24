@@ -2,13 +2,19 @@
 
 The bridge is stdlib-only, so this speaks the NATS client protocol itself: one TCP connection per request, to a
 loopback broker only. Dispatch records live in their own stream holding one message per dispatch
-(``max_msgs_per_subject=1``): each new state replaces the last, so a prompt stays on the broker only until Muse accepts
-the dispatch (or a kanbanos driver claims it). The stream is created when absent and never altered.
+(``max_msgs_per_subject=1``): each new state replaces the last. The stream is created when absent and never altered.
+
+Every record is sealed with keys derived from the bridge token (an HMAC-SHA256 counter keystream, then an HMAC tag over
+the subject and ciphertext). Whoever holds the broker token can neither read a queued prompt nor add a dispatch the
+bridge would replay. A record that does not verify, or is older than the stream keeps records, is ignored.
 """
 import base64
 import hashlib
+import hmac
 import json
+import os
 import socket
+import time
 import uuid
 from urllib.parse import unquote, urlsplit
 
@@ -18,6 +24,7 @@ MAX_AGE_S = 24 * 3600
 MAX_BYTES = 64 * 1024 * 1024
 _NO_MESSAGE = 10037
 _NO_STREAM = 10059
+_SEALED_V1 = b"\x01"  # then a 16-byte nonce, a 32-byte tag and the ciphertext
 
 
 class NatsError(Exception):
@@ -38,6 +45,16 @@ def parse_url(url: str) -> tuple[str, int, dict]:
     elif parts.username:
         auth = {"user": unquote(parts.username), "pass": unquote(parts.password or "")}
     return host, parts.port or 4222, auth
+
+
+def _read_exact(reader, size: int) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        chunk = reader.read(size - len(data))
+        if not chunk:
+            raise NatsError("the broker closed the connection")
+        data += chunk
+    return bytes(data)
 
 
 class NatsClient:
@@ -65,11 +82,7 @@ class NatsClient:
                 if not line:
                     raise NatsError("the broker closed the connection")
                 if line.startswith(b"MSG "):
-                    size = int(line.split()[-1])
-                    data = reader.read(size + 2)
-                    if len(data) != size + 2:
-                        raise NatsError("short read from the broker")
-                    return data[:-2]
+                    return _read_exact(reader, int(line.split()[-1]) + 2)[:-2]
                 if line.startswith(b"-ERR"):
                     raise NatsError(line.decode(errors="replace").strip())
                 if line.startswith(b"PING"):
@@ -81,12 +94,35 @@ def subject_for(key: str) -> str:
     return SUBJECT_PREFIX + hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-class DispatchStore:
-    """One current record per idempotency key."""
+def _apply_keystream(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    """``data`` XOR an HMAC-SHA256 counter keystream (its own inverse)."""
+    stream = b"".join(hmac.digest(key, nonce + block.to_bytes(8, "big"), "sha256") for block in range((len(data) + 31) // 32))
+    return (int.from_bytes(data, "big") ^ int.from_bytes(stream[: len(data)], "big")).to_bytes(len(data), "big")
 
-    def __init__(self, client: NatsClient) -> None:
+
+class DispatchStore:
+    """One current, sealed record per idempotency key."""
+
+    def __init__(self, client: NatsClient, secret: str) -> None:
+        if not secret:
+            raise ValueError("BRIDGE_NATS_URL_FILE needs the bridge token (LINK_TOKEN_FILE or BEARER_TOKEN_FILE): records are sealed with it")
         self._client = client
         self._ensured = False
+        self._encrypt = hmac.digest(secret.encode(), b"session-dispatch:encrypt", "sha256")
+        self._authenticate = hmac.digest(secret.encode(), b"session-dispatch:authenticate", "sha256")
+
+    def _seal(self, subject: str, record: dict) -> bytes:
+        nonce = os.urandom(16)
+        body = _apply_keystream(self._encrypt, nonce, json.dumps(record).encode())
+        return _SEALED_V1 + nonce + hmac.digest(self._authenticate, subject.encode() + nonce + body, "sha256") + body
+
+    def _open(self, subject: str, blob: bytes) -> dict | None:
+        """The record, when this bridge sealed it for this subject; None otherwise."""
+        version, nonce, tag, body = blob[:1], blob[1:17], blob[17:49], blob[49:]
+        expected = hmac.digest(self._authenticate, subject.encode() + nonce + body, "sha256")
+        if version != _SEALED_V1 or not hmac.compare_digest(tag, expected):
+            return None
+        return json.loads(_apply_keystream(self._encrypt, nonce, body))
 
     def _api(self, operation: str, body: dict | None) -> dict:
         reply = json.loads(self._client.request(f"$JS.API.{operation}", b"" if body is None else json.dumps(body).encode()))
@@ -112,7 +148,8 @@ class DispatchStore:
 
     def put(self, key: str, record: dict) -> None:
         self.ensure_stream()
-        reply = json.loads(self._client.request(subject_for(key), json.dumps(record).encode()))
+        subject = subject_for(key)
+        reply = json.loads(self._client.request(subject, self._seal(subject, record)))
         if reply.get("stream") != STREAM:
             raise NatsError("the dispatch record was not stored")
 
@@ -121,21 +158,23 @@ class DispatchStore:
         self._api(f"STREAM.PURGE.{STREAM}", {"filter": subject_for(key)})
 
     def load(self) -> list[dict]:
-        """Every current record, oldest first."""
+        """Every current record this bridge sealed, oldest first."""
         self.ensure_stream()
         records: list[dict] = []
+        ignored = 0
         seq = 1
         while True:
             try:
                 message = self._api(f"STREAM.MSG.GET.{STREAM}", {"seq": seq, "next_by_subj": SUBJECT_PREFIX + ">"})["message"]
             except NatsError as error:
-                if error.code == _NO_MESSAGE:
-                    return records
-                raise
+                if error.code != _NO_MESSAGE:
+                    raise
+                if ignored:
+                    print(f"session provider: ignored {ignored} dispatch records that did not verify", flush=True)
+                return records
             seq = message["seq"] + 1
-            try:
-                record = json.loads(base64.b64decode(message.get("data", "")))
-            except ValueError:
-                continue
-            if isinstance(record, dict) and record.get("v") == 1:
+            record = self._open(message["subject"], base64.b64decode(message.get("data", "")))
+            if record is None:
+                ignored += 1
+            elif record.get("at", 0) > time.time() - MAX_AGE_S:
                 records.append(record)

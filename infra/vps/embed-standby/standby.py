@@ -795,7 +795,8 @@ def _send_dispatch(prompt: str, tier: str, reason: str, title: str, board_ref: s
     buf = slot["buffer"]
     if (
         tool_surface == "kanbanos"
-        # A replay may be a duplicate Muse accepted before a restart: offer it to the driver anyway.
+        # A replayed record was still pending, so no driver ever saw it (the flush below): offer it even when Muse
+        # reports a duplicate.
         and (replaying or not body.get("duplicate_suppressed"))
         and not buf["done"].is_set()
     ):
@@ -804,15 +805,18 @@ def _send_dispatch(prompt: str, tier: str, reason: str, title: str, board_ref: s
         # acceptance. The dispatch stays QUEUED on the bridge until the
         # driver's session produces its events — the caller's deadline
         # semantics (CONTRACT §12) are unchanged, nothing is cancelled.
+        if _LIFECYCLE is not None:
+            _LIFECYCLE.flush()  # the accepted record is stored before a driver can see the handoff
         with _BRIDGE_STATE_LOCK:
-            _add_driver_handoff_locked({
-                "dispatch_id": dispatch_id,
-                "prompt": prompt,
-                "tier": tier,
-                "arguments": arguments,
-                "claimed": False,
-                "handed_off_at": time.time(),
-            })
+            if not buf["done"].is_set():
+                _add_driver_handoff_locked({
+                    "dispatch_id": dispatch_id,
+                    "prompt": prompt,
+                    "tier": tier,
+                    "arguments": arguments,
+                    "claimed": False,
+                    "handed_off_at": time.time(),
+                })
             events = list(buf["events"])
             _release_buffer_locked(slot)
         return 202, {
@@ -1545,9 +1549,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
                 return
             handoff["claimed"] = True
             handoff["claimed_at"] = time.time()
-            if _LIFECYCLE is not None:
-                _LIFECYCLE.claimed(dispatch_id)
             payload = dict(handoff)
+        if _LIFECYCLE is not None:
+            # Stored before the driver learns it holds the claim, so a restart does not offer the work again.
+            _LIFECYCLE.claimed(dispatch_id)
+            _LIFECYCLE.flush()
         self._send_json(200, payload)
 
     def _post_driver_invoke(self) -> None:
@@ -1613,7 +1619,7 @@ def _lifecycle_from_env() -> bridge_lifecycle.Lifecycle | None:
         return None
     import bridge_lifecycle
 
-    return bridge_lifecycle.from_env()
+    return bridge_lifecycle.from_env(BEARER_TOKEN)
 
 
 def _restore_dispatches(lifecycle: bridge_lifecycle.Lifecycle) -> None:
@@ -1650,8 +1656,12 @@ def _replay_dispatch(record: dict) -> None:
             if _BRIDGE_LIVE.get("wfile") is not None:
                 break
         time.sleep(1)
-    status, _ = _bridge_dispatch(**record["arguments"], correlation_id=record["correlation_id"],
-                                 idempotency_key=record["key"], replaying=True)
+    stored = record["arguments"]
+    names = ("prompt", "tier", "reason", "title", "board_ref", "tool_surface", "workspace", "tool_allowlist",
+             "tool_denylist")
+    status, _ = _bridge_dispatch(**{name: stored[name] for name in names if name in stored},
+                                 correlation_id=record["correlation_id"], idempotency_key=record["key"],
+                                 replaying=True)
     print(f"session provider: replayed an unsent dispatch: HTTP {status}", flush=True)
 
 

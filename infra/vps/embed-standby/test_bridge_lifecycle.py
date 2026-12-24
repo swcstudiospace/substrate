@@ -1,7 +1,8 @@
-"""The dispatch lifecycle worker, its Substrate emitter and the JetStream store.
+"""The dispatch lifecycle worker, its Substrate emitter and the sealed JetStream store.
 
-The store test runs only when SUBSTRATE_TEST_NATS_URL names a JetStream broker; it is skipped otherwise.
+The broker test runs only when SUBSTRATE_TEST_NATS_URL names a JetStream broker; it is skipped otherwise.
 """
+import base64
 import json
 import os
 import pathlib
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,6 +44,10 @@ class LifecycleTest(unittest.TestCase):
         self.store, self.events = _Store(), []
         self.lifecycle = bridge_lifecycle.Lifecycle(self.store, self.events.append)
 
+    def test_the_write_ahead_record_is_stored_before_pending_returns(self):
+        self.lifecycle.pending("k", "c", {"prompt": "p"})
+        self.assertEqual(self.store.records["k"]["state"], "pending")
+
     def test_a_retried_accept_after_a_claim_keeps_the_claim_and_emits_once(self):
         self.lifecycle.accepted("d", _sent())
         self.lifecycle.claimed("d")
@@ -49,11 +55,13 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue(self.lifecycle.drain())
         record = self.store.records["k"]
         self.assertEqual((record["state"], record["claimed"], "arguments" in record), ("accepted", True, False))
-        self.assertEqual([e["payload"]["action"] for e in self.events], ["dispatch", "claim"])
+        self.assertEqual([e["summary"] for e in self.events], [
+            "session provider dispatch accepted (ember, kanbanos): d",
+            "session provider dispatch claimed by a driver (ember, kanbanos): d",
+        ])
 
     def test_a_retry_of_an_accepted_dispatch_neither_regresses_nor_drops_its_record(self):
         self.lifecycle.accepted("d", _sent())
-        self.assertTrue(self.lifecycle.drain())
         self.lifecycle.pending("k", "c", {"prompt": "p"})
         self.lifecycle.abandoned("k")
         self.assertTrue(self.lifecycle.drain())
@@ -67,6 +75,75 @@ class LifecycleTest(unittest.TestCase):
         ends = [(e["payload"]["action"], e["kind"]) for e in self.events if e["payload"]["action"] != "dispatch"]
         self.assertEqual(ends, [("fail", "warning"), ("cancel", "warning")])
         self.assertEqual(self.store.records, {})
+
+    def test_a_broker_that_cannot_drop_still_records_the_end(self):
+        class Stuck(_Store):
+            def drop(self, key):
+                raise OSError("unreachable")
+
+        events = []
+        lifecycle = bridge_lifecycle.Lifecycle(Stuck(), events.append)
+        lifecycle.accepted("d", _sent())
+        lifecycle.finished("d", "COMPLETED")
+        self.assertTrue(lifecycle.drain())
+        self.assertEqual([e["payload"]["action"] for e in events], ["dispatch", "complete"])
+
+    def test_a_stalled_substrate_does_not_delay_the_store(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        lifecycle = bridge_lifecycle.Lifecycle(self.store, lambda event: release.wait(10))
+        lifecycle.accepted("d", _sent())
+        lifecycle.finished("d", "COMPLETED")
+        self.assertTrue(lifecycle.flush(2))
+        self.assertEqual(self.store.records, {})
+
+
+class _FakeBroker:
+    """The JetStream calls the store makes, over an in-memory stream holding one message per subject."""
+
+    def __init__(self):
+        self.messages = {}  # subject -> (seq, data)
+        self.seq = 0
+
+    def request(self, subject, payload):
+        if subject.startswith(("$JS.API.STREAM.INFO.", "$JS.API.STREAM.CREATE.")):
+            return b"{}"
+        if subject.startswith("$JS.API.STREAM.PURGE."):
+            self.messages.pop(json.loads(payload)["filter"], None)
+            return b"{}"
+        if subject.startswith("$JS.API.STREAM.MSG.GET."):
+            start = json.loads(payload)["seq"]
+            found = sorted((seq, name, data) for name, (seq, data) in self.messages.items() if seq >= start)
+            if not found:
+                return json.dumps({"error": {"err_code": 10037, "description": "no message found"}}).encode()
+            seq, name, data = found[0]
+            return json.dumps({"message": {"seq": seq, "subject": name, "data": base64.b64encode(data).decode()}}).encode()
+        self.seq += 1
+        self.messages[subject] = (self.seq, payload)
+        return json.dumps({"stream": bridge_store.STREAM, "seq": self.seq}).encode()
+
+
+class SealedStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.broker = _FakeBroker()
+        self.store = bridge_store.DispatchStore(self.broker, "bridge-token")
+
+    def test_records_are_unreadable_on_the_broker_and_only_the_bridge_can_add_one(self):
+        record = {"v": 1, "state": "pending", "key": "k", "arguments": {"prompt": "a private prompt"}, "at": time.time()}
+        self.store.put("k", record)
+        ((seq, blob),) = self.broker.messages.values()
+        self.assertNotIn(b"private prompt", blob)
+        self.assertEqual(self.store.load(), [record])
+        # A plain forged record, a tampered one and a copy on another subject are all ignored.
+        self.broker.messages["session.dispatch.forged"] = (seq + 1, json.dumps(record).encode())
+        self.broker.messages["session.dispatch.tampered"] = (seq + 2, blob[:-1] + bytes([blob[-1] ^ 1]))
+        self.broker.messages["session.dispatch.moved"] = (seq + 3, blob)
+        self.assertEqual(self.store.load(), [record])
+        self.assertEqual(bridge_store.DispatchStore(self.broker, "another-token").load(), [])
+
+    def test_a_record_older_than_the_stream_keeps_is_ignored(self):
+        self.store.put("old", {"v": 1, "state": "pending", "key": "old", "at": time.time() - bridge_store.MAX_AGE_S - 1})
+        self.assertEqual(self.store.load(), [])
 
 
 class _Substrate(BaseHTTPRequestHandler):
@@ -110,18 +187,23 @@ class EmitterTest(unittest.TestCase):
 
 
 class ConfigTest(unittest.TestCase):
-    def test_nothing_configured_means_no_lifecycle(self):
-        self.assertIsNone(bridge_lifecycle.from_env({}))
-
-    def test_a_half_configured_or_non_loopback_setup_refuses_to_start(self):
-        with self.assertRaises(ValueError):
-            bridge_lifecycle.from_env({"BRIDGE_SUBSTRATE_URL": "http://127.0.0.1:1"})
+    def _url_file(self, url):
         with tempfile.NamedTemporaryFile("w", suffix=".url", delete=False) as handle:
-            handle.write("nats://token@broker.example:4222\n")
+            handle.write(url + "\n")
         self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
+    def test_nothing_configured_means_no_lifecycle(self):
+        self.assertIsNone(bridge_lifecycle.from_env("token", {}))
+
+    def test_a_half_configured_non_loopback_or_unsealed_setup_refuses_to_start(self):
+        with self.assertRaises(ValueError):
+            bridge_lifecycle.from_env("token", {"BRIDGE_SUBSTRATE_URL": "http://127.0.0.1:1"})
         with self.assertRaises(ValueError) as raised:
-            bridge_lifecycle.from_env({"BRIDGE_NATS_URL_FILE": handle.name})
-        self.assertNotIn("token", str(raised.exception))
+            bridge_lifecycle.from_env("token", {"BRIDGE_NATS_URL_FILE": self._url_file("nats://broker-secret@broker.example:4222")})
+        self.assertNotIn("broker-secret", str(raised.exception))
+        with self.assertRaises(ValueError):
+            bridge_lifecycle.from_env("", {"BRIDGE_NATS_URL_FILE": self._url_file("nats://127.0.0.1:4222")})
 
 
 class LoneStandbyTest(unittest.TestCase):
@@ -137,11 +219,11 @@ class LoneStandbyTest(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("SUBSTRATE_TEST_NATS_URL"), "SUBSTRATE_TEST_NATS_URL is unset")
 class BrokerStoreTest(unittest.TestCase):
     def test_one_current_record_per_key_survives_and_is_dropped(self):
-        store = bridge_store.DispatchStore(bridge_store.NatsClient(os.environ["SUBSTRATE_TEST_NATS_URL"]))
+        client = bridge_store.NatsClient(os.environ["SUBSTRATE_TEST_NATS_URL"])
+        store = bridge_store.DispatchStore(client, "scratch-bridge-token")
         first, second = uuid.uuid4().hex, uuid.uuid4().hex
-        store.put(first, {"v": 1, "state": "pending", "key": first})
-        store.put(second, {"v": 1, "state": "pending", "key": second})
-        store.put(first, {"v": 1, "state": "accepted", "key": first})
+        for key, state in ((first, "pending"), (second, "pending"), (first, "accepted")):
+            store.put(key, {"v": 1, "state": state, "key": key, "at": time.time()})
         mine = [(r["key"], r["state"]) for r in store.load() if r["key"] in (first, second)]
         self.assertEqual(sorted(mine), sorted([(first, "accepted"), (second, "pending")]))
         store.drop(first)

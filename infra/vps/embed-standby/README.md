@@ -92,11 +92,11 @@ Both are off unless set, and need `bridge_lifecycle.py` and `bridge_store.py` ne
 | Variable | Effect |
 |---|---|
 | `BRIDGE_NATS_URL_FILE` | File holding `nats://<token>@127.0.0.1:<port>` (loopback only; mode 600). Each dispatch is written to the `SESSION_DISPATCH` JetStream stream before it is sent, and removed when it ends or the caller is told it was not accepted. |
-| `BRIDGE_SUBSTRATE_URL`, `BRIDGE_SUBSTRATE_TOKEN_FILE` | Each step (accepted, claimed, completed, failed, cancelled) is recorded with `POST /events`: surface `substrate`, `payload.runtime` `session-provider`, ids only and never a prompt. The file holds the `substrate` surface token. Substrate carries the events to JetStream and Databend like any other. |
+| `BRIDGE_SUBSTRATE_URL`, `BRIDGE_SUBSTRATE_TOKEN_FILE` | Each step (accepted, claimed, completed, failed, cancelled) is recorded with `POST /events`: surface `substrate`, `payload.runtime` `session-provider`, ids, tier and tool surface only, never a prompt. The file holds the `substrate` surface token. The Databend events sync loads them (kind, session `dispatch:<id>` and a summary naming tier and tool surface); with `SUBSTRATE_EVENT_OUTBOX=on` Substrate also announces each on JetStream as `fabric.ledger.event.<kind>` (id, kind and time). |
 
 After a restart, accepted dispatches reattach when Muse reconnects, unclaimed kanbanos handoffs are offered again, and dispatches Muse never accepted are sent again with the same `idempotency_key`, which Muse deduplicates. The caller that sent it is gone by then, so a reply arriving after a restart is not delivered; the outcome is still recorded.
 
-The stream keeps one record per dispatch, at most 24 hours. It holds the prompt only until Muse accepts (or a driver claims a kanbanos handoff). Anyone holding the broker token can read it, so keep the broker config readable by its service only. A broker or Substrate that does not answer never refuses a dispatch.
+The stream keeps one record per dispatch, at most 24 hours, and drops the prompt once Muse accepts (or a driver claims a kanbanos handoff). Records are sealed with keys derived from the bridge token (encrypted and authenticated), so the broker token alone can neither read a queued prompt nor add a dispatch the bridge would send. The queue therefore needs `LINK_TOKEN_FILE` or `BEARER_TOKEN_FILE`, and rotating that token discards what is queued. A broker or Substrate that does not answer never refuses a dispatch.
 
 ## Parity and swap drill
 
