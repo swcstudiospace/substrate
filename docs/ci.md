@@ -86,6 +86,7 @@ A CLI entrypoint may call `process.exit`. A file counts as one when it has a she
 | `verify` ("Typecheck, lint, tests and repo locks") | `ubuntu-latest` | same-repo pull request, push to `main`, on demand (never on the schedule) | the six steps above, with a scratch Postgres 16 (the local `scratch-postgres` action) and a full-history checkout (`check:phase-close` diffs against a baseline commit) |
 | `dependency-audit` ("Known-vulnerability audit") | `ubuntu-latest` | push to `main`, Mondays 03:17 UTC, on demand (never on a pull request) | `bun install --frozen-lockfile --ignore-scripts`, `bun scripts/audit-gate.ts` |
 | `boot-gate` ("Boot and prove (report-only)") | `ubuntu-latest` | same-repo pull request, push to `main`, on demand (never on the schedule); only when `BOOT_GATE` is `true` | `bun install --frozen-lockfile`, `bun run gate:boot` |
+| `live-stores` ("Continuum SQL and subjects on live stores") | `ubuntu-latest` | same-repo pull request, push to `main`, on demand (never on the schedule) | `bun install --frozen-lockfile`, a throwaway digest-pinned Databend and NATS container, `bun test packages/mcp-server/src/gpc/live.test.ts`; the containers are removed afterwards |
 
 Fork pull requests run none of these jobs: each job's `if:` skips a pull request whose head repository is not this repository, because a fork's code would otherwise run on this repository's runners.
 

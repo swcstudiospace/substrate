@@ -14,6 +14,10 @@ const GREPTIME_URL_KEY = ["GREPTIME", "URL"].join("_");
 const GRAPH = "ut-gpc-graph-1";
 
 class ContinuumLedger extends FakeLedger {
+	async loopTransitionGraphs(_sinceMs: number, after: string): Promise<string[]> {
+		return [...new Set(this.events.filter((event) => event.payload["action"] === "loop.transition").map((event) => event.graph_id ?? ""))].filter((graphId) => graphId > after).sort();
+	}
+
 	async insertEvents(events: readonly SubstrateEvent[]): Promise<{ ingestMissing: string[] }> {
 		this.events.push(...events);
 		return { ingestMissing: [] };

@@ -26,6 +26,8 @@ export interface GpcRuntimeDeps {
 	history(graphId: string): Promise<GpcHistory>;
 	receiptEvents(ids: string[]): Promise<ReceiptEvent[]>;
 	ledger: GpcLedger;
+	/** One page of the graphs with a recently stored transition, in id order after `after`; empty when there are no more. */
+	recentGraphs(after: string): Promise<string[]>;
 	/** Null while NATS is off; the flow then reads `unavailable`. */
 	flow: GpcFlow | null;
 	exportSpans?: ((spans: SpanRecord[]) => Promise<unknown>) | undefined;
@@ -109,15 +111,17 @@ export function attemptSpans(fold: GpcNodeFold, fresh: ReadonlySet<string>): Spa
 
 export class GpcRuntime {
 	private readonly turns = new Map<string, Promise<unknown>>();
-	private readonly queued = new Set<string>();
+	private readonly queued = new Map<string, Promise<void>>();
 	private readonly failed = new Set<string>();
-	/** Each node's last step confirmed on the flow; bookkeeping only — syncs re-read the flow head rather than trusting it. */
-	private readonly published = new Map<string, number>();
+	/** Each node's record ids confirmed on the flow; syncs still re-read the flow head rather than trusting it. */
 	private readonly publishedIds = new Map<string, Set<string>>();
 	private readonly exportedAttempts = new Set<string>();
 	private readonly alerted = new Set<string>();
 	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0 };
 	private timer: ReturnType<typeof setInterval> | null = null;
+	private reconciling: Promise<void> | null = null;
+	private reconciled = false;
+	private stopped = false;
 
 	constructor(private readonly deps: GpcRuntimeDeps) {}
 
@@ -125,15 +129,54 @@ export class GpcRuntime {
 		return this.deps.mode;
 	}
 
+	/** Reconciles the recently moved graphs once, and retries what failed (that pass included) on a timer. */
 	start(): void {
 		if (this.timer !== null) return;
+		this.stopped = false;
 		this.timer = setInterval(() => {
 			for (const graphId of this.failed) this.noteStored(graphId);
+			this.reconcile();
 		}, this.deps.retryMs ?? RETRY_MS);
 		this.timer.unref?.();
+		this.reconcile();
+	}
+
+	/**
+	 * `failed` is process memory, so a restart forgets which graphs were not recorded: every graph with a recent stored
+	 * transition is synced again, one at a time. Listing the graphs is retried until it has succeeded once.
+	 */
+	private reconcile(): void {
+		if (this.reconciled || this.reconciling !== null) return;
+		// Deferred a microtask so `finally` can never run before the assignment.
+		this.reconciling = Promise.resolve()
+			.then(() => this.syncRecent())
+			.then(
+				() => {
+					this.reconciled = !this.stopped;
+				},
+				(cause: unknown) => this.deps.log(`continuum: recent graphs not listed yet (${cause instanceof Error ? cause.name : "error"}); it is retried`),
+			)
+			.finally(() => {
+				this.reconciling = null;
+			});
+	}
+
+	private async syncRecent(): Promise<void> {
+		let after = "";
+		while (!this.stopped) {
+			const graphs = await this.deps.recentGraphs(after);
+			const last = graphs.at(-1);
+			if (last === undefined) return;
+			for (const graphId of graphs) {
+				if (this.stopped) return;
+				await this.queue(graphId);
+			}
+			after = last;
+		}
 	}
 
 	stop(): void {
+		this.stopped = true;
 		if (this.timer !== null) clearInterval(this.timer);
 		this.timer = null;
 	}
@@ -154,7 +197,7 @@ export class GpcRuntime {
 
 	/** Resolves when every queued turn of every graph has run. For shutdown and tests. */
 	async idle(): Promise<void> {
-		while (this.turns.size > 0) await Promise.all(this.turns.values());
+		while (this.reconciling !== null || this.turns.size > 0) await Promise.all([this.reconciling, ...this.turns.values()]);
 	}
 
 	/** Resolves when this graph's queued turns have run; other graphs' turns never block it. For the request path. */
@@ -258,12 +301,20 @@ export class GpcRuntime {
 
 	/** Queues a sync of one graph; several stored transitions before it starts share it. */
 	noteStored(graphId: string): void {
-		if (this.queued.has(graphId)) return;
-		this.queued.add(graphId);
-		void this.turn(graphId, () => {
-			this.queued.delete(graphId);
-			return this.sync(graphId);
-		}).catch((cause: unknown) => this.syncFailed(graphId, cause instanceof Error ? cause.name : "error"));
+		void this.queue(graphId);
+	}
+
+	/** The graph's pending sync, queued if none is; it never rejects. */
+	private queue(graphId: string): Promise<void> {
+		let pending = this.queued.get(graphId);
+		if (pending === undefined) {
+			pending = this.turn(graphId, () => {
+				this.queued.delete(graphId);
+				return this.sync(graphId);
+			}).catch((cause: unknown) => this.syncFailed(graphId, cause instanceof Error ? cause.name : "error"));
+			this.queued.set(graphId, pending);
+		}
+		return pending;
 	}
 
 	private syncFailed(graphId: string, reason: string): void {
@@ -290,6 +341,7 @@ export class GpcRuntime {
 		const appended = await this.deps.ledger.append(pending);
 		if (!appended.ok) return this.syncFailed(graphId, `ledger ${appended.reason}`);
 		this.counts.recorded += appended.value.length;
+		const added = new Set(appended.value);
 		// Export before the heads/flow steps below, which can fail after the append: on retry these ids are
 		// already known, so gating on newly appended ids would lose the ended attempts — including the shifted
 		// attempt an inserted transition creates, whose closing record is already stored. Gate on attempts
@@ -327,19 +379,20 @@ export class GpcRuntime {
 			// records after them must be republished so the subject's last message is again the fold's tail.
 			let known = this.publishedIds.get(key);
 			if (!head.ok || head.value === null) known = undefined;
+			// A fresh process has confirmed nothing: an agreeing head with nothing newly recorded means the flow holds the
+			// node, so the boot reconcile does not publish every history again.
+			else if (known === undefined && compareHead(mine, head.value) === "agreed" && !fold.records.some((record) => added.has(record.id))) known = new Set(fold.records.map((record) => record.id));
 			const firstMissing = fold.records.findIndex((record) => !(known?.has(record.id) ?? false));
 			const start = Math.min(firstMissing < 0 ? fold.records.length : firstMissing, after);
 			const toPublish = fold.records.slice(start);
 			const sent = await this.deps.flow.publish(toPublish);
 			if (!sent.ok) {
-				this.published.delete(key);
 				this.publishedIds.delete(key);
 				return this.syncFailed(graphId, `flow ${sent.reason}`);
 			}
 			const confirmed = known ?? new Set<string>();
 			for (const record of toPublish) confirmed.add(record.id);
 			this.publishedIds.set(key, confirmed);
-			this.published.set(key, Math.max(after, mine.node_seq));
 		}
 		this.failed.delete(graphId);
 	}
@@ -352,16 +405,9 @@ export class GpcRuntime {
 		this.deps.alert(graphId, nodeId, store);
 	}
 
-	/** Queues a fresh sync of one graph from seq 0 of the flow's publish cache: the repair path for a lagging store. */
-	resync(graphId: string): void {
-		for (const key of [...this.published.keys()]) if (key.startsWith(`${graphId}\0`)) this.published.delete(key);
-		for (const key of [...this.publishedIds.keys()]) if (key.startsWith(`${graphId}\0`)) this.publishedIds.delete(key);
-		this.noteStored(graphId);
-	}
-
 	/**
 	 * Each node's state from its history, and whether the ledger and the flow agree with it. Pure: a read never
-	 * repairs, publishes or records — `resync` (or the next stored transition) does. Rejects when the history cannot
+	 * repairs, publishes or records — the next stored transition or the boot reconcile does. Rejects when the history cannot
 	 * be read.
 	 */
 	async report(graphId: string): Promise<GpcReport> {

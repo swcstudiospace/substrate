@@ -1889,6 +1889,16 @@ export class GreptimeClient {
 		);
 	}
 
+	/** One page of the graph ids holding a `loop.transition` since `sinceMs`, in id order after `after`. */
+	async loopTransitionGraphs(sinceMs: number, after: string, limit = 200): Promise<string[]> {
+		await this.probeDialect().catch(() => undefined);
+		const rows = await this.sql(
+			`SELECT DISTINCT "graph_id" FROM "agent_events" WHERE "ts" >= ${this.q(new Date(sinceMs).toISOString())} AND "graph_id" > ${this.q(after)}` +
+				` AND "payload" LIKE ${this.q('%"action":"loop.transition"%')} ORDER BY "graph_id" LIMIT ${queryLimit(limit)}`,
+		);
+		return rows.map((row) => String(row["graph_id"]));
+	}
+
 	/**
 	 * The ingest-order position of one event, from a stream cursor's event id: its
 	 * first ingest record (D27-10). Null when the id names no event — a cursor

@@ -50,5 +50,10 @@ the Databend ledger is down.
   the requested behaviour.
 - A fold reads the graph's whole history, in pages, up to 20,000 events; a longer graph is reported truncated and,
   under `enforce`, refuses further transitions.
-- Nodes are recorded after their transition is stored. A restart between the two leaves a node `lagging` until the
-  graph's next transition or the next `graph_continuum` read.
+- Nodes are recorded after their transition is stored. A failed record is retried on a timer. The list of failed
+  graphs is process memory, so at boot every graph with a `loop.transition` in the last 7 days is synced again, one at
+  a time; listing them is retried until it succeeds once. A graph whose transitions are all older than that stays
+  `lagging` until its next transition. `graph_continuum` only reports and never repairs.
+- A boot sync exports the ended attempts again under the same span ids, and alerts an already diverged node again.
+- Fuse has no unique constraint: a ledger row is appended once through `MERGE ... WHEN NOT MATCHED` on its id, and a
+  node's step count is the number of distinct ids.

@@ -308,7 +308,7 @@ describe("the gate matches the CI workflow", () => {
 	});
 
 	test("the boot-gate job is report-only, opt-in on its own variable, and runs only the install and `bun run gate:boot`", () => {
-		const job = between("boot-gate");
+		const job = between("boot-gate", "live-stores");
 		// The harness refuses a checkout without node_modules, so the install is a prerequisite, not part of the gate.
 		expect(runLines(job)).toEqual(["bun install --frozen-lockfile", "bun run gate:boot"]);
 		expect(job).toMatch(/^ {4}continue-on-error: true$/m);
@@ -334,6 +334,7 @@ describe("the gate matches the CI workflow", () => {
 			verify: `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 			"dependency-audit": "vars.CI_ENABLED == 'true' && github.event_name != 'pull_request'",
 			"boot-gate": `vars.CI_ENABLED == 'true' && vars.BOOT_GATE == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
+			"live-stores": `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 		};
 		const jobsSection = workflow.slice(workflow.indexOf("\njobs:\n"));
 		const ids = [...jobsSection.matchAll(/^ {2}([a-z][a-z-]*):$/gm)].map((match) => match[1] as string);
