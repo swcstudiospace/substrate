@@ -4,7 +4,7 @@
  */
 
 export function fakeDatabend() {
-	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string; seq: number }>();
+	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string; recorded_at: string; seq: number }>();
 	const statements: string[] = [];
 	const state = { down: false };
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
@@ -14,16 +14,20 @@ export function fakeDatabend() {
 		const body: unknown = JSON.parse(String(init?.body));
 		const sql = body !== null && typeof body === "object" && "sql" in body ? String(body.sql) : "";
 		statements.push(sql);
+		if (sql.startsWith("SELECT id FROM ")) {
+			const at = / AND recorded_at = '([^']*)'/.exec(sql)?.[1];
+			return reply(["id"], [...rows].filter(([id, row]) => sql.includes(`'${id}'`) && row.recorded_at === at).map(([id]) => [id]));
+		}
 		if (sql.startsWith("SELECT id")) return reply(["id", "graph_id"], [...rows].filter(([id]) => sql.includes(`'${id}'`)).map(([id, row]) => [id, row.graph_id]));
 		if (sql.startsWith("CREATE DATABASE IF NOT EXISTS ")) return reply([], []);
 		// Fuse has no unique or primary key.
 		if (sql.startsWith("CREATE TABLE IF NOT EXISTS ")) return /\b(UNIQUE|PRIMARY)\b/i.test(sql) ? fail(sql) : reply([], []);
 		if (sql.startsWith("MERGE INTO") && sql.includes(" ON t.id = s.id WHEN NOT MATCHED THEN INSERT ")) {
 			let inserted = 0;
-			for (const match of sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '(?:[^']*)', (\d+)/g)) {
-				const [, id = "", graph_id = "", node_id = "", seq = "0", to_state = "", at = "", source_key = "", writer_seq = "0"] = match;
+			for (const match of sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '([^']*)', (\d+)/g)) {
+				const [, id = "", graph_id = "", node_id = "", seq = "0", to_state = "", at = "", source_key = "", recorded_at = "", writer_seq = "0"] = match;
 				if (rows.has(id)) continue;
-				rows.set(id, { graph_id, node_id, node_seq: Number(seq), to_state, at, source_key, seq: Number(writer_seq) });
+				rows.set(id, { graph_id, node_id, node_seq: Number(seq), to_state, at, source_key, recorded_at, seq: Number(writer_seq) });
 				inserted += 1;
 			}
 			return reply(["number of rows inserted"], [[String(inserted)]]);

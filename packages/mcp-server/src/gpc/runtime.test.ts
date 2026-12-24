@@ -101,6 +101,19 @@ describe("enforce", () => {
 });
 
 describe("recording", () => {
+	test("an append that races a peer answers only the ids it inserted itself", async () => {
+		const databend = fakeDatabend();
+		const record = (id: string): GpcRecord => ({ id, graph_id: "g1", node_id: "n1", node_seq: 1, event: "ACTIVATE", from_state: "proposed", to_state: "active", origin: null, evidence_ref: null, at: "2026-12-23T00:00:00.000Z", source_key: id, seq: 1 });
+		const peer = createGpcLedger(createDatabendClient(DATABEND, { fetch: databend.fetch }), DATABEND.database, () => new Date("2026-12-23T00:00:01.000Z"));
+		// The peer stores the first record between this ledger's SELECT and its MERGE.
+		const racing = async (url: string | URL | Request, init?: RequestInit) => {
+			if (String(init?.body).includes("MERGE INTO")) await peer.append([record("a#0")]);
+			return databend.fetch(url, init);
+		};
+		const ledger = createGpcLedger(createDatabendClient(DATABEND, { fetch: racing }), DATABEND.database, () => new Date("2026-12-23T00:00:02.000Z"));
+		expect(await ledger.append([record("a#0"), record("b#0")])).toEqual({ ok: true, value: ["b#0"] });
+	});
+
 	test("each edge is recorded and published once, and each ended attempt exported once", async () => {
 		const w = world("shadow");
 		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));

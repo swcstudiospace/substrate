@@ -89,7 +89,11 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			const raced = await selectKnown();
 			if (!raced.ok) return raced;
 			if (!fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: false, reason: "ledger append did not store every record under its graph" };
-			return { ok: true, value: inserted > 0 ? fresh.map((record) => record.id) : [] };
+			if (inserted === 0) return { ok: true, value: [] };
+			// Some are the peer's: the MERGE answers only a count, so ours are the rows carrying this append's recorded_at.
+			const mine = await run(`SELECT id FROM ${table} WHERE id IN (${fresh.map((record) => literal(record.id)).join(", ")}) AND recorded_at = ${literal(at)}`);
+			if (!mine.ok) return mine;
+			return { ok: true, value: mine.value.map((row) => String(row["id"])) };
 		},
 		async heads(graphId, options) {
 			if (options?.ensure !== false) {
