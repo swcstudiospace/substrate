@@ -110,6 +110,14 @@ async function findByNonce(deps: EvmJobDeps, row: EvmAnchorRow): Promise<(EvmTra
 }
 
 /**
+ * Whether `tx` is the send `row` recorded: the 0-value self-transaction with its nonce and memo. No other transaction is
+ * ever adopted, however its hash was learned.
+ */
+function isRecordedSend(tx: EvmTransaction, row: EvmAnchorRow): boolean {
+	return tx.from === row.sender && tx.to === row.sender && tx.nonce === row.nonce && tx.zeroValue && tx.input === memoToCalldata(row.memo);
+}
+
+/**
  * Anchors on chain B every hour of the lookback that chain A has a row for and chain B has no succeeded transaction for.
  * Never throws: a failure is counted and stops the run, except a lost transaction not yet found, which skips only its hour.
  * The next run resumes from the rows.
@@ -160,8 +168,9 @@ export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 			};
 			let reuseNonce: number | null = null;
 			if (intent !== undefined) {
-				const calldata = memoToCalldata(intent.memo);
-				const known = intent.tx_hash === "" ? null : await guardChain(breaker, () => rpc.transaction(intent.tx_hash));
+				const recorded = intent.tx_hash === "" ? null : await guardChain(breaker, () => rpc.transaction(intent.tx_hash));
+				// A hash that shows another transaction says nothing about this send: the nonce decides, as for a lost hash.
+				const known = recorded !== null && isRecordedSend(recorded, intent) ? recorded : null;
 				if (known !== null) {
 					if (known.blockNumber === null) {
 						result.pending += 1;
@@ -176,9 +185,10 @@ export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 						fail(`${period}: nonce ${intent.nonce} is used but its transaction was not found yet; nothing sent for this hour`);
 						continue;
 					}
-					if (found.to === intent.sender && found.input === calldata && (await adopt(intent, found.hash))) continue;
+					if (isRecordedSend(found, intent) && (await adopt(intent, found.hash))) continue;
 					// The nonce went to another transaction or to a reverted one, so this hour is not anchored.
-				} else if ((await guardChain(breaker, () => rpc.transactionCount(intent.sender, "pending"))) > intent.nonce && intent.tx_hash === "") {
+				} else if ((await guardChain(breaker, () => rpc.transactionCount(intent.sender, "pending"))) > intent.nonce) {
+					// Something holds the nonce in the mempool, whether or not this node knows the recorded hash: wait, never replace it.
 					result.pending += 1;
 					continue;
 				} else if (intent.sender === address) {
@@ -251,8 +261,9 @@ export interface EvmVerifyDeps {
 /**
  * Chain B's verdict on one event of one hour. Never throws.
  *
- * Nothing an endpoint says is proven. `witnessed` is false unless a second endpoint reported the same mined transaction; the
- * caller does not let an unwitnessed `anchored` stand in for chain A. A witness that contradicts the primary is `unverified`.
+ * Nothing an endpoint says is proven. `witnessed` is false unless a second endpoint reported the same mined transaction, for
+ * `mismatch` as for `anchored`; the caller lets an unwitnessed verdict neither stand in for chain A nor overrule it. A witness
+ * that contradicts the primary is `unverified`.
  */
 export async function verifyEvmAnchor(deps: EvmVerifyDeps, hour: number | null, eventId: string, eventHash: string): Promise<EvmChainEvidence> {
 	const { config, nowMs } = deps;
@@ -311,15 +322,15 @@ export async function verifyEvmAnchor(deps: EvmVerifyDeps, hour: number | null, 
 		if (memo.count !== leaves.length) findings.push(`the chain memo counts ${memo.count} events, the ledger holds ${leaves.length}`);
 		if (!leaves.some((leaf) => leaf.event_id === eventId && leaf.hash === eventHash)) findings.push("the event is not a member of its hour's leaves with its hash");
 	}
-	if (findings.length > 0) return result("mismatch", ...findings);
+	const verdict = (): EvmChainEvidence => (findings.length > 0 ? result("mismatch", ...findings) : result("anchored"));
 	const { witness } = deps;
-	if (witness === undefined || witness === null) return result("anchored");
+	if (witness === undefined || witness === null) return verdict();
 	try {
 		const second = witness.rpc();
 		await guardChain(witness.breaker, () => assertEvmChain(second, { chainId: config.chainId, genesisHash }));
 		const seen = await guardChain(witness.breaker, () => second.transaction(hash));
 		const mined = seen === null ? null : await guardChain(witness.breaker, () => second.receipt(hash));
-		if (seen === null || mined === null) return result("anchored");
+		if (seen === null || mined === null) return verdict();
 		const agrees =
 			seen.from === transaction.from &&
 			seen.to === transaction.to &&
@@ -330,8 +341,8 @@ export async function verifyEvmAnchor(deps: EvmVerifyDeps, hour: number | null, 
 		if (!agrees) return result("unverified", "the witness RPC endpoint disagrees about the anchor transaction");
 	} catch {
 		// An unreadable witness corroborates nothing and contradicts nothing.
-		return result("anchored");
+		return verdict();
 	}
 	evidence.witnessed = true;
-	return result("anchored");
+	return verdict();
 }

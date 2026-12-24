@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { formatMemo, HOUR_MS, hourIso, memoToCalldata, merkleRootHex, type EvmRpc, type EvmTransaction, type Runner, type TransactionMemo } from "@substrate/ledger";
 import { headReadsFor } from "./anchor-divergence.ts";
+import { DEVNET_GENESIS_HASH } from "./anchor.ts";
 import { divergenceSources, verifyEventRef, type AnchorLedger, type AnchorVerifyPorts } from "./anchor-verify-deps.ts";
 import { loadConfig } from "./config.ts";
 import { eventHash } from "./event.ts";
@@ -129,6 +130,27 @@ describe("chain B job", () => {
 		expect(lost.stored.at(-1)?.from_block).toBe(99);
 	});
 
+	test.each([
+		["has another recipient", { to: `0x${"9".repeat(40)}` }],
+		["moves value", { zeroValue: false }],
+		["carries another memo", { input: "0x00" }],
+	])("does not adopt a recorded hash whose transaction %s, and sends the hour again", async (_name, over) => {
+		const w = job({ ...intent, tx_hash: HASH });
+		w.rpc.latest = 6;
+		w.rpc.pending = 6;
+		w.rpc.txs.set(HASH, tx(over));
+		expect(await w.run()).toMatchObject({ adopted: 0, anchored: 1 });
+		const argv = w.sends()[0] ?? [];
+		expect(argv[argv.indexOf("--nonce") + 1]).toBe("6");
+	});
+
+	test("waits for a pending nonce although the node does not know the recorded hash", async () => {
+		const w = job({ ...intent, tx_hash: HASH });
+		w.rpc.pending = 6;
+		expect(await w.run()).toEqual({ anchored: 0, adopted: 0, pending: 1, failed: 0 });
+		expect(w.sends()).toHaveLength(0);
+	});
+
 	test("sends nothing when the nonce is used but its transaction cannot be found", async () => {
 		const w = job(intent);
 		w.rpc.latest = 6;
@@ -226,7 +248,9 @@ describe("chain B verdict", () => {
 	});
 });
 
-function ports(evmRpc: FakeRpc, quorum: 1 | 2 | null, witness: FakeRpc | null = null): AnchorVerifyPorts {
+const SOLANA_KEY = "So11111111111111111111111111111111111111112";
+
+function ports(evmRpc: FakeRpc, quorum: 1 | 2 | null, witness: FakeRpc | null = null, solanaUp = false): AnchorVerifyPorts {
 	const bare = { id: "evt_a", ts: PERIOD, surface: "substrate", kind: "note", session_id: null, graph_id: null, node_id: null, linear: null, repo: null, branch: null, actor: null, summary: "s", payload: {}, prev: null } as unknown as Omit<SubstrateEvent, "hash">;
 	const event: SubstrateEvent = { ...bare, hash: eventHash(bare) };
 	const leaves = [{ event_id: "evt_a", hash: event.hash, ingested_at: H + 1 }];
@@ -237,7 +261,7 @@ function ports(evmRpc: FakeRpc, quorum: 1 | 2 | null, witness: FakeRpc | null = 
 		eventsByIds: async () => [event],
 		cursorPosition: async () => ({ ingestedAt: H + 1 }),
 		hourLeaves: async () => leaves,
-		anchorForPeriod: async () => ({ ...solanaRow, memo, root: merkleRootHex([event.hash]), event_count: 1 }),
+		anchorForPeriod: async () => ({ ...solanaRow, memo, root: merkleRootHex([event.hash]), event_count: 1, signer: SOLANA_KEY }),
 		queryEvents: async () => [],
 	} as unknown as AnchorLedger;
 	const solanaDown = {
@@ -248,11 +272,16 @@ function ports(evmRpc: FakeRpc, quorum: 1 | 2 | null, witness: FakeRpc | null = 
 		addressMemos: async () => [],
 		balance: async () => 0,
 	};
+	const solanaAnchored = {
+		...solanaDown,
+		getGenesisHash: async () => DEVNET_GENESIS_HASH,
+		transactionMemo: async (): Promise<TransactionMemo> => ({ memo, payer: SOLANA_KEY, payerSigned: true, err: null, slot: 1, fee: 5000, blockTime: (H + 2 * HOUR_MS) / 1000 }),
+	};
 	return {
 		ledger,
 		rowToEvent: (row) => row as unknown as SubstrateEvent,
-		rpc: () => solanaDown,
-		solana: { pubkey: "So11111111111111111111111111111111111111112", problem: null },
+		rpc: () => (solanaUp ? solanaAnchored : solanaDown),
+		solana: { pubkey: SOLANA_KEY, problem: null },
 		operatorSurfaces: new Set(),
 		nowMs: () => NOW,
 		...(quorum === null
@@ -294,6 +323,25 @@ describe("two chains through verification", () => {
 		witness.txs.set(HASH, tx({ ...reported, blockNumber: 101 }));
 		const result = await verifyEventRef(wired, "evt_a");
 		expect(result).toMatchObject({ status: "unverified", chains: { evm: { status: "unverified", witnessed: false } } });
+	});
+
+	test("a chain B mismatch overrules an anchored chain A only when the witness reports the same transaction", async () => {
+		const forge = (rpc: FakeRpc) => rpc.txs.set(HASH, tx({ ...rpc.txs.get(HASH), input: "0x00" }));
+		for (const [quorum, status] of [
+			[1, "anchored"],
+			[2, "unverified"],
+		] as const) {
+			const primary = new FakeRpc();
+			const alone = ports(primary, quorum, null, true);
+			forge(primary);
+			expect(await verifyEventRef(alone, "evt_a")).toMatchObject({ status, chains: { solana: { status: "anchored" }, evm: { status: "mismatch", witnessed: false } } });
+		}
+		const primary = new FakeRpc();
+		const witness = new FakeRpc();
+		const both = ports(primary, 1, witness, true);
+		forge(primary);
+		forge(witness);
+		expect(await verifyEventRef(both, "evt_a")).toMatchObject({ status: "mismatch", chains: { evm: { status: "mismatch", witnessed: true } } });
 	});
 
 	test("off: no chain B I/O, no chains field and no evm head", async () => {

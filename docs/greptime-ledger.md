@@ -480,7 +480,11 @@ the transaction and its receipt. So at quorum 1 an `anchored` from one endpoint
 does not count while chain A is not `anchored`. To let chain B count on its own,
 set `SUBSTRATE_EVM_WITNESS_RPC_URL` to an endpoint of another operator (another
 host is required): both must report the same mined transaction, and one that
-contradicts the other makes chain B `unverified`. `SUBSTRATE_ANCHOR_QUORUM=2`
+contradicts the other makes chain B `unverified`. The same holds for a
+`mismatch`: unless both endpoints report that transaction, it does not overrule
+an `anchored` chain A and counts as `unverified` (so the result is `anchored` at
+quorum 1 and `unverified` at quorum 2, with the contradiction shown in `chains`).
+`SUBSTRATE_ANCHOR_QUORUM=2`
 requires both chains.
 
 **Sending.** After the Solana pass, `anchor-run.ts` takes each hour of the last 7
@@ -488,7 +492,9 @@ days that has an `anchors` row and no mined chain B transaction (at most 24 per
 run) and sends the row's memo as the calldata of a 0-value self-transaction with
 `cast send --keystore --password-file`. A row in `anchors_evm` (sender, nonce,
 start block) is written before the send, so a retry finds the earlier transaction
-or reuses its nonce and an hour is never anchored twice. A reverted transaction is
+or reuses its nonce and an hour is never anchored twice. Only the recorded 0-value
+self-transaction with the recorded nonce and memo is adopted, and nothing is
+resent while its nonce is still pending. A reverted transaction is
 not recorded as anchored and the hour is sent again. A lost hash is searched for
 300 blocks per run; meanwhile later hours are still sent. A chain B failure is
 logged as `[anchor-evm] …` and never changes the job's exit code. `--dry-run`
@@ -514,7 +520,8 @@ or `mismatch`, like chain A. Unreachable, reset (genesis differs), unknown
 transaction and an open circuit breaker (one per chain) are `unverified`; only a
 readable chain that contradicts the ledger is `mismatch`. The result's `status`
 combines both under `SUBSTRATE_ANCHOR_QUORUM` (`1`, the default, or `2`):
-`mismatch` on either chain wins; else `anchored` once that many chains are (an
+`mismatch` on either chain wins (except an unwitnessed chain B one beside an
+`anchored` chain A, see **Trust**); else `anchored` once that many chains are (an
 unwitnessed chain B counts as `unverified` when it would be the only one), else
 `pending` while enough may still land, else `unverified` while enough are merely
 unreadable, else `unanchored`. `chains` shows each chain's status, reasons and

@@ -1,6 +1,6 @@
 /**
  * The two-chain verdict (SUBSTRATE_ANCHOR_QUORUM). Pure. A `mismatch` on either chain is a readable chain contradicting the
- * ledger and dominates; otherwise the verdict is `anchored` once `quorum` chains are, `pending` while enough chains may still
+ * ledger and dominates (the caller passes an unwitnessed chain B `mismatch` beside an `anchored` chain A as `unverified`); otherwise the verdict is `anchored` once `quorum` chains are, `pending` while enough chains may still
  * land, `unverified` while enough chains are merely unreadable, else `unanchored`.
  */
 import type { CheckpointVerifyStatus } from "./checkpoint-verify.ts";

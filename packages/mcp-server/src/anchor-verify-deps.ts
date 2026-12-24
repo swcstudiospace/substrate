@@ -617,10 +617,14 @@ async function withQuorum<R extends { status: string; reasons: string[]; hour_st
 	const status = solana.status as CheckpointVerifyStatus;
 	// At quorum 1 one endpoint's word must not stand in for a chain A that is not anchored: it counts as unverified.
 	const uncorroborated = evm.config.quorum === 1 && status !== "anchored" && chain.status === "anchored" && !chain.witnessed;
-	const reasons = uncorroborated ? ["anchored according to one unwitnessed RPC endpoint, which does not count without chain A"] : chain.reasons;
+	// Nor may it veto a signer-verified chain A: at either quorum the contradiction stays in `chains` and counts as unverified.
+	const outvoted = status === "anchored" && chain.status === "mismatch" && !chain.witnessed;
+	let reasons = chain.reasons;
+	if (uncorroborated) reasons = ["anchored according to one unwitnessed RPC endpoint, which does not count without chain A"];
+	else if (outvoted) reasons = ["mismatch according to one unwitnessed RPC endpoint, which does not overrule an anchored chain A", ...chain.reasons];
 	return {
 		...solana,
-		status: combineAnchorVerdicts(status, uncorroborated ? "unverified" : chain.status, evm.config.quorum),
+		status: combineAnchorVerdicts(status, uncorroborated || outvoted ? "unverified" : chain.status, evm.config.quorum),
 		reasons: [...solana.reasons.map((reason) => `solana: ${reason}`), ...reasons.map((reason) => `evm: ${reason}`)],
 		chains: { quorum: evm.config.quorum, solana: { status, reasons: solana.reasons }, evm: chain },
 	};
