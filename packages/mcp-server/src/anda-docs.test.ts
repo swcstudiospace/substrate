@@ -32,6 +32,7 @@ function recordingPort(answer: (input: ObserveInput) => NexusResult<ObserveRecei
 		attention: () => notConfigured(),
 		maintain: () => notConfigured(),
 		exportDigest: () => notConfigured(),
+		exactRead: () => notConfigured(),
 	};
 	return { port, observed };
 }

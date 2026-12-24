@@ -45,6 +45,12 @@ runs:
               echo "::error::no PostgreSQL binaries found under /usr/lib/postgresql" >&2
               exit 1
             fi
+            # The document index's tests need pgvector (ADR 0029), from the same major version as the server binaries.
+            major="$(basename "$(dirname "$pg_bin")")"
+            if [ ! -f "/usr/share/postgresql/$major/extension/vector.control" ]; then
+              sudo apt-get update
+              sudo apt-get install -y "postgresql-$major-pgvector"
+            fi
             echo "$pg_bin" >> "$GITHUB_PATH"
             export PATH="$pg_bin:$PATH"
             for tool in initdb pg_ctl pg_isready createdb; do

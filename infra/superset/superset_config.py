@@ -25,6 +25,21 @@ FEATURE_FLAGS = {
     "ENABLE_TEMPLATE_PROCESSING": False,
 }
 ALERT_REPORTS_WEBHOOK_HTTPS_ONLY = True
+# The alert worker and beat need a broker. Unset (the default), no Celery setting is changed and no alert runs.
+_REDIS_URL = os.environ.get("SUPERSET_REDIS_URL", "").strip()
+if _REDIS_URL:
+    from celery.schedules import crontab
+
+    class CeleryConfig:
+        broker_url = _REDIS_URL
+        result_backend = _REDIS_URL
+        imports = ("superset.sql_lab", "superset.tasks.scheduler")
+        beat_schedule = {
+            "reports.scheduler": {"task": "reports.scheduler", "schedule": crontab(minute="*", hour="*")},
+            "reports.prune_log": {"task": "reports.prune_log", "schedule": crontab(minute=10, hour=0)},
+        }
+
+    CELERY_CONFIG = CeleryConfig
 PREVENT_UNSAFE_DB_CONNECTIONS = True
 WTF_CSRF_ENABLED = True
 SESSION_COOKIE_HTTPONLY = True

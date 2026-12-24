@@ -16,7 +16,8 @@ cloud URL from becoming the system of record.
 
 1. **Endpoint class `cloud-tls` (XFD-21).** Only a TLS URL whose host is under a suffix in `SUBSTRATE_DB_CLOUD_SUFFIXES` gets
    it. Under a listed suffix a plaintext URL refuses boot whatever the policy. TLS for Postgres means exactly one
-   `sslmode` of `require`, `verify-ca` or `verify-full`; `verify-full` is the one that also proves the server's identity.
+   `sslmode` of `require`, `verify-ca` or `verify-full`; `verify-full` is the one that also proves the server's identity, and
+   the hosted index copy, which carries the database credentials, requires it.
 2. **Placement (XFD-22).** Each data class has a residency. `ledger`, `index` and `coordination` are local-only, and a policy
    that says otherwise is ignored for them; `GREPTIME_URL` and `SUBSTRATE_PG_URL` refuse a cloud endpoint. A cloud store is only
    ever put in front of a local one, so the local route is always the fallback.
@@ -29,8 +30,8 @@ cloud URL from becoming the system of record.
    or the cache is off. Observed on a scratch Dragonfly 2.2.1 on 2026-12-22: it reports
    `maxmemory_policy:noeviction` normally and `maxmemory_policy:eviction` under `--cache_mode=true`.
 5. **Warehouse twin (XFD-25).** `databend:sync --target=cloud` writes a second, derived copy with its own URL and credentials.
-6. **SpacetimeDB: no-go for now (XFD-26).** `docs/spacetimedb-spike.json` holds the criteria. Latency and cost are unmeasured,
-   and an unmeasured criterion is not a pass. Presence stays local-only.
+6. **SpacetimeDB: no-go for now (XFD-26).** Latency and cost are unmeasured, and an unmeasured criterion is not a pass.
+   Presence stays local-only. Amended by ADR 0030: a write-only live mirror is allowed, and the spike record is retired.
 
 ## Consequences
 

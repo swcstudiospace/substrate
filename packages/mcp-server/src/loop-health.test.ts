@@ -135,3 +135,9 @@ describe("rollupEstate", () => {
 		expect(rollupEstate([])).toMatchObject({ loops: 0, convergence_rate: null, cost_per_landed_node: null, gate_pass_rate: null, attention: [] });
 	});
 });
+
+describe("a guest's usage", () => {
+	test("is no spend of ours", () => {
+		expect(usageSampleOf({ surface: "guest-01", payload: { usage: { input_tokens: 100, cost_usd: 5 } } })).toBeNull();
+	});
+});

@@ -194,6 +194,13 @@ describe("auditMode", () => {
 		}
 	});
 
+	test("the insight catalogue is fail-open; running an insight is recorded before it runs", () => {
+		// `insight_run` reaches operator-only sources, so an unwritable audit file must refuse it.
+		expect(auditMode("insight_list")).toBe("fail-open");
+		expect(auditMode("insight_run")).toBe("fail-closed");
+		expect(FAIL_CLOSED_TOOLS.has("insight_run")).toBe(true);
+	});
+
 	test("every served tool and REST route has an explicit audit decision", () => {
 		// A later phase registering a tool with no decision fails here when the
 		// suite runs, not the first time the tool is called in production.

@@ -1182,7 +1182,7 @@ export async function probeLightrag(
 export const LIGHTRAG_SNIPPET_CAP = 1200;
 
 export type LightragToolOutcome =
-	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint }
+	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint; /** Why the answer is partial, when it is (the document index without its semantic ranking). */ partial?: string }
 	| { ok: false; reason: string; detail?: string; fingerprint?: LightragQueryFingerprint; timedOut?: boolean };
 
 /** E25: provenance counts of one successful tool query, for the fabric's recall rules. */
