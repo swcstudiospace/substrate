@@ -37,7 +37,10 @@ export function planRepos(entries: readonly CorpusEntry[], scope: CorpusScope): 
 	return [...new Set([...scope.coverage.map((pair) => pair.repo), ...entries.map((entry) => entry.repo)])];
 }
 
-/** `holdsDocument` is the plane's: an active row whose document the plane does not hold is a `change`, so it is sent again. */
+/**
+ * `holdsDocument` is the plane's: an active row whose document the plane does not hold (another backend's id, or none) is a
+ * `change`, so it is sent again.
+ */
 export function planCorpus(entries: readonly CorpusEntry[], scope: CorpusScope, rows: readonly ManifestRow[], holdsDocument?: (documentId: string) => boolean): CorpusPlan {
 	const counts: Record<PlanAction, number> = { add: 0, change: 0, update: 0, rename: 0, tombstone: 0, unchanged: 0 };
 	const rowByKey = new Map<string, ManifestRow>(rows.map((row) => [keyOf(row.repo, row.path), row]));
@@ -52,7 +55,7 @@ export function planCorpus(entries: readonly CorpusEntry[], scope: CorpusScope, 
 		// A tombstoned row whose key reappears is new content for the plane, so it is an add, not a change.
 		if (row === undefined || row.state !== "active") {
 			adds.push(entry);
-		} else if (row.sha256 !== entry.sha256 || (row.documentId !== null && holdsDocument?.(row.documentId) === false)) {
+		} else if (row.sha256 !== entry.sha256 || (holdsDocument !== undefined && (row.documentId === null || !holdsDocument(row.documentId)))) {
 			counts.change += 1;
 			items.push({ action: "change", repo: entry.repo, path: entry.path, sha256: entry.sha256 });
 		} else if (row.source !== entry.source || row.kind !== entry.kind || row.tier !== entry.tier || row.supersededBy !== (entry.supersededBy ?? null)) {

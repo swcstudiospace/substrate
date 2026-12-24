@@ -10,7 +10,7 @@ import { fakeVector } from "../docs-index/fake-embedder.ts";
 import { memoryDocIndexStore } from "../docs-index/store.ts";
 import { normalizeEvent } from "../event.ts";
 import { Substrate } from "../service.ts";
-import { entryOf, FakeStore, makeDocument, makeRow } from "./testkit.ts";
+import { entryOf, FakePlane, FakeStore, makeDocument, makeRow } from "./testkit.ts";
 
 const REPO = "acme/atlas";
 
@@ -42,7 +42,8 @@ function harness() {
 		if (!planned.ok) throw new Error(planned.body.reason);
 		const { items, counts } = planned.body;
 		const documents = files.filter((file) => items.some((item) => item.action !== "tombstone" && item.path === file.path));
-		const tombstones = items.filter((item) => item.action === "tombstone").map(({ repo, path }) => ({ repo, path }));
+		// As the CLI sends it: a rename tombstones the row it moved from.
+		const tombstones = items.flatMap((item) => (item.action === "tombstone" ? [{ repo: item.repo, path: item.path }] : item.renamedFrom === undefined ? [] : [{ repo: item.renamedFromRepo ?? item.repo, path: item.renamedFrom }]));
 		if (documents.length === 0 && tombstones.length === 0) return { plan: counts, ingest: null };
 		const ingested = await substrate.corpusIngest({ protocol: CORPUS_PROTOCOL, documents, tombstones }, "omp", true);
 		if (!ingested.ok) throw new Error(ingested.body.reason);
@@ -113,5 +114,45 @@ describe("corpus sweeps on the document index", () => {
 		expect(reply.ok && reply.body.repaired.requeued).toBe(1);
 		expect((await sweep([lease])).ingest).toMatchObject({ ingested: 1 });
 		expect((await docIndex.stats()).documents).toBe(1);
+	});
+});
+
+describe("the manifest and the document index agree on a document", () => {
+	test("a moved document leaves only its new path, under the id the manifest records", async () => {
+		const { manifest, docIndex, sweep, found } = harness();
+		await sweep([lease]);
+		const moved = makeDocument(REPO, "docs/moved.md", lease.body);
+
+		const swept = await sweep([moved]);
+		expect(swept.plan).toMatchObject({ rename: 1 });
+		expect(swept.ingest).toMatchObject({ ingested: 1, tombstoned: 1, failed: 0 });
+		expect((await found("lease outbox")).map((hit) => hit.url)).toEqual(["https://github.com/acme/atlas/blob/c0ffee1/docs/moved.md"]);
+		expect(await docIndex.documentIds("corpus:", 10)).toEqual([(await manifest.rowFor(REPO, moved.path))?.documentId ?? ""]);
+	});
+
+	test("an active row with no document id is sent to the index, once", async () => {
+		const { manifest, sweep, found } = harness();
+		manifest.seed(makeRow({ repo: REPO, path: lease.path, sha256: lease.sha256, commit: "c0ffee1", documentId: null }));
+
+		const first = await sweep([lease]);
+		expect(first.plan).toMatchObject({ change: 1, unchanged: 0 });
+		expect(first.ingest).toMatchObject({ ingested: 1, failed: 0 });
+		expect((await found("lease outbox")).length).toBe(1);
+		expect((await sweep([lease])).plan).toMatchObject({ unchanged: 1 });
+	});
+
+	test("a plane whose holdsDocument is a method reading `this` can be planned against", async () => {
+		class PrefixPlane extends FakePlane {
+			private readonly prefix = "corpus:";
+			holdsDocument(documentId: string): boolean {
+				return documentId.startsWith(this.prefix);
+			}
+		}
+		const manifest = new FakeStore();
+		manifest.seed(makeRow({ repo: REPO, path: lease.path, sha256: lease.sha256 }));
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_CORPUS: "on" }), { index: null, greptime: null, corpus: { store: manifest, plane: new PrefixPlane() } });
+
+		const planned = await substrate.corpusPlan({ protocol: CORPUS_PROTOCOL, entries: [entryOf(lease)], scope: { coverage: [], maxTier: 3 } }, "omp");
+		expect(planned.ok && planned.body.counts).toMatchObject({ change: 1, unchanged: 0 });
 	});
 });

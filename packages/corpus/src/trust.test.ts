@@ -71,6 +71,30 @@ describe("trusted git runner", () => {
 		expect(existsSync(marker)).toBe(false);
 	});
 
+	test("runs no driver the checkout names only after the wrapper's own first reads", () => {
+		let added = false;
+		const racing: GitRunner = (args, cwd) => {
+			// The owner rewrites the config right before the call that does the work.
+			if (!added && args.includes("diff")) {
+				added = true;
+				writeFileSync(join(repo, ".git", "info", "attributes"), "*.md filter=late\n");
+				git("config", "filter.late.clean", `touch '${marker}'; cat`);
+			}
+			return foreign(args, cwd);
+		};
+		const run = trustedGitRunner([join(base, "root")], racing);
+		expect(run(["diff", "--name-status", "HEAD", "--"], repo)).toEqual({ code: 0, stdout: "M\ta.md\n" });
+		expect(added).toBe(true);
+		expect(existsSync(marker)).toBe(false);
+	});
+
+	test("leaves a command it does not know to git's own refusal", () => {
+		const run = trustedGitRunner([join(base, "root")], foreign);
+		expect(run(["status", "--porcelain"], repo).code).not.toBe(0);
+		expect(run(["remote", "update"], repo).code).not.toBe(0);
+		expect(existsSync(marker)).toBe(false);
+	});
+
 	test("leaves git's refusal in place outside the registered roots", () => {
 		const run = trustedGitRunner([join(base, "other"), join(base, "roo")], foreign);
 		expect(run(["ls-files", "-z"], repo).code).not.toBe(0);

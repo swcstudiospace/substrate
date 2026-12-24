@@ -10,7 +10,8 @@
 #                                --hindsight-url=U --tei-url=U]
 set -euo pipefail
 
-ONLY="${SUBSTRATE_SERVICES:-timescale greptime dragonfly hindsight tei}"
+ALL_SERVICES="timescale greptime dragonfly hindsight tei"
+ONLY="${SUBSTRATE_SERVICES:-$ALL_SERVICES}"
 COMPOSE_FILE="${SUBSTRATE_COMPOSE_FILE:-docker-compose.substrate.yml}"
 PG_URL="${SUBSTRATE_PG_URL:-}"
 # Loopback-only defaults are composed at runtime so this file commits no endpoint
@@ -45,6 +46,19 @@ for arg in "$@"; do
     *) echo "unknown flag: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
+
+# A name nothing checks (a typo, or a removed service such as lightrag) must not pass with zero checks.
+read -r -d '' -a SELECTED <<<"$ONLY" || true
+if [ "${#SELECTED[@]}" -eq 0 ]; then
+  echo "no service selected (want one of: $ALL_SERVICES)" >&2; exit 2
+fi
+for name in "${SELECTED[@]}"; do
+  case " $ALL_SERVICES " in
+    *" $name "*) ;;
+    *) echo "unknown service: $name (want one of: $ALL_SERVICES)" >&2; exit 2 ;;
+  esac
+done
+ONLY="${SELECTED[*]}"
 
 PASS=0; FAIL=0
 pass() { PASS=$((PASS+1)); printf 'PASS %s — %s\n' "$1" "$2"; }

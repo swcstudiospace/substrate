@@ -14,27 +14,28 @@ import { BULK_LIST_MAX_PAGES, BULK_LIST_PAGE_SIZE, type BulkDocumentOutcome, typ
 export function createDocIndexBulkPlane(index: DocsIndex): LightragBulkPlane {
 	const { store } = index;
 
-	async function insert({ name, text }: BulkTextDocument): Promise<BulkDocumentOutcome> {
-		const parsed = parseCorpusDocumentName(name);
-		if (parsed === null) return { name, status: "failed", reason: "rejected" };
-		const url = sourceUrl(parsed.repo, parsed.path, parsed.commit);
-		let version: number;
-		try {
-			version = ((await store.header(CORPUS_DATASET, url))?.version ?? 0) + 1;
-		} catch {
-			return { name, status: "failed", reason: "plane-unavailable" };
-		}
-		const written = await index.write({
+	async function insert({ name, text: body }: BulkTextDocument): Promise<BulkDocumentOutcome> {
+		// Names are built by `corpusDocumentName`, so only a hand-built one fails to parse: `rejected` is that one document's verdict.
+		const named = parseCorpusDocumentName(name);
+		if (named === null) return { name, status: "failed", reason: "rejected" };
+		const url = sourceUrl(named.repo, named.path, named.commit);
+		// `undefined` is a failed read, not an absent page: nothing is written yet, so the next sweep sends the document again.
+		const held = await store.header(CORPUS_DATASET, url).catch(() => undefined);
+		if (held === undefined) return { name, status: "failed", reason: "plane-unavailable" };
+		// The id is the corpus name, the same one the manifest row records, so a later delete or lookup finds this page. A moved
+		// document has another URL and name: its old row is removed by the ingest's tombstone or superseded delete, by that name.
+		const stored = await index.write({
 			dataset: CORPUS_DATASET,
 			documentId: name,
 			sourceUrl: url,
-			title: pageTitle(text, `${parsed.repo}:${parsed.path}`),
-			body: text,
-			commit: parsed.commit ?? null,
-			sha256: createHash("sha256").update(text, "utf8").digest("hex"),
-			version,
+			title: pageTitle(body, `${named.repo}:${named.path}`),
+			body,
+			commit: named.commit ?? null,
+			sha256: createHash("sha256").update(body, "utf8").digest("hex"),
+			// The store keys a page by (dataset, URL): a document renamed at the same URL (tier or kind) replaces it, as its next version.
+			version: (held?.version ?? 0) + 1,
 		});
-		return written.ok ? { name, status: "ingested", documentId: written.documentId } : { name, status: "failed", reason: "plane-unavailable" };
+		return stored.ok ? { name, status: "ingested", documentId: stored.documentId } : { name, status: "failed", reason: "plane-unavailable" };
 	}
 
 	return {
@@ -49,10 +50,14 @@ export function createDocIndexBulkPlane(index: DocsIndex): LightragBulkPlane {
 				await store.remove(ids);
 				return { deleted: [...ids], failed: [] };
 			} catch {
-				return { deleted: [], failed: ids.map((id) => ({ id, reason: "plane-unavailable" })) };
+				// `remove` is one DELETE, so no id was removed: the manifest rows stay as they are and a later sweep retries.
+				const failed = ids.map((id) => ({ id, reason: "plane-unavailable" }));
+				return { deleted: [], failed };
 			}
 		},
 		async listDocuments() {
+			// Capped like the LightRAG listing. A cut listing is reported `truncated`, and reconcile looks each row it does not
+			// list up by id (`lookupDocument`) before requeueing it, so ids past the cap are not taken for lost.
 			const limit = BULK_LIST_MAX_PAGES * BULK_LIST_PAGE_SIZE;
 			try {
 				const ids = await store.documentIds(CORPUS_NAME_PREFIX, limit + 1);

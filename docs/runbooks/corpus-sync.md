@@ -86,9 +86,10 @@ On the index backend the server needs `SUBSTRATE_DOCS_BACKEND=index`, `SUBSTRATE
 
 The units run as root. Git refuses a checkout another user owns, and the sweep then reports `git ls-files failed` (exit 128).
 Setting `SUBSTRATE_CORPUS_TRUST_ROOTS=on` in `/etc/substrate/substrate-corpus.env` names each checkout under
-`SUBSTRATE_CORPUS_ROOTS` in `safe.directory` for that call only, with its fsmonitor, hooks, content filters, diff drivers,
-signature display and git transports switched off (a partial clone is read as it is, never fetched into). Do not use
-`safe.directory=*`.
+`SUBSTRATE_CORPUS_ROOTS` in `safe.directory` for that call only, with its fsmonitor, hooks, signature display and git
+transports switched off. A call that reads file contents or history runs on a temporary git directory that takes only the
+checkout's objects, index and HEAD, so none of its filters, diff drivers or remotes apply (a partial clone is read as it is,
+never fetched into). Do not use `safe.directory=*`.
 ## 3. Install the units
 
 The units are staged in `infra/vps`, not installed:
