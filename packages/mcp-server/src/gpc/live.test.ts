@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { createDatabendClient } from "../planes/databend.ts";
 import { connectNatsPort, NatsPlane } from "../planes/nats.ts";
+import { fakeDatabend } from "./databend.testkit.ts";
 import { createGpcFlow } from "./flow.ts";
 import { createGpcLedger } from "./ledger.ts";
 import type { GpcRecord } from "./machine.ts";
@@ -46,26 +47,76 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 		}
 	}, 120_000);
 
-	test("a raced duplicate append adds nothing to the heads, and seq 0 legacy rows order by at, source_key, id", async () => {
+	test("a raced duplicate append adds nothing to the heads; seq 0 rows order by at/source_key, and seq 1 outranks an earlier at", async () => {
 		const database = `gpc_ut_${Date.now().toString(36)}r`;
 		const client = createDatabendClient({ url: DATABEND as string, user: process.env.SUBSTRATE_TEST_DATABEND_USER ?? "", password: process.env.SUBSTRATE_TEST_DATABEND_PASSWORD ?? "", database, timeoutMs: 30_000 });
 		const ledger = createGpcLedger(client, database);
 		try {
 			const base = record("legacy", 1, "active");
+			// Isolated nodes per claim: "legacy0" has only seq=0 rows (same at, source_key decides);
+			// "legacyseq" pairs a seq=1 row at an earlier at against a seq=0 row at a later at (seq decides).
 			const legacy: GpcRecord[] = [
-				{ ...base, id: `${RUN}-legacy-1#0`, seq: 0, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-a`, to_state: "active" },
-				{ ...base, id: `${RUN}-legacy-2#0`, seq: 0, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-b`, to_state: "held" },
-				{ ...base, id: `${RUN}-legacy-3#0`, seq: 1, at: "2026-12-22T00:00:00.000Z", source_key: `${RUN}-a`, to_state: "landed" },
+				{ ...base, node_id: "legacy0", id: `${RUN}-legacy0-1#0`, seq: 0, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-a`, to_state: "active" },
+				{ ...base, node_id: "legacy0", id: `${RUN}-legacy0-2#0`, seq: 0, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-b`, to_state: "held" },
+				{ ...base, node_id: "legacyseq", id: `${RUN}-legacyseq-1#0`, seq: 0, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-b`, to_state: "held" },
+				{ ...base, node_id: "legacyseq", id: `${RUN}-legacyseq-2#0`, seq: 1, at: "2026-12-22T00:00:00.000Z", source_key: `${RUN}-a`, to_state: "landed" },
 			];
 			expect((await ledger.append(legacy)).ok).toBe(true);
 			const raced = record("raced", 1, "active");
 			const both = await Promise.all([ledger.append([raced]), ledger.append([raced])]);
 			expect(both.every((answer) => answer.ok)).toBe(true);
 			const heads = await ledger.heads(`${RUN}.g/1`);
-			expect(heads.ok && [...heads.value].sort()).toEqual([["legacy", { node_seq: 3, state: "landed" }], ["raced", { node_seq: 1, state: "active" }]]);
+			// On a UNIQUE KEY store the raced append is refused by the store itself; the plain-table
+			// dedup path is forced and asserted in the fake-endpoint unit tests below, not here.
+			expect(heads.ok && [...heads.value].sort()).toEqual([["legacy0", { node_seq: 2, state: "held" }], ["legacyseq", { node_seq: 2, state: "landed" }], ["raced", { node_seq: 1, state: "active" }]]);
 		} finally {
 			expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
 			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
 		}
 	}, 120_000);
+});
+
+describe("continuum ledger against a fake Databend (fallback paths)", () => {
+	const cfg = { url: "http://127.0.0.1:9", user: "u", password: "p", database: "gpc_ut", timeoutMs: 1_000 };
+	const tuple = (id: string, graph: string, node: string, to: string, at: string, src: string, seq: number) => `('${id}', '${graph}', '${node}', 1, 'ACTIVATE', 'proposed', '${to}', NULL, NULL, '${at}', '${src}', '2026-12-23T00:00:00.000Z', ${seq})`;
+	const rawInsert = async (client: ReturnType<typeof createDatabendClient>, tuples: string[]) => client.query(`INSERT INTO gpc_ut.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at, seq) VALUES ${tuples.join(", ")}`);
+
+	test("parser rejection falls back to the plain table, whose heads dedup by id alone", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		const rec: GpcRecord = { ...record("plain", 1, "active"), id: "ut-plain-1#0", graph_id: "ut-g/1" };
+		expect((await ledger.append([rec])).ok).toBe(true);
+		expect(databend.statements.some((s) => s.includes("CREATE TABLE") && !s.includes("UNIQUE KEY"))).toBe(true);
+		// A racing peer that missed the SELECT lands the same id again (plain table accepts it), even with a different tuple.
+		expect((await rawInsert(client, [tuple(rec.id, "ut-g/1", "plain", "active", rec.at, rec.source_key, rec.seq ?? 0)])).ok).toBe(true);
+		const rec2: GpcRecord = { ...record("plain2", 1, "active"), id: "ut-plain-2#0", graph_id: "ut-g/1", at: "2026-12-23T00:00:00.000Z", source_key: "ut-a", seq: 0 };
+		expect((await ledger.append([rec2])).ok).toBe(true);
+		expect((await rawInsert(client, [tuple(rec2.id, "ut-g/1", "plain2winner", "held", "2026-12-22T00:00:00.000Z", "ut-a", 1)])).ok).toBe(true);
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && [...heads.value].sort()).toEqual([["plain", { node_seq: 1, state: "active" }], ["plain2winner", { node_seq: 1, state: "held" }]]);
+	});
+
+	test("a non-parser UNIQUE create failure does not fall back to the plain table", async () => {
+		for (const status of [401, 500]) {
+			const databend = fakeDatabend({ uniqueCreateStatus: status });
+			const ledger = createGpcLedger(createDatabendClient(cfg, { fetch: databend.fetch }), "gpc_ut");
+			expect(await ledger.ensure()).toEqual({ ok: false, reason: status === 401 ? "auth" : "unavailable" });
+			expect(databend.statements.some((s) => s.includes("CREATE TABLE") && !s.includes("UNIQUE KEY"))).toBe(false);
+		}
+	});
+
+	test("read-only heads on a store refusing ALTER fall back to the seq-less ordering", async () => {
+		const databend = fakeDatabend({ alterFails: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(false);
+		expect((await rawInsert(client, [
+			tuple("ut-legacy-1#0", "ut-g/1", "legacy", "landed", "2026-12-22T00:00:00.000Z", "ut-a", 9),
+			tuple("ut-legacy-2#0", "ut-g/1", "legacy", "held", "2026-12-23T00:00:00.000Z", "ut-b", 0),
+		])).ok).toBe(true);
+		const heads = await ledger.heads("ut-g/1", { ensure: false });
+		expect(heads.ok && [...heads.value].sort()).toEqual([["legacy", { node_seq: 2, state: "held" }]]);
+		expect(databend.statements.some((s) => s.includes("arg_max(to_state, at, source_key, id)"))).toBe(true);
+	});
 });

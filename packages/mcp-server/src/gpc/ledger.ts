@@ -48,13 +48,19 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		const created = await run(`CREATE DATABASE IF NOT EXISTS ${db}`);
 		if (!created.ok) return created;
 		// UNIQUE KEY (id) makes the store refuse a duplicate id, closing the SELECT-then-INSERT race in
-		// `append`. A parser that rejects the clause falls back to the plain table; heads() dedups by id there.
+		// `append`. Only a parser rejection falls back to the plain table: the Databend client collapses a
+		// Failed/query error (the v1.2.881 parser rejecting UNIQUE KEY) to `bad-response`, while auth and
+		// transient failures keep their own reasons. Falling back on any failure would mask the original
+		// error and could create the plain table here while another instance creates the UNIQUE one.
 		const unique = await run(`CREATE TABLE IF NOT EXISTS ${table} (${columns}, UNIQUE KEY (id)) ENGINE = Fuse`);
+		if (!unique.ok && unique.reason !== "bad-response") return unique;
 		if (!unique.ok) {
 			const plain = await run(`CREATE TABLE IF NOT EXISTS ${table} (${columns}) ENGINE = Fuse`);
-			if (!plain.ok) return plain;
+			if (!plain.ok) return unique;
 		}
-		// Existing tables predate seq: add it (best effort — a store that refuses the alter keeps working, heads then fall back to at/key there).
+		// Existing tables predate seq: add it. Fatal, not best effort — append and heads name seq, so a
+		// store that refuses the alter must not be marked ready. Read-only heads on such a legacy store
+		// fall back to the seq-less query in `heads` (ensure: false never reaches this alter).
 		const altered = await run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS seq BIGINT DEFAULT 0`);
 		if (!altered.ok) return altered;
 		ready = true;
@@ -104,10 +110,21 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// tail row keeps its old node_seq while inserted records carry fresh ones — (at, node_seq, id) then favours
 			// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
 			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
-			// DISTINCT id first: on a store without UNIQUE KEY a raced duplicate row must not inflate count(*).
+			// Dedup by id alone first (one row per id globally, as append treats an id under any graph as known):
+			// on a store without UNIQUE KEY a raced duplicate must not inflate count(*), however its other
+			// columns differ. arg_max per id picks the winner by the head ordering; to_state breaks a full tie.
 			// Ordering is the multi-arg arg_max over (seq, at, source_key, id) — legacy seq is 0 (NOT NULL DEFAULT 0),
-			// so ties fall through to at/source_key/id — not a tuple(...) comparison over mixed types.
-			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, seq, at, source_key, id) AS state FROM (SELECT DISTINCT id, node_id, to_state, at, source_key, seq FROM ${table} WHERE graph_id = ${literal(graphId)}) GROUP BY node_id`);
+			// so ties fall through to at/source_key/id — not a tuple(...) comparison over mixed types. A store
+			// whose table predates seq (and refuses the alter in ensure) has no seq column at all: only then,
+			// on the `bad-response` a missing column answers, retry without seq so read-only heads still serve.
+			const headSql = (withSeq: boolean): string => {
+				const outerKeys = withSeq ? "seq, at, source_key, id" : "at, source_key, id";
+				const carried = withSeq ? ["graph_id", "node_id", "to_state", "seq", "at", "source_key"] : ["graph_id", "node_id", "to_state", "at", "source_key"];
+				const deduped = `SELECT id, ${carried.map((column) => `arg_max(${column}, ${outerKeys}, to_state) AS ${column}`).join(", ")} FROM ${table} GROUP BY id`;
+				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, ${outerKeys}) AS state FROM (${deduped}) WHERE graph_id = ${literal(graphId)} GROUP BY node_id`;
+			};
+			let rows = await run(headSql(true));
+			if (!rows.ok && rows.reason === "bad-response") rows = await run(headSql(false));
 			if (!rows.ok) return rows;
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},
