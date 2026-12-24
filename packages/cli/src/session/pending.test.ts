@@ -10,6 +10,7 @@ import {
 	MAX_PENDING_BYTES,
 	MAX_PENDING_ITEMS,
 	MAX_PLANE_RETRIES,
+	MAX_REFUSALS,
 	PENDING_DIR_NAME,
 	type PendingCheckpoint,
 	type PendingItem,
@@ -331,7 +332,7 @@ describe("replayPending", () => {
 		expect(listPending(dir).items).toEqual([]);
 	});
 
-	test("a server that keeps reporting pending deletes is sent the commit a bounded number of times, then the record is dropped with a named warning", async () => {
+	test("a server that keeps reporting pending deletes is sent the commit a bounded number of times, then the record is held until asked for again", async () => {
 		const fake = server();
 		fake.checkpoints.set(ckptId(1), { ...checkpointItem(1).record, session_id: SESSION, event_id: "evt_seed" });
 		fake.planePendingReplies = 1_000;
@@ -346,15 +347,59 @@ describe("replayPending", () => {
 
 		const last = await replayPending({ dir, clientFor: () => fake });
 		expect(last.warnings).toHaveLength(1);
-		expect(last.warnings[0]).toContain("plane-pending-exhausted");
+		expect(last.warnings[0]).toContain("plane-pending-held");
 		expect(last.warnings[0]).toContain(rbId(1));
-		expect(last).toMatchObject({ remaining: 0, plane_pending: [], failed: [] });
-		expect(listPending(dir).items).toEqual([]);
+		expect(last).toMatchObject({ remaining: 1, plane_pending: [], failed: [], held: [{ id: rbId(1), reason: "plane-pending" }] });
+		expect(listPending(dir).items[0]).toMatchObject({ held: "plane-pending", plane_retries: MAX_PLANE_RETRIES });
 		// One first delivery and MAX_PLANE_RETRIES sends again, then nothing more.
 		expect(fake.calls.filter((call) => call.startsWith(`commit:${rbId(1)}`))).toHaveLength(MAX_PLANE_RETRIES + 1);
 		const before = fake.calls.length;
-		await replayPending({ dir, clientFor: () => fake });
+		expect(await replayPending({ dir, clientFor: () => fake })).toMatchObject({ held: [{ id: rbId(1), reason: "plane-pending" }], warnings: [] });
 		expect(fake.calls.length).toBe(before);
+
+		// Once the plane has caught up, an explicit retry sends the held commit and the record leaves the journal.
+		fake.planePendingReplies = 0;
+		const retried = await replayPending({ dir, clientFor: () => fake, retryHeld: true });
+		expect(retried).toMatchObject({ remaining: 0, held: [], failed: [] });
+		expect(listPending(dir).items).toEqual([]);
+	});
+
+	test("a plane-pending hold that cannot be written is reported as pending, not held", async () => {
+		const fake = server();
+		fake.checkpoints.set(ckptId(1), { ...checkpointItem(1).record, session_id: SESSION, event_id: "evt_seed" });
+		fake.planePendingReplies = 1_000;
+		const dir = dirWith(rollbackItem(1, "d", { plane_retries: MAX_PLANE_RETRIES - 1 }));
+		// A directory where the temporary file goes makes the journal write fail, even for root.
+		for (const name of readdirSync(dir)) mkdirSync(join(dir, `${name}.tmp`));
+
+		const outcome = await replayPending({ dir, clientFor: () => fake });
+		expect(outcome).toMatchObject({ held: [], warnings: [], plane_pending: [{ id: rbId(1) }] });
+		expect(listPending(dir).items[0]).toMatchObject({ plane_retries: MAX_PLANE_RETRIES - 1 });
+	});
+
+	test("an item the server keeps refusing is held, not sent again until asked for, and never removed", async () => {
+		const fake = server();
+		let calls = 0;
+		let refusing = true;
+		const original = fake.recordCheckpoint.bind(fake);
+		fake.recordCheckpoint = async (request) => {
+			calls++;
+			return refusing ? failure("unauthorized", "HTTP 401", false) : original(request);
+		};
+		const dir = dirWith(checkpointItem(1));
+
+		for (let refusal = 1; refusal < MAX_REFUSALS; refusal++) {
+			expect((await replayPending({ dir, clientFor: () => fake })).held).toEqual([]);
+		}
+		const last = await replayPending({ dir, clientFor: () => fake });
+		expect(last).toMatchObject({ remaining: 1, held: [{ id: ckptId(1), reason: "refused" }] });
+		expect(last.warnings[0]).toContain("refused-held");
+		await replayPending({ dir, clientFor: () => fake });
+		expect(calls).toBe(MAX_REFUSALS);
+
+		refusing = false;
+		const retried = await replayPending({ dir, clientFor: () => fake, retryHeld: true });
+		expect(retried).toMatchObject({ remaining: 0, held: [], delivered: [{ id: ckptId(1) }] });
 	});
 
 	test("a server that cannot be reached leaves a plane-pending record in place with its retry count", async () => {

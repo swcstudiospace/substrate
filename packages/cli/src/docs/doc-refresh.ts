@@ -18,15 +18,16 @@ import { createDocRefreshIngest } from "../corpus/doc-refresh-ingest.ts";
 import { DEFAULT_BATCH_BYTES, DEFAULT_BATCH_DOCS, DEFAULT_ROOT } from "../corpus/index.ts";
 import { collectInventory } from "../corpus/inventory.ts";
 
-export const DOCS_DOC_REFRESH_USAGE = `usage: substrate docs doc-refresh [--root DIR]
+export const DOCS_DOC_REFRESH_USAGE = `usage: substrate docs doc-refresh [--root DIR] [--retry-held]
 
 Polls the Greptime agent-event log once from the durable doc-refresh cursor, refreshes the
 docs whose change events are due through the corpus ingest pipeline, and prints the cycle's
-outcome. Requires SUBSTRATE_ANDA_DOCS=on. Corpus roots come from --root, else
+outcome. A doc that spends its attempts is held; --retry-held tries the held docs again
+instead of polling. Requires SUBSTRATE_ANDA_DOCS=on. Corpus roots come from --root, else
 SUBSTRATE_CORPUS_ROOTS (colon-separated), else the default root.
 `;
 
-const KNOWN_FLAGS = new Set(["root"]);
+const KNOWN_FLAGS = new Set(["root", "retry-held"]);
 
 export interface DocsDocRefreshDeps {
 	/** The corpus endpoint base URL (the docs surface's `--base` / `SUBSTRATE_DOCS_BASE`). */
@@ -67,6 +68,7 @@ export async function runDocsDocRefresh(argv: string[], deps: DocsDocRefreshDeps
 		return 2;
 	}
 	const flagRoot = str(args.root);
+	const retryHeld = args["retry-held"] !== undefined;
 	try {
 		const { loadConfig } = await import("../../../mcp-server/src/config.ts");
 		const config = loadConfig();
@@ -99,16 +101,26 @@ export async function runDocsDocRefresh(argv: string[], deps: DocsDocRefreshDeps
 		// No Greptime client is passed: the service builds its own from the config (the store lock keeps the
 		// ledger client inside the mcp-server package), and an unconfigured Greptime leaves the producer unwired.
 		const substrate = new Substrate(config, { docRefreshIngest: ingest });
+		if (retryHeld) {
+			const outcomes = await substrate.retryHeldDocRefreshes();
+			if (outcomes === null) {
+				err("[substrate] docs doc-refresh: the producer is not wired in this service (see the named line above); nothing was retried.\n");
+				return 1;
+			}
+			const stillHeld = outcomes.filter((outcome) => outcome.outcome === "dead-lettered").length;
+			out(`doc-refresh: ${outcomes.length} held doc(s) retried, ${outcomes.length - stillHeld} refreshed, ${stillHeld} still held.\n`);
+			return stillHeld > 0 ? 1 : 0;
+		}
 		const outcome = await substrate.runDocRefreshPollOnce();
 		if (outcome === null) {
 			err("[substrate] docs doc-refresh: the producer is not wired in this service (see the named line above); nothing was polled.\n");
 			return 1;
 		}
 		if (outcome.held) {
-			out("doc-refresh: held (the Greptime read failed); the cursor is unchanged and nothing was ingested.\n");
+			out("doc-refresh: held (the cycle failed; see the line above); the cursor is unchanged.\n");
 			return 1;
 		}
-		out(`doc-refresh: ${outcome.events} event(s) seen, ${outcome.refreshed} refreshed, ${outcome.deadLettered} dead-lettered; cursor ${outcome.cursor}.\n`);
+		out(`doc-refresh: ${outcome.events} event(s) seen, ${outcome.refreshed} refreshed, ${outcome.deadLettered} held; cursor ${outcome.cursor}.\n`);
 		return outcome.deadLettered > 0 ? 1 : 0;
 	} catch (cause) {
 		err(`[substrate] docs doc-refresh failed: ${cause instanceof Error ? cause.message : String(cause)}\n`);

@@ -520,11 +520,10 @@ import type { FabricStore, Publish } from "./fabric-outbox.ts";
 import type { LaneOutcome } from "./anda/session-cognition.ts";
 // phase-114b:end
 // phase-114c:begin
-import { registerDocRefreshProducer, runDocRefreshPollOnce as runDocRefreshPollOnceImpl, type DocRefreshCycleDeps, type DocRefreshPollOutcome } from "./anda-docs-producer.ts";
-import type { IngestFn } from "./planes/doc-refresh.ts";
+import { registerDocRefreshProducer, retryHeldDocs, runDocRefreshPollOnce as runDocRefreshPollOnceImpl, type DocRefreshCycleDeps, type DocRefreshPollOutcome } from "./anda-docs-producer.ts";
+import { HeldDocStore, heldDocsPath, type IngestFn, type RefreshOutcome } from "./planes/doc-refresh.ts";
 // phase-114c:end
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
-import { DeadLetterStore as DocRefreshDeadLetterStore } from "./event-dead-letter.ts";
 import {
 	RecallPrefetcher,
 	BRIEF_RECALL_CAP_MS,
@@ -2388,8 +2387,6 @@ export class Substrate {
 	/** Phase 76: the ledger event buffer (parked events awaiting retry) and the dead-letter store (events that never reached the ledger). */
 	private readonly eventBuffer: EventBuffer;
 	private readonly deadLetters: DeadLetterStore;
-	/** Doc-refresh dead-letter store (event-dead-letter's store, distinct from the event buffer's). The MF14 producer's DocRefresher records into it (the phase-114c constructor wiring). */
-	private readonly docRefreshDeadLetters: DocRefreshDeadLetterStore;
 	/** Phase 85 (E4/E7): the TTL'd delegation queue and the per-worktree leader fence, both in-process, audited through the ledger. */
 	private readonly delegationQueue = new DelegationQueue();
 	private readonly leaderFence = new LeaderFence();
@@ -3096,7 +3093,6 @@ export class Substrate {
 		// phase 76: the dead-letter store is built first, so a parked event that spends its budget has somewhere to go. A
 		// buffer file from a previous boot is hydrated now, and its tick starts when anything is parked.
 		this.deadLetters = new DeadLetterStore({ path: config.eventBuffer.deadLetterPath, max: config.eventBuffer.deadLetterMax });
-		this.docRefreshDeadLetters = new DocRefreshDeadLetterStore();
 		// phase-114c:begin
 		// MF14: the doc-refresh producer. Registered only when every precondition holds; each missing one logs
 		// its named line and registers nothing, so an unwired deployment is visible, never silently inert.
@@ -3123,7 +3119,7 @@ export class Substrate {
 				query: greptime.docRefreshQuery(),
 				cursorPath: docRefreshCursorPath,
 				ingest: docRefreshIngest,
-				deadLetter: this.docRefreshDeadLetters,
+				held: new HeldDocStore(heldDocsPath(docRefreshCursorPath)),
 			};
 			this.docRefreshJob = registerDocRefreshProducer(true, {
 				...this.docRefreshCycle,
@@ -4226,12 +4222,14 @@ export class Substrate {
 		}
 		if (continuum === null || judged === null) return this.emitUngated(input, options);
 		if ("problem" in judged) return { event: judged.event, stored: false, error: judged.problem };
+		// Parked events of this session go first, outside the turn: a parked transition takes this same graph turn to be delivered.
+		if (judged.event.session_id !== null) await this.settleParkedSession(judged.event.session_id);
 		// ADR 0028: the check and the append share the graph's turn, so two writers cannot both pass on the same state.
 		return continuum.turn(judged.graphId, async () => {
 			const refused = await continuum.refusal(judged.graphId, [judged.candidate]);
 			if (refused !== null) return { event: judged.event, stored: false, error: `continuum: ${refused.code}: ${refused.detail}` };
 			// The judged snapshot, not the caller's (mutable) input: what passed the gate is what is appended.
-			return this.emitUngated(structuredClone(judged.event) as EventInput, options);
+			return this.emitUngated(structuredClone(judged.event) as EventInput, options, false);
 		});
 	}
 
@@ -4300,7 +4298,8 @@ export class Substrate {
 		await this.continuum?.idle();
 	}
 
-	private async emitUngated(input: EventInput, options: EmitOptions): Promise<EmitResult> {
+	/** `settle` is false under a graph turn, where the caller settled the session's parked events before taking it. */
+	private async emitUngated(input: EventInput, options: EmitOptions, settle = true): Promise<EmitResult> {
 		// phase-G13:begin
 		if (options.gate === true && this.config.eventGate !== "off") {
 			const refused = await this.eventGate(input);
@@ -4336,7 +4335,7 @@ export class Substrate {
 				// Binding unreadable: emit the event as given.
 			}
 		}
-		const result = await this.append(stamped, idem);
+		const result = await this.append(stamped, idem, settle);
 		if (result.deduplicated) {
 			// Nothing was written, so nothing is counted as an emit: the tokens and cost its payload
 			// carries were counted when the first attempt was stored.
@@ -6144,8 +6143,8 @@ export class Substrate {
 		// phase-G15:end
 		const sessions = inputs.map((input) => normalizeIdentifier(input?.session_id));
 		const turnKeys = [...new Set(sessions.map((session) => session ?? `${KEY_TURN_PREFIX}${batchKey}`))].sort();
-		const writeBatch = (gated: readonly EventInput[]) => {
-			const run = () => this.appendBatch(greptime, gated, sessions, batchKey);
+		const writeBatch = (gated: readonly EventInput[], settle = true) => {
+			const run = () => this.appendBatch(greptime, gated, sessions, batchKey, settle);
 			return turnKeys.reduceRight<() => Promise<EmitBatchResult>>((next, key) => () => this.withSessionTurn(key, next), run)();
 		};
 		const batchReceipts = new Map<string, Set<string>>();
@@ -6173,7 +6172,7 @@ export class Substrate {
 	}
 
 	/** ADR 0028 enforce: every transition of the batch is checked, per graph and in order, before any of it is written. */
-	private async continuumGatedBatch(inputs: readonly EventInput[], write: (inputs: readonly EventInput[]) => Promise<EmitBatchResult>, batchReceipts?: ReadonlyMap<string, ReadonlySet<string>>): Promise<EmitBatchResult> {
+	private async continuumGatedBatch(inputs: readonly EventInput[], write: (inputs: readonly EventInput[], settle?: boolean) => Promise<EmitBatchResult>, batchReceipts?: ReadonlyMap<string, ReadonlySet<string>>): Promise<EmitBatchResult> {
 		const continuum = this.continuum;
 		if (continuum?.mode !== "enforce") return write(inputs);
 		const byGraph = new Map<string, Array<{ index: number; candidate: GpcTransition }>>();
@@ -6201,12 +6200,16 @@ export class Substrate {
 				const index = items[refused.index]?.index ?? 0;
 				return { ok: false, error: "event-batch.refused", problem: `event ${index}: continuum: ${refused.code}: ${refused.detail}; nothing was written`, failed_index: index };
 			}
-			return write(gated);
+			return write(gated, false);
 		};
+		// As in `emit`: settle every session's parked events before any graph turn is held.
+		for (const session of new Set(inputs.map((input) => normalizeIdentifier(input?.session_id)))) {
+			if (session !== null) await this.settleParkedSession(session);
+		}
 		return [...byGraph.keys()].sort().reduceRight<() => Promise<EmitBatchResult>>((next, graphId) => () => continuum.turn(graphId, next), checked)();
 	}
 
-	private async appendBatch(greptime: GreptimeClient, inputs: readonly EventInput[], sessions: ReadonlyArray<string | null>, batchKey: string): Promise<EmitBatchResult> {
+	private async appendBatch(greptime: GreptimeClient, inputs: readonly EventInput[], sessions: ReadonlyArray<string | null>, batchKey: string, settle: boolean): Promise<EmitBatchResult> {
 		const started = performance.now();
 		const ids = inputs.map((input, index) => deriveBatchEventId(String(input?.surface), sessions[index] ?? null, batchKey, index));
 		let present: Array<Record<string, unknown>>;
@@ -6229,7 +6232,7 @@ export class Substrate {
 		const distinct = [...new Set(sessions.flatMap((session) => (session === null ? [] : [session])))];
 		const tips = new Map<string, { prev: string | null; seq: number | undefined }>();
 		for (const session of distinct) {
-			await this.settleParkedSession(session);
+			if (settle) await this.settleParkedSession(session);
 			if (this.eventBuffer.tipOf(session) !== null) return { ok: false, error: "event-batch.session-parked", problem: `an earlier event of session ${session} has not reached the ledger; nothing was written. Retry with the same batch_key.` };
 			try {
 				const prev = await greptime.lastHash(session);
@@ -6329,7 +6332,7 @@ export class Substrate {
 	 * enforce, which takes its turn on its key (`KEY_TURN_PREFIX`) so a replay cannot look
 	 * before the original attempt's INSERT has settled. The pattern is `completionChains`'.
 	 */
-	private async append(input: EventInput, idem: IdempotencyPlan | null): Promise<EmitResult> {
+	private async append(input: EventInput, idem: IdempotencyPlan | null, settle: boolean): Promise<EmitResult> {
 		// The session id is looked up in its stored form, not as it arrived: the
 		// write path normalises it, and querying the raw value would match nothing
 		// and restart the chain on every append.
@@ -6338,8 +6341,8 @@ export class Substrate {
 		// its key is the turn: a replay's lookup must not run while the original attempt's INSERT
 		// is still in flight (U5-4a). Keyless sessionless events, and everything under `off`, never wait.
 		const turnKey = sessionId ?? (idem?.key != null ? `${KEY_TURN_PREFIX}${idem.key}` : null);
-		if (!this.greptime || turnKey === null) return this.appendChained(input, sessionId, idem);
-		return this.withSessionTurn(turnKey, () => this.appendChained(input, sessionId, idem));
+		if (!this.greptime || turnKey === null) return this.appendChained(input, sessionId, idem, settle);
+		return this.withSessionTurn(turnKey, () => this.appendChained(input, sessionId, idem, settle));
 	}
 
 	/**
@@ -6439,7 +6442,7 @@ export class Substrate {
 	}
 	// phase-G5:end
 
-	private async appendChained(input: EventInput, sessionId: string | null, idem: IdempotencyPlan | null): Promise<EmitResult> {
+	private async appendChained(input: EventInput, sessionId: string | null, idem: IdempotencyPlan | null, settle: boolean): Promise<EmitResult> {
 		// A keyed replay is answered from the ledger first: a row that landed is the answer, whatever the buffer holds. Only a replay
 		// the ledger cannot answer is looked for in the buffer, where the event waits for its own write.
 		if (idem?.lookup && idem.key !== null && this.greptime) {
@@ -6464,7 +6467,7 @@ export class Substrate {
 		}
 		// Phase 76's chain rule, write side: before this event chains onto its session's parked events, give those events their one
 		// attempt now. A ledger that has recovered lands them first, so this event chains onto the ledger's tip instead of parking.
-		if (sessionId !== null) await this.settleParkedSession(sessionId);
+		if (sessionId !== null && settle) await this.settleParkedSession(sessionId);
 		// An event whose session has parked events chains onto the newest of them, never onto the ledger: a direct write
 		// would fork the chain those parked events are about to extend (event-buffer.ts).
 		const parkedTip = sessionId === null ? null : this.eventBuffer.tipOf(sessionId);
@@ -8933,6 +8936,20 @@ export class Substrate {
 	/** v1.17 phase 114 (MF14): runs one doc-refresh poll cycle, drained, when the producer is wired; null when it is not (the constructor's named lines say which precondition failed). */
 	runDocRefreshPollOnce(): Promise<DocRefreshPollOutcome | null> {
 		return this.docRefreshCycle === null ? Promise.resolve(null) : runDocRefreshPollOnceImpl(this.docRefreshCycle);
+	}
+
+	/** Tries every held doc again; null when the producer is not wired, as for {@link runDocRefreshPollOnce}. */
+	retryHeldDocRefreshes(): Promise<RefreshOutcome[] | null> {
+		return this.docRefreshCycle === null ? Promise.resolve(null) : retryHeldDocs(this.docRefreshCycle);
+	}
+
+	/** Docs the doc-refresh producer holds. An unreadable file reads as 0 here; the producer's cycle reports it. */
+	private heldDocDepth(): number {
+		try {
+			return this.docRefreshCycle?.held.list().length ?? 0;
+		} catch {
+			return 0;
+		}
 	}
 	// phase-114c:end
 
@@ -17685,10 +17702,10 @@ export class Substrate {
 					stateReflect: { lagSeconds: this.lastStateFreshness.lagSeconds, stale: this.lastStateFreshness.stale },
 					// C13: the event dead-letter store's parked-record count.
 					deadLetterDepth: this.deadLetters.depth(),
-					// G41/G42/G44: event-buffer pending/oldest, dead-letter evictions since boot, and doc-refresh dead-letter depth (0 until a DocRefresher is wired).
+					// G41/G42/G44: event-buffer pending/oldest, dead-letter evictions since boot, and held doc refreshes (0 until the producer is wired).
 					eventBuffer: { pending: eventBufferStats.pending, oldestAt: eventBufferStats.oldestAt, max: eventBufferStats.max, durable: eventBufferStats.durable },
 					deadLetterEvicted: this.deadLetters.evicted(),
-					docRefreshDeadLetterDepth: this.docRefreshDeadLetters.depth(),
+					docRefreshDeadLetterDepth: this.heldDocDepth(),
 					// D20: formation mirrors dead-lettered in the nexus outbox; null when wiring absent.
 					andaMirrorDead: this.andaWiring?.stats().outboxDeadLettered ?? null,
 					// F37: Anda persist/decision failures and the last parity reading; null when wiring absent.

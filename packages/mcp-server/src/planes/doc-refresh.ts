@@ -4,9 +4,10 @@
  * File/change events in Greptime `agent_events` trigger debounced, coalesced
  * re-ingest of the affected docs. The poll loop reads forward-only from a
  * durable file-backed cursor (survives restarts), bursts for one doc collapse
- * to a single re-ingest inside a per-doc window, and every permanently failed
- * doc lands in the phase-76 `DeadLetterStore` (reason `exhausted`) with
- * replay fields — nothing is silently dropped.
+ * to a single re-ingest inside a per-doc window, and a doc that spends its
+ * attempts is held in a durable directory beside the cursor ({@link HeldDocStore})
+ * until a later change or an explicit retry refreshes it — nothing is silently
+ * dropped.
  *
  * Single-writer rule: the actual re-ingest goes through the F1 ingest writer
  * (`executeIngest` in `packages/cli/src/corpus/ingest.ts`) and nothing else.
@@ -18,25 +19,22 @@
  * F5 handoff: every finished doc yields a {@link RefreshOutcome}
  * (`docKey`, `outcome`, `cursor`, `attempts`) for F5 steering to consume.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname } from "node:path";
-import { canonicalJson } from "../event.ts";
-import type { DeadLetterStore } from "../event-dead-letter.ts";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { outboxBackoffMs } from "../outbox-file.ts";
 import { redact } from "../redact.ts";
-import type { SubstrateEvent } from "../types.ts";
 
 /** Greptime `agent_events` kinds that name a file/doc change. Everything else is ignored. */
 export const FILE_CHANGE_KINDS = ["file.edit", "file-change"] as const;
 
 /** Per-doc debounce window: bursts for one doc collapse to one re-ingest. */
 export const DEFAULT_DEBOUNCE_WINDOW_MS = 60_000;
-/** Bounded ingest attempts per doc before the DLQ record. */
+/** Bounded ingest attempts per doc before it is held. */
 export const DEFAULT_REFRESH_MAX_ATTEMPTS = 5;
 /** Retry pacing, mirroring the phase-76 event buffer discipline (`event-buffer.ts`). */
 export const REFRESH_BACKOFF = { base: 2_000, cap: 300_000 } as const;
-/** The longest failure reason kept on a DLQ record: enough to read, never a dump. */
+/** The longest failure reason kept on a held doc: enough to read, never a dump. */
 const REASON_MAX = 300;
 
 /** One affected doc at one Greptime position. */
@@ -178,14 +176,19 @@ export function loadCursor(path: string, fallback = 0): number {
 	}
 }
 
-/** Persist the durable offset: atomic temp-file + rename, 0600 inside a 0700 directory. */
+/** Atomic temp-file + rename, 0600 inside a 0700 directory. */
+function writeAtomic(path: string, body: string): void {
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	const tmp = `${path}.${process.pid}.tmp`;
+	writeFileSync(tmp, body, { mode: 0o600 });
+	chmodSync(tmp, 0o600);
+	renameSync(tmp, path);
+}
+
+/** Persist the durable offset. */
 export function storeCursor(path: string, cursor: number): void {
 	try {
-		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		const tmp = `${path}.${process.pid}.tmp`;
-		writeFileSync(tmp, `${JSON.stringify({ cursor })}\n`, { mode: 0o600 });
-		chmodSync(tmp, 0o600);
-		renameSync(tmp, path);
+		writeAtomic(path, `${JSON.stringify({ cursor })}\n`);
 	} catch (cause) {
 		process.stderr.write(`[substrate] doc-refresh cursor store failed: ${reasonOf(cause)}\n`);
 	}
@@ -262,31 +265,92 @@ function reasonOf(cause: unknown): string {
 	return text.length > REASON_MAX ? text.slice(0, REASON_MAX) : text;
 }
 
-/** A valid ledger-shaped event naming a failed doc refresh, so the phase-76 DLQ can record it. */
-function refreshFailedEvent(docKey: string, cursor: number, attempts: number, lastReason: string): SubstrateEvent {
-	const unhashed: Omit<SubstrateEvent, "hash"> = {
-		actor: "agent",
-		branch: null,
-		graph_id: null,
-		id: `doc-refresh:${docKey}:${cursor}`,
-		kind: "file.edit",
-		linear_identifier: null,
-		node_id: null,
-		payload: { attempts, cursor, docKey, lastReason },
-		prev: null,
-		repo: null,
-		session_id: null,
-		step: null,
-		summary: `doc refresh failed for ${docKey}`,
-		surface: "substrate",
-		ts: new Date().toISOString(),
-	};
-	return { ...unhashed, hash: createHash("sha256").update(canonicalJson(unhashed)).digest("hex") };
+/** A doc that spent its ingest attempts, with what a later retry needs. */
+export interface HeldDoc extends DocRefreshEvent {
+	attempts: number;
+	lastReason: string;
+	heldAt: string;
+}
+
+/** The directory the held docs live in: beside the cursor that moves past them. */
+export function heldDocsPath(cursorPath: string): string {
+	return `${dirname(cursorPath)}/doc-refresh-held`;
+}
+
+function isHeldDoc(value: unknown): value is HeldDoc {
+	return (
+		isRecord(value) &&
+		typeof value["docKey"] === "string" &&
+		typeof value["cursor"] === "number" &&
+		typeof value["attempts"] === "number" &&
+		typeof value["lastReason"] === "string" &&
+		typeof value["heldAt"] === "string"
+	);
+}
+
+/** The file name prefix of every held record of one doc key. */
+function heldPrefix(docKey: string): string {
+	return `${createHash("sha256").update(docKey).digest("hex")}.`;
+}
+
+/**
+ * The durable set of held docs: one file per doc key and cursor (`<sha256 of the key>.<cursor>.json`) under
+ * `path`. The service and the operator command are separate processes over the same directory, so no call
+ * rewrites a shared file: a hold or a release touches only its own doc, and never a record at a newer cursor.
+ * Every call reads the directory. A read or write failure throws: the producer then leaves the cursor where it
+ * is, and a record that cannot be parsed is never removed by `list`.
+ */
+export class HeldDocStore {
+	constructor(readonly path: string) {}
+
+	/** Each held doc once, at its newest held cursor, oldest cursor first. */
+	list(): HeldDoc[] {
+		const held = new Map<string, HeldDoc>();
+		for (const name of this.names()) {
+			const file = join(this.path, name);
+			let body: string;
+			try {
+				body = readFileSync(file, "utf8");
+			} catch (cause) {
+				// Released by the other process since the directory was read.
+				if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
+				throw cause;
+			}
+			const parsed: unknown = JSON.parse(body);
+			if (!isHeldDoc(parsed)) throw new Error(`doc-refresh held file ${file} is not a held doc`);
+			const seen = held.get(parsed.docKey);
+			if (seen === undefined || seen.cursor < parsed.cursor) held.set(parsed.docKey, parsed);
+		}
+		return [...held.values()].sort((a, b) => a.cursor - b.cursor);
+	}
+
+	hold(doc: HeldDoc): void {
+		const name = `${heldPrefix(doc.docKey)}${doc.cursor}.json`;
+		writeAtomic(join(this.path, name), `${JSON.stringify(doc)}\n`);
+	}
+
+	/** Drop the doc's records up to `cursor`, the one a refresh just covered. A newer hold stays. */
+	release(docKey: string, cursor: number): void {
+		const prefix = heldPrefix(docKey);
+		for (const name of this.names()) {
+			if (!name.startsWith(prefix) || Number(name.slice(prefix.length, -".json".length)) > cursor) continue;
+			rmSync(join(this.path, name), { force: true });
+		}
+	}
+
+	private names(): string[] {
+		try {
+			return readdirSync(this.path).filter((name) => name.endsWith(".json"));
+		} catch (cause) {
+			if ((cause as NodeJS.ErrnoException).code === "ENOENT") return [];
+			throw cause;
+		}
+	}
 }
 
 export interface RefresherOptions {
 	ingest: IngestFn;
-	deadLetter: DeadLetterStore;
+	held: HeldDocStore;
 	maxAttempts?: number;
 	backoff?: { base: number; cap: number };
 	sleep?: (ms: number) => Promise<void>;
@@ -297,14 +361,14 @@ export interface RefresherOptions {
 /**
  * Re-ingest due docs through the injected F1 writer with bounded retries.
  * Backoff follows the `event-buffer.ts` discipline (`outboxBackoffMs`); when
- * the budget is spent the doc is recorded to the reused `DeadLetterStore`
- * with reason `exhausted`, carrying doc key, cursor, attempts, and the last
- * reason for replay. Never throws for ingest failures: every doc ends
- * `refreshed` or `dead-lettered`.
+ * the budget is spent the doc is held with its cursor, attempts and last
+ * reason, and a later success releases it. Never throws for ingest failures:
+ * every doc ends `refreshed` or `dead-lettered` (held). A held-file failure
+ * does throw, so the caller never moves past a doc that was not recorded.
  */
 export class DocRefresher {
 	private readonly ingest: IngestFn;
-	private readonly deadLetter: DeadLetterStore;
+	private readonly held: HeldDocStore;
 	private readonly maxAttempts: number;
 	private readonly backoff: { base: number; cap: number };
 	private readonly sleep: (ms: number) => Promise<void>;
@@ -313,7 +377,7 @@ export class DocRefresher {
 
 	constructor(options: RefresherOptions) {
 		this.ingest = options.ingest;
-		this.deadLetter = options.deadLetter;
+		this.held = options.held;
 		this.maxAttempts = options.maxAttempts ?? DEFAULT_REFRESH_MAX_ATTEMPTS;
 		this.backoff = options.backoff ?? { base: REFRESH_BACKOFF.base, cap: REFRESH_BACKOFF.cap };
 		this.sleep = options.sleep ?? (async (ms: number) => {
@@ -326,31 +390,24 @@ export class DocRefresher {
 	}
 
 	async refreshDoc(docKey: string, cursor: number): Promise<RefreshOutcome> {
-		const enqueuedAt = this.now();
 		let attempts = 0;
 		let lastReason = "";
 		for (;;) {
 			attempts += 1;
 			try {
 				await this.ingest({ docKey, cursor });
-				return { docKey, outcome: "refreshed", cursor, attempts };
+				break;
 			} catch (cause) {
 				lastReason = reasonOf(cause);
 				if (attempts >= this.maxAttempts) {
-					this.deadLetter.record(
-						{
-							event: refreshFailedEvent(docKey, cursor, attempts, lastReason),
-							attempts,
-							enqueued_at: enqueuedAt,
-							last_reason: lastReason,
-						},
-						"exhausted",
-					);
+					this.held.hold({ docKey, cursor, attempts, lastReason, heldAt: new Date(this.now()).toISOString() });
 					return { docKey, outcome: "dead-lettered", cursor, attempts };
 				}
 				await this.sleep(outboxBackoffMs(attempts - 1, this.backoff, this.random));
 			}
 		}
+		this.held.release(docKey, cursor);
+		return { docKey, outcome: "refreshed", cursor, attempts };
 	}
 
 	/** Refresh every due item in order; each item is independent (see `refreshDoc`). */
