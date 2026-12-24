@@ -61,6 +61,12 @@ export const SURFACES = [
 	// Claude Duet, after the swarm block so earlier positions never move. See
 	// docs/duet-surface.md.
 	"duet",
+	// Rooms & huddles close-out W2 (2026-12-25 owner ruling): the corpus
+	// pipeline (substrate-corpus-sync) presents its own reviewed system
+	// surface instead of the omp agent bearer. corpus_ingest requires an
+	// operator surface, so SUBSTRATE_TOKEN_CORPUS is also carried in
+	// SUBSTRATE_OPERATOR_TOKENS. See docs/corpus-surface.md.
+	"corpus",
 	// Phase 17 (2026-10-08 operator decision): host jobs (anchor, skills sync,
 	// dispatcher) emit under this reviewed system surface with payload.runtime
 	// naming the job. EVENT_KINDS is unchanged. See docs/event-vocabulary.md.

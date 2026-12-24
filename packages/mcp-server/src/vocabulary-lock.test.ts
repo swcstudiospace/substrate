@@ -3,8 +3,10 @@
  *
  * `EVENT_KINDS` is the closed set of 12, in order; `SURFACES` is the 12 original
  * surfaces (incl. `zcode` after `rivet-agentos`) plus the 30 swarm surfaces (42),
- * then `duet`, and exactly one reviewed system surface, `substrate`, for host
- * jobs (operator decision 2026-10-08) — 44 in order, `substrate` last.
+ * then `duet`, then the reviewed `corpus` system surface for the corpus
+ * pipeline (owner ruling 2026-12-25), and exactly one reviewed system surface,
+ * `substrate`, for host jobs (operator decision 2026-10-08) — 45 in order,
+ * `substrate` last.
  * A later PR that widens either enum has to edit these literals in the same
  * diff, alongside `docs/event-vocabulary.md` and the plan 17-03 baseline
  * check. Runs in plain `bun test`, so every phase's normal verification
@@ -76,6 +78,7 @@ describe("the closed event vocabulary", () => {
 			"swarm-a29-dapp",
 			"swarm-a30-custody",
 			"duet",
+			"corpus",
 			"substrate",
 		]);
 	});
