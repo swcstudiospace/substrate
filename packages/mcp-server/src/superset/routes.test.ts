@@ -152,6 +152,36 @@ describe("denials (XFD-84)", () => {
 		expect(records.some((record) => (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
 	});
 
+	test("a wrong method to a superset path leaves no denial record", async () => {
+		const { url, observability } = await start(twin().env);
+		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+		expect((await fetch(`${url}/superset/alert`)).status).toBe(401);
+		await Bun.sleep(50);
+		expect(observability.audit.recent().filter((record) => record.tool.startsWith("superset_"))).toEqual([]);
+	});
+
+	test("mixed suppressed denials flush one summary per tool, and the timer is not stranded by a request-side rollover", async () => {
+		let at = Date.now();
+		const { url, observability } = await start({ ...twin().env, SUBSTRATE_ALLOW_ANONYMOUS: "1" }, () => at);
+		for (let i = 0; i < 20; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
+		for (let i = 0; i < 20; i++) await fetch(`${url}/superset/alert`, { ...alert });
+		for (let i = 0; i < 10; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
+		await until(() => observability.audit.recent().length >= 30);
+		at += 60_000;
+		await fetch(`${url}/superset/view?dashboard=ledger`);
+		await until(() => observability.audit.recent().length >= 33);
+		const summaries = observability.audit.recent().map((record) => ({ tool: record.tool, suppressed: (record.args as { suppressed?: number } | undefined)?.suppressed })).filter((record) => record.suppressed !== undefined);
+		expect(summaries).toContainEqual({ tool: "superset_view", suppressed: 10 });
+		expect(summaries).toContainEqual({ tool: "superset_alert", suppressed: 10 });
+		// Window two: suppress near its end so the flush timer is due in 1ms of real time. A request-side rollover
+		// must not strand it: after the clock passes the window, the timer alone flushes the summary.
+		at += 59_999;
+		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
+		await Bun.sleep(30);
+		at += 2;
+		await until(() => observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 7));
+	});
+
 	test("a hung audit append does not delay the 401", async () => {
 		const { url, observability } = await start(twin().env);
 		const original = observability.audit.append.bind(observability.audit);

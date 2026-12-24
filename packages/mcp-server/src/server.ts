@@ -837,8 +837,8 @@ function sendLiveRefusal(res: ServerResponse, answer: unknown, headers: Record<s
 	send(res, 200, JSON.stringify(answer), "application/json", headers);
 }
 
-/** Audit tool names of the Superset routes, for their denial records. */
-const SUPERSET_AUDIT_TOOLS: Readonly<Record<string, "superset_view" | "superset_alert">> = { "/superset/view": "superset_view", "/superset/alert": "superset_alert" };
+/** Audit tool names of the Superset routes, for their denial records, keyed by `method pathname` like the route handlers. */
+const SUPERSET_AUDIT_TOOLS: Readonly<Record<string, "superset_view" | "superset_alert">> = { "GET /superset/view": "superset_view", "POST /superset/alert": "superset_alert" };
 const SUPERSET_DENIAL_RECORDS_PER_MINUTE = 30;
 
 export function createHttpServer(
@@ -881,7 +881,8 @@ export function createHttpServer(
 	// unauthenticated caller can trigger it; suppressed denials are flushed as their own summary record on
 	// window rollover (by the next denial or by the expiry timer), never lost when a flood stops.
 	// Reservation is synchronous; the append is queued fire-and-forget so a slow/hung audit never delays the 401.
-	let supersetDenials = { since: 0, written: 0, suppressed: 0, tool: "superset_view" as "superset_view" | "superset_alert" };
+	type SupersetTool = "superset_view" | "superset_alert";
+	let supersetDenials: { since: number; written: number; suppressed: Record<SupersetTool, number> } = { since: 0, written: 0, suppressed: { superset_view: 0, superset_alert: 0 } };
 	let supersetDenialQueue: Promise<void> = Promise.resolve();
 	let supersetDenialTimer: ReturnType<typeof setTimeout> | null = null;
 	const appendSupersetDenial = (tool: "superset_view" | "superset_alert", suppressed: number): void => {
@@ -897,15 +898,21 @@ export function createHttpServer(
 		void supersetDenialQueue;
 	};
 	const flushSuppressedOnRollover = (): void => {
-		if (supersetDenials.suppressed === 0) return;
-		supersetDenials.written += 1;
-		const suppressed = supersetDenials.suppressed;
-		supersetDenials.suppressed = 0;
-		appendSupersetDenial(supersetDenials.tool, suppressed);
+		for (const tool of ["superset_view", "superset_alert"] as const) {
+			const suppressed = supersetDenials.suppressed[tool];
+			if (suppressed === 0) continue;
+			supersetDenials.written += 1;
+			supersetDenials.suppressed[tool] = 0;
+			appendSupersetDenial(tool, suppressed);
+		}
 	};
 	const rollSupersetDenialWindow = (at: number): void => {
 		if (at - supersetDenials.since < 60_000) return;
-		supersetDenials = { since: at, written: 0, suppressed: supersetDenials.suppressed, tool: supersetDenials.tool };
+		if (supersetDenialTimer !== null) {
+			clearTimeout(supersetDenialTimer);
+			supersetDenialTimer = null;
+		}
+		supersetDenials = { since: at, written: 0, suppressed: supersetDenials.suppressed };
 		flushSuppressedOnRollover();
 	};
 	const scheduleSupersetDenialFlush = (): void => {
@@ -914,21 +921,20 @@ export function createHttpServer(
 		supersetDenialTimer = setTimeout(() => {
 			supersetDenialTimer = null;
 			rollSupersetDenialWindow(now());
+			if (supersetDenials.suppressed.superset_view > 0 || supersetDenials.superset_alert > 0) scheduleSupersetDenialFlush();
 		}, delay);
 		supersetDenialTimer.unref?.();
 	};
-	const recordSupersetDenial = (tool: "superset_view" | "superset_alert"): void => {
+	const recordSupersetDenial = (tool: SupersetTool): void => {
 		rollSupersetDenialWindow(now());
 		if (supersetDenials.written >= SUPERSET_DENIAL_RECORDS_PER_MINUTE) {
-			supersetDenials.suppressed += 1;
-			supersetDenials.tool = tool;
+			supersetDenials.suppressed[tool] += 1;
 			scheduleSupersetDenialFlush();
 			return;
 		}
 		supersetDenials.written += 1;
-		supersetDenials.tool = tool;
-		const suppressed = supersetDenials.suppressed;
-		supersetDenials.suppressed = 0;
+		const suppressed = supersetDenials.suppressed[tool];
+		supersetDenials.suppressed[tool] = 0;
 		appendSupersetDenial(tool, suppressed);
 	};
 	// uplift-3 N3: the bucket per surface × class, on the cache plane. The
@@ -1069,7 +1075,7 @@ export function createHttpServer(
 			(!openHealth && !config.allowAnonymous && surface === null)
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
-			const supersetTool = SUPERSET_AUDIT_TOOLS[url.pathname];
+			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
 			if (supersetTool !== undefined) recordDenialOnce(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
