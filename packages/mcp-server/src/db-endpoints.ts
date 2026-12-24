@@ -27,6 +27,8 @@ const SUFFIX_ENTRY = /^\.?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*
 const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-ca", "verify-full"]);
 /** The `sslmode` spellings Bun's Postgres client reads, in any case; `db-endpoints.test.ts` holds the client to that. Anything else is a parameter it ignores. */
 const PG_SSLMODE_NAMES: ReadonlySet<string> = new Set(["sslmode", "ssl-mode", "ssl_mode"]);
+/** Bun also reads the TLS mode from `ssl` and `tls`, and a later one wins over `sslmode`: `?sslmode=require&ssl=disable` connects in plaintext. */
+const PG_SSL_OVERRIDE_NAMES: ReadonlySet<string> = new Set(["ssl", "tls"]);
 
 const ALLOW_ENTRY = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+):([0-9]+)$/i;
 const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -128,11 +130,12 @@ export function pgSslModes(url: URL): string[] {
 	return [...url.searchParams.entries()].filter(([name]) => PG_SSLMODE_NAMES.has(name.toLowerCase())).map(([, value]) => value.toLowerCase());
 }
 
-/** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, and may not redirect its host in the query string. */
+/** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, may not override it with `ssl` or `tls`, and may not redirect its host in the query string. */
 function requiresTls(url: URL): boolean {
 	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
 	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
 	if (pgHostRedirect(url)) return false;
+	if ([...url.searchParams.keys()].some((name) => PG_SSL_OVERRIDE_NAMES.has(name.toLowerCase()))) return false;
 	const modes = pgSslModes(url);
 	return modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
 }

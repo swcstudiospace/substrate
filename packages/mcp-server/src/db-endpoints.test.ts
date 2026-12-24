@@ -205,6 +205,11 @@ describe("the cloud-tls class (XFD-21)", () => {
 			["postgres", "postgres://a.db.example.test/x?sslmode_=require", "plaintext", "direct"],
 			["postgres", "postgres://a.db.example.test/x?sslmod-e=require", "plaintext", "direct"],
 			["postgres", "postgres://a.db.example.test/x?sslmode=require&host=elsewhere.test", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=require&ssl=disable", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=verify-full&tls=disable", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=verify-full&SSL=require", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?%74ls=prefer&sslmode=verify-full", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?ssl=require", "plaintext", "direct"],
 			["dragonfly", "rediss://db.example.test:6385", "tls", "cloud-tls"],
 			["dragonfly", "redis://db.example.test:6385", "plaintext", "direct"],
 			["databend", "https://t.other.example", "tls", "cloud-tls"],
@@ -290,6 +295,13 @@ describe("the runtime's Postgres client agrees with the TLS check", () => {
 		expect(verifyFull).not.toBe(options("?sslmode=require").sslMode);
 		for (const query of ["?ssl-mode=verify-full", "?ssl_mode=verify-full", "?SSLMODE=verify-full", "?sslmode=VERIFY-FULL"]) {
 			expect(options(query).sslMode).toBe(verifyFull);
+		}
+	});
+
+	test("a later ssl or tls overrides sslmode, which is why the check refuses both", () => {
+		const disabled = options("?sslmode=disable").sslMode;
+		for (const query of ["?sslmode=verify-full&ssl=disable", "?sslmode=verify-full&tls=disable", "?sslmode=require&SSL=false"]) {
+			expect(options(query).sslMode).toBe(disabled);
 		}
 	});
 

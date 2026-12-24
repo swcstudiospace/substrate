@@ -9,6 +9,7 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 - `SUBSTRATE_INDEX_CLOUD_URL` on a hosted host needs `sslmode=verify-full`. `require` and `verify-ca` now refuse boot.
 - A plaintext `TEI_URL` or Anda URL under a suffix in `SUBSTRATE_DB_CLOUD_SUFFIXES` now refuses boot in every endpoint policy. Use `https`, or take the host out of the list.
 - Databend queries fail with `bad-response` on a redirect. Point `DATABEND_URL` at the final endpoint.
+- A Postgres URL on a listed cloud host with an `ssl` or `tls` query parameter now counts as plaintext and refuses boot: Bun lets a later one override `sslmode`, up to turning TLS off. State the mode with `sslmode` alone.
 
 ### Dependency advisories: `basic-ftp` and `drizzle-orm` overridden
 
