@@ -7,9 +7,13 @@
  *
  * Ownership: a surface bank belongs to its surface, a repo or topic bank to the surface that first registered it (an
  * operator may act for any owner). A repo or topic bank in the operator's fan-out (`HINDSIGHT_BANKS`) is the operator's
- * alone, because every recall reads it: squatting its name must not let a surface steer everyone's one-hop reads. Only
- * the owner of `from_bank` adds an edge from it, and only a bank's owner sets its readers, so nobody widens what another
- * surface reads or who reads another owner's bank.
+ * alone, because every recall reads it: squatting its name must not let a surface steer everyone's one-hop reads. That
+ * holds for edges written before the bank entered the fan-out too: recall follows an edge out of such a bank only when
+ * an operator wrote it (`by_operator`). Only the owner of `from_bank` adds an edge from it, and only a bank's owner sets
+ * its readers, so nobody widens what another surface reads or who reads another owner's bank.
+ *
+ * First registration is the only claim on a repo or topic name, and ownership does not move afterwards. The remedy for a
+ * squatted name is the operator, who may rewrite its readers and mission (`readers: []` closes it to edges).
  */
 import { allowedForWriter, DEFAULT_GRANTS, type MemoryGrant } from "./memory-policy.ts";
 import { redact } from "./redact.ts";
@@ -50,6 +54,8 @@ export interface MemoryBankEdge {
 	weight: number;
 	evidence_ref: string | null;
 	created_by: string;
+	/** Whether the writer was an operator: the only edges recall follows out of a repo or topic bank in the fan-out. */
+	by_operator: boolean;
 	created_at: string;
 }
 
@@ -62,6 +68,7 @@ export interface BankNeighbourRow {
 	bank_kind: BankKind;
 	repo: string | null;
 	readers: string[];
+	by_operator: boolean;
 }
 
 export interface Neighbour {
@@ -85,8 +92,8 @@ export interface MemoryBankStore {
 	readMemoryBanks(banks: readonly string[]): Promise<MemoryBank[]>;
 	/** All or nothing: the refusal `check` returned, or null once every row is written. */
 	writeMemoryBankLink(write: MemoryBankLinkWrite): Promise<BankRefusal | null>;
-	/** By name, at most `limit`; with a `reader`, only the banks it registered or is listed to read. */
-	listMemoryBanks(reader: string | null, limit: number): Promise<MemoryBank[]>;
+	/** By name, at most `limit` after the name `after`; with a `reader`, only the banks it registered or is listed to read. */
+	listMemoryBanks(reader: string | null, limit: number, after?: string): Promise<MemoryBank[]>;
 	/** At most `limit`; with `among`, only the edges whose two ends are both in it. */
 	listMemoryBankEdges(among: readonly string[] | null, limit: number): Promise<MemoryBankEdge[]>;
 }
@@ -103,7 +110,7 @@ export function parseBankName(name: string, prefix: string): ParsedBank {
 	if (name.startsWith("_") || !name.startsWith(prefix)) return { problem: `a bank name starts with ${prefix}` };
 	const rest = name.slice(prefix.length);
 	if ((SURFACES as readonly string[]).includes(rest) && !rest.startsWith(GUEST_PREFIX)) return { kind: "surface", repo: null, surface: rest };
-	if (rest.startsWith("repo-")) {
+	if (rest.startsWith("repo-")) { // No surface in a repo or topic name: `gate` and `mayFollowEdges` keep guests off these.
 		const slug = rest.slice("repo-".length);
 		const split = slug.indexOf("--");
 		const owner = slug.slice(0, split);
@@ -113,25 +120,41 @@ export function parseBankName(name: string, prefix: string): ParsedBank {
 		}
 		return { kind: "repo", repo: `${owner}/${repo}`, surface: null };
 	}
-	if (rest.startsWith("topic-") && TOPIC_SLUG.test(rest.slice("topic-".length))) return { kind: "topic", repo: null, surface: null };
+	if (rest.startsWith("topic-") && TOPIC_SLUG.test(rest.slice("topic-".length))) return { kind: "topic", repo: null, surface: null }; // No repository, so only its readers gate it.
 	return { problem: `a bank is ${prefix}<surface>, ${prefix}repo-<owner>--<name> or ${prefix}topic-<slug>` };
+}
+
+/** Whether recall looks up edges for this caller at all: a known surface that is not a guest. */
+export function mayFollowEdges(surface: string | null): surface is string {
+	return surface !== null && !surface.startsWith(GUEST_PREFIX) && (SURFACES as readonly string[]).includes(surface);
+}
+
+/** The repo and topic banks of the fan-out: every recall reads them, so only an operator's edges out of them count. */
+export function operatorOnlyBanks(fanout: readonly string[], prefix: string): string[] {
+	return fanout.filter((name) => {
+		const parsed = parseBankName(name, prefix);
+		return !("problem" in parsed) && parsed.surface === null;
+	});
 }
 
 /**
  * The banks a recall over `base` adds: targets of one outgoing edge whose readers allow `surface`, heaviest edge first,
- * each once, at most {@link MAX_NEIGHBOUR_BANKS}. A guest surface and an unauthenticated caller get none.
+ * each once, at most {@link MAX_NEIGHBOUR_BANKS}. A guest surface and an unauthenticated caller get none. An edge out of
+ * a bank in `operatorOnly` counts only when an operator wrote it.
  */
 export function selectNeighbours(
 	rows: readonly BankNeighbourRow[],
 	base: readonly string[],
 	surface: string | null,
 	granted?: ((repo: string) => boolean) | undefined,
+	operatorOnly: readonly string[] = [],
 ): Neighbour[] {
 	// Guests and unknown surfaces get no neighbour, whatever a bank's readers say.
-	if (surface === null || surface.startsWith(GUEST_PREFIX) || !(SURFACES as readonly string[]).includes(surface)) return [];
+	if (!mayFollowEdges(surface)) return [];
 	const readable = rows.filter(
 		(row) =>
 			base.includes(row.from_bank) &&
+			(row.by_operator || !operatorOnly.includes(row.from_bank)) &&
 			!base.includes(row.to_bank) &&
 			(row.readers.includes(surface) || row.readers.includes("*")) &&
 			// `granted` is absent only when repository scope is off. This gates the bank; each hit of a neighbour bank is
@@ -152,6 +175,7 @@ export type BankRefusal = { ok: false; reason: BankRefusalReason; problem: strin
 
 export interface BankPolicy {
 	mode: BankTopologyMode;
+	/** On top of the default grants. None matches the writer `unknown`, so an operator token needs a surface too. */
 	grants: readonly MemoryGrant[];
 	prefix: string;
 	/** `HINDSIGHT_BANKS`: the banks every recall reads. */
@@ -162,7 +186,7 @@ export interface BankCaller {
 	/** The token's surface, or `unknown` without one. */
 	writer: string;
 	isOperator: boolean;
-	/** Under repository scope, whether the writer is granted a repository. */
+	/** Absent exactly when repository scope is off; under it, whether the writer is granted a repository. */
 	granted?: ((repo: string) => boolean) | undefined;
 }
 
@@ -240,6 +264,7 @@ export async function linkBanks(store: MemoryBankStore | null, policy: BankPolic
 		weight,
 		evidence_ref: input.evidence_ref === undefined ? null : redact(input.evidence_ref.trim()).slice(0, MAX_EVIDENCE_REF),
 		created_by: caller.writer,
+		by_operator: caller.isOperator,
 	};
 	const refused = await store.writeMemoryBankLink({
 		create: owned.map((end) => ({
@@ -275,11 +300,17 @@ export async function listTopology(store: MemoryBankStore | null, policy: BankPo
 	const closed = gate(policy, caller.writer);
 	if (closed !== null) return closed;
 	if (store === null) return refuse("store-unavailable", "bank topology needs the index (SUBSTRATE_PG_URL)");
-	// One row past each limit tells a full reply from a cut one.
-	const found = await store.listMemoryBanks(caller.isOperator ? null : caller.writer, MAX_LISTED_BANKS + 1);
-	const banks = found
-		.slice(0, MAX_LISTED_BANKS)
-		.filter((row) => caller.isOperator || row.repo === null || caller.granted === undefined || caller.granted(row.repo));
+	// One row past each limit tells a full reply from a cut one. The repository grant is a predicate the store cannot
+	// run, so pages are read until the reply is full of banks that pass it or there are none left.
+	const found: MemoryBank[] = [];
+	for (let after = ""; found.length <= MAX_LISTED_BANKS; ) {
+		const page = await store.listMemoryBanks(caller.isOperator ? null : caller.writer, MAX_LISTED_BANKS + 1, after);
+		found.push(...page.filter((row) => caller.isOperator || row.repo === null || caller.granted === undefined || caller.granted(row.repo)));
+		const last = page.at(-1);
+		if (last === undefined || page.length <= MAX_LISTED_BANKS) break;
+		after = last.bank;
+	}
+	const banks = found.slice(0, MAX_LISTED_BANKS);
 	const edges = await store.listMemoryBankEdges(caller.isOperator ? null : banks.map((row) => row.bank), MAX_LISTED_EDGES + 1);
 	const truncated = found.length > MAX_LISTED_BANKS || edges.length > MAX_LISTED_EDGES;
 	return { ok: true, banks, edges: edges.slice(0, MAX_LISTED_EDGES), ...(truncated ? { truncated: true as const } : {}) };

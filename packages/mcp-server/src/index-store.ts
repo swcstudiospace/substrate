@@ -1723,15 +1723,17 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				weight       double precision not null default 1 check (weight >= 0 and weight <= 1),
 				evidence_ref text,
 				created_by   text not null,
+				by_operator  boolean not null default false,
 				created_at   timestamptz not null default now(),
 				primary key (from_bank, to_bank, kind)
 			)`,
 	},
  ];
 
-/** `memory_banks.readers` travels as a comma list both ways; a surface name holds no comma, and an empty list is `''`. */
-function splitReaders(value: unknown): string[] {
-	return typeof value === "string" && value !== "" ? value.split(",") : [];
+/** `memory_banks.readers` travels as a JSON array both ways (`array_to_json` out, `jsonb_array_elements_text` in). */
+function parseReaders(value: unknown): string[] {
+	const parsed: unknown = typeof value === "string" ? JSON.parse(value) : value;
+	return Array.isArray(parsed) ? parsed.map(String) : [];
 }
 
 function toMemoryBank(row: Record<string, unknown>): MemoryBank {
@@ -1740,7 +1742,7 @@ function toMemoryBank(row: Record<string, unknown>): MemoryBank {
 		kind: row.kind as BankKind,
 		repo: row.repo === null ? null : String(row.repo),
 		mission: row.mission === null ? null : String(row.mission),
-		readers: splitReaders(row.readers),
+		readers: parseReaders(row.readers),
 		created_by: String(row.created_by),
 		created_at: new Date(row.created_at as string | Date).toISOString(),
 	};
@@ -3710,14 +3712,14 @@ export class IndexStore implements MemoryStore {
 		});
 	}
 
-	// ── Distributed memory banks and their edges (HINDSIGHT_BANK_TOPOLOGY) ──
+	// ── Distributed memory banks and their edges (HINDSIGHT_BANK_TOPOLOGY); no separator encodes `readers` ──
 
 	async readMemoryBanks(banks: readonly string[]): Promise<MemoryBank[]> {
 		if (banks.length === 0) return [];
 		const rows = (await this.sql`
-			select bank, kind, repo, mission, array_to_string(readers, ',') as readers, created_by, created_at
+			select bank, kind, repo, mission, array_to_json(readers)::text as readers, created_by, created_at
 			from memory_banks where bank in ${this.sql([...banks])}`) as Array<Record<string, unknown>>;
-		return rows.map(toMemoryBank);
+		return rows.map(toMemoryBank); // An empty `readers` arrives as `[]`: nobody reads the bank over an edge.
 	}
 
 	async writeMemoryBankLink(write: MemoryBankLinkWrite): Promise<BankRefusal | null> {
@@ -3730,27 +3732,28 @@ export class IndexStore implements MemoryStore {
 					// An insert that meets a concurrent one waits for its commit, so the read below sees the owner.
 					await tx`
 						insert into memory_banks (bank, kind, repo, mission, readers, created_by)
-						values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, string_to_array(${bank.readers.join(",")}, ','), ${bank.created_by})
+						values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, array(select jsonb_array_elements_text(${JSON.stringify(bank.readers)}::text::jsonb)), ${bank.created_by})
 						on conflict (bank) do nothing`;
 				}
 				const { edge } = write;
 				const rows = (await tx`
-					select bank, kind, repo, mission, array_to_string(readers, ',') as readers, created_by, created_at
+					select bank, kind, repo, mission, array_to_json(readers)::text as readers, created_by, created_at
 					from memory_banks where bank in ${tx([edge.from_bank, edge.to_bank])}`) as Array<Record<string, unknown>>;
 				refusal = write.check(new Map(rows.map((row) => [String(row.bank), toMemoryBank(row)])));
 				if (refusal !== null) throw rollback;
 				for (const patch of [...write.updates].sort((a, b) => a.bank.localeCompare(b.bank))) {
+					const readers = patch.readers === undefined ? null : JSON.stringify(patch.readers);
 					await tx`
 						update memory_banks set
-							readers = coalesce(string_to_array(${patch.readers?.join(",") ?? null}::text, ','), readers),
+							readers = case when ${readers}::text is null then readers else array(select jsonb_array_elements_text(${readers}::text::jsonb)) end,
 							mission = coalesce(${patch.mission ?? null}::text, mission)
 						where bank = ${patch.bank}`;
 				}
 				await tx`
-					insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by)
-					values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by})
+					insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by, by_operator)
+					values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by}, ${edge.by_operator})
 					on conflict (from_bank, to_bank, kind) do update
-					set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by`;
+					set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by, by_operator = excluded.by_operator`;
 			});
 		} catch (cause) {
 			if (cause !== rollback) throw cause;
@@ -3758,11 +3761,11 @@ export class IndexStore implements MemoryStore {
 		return refusal;
 	}
 
-	async listMemoryBanks(reader: string | null, limit: number): Promise<MemoryBank[]> {
+	async listMemoryBanks(reader: string | null, limit: number, after = ""): Promise<MemoryBank[]> {
 		const rows = (await this.sql`
-			select bank, kind, repo, mission, array_to_string(readers, ',') as readers, created_by, created_at
+			select bank, kind, repo, mission, array_to_json(readers)::text as readers, created_by, created_at
 			from memory_banks
-			where ${reader}::text is null or created_by = ${reader}::text or ${reader}::text = any(readers) or '*' = any(readers)
+			where bank > ${after} and (${reader}::text is null or created_by = ${reader}::text or ${reader}::text = any(readers) or '*' = any(readers))
 			order by bank limit ${limit}`) as Array<Record<string, unknown>>;
 		return rows.map(toMemoryBank);
 	}
@@ -3771,7 +3774,7 @@ export class IndexStore implements MemoryStore {
 		if (among !== null && among.length === 0) return [];
 		const within = among === null ? this.sql`` : this.sql`where from_bank in ${this.sql([...among])} and to_bank in ${this.sql([...among])}`;
 		const rows = (await this.sql`
-			select from_bank, to_bank, kind, weight::float8 as weight, evidence_ref, created_by, created_at
+			select from_bank, to_bank, kind, weight::float8 as weight, evidence_ref, created_by, by_operator, created_at
 			from memory_bank_edges ${within} order by from_bank, to_bank, kind limit ${limit}`) as Array<Record<string, unknown>>;
 		return rows.map((row) => ({
 			from_bank: String(row.from_bank),
@@ -3780,18 +3783,22 @@ export class IndexStore implements MemoryStore {
 			weight: Number(row.weight),
 			evidence_ref: row.evidence_ref === null ? null : String(row.evidence_ref),
 			created_by: String(row.created_by),
+			by_operator: row.by_operator === true,
 			created_at: new Date(row.created_at as string | Date).toISOString(),
 		}));
 	}
 
-	/** The outgoing edges of `from` whose target bank is registered, heaviest first. */
-	async memoryBankNeighbours(from: readonly string[]): Promise<BankNeighbourRow[]> {
+	/**
+	 * The outgoing edges of `from` whose registered target bank lists `reader`, heaviest first. No row limit: recall
+	 * filters further (repository grant, operator-only banks), and a cap ahead of that would hide qualifying edges.
+	 */
+	async memoryBankNeighbours(from: readonly string[], reader: string): Promise<BankNeighbourRow[]> {
 		if (from.length === 0) return [];
 		const rows = (await this.sql`
-			select e.from_bank, e.to_bank, e.kind, e.weight::float8 as weight, b.kind as bank_kind, b.repo, array_to_string(b.readers, ',') as readers
+			select e.from_bank, e.to_bank, e.kind, e.weight::float8 as weight, e.by_operator, b.kind as bank_kind, b.repo, array_to_json(b.readers)::text as readers
 			from memory_bank_edges e join memory_banks b on b.bank = e.to_bank
-			where e.from_bank in ${this.sql([...from])}
-			order by e.weight desc, e.to_bank limit 200`) as Array<Record<string, unknown>>;
+			where e.from_bank in ${this.sql([...from])} and (${reader}::text = any(b.readers) or '*' = any(b.readers))
+			order by e.weight desc, e.to_bank`) as Array<Record<string, unknown>>;
 		return rows.map((row) => ({
 			from_bank: String(row.from_bank),
 			to_bank: String(row.to_bank),
@@ -3799,7 +3806,8 @@ export class IndexStore implements MemoryStore {
 			weight: Number(row.weight),
 			bank_kind: row.bank_kind as BankKind,
 			repo: row.repo === null ? null : String(row.repo),
-			readers: splitReaders(row.readers),
+			readers: parseReaders(row.readers),
+			by_operator: row.by_operator === true,
 		}));
 	}
 
@@ -4744,7 +4752,7 @@ export const MAX_ARCHIVE_PAGE_ROWS = 5000;
 const RESTORE_BATCH_ROWS = 200;
 
 /** The Postgres type a column type is cast to when a restore binds it. `jsonb` binds as `text::jsonb`: the archive holds a jsonb value's canonical text form, and a straight `::jsonb` bind makes Bun JSON-encode the string parameter, double-encoding it; `text::jsonb` lets Postgres parse the text instead, so the value round-trips. */
-const PG_TYPE: Record<ColumnType, string> = { text: "text", int: "int", smallint: "smallint", bigint: "bigint", bool: "boolean", timestamptz: "timestamptz", jsonb: "text::jsonb" };
+const PG_TYPE: Record<ColumnType, string> = { text: "text", int: "int", smallint: "smallint", bigint: "bigint", bool: "boolean", float8: "float8", timestamptz: "timestamptz", jsonb: "text::jsonb", "text[]": "text::text[]" };
 
 /** One REPEATABLE READ READ ONLY view of the archived tables: every read through it sees the same instant. */
 export interface IndexSnapshotReader {
@@ -4773,7 +4781,7 @@ function exportSelectList(spec: ArchiveTableSpec): string {
 		.map((column) => {
 			const quoted = `"${column.name}"`;
 			if (column.type === "timestamptz") return `to_char(${quoted} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as ${quoted}`;
-			if (column.type === "bigint" || column.type === "jsonb") return `${quoted}::text as ${quoted}`;
+			if (column.type === "bigint" || column.type === "jsonb" || column.type === "text[]") return `${quoted}::text as ${quoted}`;
 			return quoted;
 		})
 		.join(", ");

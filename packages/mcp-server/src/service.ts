@@ -6909,15 +6909,18 @@ export class Substrate {
 		return { mode: this.config.bankTopology, grants: this.config.memoryGrants, prefix: hindsightBankPrefixFromEnv(), fanout: hindsightBanksFromEnv() ?? [] };
 	}
 
-	/** The topology leg of one recall: nothing while the flag is off or there is no index. */
+	/** The topology leg of one recall: nothing while the flag is off. Without an index the edges are unread, never silently absent. */
 	private recallTopology(index: IndexStore | null): Pick<RecallDeps, "topology"> {
 		const mode = this.config.bankTopology;
-		if (mode === "off" || index === null) return {};
+		if (mode === "off") return {};
 		return {
 			topology: {
 				mode,
-				neighbours: (from) => index.memoryBankNeighbours(from),
-				onShadow: (wouldAdd) => {
+				neighbours: async (from, reader) => {
+					if (index === null) throw new Error("bank edges need the index (SUBSTRATE_PG_URL)");
+					return index.memoryBankNeighbours(from, reader);
+				},
+				onShadow: (wouldAdd) => { // null: the edges were not read, counted apart so it never passes for "nothing to add".
 					if (wouldAdd === null) {
 						this.bankShadow.unread += 1;
 						return;
@@ -6931,6 +6934,7 @@ export class Substrate {
 
 	/** `memory_bank_link`: one edge, gated like a memory write, noted in the ledger. */
 	async memoryBankLink(callerSurface: Surface | null, isOperator: boolean, input: BankLinkInput): Promise<BankLinkReply> {
+		// No surface is the writer `unknown`, which holds no grant: refused before any write, so no write goes without the bump below.
 		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
 		const reply = await linkBanks(this.index, this.bankPolicy(), caller, input);
 		// A refusal wrote nothing: there is nothing to invalidate or note.

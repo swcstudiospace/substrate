@@ -10,7 +10,9 @@ One Hindsight instance holds many banks. Banks can be linked, so a recall follow
 | Repository | `sub-repo-<owner>--<name>` (lowercase) | the surface that first registered it |
 | Topic | `sub-topic-<slug>` (`a-z`, `0-9`, single hyphens) | the surface that first registered it |
 
-A repository or topic bank listed in `HINDSIGHT_BANKS` is read by every recall, so only an operator may link from it or set its readers and mission.
+A repository or topic bank listed in `HINDSIGHT_BANKS` is read by every recall, so only an operator may link from it or set its readers and mission. Recall follows a link out of such a bank only if an operator wrote it, including links written before the bank was listed.
+
+The first registration of a repository or topic name claims it. If the wrong surface claimed one, an operator can rewrite its readers and mission; an empty reader list closes it to links.
 
 `sub-` is `HINDSIGHT_BANK_PREFIX`. A name is at most 63 characters, and no part of it starts with `_`.
 
@@ -37,7 +39,8 @@ Under `enforce`, `memory_recall` (and the recall part of `memory_search`) reads,
 - the link is one hop from a bank the recall already reads;
 - `to_bank` is registered and its readers include your surface or `*`;
 - under repository scope, a repository bank's repository is granted to you;
-- your surface does not start with `guest-`.
+- your surface is known and does not start with `guest-`;
+- for a link out of a repository or topic bank in `HINDSIGHT_BANKS`, an operator wrote it.
 
 At most 4 banks are added, heaviest link first, within the same time budget. Their hits carry `bank_kind` and `via_edge`. The usual per-hit visibility rules still apply.
 

@@ -19,10 +19,11 @@ Logical path **EXISTS**: `substrate index archive | verify-archive | restore`
 `packages/mcp-server/src/index-archive-spec.ts`, runbook
 `docs/runbooks/index-archive.md`).
 
-- Covers exactly 10 tables: `graph_index`, `graph_nodes`, `graph_edges`,
+- Covers exactly 13 tables: `graph_index`, `graph_nodes`, `graph_edges`,
   `graph_steps`, `graph_bindings`, `memory_entries`, `memory_writes`,
   `memory_quarantine` (body/subject withheld), `memory_reviews`
-  (body/subject withheld), `context_matrix_entries`. Withheld columns
+  (body/subject withheld), `context_matrix_entries`, `corpus_documents`,
+  `memory_banks`, `memory_bank_edges`. Withheld columns
   restore as `[withheld by index-archive]` / NULL — parked text is
   **not recoverable** from an archive by design.
 - Restore is scratch-only and refuses the configured production URL in every

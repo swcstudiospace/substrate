@@ -16,7 +16,7 @@
  * `planes/hindsight`; the service hands them the fan-out as an injected function.
  */
 import type { RecallProvenance } from "./anchor-provenance.ts";
-import { selectNeighbours, type BankKind, type BankNeighbourRow, type Neighbour } from "./memory-banks.ts";
+import { mayFollowEdges, operatorOnlyBanks, selectNeighbours, type BankKind, type BankNeighbourRow, type Neighbour } from "./memory-banks.ts";
 import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
@@ -138,7 +138,8 @@ export interface RecallDeps {
 	 */
 	topology?: {
 		mode: "shadow" | "enforce";
-		neighbours: (from: readonly string[]) => Promise<BankNeighbourRow[]>;
+		/** The edges out of `from` whose target `reader` is listed to read. */
+		neighbours: (from: readonly string[], reader: string) => Promise<BankNeighbourRow[]>;
 		/** Told how many banks enforce would have added, or null when the edges were not read. */
 		onShadow?: (wouldAdd: number | null) => void;
 	};
@@ -518,6 +519,7 @@ async function neighboursWithin(
 	topology: NonNullable<RecallDeps["topology"]>,
 	base: readonly string[],
 	caller: MemoryCaller,
+	operatorOnly: readonly string[],
 	waitMs: number,
 ): Promise<Neighbour[] | null> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -526,7 +528,7 @@ async function neighboursWithin(
 	});
 	const looked = (async () => {
 		try {
-			return selectNeighbours(await topology.neighbours(base), base, caller.surface, caller.granted);
+			return selectNeighbours(await topology.neighbours(base, caller.surface), base, caller.surface, caller.granted, operatorOnly);
 		} catch {
 			return null;
 		}
@@ -561,14 +563,15 @@ export async function recallMemories(
 	const budgetMs = clampRecallBudgetMs(deps.budgetMs);
 	// One deadline for the whole recall: the forgotten-entry lookup spends what the fan-out left, never more.
 	const deadline = Date.now() + budgetMs;
-	const topology = deps.topology;
+	// A guest or unknown caller follows no edge: nothing is looked up, waited for or counted.
+	const topology = mayFollowEdges(callerSurface) ? deps.topology : undefined;
 	// The edge lookup spends at most half the budget, so the fan-out always keeps the rest.
-	const lookup = topology === undefined ? null : neighboursWithin(topology, resolved.banks, caller, Math.floor(budgetMs / 2));
+	const lookup = topology === undefined ? null : neighboursWithin(topology, resolved.banks, caller, operatorOnlyBanks(deps.banks ?? [], config.bankPrefix), Math.floor(budgetMs / 2));
 	const extras = new Map<string, Neighbour>();
 	let topologyUnread = false;
 	let answered: BankAnswer[];
 	if (topology?.mode === "enforce") {
-		const found = await lookup;
+		const found = await lookup; // Waits half the budget at most; a query given up on finishes unread.
 		topologyUnread = found === null;
 		for (const neighbour of found ?? []) extras.set(neighbour.bank, neighbour);
 		answered = await recallAcrossBanks(config, [...resolved.banks, ...extras.keys()], query, caller, fetchImpl, Math.max(1, deadline - Date.now()));

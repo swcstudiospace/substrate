@@ -37,15 +37,19 @@ describeLive("memory banks in the index", () => {
 
 	test("banks, readers and edges round-trip", async () => {
 		const bank = { bank: `${RUN}-b`, kind: "topic" as const, repo: null, mission: null, readers: ["omp", "muse"], created_by: "omp" };
-		const edge = { from_bank: `${RUN}-a`, to_bank: bank.bank, kind: "informs" as const, weight: 0.5, evidence_ref: null, created_by: "omp" };
+		const edge = { from_bank: `${RUN}-a`, to_bank: bank.bank, kind: "informs" as const, weight: 0.5, evidence_ref: null, created_by: "omp", by_operator: false };
 		const write = { create: [bank], check: () => null, updates: [], edge };
 		await index.writeMemoryBankLink(write);
 		await index.writeMemoryBankLink({ ...write, create: [{ ...bank, created_by: "muse" }], updates: [{ bank: bank.bank, mission: "m" }] });
 		expect(await index.readMemoryBanks([bank.bank])).toMatchObject([{ ...bank, mission: "m" }]);
-		await index.writeMemoryBankLink({ ...write, updates: [{ bank: bank.bank, readers: [] }], edge: { ...edge, weight: 0.7 } });
-		expect(await index.memoryBankNeighbours([edge.from_bank])).toEqual([
-			{ from_bank: edge.from_bank, to_bank: bank.bank, kind: "informs", weight: 0.7, bank_kind: "topic", repo: null, readers: [] },
+		await index.writeMemoryBankLink({ ...write, updates: [], edge: { ...edge, weight: 0.7, by_operator: true } });
+		expect(await index.memoryBankNeighbours([edge.from_bank], "muse")).toEqual([
+			{ from_bank: edge.from_bank, to_bank: bank.bank, kind: "informs", weight: 0.7, bank_kind: "topic", repo: null, readers: ["omp", "muse"], by_operator: true },
 		]);
+		expect(await index.memoryBankNeighbours([edge.from_bank], "codex")).toEqual([]);
+		await index.writeMemoryBankLink({ ...write, updates: [{ bank: bank.bank, readers: [] }], edge: { ...edge, weight: 0.7 } });
+		expect((await index.readMemoryBanks([bank.bank]))[0]?.readers).toEqual([]);
+		expect(await index.memoryBankNeighbours([edge.from_bank], "omp")).toEqual([]);
 		expect((await index.listMemoryBanks("omp", 500)).map((row) => row.bank)).toContain(bank.bank);
 		expect((await index.listMemoryBanks("muse", 500)).map((row) => row.bank)).not.toContain(bank.bank);
 		expect(await index.listMemoryBankEdges([bank.bank], 10)).toEqual([]);
@@ -55,10 +59,10 @@ describeLive("memory banks in the index", () => {
 	test("a refused link leaves no bank and no edge", async () => {
 		const bank = { bank: `${RUN}-c`, kind: "topic" as const, repo: null, mission: null, readers: ["omp"], created_by: "omp" };
 		const refusal = { ok: false as const, reason: "not-owner" as const, problem: "taken" };
-		const edge = { from_bank: bank.bank, to_bank: `${RUN}-d`, kind: "informs" as const, weight: 1, evidence_ref: null, created_by: "omp" };
+		const edge = { from_bank: bank.bank, to_bank: `${RUN}-d`, kind: "informs" as const, weight: 1, evidence_ref: null, created_by: "omp", by_operator: false };
 		expect(await index.writeMemoryBankLink({ create: [bank], check: () => refusal, updates: [], edge })).toEqual(refusal);
 		expect(await index.readMemoryBanks([bank.bank])).toEqual([]);
-		expect(await index.memoryBankNeighbours([bank.bank])).toEqual([]);
+		expect(await index.memoryBankNeighbours([bank.bank], "omp")).toEqual([]);
 		expect(await raw`select 1 from memory_bank_edges where from_bank = ${bank.bank}`).toHaveLength(0);
 	});
 });

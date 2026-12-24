@@ -1072,7 +1072,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async (args) => {
 			const reply = await substrate.memoryBankLink(callerSurface, isOperator, args);
 			return reply.ok ? json(reply) : { ...json(reply), isError: true };
-		},
+		}, // `memory_bank_list` below is a read, yet asks for the same write grant: see its annotation.
 	);
 
 	server.registerTool(

@@ -37,8 +37,9 @@ class Store implements MemoryBankStore {
 		this.edges.set(`${edge.from_bank} ${edge.to_bank} ${edge.kind}`, { ...edge, created_at: "" });
 		return null;
 	}
-	async listMemoryBanks(reader: string | null, limit: number) {
+	async listMemoryBanks(reader: string | null, limit: number, after = "") {
 		return [...this.banks.values()]
+			.filter((bank) => bank.bank.localeCompare(after) > 0)
 			.filter((bank) => reader === null || bank.created_by === reader || bank.readers.includes(reader) || bank.readers.includes("*"))
 			.sort((a, b) => a.bank.localeCompare(b.bank))
 			.slice(0, limit);
@@ -198,6 +199,63 @@ describe("linkBanks", () => {
 		const omp = await listTopology(store, POLICY, OMP);
 		expect(omp.ok && omp.banks.length).toBe(500);
 		expect(omp.ok && omp.truncated).toBe(true);
+	});
+});
+
+describe("topology bounds and claims", () => {
+	test("banks of ungranted repositories do not use the list limit up", async () => {
+		const store = new Store();
+		const bank = (name: string, repo: string | null): MemoryBank => ({ bank: name, kind: repo === null ? "topic" : "repo", repo, mission: null, readers: ["omp"], created_by: "omp", created_at: "" });
+		for (let n = 0; n < 600; n += 1) store.banks.set(`sub-repo-acme--a${n}`, bank(`sub-repo-acme--a${n}`, `acme/a${n}`));
+		store.banks.set("sub-topic-z", bank("sub-topic-z", null));
+		const reply = await listTopology(store, POLICY, { ...OMP, granted: () => false });
+		expect(reply.ok && reply.banks.map((row) => row.bank)).toEqual(["sub-topic-z"]);
+		expect(reply.ok && reply.truncated).toBeUndefined();
+	});
+
+	test("an edge written before a bank entered the fan-out is followed only if an operator wrote it", async () => {
+		const store = new Store();
+		await link(store, OMP, { from_bank: "sub-topic-shared", to_bank: "sub-topic-planted", to_readers: ["*"] });
+		await linkBanks(store, POLICY, { ...MUSE, isOperator: true }, { from_bank: "sub-topic-shared", to_bank: "sub-topic-vetted", kind: "informs", to_readers: ["*"] });
+		const fake = fakeWith(["sub-topic-shared", "sub-topic-planted", "sub-topic-vetted"]);
+		const reply = await recallMemories(
+			{ config: { url: "http://hindsight.test", apiKey: "k", bankPrefix: "sub-" }, banks: ["sub-topic-shared"], fetchImpl: fake.fetch, topology: { mode: "enforce", neighbours: store.neighbours } },
+			"q",
+			"codex",
+		);
+		expect(banksOf(reply)).toEqual(["sub-topic-shared", "sub-topic-vetted"]);
+	});
+
+	test("an operator closes a squatted bank to edges; a token without a surface cannot", async () => {
+		const store = new Store();
+		await link(store, OMP, { from_bank: "sub-topic-a", to_bank: "sub-topic-b", to_readers: ["*"] });
+		const close = { from_bank: "sub-muse", to_bank: "sub-topic-b", kind: "informs" as const, to_readers: [] };
+		expect(await linkBanks(store, POLICY, { writer: "unknown", isOperator: true }, close)).toMatchObject({ ok: false, reason: "not-granted" });
+		expect((await linkBanks(store, POLICY, { ...MUSE, isOperator: true }, close)).ok).toBe(true);
+		expect(store.banks.get("sub-topic-b")?.readers).toEqual([]);
+	});
+
+	test("a guest recall looks no edges up and is not counted", async () => {
+		let lookups = 0;
+		const counted: Array<number | null> = [];
+		await recallMemories(
+			{
+				config: { url: "http://hindsight.test", apiKey: "k", bankPrefix: "sub-" },
+				banks: ["sub-topic-a"],
+				fetchImpl: fakeWith(["sub-topic-a"]).fetch,
+				topology: {
+					mode: "shadow",
+					neighbours: async () => {
+						lookups += 1;
+						return [];
+					},
+					onShadow: (n) => counted.push(n),
+				},
+			},
+			"q",
+			"guest-visitor",
+		);
+		expect([lookups, counted]).toEqual([0, []]);
 	});
 });
 
