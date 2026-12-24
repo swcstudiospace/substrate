@@ -24,7 +24,7 @@ The same server doors are the MCP tools `corpus_status` (read, fail-open audit) 
 | `SUBSTRATE_CORPUS_BATCH_DOCS` | server and CLI | `20` | Documents per batch, 1 to 200. |
 | `SUBSTRATE_CORPUS_BATCH_BYTES` | server and CLI | `1000000` | Bytes per batch, 10000 to 5000000. A document larger than this goes alone. |
 
-A value out of range is clamped into range; a value that is not a whole number is the default. Set the three server values in the unit's environment file and restart. Prerequisites the server checks on every request: the docs backend is LightRAG and configured (`LIGHTRAG_URL`), and the index (Postgres, `SUBSTRATE_PG_URL`) is up with migration step 35 applied (`corpus_documents`; rehearse it on a restored dump first, as for every step in `docs/runbooks/rollback-compat.md`).
+A value out of range is clamped into range; a value that is not a whole number is the default. Set the three server values in the unit's environment file and restart. Prerequisites the server checks on every request: the docs backend is configured (`SUBSTRATE_DOCS_BACKEND=index` with `SUBSTRATE_PG_URL` and `TEI_URL`, or LightRAG with `LIGHTRAG_URL`; where this page says LightRAG, the index backend uses the document index), and the index (Postgres, `SUBSTRATE_PG_URL`) is up with migration step 35 applied (`corpus_documents`; rehearse it on a restored dump first, as for every step in `docs/runbooks/rollback-compat.md`).
 
 With the flag off, every route answers `503` with `reason: "corpus.disabled"` and nothing is read from the manifest or sent to a plane. That is also the state to return to if something goes wrong: set `SUBSTRATE_CORPUS` to anything but `on` and restart. Documents already in the plane stay and stay searchable; only the doors close.
 
@@ -89,7 +89,7 @@ Whole request, `4xx` or `5xx` with `reason` and a sentence in `error`:
 | 401 | `unauthenticated` | The caller has no authenticated surface. |
 | 403 | `vm-guest` | The server is a VM guest. |
 | 503 | `corpus.disabled` | `SUBSTRATE_CORPUS` is not `on`. |
-| 503 | `corpus.backend-unavailable` | The docs backend is not a configured LightRAG. Nothing was sent. |
+| 503 | `corpus.backend-unavailable` | The docs backend (document index or LightRAG) is not configured. Nothing was sent. |
 | 503 | `corpus.index-unavailable` | There is no index, or it did not answer. |
 | 400 | `bad-request`, `bad-protocol`, `too-many-entries`, `too-many-documents`, `too-many-tombstones`, `empty-request`, `bad-scope`, `bad-repo`, `bad-path`, `bad-kind`, `bad-tier`, `bad-sha256`, `bad-bytes`, `bad-source`, `bad-commit`, `bad-body`, `duplicate-entry` | The request is malformed; nothing in it was read further or sent. A plan holds at most 20000 entries and at most 4000 coverage pairs (an empty coverage is valid: the entries are planned and nothing is tombstoned). An ingest holds at most 200 documents and 500 tombstones; it may hold tombstones only (`documents: []`), but not nothing at all (`empty-request`). |
 | 413 | | The body is over 6,000,000 bytes. |

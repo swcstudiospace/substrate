@@ -362,6 +362,8 @@ plane was down.
 
 ### LightRAG (lightrag plane) — deliberate standby, owner-directed restore
 
+> **Retired (ADR 0029).** The operator removed the LightRAG service; this repository ships no LightRAG unit, probe or bridge. Kept as a record: do not run the steps below. Docs are served by the document index ([docs-search-ingest.md](../docs-search-ingest.md#document-index)); remove leftovers with `infra/vps/remove-lightrag.sh --dry-run`.
+
 Container `substrate-prod-lightrag` was `Exited (137)` since 2026-11-29:
 the deliberate Phase 94 / ADR 0012 standby stop, not a crash. Its
 dependencies were up (Postgres on 25432, TEI `/health` 200 on 8080, LLM

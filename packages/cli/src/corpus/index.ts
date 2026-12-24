@@ -53,6 +53,8 @@ import {
 	type GitRunner,
 	type GreptileScanOptions,
 	defaultGitBytesRunner,
+	trustedGitBytesRunner,
+	trustedGitRunner,
 } from "@substrate/corpus";
 import { createBodyStore, type BodyStore } from "./bodies.ts";
 import { createCorpusClient, isProofResponse, type ClientError, type CorpusClient } from "./client.ts";
@@ -276,7 +278,8 @@ function describeError(error: ClientError): string {
 	return printable(error.message);
 }
 
-export async function runCorpus(argv: string[], deps: CorpusDeps): Promise<number> {
+export async function runCorpus(argv: string[], io: CorpusDeps): Promise<number> {
+	let deps = io;
 	const sub = argv[0];
 	if (sub === "--help" || sub === "-h" || sub === "help") {
 		deps.out(USAGE);
@@ -296,6 +299,11 @@ export async function runCorpus(argv: string[], deps: CorpusDeps): Promise<numbe
 	if (typeof parsed === "string") {
 		deps.err(`[substrate] corpus ${sub}: ${parsed}\n${USAGE}`);
 		return 2;
+	}
+	// The units run as root over checkouts other users own, which git refuses without per-directory trust (docs/runbooks/corpus-sync.md).
+	if (deps.env.SUBSTRATE_CORPUS_TRUST_ROOTS === "on") {
+		const roots = resolveRoots(parsed, deps.env);
+		deps = { ...deps, runner: trustedGitRunner(roots, deps.runner), git: trustedGitBytesRunner(roots, deps.git) };
 	}
 	const usage = (message: string): number => {
 		deps.err(`[substrate] corpus ${sub}: ${message}\n`);

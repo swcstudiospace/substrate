@@ -7,10 +7,10 @@
 # Usage:
 #   scripts/substrate-verify.sh [--only=a,b] [--compose-file=F]
 #                               [--pg-url=U --greptime-url=U --dragonfly-url=U
-#                                --hindsight-url=U --lightrag-url=U --tei-url=U]
+#                                --hindsight-url=U --tei-url=U]
 set -euo pipefail
 
-ONLY="${SUBSTRATE_SERVICES:-timescale greptime dragonfly hindsight lightrag tei}"
+ONLY="${SUBSTRATE_SERVICES:-timescale greptime dragonfly hindsight tei}"
 COMPOSE_FILE="${SUBSTRATE_COMPOSE_FILE:-docker-compose.substrate.yml}"
 PG_URL="${SUBSTRATE_PG_URL:-}"
 # Loopback-only defaults are composed at runtime so this file commits no endpoint
@@ -30,7 +30,6 @@ set_url() { # $1: variable name, $2: value — assignment without a KEY=value li
 loopback_default GREPTIME_URL http 4000
 loopback_default DRAGONFLY_URL redis 6379
 loopback_default HINDSIGHT_URL http 8888
-loopback_default LIGHTRAG_URL http 9621
 loopback_default TEI_URL http 8080
 
 for arg in "$@"; do
@@ -41,7 +40,6 @@ for arg in "$@"; do
     --greptime-url=*) set_url GREPTIME_URL "${arg#--greptime-url=}" ;;
     --dragonfly-url=*) set_url DRAGONFLY_URL "${arg#--dragonfly-url=}" ;;
     --hindsight-url=*) set_url HINDSIGHT_URL "${arg#--hindsight-url=}" ;;
-    --lightrag-url=*) set_url LIGHTRAG_URL "${arg#--lightrag-url=}" ;;
     --tei-url=*) set_url TEI_URL "${arg#--tei-url=}" ;;
     -h|--help) sed -n '1,12p' "$0"; exit 0 ;;
     *) echo "unknown flag: $arg (see --help)" >&2; exit 2 ;;
@@ -103,18 +101,6 @@ if want hindsight; then
     fi
   else
     fail hindsight "container not running"
-  fi
-fi
-
-if want lightrag; then
-  if container_ok lightrag; then
-    if curl_ok "${LIGHTRAG_URL}/health"; then
-      pass lightrag "container running, GET ${LIGHTRAG_URL}/health ok"
-    else
-      fail lightrag "container running but GET ${LIGHTRAG_URL}/health failed"
-    fi
-  else
-    fail lightrag "container not running"
   fi
 fi
 

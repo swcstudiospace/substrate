@@ -55,6 +55,8 @@ export interface DocIndexPage {
 	commit: string | null;
 	sha256: string;
 	version: number;
+	/** The id to keep the page under; derived from the dataset and URL when omitted. */
+	documentId?: string;
 }
 
 /** A retrieved chunk with the dataset it was ingested under and its document's own commit. */
@@ -74,6 +76,8 @@ export interface DocsIndex {
 	write(page: DocIndexPage): Promise<DocIndexWrite>;
 	retrieve(question: string, datasets: readonly string[], limit?: number): Promise<DocIndexRetrieval>;
 	stats(): Promise<DocIndexStats>;
+	/** The store behind the index, for the corpus plane's deletes and listings. */
+	readonly store: DocIndexStore;
 }
 
 /** Stable per page and dataset, so a replacement keeps the page's id. */
@@ -102,7 +106,7 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 		// A page with no text is still the newest version of its URL: it replaces the old chunks and stays findable by name.
 		if (chunks.length === 0) chunks.push({ headingPath: "", content: page.title });
 		if (chunks.length > MAX_CHUNKS_PER_DOCUMENT) return { ok: false, reason: `doc index: page has more than ${MAX_CHUNKS_PER_DOCUMENT} chunks` };
-		const documentId = docIndexDocumentId(page.dataset, page.sourceUrl);
+		const documentId = page.documentId ?? docIndexDocumentId(page.dataset, page.sourceUrl);
 		const inputs = chunks.map((chunk) => `${page.title}\n${chunk.headingPath}\n\n${chunk.content}`);
 		const vectors: Float32Array[] = [];
 		let model = "";
@@ -178,5 +182,5 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 		return answered.ok ? answered.model : null;
 	}
 
-	return { header: (dataset, sourceUrl) => store.header(dataset, sourceUrl), passageModel, write, retrieve, stats: () => store.stats() };
+	return { store, header: (dataset, sourceUrl) => store.header(dataset, sourceUrl), passageModel, write, retrieve, stats: () => store.stats() };
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # substrate-install.sh — one-click Docker installer for the substrate data planes.
 #
-# Installs TimescaleDB, GreptimeDB, DragonflyDB, Hindsight, LightRAG + TEI as
+# Installs TimescaleDB, GreptimeDB, DragonflyDB, Hindsight + TEI as
 # pinned Docker images via a generated compose file. Idempotent: re-running
 # detects existing containers/volumes, reuses stored secrets, and repairs
 # (recreates) unhealthy services instead of duplicating anything.
@@ -9,10 +9,10 @@
 # Usage:
 #   scripts/substrate-install.sh [flags]
 #
-#   --all              install all six services (default when --only/--skip absent
+#   --all              install all five services (default when --only/--skip absent
 #                      and the prompt answers "all")
 #   --only=a,b         install only these services
-#                      (timescale,greptime,dragonfly,hindsight,lightrag,tei)
+#                      (timescale,greptime,dragonfly,hindsight,tei)
 #   --skip=a,b         install all except these
 #   --yes              non-interactive; accept defaults, generate secrets
 #   --no-start         write files but do not start containers
@@ -25,7 +25,7 @@
 # for typed confirmation; without the word RESET it aborts.
 set -euo pipefail
 
-ALL_SERVICES="timescale greptime dragonfly hindsight lightrag tei"
+ALL_SERVICES="timescale greptime dragonfly hindsight tei"
 ONLY=""; SKIP=""; YES=0; NO_START=0; RESET=0
 COMPOSE_FILE="${SUBSTRATE_COMPOSE_FILE:-docker-compose.substrate.yml}"
 ENV_FILE="${SUBSTRATE_ENV_FILE:-.env.substrate}"
@@ -50,13 +50,12 @@ TIMESCALE_IMAGE="${TIMESCALE_IMAGE:-timescale/timescaledb:2.15.3-pg16}"
 GREPTIME_IMAGE="${GREPTIME_IMAGE:-greptime/greptimedb:v1.1.4}"
 DRAGONFLY_IMAGE="${DRAGONFLY_IMAGE:-docker.dragonflydb.io/dragonflydb/dragonfly:v2.1}"
 HINDSIGHT_IMAGE="${HINDSIGHT_IMAGE:-hindsight-api:0.9.1}"
-LIGHTRAG_IMAGE="${LIGHTRAG_IMAGE:-ghcr.io/hkuds/lightrag:v1.5.7}"
 TEI_IMAGE="${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu}"
 TEI_MODEL="${TEI_MODEL:-BAAI/bge-small-en-v1.5}"
 
 valid_service() {
   case "$1" in
-    timescale|greptime|dragonfly|hindsight|lightrag|tei) return 0 ;;
+    timescale|greptime|dragonfly|hindsight|tei) return 0 ;;
     *) echo "unknown service: $1 (want one of: $ALL_SERVICES)" >&2; exit 2 ;;
   esac
 }
@@ -69,7 +68,7 @@ if [ -z "$ONLY" ]; then
   elif [ "$YES" -eq 1 ]; then
     ONLY="$ALL_SERVICES"
   else
-    echo "docker-all choice: install [a]ll six services or pick a subset?"
+    echo "docker-all choice: install [a]ll five services or pick a subset?"
     echo "  services: $ALL_SERVICES"
     printf 'choice ([a]ll / comma-separated subset): '
     read -r CHOICE
@@ -138,11 +137,10 @@ get_secret() { # name [default]
 
 want() { case " $ONLY " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
-PG_PASS=""; GREPTIME_PASS=""; HINDSIGHT_KEY=""; LIGHTRAG_KEY=""
+PG_PASS=""; GREPTIME_PASS=""; HINDSIGHT_KEY=""
 if want timescale;  then PG_PASS="$(get_secret SUBSTRATE_PG_PASSWORD)"; fi
 if want greptime;   then GREPTIME_PASS="$(get_secret GREPTIME_PASSWORD)"; fi
 if want hindsight;  then HINDSIGHT_KEY="$(get_secret HINDSIGHT_API_KEY)"; fi
-if want lightrag;   then LIGHTRAG_KEY="$(get_secret LIGHTRAG_API_KEY)"; fi
 
 # Persist secrets (0600) without touching existing entries.
 touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
@@ -154,7 +152,6 @@ put_secret() { # name value
 [ -n "$PG_PASS" ] && put_secret SUBSTRATE_PG_PASSWORD "$PG_PASS"
 [ -n "$GREPTIME_PASS" ] && put_secret GREPTIME_PASSWORD "$GREPTIME_PASS"
 [ -n "$HINDSIGHT_KEY" ] && put_secret HINDSIGHT_API_KEY "$HINDSIGHT_KEY"
-[ -n "$LIGHTRAG_KEY" ] && put_secret LIGHTRAG_API_KEY "$LIGHTRAG_KEY"
 
 # Deterministic compose file: fixed service order, pinned images, fixed ports.
 {
@@ -202,16 +199,6 @@ put_secret() { # name value
     "    volumes: [hindsight-data:/data]" \
     "    healthcheck: {test: ['CMD-SHELL','curl -sf http://localhost:8888/healthz || curl -sf http://localhost:8888/health || exit 1'], interval: 15s, retries: 5}"
   fi
-  if want lightrag; then printf '%s\n' \
-    "  lightrag:" \
-    "    image: ${LIGHTRAG_IMAGE}" \
-    "    container_name: substrate-lightrag" \
-    "    restart: unless-stopped" \
-    "    env_file: [${ENV_FILE}]" \
-    "    ports: ['9621:9621']" \
-    "    volumes: [lightrag-data:/app/data]" \
-    "    healthcheck: {test: ['CMD-SHELL','curl -sf http://localhost:9621/health || exit 1'], interval: 15s, retries: 5}"
-  fi
   if want tei; then printf '%s\n' \
     "  tei:" \
     "    image: ${TEI_IMAGE}" \
@@ -229,7 +216,6 @@ put_secret() { # name value
   want greptime && echo "  greptime-data:"
   want dragonfly && echo "  dragonfly-data:"
   want hindsight && echo "  hindsight-data:"
-  want lightrag && echo "  lightrag-data:"
   want tei && echo "  tei-data:"
 } > "$COMPOSE_FILE"
 echo "wrote $COMPOSE_FILE"
@@ -259,4 +245,4 @@ echo "---"
 echo "next: scripts/substrate-verify.sh [--only=$(echo "$ONLY" | tr ' ' ',')]"
 printf 'wire URLs: SUBSTRATE_PG_URL=postgresql://postgres:$SUBSTRATE_PG_PASSWORD@localhost:5432/postgres\n'
 printf '  %s=%s %s=%s\n' GREPTIME_URL "http://localhost:4000" DRAGONFLY_URL "redis://localhost:6379"
-printf '  %s=%s %s=%s %s=%s\n' HINDSIGHT_URL "http://localhost:8888" LIGHTRAG_URL "http://localhost:9621" TEI_URL "http://localhost:8080"
+printf '  %s=%s %s=%s\n' HINDSIGHT_URL "http://localhost:8888" TEI_URL "http://localhost:8080"

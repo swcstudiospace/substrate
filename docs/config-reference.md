@@ -631,6 +631,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_CORPUS_SOURCE` | list | fs | comma separated subset of fs, greptile, github | fs only; set to fs,greptile to also ingest Greptile knowledge-base exports on sync and watch sweeps. See `docs/runbooks/corpus-sync.md` | cli/corpus/index.ts | yes |
 | `SUBSTRATE_CORPUS_GREPTILE_DIR` | string |  | directory path | no Greptile export directory; the greptile source errors when no --greptile-dir is given. See `docs/runbooks/corpus-sync.md` | cli/corpus/index.ts | yes |
 | `SUBSTRATE_CORPUS_GREPTILE_REPOS` | list |  | comma separated owner/repo names | every repository in the export is scanned; set to narrow the ingest to an allowlist. See `docs/runbooks/corpus-sync.md` | cli/corpus/index.ts | yes |
+| `SUBSTRATE_CORPUS_TRUST_ROOTS` | toggle | off | on \| off | off: git refuses a checkout owned by another user and the sweep reports it; on: each checkout under the registered roots is named in safe.directory for that call only, with fsmonitor, hooks, content filters and signature display switched off. See `docs/runbooks/corpus-sync.md` | cli/corpus/index.ts | yes |
 | `SUBSTRATE_CORPUS_MIRROR_DIR` | string | $XDG_STATE_HOME/substrate/corpus-mirrors | directory path | <state dir>/corpus-mirrors, where <state dir> is $XDG_STATE_HOME/substrate (an absolute XDG_STATE_HOME), else ~/.local/state/substrate. See `docs/corpus-watch.md` | cli/corpus/watch-settings.ts | yes |
 | `SUBSTRATE_CORPUS_SPOOL` | string | $XDG_STATE_HOME/substrate/corpus-hints | directory path | <state dir>/corpus-hints, with the same state dir as the mirrors. See `docs/corpus-watch.md` | cli/corpus/watch-settings.ts | yes |
 | `SUBSTRATE_CORPUS_DEBOUNCE_MS` | number | 2000 | 100..60000 (not a whole number: the default; out of range: clamped) | 2000 ms of quiet ends a burst of edits. See `docs/corpus-watch.md` | cli/corpus/watch-settings.ts | yes |
@@ -708,7 +709,6 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_BACKUP_KEY_FILE` | path | none | file path to the 32-byte owner key | the off-box backup refuses without the owner-held key file | scripts/offbox-backup.ts | no |
 | `SUBSTRATE_DRILL_OUT_DIR` | path | the system temp directory | directory | the receipt and drill work dirs fall back to the system temp directory | scripts/monthly-backup-drill.ts | no |
 | `SUBSTRATE_DEVNET` | toggle | off | 1 | off: the gspl canary proves batches in locally (Merkle root + anchor record) and skips the live devnet anchor | scripts/gspl-canary.ts | no |
-| `SUBSTRATE_MUSE_DAILY_CEILING` | number | the calls this harness needs | integer >= 1 | the lightrag model eval caps itself at the calls its fixtures need and warns | scripts/lightrag-model-eval.ts | no |
 | `SUBSTRATE_REHEARSAL_<NAME>` | string | none | harness-owned | the rehearsal harness refuses to start the dependent smoke. See `docs/rehearsal.md` | scripts/rehearsal.ts | no |
 
 ## Promotion policies

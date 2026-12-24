@@ -83,6 +83,11 @@ export interface DocIndexStore {
 	put(document: DocIndexDocument): Promise<void>;
 	search(query: DocIndexQuery): Promise<DocIndexHit[]>;
 	stats(): Promise<DocIndexStats>;
+	/** Removes the pages under these ids, with their chunks. An unknown id is not an error. */
+	remove(documentIds: readonly string[]): Promise<void>;
+	has(documentId: string): Promise<boolean>;
+	/** At most `limit` document ids that start with `prefix`, sorted. */
+	documentIds(prefix: string, limit: number): Promise<string[]>;
 }
 
 type Unscored = Omit<DocIndexHit, "score">;
@@ -181,6 +186,16 @@ export function memoryDocIndexStore(): DocIndexStore {
 			let chunks = 0;
 			for (const document of documents.values()) chunks += document.chunks.length;
 			return { documents: documents.size, chunks };
+		},
+		async remove(documentIds) {
+			const gone = new Set(documentIds);
+			for (const [key, document] of documents) if (gone.has(document.documentId)) documents.delete(key);
+		},
+		async has(documentId) {
+			return [...documents.values()].some((document) => document.documentId === documentId);
+		},
+		async documentIds(prefix, limit) {
+			return [...documents.values()].map((document) => document.documentId).filter((id) => id.startsWith(prefix)).sort().slice(0, limit);
 		},
 	};
 }
@@ -298,6 +313,24 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 		async stats() {
 			const rows = (await sql`select count(*)::int as documents, coalesce(sum(chunk_count), 0)::int as chunks from doc_index_documents`) as { documents: number; chunks: number }[];
 			return { documents: Number(rows[0]?.documents ?? 0), chunks: Number(rows[0]?.chunks ?? 0) };
+		},
+
+		async remove(documentIds) {
+			if (documentIds.length === 0) return;
+			// The chunks go with their document (`on delete cascade`).
+			await sql`delete from doc_index_documents where document_id in ${sql([...documentIds])}`;
+		},
+
+		async has(documentId) {
+			const rows = (await sql`select 1 from doc_index_documents where document_id = ${documentId}`) as unknown[];
+			return rows.length > 0;
+		},
+
+		async documentIds(prefix, limit) {
+			const rows = (await sql`
+				select document_id from doc_index_documents where starts_with(document_id, ${prefix})
+				order by document_id limit ${limit}`) as { document_id: string }[];
+			return rows.map((row) => row.document_id);
 		},
 	};
 }

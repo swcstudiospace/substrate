@@ -573,7 +573,7 @@ async function prepareDocument(deps: CorpusIngestDeps, tally: Tally, document: C
 	// branch below narrows `prior`. Prefixes and ids only, so the prior version stays referenceable.
 	const driftPrior: PreparedDocument["driftPrior"] =
 		prior?.state === "active" ? { shaPrefix: checksumPrefix(prior.sha256), seq: priorHeaderSeq(document.repo, document.path), documentId: prior.documentId } : null;
-	if (prior?.state === "active" && prior.sha256 === document.sha256) {
+	if (prior?.state === "active" && prior.sha256 === document.sha256 && (prior.documentId === null || deps.plane.holdsDocument?.(prior.documentId) !== false)) {
 		// Same bytes as the recorded version: the header sequence on this body is the file's current
 		// baseline, so a later regression has something to judge against (covers the unchanged and
 		// metadata-refresh paths, which return before the plane flow).

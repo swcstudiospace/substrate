@@ -15,6 +15,7 @@ export * from "./similarity.ts";
 export * from "./view.ts";
 export * from "./watch.ts";
 export * from "./supersession.ts";
+export * from "./trust.ts";
 export * from "./adapters/greptile-export.ts";
 export * from "./adapters/github.ts";
 export * from "./eval.ts";

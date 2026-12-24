@@ -429,6 +429,7 @@ import { RETRIEVAL_SWEEP_BATCH, type ReflectStore } from "./corpus/reflect-store
 import { RETRIEVAL_SWEEP_INTERVAL_MS, RetrievalRecorder, retrievalRowOf, sweepExpiredRetrievals, type RecorderCounters } from "./corpus/telemetry.ts";
 import { CorpusSloState, DOCS_CANARY_ACTION, DOCS_CANARY_SURFACE, type CorpusRefresh } from "./corpus/slo.ts";
 import { createDocsIndex, type DocsIndex } from "./docs-index/index.ts";
+import { createDocIndexBulkPlane } from "./corpus/index-plane.ts";
 import { datasetsByOrigin, recallDatasets } from "./docs-index/repo-datasets.ts";
 import type { DocIndexStore } from "./docs-index/store.ts";
 import { memoryPlanningHashStore, planningDestinationKey, planningPageKey, type PlanningHashStore } from "./planning-hash-store.ts";
@@ -14374,8 +14375,10 @@ export class Substrate {
 	 */
 	private corpusDeps(): CorpusServiceDeps {
 		const lightrag = this.config.docsBackend === "lightrag" ? this.config.lightrag : null;
-		if (this.config.corpus.enabled && this.corpusPlaneCache === null && this.corpusSeam?.plane === undefined && lightrag !== null) {
-			this.corpusPlaneCache = createLightragBulkPlane(lightrag, { fetch: this.lightragFetch });
+		if (this.config.corpus.enabled && this.corpusPlaneCache === null && this.corpusSeam?.plane === undefined) {
+			// `docsIndex` is set only on the index backend.
+			if (this.docsIndex !== null) this.corpusPlaneCache = createDocIndexBulkPlane(this.docsIndex);
+			else if (lightrag !== null) this.corpusPlaneCache = createLightragBulkPlane(lightrag, { fetch: this.lightragFetch });
 		}
 		return {
 			settings: this.config.corpus,

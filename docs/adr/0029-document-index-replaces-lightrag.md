@@ -38,7 +38,8 @@ leg of memory recall from `doc_index_documents` and `doc_index_chunks` (migratio
 ## Consequences
 
 - No knowledge graph: entity and relation counts are zero on this backend.
-- The corpus bulk plane (`SUBSTRATE_CORPUS`) still writes to LightRAG only; on the index backend it refuses.
+- The corpus ingest and reconcile (`SUBSTRATE_CORPUS`) write to the index through the same bulk-plane interface as LightRAG
+  (`corpus/index-plane.ts`); a document's id there is its `corpus:` name.
 - Changing the embedding model to another width needs a new migration. Vectors of another model of the same width are not
   compared; pages are re-embedded when they change.
 - Pages deleted from a repository stay until the dataset is rebuilt, as on LightRAG.

@@ -123,6 +123,10 @@ no `note`.
 (a server with the `pgvector` extension) and `TEI_URL` serving a 384-wide model. Migration step 70 creates the two tables at boot.
 No language model is called.
 
+With `SUBSTRATE_CORPUS=on` the corpus ingest and reconcile (`substrate corpus ingest|sync|watch|reconcile`) write to the same
+index, in the `corpus` dataset. A manifest row recorded under LightRAG is planned as a `change`, so the first sweep after the
+switch sends every document again.
+
 ### Cutover
 
 1. Deploy, set `SUBSTRATE_DOCS_BACKEND=index`, restart. The planning refresh re-ingests every `.planning/` page of
@@ -130,10 +134,13 @@ No language model is called.
 2. Fill the rest of the knowledge base: `substrate docs ingest-all` (a dry run first; it skips `.planning/milestones/`, which
    the planning refresh covers for the listed checkouts).
 3. Check `docs_search` answers with `backend: "index"` and no `degraded_datasets`.
-4. Only then stop LightRAG. Rolling back is setting the variable to `lightrag` and restarting; the index tables stay unused.
+4. Run `infra/vps/remove-lightrag.sh --dry-run`, then without the flag, and unset the `LIGHTRAG_*` names it lists. No LightRAG
+   service is shipped any more, so returning to `lightrag` needs a server deployed by hand.
 
 After changing the embedding model, run `substrate docs ingest-all`: a page it sends whose vectors came from another model is
 embedded again. A search compares only vectors of the model now serving, so until then older pages match by words alone.
+The corpus sweep does not notice a model change: delete the `corpus` dataset's rows from `doc_index_documents`, then run
+`substrate corpus reconcile --execute` and a sweep.
 
 ## Hybrid retrieval and context augmentation
 
