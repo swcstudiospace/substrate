@@ -14,5 +14,9 @@
     "dockerode": "4.0.12",
     "sandbox-agent": "0.4.2",
     "zod": "4.6.7"
+  },
+  "overrides": {
+    "basic-ftp": "6.2.6",
+    "drizzle-orm": "0.45.4"
   }
 }

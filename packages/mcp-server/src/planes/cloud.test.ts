@@ -5,7 +5,7 @@
  */
 import { callPlane } from "@substrate/observability";
 import type { SQL } from "bun";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { type CacheRedis, ReadThroughCache, bunRedis } from "../cache.ts";
 import { ConfigError, loadConfig } from "../config.ts";
 import { placeRoute } from "../dataplane-router.ts";
@@ -63,6 +63,12 @@ const never = (): Promise<never> => new Promise(() => {});
 const CLOUD_GRAPH = { graph_id: "from-cloud", repo: null };
 const LOCAL_GRAPH = { graph_id: "from-local", repo: null };
 
+/** `startCloudPlanes` leaves an unref'd reprobe interval: unstopped, it keeps probing while later test files run in this process. */
+const services: Substrate[] = [];
+afterEach(async () => {
+	await Promise.all(services.splice(0).map((substrate) => substrate.stopFabricDataplane()));
+});
+
 /** A service whose local index answers one graph and whose hosted copy is `port`. The placed read is called directly. */
 function serviceWith(env: Record<string, string>, stores: Record<string, unknown> = {}) {
 	const reads: string[] = [];
@@ -73,6 +79,7 @@ function serviceWith(env: Record<string, string>, stores: Record<string, unknown
 		},
 	};
 	const substrate = new Substrate(loadConfig(env), { index: index as unknown as IndexStore, greptime: null, cache: new ReadThroughCache({ redis: null, enabled: false, log: () => {} }), steering: { history: null, liveSessions: null }, ...stores });
+	services.push(substrate);
 	const recent = () => (substrate as unknown as { recentGraphsPlaced(index: unknown, sinceMs: number, limit: number): Promise<unknown[]> }).recentGraphsPlaced(index, 0, 10);
 	return { substrate, recent, reads };
 }

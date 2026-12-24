@@ -57,6 +57,7 @@
     "advisor:promote": "bun scripts/promote-advisor.ts",
     "config:reference": "bun scripts/config-reference.ts",
     "anda:space-plan": "bun scripts/anda-space-plan.ts",
+    "eval:golden-recall": "bun scripts/golden-recall-eval.ts",
     "memory:space-drift": "bun scripts/memory-space-drift.ts",
     "deploy:preflight": "bun scripts/deploy-preflight.ts",
     "rehearsal": "bun scripts/rehearsal.ts",
@@ -75,5 +76,9 @@
   },
   "engines": {
     "bun": ">=1.4.0"
+  },
+  "overrides": {
+    "basic-ftp": "6.2.6",
+    "drizzle-orm": "0.45.4"
   }
 }

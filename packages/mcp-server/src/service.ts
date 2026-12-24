@@ -8,8 +8,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { KERNEL_VERSION } from "@continuum/kernel";
-import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
@@ -126,7 +126,7 @@ import {
 	type PageSettlement,
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
-import { fileStateIngestStore, ingestStateReflectDocument } from "./state-ingest.ts";
+import { fileStateIngestStore, ingestStateReflectDocument, stateReflectDocumentName } from "./state-ingest.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
@@ -298,6 +298,7 @@ import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
 import { CANARY_INTERVAL_MS, CANARY_PLANE_DEADLINE_MS, andaPlanePort, type GoldenCanaryOutcome, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
 import { loadGoldenSet } from "./canary-golden-set.ts";
 import { type CanaryPlane, type CanaryPlanePort, startCanaryTimer } from "./canary-golden.ts";
+import { evaluateGoldenRecall, GOLDEN_PLANES, type GoldenEvalReport, type GoldenPlane, type GoldenRecallFixture } from "./golden-recall-eval.ts";
 import { type LessonDeps, type LessonsMode, writeLaneLesson } from "./lessons.ts";
 // phase-113c:begin
 import { runContradictionPass } from "./memory-contradiction.ts";
@@ -381,7 +382,7 @@ import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { DecisionEnvelope } from "./anda/decision-events.ts";
 import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
-import type { SourceHit } from "./anda/recall-compose.ts";
+import { RECALL_DEFAULT_PLANE_DEADLINES_MS, type SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 // phase-114a:begin
@@ -438,6 +439,7 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
+import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
 // phase-F24:begin
 import { enqueueStagedDirective } from "./planning/steering-tools.ts";
 import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
@@ -491,6 +493,8 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
 import { OutboxShedGate } from "./fabric/outbox-shed.ts";
+import { EnvelopeConsumer } from "./fabric/envelope-consumer.ts";
+import { FABRIC_SUBJECTS, SubjectRegistryCache, type SubjectRegistrySnapshot } from "./fabric/subjects.ts";
 import { FanOutPublisher } from "./fabric/fanout.ts";
 import { SequenceGapDetector, flushSequenceGapAlert } from "./fabric/sequence-gap.ts";
 import { redpandaPublisher } from "./cdc-relay.ts";
@@ -643,6 +647,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -1167,6 +1172,29 @@ const KEY_TURN_PREFIX = "\u0000idempotency:";
 
 /** Longest the lag pass waits for the corpus manifest's status before it treats the corpus as unread this pass. */
 const CORPUS_STATUS_DEADLINE_MS = 3_000;
+/** XFD-10: a registry snapshot older than this is stale; it is reloaded each minute. */
+const SUBJECT_REGISTRY_TTL_MS = 300_000;
+const SUBJECT_REGISTRY_REFRESH_MS = 60_000;
+/** A registry snapshot is a few kilobytes; a larger file is not one. */
+const SUBJECT_REGISTRY_MAX_BYTES = 1_048_576;
+
+/**
+ * Reads the operator's snapshot through one open handle, so what is checked is what is read: a regular file of bounded
+ * size, owned by this user or root, that others cannot write. `SubjectRegistryCache` then rejects a snapshot that drops
+ * or reclassifies a static subject, so the file can only add subjects.
+ */
+async function loadSubjectSnapshot(path: string): Promise<SubjectRegistrySnapshot> {
+	// Non-blocking, so a FIFO at the path opens at once and is refused instead of holding boot.
+	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const info = await handle.stat();
+		const ownerOk = info.uid === 0 || info.uid === process.getuid?.();
+		if (!info.isFile() || info.size > SUBJECT_REGISTRY_MAX_BYTES || (info.mode & 0o002) !== 0 || !ownerOk) throw new Error("subject registry snapshot refused");
+		return await Bun.file(handle.fd).json();
+	} finally {
+		await handle.close();
+	}
+}
 
 /**
  * One closed UTC hour of the ledger, digested in ingest order for the hourly anchor.
@@ -2280,7 +2308,10 @@ export class Substrate {
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
-	readonly outboxShedGate = new OutboxShedGate();
+	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
+	private subjectRegistry: SubjectRegistryCache | null = null;
+	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
+	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
@@ -2302,6 +2333,8 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
+	/** XFD-03: the envelope-check pull consumer, when `SUBSTRATE_FABRIC_CONSUMER` is on. */
+	private envelopeConsumer: EnvelopeConsumer | null = null;
 	/** XFD-09: the relay's per-plane fan-out verdicts/compare, when the CDC sink is on. Read via `fabricFanOutStatus()`. */
 	fabricFanOut: FanOutPublisher | null = null;
 
@@ -2471,6 +2504,10 @@ export class Substrate {
 	readonly sessionState: SessionStatePort | null;
 	/** Phase 67: the long-poll waiters behind `GET /steering/wait`. Woken by `onSteeringQueued`, closed by `stopSteering`. */
 	readonly steeringWaiters: SteeringWaiters;
+	private readonly deltaRun: DeltaRunner | null;
+	private rooms: DeltaRooms | null = null;
+	/** v1.20 HC-20: one lane per sender and task, so two room wakes never check for an unread notice at once. Only its `serialize` is used. */
+	private readonly roomWakes = new SteeringIdempotency<never>();
 
 	/** `stores` is a test seam; production always builds them from config. */
 	constructor(
@@ -2486,6 +2523,8 @@ export class Substrate {
 			// phase-114a:end
 			skills?: SkillProposer;
 			skillRun?: Runner;
+			/** Tests inject a fake Delta CLI; production runs the configured one. */
+			deltaRun?: DeltaRunner;
 			mirror?: Mirror | null;
 			dodGate?: { fetchImpl?: typeof fetch; hermesLinearUrl?: string; timeoutMs?: number };
 			cache?: ReadThroughCache;
@@ -2762,6 +2801,8 @@ export class Substrate {
 						ledgerThreshold: andaConfig.ledgerThreshold,
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
+						// XFD-72: a late plane settles `timed-out` instead of holding the answer (LightRAG's own timeout is 180 s).
+						planeDeadlinesMs: RECALL_DEFAULT_PLANE_DEADLINES_MS,
 						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
 						...(andaSubmitMode === "enforce" && config.fabricDataplane.nats !== "off" && config.solana.pubkey !== null
 							? {
@@ -2983,6 +3024,7 @@ export class Substrate {
 			durable: this.steeringDurable,
 			executeLiveCall: (invocation, effect, dispatch) => this.executeLiveCall(invocation, effect, dispatch),
 		};
+		this.deltaRun = stores?.deltaRun ?? null;
 		this.steeringWaiters = steeringSeam?.waiters ?? new SteeringWaiters();
 		this.sessionState = steeringSeam?.sessionState !== undefined ? steeringSeam.sessionState : steeringInbox !== null ? new LiveSessionStatePort({ authority: this.liveSessions, emit: (event) => this.emit(event) }) : null;
 		this.steeringHints = new SteeringHintAnnouncer({
@@ -6921,6 +6963,23 @@ export class Substrate {
 		};
 	}
 
+	/**
+	 * XFD-79: the golden-question eval over the canary's plane ports. The index and greptime legs have no port and are
+	 * reported as skipped. Report-only: a regression is a finding, never an error.
+	 */
+	goldenRecallEval(fixtures: readonly GoldenRecallFixture[], baseline: Readonly<Partial<Record<GoldenPlane, number>>>, surface: string | null): Promise<GoldenEvalReport> {
+		const planes = this.canaryPlanes(surface);
+		const topIds = async (plane: GoldenPlane, query: string, k: number): Promise<readonly string[]> => {
+			if (plane === "index" || plane === "greptime") throw new Error(`golden recall: no port for ${plane}`);
+			return planes[plane].topIds(query, k);
+		};
+		// The index and Greptime planes have no port here, so the report says they were skipped whatever the fixtures name.
+		return evaluateGoldenRecall({ topIds }, baseline, fixtures).then((report) => ({
+			...report,
+			skippedPlanes: GOLDEN_PLANES.filter((plane) => plane === "index" || plane === "greptime" || report.skippedPlanes.includes(plane)),
+		}));
+	}
+
 	/** Arms the nightly canary when the flag is on and a golden-set file is configured. The timer is unref'd and a tick never overlaps a run. */
 	startCanaryGolden(intervalMs = CANARY_INTERVAL_MS): void {
 		if (!this.config.canaryGolden || this.config.canaryGoldenFile === null || this.canaryTimer !== null) return;
@@ -7362,8 +7421,23 @@ export class Substrate {
 				servedTexts.add(key);
 				extra.push({ bank: hit.source, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
 			}
-			if (extra.length === 0) return merged;
-			return { ...merged, derived: [...merged.derived, ...extra] };
+			// XFD-77: a hit served from the index or Hindsight that other planes also returned keeps their provenance.
+			// It rides beside the hits, so the authoritative entries are passed through untouched. The match key is the
+			// composer's own (normalizeRecallText equals the normalizeText it hashes: case and whitespace only), so there is one
+			// composed hit per key and at most one entry per served id; index entries take the id first.
+			const servedIds = new Map<string, string>();
+			for (const hit of [...context.entries, ...merged.derived, ...extra]) {
+				const key = normalizeRecallText(hit.text);
+				if (!servedIds.has(key)) servedIds.set(key, hit.id);
+			}
+			const provenance = outcome.composed.hits.flatMap((hit) => {
+				const id = servedIds.get(normalizeRecallText(hit.text));
+				// Only a merge of distinct planes is provenance worth adding; one plane already names itself on the hit.
+				const planes = new Set(hit.sources?.map((source) => source.plane));
+				return hit.sources === undefined || id === undefined || planes.size < 2 ? [] : [{ id, sources: hit.sources }];
+			});
+			if (extra.length === 0 && provenance.length === 0) return merged;
+			return { ...merged, derived: [...merged.derived, ...extra], ...(provenance.length > 0 ? { recall_provenance: provenance } : {}) };
 		} catch {
 			return merged;
 		}
@@ -7775,7 +7849,7 @@ export class Substrate {
 	private async asOfCandidates(index: IndexStore, query: string, asker: MemoryCaller): Promise<AsOfCandidate[]> {
 		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT + 1, true);
 		return Promise.all(
-			entries.map(async (entry) => ({ id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
+			entries.map(async (entry) => ({ plane: "index" as const, id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
 		);
 	}
 
@@ -8477,15 +8551,21 @@ export class Substrate {
 	}
 
 	/**
-	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off returns at once and dials nothing. The relay
+	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off dials nothing and starts no plane, but a
+	 * configured subject-registry snapshot still loads (XFD-10): only an unset file falls back to static. The relay
 	 * starts only when SUBSTRATE_FABRIC_OUTBOX is on as well. A mode other than off with no `servers` rejects: a configuration error.
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
+		await this.startSubjectRegistry();
 		if (this.natsMode === "off") return;
 		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
 		await plane?.probe();
+		if (this.config.fabricDataplane.fabricConsumer && plane !== null) {
+			this.envelopeConsumer = new EnvelopeConsumer({ plane, registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
+			this.envelopeConsumer.start();
+		}
 		if (this.fabricOutbox === null) return;
 		if (plane === null) {
 			process.stderr.write(`[substrate] fabric dataplane: NATS unreachable, outbox relay started with failing publish so enqueues keep draining and recording failures\n`);
@@ -8504,6 +8584,26 @@ export class Substrate {
 		// phase-G1:begin
 		this.startEventSweep();
 		// phase-G1:end
+	}
+
+	/** XFD-10: loads the operator's snapshot once and reloads it each minute. A failed or stale one leaves the static registry in force and is logged; nothing here rejects. */
+	private async startSubjectRegistry(): Promise<void> {
+		const path = this.config.fabricDataplane.subjectRegistryFile;
+		if (path === null || this.subjectRegistry !== null) return;
+		const cache = new SubjectRegistryCache({ load: () => loadSubjectSnapshot(path), ttlMs: SUBJECT_REGISTRY_TTL_MS });
+		this.subjectRegistry = cache;
+		let reported: string | null = null;
+		const refresh = async (): Promise<void> => {
+			await cache.refresh();
+			const { fallback } = cache.view();
+			if (fallback !== null && fallback !== reported) process.stderr.write(`[substrate] subject registry: the static registry is in force (${fallback})\n`);
+			reported = fallback;
+		};
+		await refresh();
+		// A stop during the first load: do not start a timer for a cache nobody reads.
+		if (this.subjectRegistry !== cache) return;
+		this.subjectRegistryTimer = setInterval(() => void refresh(), SUBJECT_REGISTRY_REFRESH_MS);
+		this.subjectRegistryTimer.unref?.();
 	}
 
 	/**
@@ -8755,6 +8855,9 @@ export class Substrate {
 		this.cloudReprobeTimer = null;
 		if (this.sequenceGapTimer !== null) clearInterval(this.sequenceGapTimer);
 		this.sequenceGapTimer = null;
+		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
+		this.subjectRegistryTimer = null;
+		this.subjectRegistry = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
 		if (this.canaryTimer !== null) this.canaryTimer.stop();
@@ -8771,6 +8874,8 @@ export class Substrate {
 		// phase-G19:begin
 		this.stopDrills();
 		// phase-G19:end
+		await this.envelopeConsumer?.stop();
+		this.envelopeConsumer = null;
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
 		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. It enqueues the
@@ -11341,6 +11446,165 @@ export class Substrate {
 		return { status: 200, body: { ok: true, scope: gate.scope, mode: this.config.memoryCourt, cases: cases.map((found) => ({ case_id: found.id, status: found.record.status, question: found.record.question, claims: found.record.refs, filed_by: found.record.filed_by, filed_at: found.record.filed_at, ruling: found.record.ruling ?? null })) } };
 	}
 	// phase-F5:end
+
+	// delta-rooms:begin
+	/** The refusal for a room call, or the rooms client and who is calling. */
+	private roomGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
+		const refuse = (status: number, error: string, problem: string) => ({ status, body: { ok: false, error, problem } });
+		const { mode, organization, cli, surfaces } = this.config.deltaRooms;
+		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
+		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
+		if (typeof rawGraphId !== "string" || !GRAPH_ID_PATTERN.test(rawGraphId)) return refuse(400, "delta-rooms-invalid", "graph_id must look like ut-<ts36>-<8hex>");
+		if (surfaces.length > 0 && !surfaces.includes(callerSurface)) return refuse(403, "delta-rooms-surface", "this surface is not in SUBSTRATE_DELTA_SURFACES");
+		// Who may use a task's room is who may use the task's memory scope (F14): an unregistered `graph:<id>` is open, a registered one is its owner's and grantees'.
+		const denied = this.memoryScopeGate(route, callerSurface, `graph:${rawGraphId}`, access);
+		if (denied !== null) return refuse(403, denied, MEMORY_SCOPE_REFUSAL_MESSAGES[denied]);
+		if (this.rooms === null) {
+			if (organization === "" || surfaces.length === 0 || (cli === "" && this.deltaRun === null)) return refuse(503, "delta-rooms-unconfigured", "set SUBSTRATE_DELTA_ORG, SUBSTRATE_DELTA_SURFACES and SUBSTRATE_DELTA_CLI");
+			if (this.deltaRun === null) {
+				const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
+				if ("distrust" in checked) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`);
+			}
+			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces);
+		}
+		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
+	}
+
+	/** The hourly allowance, charged only once a call is otherwise good: a malformed one spends nothing. */
+	private roomAllowance({ rooms, surface, graphId }: { rooms: DeltaRooms; surface: Surface; graphId: string }): { status: number; body: Record<string, unknown> } | null {
+		if (rooms.admit(graphId, surface)) return null;
+		return { status: 429, body: { ok: false, error: "delta-rooms-rate", problem: `a surface may use the rooms of at most ${DELTA_ROOM_TASKS_PER_HOUR} tasks an hour` } };
+	}
+
+	private async roomReply(work: () => Promise<Record<string, unknown>>): Promise<{ status: number; body: Record<string, unknown> }> {
+		try {
+			return { status: 200, body: { ok: true, ...(await work()) } };
+		} catch (cause) {
+			const code = cause instanceof DeltaError ? cause.code : "delta-unavailable";
+			return { status: 502, body: { ok: false, error: "delta-rooms-failed", reason: code, problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/** `room_open`: the room for a Graph ID and the caller's inbox in it, created once. */
+	async roomOpen(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id, "write", "room_open");
+		if (!("rooms" in gate)) return gate;
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
+		return this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
+	}
+
+	/**
+	 * `room_post`: redact, record on the ledger, then deliver. A message the ledger did not store is not sent: what agents say to each other leaves this
+	 * host only after it is on the record.
+	 */
+	async roomPost(callerSurface: Surface | null, input: { graph_id?: unknown; to?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id, "write", "room_post");
+		if (!("rooms" in gate)) return gate;
+		const to = input.to === undefined || input.to === null ? null : input.to;
+		if (to !== null && (typeof to !== "string" || !isSurfaceName(to) || to === gate.surface)) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "to must be another surface's name; omit it to post to the room" } };
+		if (typeof input.text !== "string" || input.text.trim() === "") return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "text is required" } };
+		const trimmed = input.text.trim();
+		if (trimmed.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
+		if (to !== null && !this.config.deltaRooms.surfaces.includes(to)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface is not in SUBSTRATE_DELTA_SURFACES" } };
+		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
+		const text = redact(trimmed);
+		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: "room.post", to: to ?? "room", text } }).catch(() => null);
+		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
+		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
+		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
+		if (reply.status !== 200) {
+			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: "room.post_failed", to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
+			return reply;
+		}
+		const woken = await this.wakeRoom(gate.graphId, gate.surface, to);
+		return woken === null ? reply : { status: 200, body: { ...reply.body, woken } };
+	}
+
+	/**
+	 * v1.20 HC-20: the number of the post's recipient sessions that hold an unread notice, or null when it is not known: agent messaging is off, or the
+	 * wake outlived {@link ROOM_WAKE_BUDGET_MS}, counted from here so that time spent waiting in the lane is part of it. A wake past its budget queues
+	 * nothing more and frees its lane. Never throws: the message is delivered whether or not anyone could be woken.
+	 */
+	private async wakeRoom(graphId: string, from: Surface, to: string | null): Promise<number | null> {
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return null;
+		const cutoff = new AbortController();
+		const deadline = sharedDeadline(ROOM_WAKE_BUDGET_MS, "room wake");
+		try {
+			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, cutoff.signal)));
+		} catch (cause) {
+			cutoff.abort();
+			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			return cause instanceof DeadlineError ? null : 0;
+		} finally {
+			deadline.clear();
+		}
+	}
+
+	/**
+	 * Queues the room notice to the live sessions of the post's recipients, in the task's repository. It rides the steering queue as an agent-authored
+	 * annotate, so the inbox's agent allowlist, hazard filter, rate limits and audit apply.
+	 */
+	private async noticeRoom(graphId: string, from: Surface, to: string | null, cutoff: AbortSignal): Promise<number> {
+		const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
+		// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
+		if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
+		const candidates = to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface];
+		const recipients = new Set<string>(candidates.filter((surface) => authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
+		// The listing is ordered by session id, so every page is read before the newest are chosen; the budget bounds the reading.
+		const live: LiveSessionMetadata[] = [];
+		let cursor: string | undefined;
+		do {
+			const listed = await this.liveSessions.listMetadata({ repoId: repo, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
+			if (!listed.ok) return 0;
+			live.push(...listed.sessions);
+			cursor = listed.nextCursor;
+		} while (cursor !== undefined && !cutoff.aborted);
+		const body = roomNotice(graphId, from);
+		const inbox = this.steering.inbox;
+		const sessions: string[] = [];
+		const directives: string[] = [];
+		const refused = new Set<string>();
+		let holding = 0;
+		for (const target of roomWakeTargets(live, recipients)) {
+			if (cutoff.aborted) break;
+			// An unread notice already says what this one would. Only for a sender that could still queue one: any other goes to the inbox and is refused.
+			if (inbox?.isAgentPrincipal(from) && inbox.queuedFor(target.session_id).some(({ record }) => record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body)) {
+				holding += 1;
+				continue;
+			}
+			const result = await enqueueAgentMessage(this.steering, from, { target_session_id: target.session_id, action: "annotate", body });
+			if (result.status === "queued") {
+				holding += 1;
+				sessions.push(target.session_id);
+				directives.push(result.directive_id);
+			} else refused.add(result.status === "refused" ? result.error.code : result.status);
+		}
+		if (sessions.length > 0 || refused.size > 0) {
+			// The notices are queued by now, so a ledger that cannot take this note does not change the count.
+			await this.emit({ surface: from, kind: "note", graph_id: graphId, repo, summary: `room ${graphId}: noticed ${sessions.length} session(s)`, payload: { action: "room.wake", to: to ?? "room", sessions, directive_ids: directives, ...(refused.size > 0 ? { refused: [...refused].sort() } : {}) } }).catch((cause) => {
+				process.stderr.write(`[substrate] room wake not recorded: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			});
+		}
+		return holding;
+	}
+
+	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
+	async roomRead(callerSurface: Surface | null, input: { graph_id?: unknown; source?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id, "read", "room_read");
+		if (!("rooms" in gate)) return gate;
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
+		const source = input.source === "room" ? "room" : "inbox";
+		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
+		return this.roomReply(async () => {
+			const messages = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
+			return { graph_id: gate.graphId, source, notice: DELTA_ROOM_NOTICE, messages: messages.map((message) => ({ from: redact(message.from), text: redact(message.text) })) };
+		});
+	}
+	// delta-rooms:end
 
 	// phase-F2:begin
 	/**
@@ -14510,7 +14774,7 @@ export class Substrate {
 			}
 			try {
 				const outcome = await ingestStateReflectDocument(lightrag, {
-					name: event.path.split("/").pop() ?? event.path,
+					name: stateReflectDocumentName(planningPageKey(event.lineage.graph_id, event.path)),
 					content: event.body,
 					source_url: page.source_url,
 					commit: event.lineage.commit,
@@ -17186,6 +17450,7 @@ export class Substrate {
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			cloudRows: (checkedAt) => this.cloudRows(checkedAt),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
+			subjectRegistry: () => this.subjectRegistry?.view() ?? null,
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });

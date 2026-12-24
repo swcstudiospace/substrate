@@ -160,6 +160,7 @@ import { type FenceMode, parseFenceMode } from "./lease-fence.ts";
 // phase-F23:end
 // phase-F2:begin
 import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
+import { type DeltaRoomsConfig, parseDeltaRoomsConfig } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F6:begin
 import { type CapabilitySettings, parseCapabilityMode, parseCapabilityRegistry } from "./capability-routing.ts";
@@ -966,6 +967,8 @@ export interface SubstrateConfig {
 	// phase-F2:begin
 	/** F2 (SPE-51528): programme blackboards. Off by default (`SUBSTRATE_BLACKBOARD`). */
 	blackboard: BlackboardMode;
+	/** Delta rooms: agent-to-agent messages over private Delta threads. Off by default (`SUBSTRATE_DELTA_ROOMS`). */
+	deltaRooms: DeltaRoomsConfig;
 	// phase-F2:end
 	// phase-F6:begin
 	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
@@ -1929,6 +1932,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F5:end
 		// phase-F2:begin
 		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
+		deltaRooms: parseDeltaRoomsConfig(env),
 		// phase-F2:end
 		// phase-F6:begin
 		capabilityRouting: capabilityRoutingOrRefuse(env),
@@ -2494,6 +2498,10 @@ export interface FabricDataplaneSettings {
 	natsStream: string | null;
 	/** `SUBSTRATE_FABRIC_OUTBOX=on`: the outbox relay runs (with `SUBSTRATE_NATS` not off). */
 	fabricOutbox: boolean;
+	/** `SUBSTRATE_FABRIC_CONSUMER=on`: the envelope-check pull consumer runs (with `SUBSTRATE_NATS` not off, XFD-03). */
+	fabricConsumer: boolean;
+	/** `SUBSTRATE_FABRIC_REGISTRY_FILE`: an operator's subject-registry snapshot (XFD-10), or null for the static registry. */
+	subjectRegistryFile: string | null;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_GATE=on`: the ledger TTL step is gated on a verified manifest for every period. */
 	ledgerArchiveGate: boolean;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_BUCKET`: the bucket the archive gate reads its manifests and blobs from. Required with the gate; null when unset. */
@@ -2625,6 +2633,8 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		natsStreamMaxBytes,
 		natsStream: env.SUBSTRATE_NATS_STREAM?.trim() || null,
 		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
+		fabricConsumer: (env.SUBSTRATE_FABRIC_CONSUMER?.trim().toLowerCase() ?? "") === "on",
+		subjectRegistryFile: env.SUBSTRATE_FABRIC_REGISTRY_FILE?.trim() || null,
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
 		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",

@@ -1,0 +1,93 @@
+# Private SOON (SVM rollup) testnet: a local L1, the SOON sequencer node and a loopback-only RPC door.
+# Testnet only. Run ./setup.sh once before `docker compose up -d`.
+name: soon-testnet
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "50m", max-file: "3" }
+
+x-hardening: &hardening
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: *logging
+
+services:
+  l1:
+    <<: *hardening
+    image: ghcr.io/foundry-rs/foundry@sha256:043752653d5be351c71709091b3db97c4421c907eb40ea294195e7f532aadf46
+    entrypoint: ["anvil"]
+    command:
+      [
+        "--host", "0.0.0.0", "--port", "8545", "--chain-id", "31337", "--block-time", "2",
+        "--state", "/state/anvil.json", "--state-interval", "30", "--prune-history",
+      ]
+    user: "65534:65534"
+    environment: { HOME: /tmp }
+    volumes: ["./data/l1:/state"]
+    networks: [internal]
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    mem_limit: 8g
+    healthcheck:
+      test: ["CMD", "cast", "block-number", "--rpc-url", "http://127.0.0.1:8545"]
+      interval: 10s
+      retries: 12
+
+  node:
+    <<: *hardening
+    image: ghcr.io/soonlabs/soon/node@sha256:07455bc8dc112075f1ef1451733c1c1be406318942e8c29a87c9ae7aff03553c
+    # The published binary needs AVX2, which this server's CPUs lack, so it runs under QEMU's emulated CPU.
+    entrypoint: ["/qemu", "-cpu", "max", "/app/soon/bin/soon-node"]
+    command:
+      [
+        "--rollup-config-path", "/data/rollup.json",
+        "--storage-path", "/data/store",
+        "--network-identity", "/data/keys/identity.json",
+        "--l1-rpc-url", "http://l1:8545",
+        "--enable-sequencer", "--enable-faucet", "--full-rpc-api", "--no-genesis-fetch",
+        "--max-ledger-shreds", "50000000",
+        # Faucet limits, in lamports: 10 SOL a request, 600 SOL a minute.
+        "--faucet-time-slice", "60", "--faucet-per-time-cap", "600000000000", "--faucet-per-request-cap", "10000000000",
+      ]
+    user: "65534:65534"
+    environment: { RUST_LOG: "info,solana_metrics=warn" }
+    volumes:
+      - /usr/bin/qemu-x86_64:/qemu:ro
+      - ./data/store:/data/store
+      - ./data/keys:/data/keys:ro
+      - ./data/rollup.json:/data/rollup.json:ro
+    networks: [internal]
+    ulimits: { nofile: { soft: 1000000, hard: 1000000 } }
+    stop_signal: SIGINT
+    stop_grace_period: 90s
+    mem_limit: 32g
+    depends_on:
+      l1: { condition: service_healthy }
+
+  rpc:
+    <<: *hardening
+    # nginx:alpine (its busybox wget drives the health check)
+    image: nginx@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    user: "101:101"
+    volumes: ["./nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["127.0.0.1:8899:8899", "127.0.0.1:8900:8900"]
+    networks: [internal, edge]
+    mem_limit: 512m
+    depends_on: [node]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -qO- --header='Content-Type: application/json'
+          --post-data='{"jsonrpc":"2.0","id":1,"method":"getHealth"}'
+          http://127.0.0.1:8899 | grep -q '"ok"'
+      interval: 15s
+      retries: 4
+      start_period: 180s
+
+networks:
+  internal: { internal: true }
+  # Carries only the published loopback ports: with masquerading off, nothing on it can reach out.
+  edge: { driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" } }
