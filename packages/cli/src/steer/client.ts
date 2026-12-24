@@ -13,7 +13,6 @@
  * reads it as a reply, a read reports it as a refusal. Typed bodies are recognised before the HTTP class is.
  */
 
-import { lookup } from "node:dns/promises";
 import { plain } from "./plain.ts";
 import { LIVE_SESSION_ID_PATTERN, SESSION_BINDING_PATTERN } from "./binding-record.ts";
 
@@ -446,33 +445,20 @@ function parseIpv4Form(host: string): number | undefined {
 	values.slice(0, -1).forEach((value, index) => { address += value * 256 ** (3 - index); });
 	return address;
 }
+/**
+ * Loopbackhood by the WHATWG URL parser fetch itself uses, never a hand-rolled expansion: canonicalise
+ * `[host]` through `new URL` (which rejects shorthand dotted tails and rewrites mapped forms to hex
+ * groups), then accept only `::1` and the IPv4-mapped form of 127/8 (`::ffff:7fxx:xxxx`).
+ */
 function isLoopbackIpv6(host: string): boolean {
-	const plainHost = host.toLowerCase();
-	const dotted = plainHost.match(/^(.*:)(\d+\.\d+\.\d+\.\d+)$/)?.[2];
-	const head = dotted === undefined ? plainHost : plainHost.slice(0, plainHost.length - dotted.length + 1);
-	if (dotted !== undefined) { const v4 = parseIpv4Form(dotted); if (v4 === undefined || (v4 >>> 24) !== 127) return false; if (!/^(:{1,2}ffff:)?$/.test(head) && head !== ":") return false; }
-	const halves = head.split("::");
-	if (halves.length > 2) return false;
-	const groups = (side: string): number[] | undefined => side === "" ? [] : side.split(":").map((g) => /^[0-9a-f]{1,4}$/.test(g) ? Number.parseInt(g, 16) : Number.NaN);
-	const left = groups(halves[0] as string); const right = halves.length === 2 ? groups(halves[1] as string) : [];
-	if (left === undefined || right === undefined || [...left, ...right].some((g) => Number.isNaN(g))) return false;
-	const missing = 8 - left.length - right.length - (dotted === undefined ? 0 : 2);
-	if (missing < 0 || (halves.length === 1 && missing !== 0)) return false;
-	const all = [...left, ...Array(missing).fill(0), ...right, ...(dotted === undefined ? [] : [0, 0])];
-	return all.length === 8 && all.slice(0, 7).every((g) => g === 0) && all[7] === 1;
-}
-const isLoopbackAddress = (address: string): boolean => {
-	const host = address.toLowerCase().replace(/^\[|\]$/g, "");
-	if (host.includes(":")) return isLoopbackIpv6(host);
-	const v4 = parseIpv4Form(host);
-	return v4 !== undefined && (v4 >>> 24) === 127;
-};
-/** `localhost` proved loopback by resolution (every answer loopback); an unresolvable name fails the fetch anyway, so only a resolved off-loopback answer blocks. */
-async function resolvesLoopback(host: string): Promise<boolean> {
+	let canon: string;
 	try {
-		const answers = await lookup(host, { all: true, verbatim: true });
-		return answers.length === 0 || answers.every((answer) => isLoopbackAddress(answer.address));
-	} catch { return true; }
+		canon = new URL(`http://[${host}]/`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	} catch { return false; }
+	if (canon.includes(".")) return false;
+	if (canon === "::1") return true;
+	const mapped = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(canon);
+	return mapped !== null && (Number.parseInt(mapped[1] as string, 16) >>> 8) === 0x7f;
 }
 const responseTooLarge = (): Error => Object.assign(new Error("response too large"), { name: "ResponseTooLarge" });
 /** Bytes are capped while streaming (a char is at most 4 UTF-8 bytes), so an unbounded body is cancelled, never buffered whole. */
@@ -599,13 +585,16 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 	 */
 	async function tool(name: string, args: Record<string, string>): Promise<SteerResult<Rec>> {
 		// The binding in this body is the sole proof of identity and is never printed: never send it (or the bearer)
-		// over cleartext to a non-loopback host. Loopback http stays allowed for a local dev server.
+		// over cleartext to a non-loopback host. Only a literal loopback IP is proof here: a separate DNS
+		// pre-check (e.g. for `localhost`) does not bind the resolution fetch() will make, so a rebinding
+		// resolver could answer loopback to the check and a remote address to fetch(). Named http hosts
+		// must use https, or a literal 127/8 / ::1 URL (already URL-canonicalised by `new URL` above).
 		try {
 			const parsedUrl = new URL(base);
 			if (parsedUrl.protocol !== "https:") {
 				const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
 				const v4 = host.includes(":") ? undefined : parseIpv4Form(host);
-				const loopback = host.includes(":") ? isLoopbackIpv6(host) : v4 !== undefined ? (v4 >>> 24) === 127 : host === "localhost" ? await resolvesLoopback(host) : false;
+				const loopback = host.includes(":") ? isLoopbackIpv6(host) : v4 !== undefined ? (v4 >>> 24) === 127 : false;
 				if (!loopback) return failure("unreachable", "the configured server URL must use https before a session binding is sent");
 			}
 		} catch {
@@ -614,7 +603,9 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		// A fresh nonce id per call: a response-shaped frame echoing a fixed id (1) on a shared SSE stream can be
 		// stray or forged, so only the envelope echoing this call's id may be taken for the reply.
 		const requestId = crypto.randomUUID();
-		let status: number;
+		// Undefined until fetch answers: a fetch that itself rejects with ResponseTooLarge must not
+		// reference an unassigned `status` in the catch (TDZ ReferenceError instead of a failure).
+		let status: number | undefined;
 		let text: string;
 		try {
 			const response = await doFetch(`${base}/mcp`, {
@@ -645,7 +636,8 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		for (const rawLine of text.split("\n")) {
 			// BOM(s)/blank space may precede any line (per-event, not only at offset 0), which would hide `data:` from startsWith.
 			const line = stripLead(rawLine);
-			if (line.startsWith("data:")) dataLines.push(stripLead(line.slice(5)));
+			// SSE framing strips only the one optional space after `data:`; further leading spaces are payload, not framing (jsonObject still drops BOM/space for JSON).
+			if (line.startsWith("data:")) { const payload = line.slice(5); dataLines.push(payload.startsWith(" ") ? payload.slice(1) : payload); }
 			else if (line.trim().length === 0) flush();
 		}
 		flush();
@@ -685,19 +677,15 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 			}
 		}
 		const bodyError = typeof body?.error === "string" ? `${body.error}${typeof body.problem === "string" ? `: ${body.problem}` : ""}` : undefined;
-		// A 5xx is a server-error whatever the body claims (ok:true, an error body, or isError): classify by
-		// HTTP status first so one 500 cannot be refused for one body shape and a server-error for another.
-		if (status >= 500) return failure("server-error", `HTTP ${status}: the server could not complete the request`, status);
+		// HTTP class was already decided above (5xx/401/403/3xx return there), so below 5xx a tool-level
+		// refusal is a refusal: never leak raw text. A non-2xx ok:true (e.g. 404) is likewise refused, not success.
 		if (result.isError === true || (body !== undefined && body.ok !== true)) {
-			// A tool-level refusal below 5xx is a refusal: never leak raw text.
 			return failure("refused", `${name} was refused: ${bodyError ?? "no detail"}`, status);
 		}
 		if (body?.ok === true) {
-			if (status < 200 || status >= 300) return status >= 500 ? failure("server-error", `HTTP ${status}: the server could not complete the request`, status) : failure("refused", `HTTP ${status}: the server refused the request`, status);
+			if (status < 200 || status >= 300) return failure("refused", `HTTP ${status}: the server refused the request`, status);
 			return { ok: true, value: body };
 		}
-		if (status >= 500) return failure("server-error", `HTTP ${status}: the server could not complete the request`, status);
-		if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
 		return failure("bad-response", `HTTP ${status} with no valid ${name} reply`, status);
 	}
 

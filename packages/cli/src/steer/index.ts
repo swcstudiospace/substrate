@@ -262,21 +262,41 @@ const PERSISTENCE_FAILED = "substrate steer open: private binding persistence fa
 
 /** A server value nested deeper than this is a bad response, not a stack overflow: `plainValue` throws past it. */
 const PLAIN_VALUE_MAX_DEPTH = 32;
-/** Every string (and key) in a server value through `plain`: JSON escaping alone leaves DEL and C1 controls raw. */
-const plainValue = (value: unknown, depth = 0): unknown => {
+/** Bounds past depth: total plain output, and entries per array/object, so an oversized receipt is a bad response, not a full rebuild. */
+const PLAIN_VALUE_MAX_ITEMS = 1_000;
+const PLAIN_VALUE_MAX_CHARS = 65_536;
+/** Every string (and key) in a server value through `plain`: JSON escaping alone leaves DEL and C1 controls raw. Throws past depth/size bounds, or on a key collision after truncation (which would silently drop an entry). */
+const plainValue = (value: unknown, depth = 0, budget: { remaining: number } = { remaining: PLAIN_VALUE_MAX_CHARS }): unknown => {
 	if (depth > PLAIN_VALUE_MAX_DEPTH) throw new RangeError("server value nested too deeply");
-	return typeof value === "string" ? plain(value, 4_096)
-	: Array.isArray(value) ? value.map((entry) => plainValue(entry, depth + 1))
-	: typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, entry]) => [plain(key, 4_096), plainValue(entry, depth + 1)]))
-	: value;
+	const spend = (n: number): void => { budget.remaining -= n; if (budget.remaining < 0) throw new RangeError("server value too large"); };
+	if (typeof value === "string") { const out = plain(value, 4_096); spend(out.length); return out; }
+	if (Array.isArray(value)) {
+		if (value.length > PLAIN_VALUE_MAX_ITEMS) throw new RangeError("server value too large");
+		spend(value.length);
+		return value.map((entry) => plainValue(entry, depth + 1, budget));
+	}
+	if (typeof value === "object" && value !== null) {
+		const entries = Object.entries(value as Record<string, unknown>);
+		if (entries.length > PLAIN_VALUE_MAX_ITEMS) throw new RangeError("server value too large");
+		spend(entries.length);
+		const seen = new Set<string>();
+		return Object.fromEntries(entries.map(([key, entry]) => {
+			const plainKey = plain(key, 4_096);
+			if (seen.has(plainKey)) throw new RangeError("server value has colliding keys");
+			seen.add(plainKey);
+			spend(plainKey.length);
+			return [plainKey, plainValue(entry, depth + 1, budget)];
+		}));
+	}
+	return value;
 };
 /** A lifecycle time as the server writes it (`isLifecycleTime` in client.ts, not exported). */
 const isLifecycleTimestamp = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
-/** One receipt timeline entry: an object whose `kind` and `at` are strings. */
+/** One receipt timeline entry: an object whose `kind` is a non-empty string and `at` is a lifecycle timestamp. */
 const isReceiptEntry = (value: unknown): boolean =>
 	typeof value === "object" && value !== null && !Array.isArray(value) &&
 	typeof (value as Record<string, unknown>).kind === "string" && (value as Record<string, unknown>).kind.length > 0 &&
-	typeof (value as Record<string, unknown>).at === "string" && (value as Record<string, unknown>).at.length > 0;
+	isLifecycleTimestamp((value as Record<string, unknown>).at);
 
 /** Any well-formed handle names a file in the directory, so it locates the directory before any real session exists. */
 const DIRECTORY_PROBE_SESSION = `ls_${"0".repeat(64)}`;
@@ -450,8 +470,11 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			// A bare matching directive_id is not a receipt: the server's receipt body carries the parties,
 			// queue time and timeline (steering-receipts `receiptBody`); require that payload, not just the id.
 			const fields = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) ? (receipt as Record<string, unknown>) : undefined;
+			// The sender must be this caller (the CLI proves only its own session); the recipient is not a
+			// CLI argument to `receipts`, so it is checked for live format only here (message checks it exactly).
 			const receiptOk = fields?.directive_id === directiveId &&
-				typeof fields.from_session === "string" && LIVE_SESSION_ID_PATTERN.test(fields.from_session) && typeof fields.to_session === "string" && LIVE_SESSION_ID_PATTERN.test(fields.to_session) &&
+				fields.from_session === own.sessionId &&
+				typeof fields.to_session === "string" && LIVE_SESSION_ID_PATTERN.test(fields.to_session) &&
 				isLifecycleTimestamp(fields.queued_at) && Array.isArray(fields.receipts) && fields.receipts.every(isReceiptEntry);
 			if (parsed.sub === "receipts" && !receiptOk) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
 			// mark-read success carries read_at, or already:true when the read was already recorded.

@@ -1646,7 +1646,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 	});
 
 	test("non-JSON and --json receipts output strip DEL and C1 controls from every server string", async () => {
-		const receipt = { directive_id: "d-7", from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued\u009b", at: "now\u007f" }], "extra\u009bkey": "x\u0085y" };
+		const receipt = { directive_id: "d-7", from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued\u009b", at: "2026-01-01T01:00:00.000Z" }], "extra\u009bkey": "x\u0085y" };
 		for (const extra of [[], ["--json"]] as const) {
 			const r = rig();
 			retain(r);
@@ -1656,15 +1656,17 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 			expect(out).not.toContain("\u009b"); expect(out).not.toContain("\u007f"); expect(out).not.toContain("\u0085");
 			const shown = JSON.parse(out) as Record<string, unknown>;
 			const inner = extra.length > 0 ? (shown.receipt as Record<string, unknown>) : shown;
-			expect(inner).toMatchObject({ from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued", at: "now" }], "extra key": "x y" });
+			expect(inner).toMatchObject({ from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued", at: "2026-01-01T01:00:00.000Z" }], "extra key": "x y" });
 		}
 	});
 
 	test("receipts with drifted parties, queued_at or timeline entries are bad responses, not successes", async () => {
 		const good = { directive_id: "d-7", from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued", at: "2026-01-01T01:00:00.000Z" }] };
 		for (const receipt of [
-			{ ...good, queued_at: "x" }, { ...good, from_session: "x" }, { ...good, to_session: "sess-1" },
+			{ ...good, queued_at: "x" }, { ...good, from_session: "x" }, { ...good, from_session: OTHER_LIVE_ID }, { ...good, to_session: "sess-1" },
 			{ ...good, receipts: [1, null] }, { ...good, receipts: [{ kind: 1, at: "2026-01-01T01:00:00.000Z" }] }, { ...good, receipts: [{ kind: "queued" }] },
+			{ ...good, receipts: [{ kind: "queued", at: "now" }] }, { ...good, extra: Array.from({ length: 1_001 }, () => "x") },
+			{ ...good, extra: { [`${"k".repeat(4_096)}a`]: 1, [`${"k".repeat(4_096)}b`]: 2 } },
 		]) {
 			const r = rig(); retain(r);
 			r.reply = () => rpc({ ok: true, receipt });

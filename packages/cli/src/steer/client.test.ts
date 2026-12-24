@@ -487,11 +487,12 @@ test("lifecycle timestamps cannot smuggle credentials through permissive Date.pa
 
 test("loopback http spellings are allowed for /mcp and off-loopback http is refused before fetch", async () => {
 	const okBody = (): Response => Response.json({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-1", to_session_id: OTHER_LIVE_ID } } });
-	for (const url of ["http://127.1:7410", "http://0x7f000001:7410", "http://2130706433:7410", "http://0177.0.0.1:7410", "http://localhost.:7410", "http://LOCALHOST:7410", "http://[::1]:7410", "http://[0:0:0:0:0:0:0:1]:7410"]) {
+	for (const url of ["http://127.1:7410", "http://0x7f000001:7410", "http://2130706433:7410", "http://0177.0.0.1:7410", "http://[::1]:7410", "http://[0:0:0:0:0:0:0:1]:7410", "http://[::ffff:127.0.0.1]:7410", "http://[::ffff:7f00:0001]:7410", "http://[0:0:0:0:0:ffff:127.0.0.1]:7410"]) {
 		const client = createSteerClient({ url, token: BEARER, fetch: async () => okBody() });
 		expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: true });
 	}
-	for (const url of ["http://128.0.0.1:7410", "http://localhost.evil.com:7410", "http://2130706433.evil.com:7410"]) {
+	// Named http hosts (incl. localhost) are refused: a DNS pre-check cannot bind fetch()'s resolution (rebinding).
+	for (const url of ["http://128.0.0.1:7410", "http://localhost.evil.com:7410", "http://2130706433.evil.com:7410", "http://localhost:7410", "http://localhost.:7410", "http://LOCALHOST:7410", "http://[::ffff:127.1]:7410", "http://[::ffff:128.0.0.1]:7410"]) {
 		let called = false;
 		const client = createSteerClient({ url, token: BEARER, fetch: async () => { called = true; return okBody(); } });
 		expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: false, code: "unreachable" });
@@ -519,6 +520,12 @@ test("an unbounded streamed /mcp body is cancelled at the cap, not buffered whol
 	const client = createSteerClient({ url: "http://127.0.0.1:7410", fetch: async () => new Response(stream) });
 	expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: false, code: "bad-response" });
 	expect(pulls).toBeLessThan(400);
+});
+
+test("a fetch that itself rejects with ResponseTooLarge is a bad response, not an uncaught ReferenceError", async () => {
+	const tooLarge = Object.assign(new Error("too large"), { name: "ResponseTooLarge" });
+	const client = createSteerClient({ url: "http://127.0.0.1:7410", fetch: async () => { throw tooLarge; } });
+	expect(await client.message({ sessionId: LIVE_ID, sessionBinding: PROOF, toSessionId: OTHER_LIVE_ID, kind: "annotate", body: "x" })).toMatchObject({ ok: false, code: "bad-response" });
 });
 
 test("the /mcp tool call never follows a redirect with the session binding", async () => {
