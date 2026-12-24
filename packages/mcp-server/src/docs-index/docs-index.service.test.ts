@@ -1,0 +1,91 @@
+/**
+ * The server on `SUBSTRATE_DOCS_BACKEND=index` (ADR 0029), with no LightRAG configured: the planning refresh puts `.planning/`
+ * pages into the index, `docs_search` and `docs_lightrag_query`'s door answer from it, and a restart sends nothing unchanged.
+ * The embedding service is a fake behind the real TEI client; the index store is the in-memory adapter.
+ */
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, resolveDocsBackend } from "../config.ts";
+import { normalizeEvent } from "../event.ts";
+import { applicableMigrationSteps } from "../index-store.ts";
+import { memoryPlanningHashStore, type PlanningHashStore } from "../planning-hash-store.ts";
+import { Substrate } from "../service.ts";
+import { fakeVector } from "./fake-embedder.ts";
+import { memoryDocIndexStore, type DocIndexStore } from "./store.ts";
+
+let dir = "";
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "doc-index-"));
+	mkdirSync(join(dir, ".planning", "phases", "12"), { recursive: true });
+	writeFileSync(join(dir, ".planning", "STATE.md"), "# State\n\nThe lease outbox is in progress.\n");
+	writeFileSync(join(dir, ".planning", "phases", "12", "12-PLAN.md"), "# Phase 12\n\n## Tasks\n\nReplicate the warehouse nightly.\n");
+});
+
+afterEach(() => {
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const teiFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+	const url = input instanceof Request ? input.url : String(input);
+	if (url.endsWith("/info")) return Response.json({ model_id: "BAAI/bge-small-en-v1.5", max_input_length: 512, max_client_batch_size: 32 });
+	if (url.endsWith("/embed")) {
+		const { inputs } = JSON.parse(String(init?.body)) as { inputs: string[] };
+		return Response.json(inputs.map((text) => Array.from(fakeVector(text))));
+	}
+	return new Response("ok");
+};
+
+function server(docIndex: DocIndexStore, planningHashes: PlanningHashStore) {
+	const substrate = new Substrate(loadConfig({ SUBSTRATE_DOCS_BACKEND: "index", TEI_URL: "http://tei.invalid", SUBSTRATE_PLANNING_ROOTS: dir }), {
+		index: null,
+		greptime: null,
+		docIndex,
+		planningHashes,
+		teiFetch,
+	});
+	spyOn(substrate, "emit").mockImplementation(async (event) => ({ event: normalizeEvent(event, null), stored: true }));
+	const refresh = async (): Promise<void> => {
+		substrate.startPlanningPoll();
+		await substrate.planningRefreshIdle();
+		substrate.stopPlanningPoll();
+	};
+	return { substrate, refresh };
+}
+
+describe("the index backend", () => {
+	test("is selected by name, and its migration runs only then", () => {
+		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "INDEX" })).toEqual({ backend: "index", rejected: null });
+		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "ragflow" })).toEqual({ backend: "lightrag", rejected: "ragflow" });
+		expect(applicableMigrationSteps({}).some((step) => step.name === "doc_index")).toBe(false);
+		expect(applicableMigrationSteps({ "doc-index": true }).some((step) => step.name === "doc_index")).toBe(true);
+	});
+
+	test("the planning refresh fills the index and search answers from it, with no LightRAG", async () => {
+		const store = memoryDocIndexStore();
+		const hashes = memoryPlanningHashStore();
+		const { substrate, refresh } = server(store, hashes);
+		await refresh();
+		expect((await store.stats()).documents).toBe(2);
+
+		const reply = await substrate.searchDocs({ question: "replicate the warehouse" }, "claude-code");
+		expect(reply.backend).toBe("index");
+		expect(reply.degraded).toBeUndefined();
+		expect(reply.chunks[0]?.source_url.endsWith("12-PLAN.md")).toBe(true);
+
+		const tool = await substrate.lightragQuery(null, { question: "lease outbox" });
+		expect(tool.ok && tool.chunks[0]?.sourceUrl.endsWith("STATE.md")).toBe(true);
+	});
+
+	test("a restart sends no unchanged page again", async () => {
+		const store = memoryDocIndexStore();
+		const hashes = memoryPlanningHashStore();
+		await server(store, hashes).refresh();
+		const second = server(store, hashes);
+		const ingest = spyOn(second.substrate, "ingestDocs");
+		await second.refresh();
+		expect(ingest).not.toHaveBeenCalled();
+	});
+});

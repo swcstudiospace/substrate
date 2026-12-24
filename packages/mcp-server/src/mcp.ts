@@ -4508,7 +4508,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			try {
 				ragMachine.transition("STEERING", `lightrag_query:${backend}`);
 				const lightrag = substrate.config.lightrag;
-				if (lightrag === null) {
+				if (!substrate.docsBackendReady()) {
 					ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:unconfigured");
 					const degraded = await hindsightRagFallback(
 						substrate,
@@ -4530,7 +4530,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					if (answered.ok) {
 						const state = ragMachine.recordSuccess("lightrag_query:served", report);
 						const result: RagLightragResult = {
-							backend: "lightrag",
+							backend,
 							chunks: answered.chunks,
 							graph: ragGraphCounts(answered.chunks, entityList, relationList),
 							state,

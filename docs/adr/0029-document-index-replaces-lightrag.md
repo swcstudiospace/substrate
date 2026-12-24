@@ -1,0 +1,48 @@
+# ADR 0029: A document index in the substrate's Postgres replaces LightRAG
+
+- Status: accepted (2026-12-24, owner: retire LightRAG, make the whole `.planning` knowledge base useful)
+- Supersedes the docs-plane part of ADR 0012 and 0014
+
+## Context
+
+LightRAG served `docs_search`, the planning refresh and one leg of memory recall. Measured on the deployed host in December 2026:
+
+- Its knowledge graph needs a language model for every chunk. On the model available, extraction of one chunk took over a minute,
+  the pipeline stalled for a day, and queries timed out.
+- Memory writes and briefs never reached it (they are Hindsight and the index).
+- It was one more service, a 2.9 GB database and a model on a second machine, for document search.
+
+Embeddings (`bge-small-en-v1.5` on TEI) and Postgres with `pgvector` were already running.
+
+## Options
+
+1. **A hybrid index in the substrate's Postgres** (chosen). Markdown is chunked by heading, embedded by TEI, and ranked by full
+   text and vector distance fused by reciprocal rank. No model runs, one service and one database fewer, pages keep their exact text
+   and commit.
+2. **Retain every page into Hindsight.** Recall would cover documents for free, but Hindsight rewrites what it retains with a paid
+   language model per page, and a citation could no longer quote the page.
+3. **LightRAG without a language model.** It keeps the service and its database to do what option 1 does.
+
+## Decision
+
+`SUBSTRATE_DOCS_BACKEND=index` serves `docs_search`, `docs_ingest`, the planning refresh, `docs_lightrag_query` and the documents
+leg of memory recall from `doc_index_documents` and `doc_index_chunks` (migration step 70, opt-in, so no other deployment needs
+`pgvector`). `lightrag` stays the default until the cutover is verified; its code is removed in a later change.
+
+- A page is replaced whole in one transaction, so no superseded copy is retrieved and there is nothing to prune.
+- The ingest gates are unchanged: roots, size caps and the secret scan run before anything is chunked.
+- With the embedding service down, a search serves the full-text ranking alone, marks every dataset in `degraded_datasets` and is
+  not cached; an ingest refuses the page and the planning refresh retries it.
+- Recall reads only the caller's repository when it is a dataset.
+
+## Consequences
+
+- No knowledge graph: entity and relation counts are zero on this backend.
+- The corpus bulk plane (`SUBSTRATE_CORPUS`) still writes to LightRAG only; on the index backend it refuses.
+- Changing the embedding model to another width needs a new migration. Vectors of another model of the same width are not
+  compared; pages are re-embedded when they change.
+- Pages deleted from a repository stay until the dataset is rebuilt, as on LightRAG.
+
+## Cutover
+
+See [docs-search-ingest.md](../docs-search-ingest.md#document-index).

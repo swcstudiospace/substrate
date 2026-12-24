@@ -1,0 +1,158 @@
+/**
+ * The document index (ADR 0029): the docs plane kept in the substrate's own Postgres and embedded by its own embedding
+ * service. No language model runs at ingest or at search.
+ *
+ * It takes pages that have already passed the ingest gates (`docs-ingest.ts`) and answers searches with the same
+ * {@link DocsChunk} shape the docs plane serves. Nothing here throws for a store or embedding failure: each is a reason.
+ */
+import { createHash } from "node:crypto";
+import { redact } from "../redact.ts";
+import type { DocsChunk } from "../planes/docs-wire.ts";
+import type { TeiEmbedOptions } from "../planes/tei.ts";
+import { chunkMarkdown, MAX_CHUNKS_PER_DOCUMENT } from "./chunk.ts";
+import { DOC_INDEX_DIMENSIONS, type DocIndexHeader, type DocIndexStats, type DocIndexStore } from "./store.ts";
+
+/** The instruction bge-small-en-v1.5 expects in front of a search query (never in front of a passage). */
+export const QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: ";
+/** The most chunks one search returns. */
+export const DOC_INDEX_SEARCH_LIMIT = 10;
+/** How long a search waits for its query vector before it serves the lexical ranking alone. */
+export const QUERY_EMBED_TIMEOUT_MS = 3000;
+/** How long one page's chunks may take to embed. */
+export const PAGE_EMBED_TIMEOUT_MS = 120_000;
+/** Chunks embedded per call, so a large page does not hold the embedding service for its whole length at once. */
+const EMBED_BATCH = 32;
+const REASON_CAP = 200;
+
+/** What the index embeds through; the TEI client and the cached embedding service both fit. */
+export interface DocEmbedder {
+	embed(texts: readonly string[], options?: TeiEmbedOptions): Promise<{ ok: true; vectors: Float32Array[]; model: string } | { ok: false; reason: string }>;
+}
+
+export interface DocsIndexDeps {
+	store: DocIndexStore;
+	/** Embeds page chunks: uncached, so a backfill does not push query vectors out of the cache. */
+	passages: DocEmbedder;
+	/** Embeds queries: may be cached. */
+	queries: DocEmbedder;
+}
+
+export interface DocIndexPage {
+	dataset: string;
+	sourceUrl: string;
+	title: string;
+	/** The sanitized markdown the ingest gates passed. */
+	body: string;
+	commit: string | null;
+	sha256: string;
+	version: number;
+}
+
+/** A retrieved chunk with the dataset it was ingested under and its document's own commit. */
+export interface DocIndexChunkResult extends DocsChunk {
+	dataset: string;
+	commit: string | null;
+}
+
+export type DocIndexRetrieval = { ok: true; chunks: DocIndexChunkResult[]; lexicalOnly?: string } | { ok: false; reason: string };
+
+export type DocIndexWrite = { ok: true; documentId: string; chunks: number } | { ok: false; reason: string };
+
+export interface DocsIndex {
+	header(dataset: string, sourceUrl: string): Promise<DocIndexHeader | null>;
+	write(page: DocIndexPage): Promise<DocIndexWrite>;
+	retrieve(question: string, datasets: readonly string[], limit?: number): Promise<DocIndexRetrieval>;
+	stats(): Promise<DocIndexStats>;
+}
+
+/**
+ * The datasets the documents leg of memory recall reads: the caller's own repository when it is one of them (so a recall in one
+ * project is not filled with another's pages), else every known dataset.
+ */
+export function recallDatasets(known: readonly string[], repo: string | undefined): readonly string[] {
+	const name = repo?.slice(repo.lastIndexOf("/") + 1);
+	return name !== undefined && known.includes(name) ? [name] : known;
+}
+
+/** Stable per page and dataset, so a replacement keeps the page's id. */
+export function docIndexDocumentId(dataset: string, sourceUrl: string): string {
+	return `idx-${createHash("sha256").update(`${dataset}\0${sourceUrl}`).digest("hex").slice(0, 40)}`;
+}
+
+function failureReason(cause: unknown): string {
+	return redact(cause instanceof Error ? cause.message : String(cause)).slice(0, REASON_CAP);
+}
+
+export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
+	const { store } = deps;
+
+	async function write(page: DocIndexPage): Promise<DocIndexWrite> {
+		const chunks = chunkMarkdown(page.body);
+		if (chunks.length > MAX_CHUNKS_PER_DOCUMENT) return { ok: false, reason: `doc index: page has more than ${MAX_CHUNKS_PER_DOCUMENT} chunks` };
+		const documentId = docIndexDocumentId(page.dataset, page.sourceUrl);
+		const inputs = chunks.map((chunk) => `${page.title}\n${chunk.headingPath}\n\n${chunk.content}`);
+		const vectors: Float32Array[] = [];
+		let model = "";
+		for (let from = 0; from < inputs.length; from += EMBED_BATCH) {
+			const answered = await deps.passages.embed(inputs.slice(from, from + EMBED_BATCH), { timeoutMs: PAGE_EMBED_TIMEOUT_MS });
+			if (!answered.ok) return { ok: false, reason: `doc index: embedding ${answered.reason}` };
+			if (answered.vectors.some((vector) => vector.length !== DOC_INDEX_DIMENSIONS)) {
+				return { ok: false, reason: `doc index: the embedding model is not ${DOC_INDEX_DIMENSIONS} wide` };
+			}
+			if (model !== "" && answered.model !== model) return { ok: false, reason: "doc index: the embedding model changed during the page" };
+			model = answered.model;
+			vectors.push(...answered.vectors);
+		}
+		try {
+			await store.put({
+				dataset: page.dataset,
+				sourceUrl: page.sourceUrl,
+				documentId,
+				title: page.title,
+				commit: page.commit,
+				sha256: page.sha256,
+				version: page.version,
+				model,
+				chunks: chunks.map((chunk, index) => ({ ...chunk, embedding: vectors[index] as Float32Array })),
+			});
+		} catch (cause) {
+			return { ok: false, reason: `doc index: ${failureReason(cause)}` };
+		}
+		return { ok: true, documentId, chunks: chunks.length };
+	}
+
+	async function retrieve(question: string, datasets: readonly string[], limit: number = DOC_INDEX_SEARCH_LIMIT): Promise<DocIndexRetrieval> {
+		let vector: Float32Array | null = null;
+		let model: string | null = null;
+		let lexicalOnly: string | undefined;
+		const answered = await deps.queries
+			.embed([`${QUERY_INSTRUCTION}${question}`], { timeoutMs: QUERY_EMBED_TIMEOUT_MS })
+			.catch((cause: unknown) => ({ ok: false as const, reason: failureReason(cause) }));
+		if (answered.ok && answered.vectors[0]?.length === DOC_INDEX_DIMENSIONS) {
+			vector = answered.vectors[0];
+			model = answered.model;
+		} else lexicalOnly = answered.ok ? "embedding width mismatch" : `embedding ${answered.reason}`;
+		try {
+			const hits = await store.search({ question, vector, model, datasets, limit });
+			return {
+				ok: true,
+				chunks: hits.map((hit) => ({
+					content: hit.content,
+					document_name: hit.title,
+					document_id: hit.documentId,
+					chunk_id: `${hit.documentId}#${hit.ordinal}`,
+					heading_path: hit.headingPath,
+					source_url: hit.sourceUrl,
+					score: hit.score,
+					dataset: hit.dataset,
+					commit: hit.commit,
+				})),
+				...(lexicalOnly !== undefined ? { lexicalOnly } : {}),
+			};
+		} catch (cause) {
+			return { ok: false, reason: `doc index: ${failureReason(cause)}` };
+		}
+	}
+
+	return { header: (dataset, sourceUrl) => store.header(dataset, sourceUrl), write, retrieve, stats: () => store.stats() };
+}
