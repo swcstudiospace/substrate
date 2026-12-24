@@ -1688,6 +1688,21 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
 	});
 
+	test("an SSE stream with no id-matched reply is not a reply: id-less and mismatched-id payloads are never trusted", async () => {
+		const result = { content: [{ type: "text", text: JSON.stringify({ ok: true, directive_id: "d-9", to_session_id: OTHER_LIVE_ID, to_surface: "omp", queued_at: "2026-01-01T01:00:00.000Z" }) }] };
+		for (const stream of [
+			`data: ${JSON.stringify({ jsonrpc: "2.0", result })}\n\n`,
+			`data: ${JSON.stringify({ jsonrpc: "2.0", id: 2, result })}\n\ndata: ${JSON.stringify({ jsonrpc: "2.0", result })}\n\n`,
+		]) {
+			const r = rig();
+			retain(r);
+			r.reply = () => new Response(stream);
+			expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_FAILED);
+			expect(r.out).toEqual([]);
+			expect(text(r.err)).toContain("with no JSON-RPC reply");
+		}
+	});
+
 	test("ok:true without the fields each tool actually returns is not success (F-1)", async () => {
 		for (const [argv, body] of [
 			[["receipts", "d-7", "--session", LIVE_ID], { ok: true, directive_id: "d-7", receipt: { directive_id: "d-7" } }],

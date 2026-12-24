@@ -212,15 +212,15 @@ function envelopeObject(text: string): Rec | undefined {
 		.filter((line) => line.startsWith("data:"))
 		.map((line) => line.slice(5).replace(/^ /, ""));
 	if (payloads.length === 0) return jsonObject(text);
-	// A stream may carry notifications/progress/pings before the reply: select the payload for our request
-	// id (1) that carries `result`/`error`, never the first parseable object. A payload spanning data:
-	// lines joins back together and is matched the same way. An id-less result/error payload (no id at
-	// all) is accepted only when no id-matched payload exists; a mismatched id is never trusted.
+	// A stream may carry notifications/progress/pings before the reply: select only the payload for our
+	// request id (1) that carries `result`/`error`, never the first parseable object. A payload spanning
+	// data: lines joins back together and is matched the same way. An id-less or mismatched-id payload is
+	// never trusted, even when no id-matched payload exists.
 	const parsed = payloads.map((payload) => jsonObject(payload)).filter((value): value is Rec => value !== undefined);
 	const joined = jsonObject(payloads.join("\n"));
 	const candidates = [...parsed, ...(joined === undefined ? [] : [joined])];
 	const hasReply = (value: Rec): boolean => "result" in value || "error" in value;
-	return candidates.find((value) => value.id === 1 && hasReply(value)) ?? candidates.find((value) => value.id === undefined && hasReply(value));
+	return candidates.find((value) => value.id === 1 && hasReply(value));
 }
 
 /** Tool error codes worth naming, allow-listed: an arbitrary token-shaped string may be a proof or other secret and is never echoed. */
