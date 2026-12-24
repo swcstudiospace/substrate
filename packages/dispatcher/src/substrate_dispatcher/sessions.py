@@ -415,12 +415,7 @@ class SessionRegistry:
                 continue
             else:
                 record = self.held.pop(issue_id)
-                if not self._save_held():
-                    # Save failed: restore the hold and keep the request, so the
-                    # resume is retried next pass instead of being silently lost.
-                    self.held[issue_id] = record
-                    self._log(f"resume {request.name}: held.json save failed; resume deferred")
-                    continue
+                self._save_held()
                 self._log(f"resume {request.name}: hold ({record.get('reason')}) released")
                 if not record.get("graph_id") or not record.get("node_id"):
                     self._log(f"resume {request.name}: legacy hold without graph/node; transition skipped")
@@ -451,22 +446,13 @@ class SessionRegistry:
             key = _vm_key(record["graph_id"], record["node_id"])
             try:
                 node = _node(mcp.graph_get(record["graph_id"]), record["node_id"])
-                # Persisted claim evidence (_remember_claim) already proved the claim landed.
-                persisted = record.get("claimed_at") is not None or record.get("claim_session") is not None
-                orphan = Session(
-                    issue_id=issue_id, identifier=identifier, graph_id=record["graph_id"],
-                    node_id=record["node_id"], surface=record["surface"],
-                    dispatch_label_id=record["dispatch_label_id"], proc=None, pid=0,
-                    started_at=record["started_at"], log_path=Path(""),
-                    claimed_at=record.get("claimed_at"), claim_session=record.get("claim_session"),
-                    launch_state=record.get("launch_state"),
-                    prior_claim_sessions=frozenset(record.get("prior_claim_sessions", [])),
-                    repo=record.get("repo", ""),
+                landed = (
+                    node.get("state") in LANDED_STATES
+                    and isinstance(record.get("launch_state"), str)
+                    and record["launch_state"] not in LANDED_STATES
                 )
-                landed = persisted or landed_claim(orphan, node, []) is not None
                 bodies = [] if landed else linear.comment_bodies(issue_id)
-                if not landed:
-                    landed = landed_claim(orphan, node, bodies) is not None
+                self._vm_failures.pop(key, None)
             except Exception as exc:  # noqa: BLE001 — decided again next pass, bounded (F-7)
                 failures = self._vm_failures.get(key, 0) + 1
                 self._vm_failures[key] = failures
@@ -478,20 +464,14 @@ class SessionRegistry:
                 log(f"{identifier}: restart evidence unreachable {failures} times; holding (fail-closed)")
                 node, landed, bodies = {}, False, None
             if landed:
-                log(f"{identifier}: node landed ({node.get('state')}) although its session ended with the dispatcher")
+                log(f"{identifier}: node landed ({node['state']}) although its session ended with the dispatcher")
                 self._forget_vm_task(issue_id)
                 continue
             log(f"{identifier}: hermes session ended with the previous dispatcher; holding")
             if bodies is not None and not self._comment_once(linear, issue_id, identifier, bodies, "host-restart", log):
-                failures = self._vm_failures.get(key, 0) + 1
-                self._vm_failures[key] = failures
-                if failures < READOPT_UNREACHABLE_LIMIT:
-                    # Keep the record so the marker comment is retried next pass, not lost forever.
-                    log(f"{identifier}: host-restart comment not posted; restart decision deferred")
-                    continue
-                # Comment stayed unpostable for READOPT_UNREACHABLE_LIMIT passes: fail closed
-                # (hold) rather than consume a slot forever, like unreadable evidence above.
-                log(f"{identifier}: host-restart comment failed {failures} times; holding (fail-closed)")
+                # Keep the record so the marker comment is retried next pass, not lost forever.
+                log(f"{identifier}: host-restart comment not posted; restart decision deferred")
+                continue
             self._hold_and_unlabel(
                 linear, mcp, issue_id=issue_id, identifier=identifier, graph_id=record["graph_id"],
                 node_id=record["node_id"], reason="host-restart",

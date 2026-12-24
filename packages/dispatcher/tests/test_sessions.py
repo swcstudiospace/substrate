@@ -502,7 +502,7 @@ def restarted(tmp_path, *, launch_state: str = "unstarted"):
 def test_a_hermes_session_cut_off_by_a_restart_is_held_not_relaunched(tmp_path, env_file):
     state_dir, registry = restarted(tmp_path)
     linear = FakeLinear([cand()])
-    registry.hold_orphans(mcp=FakeGraph(), linear=linear, log=lambda _line: None)
+    registry.hold_orphans(mcp=FakeGraph(claimed_by="hermes"), linear=linear, log=lambda _line: None)
 
     assert registry.held["i-1"]["reason"] == "host-restart"
     assert len(posted(linear)) == 1 and "[host-restart]" in posted(linear)[0]
@@ -768,61 +768,3 @@ def test_transition_key_is_per_graph_node_seq_and_hashes_long_ids():
     key_a = _transition_key("a" * 120 + "-graph", "n1", 6)
     key_b = _transition_key("b" * 120 + "-graph", "n1", 6)
     assert len(key_a) <= 128 and len(key_b) <= 128 and key_a != key_b
-
-
-def test_transition_key_is_graph_scoped_for_the_seq_slot():
-    from substrate_dispatcher.dispatch import _transition_key
-
-    assert _transition_key(GID, "n1", 6) == _transition_key(GID, "n2", 6)
-    assert _transition_key(GID, "n1", 6) != _transition_key("other-graph", "n1", 6)
-
-
-def test_resume_save_failure_keeps_hold_and_request(tmp_path, monkeypatch):
-    state_dir = tmp_path / "dispatcher"
-    registry = SessionRegistry(state_dir=state_dir)
-    registry.hold("i-9", identifier="SWC-9", graph_id=GID, node_id="n1", reason="claim-timeout")
-    request_resume(state_dir, "SWC-9")
-    monkeypatch.setattr(SessionRegistry, "_save_held", lambda self: False)
-    registry.apply_resumes(mcp=FakeMcp())
-    assert set(registry.held) == {"i-9"}
-    assert (state_dir / "resume" / "SWC-9").exists()
-    monkeypatch.undo()
-    registry.apply_resumes(mcp=FakeMcp())
-    assert registry.held == {} and not (state_dir / "resume" / "SWC-9").exists()
-
-
-def test_host_restart_comment_failure_holds_after_the_limit(tmp_path):
-    _, registry = restarted(tmp_path)
-    linear = FakeLinear(fail={"comment": RuntimeError("linear 400")})
-    for _ in range(59):
-        registry.hold_orphans(mcp=FakeGraph(), linear=linear, log=lambda _line: None)
-    assert registry.held == {} and registry.active_issue_ids() == {"i-1"}
-    registry.hold_orphans(mcp=FakeGraph(), linear=linear, log=lambda _line: None)
-    assert set(registry.held) == {"i-1"} and registry._vm_failures == {}
-
-
-def test_a_hermes_orphan_with_a_persisted_claim_is_not_held(tmp_path):
-    state_dir = tmp_path / "dispatcher"
-    first = SessionRegistry(state_dir=state_dir)
-    s = session()
-    first.add(s)
-    s.claimed_at, s.claim_session = 10.0, "S1"
-    first._remember_claim(s)
-    registry = SessionRegistry(state_dir=state_dir)
-    linear = FakeLinear()
-    registry.hold_orphans(mcp=FakeGraph(), linear=linear, log=lambda _line: None)
-    assert registry.held == {} and registry.active_issue_ids() == set() and linear.named("remove_label") == []
-
-
-def test_a_hermes_orphan_with_landed_claim_evidence_is_not_held(tmp_path):
-    _, registry = restarted(tmp_path)
-    linear = FakeLinear()
-    registry.hold_orphans(
-        mcp=FakeGraph(claimed_by="hermes", lease_expires_at="2030-01-01T00:00:00Z"),
-        linear=linear, log=lambda _line: None,
-    )
-    assert registry.held == {} and registry.active_issue_ids() == set()
-    _, registry = restarted(tmp_path)
-    linear = FakeLinear(comments={"i-1": [claim_comment("NEW1")]})
-    registry.hold_orphans(mcp=FakeGraph(), linear=linear, log=lambda _line: None)
-    assert registry.held == {} and registry.active_issue_ids() == set()

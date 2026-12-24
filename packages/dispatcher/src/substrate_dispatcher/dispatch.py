@@ -39,7 +39,7 @@ EVENT_RETRYABLE_MARKERS = frozenset({"host-unreachable", "at-capacity", "graph-b
 # A hold and its resume also go on the node as ``loop.transition`` events (emit_transition).
 TRANSITION_READ_LIMIT = 500
 # Serialises the read-then-emit window in-process; cross-process duplicates collapse on the
-# graph-scoped deterministic idempotency key (graph + seq), so a racing emitter replays as a no-op.
+# deterministic idempotency key (seq + to_state), so a racing emitter replays as a no-op.
 _TRANSITION_LOCK = threading.Lock()
 
 DISPATCHABLE_SURFACES = frozenset({"hermes", "claude-code"})
@@ -214,12 +214,11 @@ def emit_transition(
 
 
 def _transition_key(graph_id: str, node_id: str, seq: int) -> str:
-    """Dedupe key for one graph/seq slot, without node/to_state: seq is graph-wide, so racing
-    hold/resume emitters (any node, either process) that read the same ledger seq collide on
-    the same key and collapse to one stored event, instead of storing two transitions under
-    one seq. Long ids are hashed, not truncated, so distinct graphs sharing a suffix cannot
-    collide. ``node_id`` is kept in the signature for callers but is not part of the key."""
-    raw = f"dispatch:{graph_id}:{seq}"
+    """Dedupe key for one graph/node/seq slot, without to_state: racing hold/resume emitters
+    that read the same ledger seq collide on the same key and collapse to one stored event,
+    instead of storing two conflicting transitions under one seq. Long ids are hashed, not
+    truncated, so distinct graphs/nodes sharing a suffix cannot collide."""
+    raw = f"dispatch:{graph_id}:{node_id}:{seq}"
     if len(raw) <= 128:
         return raw
     return f"dispatch:{hashlib.sha256(raw.encode()).hexdigest()}:{seq}"
@@ -649,12 +648,7 @@ def _launch_recorded(
         if not getattr(exc, "may_be_open", False):
             registry.forget_launch(candidate.issue_id)
         raise
-    except Exception as exc:
-        # Any other post-spawn failure (e.g. a non-OSError in the composed launch path):
-        # unless it proves a task/process may be open, drop the provisional record so the
-        # next tick can retry instead of a restart holding it as host-restart.
-        if not getattr(exc, "may_be_open", False):
-            registry.forget_launch(candidate.issue_id)
+    except Exception:
         raise
 
 
