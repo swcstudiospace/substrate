@@ -480,6 +480,10 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 	return {
 		async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
+			// The -1 stored for a null `seq` means "no sequence": a caller-supplied -1, 0 or non-integer here
+			// would be indistinguishable from that sentinel (or the column default 0), so refuse before writing.
+			if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
+			if (event.seq !== null && event.seq !== undefined && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			return sql.begin(async (tx: SQL) => {
 				const written = await tx`
 					insert into planning_steering_audit (
@@ -907,6 +911,9 @@ export function steeringAuditTableEnabled(env: Readonly<Record<string, string | 
  * body or payload text: the event log stores structural fields only.
  */
 function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
+	// A queued row's sequence is a positive integer when present (null only for a row written before the
+	// column existed): -1/0 would collide with the "no sequence" sentinel the event log stores for null.
+	if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 	return {
 		eventId: `steering:${row.directiveId.length}:${row.directiveId}:${row.transition}`,
 		kind: `steering.${row.transition}`,

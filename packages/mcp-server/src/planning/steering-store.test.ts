@@ -334,6 +334,41 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		expect(sql.events.map((e) => e.eventId)).toEqual(["steering:8:a:queued:queued", "steering:1:a:acknowledged"]);
 	});
 
+	test("a queued sequence of -1 or 0 is refused before any row or event is written", async () => {
+		for (const deliverySequence of [-1, 0]) {
+			const sql = new FakeAuditSql();
+			const result = await new SteeringAuditSink(sql).record({ event: "queued", atMs: 2_000, directive: directive(), deliverySequence });
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error).toBeInstanceOf(SteeringAuditError);
+			expect(sql.rows).toHaveLength(0);
+			expect(sql.events).toHaveLength(0);
+		}
+	});
+
+	test("the Bun adapter refuses a sentinel-colliding event sequence (-1/0) before opening a transaction", async () => {
+		const row: SteeringAuditRow = {
+			directiveId: "d-1", transition: "queued", outcome: null, confirmed: null, authorPrincipal: HUMAN, authorKind: "human",
+			targetSessionId: WORKER, bodyRedacted: "x", action: "pause", priority: "normal", planPhase: null, planPlan: null,
+			conflictsWithActivePlan: false, directiveCreatedAtMs: 1_000, reason: null, deliverySequence: 1,
+			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(2_000),
+		};
+		const event: OrderedEventRow = { eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) };
+		for (const bad of [{ ...row, deliverySequence: -1 }, { ...row, deliverySequence: 0 }]) {
+			const statements: string[] = [];
+			const tx = (async (strings: TemplateStringsArray) => { statements.push(strings.join(" ")); return [{ id: 1 }]; }) as unknown as SQL;
+			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
+			await expect(bunSteeringAuditSql(sql).insertAbsent(bad, event)).rejects.toThrow(RangeError);
+			expect(statements).toEqual([]);
+		}
+		for (const seq of [-1, 0, 1.5]) {
+			const statements: string[] = [];
+			const tx = (async (strings: TemplateStringsArray) => { statements.push(strings.join(" ")); return [{ id: 1 }]; }) as unknown as SQL;
+			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
+			await expect(bunSteeringAuditSql(sql).insertAbsent(row, { ...event, seq })).rejects.toThrow(RangeError);
+			expect(statements).toEqual([]);
+		}
+	});
+
 	test("a port without the atomic writer is refused at construction, not silently skipped", async () => {
 		expect(() => new SteeringAuditSink({} as SteeringAuditSql)).toThrow(TypeError);
 		const rows: SteeringAuditRow[] = [];
