@@ -19,7 +19,7 @@
  * F5 handoff: every finished doc yields a {@link RefreshOutcome}
  * (`docKey`, `outcome`, `cursor`, `attempts`) for F5 steering to consume.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { outboxBackoffMs } from "../outbox-file.ts";
 import { redact } from "../redact.ts";
@@ -309,17 +309,63 @@ export class HeldDocStore {
 	}
 
 	hold(doc: HeldDoc): void {
-		this.write([...this.list().filter((held) => held.docKey !== doc.docKey), doc]);
+		this.withLock(() => this.write([...this.list().filter((held) => held.docKey !== doc.docKey), doc]));
 	}
 
 	release(docKey: string): void {
-		const held = this.list();
-		const kept = held.filter((doc) => doc.docKey !== docKey);
-		if (kept.length !== held.length) this.write(kept);
+		this.withLock(() => {
+			const held = this.list();
+			const kept = held.filter((doc) => doc.docKey !== docKey);
+			if (kept.length !== held.length) this.write(kept);
+		});
 	}
 
 	private write(docs: HeldDoc[]): void {
 		writeAtomic(this.path, `${JSON.stringify(docs)}\n`);
+	}
+
+	/**
+	 * Run `fn` holding an exclusive lock file beside the held file, so the
+	 * service producer and a separate CLI process cannot interleave their
+	 * read-modify-write cycles and lose a held doc. A lock held by a live
+	 * process is waited for briefly; a stale one (its holder died mid-write)
+	 * is stolen. A lock that cannot be taken throws, like a held-file
+	 * failure, so no caller advances past a doc that was not recorded.
+	 */
+	private withLock(fn: () => void): void {
+		const lockPath = `${this.path}.lock`;
+		mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+		const deadline = Date.now() + 5_000;
+		for (;;) {
+			try {
+				closeSync(openSync(lockPath, "wx", 0o600));
+				break;
+			} catch (cause) {
+				if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+				let retryNow = false;
+				try {
+					if (Date.now() - statSync(lockPath).mtimeMs > 10_000) {
+						unlinkSync(lockPath);
+						retryNow = true;
+					}
+				} catch {
+					// The holder released it between the open and the stat: try again at once.
+					retryNow = true;
+				}
+				if (retryNow) continue;
+				if (Date.now() >= deadline) throw new Error(`doc-refresh held file ${this.path} is locked`);
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+			}
+		}
+		try {
+			fn();
+		} finally {
+			try {
+				unlinkSync(lockPath);
+			} catch {
+				// A stolen lock is already gone.
+			}
+		}
 	}
 }
 

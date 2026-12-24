@@ -456,6 +456,12 @@ def _load_driver_handoffs(directory: str) -> None:
         names = os.listdir(directory)
     except FileNotFoundError:
         names = []
+    except OSError as exc:
+        # A state dir that is a regular file or unreadable must not stop
+        # the bridge starting (main() calls this before serving): degrade
+        # like a skipped handoff file below, in memory only from here.
+        print(f"bridge driver handoff directory {directory!r} skipped: {exc.strerror or exc}", flush=True)
+        names = []
     for name in names:
         if not name.endswith(".json"):
             continue
