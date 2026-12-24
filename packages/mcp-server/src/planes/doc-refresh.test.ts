@@ -220,6 +220,15 @@ describe("DocRefresher", () => {
 		expect(held.list()).toEqual([]);
 	});
 
+	test("releasing an older cursor keeps a newer hold of the same doc made by another store", () => {
+		const held = tempHeld();
+		const record = { docKey: "a.md", attempts: 1, lastReason: "down", heldAt: new Date(0).toISOString() };
+		held.hold({ ...record, cursor: 42 });
+		new HeldDocStore(held.path).hold({ ...record, cursor: 43 });
+		held.release("a.md", 42);
+		expect(held.list()).toEqual([{ ...record, cursor: 43 }]);
+	});
+
 	test("a held file that cannot be parsed fails the refresh and is not overwritten", async () => {
 		const held = tempHeld();
 		writeFileSync(held.path, "not json");

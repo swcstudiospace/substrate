@@ -364,6 +364,19 @@ describe("replayPending", () => {
 		expect(listPending(dir).items).toEqual([]);
 	});
 
+	test("a plane-pending hold that cannot be written is reported as pending, not held", async () => {
+		const fake = server();
+		fake.checkpoints.set(ckptId(1), { ...checkpointItem(1).record, session_id: SESSION, event_id: "evt_seed" });
+		fake.planePendingReplies = 1_000;
+		const dir = dirWith(rollbackItem(1, "d", { plane_retries: MAX_PLANE_RETRIES - 1 }));
+		// A directory where the temporary file goes makes the journal write fail, even for root.
+		for (const name of readdirSync(dir)) mkdirSync(join(dir, `${name}.tmp`));
+
+		const outcome = await replayPending({ dir, clientFor: () => fake });
+		expect(outcome).toMatchObject({ held: [], warnings: [], plane_pending: [{ id: rbId(1) }] });
+		expect(listPending(dir).items[0]).toMatchObject({ plane_retries: MAX_PLANE_RETRIES - 1 });
+	});
+
 	test("an item the server keeps refusing is held, not sent again until asked for, and never removed", async () => {
 		const fake = server();
 		let calls = 0;

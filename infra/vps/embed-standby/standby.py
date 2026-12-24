@@ -456,6 +456,9 @@ def _load_driver_handoffs(directory: str) -> None:
         names = os.listdir(directory)
     except FileNotFoundError:
         names = []
+    except OSError as exc:
+        print(f"bridge driver handoffs not loaded: {exc.strerror or exc}", flush=True)
+        names = []
     for name in names:
         if not name.endswith(".json"):
             continue

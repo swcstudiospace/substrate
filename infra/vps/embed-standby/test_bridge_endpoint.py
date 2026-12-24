@@ -1567,6 +1567,16 @@ class BridgeEndpointTest(unittest.TestCase):
             self._sync(second)
             self.assertEqual((standby._DRIVER_HANDOFFS, os.listdir(directory)), ({}, []))
 
+    def test_unreadable_state_dir_does_not_stop_the_standby(self):
+        with tempfile.NamedTemporaryFile() as not_a_directory, \
+                mock.patch.object(standby, "_DRIVER_STATE_DIR", None):
+            standby._load_driver_handoffs(not_a_directory.name)
+            sock = self._greeted()
+            self._kanbanos_dispatch(sock, "u-1")
+            self.assertEqual([h["dispatch_id"] for h in self._request("GET", "/bridge/driver/pending")[1]["handoffs"]],
+                             ["u-1"])
+            sock.close()
+
     def test_lapsed_claim_is_held_until_resumed(self):
         sock = self._greeted()
         self._kanbanos_dispatch(sock, "t-1")

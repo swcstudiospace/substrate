@@ -371,7 +371,7 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		found.push({
 			id: "doc-refresh-dlq-parked",
 			resource: "corpus",
-			action: "Doc refreshes are held in doc-refresh-held.json beside the cursor. Fix the refresh cause, then run `substrate docs doc-refresh --retry-held`.",
+			action: "Doc refreshes are held in doc-refresh-held/ beside the cursor. Fix the refresh cause, then run `substrate docs doc-refresh --retry-held`.",
 			evidence: `${facts.docRefreshDeadLetterDepth} doc-refresh failure(s) held`,
 			severity: "attention",
 		});

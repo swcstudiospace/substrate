@@ -88,7 +88,7 @@ Dev vs prod: VPS is the development endpoint; desktop installs are production. R
 
 ### Session-driver handoffs
 
-The session driver reads `GET /bridge/driver/pending` (`handoffs`: unclaimed; `held`: claims that lapsed) and takes one with `POST /bridge/driver/claim` (`{"dispatch_id": ...}`). Each handoff is a file under `BRIDGE_DRIVER_STATE_DIR` (default `~/.local/state/substrate/driver-handoffs-<port>`), so it survives a restart. It is removed when its dispatch ends (a terminal `job.stage`, or a `complete` invoke the bridge accepts) and is never evicted. A claim lasts `BRIDGE_DRIVER_CLAIM_TTL_S` (default 1800) and is renewed by each accepted driver invoke; after that the handoff is held until claimed again with `"resume": true`.
+The session driver reads `GET /bridge/driver/pending` (`handoffs`: unclaimed; `held`: claims that lapsed) and takes one with `POST /bridge/driver/claim` (`{"dispatch_id": ...}`). Each handoff is a file under `BRIDGE_DRIVER_STATE_DIR` (default `~/.local/state/substrate/driver-handoffs-<port>`), so it survives a restart. It is removed when its dispatch ends (a terminal `job.stage`, or a `complete` invoke the bridge accepts) and is never evicted. A state directory that cannot be read is logged, and the standby starts without the saved handoffs. A claim lasts `BRIDGE_DRIVER_CLAIM_TTL_S` (default 1800) and is renewed by each accepted driver invoke; after that the handoff is held until claimed again with `"resume": true`.
 
 ## Parity and swap drill
 

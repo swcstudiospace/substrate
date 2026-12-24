@@ -5,7 +5,7 @@
  * re-ingest of the affected docs. The poll loop reads forward-only from a
  * durable file-backed cursor (survives restarts), bursts for one doc collapse
  * to a single re-ingest inside a per-doc window, and a doc that spends its
- * attempts is held in a durable file beside the cursor ({@link HeldDocStore})
+ * attempts is held in a durable directory beside the cursor ({@link HeldDocStore})
  * until a later change or an explicit retry refreshes it — nothing is silently
  * dropped.
  *
@@ -19,8 +19,9 @@
  * F5 handoff: every finished doc yields a {@link RefreshOutcome}
  * (`docKey`, `outcome`, `cursor`, `attempts`) for F5 steering to consume.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { outboxBackoffMs } from "../outbox-file.ts";
 import { redact } from "../redact.ts";
 
@@ -271,9 +272,9 @@ export interface HeldDoc extends DocRefreshEvent {
 	heldAt: string;
 }
 
-/** Where the held docs live: beside the cursor that moves past them. */
+/** The directory the held docs live in: beside the cursor that moves past them. */
 export function heldDocsPath(cursorPath: string): string {
-	return `${dirname(cursorPath)}/doc-refresh-held.json`;
+	return `${dirname(cursorPath)}/doc-refresh-held`;
 }
 
 function isHeldDoc(value: unknown): value is HeldDoc {
@@ -287,39 +288,63 @@ function isHeldDoc(value: unknown): value is HeldDoc {
 	);
 }
 
+/** The file name prefix of every held record of one doc key. */
+function heldPrefix(docKey: string): string {
+	return `${createHash("sha256").update(docKey).digest("hex")}.`;
+}
+
 /**
- * The durable set of held docs, one per doc key. Every call reads the file, so the service and the operator
- * command share it. A read or write failure throws: the producer then leaves the cursor where it is, and a
- * file that cannot be parsed is never overwritten.
+ * The durable set of held docs: one file per doc key and cursor (`<sha256 of the key>.<cursor>.json`) under
+ * `path`. The service and the operator command are separate processes over the same directory, so no call
+ * rewrites a shared file: a hold or a release touches only its own doc, and never a record at a newer cursor.
+ * Every call reads the directory. A read or write failure throws: the producer then leaves the cursor where it
+ * is, and a record that cannot be parsed is never removed by `list`.
  */
 export class HeldDocStore {
 	constructor(readonly path: string) {}
 
+	/** Each held doc once, at its newest held cursor, oldest cursor first. */
 	list(): HeldDoc[] {
-		let body: string;
+		const held = new Map<string, HeldDoc>();
+		for (const name of this.names()) {
+			const file = join(this.path, name);
+			let body: string;
+			try {
+				body = readFileSync(file, "utf8");
+			} catch (cause) {
+				// Released by the other process since the directory was read.
+				if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
+				throw cause;
+			}
+			const parsed: unknown = JSON.parse(body);
+			if (!isHeldDoc(parsed)) throw new Error(`doc-refresh held file ${file} is not a held doc`);
+			const seen = held.get(parsed.docKey);
+			if (seen === undefined || seen.cursor < parsed.cursor) held.set(parsed.docKey, parsed);
+		}
+		return [...held.values()].sort((a, b) => a.cursor - b.cursor);
+	}
+
+	hold(doc: HeldDoc): void {
+		const name = `${heldPrefix(doc.docKey)}${doc.cursor}.json`;
+		writeAtomic(join(this.path, name), `${JSON.stringify(doc)}\n`);
+	}
+
+	/** Drop the doc's records up to `cursor`, the one a refresh just covered. A newer hold stays. */
+	release(docKey: string, cursor: number): void {
+		const prefix = heldPrefix(docKey);
+		for (const name of this.names()) {
+			if (!name.startsWith(prefix) || Number(name.slice(prefix.length, -".json".length)) > cursor) continue;
+			rmSync(join(this.path, name), { force: true });
+		}
+	}
+
+	private names(): string[] {
 		try {
-			body = readFileSync(this.path, "utf8");
+			return readdirSync(this.path).filter((name) => name.endsWith(".json"));
 		} catch (cause) {
 			if ((cause as NodeJS.ErrnoException).code === "ENOENT") return [];
 			throw cause;
 		}
-		const parsed: unknown = JSON.parse(body);
-		if (!Array.isArray(parsed) || !parsed.every(isHeldDoc)) throw new Error(`doc-refresh held file ${this.path} is not a list of held docs`);
-		return parsed;
-	}
-
-	hold(doc: HeldDoc): void {
-		this.write([...this.list().filter((held) => held.docKey !== doc.docKey), doc]);
-	}
-
-	release(docKey: string): void {
-		const held = this.list();
-		const kept = held.filter((doc) => doc.docKey !== docKey);
-		if (kept.length !== held.length) this.write(kept);
-	}
-
-	private write(docs: HeldDoc[]): void {
-		writeAtomic(this.path, `${JSON.stringify(docs)}\n`);
 	}
 }
 
@@ -381,7 +406,7 @@ export class DocRefresher {
 				await this.sleep(outboxBackoffMs(attempts - 1, this.backoff, this.random));
 			}
 		}
-		this.held.release(docKey);
+		this.held.release(docKey, cursor);
 		return { docKey, outcome: "refreshed", cursor, attempts };
 	}
 
