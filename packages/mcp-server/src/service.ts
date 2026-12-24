@@ -658,7 +658,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
-import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_GUEST_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, HUDDLE_TYPED_BUDGET_MS, DeltaError, type DeltaRunner, DeltaRooms, type RoomHistory, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_GUEST_NOTICE, DELTA_ROOM_PEOPLE_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -11554,7 +11554,7 @@ export class Substrate {
 				const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
 				if ("distrust" in checked) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`);
 			}
-			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
+			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, this.config.deltaRooms, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
 		}
 		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
 	}
@@ -11700,12 +11700,22 @@ export class Substrate {
 		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
 		return this.roomReply(async () => {
 			const history = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
-			const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text) }));
-			await this.recordRoomMessages(gate.graphId, history.thread_id, source === "room" ? "room" : gate.surface, messages);
+			const messages = await this.deliverRoomMessages(gate.graphId, history, source === "room" ? "room" : gate.surface, gate.surface);
 			// Guests and ours share a thread by design (docs/guest-tenants.md); the reader is told when some of it comes from outside.
-			const notice = messages.some((message) => isGuestSurface(message.from)) ? `${DELTA_ROOM_NOTICE} ${DELTA_ROOM_GUEST_NOTICE}` : DELTA_ROOM_NOTICE;
-			return { graph_id: gate.graphId, source, notice, messages: messages.map(({ from, text, id, sent_at }) => ({ from, text, message_id: id, sent_at })) };
+			const notice = messages.some((message) => "author" in message) ? DELTA_ROOM_PEOPLE_NOTICE : DELTA_ROOM_NOTICE;
+			return { graph_id: gate.graphId, source, notice: messages.some((message) => isGuestSurface(message.from)) ? `${notice} ${DELTA_ROOM_GUEST_NOTICE}` : notice, messages };
 		});
+	}
+
+	/**
+	 * What a read hands its caller: redacted, noted on the ledger, in the reply's shape. The listed operators are ours, so a guest `reader` sees what
+	 * they typed but never as an instruction; the ledger keeps the message's own flag, because it notes each message once for all readers.
+	 */
+	private async deliverRoomMessages(graphId: string, history: RoomHistory, to: string, reader: Surface) {
+		const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text), ...(message.author === undefined ? {} : { author: { id: redact(message.author.id), name: redact(message.author.name) } }) }));
+		await this.recordRoomMessages(graphId, history.thread_id, to, messages);
+		const guest = isGuestSurface(reader);
+		return messages.map(({ from, text, id, sent_at, author, instruction }) => ({ from, text, message_id: id, sent_at, ...(author === undefined ? {} : { author, instruction: instruction === true && !guest }) }));
 	}
 
 	/** v1.20 HC-11: notes what a read delivered. Never throws and waits at most {@link ROOM_RECORD_BUDGET_MS}: the messages are returned either way, and what was not noted in time is noted by a later read. */
@@ -11799,7 +11809,29 @@ export class Substrate {
 	async huddleStatus(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		const gate = this.huddleGate(callerSurface, input.graph_id, "read", "huddle_status");
 		if (!("rooms" in gate)) return gate;
-		return this.huddles.status(gate.graphId);
+		const reply = await this.huddles.status(gate.graphId);
+		const huddle = reply.body["huddle"];
+		// With operators listed, every answered status says either what people typed or why it cannot.
+		if (this.config.deltaRooms.operators.length === 0 || reply.status !== 200) return reply;
+		if (typeof huddle !== "object" || huddle === null || !("opened_at" in huddle) || typeof huddle.opened_at !== "string") return { status: 200, body: { ...reply.body, human_messages: [] } };
+		// Only the room noted at the opening is read: a status poll never creates a thread.
+		const room = "room_thread" in huddle && typeof huddle.room_thread === "string" ? huddle.room_thread : null;
+		if (room === null) return { status: 200, body: { ...reply.body, human_messages_error: "room-unknown" } };
+		// What people typed into the room since the huddle opened. The huddle's state is answered whether or not Delta can be read, and a poll waits
+		// for Delta at most HUDDLE_TYPED_BUDGET_MS.
+		const since = Date.parse(huddle.opened_at);
+		const typed = await this.roomReply(async () => {
+			const deadline = sharedDeadline(HUDDLE_TYPED_BUDGET_MS, "huddle typed messages");
+			try {
+				const history = await deadline.race(gate.rooms.typedInRoom(room, since, DELTA_ROOM_READ_MAX));
+				return { human_messages: await this.deliverRoomMessages(gate.graphId, history, "room", gate.surface), notice: DELTA_ROOM_PEOPLE_NOTICE };
+			} finally {
+				deadline.clear();
+			}
+		});
+		const { ok: _, ...people } = typed.body;
+		// The fallback keeps a failed read visible even if a refusal ever came without a `reason`.
+		return { status: reply.status, body: { ...reply.body, ...(typed.status === 200 ? people : { human_messages_error: typed.body["reason"] ?? "delta-unavailable" }) } };
 	}
 
 	private huddlePorts(): HuddlePorts {

@@ -13,7 +13,8 @@ import { eventHash, sha256Hex } from "../event.ts";
 import type { ExtraPlanes } from "../extra-planes.ts";
 import type { GreptimeClient } from "../greptime.ts";
 import type { IndexStore } from "../index-store.ts";
-import { dayStartMs } from "../ledger-period-archive.ts";
+import { writePeriod } from "../iceberg-lakehouse.ts";
+import { dayStartMs, type PeriodArchivePorts } from "../ledger-period-archive.ts";
 import { type ExportWindowSource, greptimePeriodReader } from "../ledger-period-archive-greptime.ts";
 import { forgetMarker } from "../memory-forget.ts";
 import { forgetDocumentId } from "../memory-forget-plane.ts";
@@ -21,6 +22,8 @@ import type { ClickHousePlane } from "../planes/clickhouse.ts";
 import type { DatabendClient, DatabendRow } from "../planes/databend.ts";
 import { INSERT_BATCH_ROWS, type WarehouseRow, assertIdentifier, buildInsertSqlBatches, escapeSqlString, eventWarehouseRow, qualifiedTable } from "../planes/databend-rows.ts";
 import { type FetchLike, type HindsightConfig, bankForSurface, getDocument } from "../planes/hindsight.ts";
+import { LEDGER_EVENTS, LEDGER_PERIODS } from "../planes/iceberg-schema.ts";
+import type { Lakehouse } from "../planes/iceberg.ts";
 import type { LightragBulkPlane } from "../planes/lightrag-bulk.ts";
 import type { QdrantPlane } from "../planes/qdrant.ts";
 import { RECALL_EVENTS_TABLE } from "../recall-telemetry.ts";
@@ -123,11 +126,39 @@ export async function databendManifest(databend: Databend, period: string): Prom
 	return { state: "read", rows, truncated: false, viewBreaks: numberOf(breaks[0]?.breaks) };
 }
 
+/**
+ * The lakehouse's `ledger_events` for one day. `ledger_periods` is written last, so only a day it names is whole: any other is
+ * reported as not there, never judged. The rows carry no body, so nothing is recomputed. Files are read whole, one at a time.
+ */
+export async function icebergManifest(lake: Pick<Lakehouse, "batches">, period: string): Promise<ManifestRead> {
+	if (!(await lakehouseDays(lake)).has(period)) return { state: "failed", reason: "the day is not in ledger_periods" };
+	// The day prefix below is exact: `decodeParquet` answers a `timestamptz` as an ISO-8601 UTC string, never a Date or an epoch.
+	const rows: ManifestRow[] = [];
+	for await (const batch of lake.batches(LEDGER_EVENTS)) {
+		for (const row of batch) {
+			const ts = String(row.ts);
+			if (!ts.startsWith(period)) continue;
+			if (rows.length >= MANIFEST_MAX_ROWS) return { state: "read", rows, truncated: true };
+			rows.push({ id: String(row.event_id), tsMs: Date.parse(ts), hash: String(row.hash) });
+		}
+	}
+	return { state: "read", rows, truncated: false };
+}
+
+/** The UTC days `ledger_periods` holds a whole-day row for. */
+async function lakehouseDays(lake: Pick<Lakehouse, "batches">): Promise<Set<string>> {
+	const days = new Set<string>();
+	for await (const batch of lake.batches(LEDGER_PERIODS)) {
+		for (const row of batch) if (row.grain === "day") days.add(String(row.period_start).slice(0, 10));
+	}
+	return days;
+}
+
 export interface ManifestStores {
 	greptime: ExportWindowSource | null;
 	timescale: { sql: SQL; ledger: Pick<TimescaleLedger, "queryEvents"> } | null;
 	databend: Databend;
-	/** Phase 130 (XFD-12, XFD-13) builds the Iceberg plane and gives it a reader. Until then the leg says it is absent. */
+	/** {@link icebergManifest} over the lakehouse; absent while `SUBSTRATE_ICEBERG` is off. */
 	iceberg?: ((period: string) => Promise<ManifestRead>) | undefined;
 }
 
@@ -138,7 +169,7 @@ export async function readManifests(stores: ManifestStores, period: string): Pro
 		greptime === null ? off("GREPTIME_URL is unset") : orFailed(greptimeManifest(greptime, period)),
 		timescale === null ? off("SUBSTRATE_PG_URL is unset") : orFailed(timescaleManifest(timescale.sql, timescale.ledger, period)),
 		orFailed(databendManifest(stores.databend, period)),
-		iceberg === undefined ? off("no Iceberg plane is built (phase 130)") : orFailed(iceberg(period)),
+		iceberg === undefined ? off("SUBSTRATE_ICEBERG is off") : orFailed(iceberg(period)),
 	]);
 	return { greptime: g, timescale: t, databend: d, iceberg: i };
 }
@@ -374,7 +405,7 @@ export async function forgottenEntries(sql: SQL, index: Pick<IndexStore, "readEn
 }
 
 // ---------------------------------------------------------------------------
-// XFD-39: the two planes with a durable source to backfill from
+// XFD-39: the planes with a durable source to backfill from
 // ---------------------------------------------------------------------------
 
 type CursorPorts = Pick<BackfillPorts<never>, "loadCursor" | "saveCursor">;
@@ -442,6 +473,36 @@ export function qdrantBackfill(index: Pick<IndexStore, "memoryEntriesAfterCursor
 				});
 				if (report.status !== "synced" && report.status !== "caught-up") throw new Error(`embedding sync ${report.status}`);
 				taken += report.upserted;
+			}
+			return taken;
+		},
+	};
+}
+
+/**
+ * Archived days of `[from, to)` into the lakehouse. The unit is a whole day, so a "row" here is one day and its content hash is
+ * the day itself. Each write is `writePeriod`: the day is re-verified from the bucket first and a repeat is a no-op. A day with
+ * no archive is left out of `written`; a day that does not verify, or clashes with what the table holds, stops the run.
+ */
+export function icebergBackfill(archive: PeriodArchivePorts, lake: Lakehouse, range: { from: string; to: string }, cursor: CursorPorts): BackfillPorts<string> {
+	const end = Date.parse(range.to);
+	return {
+		...cursor,
+		async page(at, limit) {
+			const items: BackfillItem<string>[] = [];
+			for (let ms = at === null ? Date.parse(range.from) : dayStartMs(at) + DAY_MS; ms < end && items.length < limit; ms += DAY_MS) {
+				const day = new Date(ms).toISOString().slice(0, 10);
+				items.push({ contentHash: day, at: new Date(ms).toISOString(), row: day });
+			}
+			return { items, cursor: items.at(-1)?.row ?? null };
+		},
+		existing: () => lakehouseDays(lake),
+		async write(items) {
+			let taken = 0;
+			for (const { row: day } of items) {
+				const outcome = await writePeriod(archive, lake, day, { commit: true });
+				if (outcome.ok) taken += 1;
+				else if (outcome.refusal.code !== "manifest_missing") throw new Error(`period ${outcome.refusal.code}`);
 			}
 			return taken;
 		},

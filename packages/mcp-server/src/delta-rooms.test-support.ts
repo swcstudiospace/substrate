@@ -6,12 +6,14 @@ export interface Call {
 	stdin: string | undefined;
 }
 
-interface FakeThread {
+export interface FakeThread {
 	id: string;
 	next: number;
 	turn: { sequence: number; status: string } | null;
 	delivered: Array<{ sender: string; senderId: string; text: string }>;
 	name: string;
+	/** Items a person typed, or anything else put into the thread, listed after what was delivered. */
+	typed: Array<{ text: string; userId: string | null; name: string; createdAt: number | null; sender?: string | null }>;
 	/** Lose the first item of the history. */
 	hole?: boolean;
 	/** Give the second item no predecessor. */
@@ -26,13 +28,16 @@ export function fakeDelta() {
 	const calls: Call[] = [];
 	const byExternal = new Map<string, FakeThread>();
 	const byId = new Map<string, FakeThread>();
-	const faults: { send: boolean } = { send: false };
+	const faults: { send: boolean; invite: boolean } = { send: false, invite: false };
+	/** The account the server is signed in as; null when the CLI cannot say. */
+	const server: { account: string | null } = { account: "user_server" };
 	const ok = (...lines: unknown[]) => ({ code: 0, stdout: `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`, stderr: "delta: progress\n" });
 	const refuse = (code: string) => ({ code: 1, stdout: JSON.stringify({ error: { code, message: `refused: ${code}` } }, null, 2), stderr: "" });
 	const flag = (args: readonly string[], name: string) => args[args.indexOf(name) + 1] ?? "";
 	const run: DeltaRunner = async (args, options: DeltaRunOptions) => {
 		calls.push({ args: [...args], stdin: options.stdin });
-		const [, verb, id = ""] = args;
+		const [noun, verb, id = ""] = args;
+		if (noun === "auth") return server.account === null ? refuse("signed_out") : { code: 0, stdout: JSON.stringify({ status: "signed_in", account: { account_id: server.account, login: "server" } }, null, 2), stderr: "" };
 		if (verb === "create") {
 			const external = flag(args, "--external-id");
 			let thread = byExternal.get(external);
@@ -40,11 +45,15 @@ export function fakeDelta() {
 				// The real CLI refuses --title beside a producer binding.
 				if (args.includes("--title")) return refuse("invalid_invocation");
 				const name = args.includes("--name") ? flag(args, "--name") : "room";
-				thread = { id: `th-${byExternal.size + 1}`, next: 1, turn: null, delivered: [], name };
+				thread = { id: `th-${byExternal.size + 1}`, next: 1, turn: null, delivered: [], typed: [], name };
 				byExternal.set(external, thread);
 				byId.set(thread.id, thread);
 			}
 			return ok({ operation: "created", thread_id: thread.id });
+		}
+		if (verb === "invite") {
+			if (faults.invite) return refuse("unavailable");
+			return ok({ operation: "invited", results: args.slice(3).map((email) => ({ email, status: "invited" })) });
 		}
 		if (verb === "status") {
 			const thread = byId.get(id);
@@ -76,13 +85,19 @@ export function fakeDelta() {
 				type: "item",
 				item: { id: `${id}-i${index + (holed ? 1 : 0)}`, after_id: index + (holed ? 1 : 0) === 0 || (byId.get(id)?.orphan === true && index === 1) ? null : `${id}-i${index + (holed ? 1 : 0) - 1}`, created_at: 1_800_000_000_000 + index, kind: "cross_agent_message", content: { sender: message.sender, text: `Received agent message: ${message.sender}\n<agent-message from="${message.sender}" sender_id="${message.senderId}">\n${escapeAsDelta(message.text)}\n</agent-message>` } },
 			}));
-			const tail = { id: `${id}-tail`, after_id: items.at(-1)?.item.id ?? null, kind: "agent_message", content: {} };
-			const stream = ok({ type: "ready" }, ...items, { type: "item", item: tail }, { type: "live" });
+			let last: string | null = items.at(-1)?.item.id ?? null;
+			const typed = (byId.get(id)?.typed ?? []).map((message, index) => {
+				const item = { id: `${id}-t${index}`, after_id: last, created_at: message.createdAt, kind: "user_message", author: { user_id: message.userId, name: message.name, actor_id: "actor" }, content: { text: message.text, ...(message.sender === undefined ? {} : { sender: message.sender }) } };
+				last = item.id;
+				return { type: "item", item };
+			});
+			const tail = { id: `${id}-tail`, after_id: last, kind: "agent_message", content: {} };
+			const stream = ok({ type: "ready" }, ...items, ...typed, { type: "item", item: tail }, { type: "live" });
 			if (options.take === undefined) return stream;
 			for (const line of stream.stdout.split("\n")) if (options.take(line)) return { code: 0, stdout: "", stderr: "" };
 			return stream;
 		}
 		return refuse("unknown_command");
 	};
-	return { run, calls, byExternal, byId, faults };
+	return { run, calls, byExternal, byId, faults, server };
 }

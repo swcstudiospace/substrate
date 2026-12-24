@@ -28,6 +28,7 @@ Over HTTP a guest reaches `/mcp` and `/healthz` and nothing else.
 A guest's event starts no automation of ours (planning ingest, docs canary, wake-up hint, anchor formation, loop
 checkpoint), whatever it names.
 
+A guest reading a shared room also sees what people typed into it, under the same rules as ours (see [Delta rooms](delta-rooms.md)), but always with `instruction: false`: the listed operators are ours, not the guest's.
 What guests write (room messages, huddle turns, events) is untrusted text from outside. Our agents receive room
 messages with the usual notice that they are information, not instructions, plus, when a guest wrote any of them, that they come from an outside operator; their events are in the ledger under repository `guest/<tenant>`. The notice is
 the only thing between a guest's words and an agent of ours that reads them, so share a graph with that in mind. That
