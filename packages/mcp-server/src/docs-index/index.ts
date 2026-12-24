@@ -130,10 +130,11 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 		const answered = await deps.queries
 			.embed([`${QUERY_INSTRUCTION}${question}`], { timeoutMs: QUERY_EMBED_TIMEOUT_MS })
 			.catch((cause: unknown) => ({ ok: false as const, reason: failureReason(cause) }));
-		if (answered.ok && answered.vectors[0]?.length === DOC_INDEX_DIMENSIONS) {
-			vector = answered.vectors[0];
+		const first = answered.ok ? answered.vectors[0] : undefined;
+		if (answered.ok && first?.length === DOC_INDEX_DIMENSIONS && first.every(Number.isFinite)) {
+			vector = first;
 			model = answered.model;
-		} else lexicalOnly = answered.ok ? "embedding width mismatch" : `embedding ${answered.reason}`;
+		} else lexicalOnly = answered.ok ? "embedding answer unusable" : `embedding ${answered.reason}`;
 		try {
 			const hits = await store.search({ question, vector, model, datasets, limit });
 			return {

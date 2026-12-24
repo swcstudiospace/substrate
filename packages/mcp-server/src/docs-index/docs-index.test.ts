@@ -123,6 +123,15 @@ describe("createDocsIndex", () => {
 		expect(found.ok && found.chunks.length).toBe(1);
 	});
 
+	test("serves the lexical ranking when the query vector is not finite", async () => {
+		const store = memoryDocIndexStore();
+		await createDocsIndex({ store, passages: fakeEmbedder(), queries: fakeEmbedder() }).write(page);
+		const nan: DocEmbedder = { embed: async () => ({ ok: true, model: "fake-bow", vectors: [new Float32Array(384).fill(Number.NaN)] }) };
+		const found = await createDocsIndex({ store, passages: nan, queries: nan }).retrieve("outbox", ["agent-substrate"]);
+		expect(found).toMatchObject({ ok: true, lexicalOnly: "embedding answer unusable" });
+		expect(found.ok && found.chunks.length).toBe(1);
+	});
+
 	test("writes nothing when a page cannot be embedded or the model has another width", async () => {
 		const store = memoryDocIndexStore();
 		const down: DocEmbedder = { embed: async () => ({ ok: false, reason: "not-configured" }) };
