@@ -49,7 +49,7 @@ export interface OutboxShedGauge {
 export interface OutboxShedGateOptions {
 	thresholdRows?: number;
 	resumeRows?: number;
-	/** The subject registry, or a reader for one that can change (XFD-10's snapshot). */
+	/** The subject registry, or a reader for one that can change (XFD-10's snapshot). A reader must be an O(1) reference return (the service closure returns `SubjectRegistryCache.view().entries`, which is the frozen snapshot array or the static array, never a clone or a scan); the gate calls it once per `admits()` and once per `authoritativeDepthFromCounts()`. */
 	registry?: readonly SubjectEntry[] | (() => readonly SubjectEntry[]);
 }
 
@@ -158,7 +158,8 @@ export class OutboxShedGate {
 	/** The non-shed backlog in a per-subject pending count map: subjects the registry classes authoritative (unregistered included). */
 	authoritativeDepthFromCounts(counts: ReadonlyMap<string, number>): number {
 		let total = 0;
-		for (const [subject, count] of counts) if (subjectClass(subject, this.registry()) !== "derived") total += count;
+		const entries = this.registry();
+		for (const [subject, count] of counts) if (subjectClass(subject, entries) !== "derived") total += count;
 		return total;
 	}
 

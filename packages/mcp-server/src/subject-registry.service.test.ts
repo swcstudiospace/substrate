@@ -77,5 +77,25 @@ describe("the subject-registry snapshot (XFD-10)", () => {
 		const view = { entries: FABRIC_SUBJECTS, version: FABRIC_SUBJECTS_VERSION, source: "static" as const, status: "degraded" as const, fallback: "stale" as const };
 		expect(natsRow(probed, "2026-12-24T00:00:00.000Z").state).toBe("ok");
 		expect(natsRow(probed, "2026-12-24T00:00:00.000Z", view).state).toBe("degraded");
+		// F-3: unknown (off / not yet probed) with a configured degraded registry also reads degraded; unavailable is unchanged.
+		const off = { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 };
+		expect(natsRow(off, "2026-12-24T00:00:00.000Z", view).state).toBe("degraded");
+		expect(natsRow({ ...probed, probe: "failed" as const }, "2026-12-24T00:00:00.000Z", view).state).toBe("unavailable");
+	});
+
+	test("a malformed snapshot file does not reject NATS-off boot and reads degraded (F-1/F-3)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "registry-"));
+		const path = join(dir, "registry.json");
+		writeFileSync(path, "{not json");
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "off", SUBSTRATE_FABRIC_REGISTRY_FILE: path }), { index: null, greptime: null });
+		try {
+			await substrate.startFabricDataplane(null);
+			expect(substrate.fabricSources().subjectRegistry?.()).toMatchObject({ source: "static", status: "degraded" });
+			const facts = await gatherFabricFacts({ ...substrate.fabricSources(), natsSnapshot: () => null });
+			expect(facts.nats).toMatchObject({ state: "degraded", registry: { source: "static" } });
+		} finally {
+			await substrate.stopFabricDataplane();
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

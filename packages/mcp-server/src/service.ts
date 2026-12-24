@@ -8521,15 +8521,27 @@ export class Substrate {
 		// phase-G1:end
 	}
 
-	/** XFD-10: loads the operator's snapshot and reloads it each minute; a failed or stale one leaves the static registry in force. */
+	/** XFD-10: loads the operator's snapshot and reloads it each minute; a failed or stale one leaves the static registry in force. Never rejects: a malformed snapshot must not take down boot (including NATS-off boot, which previously could not fail here). */
 	private async startSubjectRegistry(): Promise<void> {
 		const path = this.config.fabricDataplane.subjectRegistryFile;
 		if (path === null) return;
+		// Clear the previous timer before swapping caches, so a failed refresh below cannot leave it refreshing a detached cache.
+		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
+		this.subjectRegistryTimer = null;
 		const cache = new SubjectRegistryCache({ load: () => Bun.file(path).json(), ttlMs: SUBJECT_REGISTRY_TTL_MS });
 		this.subjectRegistry = cache;
-		await cache.refresh();
-		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
-		this.subjectRegistryTimer = setInterval(() => void cache.refresh(), SUBJECT_REGISTRY_REFRESH_MS);
+		// SubjectRegistryCache.refresh() is documented never to reject (bad JSON -> unreachable, bad shape -> invalid, both served by the static registry); guard anyway so no registry fault can reject startFabricDataplane.
+		try {
+			await cache.refresh();
+		} catch {
+			// Static registry stays in force via view(); boot continues.
+		}
+		// A stop or a second start during refresh superseded this cache; do not resurrect a timer for it.
+		if (this.subjectRegistry !== cache) return;
+		this.subjectRegistryTimer = setInterval(() => {
+			if (this.subjectRegistry !== cache) return;
+			void cache.refresh().catch(() => {});
+		}, SUBJECT_REGISTRY_REFRESH_MS);
 		this.subjectRegistryTimer.unref?.();
 	}
 
