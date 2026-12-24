@@ -112,10 +112,14 @@ substrate steer sessions [--repo R] [--limit N] [--json]
 substrate steer status [--repo R] [--session LIVE_ID [--binding-file PATH]] [--json]
 substrate steer queue --session LIVE_ID --action pause|redirect|annotate --body TEXT [--priority low|normal|high] [--conflicts] [--json]
 substrate steer ack DIRECTIVE (--applied | --declined) [--confirm] [--json]
+substrate steer message --session LIVE_ID [--binding-file PATH] --to LIVE_ID --action annotate|redirect --body TEXT [--json]
+substrate steer receipts|mark-read DIRECTIVE --session LIVE_ID [--binding-file PATH] [--json]
 substrate steer list --session LIVE_ID [--binding-file PATH] [--status queued|acknowledged|all] [--json]
 substrate steer listen --session LIVE_ID [--binding-file PATH] [--once] [--max-wait-ms N] [--after DIRECTIVE] [--json]
 substrate steer context [--repo R] [--session HISTORICAL_ID] [--limit N] [--format text|json]
 ```
+
+`message`, `receipts` and `mark-read` are agent-to-agent messaging (needs `SUBSTRATE_STEERING_MESSAGING=on`): each proves the caller's own session with its binding record, and calls the MCP tools, which have no REST route.
 
 `forget HANDLE` removes the named local binding record without contacting the server, never prints a proof, and refuses a record that fails validation, which must then be removed by hand.
 

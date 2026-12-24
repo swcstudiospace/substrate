@@ -236,7 +236,7 @@ describe("the grammar", () => {
 	});
 
 	test("every subcommand and the exit codes are in the usage text", () => {
-		for (const word of ["open", "heartbeat", "close", "forget", "--binding-file", "sessions", "status", "queue", "ack", "list", "listen", "context", "--once", "--max-wait-ms", "exit: 0 done, 1 failed, 2 usage, 3 refused"]) {
+		for (const word of ["open", "heartbeat", "close", "forget", "--binding-file", "sessions", "status", "queue", "ack", "message", "receipts", "mark-read", "list", "listen", "context", "--once", "--max-wait-ms", "exit: 0 done, 1 failed, 2 usage, 3 refused"]) {
 			expect(STEER_USAGE).toContain(word);
 		}
 	});
@@ -1611,5 +1611,67 @@ describe("binding selection cannot manufacture authority", () => {
 		expect(defined(r.calls[0]).sessionBinding).toBeUndefined();
 		expect(r.out).toEqual([]);
 		expect(text(r.err)).not.toContain("predates");
+	});
+});
+
+describe("steer message, receipts and mark-read (agent to agent)", () => {
+	const rpc = (body: unknown, isError = false): Response =>
+		json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify(body) }], ...(isError ? { isError: true } : {}) } });
+
+	test("message calls steering_message on /mcp with the sender's binding, which is never printed", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({ ok: true, directive_id: "d-7", to_session_id: OTHER_LIVE_ID });
+		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "rebase first")).toBe(EXIT_DONE);
+		expect(r.calls).toHaveLength(1);
+		expect(r.calls[0]).toMatchObject({ method: "POST", path: "/mcp", authorization: "Bearer token-for-default" });
+		expect(r.calls[0]?.body?.params).toEqual({
+			name: "steering_message",
+			arguments: { to_session_id: OTHER_LIVE_ID, kind: "annotate", body: "rebase first", proposer_session_id: LIVE_ID, proposer_session_binding: PROOF },
+		});
+		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
+		expect(text(r.out) + text(r.err)).not.toContain(PROOF);
+	});
+
+	test("receipts and mark-read prove the caller's session with the argument names each tool takes", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({ ok: true, receipt: { directive_id: "d-7" } });
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
+		expect(await steer(r, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
+		expect(r.calls.map((call) => call.body?.params)).toEqual([
+			{ name: "steering_receipts", arguments: { directive_id: "d-7", proposer_session_id: LIVE_ID, proposer_session_binding: PROOF } },
+			{ name: "steering_mark_read", arguments: { directive_id: "d-7", session_id: LIVE_ID, session_binding: PROOF } },
+		]);
+	});
+
+	test("a refused tool result, sent as an SSE line, is exit 3 with the server's code", async () => {
+		const r = rig();
+		retain(r);
+		const result = { isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: "steering-messaging.not-found" }) }] };
+		r.reply = () => new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`);
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
+		expect(text(r.err)).toContain("steering-messaging.not-found");
+	});
+
+	test("without the session's binding record nothing is sent", async () => {
+		const r = rig();
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_FAILED);
+		expect(r.calls).toHaveLength(0);
+	});
+
+	test("bad arguments are refused before anything is sent", async () => {
+		const r = rig();
+		retain(r);
+		for (const argv of [
+			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "pause", "--body", "x"],
+			["message", "--session", LIVE_ID, "--action", "annotate", "--body", "x"],
+			["message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x".repeat(1_025)],
+			["receipts", "--session", LIVE_ID],
+			["mark-read", "d-7"],
+		]) {
+			expect(await steer(r, ...argv)).toBe(EXIT_USAGE);
+		}
+		expect(r.calls).toHaveLength(0);
 	});
 });
