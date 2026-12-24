@@ -128,16 +128,12 @@ def run_loop(
 def resume(ref: str, log: Log) -> int:
     """File a resume request for a held issue; the loop applies it (it owns held.json)."""
     held = read_held(STATE_DIR, log)
-    issue_id = find_held(held, ref)
-    if issue_id is None:
+    if find_held(held, ref) is None:
         names = ", ".join(sorted(r.get("identifier") or i for i, r in held.items())) or "none"
         print(f"substrate_dispatcher: {ref} is not held (held: {names})", file=sys.stderr)
         return 1
-    # File the request under the stored identifier/id, not the operator's spelling
-    # (Linear identifiers are case-insensitive; find_held already matched loosely).
-    canonical = held[issue_id].get("identifier") or issue_id
     try:
-        request_resume(STATE_DIR, canonical)
+        request_resume(STATE_DIR, ref)
     except (ValueError, OSError) as exc:
         print(f"substrate_dispatcher: resume failed: {exc}", file=sys.stderr)
         return 1
