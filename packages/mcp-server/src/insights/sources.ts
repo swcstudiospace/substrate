@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { Observation } from "../diff-risk.ts";
 import type { Pattern } from "../failure-modes.ts";
 import type { PrecedentRow } from "../gate-precedent.ts";
+import { canonicalMemoryScope } from "../memory-scope.ts";
 import { redact } from "../redact.ts";
 import type { Substrate, EventQueryInput, EventQueryResult } from "../service.ts";
 import type { Forecast } from "../slo-forecast.ts";
@@ -103,14 +104,17 @@ export interface InsightSources {
 	sessionNodeEvents(sessionId: string, since: string): Promise<Loaded<Array<{ ts: string; node: string }>>>;
 	courtCases(scope: string): Promise<Loaded<CourtCaseFacts[]>>;
 	openQuestions(): Promise<Loaded<OpenQuestion[]>>;
-	/** The newest-ranked memory entry matching `query` with its provenance chain, or null when none matches. */
-	memoryTrail(query: string, repo: string | undefined): Promise<Loaded<{ id: string; hops: number; dangling: number } | null>>;
+	/** The newest-ranked memory entry naming `ref` with its provenance chain, or null when none does. */
+	memoryTrail(ref: string, repo: string | undefined): Promise<Loaded<{ id: string; hops: number; dangling: number } | null>>;
 	lessons(): Promise<Loaded<LessonFacts[]>>;
 	skills(): Promise<Loaded<SkillFacts[]>>;
 	skillLends(): Promise<Loaded<LendFacts[]>>;
 }
 
-/** The service surface the adapter needs. */
+/**
+ * The service surface the adapter needs. Every read here either takes the caller's surface and applies its grants inside the
+ * service, or is followed by a grant check in the port that calls it.
+ */
 export type InsightHost = Pick<
 	Substrate,
 	| "scopedRepoRefusal"
@@ -132,7 +136,7 @@ export type InsightHost = Pick<
 	| "searchMemoryPage"
 	| "memoryReplyInGrant"
 	| "memoryProvenance"
-	| "teachablesForSurface"
+	| "insightLessons"
 	| "listSkills"
 	| "skillLendStatus"
 >;
@@ -166,7 +170,11 @@ function fromReply<T>(reply: Reply, schema: z.ZodType<T>): Loaded<T> {
 	return parsed.success ? { ok: true, data: parsed.data } : { ok: false, reason: "unreadable-reply" };
 }
 
-/** Runs one read under {@link SOURCE_TIMEOUT_MS}; a throw or a timeout is a typed absence. */
+/**
+ * Runs one read under {@link SOURCE_TIMEOUT_MS}; a throw or a timeout is a typed absence. The race does not cancel a read already in
+ * flight (the store clients bound their own requests); a run past its deadline starts no further one (see `substrateSources`).
+ * A thrown message is redacted before it becomes a reason.
+ */
 export async function settle<T>(read: () => Promise<Loaded<T>>, timeoutMs: number = SOURCE_TIMEOUT_MS): Promise<Loaded<T>> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<Loaded<T>>((resolve) => {
@@ -181,9 +189,16 @@ export async function settle<T>(read: () => Promise<Loaded<T>>, timeoutMs: numbe
 	}
 }
 
-export function substrateSources(host: InsightHost, caller: InsightCaller & { surface: Surface }): InsightSources {
+/** Whether `text` names the verdict ref `ref` as a whole token: `F-1` is not named by `F-10` or `F-1.2`. */
+export function namesRef(text: string, ref: string): boolean {
+	return new RegExp(`(?<![\\w-])${ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|[./:#]\\w)`).test(text);
+}
+
+/** `deadline` aborts when the run has answered: a port called after that starts no read. */
+export function substrateSources(host: InsightHost, caller: InsightCaller & { surface: Surface }, deadline?: AbortSignal): InsightSources {
 	const { surface } = caller;
 	const who = { surface };
+	const bounded = <T>(read: () => Promise<Loaded<T>>): Promise<Loaded<T>> => (deadline?.aborted === true ? Promise.resolve({ ok: false, reason: "timeout" }) : settle(read));
 	const events = async (query: EventQueryInput): Promise<Loaded<EventQueryResult>> => {
 		const result = await host.queryEvents({ ...query, include_payload: true });
 		if (result.error !== undefined) return { ok: false, reason: "ledger-unavailable" };
@@ -192,36 +207,36 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 	return {
 		repoRefusal: async (repo) => ((await host.scopedRepoRefusal("insight_run", surface, repo, true)) === null ? null : "repo-not-granted"),
 		graphs: (repo, limit) =>
-			settle(async () => {
+			bounded(async () => {
 				const read = await host.insightGraphs(surface, 30, repo === undefined ? limit : 200);
 				if (!read.ok || repo === undefined) return read;
 				return { ok: true, data: read.data.filter((graph) => graph.repo.toLowerCase() === repo.toLowerCase()).slice(0, limit) };
 			}),
 		loopHealth: (graphId) =>
-			settle(async () => {
+			bounded(async () => {
 				const read = fromReply(await host.loopHealthReply(who, { graph_id: graphId }), healthBody);
 				if (!read.ok) return read;
 				const { convergence, totals, spend } = read.data;
 				return { ok: true, data: { convergence, cost_usd: spend.cost_usd, tokens: spend.input_tokens + spend.output_tokens, idle_ms: totals.idle_ms } };
 			}),
 		loopBudget: (graphId) =>
-			settle(async () => {
+			bounded(async () => {
 				const read = fromReply(await host.loopBudgetReply(who, { graph_id: graphId }), budgetBody);
 				if (!read.ok) return read;
 				const states = new Set(read.data.budgets.map((budget) => budget.state));
 				return { ok: true, data: ["exceeded", "warn", "ok"].find((state) => states.has(state)) ?? "none" };
 			}),
-		verdicts: () => settle(() => host.insightVerdicts(surface)),
-		diffRisk: () => settle(() => host.insightDiffRisk(surface)),
-		failures: () => settle(() => host.insightFailures(surface)),
-		precedents: () => settle(() => host.insightPrecedents(surface)),
+		verdicts: () => bounded(() => host.insightVerdicts(surface)),
+		diffRisk: () => bounded(() => host.insightDiffRisk(surface)),
+		failures: () => bounded(() => host.insightFailures(surface)),
+		precedents: () => bounded(() => host.insightPrecedents(surface)),
 		sloBurn: () =>
-			settle(async () => {
+			bounded(async () => {
 				const forecast = await host.sloBurnForecast({ objective: 0.99, windowMs: 30 * 86_400_000 });
 				return forecast.state === "unavailable" ? { ok: false, reason: "clickhouse-unavailable" } : { ok: true, data: forecast };
 			}),
 		handoffs: (graphId) =>
-			settle(async () => {
+			bounded(async () => {
 				if ((await host.scopedGraphRefusal("insight_run", surface, graphId)) !== null) return { ok: false, reason: "repo-not-granted" };
 				const read = await host.recentHandoffsForGraph(graphId);
 				if (!read.ok) return { ok: false, reason: "ledger-unavailable" };
@@ -229,7 +244,7 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ok: true, data, ...(read.cut ? { partial: "window-full" } : {}) };
 			}),
 		handoffAcks: (graphId) =>
-			settle(async () => {
+			bounded(async () => {
 				const read = await events({ graph_id: graphId, kind: "note", order: "desc", limit: 200 });
 				if (!read.ok) return read;
 				const data = read.data.events.flatMap((event) => {
@@ -239,13 +254,13 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ...read, data };
 			}),
 		presence: () =>
-			settle(async () => {
+			bounded(async () => {
 				const read = fromReply(await host.presenceWho(surface, {}), presenceBody);
 				if (!read.ok) return read;
 				return { ok: true, data: read.data.holders.flatMap((holder) => (holder.surface === null ? [] : [{ surface: holder.surface }])) };
 			}),
 		steeringMessages: (limit) =>
-			settle(async () => {
+			bounded(async () => {
 				// The ledger filters no action by text, so the newest notes are read and the queued messages picked out.
 				const read = await events({ kind: "note", order: "desc", limit: 500 });
 				if (!read.ok) return read;
@@ -253,7 +268,7 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ...read, data: data.slice(0, limit) };
 			}),
 		steeringTrail: (directiveId) =>
-			settle(async () => {
+			bounded(async () => {
 				const read = fromReply(await host.steeringReceipts(caller, { directive_id: directiveId }), trailBody);
 				if (!read.ok) return read;
 				const { repo, ...trail } = read.data.receipt;
@@ -261,7 +276,7 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ok: true, data: trail };
 			}),
 		sessionNodeEvents: (sessionId, since) =>
-			settle(async () => {
+			bounded(async () => {
 				const read = await events({ session_id: sessionId, since, order: "asc", limit: 100 });
 				if (!read.ok) return read;
 				const granted = new Map<string, boolean>();
@@ -278,32 +293,39 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ...read, data };
 			}),
 		courtCases: (scope) =>
-			settle(async () => {
+			bounded(async () => {
+				// The court applies only the memory-scope gate, so a scope naming a repository or a graph also needs that repository granted.
+				const named = canonicalMemoryScope(scope) ?? "";
+				const refused =
+					(named.startsWith("repo:") && (await host.scopedRepoRefusal("insight_run", surface, named.slice("repo:".length), true)) !== null) ||
+					(named.startsWith("graph:") && (await host.scopedGraphRefusal("insight_run", surface, named.slice("graph:".length))) !== null);
+				if (refused) return { ok: false, reason: "repo-not-granted" };
 				const read = fromReply(await host.courtCases(surface, { scope }), courtBody);
 				if (!read.ok) return read;
 				return { ok: true, data: read.data.cases.map((found) => ({ case_id: found.case_id, status: found.status, question: found.question, ruling: found.ruling?.outcome ?? null })) };
 			}),
-		openQuestions: () => settle(() => host.insightOpenQuestions(surface)),
-		memoryTrail: (query, repo) =>
-			settle(async () => {
-				const page = await host.searchMemoryPage({ query, limit: 1, ...(repo === undefined ? {} : { repo }) }, surface);
-				const entry = (await host.memoryReplyInGrant(page, surface)).entries[0];
+		openQuestions: () => bounded(() => host.insightOpenQuestions(surface)),
+		memoryTrail: (ref, repo) =>
+			bounded(async () => {
+				// A text search ranks loosely, so only an entry that names the ref is attributed to it.
+				const page = await host.searchMemoryPage({ query: ref, limit: 10, ...(repo === undefined ? {} : { repo }) }, surface);
+				const entry = (await host.memoryReplyInGrant(page, surface)).entries.find((found) => namesRef(`${found.subject ?? ""}\n${found.text}`, ref));
 				if (entry === undefined) return page.degraded ? { ok: false, reason: page.reason ?? "memory-degraded" } : { ok: true, data: null };
+				// `isOperator` is what the transport established for this request or MCP connection; no argument sets it.
 				const trail = await host.memoryProvenance(entry.id, { surface, repo: entry.repo ?? repo, isOperator: caller.isOperator });
 				return { ok: true, data: { id: entry.id, hops: trail.chain.length, dangling: trail.dangling.length } };
 			}),
 		lessons: () =>
-			settle(async () => {
-				const entries = await host.teachablesForSurface(surface);
-				const reply = await host.memoryReplyInGrant({ entries }, surface);
-				return { ok: true, data: reply.entries.map((entry) => ({ subject: entry.subject ?? "", text: entry.text, scope: entry.scope })) };
+			bounded(async () => {
+				const read = await host.insightLessons(surface);
+				return read.ok ? { ok: true, data: read.data.map((entry) => ({ subject: entry.subject ?? "", text: entry.text, scope: entry.scope })) } : read;
 			}),
 		skills: () =>
-			settle(async () => {
+			bounded(async () => {
 				const list = await host.listSkills({ state: "approved" }, caller);
 				return { ok: true, data: list.skills.map((skill) => ({ name: skill.name, proposed_by: skill.proposed_by })), ...(list.truncated ? { partial: "list-truncated" } : {}) };
 			}),
-		skillLends: () => settle(async () => {
+		skillLends: () => bounded(async () => {
 			const read = fromReply(host.skillLendStatus(caller.isOperator), lendBody);
 			return read.ok ? { ok: true, data: read.data.grants } : read;
 		}),

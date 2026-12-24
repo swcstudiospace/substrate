@@ -5360,7 +5360,10 @@ export class Substrate {
 
 	// phase-J6:begin
 	/** The observations of the newest {@link DIFF_RISK_WINDOW} gate runs, as the chain stands. */
-	/** The observations `surface` may count: under repository scope only those of a granted repository (or of none). */
+	/**
+	 * The observations `surface` may count, the one rule `diff_risk` and the insights share: under repository scope those of a
+	 * granted repository, plus those recorded with no repository (`repo: null`), which belong to none and are counted for every caller.
+	 */
 	private async grantedObservations(surface: Surface, observations: readonly Observation[]): Promise<Observation[]> {
 		if (!this.config.repoScope.enforced) return [...observations];
 		const memo = new Map<string, boolean>();
@@ -5554,6 +5557,13 @@ export class Substrate {
 		if (!this.config.gatePrecedent) return { ok: false, reason: "gate-precedent.disabled" };
 		const rows = await this.visiblePrecedents(surface);
 		return rows === null ? { ok: false, reason: "index-not-configured" } : { ok: true, data: rows };
+	}
+
+	/** The caller's own teachables under the grants a memory search applies: each entry's memory-scope read grant, then its repository. */
+	async insightLessons(surface: Surface): Promise<InsightRead<MemoryEntry[]>> {
+		if (this.index === null) return { ok: false, reason: "index-not-configured" };
+		const held = (await this.teachablesForSurface(surface)).filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
+		return { ok: true, data: (await this.memoryReplyInGrant({ entries: held }, surface)).entries };
 	}
 
 	/** The open HTIL questions of graphs `surface` is granted. */

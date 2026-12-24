@@ -14,8 +14,8 @@ afterEach(async () => {
 	for (const close of closers.splice(0)) await close();
 });
 
-async function boot(flag: "on" | "off") {
-	const config = loadConfig({ SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_INSIGHTS: flag });
+async function boot(flag: "on" | "off", env: Record<string, string> = {}) {
+	const config = loadConfig({ SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_INSIGHTS: flag, ...env });
 	const substrate = new Substrate(config, { index: null, greptime: null, steering: { history: null, liveSessions: null } });
 	const http = createHttpServer(substrate, config, createObservability(config, {}));
 	await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
@@ -27,7 +27,7 @@ async function boot(flag: "on" | "off") {
 	const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 	const get = (path: string, accept: string) => fetch(`${base}${path}`, { headers: { authorization: "Bearer tok-omp", accept } });
 	const tools = (await client.listTools()).tools.map((tool) => tool.name).filter((name) => name.startsWith("insight"));
-	return { get, tools, client };
+	return { base, get, tools, client };
 }
 
 describe("SUBSTRATE_INSIGHTS", () => {
@@ -49,5 +49,13 @@ describe("SUBSTRATE_INSIGHTS", () => {
 		expect(await missing.json()).toMatchObject({ ok: true, state: "unavailable" });
 		expect((await get("/insights/skill-roi", "application/json")).status).toBe(403);
 		expect((await get("/insights/nope", "application/json")).status).toBe(404);
+	});
+
+	test("the routes refuse a missing bearer and an ungranted repository", async () => {
+		const { base, get } = await boot("on", { SUBSTRATE_REPO_SCOPES: JSON.stringify({ omp: ["o/granted"] }) });
+		expect((await fetch(`${base}/insights/loop-cost-per-verdict`)).status).toBe(401);
+		const refused = await get("/insights/loop-cost-per-verdict?repo=o/private", "application/json");
+		expect(refused.status).toBe(403);
+		expect(await refused.json()).toMatchObject({ reason: "repo-not-granted" });
 	});
 });

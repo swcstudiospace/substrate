@@ -119,6 +119,7 @@ import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metric
 import { redact } from "./redact.ts";
 import { restDeclaration, toolDeclaration } from "./route-policy.ts";
 // insights:begin
+import { insightIdOf } from "./insights/route.ts";
 import { insightIndexResponse, insightResponse } from "./insights/serve.ts";
 // insights:end
 import { refusalDigest } from "./repo-scope.ts";
@@ -2062,6 +2063,8 @@ export function createHttpServer(
 				sendJson(res, reply.status, reply.body);
 				return;
 			}
+			// A caller with no surface (the anonymous bridge) is answered 401 below with nothing read and no audit row, as the other
+			// surface-only reads here answer it: a row is attributed to a surface.
 			// insights:begin
 			// The crossover insights (docs/insights.md). Off, the routes do not exist. The registry refuses a caller below an insight's authority.
 			if (substrate.config.insights && req.method === "GET" && url.pathname === "/insights") {
@@ -2070,8 +2073,9 @@ export function createHttpServer(
 				send(res, reply.status, reply.body, reply.contentType);
 				return;
 			}
-			if (substrate.config.insights && req.method === "GET" && url.pathname.startsWith("/insights/")) {
-				const id = url.pathname.slice("/insights/".length);
+			// Only a slug is an id: an empty, nested or percent-encoded tail is no route, so it never reaches the audit or the registry.
+			const id = insightIdOf(url.pathname);
+			if (substrate.config.insights && req.method === "GET" && id !== null) {
 				if (surface !== null && !(await auditedRest(res, observability, surface, "insight_run", { id }))) return;
 				const reply = await insightResponse(substrate, caller, id, url.searchParams, req.headers.accept ?? "");
 				send(res, reply.status, reply.body, reply.contentType);

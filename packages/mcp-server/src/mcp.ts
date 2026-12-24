@@ -5691,6 +5691,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 	);
 
+	// The admission, audit and metric tables name both tools whatever the flag says: an unregistered tool reaches no handler.
 	// insights:begin
 	// Two tools for every insight (docs/insights.md): the catalogue and one runner, never a tool per insight. Off: neither is registered.
 	if (substrate.config.insights) {

@@ -31,6 +31,7 @@
  */
 import { ADMISSION_CLASSES, type AdmissionClass, type AdmissionDecision } from "@substrate/observability";
 import { CACHE_PREFIX, type ScriptOutcome } from "./cache.ts";
+import { INSIGHT_ROUTE, routeKey } from "./insights/route.ts";
 import type { Surface } from "./types.ts";
 
 export type AdmissionMode = "off" | "shadow" | "enforce";
@@ -224,6 +225,7 @@ export const ROUTE_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	"/events/dead-letters": "read",
 	"/events/dead-letters/replay": "write",
 	"/repo-scope/status": "read",
+	// The templated `/insights/<id>` is classed in `routeClass`, since this table is exact paths.
 	// insights:begin
 	"/insights": "read",
 	// insights:end
@@ -585,6 +587,7 @@ export function routeClass(method: string, pathname: string): AdmissionClass | n
 	if (method === "GET" && pathname === LONG_POLL_ROUTE) return null;
 	if (pathname === MCP_ROUTE) return null;
 	if (method === "POST" && pathname === "/steering/sessions") return "write";
+	if (routeKey(pathname) === INSIGHT_ROUTE) return "read";
 	return (Object.hasOwn(ROUTE_CLASSES, pathname) ? ROUTE_CLASSES[pathname] : undefined) ?? DEFAULT_CLASS;
 }
 

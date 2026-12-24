@@ -12,7 +12,7 @@ Crossover reports that join data Substrate already holds. Off unless `SUBSTRATE_
 
 ## Answers
 
-`state` is `ok`, `partial` (a source was missing or cut; `reason` names it) or `unavailable` (a source the rows are built from is missing). A missing plane is never an error. Rows are bounded (default 20, at most 50), text is redacted, each source read has a 5 s deadline and each run 15 s.
+`state` is `ok`, `partial` (a source was missing or cut; `reason` names it) or `unavailable` (a source the rows are built from is missing). A missing plane is never an error. Rows are bounded (default 20, at most 50; an insight that reads one ledger per loop, message or finding folds at most 15 and lesson comparison 200, answering `partial` when that cut what was asked for), text is redacted, each source read has a 5 s deadline and each run 15 s.
 
 A caller with no surface is refused (`unauthenticated`). An insight with an operator-only source refuses a non-operator (`operator-required`). Sources are read through the same service methods as the matching tools, so repository and memory-scope grants apply; a named `repo` that is not granted is refused (`repo-not-granted`).
 

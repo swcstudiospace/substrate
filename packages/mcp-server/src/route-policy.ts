@@ -12,6 +12,8 @@
  * `/insights/<id>`, which shares one declaration; `/steering/` is not declared at all.
  */
 
+import { routeKey } from "./insights/route.ts";
+
 export type Declaration = { kind: "repo-gated"; by: string } | { kind: "global"; reason: string };
 
 const GATED = (by: string): Declaration => ({ kind: "repo-gated", by });
@@ -277,7 +279,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 /** The declaration for a REST path, or undefined when the path is not declared (refused to a scoped caller). */
 export function restDeclaration(path: string): Declaration | undefined {
 	// The one templated route: every insight shares the `/insights/:id` declaration.
-	const key = path.startsWith("/insights/") ? "/insights/:id" : path;
+	const key = routeKey(path);
 	return Object.hasOwn(REST_ROUTE_POLICY, key) ? REST_ROUTE_POLICY[key] : undefined;
 }
 

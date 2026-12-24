@@ -52,14 +52,14 @@ export type InsightAnswer =
 
 export interface InsightRunDeps {
 	caller: InsightCaller;
-	/** Builds the ports for an authenticated caller; never called for a refused one. */
-	sources: (caller: InsightCaller & { surface: Surface }) => InsightSources;
+	/** Builds the ports for an authenticated caller; never called for a refused one. `deadline` aborts when the run times out. */
+	sources: (caller: InsightCaller & { surface: Surface }, deadline: AbortSignal) => InsightSources;
 	now?: number;
 	timeoutMs?: number;
 	insights?: readonly Insight[];
 }
 
-/** Redacts and caps every text cell. */
+/** Redacts and caps every text cell. Redaction runs first: cutting first could leave a secret's prefix that no pattern matches. */
 function cleanRow(row: Row): Row {
 	return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === "string" ? redact(value).slice(0, CELL_MAX) : value]));
 }
@@ -76,14 +76,18 @@ export async function runInsight(id: string, rawArgs: unknown, deps: InsightRunD
 	}
 	const args = argsSchema.safeParse(rawArgs ?? {});
 	if (!args.success) return { ok: false, status: 400, reason: "invalid-args", problem: args.error.issues.map((issue) => `${issue.path.join(".") || "args"}: ${issue.message}`).join("; ") };
-	const sources = deps.sources({ surface, isOperator });
+	const deadline = new AbortController();
+	const sources = deps.sources({ surface, isOperator }, deadline.signal);
 	if (args.data.repo !== undefined && (await sources.repoRefusal(args.data.repo)) !== null) {
 		return { ok: false, status: 403, reason: "repo-not-granted", problem: "that repository is not granted to this surface" };
 	}
 	const failed = (reason: string): InsightOutput => ({ state: "unavailable", reason, columns: [], rows: [], summary: "The insight did not finish." });
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<InsightOutput>((resolve) => {
-		timer = setTimeout(() => resolve(failed("timeout")), deps.timeoutMs ?? INSIGHT_TIMEOUT_MS);
+		timer = setTimeout(() => {
+			deadline.abort();
+			resolve(failed("timeout"));
+		}, deps.timeoutMs ?? INSIGHT_TIMEOUT_MS);
 	});
 	let output: InsightOutput;
 	try {

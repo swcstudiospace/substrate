@@ -30,6 +30,14 @@ describe("substrate insights", () => {
 		expect(run.out).not.toContain("\u001b");
 	});
 
+	test("no bidirectional override reaches the terminal, as a table or as JSON", async () => {
+		const body = { ok: true, title: "Cost", state: "ok", columns: ["graph_id"], rows: [{ graph_id: "g\u202e1\u009b" }], summary: "1 loop", truncated: false };
+		const table = await invoke(["loop-cost"], Response.json(body));
+		const json = await invoke(["loop-cost", "--json"], Response.json(body));
+		for (const out of [table.out, json.out]) expect(out).not.toMatch(/[\u202e\u009b]/);
+		expect(JSON.parse(json.out)).toEqual(body);
+	});
+
 	test("says the server has insights off on a bare 404", async () => {
 		const run = await invoke([], Response.json({ error: "not found" }, { status: 404 }));
 		expect(run.code).toBe(1);

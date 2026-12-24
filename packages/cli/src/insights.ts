@@ -20,8 +20,11 @@ const fieldsList = (value: unknown): Fields[] | null => (Array.isArray(value) &&
 
 const ARGS: Readonly<Record<string, string>> = { repo: "repo", limit: "limit", scope: "scope", ref: "ref", "graph-id": "graph_id", "pr-url": "pr_url" };
 
-/** Server text is data: control characters never reach the terminal. */
-const plain = (value: unknown): string => String(value).replace(/\p{Cc}+/gu, " ");
+/** Server text is data: no control or format character (escape sequences, bidirectional overrides) reaches the terminal. */
+const plain = (value: unknown): string => String(value).replace(/[\p{Cc}\p{Cf}]+/gu, " ");
+
+/** `JSON.stringify` escapes C0 controls only; the rest are escaped the same way, so the JSON keeps its values. */
+const escaped = (json: string): string => json.replace(/[\u007f-\u009f\p{Cf}]/gu, (found) => Array.from({ length: found.length }, (_, i) => `\\u${found.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
 
 function renderTable(columns: readonly string[], rows: ReadonlyArray<Record<string, unknown>>): string {
 	const cells = [columns.map(plain), ...rows.map((row) => columns.map((column) => plain(row[column] ?? "-").slice(0, 60)))];
@@ -65,7 +68,7 @@ export async function runInsights(argv: string[], deps: InsightsDeps): Promise<n
 		return 1;
 	}
 	if (args["json"] === true) {
-		deps.out(`${JSON.stringify(body, null, 2)}\n`);
+		deps.out(`${escaped(JSON.stringify(body, null, 2))}\n`);
 		return 0;
 	}
 	if (id === undefined) {

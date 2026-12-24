@@ -8,6 +8,8 @@ import type { Insight, InsightArgs, InsightContext, Row } from "./types.ts";
 
 /** The most loops one insight folds; each is a bounded ledger read of its own. */
 const GRAPH_CAP = 15;
+/** The most lessons compared with one another. */
+const LESSON_CAP = 200;
 /** The wording overlap at which two questions, or a question and a failure, count as the same matter. */
 const SIMILAR = 0.4;
 
@@ -17,8 +19,18 @@ const seconds = (from: string, to: string): number | null => {
 	return Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 1000) : null;
 };
 
+/** How many to ask a source for, so that {@link capped} can tell whether {@link GRAPH_CAP} cut anything. */
+const wanted = (limit: number): number => Math.min(limit, GRAPH_CAP + 1);
+
+/** The first `limit` items, at most {@link GRAPH_CAP}; a cap below what the caller asked for is recorded as a gap. */
+function capped<T>(reads: Reads, source: string, items: readonly T[], limit: number): T[] {
+	if (limit > GRAPH_CAP && items.length > GRAPH_CAP) reads.gap(source, `capped-at-${GRAPH_CAP}`);
+	return items.slice(0, Math.min(limit, GRAPH_CAP));
+}
+
 async function graphsFor(ctx: InsightContext, args: InsightArgs, reads: Reads): Promise<GraphRef[] | null> {
-	return reads.take("graphs", await ctx.sources.graphs(args.repo, Math.min(args.limit, GRAPH_CAP)));
+	const graphs = reads.take("graphs", await ctx.sources.graphs(args.repo, wanted(args.limit)));
+	return graphs === null ? null : capped(reads, "graphs", graphs, args.limit);
 }
 
 const loopCostPerVerdict: Insight = {
@@ -181,8 +193,9 @@ const steeringEffectiveness: Insight = {
 	async run(ctx, args) {
 		const columns = ["directive_id", "to_surface", "to_session", "queued_at", "outcome", "delivery_s", "node_events_after", "nodes_after", "first_event_after_s"];
 		const reads = new Reads();
-		const ids = reads.take("steering-messages", await ctx.sources.steeringMessages(Math.min(args.limit, GRAPH_CAP)));
-		if (ids === null) return reads.unavailable(columns);
+		const queued = reads.take("steering-messages", await ctx.sources.steeringMessages(wanted(args.limit)));
+		if (queued === null) return reads.unavailable(columns);
+		const ids = capped(reads, "steering-messages", queued, args.limit);
 		const trails = await mapBounded(ids, async (id) => ({ id, trail: await ctx.sources.steeringTrail(id) }));
 		const rows: Row[] = [];
 		for (const { id, trail: loaded } of trails) {
@@ -256,6 +269,8 @@ const htilBacklogStall: Insight = {
 			if (group === undefined) byGraph.set(question.graph_id, [question]);
 			else group.push(question);
 		}
+		// The longest waiting loops are kept when there are more than one run folds.
+		if (byGraph.size > GRAPH_CAP) reads.gap("loop-health", `oldest-${GRAPH_CAP}-of-${byGraph.size}-loops`);
 		const oldest = [...byGraph]
 			.map(([graphId, open]) => ({ graphId, open, asked: open.map((question) => question.asked_at).sort()[0] ?? "" }))
 			.sort((a, b) => a.asked.localeCompare(b.asked))
@@ -292,13 +307,13 @@ const verdictExplainTrail: Insight = {
 			(args.ref === undefined || node.ref === args.ref || node.targets.includes(args.ref)) &&
 			(args.graph_id === undefined || node.graph_id === args.graph_id) &&
 			(args.pr_url === undefined || node.pr_url === args.pr_url);
-		// With nothing named, the findings still to be settled.
+		// With nothing named, the findings still to be settled; a named finding, loop or PR is explained whatever its status.
 		const unscoped = args.ref === undefined && args.graph_id === undefined && args.pr_url === undefined;
 		const picked = new Set(nodes.filter(named).flatMap((node) => (node.node_kind === "finding" ? [node.ref] : node.targets)));
-		const findings = nodes
+		const matched = nodes
 			.filter((node) => node.node_kind === "finding" && picked.has(node.ref) && (!unscoped || node.status === "open" || node.status === "reopened"))
-			.sort((a, b) => b.at.localeCompare(a.at))
-			.slice(0, Math.min(args.limit, GRAPH_CAP));
+			.sort((a, b) => b.at.localeCompare(a.at));
+		const findings = capped(reads, "findings", matched, args.limit);
 		const rows: Row[] = await mapBounded(findings, async (finding) => {
 			const answers = nodes.filter((node) => node.targets.includes(finding.ref));
 			const memory = reads.take("memory", await ctx.sources.memoryTrail(finding.ref, args.repo));
@@ -332,7 +347,8 @@ const lessonSkillCandidates: Insight = {
 		if (lessons === null) return reads.unavailable(columns);
 		const skills = reads.take("skills", await ctx.sources.skills());
 		const named = skills?.map((skill) => ({ name: skill.name, words: contentWords(skill.name) }));
-		const worded = lessons.slice(0, 200).map((lesson) => {
+		if (lessons.length > LESSON_CAP) reads.gap("lessons", `first-${LESSON_CAP}-of-${lessons.length}`);
+		const worded = lessons.slice(0, LESSON_CAP).map((lesson) => {
 			const topic = lesson.subject.slice(lesson.subject.indexOf(":") + 1);
 			return { lesson, topic: contentWords(topic), words: contentWords(`${topic} ${lesson.text}`) };
 		});
@@ -371,10 +387,11 @@ const skillRoi: Insight = {
 			for (const target of node.targets) verdictOn.set(target, node.outcome);
 		}
 		const rows: Row[] = skills.map((skill) => {
-			const granted = lends?.filter((lend) => (lend.skill === skill.name || lend.skill === "*") && (skill.proposed_by === null || lend.owner === skill.proposed_by)) ?? [];
+			// `*` lends all of one owner's skills, so it cannot count for a skill with no recorded owner.
+			const granted = lends?.filter((lend) => (skill.proposed_by === null ? lend.skill === skill.name : lend.owner === skill.proposed_by && (lend.skill === skill.name || lend.skill === "*"))) ?? [];
 			const borrowers = [...new Set(granted.map((lend) => lend.borrower))].sort();
-			// A borrower's fix counts for the skill only once the skill was lent to it.
-			const fixes = nodes?.filter((node) => node.node_kind === "fix" && granted.some((lend) => lend.borrower === node.by && node.at >= lend.granted_at)) ?? [];
+			// A borrower's fix counts for the skill only once the skill was lent to it. Instants are compared: a seeded grant may carry an offset.
+			const fixes = nodes?.filter((node) => node.node_kind === "fix" && granted.some((lend) => lend.borrower === node.by && Date.parse(node.at) >= Date.parse(lend.granted_at))) ?? [];
 			const judged = fixes.flatMap((fix) => fix.targets.map((target) => verdictOn.get(target)));
 			const verified = judged.filter((outcome) => outcome === "resolved").length;
 			const reopened = judged.filter((outcome) => outcome === "unresolved").length;

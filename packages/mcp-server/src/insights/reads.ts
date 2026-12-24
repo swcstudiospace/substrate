@@ -10,8 +10,13 @@ export class Reads {
 			this.gaps.set(source, loaded.reason);
 			return null;
 		}
-		if (loaded.partial !== undefined) this.gaps.set(source, loaded.partial);
+		if (loaded.partial !== undefined) this.gap(source, loaded.partial);
 		return loaded.data;
+	}
+
+	/** Records that `source` was used only in part. */
+	gap(source: string, why: string): void {
+		this.gaps.set(source, why);
 	}
 
 	private reason(): string {
