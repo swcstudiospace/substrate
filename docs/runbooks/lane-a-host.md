@@ -108,6 +108,7 @@ Logs report presence only (`lease persisted …: yes`, `heartbeat ok/refused`) �
 3. Boot runs `resumeInterrupted()` once: per interrupted task (`turn_in_flight`, still claimed, not finished) — re-establish the model route, heartbeat-or-reclaim the persisted lease, then send exactly one continuation keyed `<gid>:<nid>:resume:<n>`.
 4. A task whose route and heartbeat both fail is marked failed on its own; the others still resume. Stale approvals move to `stale_approvals`.
 5. A second boot without new work sends zero new prompts (no replay).
+6. A turn still in flight after 3 resumes is **held**, not sent again: the lease is released, the record keeps the reason in `phase_history` and `last_error` (`held: …`), and `GET /tasks/<gid>/<nid>` reports exit code 1. To continue it, `POST /tasks/<gid>/<nid>/resume` (bearer and `content-type: application/json` as for other POSTs): it re-claims the node and sends one continuation with a fresh allowance. To abandon it, `kill` it.
 
 ## Restarts
 
@@ -157,6 +158,8 @@ Approvals-channel checklist (names only — values never enter the repo):
 | Tracker proxy | Seeded notion/linear entries point at the loopback tracker proxy; inert off `tracker_route vm_mcp`; the VM never gets a tracker key |
 | Host git/gh | `git -C <worktree> push origin substrate/<gid>`, `gh pr create --repo/--head/--base` fixed by the graph, commit identity fixed; guest supplies title/body/message text within limits only; `.substrate-*` excluded from every add; scratch guard before any network call |
 | Host sync | `NOTION_API_KEY`/`LINEAR_API_KEY` read in the host process only; sync writes PR URL / PR # / PR State / Repo / Branch and the Linear PR link — no workflow state, no Notion Status, never Done (Done comes only from `graph_complete` through the DoD gate) |
+
+The proxy answers only the keyed path `/mcp/<key>` that the VM is seeded with, under a loopback `Host` header. The key persists 0600 as `<storage>/substrate-proxy-key`, so restored sessions keep working across restarts. A session opened before the key existed holds the bare `/mcp` URL and cannot reach substrate MCP after the upgrade: drain running tasks first.
 
 The VM reaches substrate MCP only on the `a:loopback` route, through the host proxy at `127.0.0.1:7413`, which adds the host bearer. On `a:anthropic_key` and `a:hostfn_proxy` the VM's substrate entry is not usable, because the VM holds no bearer. That loss is accepted (Phase 32 owner decision).
 

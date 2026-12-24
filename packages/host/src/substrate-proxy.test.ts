@@ -4,11 +4,15 @@
  * fixture; the assertions check header presence and the `Bearer ` scheme only.
  */
 import { describe, expect, test } from "bun:test";
-import { createServer, type Server } from "node:http";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createSubstrateProxy } from "./substrate-proxy.ts";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSubstrateProxy, loadProxyKey } from "./substrate-proxy.ts";
 
 const FIXTURE_BEARER = "fixture-host-bearer";
+const FIXTURE_KEY = "fixture-proxy-key";
 
 function listen(server: Server): Promise<number> {
 	const { promise, resolve } = Promise.withResolvers<number>();
@@ -49,6 +53,7 @@ async function withProxy(upstreamPort: number, run: (port: number) => Promise<vo
 	const proxy = createSubstrateProxy({
 		upstream: `http://127.0.0.1:${upstreamPort}/mcp`,
 		bearer: FIXTURE_BEARER,
+		key: FIXTURE_KEY,
 		log: () => {},
 	});
 	const port = await listen(proxy);
@@ -63,7 +68,7 @@ describe("substrate proxy", () => {
 	test("attaches the host bearer and drops any VM-supplied Authorization", async () => {
 		await withUpstream(async (upstreamPort, seen) => {
 			await withProxy(upstreamPort, async (port) => {
-				const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+				const res = await fetch(`http://127.0.0.1:${port}/mcp/${FIXTURE_KEY}`, {
 					method: "POST",
 					headers: { "content-type": "application/json", authorization: "Bearer vm-supplied" },
 					body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
@@ -80,14 +85,37 @@ describe("substrate proxy", () => {
 		});
 	});
 
-	test("refuses any path other than /mcp without contacting the upstream", async () => {
+	test("refuses a missing or wrong key, any other path and a foreign Host without contacting the upstream", async () => {
 		await withUpstream(async (upstreamPort, seen) => {
 			await withProxy(upstreamPort, async (port) => {
-				const res = await fetch(`http://127.0.0.1:${port}/admin`, { method: "POST", body: "{}" });
-				expect(res.status).toBe(404);
+				for (const path of ["/admin", "/mcp", "/mcp/wrong-key", `/mcp/${FIXTURE_KEY}/x`]) {
+					const res = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", body: "{}" });
+					expect([path, res.status]).toEqual([path, 404]);
+				}
+				const { promise, resolve } = Promise.withResolvers<number>();
+				request(
+					{ host: "127.0.0.1", port, path: `/mcp/${FIXTURE_KEY}`, method: "POST", headers: { host: `other.example:${port}` } },
+					(res) => {
+						res.resume();
+						resolve(res.statusCode ?? 0);
+					},
+				).end("{}");
+				expect(await promise).toBe(421);
 			});
 			expect(seen).toHaveLength(0);
 		});
+	});
+
+	test("the path key is stable across restarts and readable by its owner only", () => {
+		const dir = mkdtempSync(join(tmpdir(), "proxy-key-"));
+		try {
+			const path = join(dir, "proxy-key");
+			const key = loadProxyKey(path);
+			expect(loadProxyKey(path)).toBe(key);
+			expect(statSync(path).mode & 0o777).toBe(0o600);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("answers 502 when the upstream is unreachable", async () => {
@@ -95,7 +123,7 @@ describe("substrate proxy", () => {
 		const deadPort = await listen(deadUpstream);
 		await close(deadUpstream);
 		await withProxy(deadPort, async (port) => {
-			const res = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", body: "{}" });
+			const res = await fetch(`http://127.0.0.1:${port}/mcp/${FIXTURE_KEY}`, { method: "POST", body: "{}" });
 			expect(res.status).toBe(502);
 		});
 	});

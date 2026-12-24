@@ -15,7 +15,7 @@ import pytest
 
 from substrate_dispatcher.dispatch import make_launch_fn
 from substrate_dispatcher.host import HostClient, HostRefused, RemoteTask
-from substrate_dispatcher.sessions import PENDING_GRACE_S, SessionRegistry, landed_claim
+from substrate_dispatcher.sessions import HELD_PROBE_INTERVAL_S, PENDING_GRACE_S, SessionRegistry, landed_claim
 from test_dispatch import FOUND, GID, EventMcp, FakeLinear, FakeMcp, RecordingLaunch, cand, env_file, run_tick  # noqa: F401 — env_file is a fixture
 
 
@@ -219,7 +219,7 @@ def test_an_unreachable_host_keeps_the_record_and_retries_on_a_later_tick(tmp_pa
     assert isinstance(second.get("i-1").proc, RemoteTask)
 
 
-def test_an_unreachable_host_drops_the_record_after_sixty_failed_attempts(tmp_path, env_file):
+def test_an_unreachable_host_holds_the_record_after_sixty_failed_attempts_and_resumes_it(tmp_path, env_file):
     state, world, lines = tmp_path / "state", HostWorld(), []
     linear = FakeLinear([cand(identifier="SWC-9", surface="claude-code")])
     launch_vm(registry_for(state, world, lines), world, linear, ReapMcp(default=dict(FOUND)), env_file, lines)
@@ -228,13 +228,21 @@ def test_an_unreachable_host_drops_the_record_after_sixty_failed_attempts(tmp_pa
     second = registry_for(state, world, lines)
     before = len(lines)
     for _ in range(59):
-        second.readopt()
-    assert second.active_issue_ids() == {"i-1"}
-    second.readopt()
-    assert second.active_issue_ids() == set()
+        second.readopt(now=1000.0)
+    assert second.capacity_left() == 1
+    second.readopt(now=1000.0)
     named = lines[before:]
     assert len(named) == 1 and GID in named[0]
-    assert registry_for(state, world, lines).active_issue_ids() == set()
+    # Held: still out of dispatch, across a restart, without holding a slot.
+    assert second.active_issue_ids() == {"i-1"} and second.capacity_left() == 2
+    restarted = registry_for(state, world, lines)
+    assert restarted.active_issue_ids() == {"i-1"} and restarted.capacity_left() == 2
+
+    world.down = False
+    second.readopt(now=1000.0 + HELD_PROBE_INTERVAL_S - 1.0)
+    assert second.get("i-1") is None  # not probed again yet
+    second.readopt(now=1000.0 + HELD_PROBE_INTERVAL_S)
+    assert isinstance(second.get("i-1").proc, RemoteTask) and second.capacity_left() == 1
 
 
 def test_readoption_never_exceeds_max_sessions_and_the_rest_stay_recorded(tmp_path, env_file):

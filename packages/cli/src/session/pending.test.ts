@@ -331,7 +331,7 @@ describe("replayPending", () => {
 		expect(listPending(dir).items).toEqual([]);
 	});
 
-	test("a server that keeps reporting pending deletes is sent the commit a bounded number of times, then the record is dropped with a named warning", async () => {
+	test("a server that keeps reporting pending deletes is sent the commit a bounded number of times, then the record is held until it is resumed", async () => {
 		const fake = server();
 		fake.checkpoints.set(ckptId(1), { ...checkpointItem(1).record, session_id: SESSION, event_id: "evt_seed" });
 		fake.planePendingReplies = 1_000;
@@ -348,13 +348,19 @@ describe("replayPending", () => {
 		expect(last.warnings).toHaveLength(1);
 		expect(last.warnings[0]).toContain("plane-pending-exhausted");
 		expect(last.warnings[0]).toContain(rbId(1));
-		expect(last).toMatchObject({ remaining: 0, plane_pending: [], failed: [] });
-		expect(listPending(dir).items).toEqual([]);
-		// One first delivery and MAX_PLANE_RETRIES sends again, then nothing more.
+		expect(last).toMatchObject({ remaining: 1, plane_pending: [], failed: [], held: [{ id: rbId(1) }] });
+		expect(listPending(dir).items).toHaveLength(1);
+		// One first delivery and MAX_PLANE_RETRIES sends again, then nothing more from a normal sync.
 		expect(fake.calls.filter((call) => call.startsWith(`commit:${rbId(1)}`))).toHaveLength(MAX_PLANE_RETRIES + 1);
 		const before = fake.calls.length;
-		await replayPending({ dir, clientFor: () => fake });
+		const idle = await replayPending({ dir, clientFor: () => fake });
+		expect(idle).toMatchObject({ remaining: 1, warnings: [], held: [{ id: rbId(1) }] });
 		expect(fake.calls.length).toBe(before);
+
+		fake.planePendingReplies = 0;
+		const resumed = await replayPending({ dir, resumeHeld: true, clientFor: () => fake });
+		expect(resumed).toMatchObject({ remaining: 0, held: [], failed: [], delivered: [{ id: rbId(1) }] });
+		expect(listPending(dir).items).toEqual([]);
 	});
 
 	test("a server that cannot be reached leaves a plane-pending record in place with its retry count", async () => {

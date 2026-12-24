@@ -201,6 +201,26 @@ describe("shared emit outcomes", () => {
 		}
 	});
 
+	test("offsets stay byte offsets: multibyte lines are not cut on the next pass", async () => {
+		const fixture = sessionLogFixture({ type: "tool_completed", tool_name: "héllo — ✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓", outcome: "success" });
+		const original = globalThis.fetch;
+		globalThis.fetch = (async () => new Response("{}", { status: 202 })) as unknown as typeof fetch;
+		try {
+			const offsets: Record<string, number> = {};
+			expect((await pass(offsets, true)).emitted).toBe(1);
+			// A second line plus a partial one, both after multibyte content.
+			const next = `${JSON.stringify({ type: "tool_completed", tool_name: "ünï", outcome: "success" })}\n`;
+			writeFileSync(fixture.logPath, `${next}{"type":"tool_`, { flag: "a" });
+			const second = await pass(offsets, true);
+
+			expect(second).toEqual({ read: 1, emitted: 1 });
+			expect(offsets[fixture.logPath]).toBe(Buffer.byteLength(fixture.line) + Buffer.byteLength(next));
+		} finally {
+			globalThis.fetch = original;
+			restoreEnv();
+		}
+	});
+
 	test("counters accumulate across passes in one state file", async () => {
 		const fixture = sessionLogFixture({ type: "turn_started", turn_number: 0, model_id: "grok-4.5" });
 		const capture = captureStderr();

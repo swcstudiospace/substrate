@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Client, createClient } from "@rivet-dev/agentos/client";
 import { createApiServer } from "./api.ts";
-import { startSubstrateProxy } from "./substrate-proxy.ts";
+import { loadProxyKey, startSubstrateProxy, substrateProxyUrl } from "./substrate-proxy.ts";
 import { startTrackerProxy } from "./mcp-proxy.ts";
 import { formatRoute, type MountRoute, parseMountRoute, parseRoute, parseTestsRoute, type Route, type TestsRoute, trackerRoute } from "./options.ts";
 import { defaultSandboxStatePath, destroySandbox, listSandboxes, runEgressCleanup, setEgressWarnSink } from "./sandbox-provider.ts";
@@ -142,8 +142,12 @@ log(`[substrate-host] sync: notion ${notionSync ? "on" : "off"}, linear ${linear
 let client: Client<typeof registry> | null = null;
 let engineReady = false;
 
+// The VM's substrate URL carries a key, so other local processes cannot use the bearer proxy.
+const proxyKey = loadProxyKey(join(storageDir, "substrate-proxy-key"));
+
 const service = new TaskService({
 	substrate,
+	substrateMcpUrl: substrateProxyUrl(proxyKey),
 	vmFor: (graphId) => {
 		if (!client) throw new Error("rivet client not started");
 		return client.vm.getOrCreate([graphId]) as unknown as VmHandle; // the actor handle carries every action; VmHandle names the slice TaskService drives
@@ -253,7 +257,7 @@ const trackerProxy: Server | null = trackerRoute(route) === "vm_mcp" ? startTrac
 // Phase 32: the VM's substrate entry points at this loopback proxy, which attaches the host's job
 // bearer (SUBSTRATE_TOKEN_SUBSTRATE, else the SubstrateClient order). The VM never holds the bearer.
 const substrateProxy: Server | null = substrate.bearer
-	? startSubstrateProxy({ upstream: `${mcpBase}/mcp`, bearer: substrate.bearer, log })
+	? startSubstrateProxy({ upstream: `${mcpBase}/mcp`, bearer: substrate.bearer, key: proxyKey, log })
 	: null;
 if (!substrateProxy) log("[substrate-host] substrate mcp proxy off (no host bearer; substrate calls refused)");
 
