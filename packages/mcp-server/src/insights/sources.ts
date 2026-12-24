@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 import type { Observation } from "../diff-risk.ts";
-import { FLAGS, registeredNames } from "../flag-registry.ts";
+import { FLAGS, unregisteredSettings } from "../flag-registry.ts";
 import type { Pattern } from "../failure-modes.ts";
 import type { PrecedentRow } from "../gate-precedent.ts";
 import { canonicalMemoryScope } from "../memory-scope.ts";
@@ -552,11 +552,8 @@ function sectionSizes(text: string): BriefComposition["sections"] {
 
 /** The registry rows, and the `SUBSTRATE_` variables set without one. Only presence is read from the environment. */
 function flagFacts(env: Readonly<Record<string, string | undefined>>): FlagFacts[] {
-	const known = registeredNames();
 	const rows: FlagFacts[] = FLAGS.map((flag) => ({ name: flag.name, plane: flag.plane, default: flag.default, read_by: flag.readBy, set: env[flag.name] !== undefined, policy: flag.policy !== undefined, registered: true }));
-	for (const name of Object.keys(env)) {
-		if (name.startsWith("SUBSTRATE_") && !known.has(name)) rows.push({ name, plane: "unknown", default: "unknown", read_by: "unknown", set: true, policy: false, registered: false });
-	}
+	for (const name of unregisteredSettings(env)) rows.push({ name, plane: "unknown", default: "unknown", read_by: "unknown", set: true, policy: false, registered: false });
 	return rows;
 }
 

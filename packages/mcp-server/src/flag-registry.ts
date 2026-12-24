@@ -1660,6 +1660,12 @@ export function registeredNames(): ReadonlySet<string> {
 	return names;
 }
 
+/** `SUBSTRATE_` variables set in `env` with neither a row nor an exemption: configuration drift. Names only, never values. */
+export function unregisteredSettings(env: Readonly<Record<string, string | undefined>>): string[] {
+	const known = registeredNames();
+	return Object.keys(env).filter((name) => name.startsWith("SUBSTRATE_") && !known.has(name) && !REGISTRY_EXEMPT.some((entry) => entry.name === name));
+}
+
 /** A registry row by exact name; `Object.hasOwn`-style lookup through a Map, never `in`. */
 export function flagByName(name: string): FlagSpec | undefined {
 	return FLAG_INDEX.get(name);
