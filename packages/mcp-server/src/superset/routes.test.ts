@@ -207,6 +207,23 @@ describe("denials (XFD-84)", () => {
 		expect(observability.audit.recent().some((record) => record.tool === "superset_view" && (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
 	});
 
+	test("a failed summary append restores its suppressed count instead of dropping it", async () => {
+		let at = Date.now();
+		const { url, observability } = await start({ ...twin().env, SUBSTRATE_ALLOW_ANONYMOUS: "1" }, () => at);
+		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
+		await until(() => observability.audit.recent().length >= 30);
+		const original = observability.audit.append.bind(observability.audit);
+		observability.audit.append = (async () => ({ written: false })) as unknown as typeof observability.audit.append;
+		at += 60_000;
+		await fetch(`${url}/superset/view?dashboard=ledger`);
+		await Bun.sleep(50);
+		observability.audit.append = original;
+		at += 60_000;
+		await fetch(`${url}/superset/view?dashboard=ledger`);
+		await until(() => observability.audit.recent().some((record) => (record.args as { suppressed?: number } | undefined)?.suppressed === 5));
+		expect(observability.audit.recent().some((record) => (record.args as { suppressed?: number } | undefined)?.suppressed === 5)).toBe(true);
+	});
+
 	test("a hung audit append does not delay the 401", async () => {
 		const { url, observability } = await start(twin().env);
 		const original = observability.audit.append.bind(observability.audit);

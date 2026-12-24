@@ -944,9 +944,10 @@ function treePathsNamed(dir: string, fileName: string, out: string[], seen: Set<
 function manifestPaths(dir: string, out: string[]): string[] {
 	return treePathsNamed(dir, "package.json", out);
 }
-/** Markers that a file actually implements the DataPlane contract (planes/plane-kit.ts). A mere
- * `: DataPlane` annotation is a use of the contract, not an implementation, so it never flags. */
-const PLANE_IMPL_MARKERS = [/\bimplements\s+DataPlane\b/, /\bextends\s+PlaneCore\b/];
+/** Markers that a file actually implements the DataPlane contract (planes/plane-kit.ts), including
+ * factory/object-literal implementations annotated `: DataPlane`; the stem/token predicate in
+ * `isPlaneImplementationOutsidePlanes` keeps plain consumers outside `planes/` from flagging. */
+const PLANE_IMPL_MARKERS = [/\bimplements\s+DataPlane\b/, /\bextends\s+PlaneCore\b/, /:\s*DataPlane\b/];
 
 function implementsDataPlane(path: string): boolean {
 	const text = readFileSync(path, "utf8");
@@ -1052,6 +1053,9 @@ describe("architecture fitness", () => {
 		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/nats.ts", true)).toBe(false);
 		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", false)).toBe(false);
 		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", true)).toBe(false);
+		// A factory/object annotated `: DataPlane` is an implementation too, not only class forms.
+		expect(PLANE_IMPL_MARKERS.some((marker) => marker.test("export const foo: DataPlane = {"))).toBe(true);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", PLANE_IMPL_MARKERS.some((marker) => marker.test("export const foo: DataPlane = {")))).toBe(true);
 		// Exceptions are a subset of what is found: a new plant outside the list fails, and a
 		// listed file that is renamed/removed (now absent from `found`) also fails as stale.
 		const allowed = new Set<string>([]);
