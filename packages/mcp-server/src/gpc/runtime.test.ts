@@ -43,11 +43,12 @@ function world(mode: "shadow" | "enforce" = "enforce") {
 	const spans: SpanRecord[] = [];
 	const logs: string[] = [];
 	const alerts: string[] = [];
-	const runtime = new GpcRuntime({
+	const boot = () => new GpcRuntime({
 		mode,
 		history: async () => ({ transitions: [...history], truncated: false }),
 		receiptEvents: async (ids) => ids.filter((id) => receipts.has(id)).map((id) => ({ id, graph_id: "g1", action: null })),
 		ledger: createGpcLedger(createDatabendClient(DATABEND, { fetch: databend.fetch }), DATABEND.database),
+		recentGraphs: async (after) => (history.length > 0 && after < "g1" ? ["g1"] : []),
 		flow: flow.flow,
 		exportSpans: async (batch) => {
 			spans.push(...batch);
@@ -55,12 +56,13 @@ function world(mode: "shadow" | "enforce" = "enforce") {
 		log: (line) => logs.push(line),
 		alert: (graph, node, store) => alerts.push(`${graph}/${node}:${store}`),
 	});
+	const runtime = boot();
 	const store = async (transition: GpcTransition) => {
 		history.push(transition);
 		runtime.noteStored("g1");
 		await runtime.idle();
 	};
-	return { runtime, history, receipts, databend, flow, spans, logs, alerts, store };
+	return { runtime, boot, history, receipts, databend, flow, spans, logs, alerts, store };
 }
 
 describe("enforce", () => {
@@ -113,7 +115,7 @@ describe("recording", () => {
 		expect(new Set(w.spans.map((span) => span.traceId)).size).toBe(1);
 	});
 
-	test("a flow that lost a node's messages is republished by resync, never by a report", async () => {
+	test("a flow that lost a node's messages is republished by the next sync, never by a report", async () => {
 		const w = world("shadow");
 		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
 		w.flow.forget();
@@ -121,7 +123,7 @@ describe("recording", () => {
 		expect((await w.runtime.report("g1")).nodes).toMatchObject([{ flow: "lagging", ledger: "agreed" }]);
 		await w.runtime.idle();
 		expect(w.flow.published.length).toBe(publishedBefore);
-		w.runtime.resync("g1");
+		w.runtime.noteStored("g1");
 		await w.runtime.idle();
 		expect(w.flow.published.length).toBeGreaterThan(publishedBefore);
 		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
@@ -199,6 +201,24 @@ describe("recording", () => {
 		expect(w.flow.published.length).toBe(published);
 		expect(w.spans.length).toBe(spans);
 		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
+	});
+
+	test("a restarted runtime records a graph its predecessor never did, and republishes nothing the flow already holds", async () => {
+		const w = world("shadow");
+		w.databend.state.down = true;
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		w.databend.state.down = false;
+		const restarted = w.boot();
+		restarted.start();
+		await restarted.idle();
+		expect((await restarted.report("g1")).agreement).toBe("agreed");
+		const published = w.flow.published.length;
+		const again = w.boot();
+		again.start();
+		await again.idle();
+		expect(w.flow.published.length).toBe(published);
+		restarted.stop();
+		again.stop();
 	});
 
 	test("idleGraph waits only for its own graph's turns", async () => {

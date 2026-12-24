@@ -51,3 +51,5 @@ transition writes nothing.
   the pruner leaves it alone.
 - `diverged` means the Databend row or the JetStream head contradicts the event history. A warning event
   (`continuum.diverged`) is written to the graph; nothing is overwritten.
+- A failed record is retried on a timer. After a restart, every graph with a `loop.transition` in the last 7 days is
+  synced again, so a `lagging` node is repaired without a new transition; `graph_continuum` itself never repairs.

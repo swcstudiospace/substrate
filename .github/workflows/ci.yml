@@ -146,3 +146,51 @@ jobs:
 
       - name: Boot the commit against scratch stores and prove it
         run: bun run gate:boot
+
+  live-stores:
+    name: Continuum SQL and subjects on live stores
+    # The unit suites run the continuum ledger and flow against fakes, so this job runs the same SQL and subjects against a
+    # throwaway Databend (the digest production pins) and NATS with JetStream. Both are removed when the job ends.
+    if: vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    env:
+      SUBSTRATE_TEST_DATABEND_URL: http://127.0.0.1:38000
+      SUBSTRATE_TEST_DATABEND_USER: ci
+      SUBSTRATE_TEST_DATABEND_PASSWORD: ci-scratch
+      SUBSTRATE_TEST_NATS_URL: nats://127.0.0.1:34222
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install dependencies (lockfile must be current)
+        run: bun install --frozen-lockfile
+
+      - name: Start a scratch Databend and NATS
+        run: |
+          docker run -d --name ci-databend-$GITHUB_RUN_ID -p 127.0.0.1:38000:8000 \
+            -e QUERY_DEFAULT_USER="$SUBSTRATE_TEST_DATABEND_USER" -e QUERY_DEFAULT_PASSWORD="$SUBSTRATE_TEST_DATABEND_PASSWORD" \
+            datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8
+          docker run -d --name ci-nats-$GITHUB_RUN_ID -p 127.0.0.1:34222:4222 \
+            nats@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00 -js
+          for _ in $(seq 1 60); do
+            curl -fsS -u "$SUBSTRATE_TEST_DATABEND_USER:$SUBSTRATE_TEST_DATABEND_PASSWORD" -H 'content-type: application/json' \
+              -d '{"sql":"SELECT 1"}' "$SUBSTRATE_TEST_DATABEND_URL/v1/query/" | grep -q '"state":"Succeeded"' && exit 0
+            sleep 2
+          done
+          docker logs ci-databend-$GITHUB_RUN_ID
+          exit 1
+
+      - name: Continuum live tests
+        run: bun test packages/mcp-server/src/gpc/live.test.ts
+
+      - name: Remove the scratch stores
+        if: always()
+        run: docker rm -f -v ci-databend-$GITHUB_RUN_ID ci-nats-$GITHUB_RUN_ID
