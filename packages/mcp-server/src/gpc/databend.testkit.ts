@@ -13,6 +13,8 @@ export interface FakeDatabendOptions {
 	uniqueCreateBadResponses?: number;
 	/** That many initial with-seq heads queries answer Failed (transient bad-response), then they succeed. */
 	headsBadResponses?: number;
+	/** The information_schema.tables probe answers this HTTP status (e.g. 401), forcing a concrete probe failure. */
+	tablesProbeStatus?: number;
 }
 
 type FakeRow = { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string; seq: number };
@@ -24,7 +26,8 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	// view existing tests read and mutate.
 	const inserted: Array<{ id: string; row: FakeRow }> = [];
 	const statements: string[] = [];
-	const state = { down: false };
+	/** `seqDropped` models a peer dropping/recreating the table seq-less after ensure confirmed seq. */
+	const state = { down: false, seqDropped: false };
 	let uniqueId = false;
 	let tableExists = false;
 	let ledgerDropped = false;
@@ -37,6 +40,8 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	// — so an existing test's external `rows.set` tamper on that id is what reads see at that slot. An
 	// external delete drops only that last insert (the `rows` view); earlier duplicates persist, as
 	// landed rows do. An externally seeded id (never inserted) appends at the end, in `rows` order.
+	// This is a fake-only tamper view for tests that mutate `rows` directly — a real plain Fuse table
+	// has no position-preserving view of external edits, so do not read live behavior into it.
 	// Heads dedup below is strict (`>`): position never decides a full-key tie, seeded rows included —
 	// on a full tie the key carries identical ordering/to_state/node_id, so either winner reads the same.
 	const effective = (): Array<{ id: string; row: FakeRow }> => {
@@ -67,7 +72,24 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			// A real DROP removes the table/database and its rows: mirror that for the ledger table
 			// (exact name only — probe drops touch nothing else) so a ledger bug dropping the real
 			// table is visible to information_schema, heads, and later inserts until recreated.
-			const target = sql.replace(/^(DROP TABLE|DROP DATABASE)( IF EXISTS)?\s+/i, "").split(/\s|;/)[0]?.replace(/["`]/g, "").split(".").pop() ?? "";
+			// Quote-aware qualified-name parsing: dots inside "..."/`...` stay in their segment, so a
+			// quoted identifier containing a dot is not mistaken for a db.table qualifier.
+			const rawTarget = sql.replace(/^(DROP TABLE|DROP DATABASE)( IF EXISTS)?\s+/i, "").split(/\s|;/)[0] ?? "";
+			const segments: string[] = [];
+			let seg = "";
+			let quote = "";
+			for (const ch of rawTarget) {
+				if (quote !== "") {
+					if (ch === quote) quote = "";
+					else seg += ch;
+				} else if (ch === '"' || ch === "`") quote = ch;
+				else if (ch === ".") {
+					segments.push(seg);
+					seg = "";
+				} else seg += ch;
+			}
+			segments.push(seg);
+			const target = segments[segments.length - 1] ?? "";
 			if (sql.startsWith("DROP DATABASE") || target === "continuum_transitions") {
 				tableExists = false;
 				uniqueId = false;
@@ -95,11 +117,14 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			ledgerDropped = false;
 		}
 		if (sql.includes("information_schema.columns")) {
-			const all = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", ...(options.alterFails === true ? [] : ["seq"])].filter((column) => !(options.missingColumns ?? []).includes(column));
+			const all = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", ...(options.alterFails === true || state.seqDropped ? [] : ["seq"])].filter((column) => !(options.missingColumns ?? []).includes(column));
 			const only = /column_name = '([^']*)'/.exec(sql)?.[1];
 			return reply(["column_name"], (only === undefined ? all : all.filter((column) => column === only)).map((column) => [column]));
 		}
-		if (sql.includes("information_schema.tables")) return reply(["table_name"], tableExists ? [["continuum_transitions"]] : []);
+		if (sql.includes("information_schema.tables")) {
+			if (options.tablesProbeStatus !== undefined) return new Response("", { status: options.tablesProbeStatus });
+			return reply(["table_name"], tableExists ? [["continuum_transitions"]] : []);
+		}
 		if (options.alterFails === true && sql.startsWith("ALTER TABLE")) return failed("alter table refused");
 		if (sql.includes("count(DISTINCT node_id)") && !sql.includes("GROUP BY node_id")) {
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
@@ -119,7 +144,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			tableExists = true;
 			// A legacy seq-less store (alterFails) has no seq column: an INSERT naming it is refused, as live.
 			const insertColumns = /INSERT INTO [^ (]+ \(([^)]*)\) VALUES/.exec(sql)?.[1] ?? "";
-			if (options.alterFails === true && insertColumns.split(",").some((column) => column.trim() === "seq")) return failed("unknown column seq");
+			if ((options.alterFails === true || state.seqDropped) && insertColumns.split(",").some((column) => column.trim() === "seq")) return failed("unknown column seq");
 			// The trailing seq is optional: a legacy seq-less append omits the column (and its value).
 			const parsed = [...sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '(?:[^']*)'(?:, (\d+))?\)/g)];
 			// Atomic, and that is all this fake claims: with UNIQUE KEY (id) a duplicate (already stored, or
@@ -148,7 +173,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 				headsBadResponses -= 1;
 				return failed("transient bad-response");
 			}
-			if (options.alterFails === true && withSeq) return failed("unknown column seq");
+			if ((options.alterFails === true || state.seqDropped) && withSeq) return failed("unknown column seq");
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
 			// Mirrors the ledger's single tuple(...) arg_max key: the head ordering, then to_state and
 			// node_id (graph_id is not keyed on — the filter above already restricts to one graph), so a
@@ -179,7 +204,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 						head.key = key;
 						head.to_state = row.to_state;
 					}
-					if (nodes > head.conflictNodes) {
+					if (nodes > head.conflictNodes || (nodes === head.conflictNodes && id > head.conflictId)) {
 						head.conflictNodes = nodes;
 						head.conflictId = id;
 					}

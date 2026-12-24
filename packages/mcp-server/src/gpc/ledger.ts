@@ -47,18 +47,24 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	let probeCounter = 0;
 	// Owner prefix for probe tables, generated once per ledger instance from a CSPRNG: probe names are not
 	// predictable to a peer instance, and no DROP runs against a name this instance did not create (see
-	// ensure). There is no predictable fallback: without crypto.randomUUID/getRandomValues construction
-	// fails closed rather than minting guessable names a peer could pre-create to force a probe outcome.
-	const probeOwner = (() => {
-		const cryptoObj = globalThis.crypto;
-		const uuid = cryptoObj?.randomUUID?.().replace(/-/g, "") ?? "";
-		if (uuid) return uuid;
-		if (cryptoObj?.getRandomValues) {
-			const bytes = new Uint8Array(16);
-			cryptoObj.getRandomValues(bytes);
-			return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+	// ensure). There is no predictable fallback: without crypto.randomUUID/getRandomValues the parser-
+	// rejection probes cannot run, so ensure fails closed with the original UNIQUE error rather than
+	// minting guessable names a peer could pre-create to force a probe outcome — surfaced as a normal
+	// `GpcStoreAnswer` failure from ensure/append/heads, never a synchronous throw from construction.
+	const probeOwner: string | null = (() => {
+		try {
+			const cryptoObj = globalThis.crypto;
+			const uuid = cryptoObj?.randomUUID?.().replace(/-/g, "") ?? "";
+			if (uuid) return uuid;
+			if (cryptoObj?.getRandomValues) {
+				const bytes = new Uint8Array(16);
+				cryptoObj.getRandomValues(bytes);
+				return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+			}
+		} catch {
+			return null;
 		}
-		throw new Error("gpc ledger requires crypto.randomUUID or crypto.getRandomValues for probe table names");
+		return null;
 	})();
 	const run = async (sql: string): Promise<GpcStoreAnswer<Array<Record<string, unknown>>>> => {
 		const answer = await client.query(sql);
@@ -68,9 +74,8 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	// Seq-ness for one append/heads: re-probed on every call, so neither a cached `false` (a peer may have
 	// added seq since) nor a cached `true` (a peer may have dropped/recreated the table without seq since)
 	// is trusted as the current shape. A failed re-probe keeps the last known shape for this call only, and leaves
-	// `null` (unknown) unknown. Only `null`-shape callers use the probe-guarded seq-less retry below: a
-	// shape confirmed `true` by this call's probe is never downgraded to seq-less ordering on a second,
-	// possibly lagging, empty probe after a transient failure.
+	// `null` (unknown) unknown. A probe-confirmed `true` is only downgraded by the probe-guarded seq-less
+	// retry below (a fresh probe after the with-seq failure, finding no seq) — never on the transient failure alone.
 	const currentHasSeq = async (): Promise<boolean> => {
 		const probe = await probeHasSeq();
 		if (probe.ok) hasSeq = probe.value.length > 0;
@@ -107,6 +112,9 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		if (!unique.ok && unique.reason === "bad-response") unique = await run(uniqueSql);
 		if (!unique.ok && unique.reason !== "bad-response") return unique;
 		if (!unique.ok) {
+			// No CSPRNG owner prefix: the probes cannot run safely, so fail closed with the original
+			// UNIQUE error (next ensure retries fresh) instead of downgrading on guessable names.
+			if (probeOwner === null) return unique;
 			for (let round = 0; round < 2; round++) {
 				const uniqProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${(++probeCounter).toString(36)}`;
 				const probeUnique = await run(`CREATE TABLE ${uniqProbe} (${columns}, UNIQUE KEY (id)) ENGINE = Fuse`);
@@ -119,6 +127,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				if (!probePlain.ok) return unique;
 			}
 			const existing = await run(`SELECT table_name FROM information_schema.tables WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
+			// A concrete (auth/unavailable) tables-probe failure propagates like the ALTER path below
+			// rather than falling into the plain-create branch and being masked as the UNIQUE
+			// `bad-response`; only a `bad-response` (possibly transient) may fall through to that branch.
+			if (!existing.ok && existing.reason !== "bad-response") return existing;
 			if (existing.ok && existing.value.length > 0) {
 				// A pre-existing peer table is accepted only if it carries every required column (seq
 				// exempt: the ALTER below adds it, and a legacy table legitimately lacks it). A peer
@@ -126,7 +138,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				// the original UNIQUE error — so return that error instead of marking ready. A failed
 				// columns probe is likewise inconclusive: return the original error, retry next ensure.
 				const present = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
-				if (!present.ok) return unique;
+				if (!present.ok) return present.reason !== "bad-response" ? present : unique;
 				const presentNames = new Set(present.value.map((row) => String(row["column_name"] ?? "")));
 				if (COLUMNS.some((column) => column !== "seq" && !presentNames.has(column))) return unique;
 			} else {
@@ -137,7 +149,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				// same verification as above before proceeding to the ALTER: required columns or the
 				// original UNIQUE error (never ready over a table appends cannot write).
 				const present = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
-				if (!present.ok) return unique;
+				if (!present.ok) return present.reason !== "bad-response" ? present : unique;
 				const presentNames = new Set(present.value.map((row) => String(row["column_name"] ?? "")));
 				if (COLUMNS.some((column) => column !== "seq" && !presentNames.has(column))) return unique;
 			}
@@ -212,7 +224,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				return run(`INSERT INTO ${table} (${insertColumns.join(", ")}) VALUES ${tuples.join(", ")}`);
 			};
 			let written = await insertWithSeq(await currentHasSeq());
-			if (!written.ok && written.reason === "bad-response" && hasSeq === null) {
+			if (!written.ok && written.reason === "bad-response" && hasSeq !== false) {
 				// Seq-ness may be stale/unknown (e.g. the column is absent despite ensure): only retry
 				// seq-less after probing information_schema.columns and finding no seq, mirroring heads.
 				// The discovery is re-probed on the next call (currentHasSeq), never cached forever; and
@@ -223,7 +235,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 					hasSeq = false;
 					written = await insertWithSeq(false);
 					if (!written.ok) hasSeq = null;
-				}
+				} else if (probe.ok) hasSeq = true;
 			}
 			if (written.ok) return { ok: true, value: fresh.map((record) => record.id) };
 			// A peer publisher won the race and this INSERT was refused: settled only if every fresh id is now
@@ -269,11 +281,13 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				// different nodes in this graph are a peer bug, not a tie to settle silently: dedup
 				// would reassign the transition to the winning node and corrupt both node_seqs.
 				const deduped = `SELECT id, ${carried.map((column) => `arg_max(${column}, tuple(${orderKeys}, to_state, node_id)) AS ${column}`).join(", ")}, count(DISTINCT node_id) AS _nodes FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY id`;
-				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state, max(_nodes) AS _conflict_nodes, arg_max(id, _nodes) AS _conflict_id FROM (${deduped}) AS deduped GROUP BY node_id`;
+				// Tie-break on id so the reported conflict id is deterministic when `_nodes` ties across ids.
+				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state, max(_nodes) AS _conflict_nodes, arg_max(id, tuple(_nodes, id)) AS _conflict_id FROM (${deduped}) AS deduped GROUP BY node_id`;
 			};
 			let rows = await run(headSql(await currentHasSeq()));
-			if (!rows.ok && rows.reason === "bad-response" && hasSeq === null) {
+			if (!rows.ok && rows.reason === "bad-response" && hasSeq !== false) {
 				const probe = await probeHasSeq();
+				if (probe.ok && probe.value.length > 0) hasSeq = true;
 				if (probe.ok && probe.value.length === 0) {
 					// Record the discovery for this call; the next heads re-probes (currentHasSeq), so a
 					// peer-added seq is picked up instead of ordering seq-less forever. A failed

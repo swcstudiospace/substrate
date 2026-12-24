@@ -79,13 +79,14 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			// outright, so a regression in UNIQUE enforcement cannot hide behind a branch that passes either way.
 			const shown = await client.query(`SHOW CREATE TABLE ${database}.continuum_transitions`, 30_000);
 			expect(shown.ok).toBe(true);
-			const showText = shown.ok ? shown.value.flatMap((row) => Object.values(row).map(String)).join(" ").toUpperCase().replace(/[`"]/g, "").replace(/\s+/g, " ") : "";
-			const hasUnique = showText.includes("UNIQUE KEY");
+			const showText = shown.ok ? shown.value.flatMap((row) => Object.values(row).map(String)).join(" ").toUpperCase().replace(/[`"]/g, "").replace(/\s+/g, "") : "";
+			const hasUnique = showText.includes("UNIQUEKEY");
 			// A raced duplicate differing only in to_state: on a plain store it lands and must dedup to the
 			// max to_state ("landed"); on a UNIQUE store the insert is refused and the head is unchanged.
 			const lit = (value: string) => `'${escapeDatabendString(value)}'`;
 			// A legacy seq-less live table has no seq column to name: build the dup INSERT to match the table.
 			const seqCols = await client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${lit(database)} AND table_name = ${lit("continuum_transitions")} AND column_name = ${lit("seq")}`, 30_000);
+			expect(seqCols.ok).toBe(true);
 			const liveHasSeq = seqCols.ok && seqCols.value.some((row) => String(row["column_name"] ?? Object.values(row)[0] ?? "") === "seq");
 			// Build the dup tuple exactly as ledger.append does (every string escaped via lit,
 			// numerics validated integers before interpolation, recorded_at from now()).
@@ -252,5 +253,53 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await ledger.append([rec])).ok).toBe(true);
 		expect(await ledger.heads("ut-g/1")).toEqual({ ok: false, reason: "bad-response" });
 		expect(databend.statements.some((s) => s.includes("arg_max(to_state, tuple(at, source_key, id, to_state))"))).toBe(false);
+	});
+
+	test("a concrete tables-probe failure is propagated, not masked as the UNIQUE bad-response", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true, tablesProbeStatus: 401 });
+		const ledger = createGpcLedger(createDatabendClient(cfg, { fetch: databend.fetch }), "gpc_ut");
+		expect(await ledger.ensure()).toEqual({ ok: false, reason: "auth" });
+	});
+
+	test("construction without WebCrypto fails gracefully from ensure, not synchronously", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const original = globalThis.crypto;
+		try {
+			Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true });
+			const ledger = createGpcLedger(createDatabendClient(cfg, { fetch: databend.fetch }), "gpc_ut");
+			expect(await ledger.ensure()).toEqual({ ok: false, reason: "bad-response" });
+			expect(databend.statements.some((s) => s.includes("CREATE TABLE") && !s.includes("UNIQUE KEY"))).toBe(false);
+		} finally {
+			Object.defineProperty(globalThis, "crypto", { value: original, configurable: true });
+		}
+	});
+
+	test("a peer dropping seq after ensure recovers seq-less on the next append/heads", async () => {
+		const databend = fakeDatabend();
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		const rec: GpcRecord = { ...record("dropseq", 1, "active"), id: "ut-dropseq-1#0", graph_id: "ut-g/1" };
+		expect((await ledger.append([rec])).ok).toBe(true);
+		databend.state.seqDropped = true;
+		const rec2: GpcRecord = { ...record("dropseq", 2, "held"), id: "ut-dropseq-2#0", graph_id: "ut-g/1" };
+		expect((await ledger.append([rec2])).ok).toBe(true);
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && byNode(heads.value)).toEqual([["dropseq", { node_seq: 2, state: "held" }]]);
+	});
+
+	test("tied conflict counts report the greatest conflicted id deterministically", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect((await rawInsert(client, [
+			tuple("ut-conf-a#0", "ut-g/1", "nodeA", "held", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-conf-a#0", "ut-g/1", "nodeB", "landed", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-conf-b#0", "ut-g/1", "nodeA", "held", "2026-12-23T00:00:00.000Z", "ut-b", 0),
+			tuple("ut-conf-b#0", "ut-g/1", "nodeB", "landed", "2026-12-23T00:00:00.000Z", "ut-b", 0),
+		])).ok).toBe(true);
+		const conflicted = await ledger.heads("ut-g/1");
+		expect(conflicted.ok).toBe(false);
+		if (!conflicted.ok) expect(conflicted.reason).toContain("ut-conf-b#0");
 	});
 });
