@@ -5,7 +5,7 @@
 | Question | Loop events landed in a dead-letter store (gap-aware orderer dead-letters, exhausted write budgets, overflow, chain-blocked). What do we inspect, what do we never do, and how do we replay safely? |
 | Trigger | Any of: `deadLettered` seqs in a gated ordering answer; `eventBuffer.deadLetters.depth` nonzero on `/healthz`; loop recovery answers `{ recovered: false }`; `replayGraph` reports missing seqs at a gap |
 | Who | An operator. **Reading and replaying dead letters are operator actions: present a token from `SUBSTRATE_OPERATOR_TOKENS`.** No agent lists or replays dead letters on its own. |
-| Scope | The ledger dead-letter store (`SUBSTRATE_LEDGER_DEAD_LETTER_PATH`, else memory-only; bounded by `SUBSTRATE_LEDGER_DEAD_LETTER_MAX`, evictions named on stderr and counted — see `event-dead-letter.ts` shim re-exporting `event-buffer.ts`) and the loop event orderer's dead-lettered seqs. Anchors, recorded ledger rows, and projected graph state are out of scope. |
+| Scope | The ledger dead-letter store (`SUBSTRATE_EVENT_DEAD_LETTER_PATH`, else memory-only) and the loop event orderer's dead-lettered seqs. Anchors, recorded ledger rows, and projected graph state are out of scope. |
 | Blast radius | Listing is read-only. One replay re-appends one event to the ledger through the normal delivery path. Nothing else is written. |
 
 ## The stance (read this first)

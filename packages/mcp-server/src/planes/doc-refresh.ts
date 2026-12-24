@@ -335,12 +335,10 @@ export class HeldDocStore {
 	private withLock(fn: () => void): void {
 		const lockPath = `${this.path}.lock`;
 		mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-		const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-		const deadline = Date.now() + 15_000; // > stale threshold, so a waiter can steal a dead lock
+		const deadline = Date.now() + 5_000;
 		for (;;) {
 			try {
-				const fd = openSync(lockPath, "wx", 0o600);
-				try { writeFileSync(fd, token); } finally { closeSync(fd); }
+				closeSync(openSync(lockPath, "wx", 0o600));
 				break;
 			} catch (cause) {
 				if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
@@ -363,8 +361,7 @@ export class HeldDocStore {
 			fn();
 		} finally {
 			try {
-				// Ownership token: never unlink another holder's recreated lock.
-				if (readFileSync(lockPath, "utf8") === token) unlinkSync(lockPath);
+				unlinkSync(lockPath);
 			} catch {
 				// A stolen lock is already gone.
 			}
@@ -430,12 +427,7 @@ export class DocRefresher {
 				await this.sleep(outboxBackoffMs(attempts - 1, this.backoff, this.random));
 			}
 		}
-		try {
-			this.held.release(docKey);
-		} catch (cause) {
-			// Ingest landed; a held-file failure must not fail the refresh (the held entry remains for a later retry).
-			process.stderr.write(`[substrate] doc-refresh held release failed: ${reasonOf(cause)}\n`);
-		}
+		this.held.release(docKey);
 		return { docKey, outcome: "refreshed", cursor, attempts };
 	}
 

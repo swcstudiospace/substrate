@@ -421,26 +421,25 @@ export interface ReplayParams {
 	retryHeld?: boolean;
 }
 
-/** Record a failed send. Returns true when this failure holds the item. `preserveHeld` is the listed item's hold before `released()` stripped it: a retryable failure of a retryHeld item keeps that hold, so plain sync does not loop it. */
-function noteAttempt(dir: string, item: PendingItem, error: { code: string; message: string; retryable: boolean }, preserveHeld?: HeldReason): boolean {
+/** Record a failed send. Returns true when this failure holds the item. */
+function noteAttempt(dir: string, item: PendingItem, error: { code: string; message: string; retryable: boolean }): boolean {
 	const lastError = redact(`${error.code}: ${error.message}`).slice(0, MAX_ERROR_CHARS);
 	const refusals = error.retryable ? 0 : Math.min((item.refusals ?? 0) + 1, MAX_REFUSALS);
 	const hold = refusals >= MAX_REFUSALS;
-	const effectiveHeld: HeldReason | undefined = hold ? "refused" : error.retryable ? preserveHeld : undefined;
-	const { refusals: _counted, held: _stripped, ...rest } = item;
+	const { refusals: _counted, ...rest } = item;
 	try {
 		writePending(dir, {
 			...rest,
 			attempts: Math.min(item.attempts + 1, MAX_ATTEMPTS),
 			last_error: lastError,
 			...(refusals === 0 ? {} : { refusals }),
-			...(effectiveHeld !== undefined ? { held: effectiveHeld } : {}),
+			...(hold ? { held: "refused" as const } : {}),
 		});
 	} catch {
-		// Old file (with any prior held marker) is intact; still report the hold so the warning is not lost.
-		return effectiveHeld !== undefined;
+		// Bookkeeping only: the item itself is intact and is retried on the next sync, so a failed note changes nothing.
+		return false;
 	}
-	return effectiveHeld !== undefined;
+	return hold;
 }
 
 /** A held item as a retry starts it: no hold, no refusal count, a fresh plane budget. */
@@ -475,7 +474,6 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 			outcome.failed.push({ kind: "rollback", id: item.id, code: "restore-in-progress", message: "the restore of this rollback is not finished; run `substrate session recover`", retryable: false });
 			continue;
 		}
-		const wasHeld = listed.held;
 		const client = params.clientFor(item.surface);
 		let failure: { code: string; message: string; retryable: boolean } | null = null;
 		let eventId = "";
@@ -533,8 +531,8 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 				// The server recorded the rollback but its Hindsight deletes are not done, and it retries them only when it is sent this same
 				// commit again: the record stays (a bounded number of times) instead of being treated as delivered.
 				const retries = item.plane_retries === undefined ? 0 : item.plane_retries + 1;
-				const hold = retries >= MAX_PLANE_RETRIES || wasHeld === "plane-pending";
-				const { refusals: _refusals, held: _heldStripped, ...kept } = item;
+				const hold = retries >= MAX_PLANE_RETRIES;
+				const { refusals: _refusals, ...kept } = item;
 				try {
 					// The digest the server accepted is kept, so an offline rollback (queued with a null digest) re-sends the very commit it recorded.
 					writePending(dir, {
@@ -562,7 +560,7 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 			outcome.delivered.push({ kind: item.kind, id: item.id, event_id: eventId });
 			continue;
 		}
-		if (noteAttempt(dir, item, failure, wasHeld)) {
+		if (noteAttempt(dir, item, failure)) {
 			outcome.held.push({ kind: item.kind, id: item.id, reason: "refused" });
 			outcome.warnings.push(`refused-held: ${item.kind} ${item.id} was refused ${MAX_REFUSALS} times (${failure.code}); the record is held: fix the cause, then run \`substrate session sync --retry-held\``);
 		}
