@@ -2,8 +2,17 @@
 phase: 132-consistency
 verified: 2026-12-24T00:00:00Z
 status: gaps_found
-score: 7/10 must-haves verified
-behavior_unverified: 0
+score: 5/10 must-haves verified
+behavior_unverified: 2
+behavior_unverified_items:
+  - truth: "XFD-35: parity sampler probes Qdrant, LightRAG and Anda live wiring"
+    test: "Read the live parity wiring in cross-resource-run.ts and fabric/consistency-live.ts"
+    expected: "Every derived plane is probed from configuration"
+    why_human: "Live wiring not read: reads refused by host policy (see Limits)"
+  - truth: "XFD-38: forget probes live wiring in cross-resource-run.ts and fabric/consistency-live.ts"
+    test: "Read the live forget wiring in cross-resource-run.ts and fabric/consistency-live.ts"
+    expected: "Every derived plane is probed from configuration"
+    why_human: "Live wiring not read: reads refused by host policy (see Limits)"
 overrides_applied: 0
 gaps:
   - truth: "XFD-31: verify gives a per-store verdict for Greptime, Timescale, Databend and Iceberg"
@@ -45,7 +54,7 @@ human_verification:
 
 # Phase 132: Cross-resource consistency and reconciliation Verification Report
 
-**Status:** gaps_found. **Score:** 7/10. Initial verification.
+**Status:** gaps_found. **Score:** 5/10 (XFD-35 and XFD-38 behavior-unverified: live wiring not read). Initial verification.
 
 ## Limits
 
@@ -61,10 +70,10 @@ Paths are relative to `packages/mcp-server/src/` unless they start with `scripts
 | XFD-32 | satisfied | service.ts:8944-8973, fabric/gather.ts:86,173, fabric/status.ts:114 | fabric/consistency-tally.test.ts:15-18 |
 | XFD-33 | satisfied | package.json:46; test scans the real tree | scripts/dedupe-key-scan.test.ts:30-35 |
 | XFD-34 | satisfied | cross-layer-reconcile-run.ts:195,299; infra/vps/substrate-cross-layer-reconcile.service:27 | fabric/reconcile-rows.test.ts:25-64 |
-| XFD-35 | satisfied; Anda leg parked | `check:resources parity` (live wiring not read) | fabric/presence.test.ts:23-59; cross-resource-run.test.ts:105-107 |
+| XFD-35 | present, behavior unverified; Anda leg parked | `check:resources parity` (live wiring not read) | fabric/presence.test.ts:23-59; cross-resource-run.test.ts:105-107 |
 | XFD-36 | gap (Iceberg) | `check:resources triple` | cross-resource-run.test.ts:97-101 |
 | XFD-37 | satisfied | fabric/lag.ts:13, fabric/reconcile-rows.ts:8, verify clocks | fabric/clock-skew.test.ts:8-27; cross-resource-run.test.ts:90-92 |
-| XFD-38 | satisfied; Anda leg parked | `check:resources forget` (live wiring not read) | fabric/presence.test.ts:68-101; cross-resource-run.test.ts:108-111 |
+| XFD-38 | present, behavior unverified; Anda leg parked | `check:resources forget` (live wiring not read) | fabric/presence.test.ts:68-101; cross-resource-run.test.ts:108-111 |
 | XFD-39 | gap (Iceberg); ClickHouse leg parked | `check:resources backfill` | fabric/backfill.test.ts:60-99; cross-resource-run.test.ts:185-199 |
 | XFD-40 | satisfied | server.ts:1242, service.ts:8969-8983 | packages/observability/src/consistency-slo.test.ts:12-44; fabric/consistency-tally.test.ts:24-35 |
 

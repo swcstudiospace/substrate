@@ -2,8 +2,13 @@
 phase: 130-iceberg-lakehouse
 verified: 2026-12-24T00:00:00Z
 status: human_needed
-score: 10/10 must-haves verified
-behavior_unverified: 0
+score: 9/10 must-haves verified
+behavior_unverified: 1
+behavior_unverified_items:
+  - truth: "XFD-16: Databend read over Iceberg matches the local warehouse view (row counts and hashes)"
+    test: "Start infra/iceberg-twin with the engines profile, set SUBSTRATE_TEST_DATABEND_URL, run packages/mcp-server/src/iceberg-lakehouse.twin.test.ts"
+    expected: "Databend chain-parity cases pass, none skipped"
+    why_human: "The twin cases skip when the variables are unset; this verification read them but did not execute them. XFD-16 has no other behavioural proof."
 overrides_applied: 0
 human_verification:
   - test: "Start infra/iceberg-twin with the engines profile, set SUBSTRATE_TEST_ICEBERG_CATALOG_URL, SUBSTRATE_TEST_ICEBERG_S3_URL and SUBSTRATE_TEST_DATABEND_URL, run packages/mcp-server/src/iceberg-lakehouse.twin.test.ts"
@@ -37,7 +42,7 @@ Paths below are relative to `packages/mcp-server/src/` unless they start with `s
 | XFD-13 ledger_periods | satisfied | iceberg-lakehouse.ts:42 `writePeriod`; scripts/iceberg-lakehouse.ts:130-131 | iceberg-lakehouse.test.ts:37-48 (rows, hashes, one snapshot, repeat is a no-op), 62-64; twin:61-67 |
 | XFD-14 additive schema gate | satisfied | planes/iceberg.ts:384 applies `schemaDiffProblem` to the live table; baseline fixtures/iceberg-schemas.json | planes/iceberg-schema.test.ts:17-20, 22-26 (additive passes), 28-36 (drop, retype and others fail) |
 | XFD-15 maintenance, dry run first | satisfied | planes/iceberg.ts:538-539, 575-594; scripts/iceberg-lakehouse.ts:66, 149; infra/vps/substrate-iceberg-maintain.service:15 (`--dry-run`), .timer:6-7 (staged) | planes/iceberg.test.ts:126-171; iceberg-lakehouse.test.ts:190, 195-196; scripts/doctor-units.test.ts:466-472 |
-| XFD-16 Databend read | satisfied (see human item 1) | iceberg-lakehouse.ts:108-118 (`ledgerChainSql` over both sources); scripts/iceberg-lakehouse.ts:143-146; external catalog DDL at docs/runbooks/iceberg-lakehouse.md:50 (operator step) | twin:91-95 (match, and an edited hash is found); skips without SUBSTRATE_TEST_DATABEND_URL |
+| XFD-16 Databend read | present, behavior unverified (see human item 1) | iceberg-lakehouse.ts:108-118 (`ledgerChainSql` over both sources); scripts/iceberg-lakehouse.ts:143-146; external catalog DDL at docs/runbooks/iceberg-lakehouse.md:50 (operator step) | twin:91-95 (match, and an edited hash is found); skips without SUBSTRATE_TEST_DATABEND_URL |
 | XFD-17 ClickHouse read | satisfied | iceberg-lakehouse.ts:70 `exportRecallDay`; scripts/iceberg-lakehouse.ts:118-120, 135-137; recall-telemetry.ts:18; table DDL at runbook:59 | iceberg-lakehouse.test.ts:150-165 (aggregates; DDL/DML refused unsent); twin:114-125 |
 | XFD-18 retention lock gate | satisfied (real lock API parked) | ledger-period-archive-live.ts:185; ledger-period-archive.ts:458-462; no token refuses (flag-registry.ts:580) | r2.test.ts:128-153 (locked, unlocked, unreadable, non-R2 unchanged), 158-168 |
 | XFD-19 counters and alert | satisfied | config.ts:2636; service.ts:2279, 2644, 17275; fabric/status.ts:25, 336; flag-registry.ts:581 (off) | r2.test.ts:173-209 (counts, flag off and on, 80 percent threshold, no bucket or key) |
