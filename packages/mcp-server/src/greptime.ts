@@ -665,6 +665,40 @@ function parseAnchorRow(row: Record<string, unknown>): AnchorRow {
 }
 
 /**
+ * One row of `anchors_evm`: one hour's memo on one EVM testnet (SUBSTRATE_EVM_ANCHOR). Written before the send with an empty
+ * `tx_hash` and a null `block_number`, then replaced (same hour and chain) as the hash and the block become known.
+ */
+export interface EvmAnchorRow {
+	period_start: string;
+	chain_id: number;
+	memo: string;
+	tx_hash: string;
+	/** Lowercase address that signs, and its nonce: how a transaction whose hash was lost is found again. */
+	sender: string;
+	nonce: number;
+	/** Head block when the send was first recorded. */
+	from_block: number;
+	block_number: number | null;
+	anchored_at: string;
+}
+
+const EVM_ANCHOR_COLUMNS = `"period_start", "chain_id", "memo", "tx_hash", "sender", "nonce", "from_block", "block_number", "anchored_at"`;
+
+function parseEvmAnchorRow(row: Record<string, unknown>): EvmAnchorRow {
+	return {
+		period_start: isoTime(row.period_start),
+		chain_id: Number(row.chain_id),
+		memo: String(row.memo),
+		tx_hash: String(row.tx_hash),
+		sender: String(row.sender),
+		nonce: Number(row.nonce),
+		from_block: Number(row.from_block),
+		block_number: row.block_number === null || row.block_number === undefined ? null : Number(row.block_number),
+		anchored_at: isoTime(row.anchored_at),
+	};
+}
+
+/**
  * One event's first ingest record, for verify's hour report.
  *
  * Epoch milliseconds, parsed the same way as every other TIMESTAMP cell.
@@ -2197,6 +2231,45 @@ export class GreptimeClient {
 				`${v(row.period_start)}, ${v(row.period_end)}, ${v(row.root)}, ${v(row.event_count)}, ` +
 				`${v(row.memo)}, ${v(row.tx_sig)}, ${v(row.signer)}, ${v(row.cluster)}, ` +
 				`${v(row.slot)}, ${v(row.anchored_at)}, NULL)`,
+		);
+	}
+
+	/**
+	 * Created on first use, not by `migrate`, so a deployment with SUBSTRATE_EVM_ANCHOR off has no such table. A row's identity
+	 * in GreptimeDB is the primary key tags plus the TIME INDEX, so this keeps one row per (`chain_id`, `period_start`): another
+	 * hour or chain is another row, and a re-insert of the same pair replaces it (last write wins).
+	 */
+	async ensureEvmAnchorsTable(): Promise<void> {
+		await this.sql(
+			`CREATE TABLE IF NOT EXISTS "anchors_evm" ("period_start" TIMESTAMP TIME INDEX, "chain_id" BIGINT, "memo" STRING, "tx_hash" STRING, "sender" STRING, "nonce" BIGINT, "from_block" BIGINT, "block_number" BIGINT, "anchored_at" TIMESTAMP, PRIMARY KEY ("chain_id"))`,
+		);
+	}
+
+	/** One chain's rows for the hours in `[windowStartMs, windowEndMs)`; none while the table does not exist. */
+	async evmAnchorsBetween(windowStartMs: number, windowEndMs: number, chainId: number): Promise<EvmAnchorRow[]> {
+		const at = (ms: number): string => this.q(new Date(ms).toISOString());
+		return this.readEvmAnchors(`"period_start" >= ${at(windowStartMs)} AND "period_start" < ${at(windowEndMs)} AND "chain_id" = ${this.q(chainId)}`);
+	}
+
+	async evmAnchorForPeriod(periodStartMs: number, chainId: number): Promise<EvmAnchorRow | null> {
+		const rows = await this.readEvmAnchors(`"period_start" = ${this.q(new Date(periodStartMs).toISOString())} AND "chain_id" = ${this.q(chainId)}`);
+		return rows[0] ?? null;
+	}
+
+	private async readEvmAnchors(where: string): Promise<EvmAnchorRow[]> {
+		try {
+			return (await this.sql(`SELECT ${EVM_ANCHOR_COLUMNS} FROM "anchors_evm" WHERE ${where} ORDER BY "period_start" ASC`)).map(parseEvmAnchorRow);
+		} catch (cause) {
+			if (cause instanceof GreptimeError && !(cause instanceof GreptimeUnavailable) && cause.missingTable) return [];
+			throw cause;
+		}
+	}
+
+	async insertEvmAnchor(row: EvmAnchorRow): Promise<void> {
+		const v = (value: string | number | null): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anchors_evm" (${EVM_ANCHOR_COLUMNS}) VALUES (${v(row.period_start)}, ${v(row.chain_id)}, ${v(row.memo)}, ${v(row.tx_hash)}, ` +
+				`${v(row.sender)}, ${v(row.nonce)}, ${v(row.from_block)}, ${v(row.block_number)}, ${v(row.anchored_at)})`,
 		);
 	}
 

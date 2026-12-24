@@ -49,25 +49,31 @@ import {
 	ANCHOR_SIGNER_ROTATE_ACTION,
 	parseSignerSet,
 	signerSetFromRotationEvents,
+	type EvmRpc,
 	type Rpc,
 	type RotationEventInput,
 	type SignerSet,
 } from "@substrate/ledger";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
+import { combineAnchorVerdicts } from "./anchor-quorum.ts";
+import { guardChain, verifyEvmAnchor, type EvmAnchorConfig } from "./evm-anchor.ts";
+import type { PlaneBreaker } from "./planes/plane-kit.ts";
 import {
 	CheckpointVerifyError,
 	DEFAULT_ANCHOR_LAG_MS,
 	DEFAULT_MAX_LEAVES,
 	verifyCheckpoint,
 	verifyEventAnchor,
+	type AnchorChains,
 	type AnchorTransactionRead,
 	type CheckpointEvidence,
 	type CheckpointEventRecord,
 	type CheckpointVerifyDeps,
 	type CheckpointVerifyResult,
+	type CheckpointVerifyStatus,
 	type EventAnchorResult,
 } from "./checkpoint-verify.ts";
-import { MAX_QUERY_LIMIT, type AnchorRow, type GreptimeClient } from "./greptime.ts";
+import { MAX_QUERY_LIMIT, type AnchorRow, type EvmAnchorRow, type GreptimeClient } from "./greptime.ts";
 import { parseReanchorPayload, type ReanchorPayload } from "./reanchor-plan.ts";
 import { redact } from "./redact.ts";
 import type { SubstrateEvent } from "./types.ts";
@@ -111,6 +117,21 @@ export interface AnchorVerifyPorts {
 	nowMs: () => number;
 	/** The Timescale index's event ledger, read by the anchor divergence detector for the index's head. Null or absent when it is not configured. */
 	timescale?: Pick<TimescaleLedger, "hourLeaves"> | null;
+	/** Chain B (SUBSTRATE_EVM_ANCHOR). Null or absent when it is off: no EVM read, and every result is chain A's alone. */
+	evm?: EvmPorts | null;
+}
+
+export interface EvmPorts {
+	config: EvmAnchorConfig;
+	/** Built lazily, so a refused configuration never constructs one. */
+	rpc: () => EvmRpc;
+	/** The second endpoint, when SUBSTRATE_EVM_WITNESS_RPC_URL is set. */
+	witness?: { rpc: () => EvmRpc; breaker: PlaneBreaker } | null;
+	/** The `anchors_evm` row of one hour on the configured chain. */
+	readRow(hourStartMs: number): Promise<EvmAnchorRow | null>;
+	/** One breaker per chain, living as long as the service. */
+	solanaBreaker: PlaneBreaker;
+	evmBreaker: PlaneBreaker;
 }
 
 /** Where a checkpoint id is searched: the caller's session, else the caller's surface. */
@@ -177,10 +198,17 @@ export function divergenceSources(ports: AnchorVerifyPorts, rpcUrl: string): Hea
 	} else if (ports.solana.pubkey !== null) {
 		trusted.add(ports.solana.pubkey);
 	}
+	const evm = ports.evm ?? null;
 	return {
 		greptime: ports.ledger,
 		timescale: ports.timescale ?? null,
-		devnet: { rpcUrl, rpc: ports.rpc, configured: anchorVerifyBlocker(ports) === null, trustedSigners: trusted },
+		devnet: {
+			rpcUrl,
+			rpc: evm === null ? ports.rpc : () => ({ transactionMemo: (signature, commitment) => guardChain(evm.solanaBreaker, () => ports.rpc().transactionMemo(signature, commitment)) }),
+			configured: anchorVerifyBlocker(ports) === null,
+			trustedSigners: trusted,
+		},
+		...(evm === null ? {} : { evm }),
 	};
 }
 
@@ -494,7 +522,8 @@ async function prepare(ports: AnchorVerifyPorts, lookup: CheckpointLookup): Prom
 	const readTransaction = (signature: string): Promise<AnchorTransactionRead | null> => {
 		const shared = transactionReads.get(signature);
 		if (shared !== undefined) return shared;
-		const started = fetchTransaction(ports.rpc(), signature);
+		const evm = ports.evm ?? null;
+		const started = evm === null ? fetchTransaction(ports.rpc(), signature) : guardChain(evm.solanaBreaker, () => fetchTransaction(ports.rpc(), signature));
 		transactionReads.set(signature, started);
 		return started;
 	};
@@ -506,7 +535,7 @@ async function prepare(ports: AnchorVerifyPorts, lookup: CheckpointLookup): Prom
 			return row === null ? null : followReanchor(ports, hourStartMs, row, readTransaction);
 		},
 		fetchAnchorTransaction: readTransaction,
-		getGenesisHash: () => ports.rpc().getGenesisHash(),
+		getGenesisHash: () => (ports.evm ? guardChain(ports.evm.solanaBreaker, () => ports.rpc().getGenesisHash()) : ports.rpc().getGenesisHash()),
 		signerSet: signers.set,
 		nowMs: ports.nowMs(),
 		config: { expectedGenesis: DEVNET_GENESIS_HASH, anchorLagMs: DEFAULT_ANCHOR_LAG_MS, maxLeaves: DEFAULT_MAX_LEAVES },
@@ -557,6 +586,51 @@ function withSigner(deps: CheckpointVerifyDeps, pubkey: string): CheckpointVerif
 }
 
 /**
+ * Chain A's settled result joined with chain B's verdict on the same event and hour (SUBSTRATE_ANCHOR_QUORUM). Chain B off:
+ * the result unchanged.
+ */
+async function withQuorum<R extends { status: string; reasons: string[]; hour_start: string | null; evidence: CheckpointEvidence; chains?: AnchorChains }>(
+	ports: AnchorVerifyPorts,
+	solana: R,
+	eventId: string,
+): Promise<R> {
+	const evm = ports.evm ?? null;
+	const ledger = ports.ledger;
+	if (evm === null || ledger === null) return solana;
+	const chain = await verifyEvmAnchor(
+		{
+			config: evm.config,
+			breaker: evm.evmBreaker,
+			rpc: evm.rpc,
+			witness: evm.witness ?? null,
+			readRow: (hourStartMs) => evm.readRow(hourStartMs),
+			listHourLeaves: (hourStartMs) => ledger.hourLeaves(hourStartMs),
+			nowMs: ports.nowMs(),
+			anchorLagMs: DEFAULT_ANCHOR_LAG_MS,
+			maxLeaves: DEFAULT_MAX_LEAVES,
+		},
+		solana.hour_start === null ? null : Date.parse(solana.hour_start),
+		eventId,
+		solana.evidence.event_hash,
+	);
+	// `settleSignerGap` only ever writes a member of CHECKPOINT_VERIFY_STATUSES.
+	const status = solana.status as CheckpointVerifyStatus;
+	// At quorum 1 one endpoint's word must not stand in for a chain A that is not anchored: it counts as unverified.
+	const uncorroborated = evm.config.quorum === 1 && status !== "anchored" && chain.status === "anchored" && !chain.witnessed;
+	// Nor may it veto a signer-verified chain A: at either quorum the contradiction stays in `chains` and counts as unverified.
+	const outvoted = status === "anchored" && chain.status === "mismatch" && !chain.witnessed;
+	let reasons = chain.reasons;
+	if (uncorroborated) reasons = ["anchored according to one unwitnessed RPC endpoint, which does not count without chain A"];
+	else if (outvoted) reasons = ["mismatch according to one unwitnessed RPC endpoint, which does not overrule an anchored chain A", ...chain.reasons];
+	return {
+		...solana,
+		status: combineAnchorVerdicts(status, uncorroborated || outvoted ? "unverified" : chain.status, evm.config.quorum),
+		reasons: [...solana.reasons.map((reason) => `solana: ${reason}`), ...reasons.map((reason) => `evm: ${reason}`)],
+		chains: { quorum: evm.config.quorum, solana: { status, reasons: solana.reasons }, evm: chain },
+	};
+}
+
+/**
  * Verify one checkpoint (by checkpoint id or event id). Throws `CheckpointVerifyError` for a bad ref, an unknown or foreign
  * event; everything else, including an unconfigured Solana or ledger, is a status.
  */
@@ -564,7 +638,8 @@ export async function verifyCheckpointRef(ports: AnchorVerifyPorts, ref: string,
 	const prepared = await prepare(ports, lookup);
 	if (typeof prepared === "string") return { status: "unverified", ref, reasons: [prepared] };
 	const result = await verifyCheckpoint(prepared.deps, ref);
-	return settleSignerGap(result, prepared.gap, prepared.summary, prepared.deps.signerSet, async (signer) => (await verifyCheckpoint(withSigner(prepared.deps, signer), ref)).status);
+	const settled = await settleSignerGap(result, prepared.gap, prepared.summary, prepared.deps.signerSet, async (signer) => (await verifyCheckpoint(withSigner(prepared.deps, signer), ref)).status);
+	return withQuorum(ports, settled, result.checkpoint.event_id);
 }
 
 /** Verify that one ledger event, by event id, sits in an anchored root. Same errors and statuses as `verifyCheckpointRef`. */
@@ -572,7 +647,8 @@ export async function verifyEventRef(ports: AnchorVerifyPorts, eventId: string):
 	const prepared = await prepare(ports, {});
 	if (typeof prepared === "string") return { status: "unverified", ref: eventId, reasons: [prepared] };
 	const result = await verifyEventAnchor(prepared.deps, eventId);
-	return settleSignerGap(result, prepared.gap, prepared.summary, prepared.deps.signerSet, async (signer) => (await verifyEventAnchor(withSigner(prepared.deps, signer), eventId)).status);
+	const settled = await settleSignerGap(result, prepared.gap, prepared.summary, prepared.deps.signerSet, async (signer) => (await verifyEventAnchor(withSigner(prepared.deps, signer), eventId)).status);
+	return withQuorum(ports, settled, eventId);
 }
 
 /**
@@ -590,7 +666,9 @@ export async function anchorEvidenceFor(
 		const result = await verifyEventRef(ports, eventId);
 		if (result.signer_set !== undefined) observe?.(result.signer_set);
 		const detail = result.reasons[0];
-		const proof = "evidence" in result ? result.evidence.signature : null;
+		let proof = "evidence" in result ? result.evidence.signature : null;
+		// Anchored by witnessed chain B alone (quorum 1): the proof is chain B's transaction, not an unconfirmed Solana signature.
+		if ("chains" in result && result.chains !== undefined && result.chains.solana.status !== "anchored") proof = result.chains.evm.tx_hash;
 		return { status: result.status, proof_ref: result.status === "anchored" ? proof : null, ...(detail !== undefined ? { detail } : {}) };
 	} catch (cause) {
 		if (cause instanceof CheckpointVerifyError) {

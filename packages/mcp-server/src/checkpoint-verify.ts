@@ -40,6 +40,8 @@ import {
 } from "@substrate/ledger";
 import { eventHash } from "./event.ts";
 import { INGEST_LAG_MS, type AnchorRow } from "./greptime.ts";
+import type { AnchorQuorum } from "./anchor-quorum.ts";
+import type { EvmChainEvidence } from "./evm-anchor.ts";
 import { redact } from "./redact.ts";
 import { parseSessionEventPayload, SESSION_CHECKPOINT_ACTION, SessionEventError, type CheckpointPayload } from "./session-events.ts";
 import type { SubstrateEvent } from "./types.ts";
@@ -145,6 +147,13 @@ export interface CheckpointEvidence {
 	finality: "processed" | "confirmed" | "finalized" | null;
 }
 
+/** The per-chain evidence behind `status` when SUBSTRATE_EVM_ANCHOR is on: `solana` is chain A (its transaction is in `evidence`), `evm` is chain B. */
+export interface AnchorChains {
+	quorum: AnchorQuorum;
+	solana: { status: CheckpointVerifyStatus; reasons: string[] };
+	evm: EvmChainEvidence;
+}
+
 export interface CheckpointVerifyResult {
 	status: CheckpointVerifyStatus;
 	ref: string;
@@ -153,6 +162,8 @@ export interface CheckpointVerifyResult {
 	hour_start: string | null;
 	evidence: CheckpointEvidence;
 	reasons: string[];
+	/** Absent unless SUBSTRATE_EVM_ANCHOR is on. */
+	chains?: AnchorChains;
 }
 
 function describeCause(cause: unknown): string {
@@ -185,6 +196,7 @@ interface AnchorVerdict {
 export interface EventAnchorResult extends AnchorVerdict {
 	ref: string;
 	event: Pick<SubstrateEvent, "id" | "ts" | "kind" | "session_id">;
+	chains?: AnchorChains;
 }
 
 /**
