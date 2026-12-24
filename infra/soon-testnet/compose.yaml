@@ -79,7 +79,7 @@ services:
         - >-
           wget -qO- --header='Content-Type: application/json'
           --post-data='{"jsonrpc":"2.0","id":1,"method":"getHealth"}'
-          http://node:8899 | grep -q '"ok"'
+          http://127.0.0.1:8899 | grep -q '"ok"'
       interval: 15s
       retries: 4
       start_period: 180s
