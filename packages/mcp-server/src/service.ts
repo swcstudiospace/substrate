@@ -6935,14 +6935,8 @@ export class Substrate {
 	goldenRecallEval(fixtures: readonly GoldenRecallFixture[], baseline: Readonly<Partial<Record<GoldenPlane, number>>>, surface: string | null): Promise<GoldenEvalReport> {
 		const planes = this.canaryPlanes(surface);
 		const topIds = async (plane: GoldenPlane, query: string, k: number): Promise<readonly string[]> => {
-			// canaryPlanes returns a Record<CanaryPlane, ...> keyed by exactly these three names (PARITY_STORES);
-			// look the plane up by that key set, never by casting to GoldenPlane, so a future rename fails
-			// here naming both the plane and the keys on offer instead of silently missing. The throw is
-			// caught per-plane by evaluateGoldenRecall, which lists the plane under skippedPlanes.
-			if (plane !== "anda" && plane !== "hindsight" && plane !== "lightrag") throw new Error(`golden recall: no port for ${plane}`);
-			const port: CanaryPlanePort | undefined = planes[plane];
-			if (port === undefined) throw new Error(`golden recall: no port for ${plane} (canary planes: ${Object.keys(planes).join(", ")})`);
-			return port.topIds(query, k);
+			if (plane === "index" || plane === "greptime") throw new Error(`golden recall: no port for ${plane}`);
+			return planes[plane].topIds(query, k);
 		};
 		return evaluateGoldenRecall({ topIds }, baseline, fixtures);
 	}
@@ -7801,7 +7795,7 @@ export class Substrate {
 	private async asOfCandidates(index: IndexStore, query: string, asker: MemoryCaller): Promise<AsOfCandidate[]> {
 		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT + 1, true);
 		return Promise.all(
-			entries.map(async (entry) => ({ plane: "index", id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
+			entries.map(async (entry) => ({ id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
 		);
 	}
 

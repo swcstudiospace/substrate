@@ -43,9 +43,9 @@ export type RecallProvenanceExport =
 	| { ok: true; sources: RecallProvenanceSource[]; bytes: number }
 	| { ok: false; reason: "oversize" | "invalid"; detail: string };
 
-/** The structural subset of a derived recall hit the export reads. `bank` is optional here: a hit that omits it maps to an invalid source (refused whole), never a default plane. */
+/** The structural subset of a derived recall hit the export reads. */
 export interface ProvenanceableHit {
-	bank?: string;
+	bank: string;
 	id: string;
 	text: string;
 	related?: readonly { commit: string; source_path: string }[];
@@ -79,7 +79,6 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 	if (!Array.isArray(sources)) {
 		return { ok: false, reason: "invalid", detail: "sources must be an array" };
 	}
-	// Empty stays a successful empty export ({ ok: true, sources: [] }): the shipped contract a no-hit recall with export_provenance:true relies on; refusing it would break those callers.
 	if (sources.length > RECALL_PROVENANCE_MAX_SOURCES) {
 		return { ok: false, reason: "oversize", detail: `${sources.length} sources exceed the ${RECALL_PROVENANCE_MAX_SOURCES} cap` };
 	}
@@ -133,52 +132,9 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 	return { ok: true, sources: out, bytes };
 }
 
-/**
- * A recall reply with its provenance export attached, or unchanged when the caller did not ask for one (XFD-80).
- *
- * Every hit is exported or the export refuses whole: a hit whose bank/id/text is missing, empty or
- * whitespace-only (including the synthesized invalid refs `recallRefsOfHits` mints for malformed hits)
- * makes {@link exportRecallProvenance} return `ok: false`, never a silently partial `ok: true` — clients
- * must be able to distinguish a full provenance export from an incomplete one.
- */
+/** A recall reply with its provenance export attached, or unchanged when the caller did not ask for one (XFD-80). */
 export function withProvenanceExport<R extends { results: readonly ProvenanceableHit[] }>(reply: R, wanted: boolean): R & { provenance_export?: RecallProvenanceExport } {
-	if (!wanted) return reply;
-	const candidate = reply as unknown as { state?: unknown; items?: readonly AsOfProvenanceableItem[]; results?: readonly ProvenanceableHit[] };
-	// Guard on success only: a reply carrying a state is an as-of reply, and only an answered one is augmented — a refusal (rejected/refused/unavailable) passes through unchanged, even if it happens to carry items or results.
-	if ("state" in candidate) {
-		if (candidate.state !== "answered") return reply;
-		return withAsOfProvenanceExport(reply as unknown as { items: readonly AsOfProvenanceableItem[] }, wanted) as unknown as R & { provenance_export?: RecallProvenanceExport };
-	}
-	// Live replies carry no state: only a results array is a success to augment; anything else is left unchanged rather than gaining a synthetic export on an error reply.
-	if (!Array.isArray(candidate.results)) return reply;
-	return { ...reply, provenance_export: exportRecallProvenance(recallRefsOfHits(reply.results)) };
-}
-
-/** The structural subset of an as-of answered item the export reads: the plane its candidate was searched on, its id and its text. */
-export interface AsOfProvenanceableItem {
-	plane?: string;
-	id: string;
-	text: string;
-}
-
-/**
- * An `answered` as-of reply with its provenance export attached (F-1). The plane is read from the item,
- * never fabricated here: the as-of search stamps the plane it actually searched (`index`, its candidate
- * source) onto each item, and an item carrying no plane (or a malformed id/text) refuses the export
- * whole via an invalid source, so provenance can never misattribute a source plane. Non-answered as-of
- * replies never reach here.
- */
-export function withAsOfProvenanceExport<R extends { items: readonly AsOfProvenanceableItem[] }>(reply: R, wanted: boolean): R & { provenance_export?: RecallProvenanceExport } {
-	if (!wanted) return reply;
-	// Never augment a refusal: a reply naming a non-answered state passes through unchanged.
-	if ("state" in reply && (reply as unknown as { state?: unknown }).state !== "answered") return reply;
-	if (!Array.isArray(reply.items)) return { ...reply, provenance_export: exportRecallProvenance([{ plane: "", id: "", text: "" }]) };
-	const refs: RecallSourceRef[] = reply.items.map((item) =>
-		item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.text === "string"
-			? { plane: typeof item.plane === "string" ? item.plane : "", id: item.id, text: item.text }
-			: { plane: "", id: "", text: "" },
-	);
-	return { ...reply, provenance_export: exportRecallProvenance(refs) };
+	return wanted ? { ...reply, provenance_export: exportRecallProvenance(recallRefsOfHits(reply.results)) } : reply;
 }
 
 /** The export inputs for derived recall hits: plane is the bank, the ref is the first related commit/file when present. */

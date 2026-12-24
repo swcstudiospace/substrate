@@ -39,7 +39,7 @@ import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/
 import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { alertRoute, viewRoute } from "./superset/routes.ts";
-import { withAsOfProvenanceExport, withProvenanceExport } from "./recall-provenance-export.ts";
+import { withProvenanceExport } from "./recall-provenance-export.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { auditMode } from "@substrate/audit";
 import { MAX_NEARDUP_ITEMS, MAX_NEARDUP_TEXT_CHARS } from "@substrate/corpus";
@@ -1647,7 +1647,7 @@ export function createHttpServer(
 				return;
 			}
 			const repo = "repo" in parsed && typeof parsed.repo === "string" ? parsed.repo : undefined;
-			const fields: Record<string, unknown> = { query: parsed.query, ...("as_of" in parsed ? { as_of: parsed.as_of } : {}) };
+			const fields: Record<string, unknown> = { query: parsed.query };
 			if (!(await auditedRest(res, observability, surface, "memory_recall", repo === undefined ? fields : { ...fields, repo }))) return;
 			const memoryScope = await substrate.scopedRepoRefusal("memory_recall", surface, repo ?? null, true);
 			if (memoryScope !== null) {
@@ -1655,13 +1655,6 @@ export function createHttpServer(
 				return;
 			}
 			const exportProvenance = "export_provenance" in parsed && parsed.export_provenance === true;
-			// Any present as_of takes the as-of path through the validated fields (query already checked above; as_of unchecked, so a non-string is refused by recallAsOf, never silently answered live). Only answered is 200 — rejected/refused/unavailable map to error statuses, matching the MCP handler's isError on non-answered.
-			if ("as_of" in parsed) {
-				const answer = await substrate.recallAsOf({ query: fields.query as string, as_of: fields.as_of as string }, surface, repo);
-				const status = answer.state === "answered" ? 200 : answer.state === "rejected" ? 400 : answer.state === "refused" ? 502 : 503;
-				sendJson(res, status, answer.state === "answered" ? withAsOfProvenanceExport(answer, exportProvenance) : answer);
-				return;
-			}
 			sendJson(res, 200, withProvenanceExport(await substrate.recallMemories(fields, surface, repo), exportProvenance));
 			return;
 		}
