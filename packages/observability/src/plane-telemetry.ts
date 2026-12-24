@@ -10,7 +10,7 @@ import type { MetricRegistry } from "./metrics.ts";
 import { currentSpanContext, SPAN_KIND, type Tracer } from "./trace.ts";
 
 /** Every plane a span or gauge may name. A name outside it is exported as `other`. */
-export const TELEMETRY_PLANES = ["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "qdrant", "redpanda", "clickhouse", "nats", "superset"] as const;
+export const TELEMETRY_PLANES = ["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "qdrant", "redpanda", "clickhouse", "nats", "superset", "spacetime"] as const;
 
 /** One finished plane call. `op` is the label its client fixed. */
 export interface PlaneCallSample {

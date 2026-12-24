@@ -1,0 +1,15 @@
+{
+  "name": "substrate-spacetime-live-board",
+  "private": true,
+  "type": "module",
+  "description": "SpacetimeDB module for the live board: a derived mirror of agent presence and huddle messages.",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "spacetimedb": "2.19.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

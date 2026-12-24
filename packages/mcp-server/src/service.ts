@@ -377,6 +377,7 @@ import { R2Counters } from "./r2.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { createSupersetPort, SupersetPlane, type SupersetPort } from "./planes/superset.ts";
+import { type SpacetimeFetch, SpacetimePlane } from "./planes/spacetime.ts";
 import { SupersetAlertBridge } from "./superset/alert-bridge.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
@@ -2323,6 +2324,8 @@ export class Substrate {
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
 	readonly superset: SupersetPlane | null;
+	/** ADR 0030: the SpacetimeDB live board mirror, null while `SUBSTRATE_SPACETIME` is off. Written, never read. */
+	readonly spacetime: SpacetimePlane | null;
 	readonly supersetAlerts = new SupersetAlertBridge(() => this.natsPlane);
 	/** XFD-40: mismatch and lag counters per data class, for this process's lifetime. */
 	private readonly consistency = new ConsistencyTally();
@@ -2555,6 +2558,8 @@ export class Substrate {
 			extraPlanes?: ExtraPlanes;
 			/** Tests inject the Superset port; production builds the HTTP one from the settings. */
 			supersetPort?: SupersetPort;
+			/** Tests inject the `fetch` under the SpacetimeDB live board mirror. */
+			spacetimeFetch?: SpacetimeFetch;
 			// phase-120a:end
 			// phase-114b:begin
 			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
@@ -2848,6 +2853,7 @@ export class Substrate {
 		// phase-114b:end
 		this.extraPlanes = stores?.extraPlanes ?? null;
 		this.superset = config.superset === null ? null : new SupersetPlane({ port: stores?.supersetPort ?? createSupersetPort(config.superset), observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
+		this.spacetime = config.spacetime === null ? null : new SpacetimePlane({ settings: config.spacetime, fetch: stores?.spacetimeFetch, observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
 		// phase-120a:begin
 		// v1.18 phase 120 (NF10-NF15): built only when a recall intelligence switch is on; otherwise null and the memory search is unchanged.
 		this.recallEnhancer = !anyRecallEnhance(config.recallEnhance)
@@ -8943,6 +8949,7 @@ export class Substrate {
 		await Promise.all([this.indexCloud?.close(), this.databendCloud?.close()]);
 		await this.natsPlane?.close();
 		this.natsPlane = null;
+		await this.spacetime?.close();
 	}
 
 	// phase-114b:begin
@@ -9111,7 +9118,7 @@ export class Substrate {
 			const breaker = configured[plane] ? this.planes.gate(plane).breaker : null;
 			if (breaker !== null) breakers[plane] = breaker.state();
 		}
-		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
+		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null, spacetime: this.spacetime?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
 		const [outbox, lag] = await Promise.all([
 			this.fabricOutbox === null ? null : within(() => this.fabricOutboxLag(), FABRIC_SOURCE_DEADLINE_MS),
 			gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }),
@@ -11565,7 +11572,14 @@ export class Substrate {
 		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
-		return this.sendRoomMessage(gate, to, trimmed);
+		const sent = await this.sendRoomMessage(gate, to, trimmed);
+		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: trimmed });
+		return sent;
+	}
+
+	/** The live board for a task's words, or null: off, or the task's scope is registered and so has readers it excludes (ADR 0030). */
+	private boardFor(graphId: string): SpacetimePlane | null {
+		return this.config.memoryScope.registry.has(`graph:${graphId}`) ? null : this.spacetime;
 	}
 
 	/** Redacts, records, delivers and wakes: the one way words leave for a room. `wake` narrows who is noticed; omitted, the recipients are. */
@@ -11734,7 +11748,9 @@ export class Substrate {
 		const others = [...new Set(named)].filter((name) => name !== gate.surface);
 		if (others.length === 0) return invalid("a huddle needs at least one other surface");
 		if (!others.every((name) => (this.config.deltaRooms.surfaces as readonly string[]).includes(name) && readers(name))) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "every surface must be in SUBSTRATE_DELTA_SURFACES and may read this task's room" } };
-		return this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
+		const opened = await this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
+		if (opened.status === 200) this.boardFor(gate.graphId)?.openHuddle({ graphId: gate.graphId, huddleId: String(opened.body["huddle_id"]), openedBy: gate.surface, participants: [gate.surface, ...others], question: question.words, ttlS: minutes * 60 });
+		return opened;
 	}
 
 	/** `huddle_say`: one turn, sent to the room. */
@@ -11743,7 +11759,10 @@ export class Substrate {
 		if (!("rooms" in gate)) return gate;
 		const turn = this.huddleWords(input.text, "text");
 		if (!("words" in turn)) return turn;
-		return this.huddles.say({ graphId: gate.graphId, surface: gate.surface, huddleId: String(input.huddle_id ?? ""), words: turn.words });
+		const huddleId = String(input.huddle_id ?? "");
+		const said = await this.huddles.say({ graphId: gate.graphId, surface: gate.surface, huddleId, words: turn.words });
+		if (said.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId, sender: gate.surface, recipient: "room", body: turn.words });
+		return said;
 	}
 
 	/** `huddle_close`: ends it with a summary to each participant's inbox and to task memory. */
@@ -11752,7 +11771,10 @@ export class Substrate {
 		if (!("rooms" in gate)) return gate;
 		const summary = this.huddleWords(input.summary, "summary");
 		if (!("words" in summary)) return summary;
-		return this.huddles.close({ graphId: gate.graphId, surface: gate.surface, huddleId: String(input.huddle_id ?? ""), summary: summary.words });
+		const huddleId = String(input.huddle_id ?? "");
+		const closed = await this.huddles.close({ graphId: gate.graphId, surface: gate.surface, huddleId, summary: summary.words });
+		if (closed.status === 200) this.boardFor(gate.graphId)?.closeHuddle({ graphId: gate.graphId, huddleId, closedBy: gate.surface, summary: summary.words });
+		return closed;
 	}
 
 	/** `huddle_status`: the task's newest huddle as it stands now. */
@@ -12348,7 +12370,12 @@ export class Substrate {
 			return { status: refusal.status, body: refusal.body };
 		}
 		const board = this.presenceBoardOf();
-		if (input.clear === true) return { status: 200, body: { ok: true, cleared: board.clear(callerSurface, sessionId) } };
+		if (input.clear === true) {
+			const cleared = board.clear(callerSurface, sessionId);
+			// Sent even when this process held nothing: the mirror can still hold a focus published before a restart.
+			this.spacetime?.clearPresence({ surface: callerSurface, sessionId });
+			return { status: 200, body: { ok: true, cleared } };
+		}
 		const rawFiles = input.files === undefined ? [] : input.files;
 		if (!Array.isArray(rawFiles) || rawFiles.length > PRESENCE_MAX_FILES || rawFiles.some((file) => typeof file !== "string")) {
 			return invalid(`files must be an array of at most ${PRESENCE_MAX_FILES} paths`);
@@ -12365,6 +12392,7 @@ export class Substrate {
 		if (typeof intentRaw !== "string" || intentRaw.length > PRESENCE_MAX_INTENT) return invalid(`intent must be text of at most ${PRESENCE_MAX_INTENT} characters`);
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()) }, this.config.presence.ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
+		this.spacetime?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS: this.config.presence.ttlS });
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 

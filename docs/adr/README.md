@@ -28,6 +28,7 @@ code.
 | [0027](0027-hosted-read-copies.md) | Hosted databases hold read copies, never the system of record: `cloud-tls` endpoint class, placement by residency, counter-eviction gate, SpacetimeDB no-go | Accepted (decision recorded; flags off, no account, no cloud call) | Phase 131 (XFD-21–XFD-30) |
 | [0028](0028-graph-phase-continuum.md) | Graph Phase Continuum: stored loop transitions folded through the vendored estate kernel, Databend as a required record, a JetStream subject per node | Accepted (`SUBSTRATE_GPC` off by default) | |
 | [0029](0029-document-index-replaces-lightrag.md) | A document index (pgvector and full text, TEI embeddings) in the substrate Postgres replaces LightRAG, behind `SUBSTRATE_DOCS_BACKEND=index` | Accepted (`lightrag` stays the default until the cutover is verified) | Owner request, 2026-12-24 |
+| [0030](0030-spacetime-live-board.md) | SpacetimeDB holds a live board: a write-only mirror of presence and huddles, behind `SUBSTRATE_SPACETIME`; amends 0027 point 6 | Accepted (flag off) | Owner request, 2026-12-24 |
 Superseding an ADR means a new file that says so, not an edit to the old one. A
 decision that was taken and then reversed is two records; the reasoning in the
 first is the reason the second was needed.
