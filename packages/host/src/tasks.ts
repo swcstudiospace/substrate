@@ -72,12 +72,8 @@ export type ArchivedAttempt = Pick<
 
 /** Continuation prompts one attempt may get across host restarts before it is held. */
 export const MAX_RESUMES = 3;
-/** Transitions kept while the ledger refuses or cannot be reached; the oldest non-terminal is dropped (and logged) beyond this. */
+/** Transitions kept while the ledger refuses or cannot be reached; the oldest is dropped (and logged) beyond this. */
 const OUTBOX_MAX = 32;
-/** Bounded wait for a superseded prior turn after it has been cancelled/unloaded before repropose replaces its record. */
-const PRIOR_TURN_SETTLE_TIMEOUT_MS = 2000;
-/** completionEvidence retries in the settle path when the graph read is unavailable (not when the node is definitively uncompleted). */
-const COMPLETION_EVIDENCE_ATTEMPTS = 3;
 
 export type TaskRecord = {
 	graph_id: string;
@@ -149,10 +145,10 @@ export function withRecordDefaults(record: TaskRecord): TaskRecord {
 	record.landed_evidence ??= null;
 	record.hold_reason ??= null;
 	if (record.phase === undefined) {
-		// A legacy finished record carries no verified completion evidence here (a clean
-		// exit_code=0/end_turn turn may never have completed its node), so it is held;
-		// repropose re-checks the graph and lands it only if the node actually completed.
-		if (!record.turn_in_flight) record.hold_reason = record.last_error ?? "finished without recorded completion evidence";
+		// A legacy clean finish (exit 0, end_turn) landed before phases existed; any other
+		// finished record carries no completion evidence, so it is held, not landed.
+		if (!record.turn_in_flight && record.exit_code === 0 && record.last_stop_reason === "end_turn") record.landed_evidence = "graph_complete";
+		else if (!record.turn_in_flight) record.hold_reason = record.last_error ?? "finished without recorded completion evidence";
 		record.phase = phaseOf(record);
 	}
 	return record;
@@ -985,21 +981,15 @@ export class TaskService {
 			}
 
 			if (previous) {
-				// Cancel/unload first: a held task whose prompt never settles on its own must not
-				// block repropose forever awaiting `prior`. Then give the prior turn a bounded
-				// window to fold in before its record is replaced (a late settle is attempt-scoped
-				// out), and re-check it is still the held attempt being reproposed.
-				await handle.sessions.cancelPrompt({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} cancel: ${String(cause)}`));
-				await handle.sessions.unload({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} unload: ${String(cause)}`));
+				// Let any still-settling prior turn finish folding in before its record is replaced, and
+				// re-check it is still the held attempt being reproposed (not terminated/killed meanwhile).
 				const prior = this.turns.get(`${gid}/${nid}`);
-				if (prior) {
-					await Promise.race([
-						prior.catch(() => undefined),
-						new Promise<void>((resolve) => { const t = setTimeout(resolve, PRIOR_TURN_SETTLE_TIMEOUT_MS); t.unref?.(); }),
-					]);
-				}
+				if (prior) await prior.catch(() => undefined);
 				const current = this.deps.store.get(gid, nid);
 				if (!current || current.phase !== "held" || (current.attempt ?? 1) !== (previous.attempt ?? 1)) throw new Error("task is no longer held; repropose aborted before prompting");
+				// The held attempt's session may still be loaded or prompting; both calls are best effort.
+				await handle.sessions.cancelPrompt({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} cancel: ${String(cause)}`));
+				await handle.sessions.unload({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} unload: ${String(cause)}`));
 			}
 			await handle.sessions.open({
 				sessionId: nid,
@@ -1082,59 +1072,50 @@ export class TaskService {
 		const attempt = record.attempt ?? 1;
 		// A turn of an attempt that was since reproposed must not touch the new one.
 		const superseded = () => (this.deps.store.get(gid, nid)?.attempt ?? 1) !== attempt;
-		// Only the prompt await sits in the try: bookkeeping (release/backstop/store save) runs
-		// in its own try below, so a throw there is logged, never re-caught as a prompt failure
-		// (which would rewrite a successful turn to exit_code=1/last_error and possibly hold it).
-		const settled = (async () => {
-			let result: { stopReason: string } | undefined;
-			let failure: unknown;
-			let failed = false;
-			try {
-				result = await handle.sessions.prompt({ sessionId: record.session_id, idempotencyKey, content: [{ type: "text", text }] });
-			} catch (cause) {
-				failed = true;
-				failure = cause;
-			}
-			try {
+		const settled = handle.sessions
+			.prompt({ sessionId: record.session_id, idempotencyKey, content: [{ type: "text", text }] })
+			.then(async (result) => {
 				if (superseded()) return;
 				this.clearHeartbeat(gid, nid);
-				if (failed && this.stopping) {
-					// D-07: the host is going down; the turn is interrupted, not failed, so the next boot resumes it.
-					this.log(`[substrate-host] prompt interrupted by shutdown ${key}: ${String(failure)}`);
-					return;
-				}
-				const evidence = await this.settleCompletionEvidence(gid, nid);
+				const evidence = await Promise.race([this.completionEvidence(gid, nid), new Promise<null>((resolve) => { const t = setTimeout(() => resolve(null), 2000); t.unref?.(); })]);
 				if (superseded()) return;
-				if (!failed && result) {
-					this.updateIfAttempt(gid, nid, attempt, (r) => {
-						r.turn_in_flight = false;
-						r.last_stop_reason = result!.stopReason;
-						r.exit_code = pollCode(r);
-						if (evidence) r.landed_evidence ??= evidence;
-						if (!r.landed_evidence) {
-							r.hold_reason ??= result!.stopReason === "end_turn" ? "turn ended without completion evidence" : `turn stopped: ${result!.stopReason}`;
-						}
-					});
-					this.log(`[substrate-host] turn ended ${key} stop=${result.stopReason}`);
-				} else {
-					this.updateIfAttempt(gid, nid, attempt, (r) => {
-						r.turn_in_flight = false;
-						r.last_error = String(failure);
-						r.exit_code = 1;
-						if (evidence) r.landed_evidence ??= evidence;
-						r.hold_reason ??= r.landed_evidence ? null : `prompt failed: ${String(failure)}`;
-					});
-					this.log(`[substrate-host] prompt failed ${key}: ${String(failure)}`);
-				}
+				this.updateIfAttempt(gid, nid, attempt, (r) => {
+					r.turn_in_flight = false;
+					r.last_stop_reason = result.stopReason;
+					r.exit_code = pollCode(r);
+					if (evidence) r.landed_evidence ??= evidence;
+					if (!r.landed_evidence) {
+						r.hold_reason ??= result.stopReason === "end_turn" ? "turn ended without completion evidence" : `turn stopped: ${result.stopReason}`;
+					}
+				});
+				this.log(`[substrate-host] turn ended ${key} stop=${result.stopReason}`);
 				await this.releaseOnce(gid, nid, attempt);
 				await this.backstopSync(gid, nid);
-			} catch (cause) {
+			})
+			.catch(async (cause: unknown) => {
+				if (superseded()) return;
 				this.clearHeartbeat(gid, nid);
-				this.log(`[substrate-host] turn settle bookkeeping failed ${key}: ${String(cause)}`);
-			}
-		})().finally(() => {
-			if (this.turns.get(key) === settled) this.turns.delete(key);
-		});
+				if (this.stopping) {
+					// D-07: the host is going down; the turn is interrupted, not failed, so the next boot resumes it.
+					this.log(`[substrate-host] prompt interrupted by shutdown ${key}: ${String(cause)}`);
+					return;
+				}
+				const evidence = await Promise.race([this.completionEvidence(gid, nid), new Promise<null>((resolve) => { const t = setTimeout(() => resolve(null), 2000); t.unref?.(); })]);
+				if (superseded()) return;
+				this.updateIfAttempt(gid, nid, attempt, (r) => {
+					r.turn_in_flight = false;
+					r.last_error = String(cause);
+					r.exit_code = 1;
+					if (evidence) r.landed_evidence ??= evidence;
+					r.hold_reason ??= r.landed_evidence ? null : `prompt failed: ${String(cause)}`;
+				});
+				this.log(`[substrate-host] prompt failed ${key}: ${String(cause)}`);
+				await this.releaseOnce(gid, nid, attempt);
+				await this.backstopSync(gid, nid);
+			})
+			.finally(() => {
+				if (this.turns.get(key) === settled) this.turns.delete(key);
+			});
 		this.turns.set(key, settled);
 	}
 
@@ -1268,35 +1249,13 @@ export class TaskService {
 
 	/** Completion evidence from the graph itself; unreadable reads as none, and repropose checks again. */
 	private async completionEvidence(graphId: string, nodeId: string): Promise<string | null> {
-		return (await this.completionLookup(graphId, nodeId)).evidence;
-	}
-
-	/** One graph read classified for the settle path: `unknown` (read failed/graph or node missing) is not evidence of non-completion. */
-	private async completionLookup(graphId: string, nodeId: string): Promise<{ evidence: string | null; unknown: boolean }> {
 		try {
 			const graph = await this.deps.substrate.graphGet(graphId);
-			const node = graph?.nodes?.find((n) => n.node_id === nodeId);
-			if (!graph || !node) return { evidence: null, unknown: true };
-			return node.state === "completed" ? { evidence: "graph_complete", unknown: false } : { evidence: null, unknown: false };
+			return graph?.nodes?.find((n) => n.node_id === nodeId)?.state === "completed" ? "graph_complete" : null;
 		} catch (cause) {
 			this.log(`[substrate-host] completion check ${graphId}/${nodeId} failed: ${String(cause)}`);
-			return { evidence: null, unknown: true };
+			return null;
 		}
-	}
-
-	/**
-	 * Settle-path evidence: wait for the graph read rather than racing it against a short
-	 * timeout, and retry an unavailable read — a slow read must not misclassify a completed
-	 * node as held. Only a definitive not-completed read returns null without retrying;
-	 * still-unknown after the retries returns null and repropose re-checks.
-	 */
-	private async settleCompletionEvidence(graphId: string, nodeId: string): Promise<string | null> {
-		for (let attempt = 0; attempt < COMPLETION_EVIDENCE_ATTEMPTS; attempt++) {
-			const lookup = await this.completionLookup(graphId, nodeId);
-			if (lookup.evidence || !lookup.unknown) return lookup.evidence;
-			if (attempt + 1 < COMPLETION_EVIDENCE_ATTEMPTS) await new Promise<void>((resolve) => { const t = setTimeout(resolve, 100); t.unref?.(); });
-		}
-		return null;
 	}
 
 	private queueTransition(record: TaskRecord, from: TaskPhase, to: TaskPhase, reason: string): void {
@@ -1305,13 +1264,8 @@ export class TaskService {
 		record.transition_seq = (record.transition_seq ?? 0) + 1;
 		outbox.push({ seq: record.transition_seq, from, to, at: this.now().toISOString(), reason });
 		if (outbox.length > OUTBOX_MAX) {
-			// Terminal transitions are never droppable: a landed edge lost here would leave a
-			// landed record with no loop.transition on the ledger. Drop the oldest non-terminal
-			// instead; if every queued transition is terminal, fail closed rather than discard one.
-			const dropIndex = outbox.findIndex((pending) => pending.to !== "landed");
-			if (dropIndex < 0) throw new Error(`transition outbox full ${record.graph_id}/${record.node_id}: refusing to drop a terminal transition`);
-			const dropped = outbox.splice(dropIndex, 1)[0];
-			this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: dropped seq ${dropped.seq}`);
+			const dropped = outbox.shift();
+			this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: dropped seq ${dropped?.seq}`);
 		}
 	}
 
@@ -1360,20 +1314,16 @@ export class TaskService {
 				// which the ledger must honour on re-emit. The persisted receipt only helps after a saved emit.
 				let receipt = item.receipt;
 				if (!receipt) {
-					// Only a stored receipt may be cited: a buffered id is not on the ledger yet,
-					// so abort this drain (the item stays queued and retries under the same key).
-					const emitted = await this.emitEvent({
+					receipt = await this.emit({
 						...base,
 						summary: `host task ${nodeId} completed`,
 						payload: { action: "host.task.landed", evidence: item.reason, idempotency_key: `host:${sha256(`${graphId}/${nodeId}`).slice(0, 32)}:receipt:${item.seq}` },
 					});
-					if (!emitted.stored) throw new Error(`landing receipt ${emitted.id} buffered, not stored; will retry`);
-					receipt = emitted.id;
-					// Persist through update()/persist() (the same save path as every other write),
-					// never a direct store.save that could clobber a concurrent persist.
-					this.update(graphId, nodeId, (r) => {
-						for (const pending of r.outbox ?? []) if (pending.seq === item.seq) pending.receipt = receipt;
-					});
+					const withReceipt = this.deps.store.get(graphId, nodeId);
+					if (withReceipt) {
+						for (const pending of withReceipt.outbox ?? []) if (pending.seq === item.seq) pending.receipt = receipt;
+						this.deps.store.save(withReceipt);
+					}
 				}
 				evidence.push(`event:${receipt}`);
 			}
@@ -1396,25 +1346,20 @@ export class TaskService {
 					schema_version: "1",
 				},
 			});
-			if (!this.deps.store.get(graphId, nodeId)) return;
-			this.update(graphId, nodeId, (r) => {
-				r.outbox = (r.outbox ?? []).filter((pending) => pending.seq !== item.seq);
-			});
+			const current = this.deps.store.get(graphId, nodeId);
+			if (!current) return;
+			current.outbox = (current.outbox ?? []).filter((pending) => pending.seq !== item.seq);
+			this.deps.store.save(current);
 		}
-	}
-
-	/** events_emit; returns the event id and whether the ledger stored it (vs merely buffered it). */
-	private async emitEvent(event: Record<string, unknown>): Promise<{ id: string; stored: boolean }> {
-		const reply = (await this.deps.substrate.call?.("events_emit", event)) as { id?: unknown; stored?: unknown; buffered?: unknown; error?: unknown } | undefined;
-		if (typeof reply?.id !== "string" || (reply.stored !== true && reply.buffered !== true)) {
-			throw new Error(`events_emit not stored: ${String(reply?.error ?? "no reply")}`);
-		}
-		return { id: reply.id, stored: reply.stored === true };
 	}
 
 	/** events_emit; returns the event id, and throws unless the ledger stored or buffered it. */
 	private async emit(event: Record<string, unknown>): Promise<string> {
-		return (await this.emitEvent(event)).id;
+		const reply = (await this.deps.substrate.call?.("events_emit", event)) as { id?: unknown; stored?: unknown; buffered?: unknown; error?: unknown } | undefined;
+		if (typeof reply?.id !== "string" || (reply.stored !== true && reply.buffered !== true)) {
+			throw new Error(`events_emit not stored: ${String(reply?.error ?? "no reply")}`);
+		}
+		return reply.id;
 	}
 
 	update(graphId: string, nodeId: string, change: (record: TaskRecord) => void): TaskRecord | null {
