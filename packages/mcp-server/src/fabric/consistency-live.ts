@@ -354,7 +354,7 @@ export function fixedProbe(plane: string, read: PresenceRead): PresenceProbe<Ent
 	return { plane, carries: ["memory"], present: () => Promise.resolve(read) };
 }
 
-/** Anda recalls by meaning; the pinned Nexus has no read by entry id. The exact read is MF16, an open owner decision. */
+/** Anda recalls by meaning; the pinned Nexus has no read by entry id. The port's `exactRead` (MF16) reads by Nexus element id, which an entry does not carry. */
 export const andaEntryProbe = (configured: boolean): PresenceProbe<EntryItem> => fixedProbe("anda", configured ? { state: "unsupported", reason: "the pinned Nexus has no read by entry id (MF16)" } : { state: "off" });
 
 /** Every derived plane a forget has to clear. */

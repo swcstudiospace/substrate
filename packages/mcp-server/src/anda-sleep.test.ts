@@ -31,6 +31,7 @@ function makePort(maintain: (space: string, scope: SettlementScope) => Promise<{
 			return maintain(space, scope);
 		},
 		exportDigest: notConfigured,
+		exactRead: notConfigured,
 	};
 	return { port, calls };
 }
