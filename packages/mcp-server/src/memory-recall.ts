@@ -16,6 +16,7 @@
  * `planes/hindsight`; the service hands them the fan-out as an injected function.
  */
 import type { RecallProvenance } from "./anchor-provenance.ts";
+import { mayFollowEdges, operatorOnlyBanks, selectNeighbours, type BankKind, type BankNeighbourRow, type Neighbour } from "./memory-banks.ts";
 import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
@@ -48,6 +49,10 @@ export interface RelatedRef {
 
 /** One Hindsight hit, attributed and framed derived for the reply. */
 export interface DerivedMemoryHit {
+	/** Set on a hit from a bank read over a topology edge (`HINDSIGHT_BANK_TOPOLOGY=enforce`): what the bank is. */
+	bank_kind?: BankKind;
+	/** Set with `bank_kind`: the edge that brought the bank into this recall. */
+	via_edge?: Neighbour["via"];
  	bank: string;
  	id: string;
  	text: string;
@@ -127,6 +132,17 @@ export interface RecallReply {
 export interface RecallDeps {
 	config: HindsightConfig | null;
 	/** Explicit fan-out set beyond the caller's bank; null reads the caller's bank only. */
+	/**
+	 * One-hop expansion along memory bank edges. `enforce` adds the selected banks to the fan-out, inside the same budget;
+	 * `shadow` only reports how many it would add. Absent reads the configured banks alone.
+	 */
+	topology?: {
+		mode: "shadow" | "enforce";
+		/** The edges out of `from` whose target `reader` is listed to read. */
+		neighbours: (from: readonly string[], reader: string) => Promise<BankNeighbourRow[]>;
+		/** Told how many banks enforce would have added, or null when the edges were not read. */
+		onShadow?: (wouldAdd: number | null) => void;
+	};
 	banks?: string[] | null;
 	fetchImpl?: FetchLike;
 	/** The one abort budget the whole fan-out shares. */
@@ -344,7 +360,7 @@ export function dedupeHits<T extends { bank: string; hit: RecallHit }>(scored: T
 export interface BankAnswer {
 	bank: string;
 	hits: RecallHit[];
-	failure?: { reason: string; timedOut: boolean };
+	failure?: { reason: string; timedOut: boolean; notFound?: boolean };
 }
 
 /** Options a fan-out adds to the caller's visibility. Both are optional. */
@@ -401,7 +417,7 @@ export async function recallAcrossBanks(
 			// timeout here is the budget firing (uplift-2 R3): named as such,
 			// so `memory_search` can tell "Hindsight was slow" from "down".
 			if (recalled.error.kind === "timeout") return { bank, hits: [], failure: { reason: "budget exceeded", timedOut: true } };
-			return { bank, hits: [], failure: { reason: recalled.error.message, timedOut: false } };
+			return { bank, hits: [], failure: { reason: recalled.error.message, timedOut: false, notFound: recalled.error.kind === "not-found" } };
 		}
 		if (options.forgotten === undefined) return { bank, hits: recalled.value };
 		const checked = await withoutForgotten(options.forgotten, [{ bank, hits: recalled.value }], deadline - Date.now());
@@ -498,6 +514,30 @@ async function withoutForgotten(
 	return { answers: answers.map((answer) => ({ ...answer, hits: answer.hits.filter(keep) })), unchecked: gone === null, timedOut: "timedOut" in outcome && outcome.timedOut };
 }
 
+/** The banks the edges out of `base` add for this caller, or null when the lookup failed or missed `waitMs`. */
+async function neighboursWithin(
+	topology: NonNullable<RecallDeps["topology"]>,
+	base: readonly string[],
+	caller: MemoryCaller,
+	operatorOnly: readonly string[],
+	waitMs: number,
+): Promise<Neighbour[] | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<null>((resolve) => {
+		timer = setTimeout(() => resolve(null), waitMs);
+	});
+	const looked = (async () => {
+		try {
+			return selectNeighbours(await topology.neighbours(base, caller.surface), base, caller.surface, caller.granted, operatorOnly);
+		} catch {
+			return null;
+		}
+	})();
+	const outcome = await Promise.race([looked, expired]);
+	clearTimeout(timer);
+	return outcome;
+}
+
 export async function recallMemories(
 	deps: RecallDeps,
 	query: string,
@@ -523,7 +563,28 @@ export async function recallMemories(
 	const budgetMs = clampRecallBudgetMs(deps.budgetMs);
 	// One deadline for the whole recall: the forgotten-entry lookup spends what the fan-out left, never more.
 	const deadline = Date.now() + budgetMs;
-	const answered = await recallAcrossBanks(config, resolved.banks, query, caller, fetchImpl, budgetMs);
+	// A guest or unknown caller follows no edge: nothing is looked up, waited for or counted.
+	const topology = mayFollowEdges(callerSurface) ? deps.topology : undefined;
+	// The edge lookup spends at most half the budget, so the fan-out always keeps the rest.
+	const lookup = topology === undefined ? null : neighboursWithin(topology, resolved.banks, caller, operatorOnlyBanks(deps.banks ?? [], config.bankPrefix), Math.floor(budgetMs / 2));
+	const extras = new Map<string, Neighbour>();
+	let topologyUnread = false;
+	let answered: BankAnswer[];
+	if (topology?.mode === "enforce") {
+		const found = await lookup; // Waits half the budget at most; a query given up on finishes unread.
+		topologyUnread = found === null;
+		for (const neighbour of found ?? []) extras.set(neighbour.bank, neighbour);
+		answered = await recallAcrossBanks(config, [...resolved.banks, ...extras.keys()], query, caller, fetchImpl, Math.max(1, deadline - Date.now()));
+		// A registered bank nothing was retained into yet is empty, not an outage. Any other failure of a linked bank is
+		// reported like a configured bank's: the reply is partial, so it says `degraded` and is not kept.
+		answered = answered.filter((answer) => !(extras.has(answer.bank) && answer.failure?.notFound === true));
+	} else {
+		// Both run together and each is bounded (the fan-out by `budgetMs`, the lookup by half of it), so shadow stays
+		// inside the budget. A lookup that missed its wait ends unheard; `neighboursWithin` catches its rejection.
+		const [read, found] = await Promise.all([recallAcrossBanks(config, resolved.banks, query, caller, fetchImpl, budgetMs), lookup]);
+		answered = read;
+		topology?.onShadow?.(found === null ? null : found.length);
+	}
 	const checked = deps.forgotten === undefined ? { answers: answered, unchecked: false, timedOut: false } : await withoutForgotten(deps.forgotten, answered, deadline - Date.now());
 	const { answers, unchecked } = checked;
 	const failures: string[] = [];
@@ -534,6 +595,12 @@ export async function recallMemories(
 		if (answer.failure.timedOut) timedOut = true;
 	}
 	let results = attachRelated(rankedHits(answers, Date.now(), deps.recency, deps.decay), deps.relations ?? []);
+	if (extras.size > 0) {
+		results = results.map((hit) => {
+			const neighbour = extras.get(hit.bank);
+			return neighbour === undefined ? hit : { ...hit, bank_kind: neighbour.bankKind, via_edge: neighbour.via };
+		});
+	}
 	// phase-F9:begin
 	let provenance: ReadonlyMap<string, QualityEvidence> = new Map();
 	// phase-F9:end
@@ -561,6 +628,7 @@ export async function recallMemories(
 		}
 	}
 	// phase-F9:end
+	if (topologyUnread) failures.push("topology: bank edges were not read, only the configured banks answered");
 	if (unchecked) failures.push(checked.timedOut ? "index: forgotten-entry check timed out, hits that name an index entry were withheld" : "index: forgotten-entry check unavailable, hits that name an index entry were withheld");
 	if (failures.length > 0) {
 		// A budget miss leads with its own marker whichever banks answered; the

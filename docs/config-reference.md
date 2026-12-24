@@ -366,6 +366,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `HINDSIGHT_API_KEY` | secret-ref | none | API key | no recall plane. See `docs/data-planes.md` | mcp-server/planes/hindsight.ts | yes |
 | `HINDSIGHT_BANK_PREFIX` | string | sub- | bank name prefix | sub-. See `docs/data-planes.md` | mcp-server/planes/hindsight.ts | yes |
 | `HINDSIGHT_BANKS` | list | none | comma separated bank names | recall reads the caller's own bank only. See `docs/data-planes.md` | mcp-server/config.ts | yes |
+| `HINDSIGHT_BANK_TOPOLOGY` | mode | off | off \| shadow \| enforce (anything else is off) | off: recall reads only the caller's bank and HINDSIGHT_BANKS, and memory_bank_link and memory_bank_list answer bank-topology-disabled. See `docs/memory-banks.md` | mcp-server/config.ts | yes |
 | `HINDSIGHT_BANK` | string | none | legacy | nothing: set or not, it is unread and only triggers a boot warning (LEGACY: read only to warn at boot). See `docs/data-planes.md` | mcp-server/config.ts, legacy-env.ts | no |
 | `HINDSIGHT_RECALL_BUDGET_MS` | number | 1500 | positive integer ms, clamped to 100..10000 | 1500 ms. See `docs/data-planes.md` | mcp-server/config.ts | yes |
 | `HINDSIGHT_SEARCH_RECALL_BUDGET_MS` | number | 1500 | positive integer ms | 1500 ms. See `docs/data-planes.md` | mcp-server/config.ts | yes |

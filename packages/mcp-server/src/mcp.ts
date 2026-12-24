@@ -49,6 +49,7 @@ import { SESSION_ID_RE } from "./planning/presence.ts";
 // phase-F11:end
 import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ActionsQueueError } from "./loop-actions-queue.ts";
 import { ConformanceError } from "./loop-conformance.ts";
+import { BANK_EDGE_KINDS, MAX_BANK_NAME } from "./memory-banks.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { ragRetryDelay } from "./rag-retry.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
@@ -1044,6 +1045,51 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				if (cause instanceof InvalidSearchError) return refusal(cause.message);
 				throw cause;
 			}
+		},
+	);
+
+	server.registerTool(
+		"memory_bank_link",
+		{
+			title: "Link two memory banks",
+			description:
+				"Record a directed edge between memory banks (sub-<surface>, sub-repo-<owner>--<name>, sub-topic-<slug>): under " +
+				"HINDSIGHT_BANK_TOPOLOGY=enforce a recall that reads `from_bank` also reads `to_bank`, one hop, when `to_bank` lists the caller " +
+				"as a reader. Only the owner of `from_bank` may link from it, and only a bank's owner sets its readers; only an operator registers " +
+				"a repo or topic bank, and a bank has at most 32 links out. Needs a memory write " +
+				"grant; refused `bank-topology-disabled` while the flag is off. A refusal writes nothing.",
+			inputSchema: {
+				from_bank: z.string().max(MAX_BANK_NAME),
+				to_bank: z.string().max(MAX_BANK_NAME),
+				kind: z.enum(BANK_EDGE_KINDS),
+				weight: z.number().min(0).max(1).optional().describe("ranks neighbours when more than 4 qualify; default 1"),
+				evidence_ref: z.string().optional().describe("an event id, commit or URL that supports the edge"),
+				mission: z.string().optional().describe("what `to_bank` is for"),
+				from_readers: z.array(z.string()).optional().describe("surfaces (or *) that may read `from_bank` over an edge; default: its owner"),
+				to_readers: z.array(z.string()).optional().describe("surfaces (or *) that may read `to_bank` over an edge; default: its owner"),
+			},
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.memoryBankLink(callerSurface, isOperator, args);
+			return reply.ok ? json(reply) : { ...json(reply), isError: true };
+		}, // `memory_bank_list` below is a read, yet asks for the same write grant: see its annotation.
+	);
+
+	server.registerTool(
+		"memory_bank_list",
+		{
+			title: "List memory banks and their links",
+			description:
+				"The registered banks you own or may read, and the edges among them (an operator sees all). Under " +
+				"HINDSIGHT_BANK_TOPOLOGY=shadow the reply also counts what enforce would have added to recalls. Needs a memory write grant.",
+			inputSchema: {},
+			// A read, gated on the grant linking needs: every known non-guest surface holds it by default, and guests cannot enumerate banks.
+			annotations: { readOnlyHint: true },
+		},
+		async () => {
+			const reply = await substrate.memoryBankList(callerSurface, isOperator);
+			return reply.ok ? json(reply) : { ...json(reply), isError: true };
 		},
 	);
 

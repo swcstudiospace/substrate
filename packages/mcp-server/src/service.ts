@@ -283,7 +283,8 @@ import { runDodGate, type DodEvidence } from "./dod-gate.ts";
 import { nodeArtifact, type NodeArtifact } from "./node-artifact.ts";
 import { CAUSAL_WINDOW, LINKED_EVENTS, causalChain, graphLinks, type ReducedEvent } from "./memory-graph.ts";
 import { conflictKey, grantedToCaller, memoryExpiry, normalizeSubject, parseScope, visibleToCaller } from "./memory-policy.ts";
-import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallReply } from "./memory-recall.ts";
+import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallDeps, type RecallReply } from "./memory-recall.ts";
+import { linkBanks, listTopology, type BankLinkInput, type BankLinkReply, type BankListReply, type BankPolicy } from "./memory-banks.ts";
 // phase-113b:begin
 import { buildCausalChain, CAUSAL_DEADLINE_MS, CAUSAL_MAX_ROOTS, fitBecauseUnits, renderBecauseLines, type CausalReader } from "./brief-causal.ts";
 import { BANDIT_READ_MS, classifyIntent, DEFAULT_ROUTED_LIMIT, RECALL_SOURCE_NAMES, shareLimit, staticSourceMix, type RecallIntent, type RecallSourceMix } from "./brief-recall-intent.ts";
@@ -348,7 +349,7 @@ import {
 	type SessionRollbackDeps,
 } from "./session-rollback.ts";
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
-import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
+import { bankForSurface, hindsightBankPrefixFromEnv, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { LIGHTRAG_SNIPPET_CAP, lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
@@ -6908,6 +6909,60 @@ export class Substrate {
 	}
 	// phase-116b:end
 
+	/** What `HINDSIGHT_BANK_TOPOLOGY=shadow` has seen since boot: recalls that looked edges up, the banks they would have added, and recalls whose edges were not read. */
+	private readonly bankShadow = { recalls: 0, would_add: 0, unread: 0 };
+
+	private bankPolicy(): BankPolicy {
+		return { mode: this.config.bankTopology, grants: this.config.memoryGrants, prefix: hindsightBankPrefixFromEnv(), fanout: hindsightBanksFromEnv() ?? [] };
+	}
+
+	/** The topology leg of one recall: nothing while the flag is off. Without an index the edges are unread, never silently absent. */
+	private recallTopology(index: IndexStore | null): Pick<RecallDeps, "topology"> {
+		const mode = this.config.bankTopology;
+		if (mode === "off") return {};
+		return {
+			topology: {
+				mode,
+				neighbours: async (from, reader) => {
+					if (index === null) throw new Error("bank edges need the index (SUBSTRATE_PG_URL)");
+					return index.memoryBankNeighbours(from, reader);
+				},
+				onShadow: (wouldAdd) => { // null: the edges were not read, counted apart so it never passes for "nothing to add".
+					if (wouldAdd === null) {
+						this.bankShadow.unread += 1;
+						return;
+					}
+					this.bankShadow.recalls += 1;
+					this.bankShadow.would_add += wouldAdd;
+				},
+			},
+		};
+	}
+
+	/** `memory_bank_link`: one edge, gated like a memory write, noted in the ledger. */
+	async memoryBankLink(callerSurface: Surface | null, isOperator: boolean, input: BankLinkInput): Promise<BankLinkReply> {
+		// No surface is the writer `unknown`, which holds no grant: refused before any write, so no write goes without the bump below.
+		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
+		const reply = await linkBanks(this.index, this.bankPolicy(), caller, input);
+		// A refusal wrote nothing: there is nothing to invalidate or note.
+		if (!reply.ok) return reply;
+		// An edge or a reader list changes what a recall may serve, so no cached one survives it.
+		await this.cache.bump(MEMORY_GENERATION_KEY);
+		const { from_bank, to_bank, kind, weight } = reply.edge;
+		// A link needs a write grant, which no caller without a surface holds; the check narrows the type.
+		if (callerSurface !== null) {
+			await this.emit({ surface: callerSurface, kind: "note", summary: `memory bank link ${from_bank} ${kind} ${to_bank}`, payload: { action: "memory.bank-link", from_bank, to_bank, kind, weight } }).catch(() => undefined);
+		}
+		return reply;
+	}
+
+	/** `memory_bank_list`: the banks and edges the caller may see, with the shadow counts under `shadow`. */
+	async memoryBankList(callerSurface: Surface | null, isOperator: boolean): Promise<BankListReply & { shadow?: { recalls: number; would_add: number; unread: number } }> {
+		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
+		const reply = await listTopology(this.index, this.bankPolicy(), caller);
+		return reply.ok && this.config.bankTopology === "shadow" ? { ...reply, shadow: { ...this.bankShadow } } : reply;
+	}
+
 	// phase-123b:begin
 	/**
 	 * NF27 (MF27): the per-bank memory health scorecard. `disabled` with `SUBSTRATE_MEMORY_HEALTH` off, and then no count is read.
@@ -8072,6 +8127,7 @@ export class Substrate {
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
+					...this.recallTopology(index),
 					// phase-F9:begin
 					...(this.config.recallTrustWeight ? { trust: () => this.surfaceVerdictRecords() } : {}),
 					// phase-F9:end
@@ -8104,7 +8160,7 @@ export class Substrate {
 		const reply = privateLive ? await load() : await this.cache.getOrLoad({
 			klass: "memory-search",
 			surface,
-			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
+			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.bankTopology === "enforce" ? { topology: "enforce" as const } : {}), ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
 			// An accepted memory write bumps the memory generation, so a fresh
 			// retain is never hidden behind a stale recall (D26-06a). The retain
 			// itself lands later: under `narrow` it bumps the recall generation,
