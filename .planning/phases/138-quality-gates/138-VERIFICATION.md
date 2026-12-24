@@ -33,7 +33,7 @@ human_verification:
 
 # Phase 138: Quality gates and delivery — Verification Report
 
-**Phase goal:** XFD-91..100. **Status:** gaps_found. Initial verification.
+**Phase goal:** XFD-91..100. **Status:** gaps_found at initial verification; human_needed after the 2026-12-24 update above.
 
 Method: static goal-backward reading of the code in `.wt/continue`. No tests or gates were run here; the orchestrator runs them centrally. gsd-tools was not used (refused on this host), so no `covered_digest` is recorded.
 
