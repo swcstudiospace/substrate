@@ -1659,6 +1659,17 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		]);
 	});
 
+	test("non-JSON receipts output strips DEL and C1 controls from every server string", async () => {
+		const r = rig();
+		retain(r);
+		r.reply = () => rpc({ ok: true, receipt: { directive_id: "d-7", from_session: `${LIVE_ID}\u009b31m`, to_session: `${OTHER_LIVE_ID}\u007f`, queued_at: "2026-01-01T01:00:00.000Z\u0085", receipts: [{ kind: "queued\u009b", at: "now\u007f" }], "extra\u009bkey": "x\u0085y" } });
+		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
+		const out = text(r.out);
+		expect(out).not.toContain("\u009b"); expect(out).not.toContain("\u007f"); expect(out).not.toContain("\u0085");
+		const shown = JSON.parse(out) as Record<string, unknown>;
+		expect(shown).toMatchObject({ from_session: `${LIVE_ID} 31m`, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued", at: "now" }], "extra key": "x y" });
+	});
+
 	test("a refused tool result, sent as an SSE line, is exit 3 with the server's code", async () => {
 		const r = rig();
 		retain(r);

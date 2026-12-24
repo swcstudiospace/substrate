@@ -260,6 +260,13 @@ class LivenessFailure extends Error {
 /** The refusal when a directory stays full, and the message for a save that fails after issuance; the same text either way. */
 const PERSISTENCE_FAILED = "substrate steer open: private binding persistence failed; the unused issued identity expires, and its lost credential cannot be recovered or reset\n";
 
+/** Every string (and key) in a server value through `plain`: JSON escaping alone leaves DEL and C1 controls raw. */
+const plainValue = (value: unknown): unknown =>
+	typeof value === "string" ? plain(value, 4_096)
+	: Array.isArray(value) ? value.map(plainValue)
+	: typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, entry]) => [plain(key, 4_096), plainValue(entry)]))
+	: value;
+
 /** Any well-formed handle names a file in the directory, so it locates the directory before any real session exists. */
 const DIRECTORY_PROBE_SESSION = `ls_${"0".repeat(64)}`;
 
@@ -440,7 +447,7 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			if (parsed.sub === "mark-read" && (result.value.directive_id !== directiveId || !((typeof result.value.read_at === "string" && result.value.read_at.length > 0) || result.value.already === true))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without the requested directive_id" });
 			if (json) jsonLine(result.value);
 			else if (parsed.sub === "message") deps.out(`sent ${plain(sentDirective as string, 128)} to ${plain(sentTo as string, 128)}\n`);
-			else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(receipt, null, 2)}\n`);
+			else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(plainValue(receipt), null, 2)}\n`);
 			else deps.out(`marked ${directiveId} read\n`);
 			return EXIT_DONE;
 		}
