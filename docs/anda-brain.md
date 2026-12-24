@@ -53,6 +53,7 @@ Set by the operator in the service environment; **values are never committed, do
 | `SUBSTRATE_ANDA_LEDGER` | Feature B mode: unset follows `SUBSTRATE_ANDA`; a named mode wins for decision ledgering alone. The devnet send itself stays operator-gated — until a submitter is wired, above-threshold decisions record as Ledger-Deferred |
 | `SUBSTRATE_ANDA_LEDGER_THRESHOLD` | Feature B's salience threshold, 0..1 (default 0.5): a formed write scoring at or above it is ledgered |
 | `SUBSTRATE_ANDA_TIMEOUT_MS` | Optional per-call timeout bound for plane calls; leave unset unless tuning |
+| `SUBSTRATE_ANDA_EXACT_READ` | `on` | `off` (default): the MF16 verification read — the port's `exactRead(space, id)` fetches one element by its id. Needs a mode above that is not `off` |
 | `SUBSTRATE_ANDA_SPACE_PREFIX` | Optional override for the `sub-` Space prefix; leave unset for the standard mapping |
 
 With `SUBSTRATE_ANDA=off`, or the URLs unset, the plane is `unconfigured`: no client, no probes, no caller-visible change. `shadow` mirrors formation and fetches recall for comparison without serving it; `enforce` serves recall and fails writes closed. Lifecycle: `unconfigured → connecting → ready ↔ degraded → failed`.
@@ -95,6 +96,7 @@ The first version of the contract (ADR 0015 §2, and the first `tools/anda-contr
 - Revise: `UPDATE "<id>" SET ATTRIBUTES { text: "<text>" }`. Against Evidence the server refuses (`EvidenceCorrectionRequired`): evidence is corrected with new evidence, never rewritten.
 - Forget: `PURGE "<id>" CONFIRM "PURGE"`; a dry run is the same command under envelope `options.dry_run`, answering `no_effect` with a "PURGE would erase …" warning. A missing element is `NotFoundOrNotVisible` with the element's id in the message; a missing Space has the `MemorySpace "<id>" does not exist` form — that distinction is how the plane tells `space-refused` from a settled forget.
 - Attention: `FIND(?c, ?c.name, ?c.summary, ?c.due_at) WHERE { ?c CONCEPT {type: "Commitment"} }` (and `"Watch"`). Rows are projection tuples — the element first, then field values; attribute slots project as null, so read the attributes off the element. Concept fields live in attributes per the bundled cognitive-memory profile (a Commitment requires `summary` + `status`; timestamps need the `YYYY-MM-DDTHH:mm:ss.SSSZ` form).
+- Exact read (`SUBSTRATE_ANDA_EXACT_READ`): `FIND(?x) WHERE { ?x EVIDENCE {id: "E-1"} }`, or `?x CONCEPT {id: "C-1"}`; the matcher kind must match the id (`StructuralReferenceInvalid` otherwise). A missing or purged element is an empty result, a malformed id `InvalidIdentifier`.
 - Health: `GET /` answers `{name, version}`; the space count is a `LIST SPACES` envelope call (result: a bare array of spaces).
 - `DESCRIBE PRIMER` returns the primer document as a JSON object; its `contents` counts are inline (`{activity, assertion, concept, evidence, proposition}`).
 
