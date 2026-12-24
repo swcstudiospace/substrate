@@ -52,6 +52,9 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 
 	test("a raced duplicate append adds nothing to the heads; seq 0 rows order by at/source_key, and seq 1 outranks an earlier at", async () => {
 		const database = `gpc_ut_${Date.now().toString(36)}r`;
+		// Validate before any use: `database` is interpolated as an identifier below, so the
+		// identifier check must pass before SHOW/INSERT/DROP run, not only in `finally`.
+		expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
 		const client = createDatabendClient({ url: DATABEND as string, user: process.env.SUBSTRATE_TEST_DATABEND_USER ?? "", password: process.env.SUBSTRATE_TEST_DATABEND_PASSWORD ?? "", database, timeoutMs: 30_000 });
 		const ledger = createGpcLedger(client, database);
 		try {
@@ -82,15 +85,20 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			// max to_state ("landed"); on a UNIQUE store the insert is refused and the head is unchanged.
 			const lit = (value: string) => `'${escapeDatabendString(value)}'`;
 			// A legacy seq-less live table has no seq column to name: build the dup INSERT to match the table.
-			const seqCols = await client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = '${database}' AND table_name = 'continuum_transitions' AND column_name = 'seq'`, 30_000);
+			const seqCols = await client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${lit(database)} AND table_name = ${lit("continuum_transitions")} AND column_name = ${lit("seq")}`, 30_000);
 			const liveHasSeq = seqCols.ok && seqCols.value.some((row) => String(row["column_name"] ?? Object.values(row)[0] ?? "") === "seq");
-			const dup = await client.query(`INSERT INTO ${database}.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at${liveHasSeq ? ", seq" : ""}) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, 'raced', 1, 'ACTIVATE', 'proposed', 'landed', NULL, NULL, ${lit(raced.at)}, ${lit(raced.source_key)}, '2026-12-23T00:00:00.000Z'${liveHasSeq ? `, ${raced.seq ?? 0}` : ""})`, 30_000);
+			// Build the dup tuple exactly as ledger.append does (every string escaped via lit,
+			// numerics validated integers before interpolation, recorded_at from now()).
+			const dupSeq = raced.seq ?? 0;
+			expect(Number.isInteger(raced.node_seq) && Number.isInteger(dupSeq)).toBe(true);
+			const dup = await client.query(`INSERT INTO ${database}.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at${liveHasSeq ? ", seq" : ""}) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, ${lit(raced.node_id)}, ${raced.node_seq}, ${lit(raced.event)}, ${lit(raced.from_state)}, ${lit("landed")}, ${raced.origin === null ? "NULL" : lit(raced.origin)}, ${raced.evidence_ref === null ? "NULL" : lit(raced.evidence_ref)}, ${lit(raced.at)}, ${lit(raced.source_key)}, ${lit(new Date().toISOString())}${liveHasSeq ? `, ${dupSeq}` : ""})`, 30_000);
 			expect(dup.ok).toBe(!hasUnique);
+			if (!dup.ok) expect(dup.reason).toBeTruthy();
 			const afterDup = await ledger.heads(`${RUN}.g/1`);
 			expect(afterDup.ok && afterDup.value.get("raced")).toEqual({ node_seq: 1, state: hasUnique ? "active" : "landed" });
 		} finally {
 			expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
-			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
+			expect((await client.query(`DROP DATABASE IF EXISTS ${database}`, 30_000)).ok).toBe(true);
 		}
 	}, 120_000);
 });
@@ -215,6 +223,25 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await rawInsert(client, [tuple("ut-peer-1#0", "ut-g/1", "peer", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])).ok).toBe(true);
 		expect((await ledger.ensure()).ok).toBe(true);
 		expect(databend.statements.some((s) => s.includes("CREATE TABLE") && !s.includes("UNIQUE KEY"))).toBe(false);
+	});
+
+	test("a peer table missing a required column is not marked ready on the plain fallback", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true, missingColumns: ["event"] });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await rawInsert(client, [tuple("ut-peer-bad-1#0", "ut-g/1", "peer", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])).ok).toBe(true);
+		expect(await ledger.ensure()).toEqual({ ok: false, reason: "bad-response" });
+	});
+
+	test("dropping the ledger table in the fake removes it: tables query empty and inserts refused until recreated", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect((await client.query("DROP TABLE IF EXISTS gpc_ut.continuum_transitions")).ok).toBe(true);
+		const tables = await client.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'gpc_ut' AND table_name = 'continuum_transitions'");
+		expect(tables.ok && tables.value).toEqual([]);
+		expect((await rawInsert(client, [tuple("ut-after-drop-1#0", "ut-g/1", "peer", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])).ok).toBe(false);
 	});
 
 	test("a transient bad-response in heads propagates when seq exists, with no seq-less retry", async () => {

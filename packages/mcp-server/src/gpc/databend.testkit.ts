@@ -1,6 +1,8 @@
 /** A fake Databend HTTP endpoint that keeps the continuum ledger's rows, so the real client and ledger run over it. */
 
 export interface FakeDatabendOptions {
+	/** Columns absent from information_schema.columns (a peer table missing required columns). */
+	missingColumns?: readonly string[];
 	/** The UNIQUE KEY create answers Failed (parser rejection), forcing ledger's plain-table fallback. */
 	rejectUniqueKey?: boolean;
 	/** The UNIQUE KEY create answers this HTTP status (e.g. 401/500), forcing a non-parser failure. */
@@ -25,34 +27,30 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	const state = { down: false };
 	let uniqueId = false;
 	let tableExists = false;
+	let ledgerDropped = false;
 	let uniqueBadResponses = options.uniqueCreateBadResponses ?? 0;
 	let headsBadResponses = options.headsBadResponses ?? 0;
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
 	const failed = (message: string) => Response.json({ state: "Failed", schema: [], data: [], error: { message } });
 	// The effective rows in global insertion order: every inserted tuple (duplicates included on a plain
-	// table), with the *last* insert of an id shown as the current `rows` value — so an existing test's
-	// external `rows.set` tamper on that id is what reads see. An external delete drops only that last
-	// insert (the `rows` view); earlier duplicates of the id persist on a plain table, as landed rows do.
-	// An externally seeded id (never inserted) appends at the end, in `rows` order. Heads' tie-breaking
-	// below is strict (`>`, no `>=`), so a seeded row never wins a full-key tie merely by sitting last —
-	// on a full tie the key already carries identical ordering/to_state/node_id, so the winner is equivalent.
+	// table), with the *last* insert of an id shown in its original position as the current `rows` value
+	// — so an existing test's external `rows.set` tamper on that id is what reads see at that slot. An
+	// external delete drops only that last insert (the `rows` view); earlier duplicates persist, as
+	// landed rows do. An externally seeded id (never inserted) appends at the end, in `rows` order.
+	// Heads dedup below is strict (`>`): position never decides a full-key tie, seeded rows included —
+	// on a full tie the key carries identical ordering/to_state/node_id, so either winner reads the same.
 	const effective = (): Array<{ id: string; row: FakeRow }> => {
 		const lastIndexById = new Map<string, number>();
 		inserted.forEach((entry, index) => lastIndexById.set(entry.id, index));
 		const out: Array<{ id: string; row: FakeRow }> = [];
-		const lasts: Array<{ id: string; row: FakeRow }> = [];
 		inserted.forEach((entry, index) => {
 			if (index !== lastIndexById.get(entry.id)) {
 				out.push(entry);
 				return;
 			}
 			const current = rows.get(entry.id);
-			if (current !== undefined) lasts.push({ id: entry.id, row: current });
+			if (current !== undefined) out.push({ id: entry.id, row: current });
 		});
-		// Last inserts (shown as the current `rows` value, tamper included) sit after earlier duplicates,
-		// so on a full-key tie the last-writer view wins the strict-> dedup below only via the >= tie rule
-		// there; a tampered strictly-smaller key still loses to an earlier landed row, as on a real store.
-		out.push(...lasts);
 		for (const [id, row] of rows) if (!lastIndexById.has(id)) out.push({ id, row });
 		return out;
 	};
@@ -65,7 +63,20 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		// ledger create (transient count, parser rejection, HTTP status) but landing nothing — it sets
 		// neither `uniqueId` nor `tableExists`, so a probe never masquerades as the ledger table.
 		const isProbe = sql.includes("_unique_probe_");
-		if (sql.startsWith("DROP TABLE")) return reply([], []);
+		if (sql.startsWith("DROP TABLE") || sql.startsWith("DROP DATABASE")) {
+			// A real DROP removes the table/database and its rows: mirror that for the ledger table
+			// (exact name only — probe drops touch nothing else) so a ledger bug dropping the real
+			// table is visible to information_schema, heads, and later inserts until recreated.
+			const target = sql.replace(/^(DROP TABLE|DROP DATABASE)( IF EXISTS)?\s+/i, "").split(/\s|;/)[0]?.replace(/["`]/g, "").split(".").pop() ?? "";
+			if (sql.startsWith("DROP DATABASE") || target === "continuum_transitions") {
+				tableExists = false;
+				uniqueId = false;
+				ledgerDropped = true;
+				rows.clear();
+				inserted.length = 0;
+			}
+			return reply([], []);
+		}
 		if (sql.includes("CREATE TABLE") && sql.includes("UNIQUE KEY (id)")) {
 			if (options.uniqueCreateStatus !== undefined) return new Response("", { status: options.uniqueCreateStatus });
 			if (uniqueBadResponses > 0) {
@@ -76,13 +87,21 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			if (!isProbe) {
 				uniqueId = true;
 				tableExists = true;
+				ledgerDropped = false;
 			}
 		}
-		if (sql.includes("CREATE TABLE") && !sql.includes("UNIQUE KEY (id)") && !isProbe) tableExists = true;
-		if (sql.includes("information_schema.columns")) return reply(["column_name"], options.alterFails === true ? [] : [["seq"]]);
+		if (sql.includes("CREATE TABLE") && !sql.includes("UNIQUE KEY (id)") && !isProbe) {
+			tableExists = true;
+			ledgerDropped = false;
+		}
+		if (sql.includes("information_schema.columns")) {
+			const all = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", ...(options.alterFails === true ? [] : ["seq"])].filter((column) => !(options.missingColumns ?? []).includes(column));
+			const only = /column_name = '([^']*)'/.exec(sql)?.[1];
+			return reply(["column_name"], (only === undefined ? all : all.filter((column) => column === only)).map((column) => [column]));
+		}
 		if (sql.includes("information_schema.tables")) return reply(["table_name"], tableExists ? [["continuum_transitions"]] : []);
 		if (options.alterFails === true && sql.startsWith("ALTER TABLE")) return failed("alter table refused");
-		if (sql.includes("count(DISTINCT node_id)")) {
+		if (sql.includes("count(DISTINCT node_id)") && !sql.includes("GROUP BY node_id")) {
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
 			const nodesById = new Map<string, Set<string>>();
 			for (const { id, row } of effective()) {
@@ -94,6 +113,9 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		}
 		if (sql.startsWith("SELECT id")) return reply(["id", "graph_id"], effective().filter(({ id }) => sql.includes(`'${id}'`)).map(({ id, row }) => [id, row.graph_id]));
 		if (sql.startsWith("INSERT INTO")) {
+			// After an explicit DROP of the ledger table/database, inserts fail until a CREATE
+			// recreates it (the pre-create peer-seed path above never sets `ledgerDropped`).
+			if (ledgerDropped && sql.includes("continuum_transitions")) return failed("table does not exist");
 			tableExists = true;
 			// A legacy seq-less store (alterFails) has no seq column: an INSERT naming it is refused, as live.
 			const insertColumns = /INSERT INTO [^ (]+ \(([^)]*)\) VALUES/.exec(sql)?.[1] ?? "";
@@ -133,26 +155,37 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			// full tie deterministically carries the max to_state's row.
 			const keyOf = (id: string, row: FakeRow) => (withSeq ? [String(row.seq).padStart(12, "0"), row.at, row.source_key, id, row.to_state, row.node_id] : [row.at, row.source_key, id, row.to_state, row.node_id]).join("\0");
 			// Filter by graph first, then dedup by id within the graph, winner by the head ordering.
+			const nodesById = new Map<string, Set<string>>();
+			for (const { id, row } of effective()) {
+				if (row.graph_id !== graph) continue;
+				if (!nodesById.has(id)) nodesById.set(id, new Set());
+				nodesById.get(id)?.add(row.node_id);
+			}
 			const byId = new Map<string, { id: string; row: FakeRow; key: string }>();
 			for (const { id, row } of effective()) {
 				if (row.graph_id !== graph) continue;
 				const key = keyOf(id, row);
 				const current = byId.get(id);
-				if (current === undefined || key >= current.key) byId.set(id, { id, row, key });
+				if (current === undefined || key > current.key) byId.set(id, { id, row, key });
 			}
-			const heads = new Map<string, { count: number; key: string; to_state: string }>();
-			for (const { row, key } of byId.values()) {
+			const heads = new Map<string, { count: number; key: string; to_state: string; conflictNodes: number; conflictId: string }>();
+			for (const { id, row, key } of byId.values()) {
+				const nodes = nodesById.get(id)?.size ?? 1;
 				const head = heads.get(row.node_id);
-				if (head === undefined) heads.set(row.node_id, { count: 1, key, to_state: row.to_state });
+				if (head === undefined) heads.set(row.node_id, { count: 1, key, to_state: row.to_state, conflictNodes: nodes, conflictId: nodes > 1 ? id : "" });
 				else {
 					head.count += 1;
 					if (key > head.key) {
 						head.key = key;
 						head.to_state = row.to_state;
 					}
+					if (nodes > head.conflictNodes) {
+						head.conflictNodes = nodes;
+						head.conflictId = id;
+					}
 				}
 			}
-			return reply(["node_id", "node_seq", "state"], [...heads].map(([node, head]) => [node, String(head.count), head.to_state]));
+			return reply(["node_id", "node_seq", "state", "_conflict_nodes", "_conflict_id"], [...heads].map(([node, head]) => [node, String(head.count), head.to_state, String(head.conflictNodes), head.conflictId]));
 		}
 		return reply([], []);
 	};

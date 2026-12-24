@@ -45,22 +45,33 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	// shapes (see `currentHasSeq`), keeping instances converged instead of diverged on ordering.
 	let hasSeq: boolean | null = null;
 	let probeCounter = 0;
-	// Owner prefix for probe tables, generated once per ledger instance: probe names are never guessed by a
-	// peer instance, and no DROP runs against a name this instance did not create (see ensure).
+	// Owner prefix for probe tables, generated once per ledger instance from a CSPRNG: probe names are not
+	// predictable to a peer instance, and no DROP runs against a name this instance did not create (see
+	// ensure). There is no predictable fallback: without crypto.randomUUID/getRandomValues construction
+	// fails closed rather than minting guessable names a peer could pre-create to force a probe outcome.
 	const probeOwner = (() => {
-		const uuid = globalThis.crypto?.randomUUID?.().replace(/-/g, "") ?? "";
-		return uuid || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+		const cryptoObj = globalThis.crypto;
+		const uuid = cryptoObj?.randomUUID?.().replace(/-/g, "") ?? "";
+		if (uuid) return uuid;
+		if (cryptoObj?.getRandomValues) {
+			const bytes = new Uint8Array(16);
+			cryptoObj.getRandomValues(bytes);
+			return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+		}
+		throw new Error("gpc ledger requires crypto.randomUUID or crypto.getRandomValues for probe table names");
 	})();
 	const run = async (sql: string): Promise<GpcStoreAnswer<Array<Record<string, unknown>>>> => {
 		const answer = await client.query(sql);
 		return answer.ok ? { ok: true, value: answer.rows as Array<Record<string, unknown>> } : { ok: false, reason: answer.reason };
 	};
 	const probeHasSeq = () => run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)} AND column_name = ${literal("seq")}`);
-	// Seq-ness for one append/heads: a cached `false` is re-probed first (a peer may have added seq since),
-	// a failed re-probe keeps the last known `false` for this call only. `true`/unknown keep the with-seq
-	// attempt, whose existing probe-guarded seq-less retry covers a stale/unknown shape.
+	// Seq-ness for one append/heads: re-probed on every call, so neither a cached `false` (a peer may have
+	// added seq since) nor a cached `true` (a peer may have dropped/recreated the table without seq since)
+	// is trusted as the current shape. A failed re-probe keeps the last known shape for this call only, and leaves
+	// `null` (unknown) unknown. Only `null`-shape callers use the probe-guarded seq-less retry below: a
+	// shape confirmed `true` by this call's probe is never downgraded to seq-less ordering on a second,
+	// possibly lagging, empty probe after a transient failure.
 	const currentHasSeq = async (): Promise<boolean> => {
-		if (hasSeq !== false) return true;
 		const probe = await probeHasSeq();
 		if (probe.ok) hasSeq = probe.value.length > 0;
 		return hasSeq !== false;
@@ -82,9 +93,11 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		// probe succeeds the failures were transient: the original error is returned and no plain table
 		// (and no peer table accepted as-is) is substituted, so the next `ensure` retries fresh. A shared
 		// failure — columns, engine, DDL permission — fails the plain probe too and the original error is
-		// returned, never masked as ready. Probe names carry this instance's random owner prefix and are
-		// never DROPed before CREATE, so a peer cannot pre-create/collide to force a downgrade; only a
-		// probe this instance just created is dropped. Once proven, a peer-created table wins as-is; the
+		// returned, never masked as ready. Probe names carry this instance's CSPRNG owner prefix (128 bits,
+		// no predictable fallback) and are never DROPed before CREATE, so a peer cannot pre-create/collide
+		// to force a downgrade by guessing a name; only a probe this instance just created is dropped, and
+		// any probe CREATE failure fails closed (original error, no plain table). Once proven, a peer-created
+		// table carrying every required column wins as-is; the
 		// plain create otherwise runs, and its own failure returns the original UNIQUE error. (If a peer
 		// creates a UNIQUE table between the existence check and that IF NOT EXISTS create, the create is
 		// a no-op over a stronger table: both append paths settle its refusals by re-SELECT, so proceeding
@@ -106,9 +119,27 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				if (!probePlain.ok) return unique;
 			}
 			const existing = await run(`SELECT table_name FROM information_schema.tables WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
-			if (!(existing.ok && existing.value.length > 0)) {
+			if (existing.ok && existing.value.length > 0) {
+				// A pre-existing peer table is accepted only if it carries every required column (seq
+				// exempt: the ALTER below adds it, and a legacy table legitimately lacks it). A peer
+				// table missing any other column would pass ensure here yet fail every append, masking
+				// the original UNIQUE error — so return that error instead of marking ready. A failed
+				// columns probe is likewise inconclusive: return the original error, retry next ensure.
+				const present = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
+				if (!present.ok) return unique;
+				const presentNames = new Set(present.value.map((row) => String(row["column_name"] ?? "")));
+				if (COLUMNS.some((column) => column !== "seq" && !presentNames.has(column))) return unique;
+			} else {
 				const plain = await run(`CREATE TABLE IF NOT EXISTS ${table} (${columns}) ENGINE = Fuse`);
 				if (!plain.ok) return unique;
+				// The IF NOT EXISTS create is a no-op if a peer created the table in between; then the
+				// columns just landed in may not be ours. When a peer table may have won that race,
+				// same verification as above before proceeding to the ALTER: required columns or the
+				// original UNIQUE error (never ready over a table appends cannot write).
+				const present = await run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
+				if (!present.ok) return unique;
+				const presentNames = new Set(present.value.map((row) => String(row["column_name"] ?? "")));
+				if (COLUMNS.some((column) => column !== "seq" && !presentNames.has(column))) return unique;
 			}
 		}
 		// Existing tables predate seq: add it. A refusal is not fatal — a legacy store that refuses the alter
@@ -181,7 +212,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				return run(`INSERT INTO ${table} (${insertColumns.join(", ")}) VALUES ${tuples.join(", ")}`);
 			};
 			let written = await insertWithSeq(await currentHasSeq());
-			if (!written.ok && written.reason === "bad-response" && hasSeq !== false) {
+			if (!written.ok && written.reason === "bad-response" && hasSeq === null) {
 				// Seq-ness may be stale/unknown (e.g. the column is absent despite ensure): only retry
 				// seq-less after probing information_schema.columns and finding no seq, mirroring heads.
 				// The discovery is re-probed on the next call (currentHasSeq), never cached forever; and
@@ -231,16 +262,17 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			const headSql = (withSeq: boolean): string => {
 				const orderKeys = withSeq ? "seq, at, source_key, id" : "at, source_key, id";
 				const carried = withSeq ? ["node_id", "to_state", "seq", "at", "source_key"] : ["node_id", "to_state", "at", "source_key"];
-				const deduped = `SELECT id, ${carried.map((column) => `arg_max(${column}, tuple(${orderKeys}, to_state, node_id)) AS ${column}`).join(", ")} FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY id`;
-				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state FROM (${deduped}) AS deduped GROUP BY node_id`;
+				// Conflict detection rides in this same statement (`_nodes` per id, max/arg_max in the
+				// outer group): one snapshot, no separate round-trip whose transient failure could fail
+				// a readable heads, and no window for a concurrent insert to slip a duplicate id under
+				// a second node between a pre-check and the heads query. Duplicates of one id under
+				// different nodes in this graph are a peer bug, not a tie to settle silently: dedup
+				// would reassign the transition to the winning node and corrupt both node_seqs.
+				const deduped = `SELECT id, ${carried.map((column) => `arg_max(${column}, tuple(${orderKeys}, to_state, node_id)) AS ${column}`).join(", ")}, count(DISTINCT node_id) AS _nodes FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY id`;
+				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state, max(_nodes) AS _conflict_nodes, arg_max(id, _nodes) AS _conflict_id FROM (${deduped}) AS deduped GROUP BY node_id`;
 			};
-			// Duplicates of one id under different nodes in this graph are a peer bug, not a tie to settle
-			// silently: dedup would reassign the transition to the winning node and corrupt both node_seqs.
-			const conflict = await run(`SELECT id FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY id HAVING count(DISTINCT node_id) > 1`);
-			if (!conflict.ok) return conflict;
-			if (conflict.value.length > 0) return { ok: false, reason: `ledger id ${String(conflict.value[0]?.["id"])} is stored under multiple nodes in graph ${graphId}` };
 			let rows = await run(headSql(await currentHasSeq()));
-			if (!rows.ok && rows.reason === "bad-response" && hasSeq !== false) {
+			if (!rows.ok && rows.reason === "bad-response" && hasSeq === null) {
 				const probe = await probeHasSeq();
 				if (probe.ok && probe.value.length === 0) {
 					// Record the discovery for this call; the next heads re-probes (currentHasSeq), so a
@@ -252,6 +284,8 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				}
 			}
 			if (!rows.ok) return rows;
+			const conflictRow = rows.value.find((row) => Number(row["_conflict_nodes"] ?? 1) > 1);
+			if (conflictRow) return { ok: false, reason: `ledger id ${String(conflictRow["_conflict_id"] ?? "")} is stored under multiple nodes in graph ${graphId}` };
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},
 	};
