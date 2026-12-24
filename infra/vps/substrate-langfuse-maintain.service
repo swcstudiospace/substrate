@@ -1,0 +1,39 @@
+[Unit]
+Description=Agent Substrate Langfuse maintenance: scores, failing-trace curation, prompt and cost reports, retention prune (substrate-langfuse-maintain.timer; staged, opt-in; dry-run unless LANGFUSE_MAINT_APPLY=1)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-mcp.service
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/scripts/langfuse-maintain.ts
+
+[Service]
+Type=oneshot
+# Needs LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY (without them
+# it exits 2 and makes no request). --apply-if-enabled writes to Langfuse only
+# when LANGFUSE_MAINT_APPLY=1; otherwise the run reads, reports and posts its one
+# summary event. See docs/runbooks/langfuse-maintenance.md.
+EnvironmentFile=-/etc/substrate/substrate.env
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/langfuse-maintain.ts --apply-if-enabled
+TimeoutStartSec=1800
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-langfuse-maintain
+
+Slice=substrate.slice
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryMax=512M
+TasksMax=64
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -291,6 +291,7 @@ describe("repo units", () => {
 			"substrate-iceberg-maintain.service",
 			"substrate-index-archive.service",
 			"substrate-index-sweep.service",
+			"substrate-langfuse-maintain.service",
 			"substrate-ledger-archive.service",
 			"substrate-mcp.service",
 			"substrate-offbox-backup.service",
