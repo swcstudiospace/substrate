@@ -17,7 +17,6 @@ const ROOT = join(import.meta.dir, "..");
 const EXCEPTIONS: Readonly<Record<string, string>> = {
 	"docker.dragonflydb.io/dragonflydb/dragonfly:v2.1": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
-	"ghcr.io/hkuds/lightrag:v1.5.7": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"timescale/timescaledb:2.15.3-pg16": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"greptime/greptimedb:v1.1.4": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"hindsight-api:0.9.1": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
@@ -239,7 +238,6 @@ const SCANNED = [
 /** The exact exception set at phase 137. Exceptions only shrink: adding one requires editing this baseline in the same change, so a new unpinned reference cannot slip in by appending to EXCEPTIONS alone. */
 const EXPECTED_EXCEPTIONS: readonly string[] = [
 	"docker.dragonflydb.io/dragonflydb/dragonfly:v2.1",
-	"ghcr.io/hkuds/lightrag:v1.5.7",
 	"ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu",
 	"greptime/greptimedb:v1.1.4",
 	"hindsight-api:0.9.1",

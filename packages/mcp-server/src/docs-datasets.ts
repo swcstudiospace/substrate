@@ -206,7 +206,7 @@ export function versionsFromJson(value: unknown): VersionStore {
 			if (row === null || typeof row !== "object") continue;
 			const candidate = row as Record<string, unknown>;
 			const rawBackend: unknown = candidate.backend;
-			const backend: DocsBackend | null = rawBackend === undefined || rawBackend === "lightrag" ? "lightrag" : null;
+			const backend: DocsBackend | null = rawBackend === undefined || rawBackend === "lightrag" ? "lightrag" : rawBackend === "index" ? "index" : null;
 			if (
 				typeof candidate.dataset !== "string" ||
 				typeof candidate.dataset_id !== "string" ||

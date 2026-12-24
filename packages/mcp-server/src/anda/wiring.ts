@@ -195,6 +195,7 @@ function wrapPort(
 		attention: (space, limit) => port.attention(space, limit),
 		maintain: (space, scope) => port.maintain(space, scope),
 		exportDigest: (space) => port.exportDigest(space),
+		exactRead: (space, assertionId) => port.exactRead(space, assertionId),
 	};
 }
 

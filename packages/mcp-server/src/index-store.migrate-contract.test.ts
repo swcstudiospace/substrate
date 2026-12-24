@@ -96,6 +96,8 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 		fabric_consumed: "step 65 is the idempotent consumer's dedupe ledger (Phase 112 MF3): one row per (consumer, dedupe key) so a redelivered message runs its handler once; losing it after a restore could run a handler twice, so it needs the database's native backup, not the logical archive; adding it to the closed table list would change the schema hash every earlier archive was verified against",
 		fabric_dlq: "step 65 is the consumer dead-letter queue (Phase 112 MF3): one row per message that failed after its bounded retries, for operator inspection and replay; it is an operational queue, not archive data, and adding it to the closed table list would change the schema hash every earlier archive was verified against",
 		memory_receipts: "step 66 is the MF21 memory receipt table (opt-in memory-receipts, SUBSTRATE_MEMORY_RECEIPTS): one row per accepted memory write, checked by the verifier against the chain and the anchors; it is a plain index table written only while the flag is on, and adding it to the closed archive list would change the schema hash every earlier archive was verified against",
+		doc_index_documents: "step 70 is an opt-in (doc-index) document index (ADR 0029): every row is derived from the repositories' own files and rebuilt by re-ingest, so it is not archive data, and adding a table changes the schema hash every earlier archive was verified against",
+		doc_index_chunks: "step 70 holds the document index's chunks and embeddings (opt-in doc-index), rebuilt with their documents by re-ingest; it stays outside the archive's closed table list for the same reason as doc_index_documents",
 	},
 };
 

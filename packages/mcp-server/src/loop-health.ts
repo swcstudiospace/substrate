@@ -17,6 +17,7 @@
  * Pure: the clock is an argument, nothing here reads or writes anything.
  */
 import { extractUsage } from "@substrate/observability";
+import { isGuestSurface } from "./types.ts";
 
 export const LOOP_HEALTH_DEFAULTS = { maxIterations: 5, churnLimit: 3, stallS: 3600 } as const;
 export const HALT_ADVISED_ACTION = "loop.halt.advised";
@@ -47,7 +48,8 @@ export interface UsageSample {
 
 /** A usage sample from an event row, or null when the event carries no usage. */
 export function usageSampleOf(event: { surface: string; payload?: Record<string, unknown> | undefined }): UsageSample | null {
-	const usage = extractUsage(event.payload);
+	// A guest's numbers are its own claim: they are not our spend.
+	const usage = isGuestSurface(event.surface) ? null : extractUsage(event.payload);
 	if (usage === null) return null;
 	const node = event.payload?.["node_id"];
 	return { surface: event.surface, nodeId: typeof node === "string" && node.length > 0 ? node : null, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, costUsd: usage.costUsd };

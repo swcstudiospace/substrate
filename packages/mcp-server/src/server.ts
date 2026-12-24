@@ -39,6 +39,7 @@ import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/
 import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { alertRoute, viewRoute } from "./superset/routes.ts";
+import { BASIC_CHALLENGE, effectiveAuthorization, isSupersetWebhook, offersBrowserSignIn, SUPERSET_WEBHOOK_SURFACE } from "./superset/sign-in.ts";
 import { withProvenanceExport } from "./recall-provenance-export.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { auditMode } from "@substrate/audit";
@@ -118,6 +119,10 @@ import {
 import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metrics-history.ts";
 import { redact } from "./redact.ts";
 import { restDeclaration, toolDeclaration } from "./route-policy.ts";
+// insights:begin
+import { insightIdOf } from "./insights/route.ts";
+import { insightIndexResponse, insightResponse } from "./insights/serve.ts";
+// insights:end
 import { refusalDigest } from "./repo-scope.ts";
 import { BRIEF_TRACE_HEADER, BRIEF_TRACE_PAST_HEADER, chainBriefTrace } from "./brief.ts";
 import { LIVE_BRIEF_INPUT, type DeadLetterListResult, type Substrate } from "./service.ts";
@@ -134,7 +139,8 @@ import {
 } from "./skills/request.ts";
 import { PROPOSE_BATCH_MAX } from "./skills/propose.ts";
 import { approvalBodyProblem, approvalFailure, toApprovalRequest } from "./skills/registry.ts";
-import { EVENT_KINDS, SURFACES, type Surface } from "./types.ts";
+import { EVENT_KINDS, isGuestSurface, SURFACES, type Surface } from "./types.ts";
+import { guestMcpRefusal, guestRouteRefusal } from "./guest-tenants.ts";
 import { parseClaimsQuery } from "./worktree-claims.ts";
 import { parseWorktreeListQuery, validateWorktreeReport, WORKTREE_REPORT_MAX_BYTES } from "./worktree-registry.ts";
 import { isLocalPeer, livezBody, LoopLagMonitor } from "./watchdog.ts";
@@ -938,8 +944,13 @@ export function createHttpServer(
 			sendJson(res, 403, { error: "Origin is not allowed" });
 			return;
 		}
-		const authorization = req.headers.authorization ?? null;
+		const authorization = effectiveAuthorization(config.superset, req.method, url.pathname, req.headers.authorization);
 		const surface: Surface | null = surfaceForToken(config, authorization);
+		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route. It passes the public
+		// edge on purpose: the twin is another host and Superset can sign in only from the URL. A holder of that secret can publish a
+		// numbers-only alert event and nothing more; docs/runbooks/cloud-accounts.md says where to narrow who can reach the route.
+		const supersetWebhook = isSupersetWebhook(config.superset, req.method, url.pathname, req.headers.authorization);
+		if (offersBrowserSignIn(config.superset, req.method, url.pathname) && surface === null) res.setHeader("www-authenticate", BASIC_CHALLENGE);
 		// What the transport establishes about the caller, before any request body is
 		// read. A signed handoff's sender and a forced release's authority are decided
 		// from this and never from an argument.
@@ -986,7 +997,7 @@ export function createHttpServer(
 			// Accepted untokened callers only. A 401 was refused, not served anonymously.
 			// The watchdog's own `/livez` probe is not a caller: counting it would keep
 			// "any anonymous callers left?" above zero for as long as the host runs.
-			if (config.allowAnonymous && surface === null && res.statusCode !== 401 && !selfProbe) {
+			if (config.allowAnonymous && surface === null && res.statusCode !== 401 && !selfProbe && !supersetWebhook) {
 				const anonRoute = anonymousRoute(url.pathname);
 				observability.instruments.recordAnonymous({ route: anonRoute, claimedSurface: claim.surface });
 				anonymousLog.record(anonRoute, claim.surface);
@@ -999,7 +1010,7 @@ export function createHttpServer(
 		// to); anyone else falls through to the checks below. It reads the lag
 		// monitor and the process clock and touches no store, plane, cache or audit
 		// chain, so a store outage can never fail it. No agent action is behind it.
-		if (req.method === "GET" && url.pathname === "/livez" && isLocalPeer(req.socket.remoteAddress, req.socket.localAddress)) {
+		if (req.method === "GET" && url.pathname === "/livez" && !isGuestSurface(surface) && isLocalPeer(req.socket.remoteAddress, req.socket.localAddress)) {
 			selfProbe = true;
 			sendJson(res, 200, livezBody(loopLag));
 			return;
@@ -1024,9 +1035,10 @@ export function createHttpServer(
 		// bearer that names no surface is still refused above.
 		const openHealth = (req.method ?? "GET") === "GET" && url.pathname === "/healthz";
 		if (
-			unmappedBearer(config, authorization) ||
-			publicEdgeNeedsBearer(req.headers[PUBLIC_EDGE_HEADER], req.method, url.pathname, surface) ||
-			(!openHealth && !config.allowAnonymous && surface === null)
+			!supersetWebhook &&
+			(unmappedBearer(config, authorization) ||
+				publicEdgeNeedsBearer(req.headers[PUBLIC_EDGE_HEADER], req.method, url.pathname, surface) ||
+				(!openHealth && !config.allowAnonymous && surface === null))
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
 			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
@@ -1034,6 +1046,15 @@ export function createHttpServer(
 			if (supersetTool !== undefined && substrate.superset !== null) recordSupersetDenial(supersetTool);
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
+		}
+		// The guest chokepoint for REST: every route but /mcp and /healthz, and everything for a guest no tenant holds.
+		// Within /mcp, `handleMcp` judges the messages and `createMcpServer` the tool registry.
+		if (isGuestSurface(surface)) {
+			const refusal = guestRouteRefusal(config.guests, surface, url.pathname);
+			if (refusal !== null) {
+				sendJson(res, 403, refusal);
+				return;
+			}
 		}
 		// Every POST that parses a JSON body answers 415 to any other media type. This runs after the bearer, so a
 		// caller with none still gets its 401, and before admission, so a refused request spends no budget.
@@ -1283,7 +1304,7 @@ export function createHttpServer(
 
 			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
 			if (req.method === "POST" && url.pathname === "/superset/alert") {
-				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
+				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, supersetWebhook ? { surface: SUPERSET_WEBHOOK_SURFACE } : caller, () => readBody(req));
 				if (answer.status === 401) recordSupersetDenial("superset_alert");
 				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
@@ -2059,6 +2080,25 @@ export function createHttpServer(
 				sendJson(res, reply.status, reply.body);
 				return;
 			}
+			// A caller with no surface (the anonymous bridge) is answered 401 below with nothing read and no audit row, as the other
+			// surface-only reads here answer it: a row is attributed to a surface.
+			// insights:begin
+			// The crossover insights (docs/insights.md). Off, the routes do not exist. The registry refuses a caller below an insight's authority.
+			if (substrate.config.insights && req.method === "GET" && url.pathname === "/insights") {
+				if (surface !== null && !(await auditedRest(res, observability, surface, "insight_list", {}))) return;
+				const reply = insightIndexResponse(caller, req.headers.accept ?? "");
+				send(res, reply.status, reply.body, reply.contentType);
+				return;
+			}
+			// Only a slug is an id: an empty, nested or percent-encoded tail is no route, so it never reaches the audit or the registry.
+			const id = insightIdOf(url.pathname);
+			if (substrate.config.insights && req.method === "GET" && id !== null) {
+				if (surface !== null && !(await auditedRest(res, observability, surface, "insight_run", { id }))) return;
+				const reply = await insightResponse(substrate, caller, id, url.searchParams, req.headers.accept ?? "");
+				send(res, reply.status, reply.body, reply.contentType);
+				return;
+			}
+			// insights:end
 			// The operator-only, read-only repository scope status: registry roots and their existence, every surface's grant and
 			// the session allowlist's names and credential presence. A caller with no surface is refused 401 and a non-operator
 			// 403 before anything is described; the read is audited fail-closed under `repo_scope_status`.
@@ -2259,7 +2299,7 @@ export function createHttpServer(
 				try {
 					ragMachine.transition("STEERING", `lightrag_query:${config.docsBackend}`);
 					const lightrag = config.lightrag;
-					if (lightrag === null) {
+					if (!substrate.docsBackendReady()) {
 						ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:unconfigured");
 						const degraded = await hindsightRagFallback(
 							substrate,
@@ -2286,12 +2326,14 @@ export function createHttpServer(
 						if (answered.ok) {
 							const state = ragMachine.recordSuccess("lightrag_query:served", report);
 							const result = {
-								backend: "lightrag" as const,
+								backend: config.docsBackend,
 								chunks: answered.chunks,
 								graph: ragGraphCounts(answered.chunks, entityList, relationList),
 								state,
+								...(answered.partial === undefined ? {} : { degraded: true as const, reason: answered.partial }),
 							};
-							setCachedRagResult(key, result);
+							// A partial answer is not kept for replay: the next call may have the whole ranking.
+							if (answered.partial === undefined) setCachedRagResult(key, result);
 							sendJson(res, 200, withLightragNotice(result));
 							return;
 						}
@@ -2386,7 +2428,7 @@ export function createHttpServer(
 				// publication, same as an ingest nobody recorded.
 				if (!(await auditedRest(res, observability, surface, "docs_ingest", fields))) return;
 				// The selected plane decides: a LightRAG deployment with lightrag unset still refreshes.
-				if (config.docsBackend === "lightrag" ? config.lightrag === null : config.lightrag === null) {
+				if (!substrate.docsBackendReady()) {
 					// The null-block idiom: no docs plane is configured, so the trigger
 					// asks for nothing that exists — answered quietly, no plane call made.
 					sendJson(res, 200, { ok: true, dataset, noop: true, reason: "docs-plane-unconfigured" });
@@ -3078,6 +3120,14 @@ async function handleMcp(
 	// any member runs and before the audit, which records actions, not refusals.
 	// One request token alone would let a batch of fifty calls cost one.
 	const calls = toolCallsIn(body);
+	// Refused before admission and the audit, and with a reply that says why: the registry alone would answer "not found".
+	if (isGuestSurface(caller.surface)) {
+		const answer = guestMcpRefusal(body);
+		if (answer !== undefined) {
+			sendLiveRefusal(res, answer);
+			return;
+		}
+	}
 	// Phase 72, default deny: under scoping a tool no declaration names is refused before any member of the batch runs.
 	if (substrate.config.repoScope.enforced) {
 		for (const call of calls) {

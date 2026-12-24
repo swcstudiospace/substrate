@@ -16,6 +16,7 @@ x-superset: &superset
     SUPERSET_WAREHOUSE_URI: ${SUPERSET_WAREHOUSE_URI:?set SUPERSET_WAREHOUSE_URI}
     SUPERSET_EMBED_ORIGIN: ${SUPERSET_EMBED_ORIGIN:-}
     SUPERSET_COOKIE_SECURE: ${SUPERSET_COOKIE_SECURE:-}
+    SUPERSET_REDIS_URL: ${SUPERSET_REDIS_URL:-}
   volumes:
     - superset_home:/app/superset_home
   cap_drop: [ALL]
@@ -39,6 +40,46 @@ services:
     <<: *superset
     profiles: [bootstrap]
     command: ["sh", "-c", "superset db upgrade && superset init && python /app/twin/bootstrap.py"]
+
+  # Live alerts (XFD-48): `--profile alerts`, with SUPERSET_REDIS_URL=redis://redis:6379/0 in the environment.
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    profiles: [alerts]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    user: redis
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    # The broker takes no password: only the worker and beat share its network, so the web tier cannot reach it.
+    networks: [broker]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  worker:
+    <<: *superset
+    profiles: [alerts]
+    command: ["celery", "--app=superset.tasks.celery_app:app", "worker", "--concurrency=2"]
+    depends_on: &broker-ready
+      redis:
+        condition: service_healthy
+    networks: &broker-and-egress [default, broker]
+    restart: "no"
+
+  beat:
+    <<: *superset
+    profiles: [alerts]
+    command: ["celery", "--app=superset.tasks.celery_app:app", "beat", "--schedule=/tmp/celerybeat-schedule", "--pidfile=/tmp/celerybeat.pid"]
+    depends_on: *broker-ready
+    networks: *broker-and-egress
+    restart: "no"
+
+networks:
+  broker:
+    internal: true
 
 volumes:
   superset_home:

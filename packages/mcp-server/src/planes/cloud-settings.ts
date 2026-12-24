@@ -3,7 +3,7 @@
  * `cloud-tls` (TLS, under a suffix in `SUBSTRATE_DB_CLOUD_SUFFIXES`) or loopback, which is what a local twin uses. Every
  * refusal names the variable and never the value.
  */
-import { classifyEndpoint, parseProxyAllow, type CloudSuffixes, type EndpointClass } from "../db-endpoints.ts";
+import { classifyEndpoint, parseProxyAllow, pgSslModes, type CloudSuffixes, type EndpointClass } from "../db-endpoints.ts";
 import { PlaneConfigError, parsePlaneMode, type PlaneMode } from "./plane-kit.ts";
 
 export interface CloudPlaneSettings {
@@ -21,6 +21,12 @@ function hostedClass(variable: string, plane: "postgres" | "databend", url: stri
 	throw new PlaneConfigError(`${variable} must be a TLS URL under a suffix in SUBSTRATE_DB_CLOUD_SUFFIXES, or a loopback URL`);
 }
 
+/** The hosted index copy carries the database credentials, so TLS alone is not enough: the server must prove who it is. */
+function verifiesIdentity(url: string): boolean {
+	const modes = pgSslModes(new URL(url));
+	return modes.length === 1 && modes[0] === "verify-full";
+}
+
 /** Throws {@link PlaneConfigError} naming the variable only. */
 export function loadCloudPlaneSettings(env: Record<string, string | undefined>, suffixes: CloudSuffixes, options: { allowEnforceWithoutLocal?: boolean | undefined } = {}): CloudPlaneSettings {
 	const indexUrl = env.SUBSTRATE_INDEX_CLOUD_URL?.trim();
@@ -30,8 +36,12 @@ export function loadCloudPlaneSettings(env: Record<string, string | undefined>, 
 	const databendUrl = env.DATABEND_CLOUD_URL?.trim().replace(/\/+$/, "") ?? "";
 	if (mode !== "off" && !/^https?:\/\//i.test(databendUrl)) throw new PlaneConfigError("DATABEND_CLOUD_URL must be an http(s) URL while SUBSTRATE_DATABEND is not off");
 	if (mode === "enforce" && !env.DATABEND_URL?.trim() && !options.allowEnforceWithoutLocal) throw new PlaneConfigError("SUBSTRATE_DATABEND=enforce needs DATABEND_URL: the hosted warehouse falls back to the local one");
+	const index = indexUrl ? { url: indexUrl, endpointClass: hostedClass("SUBSTRATE_INDEX_CLOUD_URL", "postgres", indexUrl, suffixes) } : null;
+	if (index?.endpointClass === "cloud-tls" && !verifiesIdentity(index.url)) {
+		throw new PlaneConfigError("SUBSTRATE_INDEX_CLOUD_URL must use sslmode=verify-full: require and verify-ca do not prove the server's identity");
+	}
 	return {
-		index: indexUrl ? { url: indexUrl, endpointClass: hostedClass("SUBSTRATE_INDEX_CLOUD_URL", "postgres", indexUrl, suffixes) } : null,
+		index,
 		databend:
 			mode === "off"
 				? null
