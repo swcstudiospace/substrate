@@ -514,6 +514,18 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 	 * the routes author nothing for an agent. Every success body says `ok: true`; a refusal names its code.
 	 */
 	async function tool(name: string, args: Record<string, string>): Promise<SteerResult<Rec>> {
+		// The binding in this body is the sole proof of identity and is never printed: never send it (or the bearer)
+		// over cleartext to a non-loopback host. Loopback http stays allowed for a local dev server.
+		try {
+			const parsedUrl = new URL(base);
+			const loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsedUrl.hostname);
+			if (parsedUrl.protocol !== "https:" && !loopback) return failure("unreachable", "the configured server URL must use https before a session binding is sent");
+		} catch {
+			return failure("unreachable", "the configured server URL is invalid");
+		}
+		// A fresh nonce id per call: a response-shaped frame echoing a fixed id (1) on a shared SSE stream can be
+		// stray or forged, so only the envelope echoing this call's id may be taken for the reply.
+		const requestId = crypto.randomUUID();
 		let status: number;
 		let text: string;
 		try {
@@ -524,7 +536,7 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 					"content-type": "application/json",
 					...(options.token === undefined ? {} : { authorization: `Bearer ${options.token}` }),
 				},
-				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+				body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method: "tools/call", params: { name, arguments: args } }),
 				signal: signalFor(timeoutMs),
 			});
 			status = response.status;
@@ -539,30 +551,36 @@ export function createSteerClient(options: SteerClientOptions): SteerClient {
 		// whole body as plain JSON, so a body after unrelated data lines is not lost.
 		const sseCandidates: Rec[] = [];
 		let dataLines: string[] = [];
-		const flush = (): void => { const parsed = dataLines.length > 0 ? jsonObject(dataLines.join("\n")) : undefined; if (parsed !== undefined) sseCandidates.push(parsed); dataLines = []; };
-		for (const line of text.split("\n")) {
-			if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+		const flush = (): void => { const parsed = dataLines.length > 0 ? jsonObject(dataLines.join("\n").replace(/^\uFEFF+/, "")) : undefined; if (parsed !== undefined) sseCandidates.push(parsed); dataLines = []; };
+		for (const rawLine of text.split("\n")) {
+			// A BOM may precede any line (per-event, not only at offset 0), which would hide `data:` from startsWith.
+			const line = rawLine.replace(/^\uFEFF+/, "");
+			if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, "").replace(/^\uFEFF+/, ""));
 			else if (line.trim().length === 0) flush();
 		}
 		flush();
 		const plainBody = jsonObject(text);
 		const candidates = plainBody === undefined ? sseCandidates : [...sseCandidates, plainBody];
-		// Only the envelope echoing our id (numeric 1 or string "1") is our reply. A sole response-shaped
+		// Only the envelope echoing this call's nonce id is our reply. A sole response-shaped
 		// candidate with any other (or no) id is a stray/interleaved frame, never our reply, so it is rejected
 		// below as no JSON-RPC reply. A candidate carrying a `method` is a server-to-client request (e.g. ping),
-		// never our reply, even when it echoes id 1 or bears a result-shaped sibling: only a response-shaped
+		// never our reply, even when it echoes our id or bears a result-shaped sibling: only a response-shaped
 		// candidate may be selected by id.
 		const isResponse = (c: Rec): boolean => c.method === undefined && (isRec(c.result) || isRec(c.error));
-		const envelope = candidates.find((c) => (c.id === 1 || c.id === "1") && isResponse(c));
+		const envelope = candidates.find((c) => c.id === requestId && isResponse(c));
 		if (envelope === undefined) {
 			if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
 			return failure(status >= 500 ? "server-error" : "bad-response", `HTTP ${status} with no JSON-RPC reply`, status);
 		}
-		// Preserve a JSON-RPC error envelope even on 401/403; raw server text is never echoed (failure() plain()s it).
-		// A 5xx is a server-error whatever shape the body has: the HTTP class decides, so the same 500 is never
-		// refused for one body shape and a server-error for another.
+		// The HTTP class decides before the body shape, so one status cannot be refused for one body and
+		// unauthorized/server-error/bad-response for another: 401/403 is always unauthorized, 5xx always a
+		// server-error, and a 3xx (redirect/misrouting) is always a bad-response, never a refusal. A JSON-RPC
+		// error or tool refusal below 5xx on a 2xx/4xx is a refusal; failure() plain()s the whole composed
+		// message (including any interpolated server text) to MAX_DIAGNOSTIC_CHARS.
+		if (status >= 500) return failure("server-error", `HTTP ${status}: the server could not complete the request`, status);
+		if (status === 401 || status === 403) return failure("unauthorized", `the server refused the bearer token (HTTP ${status}); set SUBSTRATE_TOKEN`, status);
+		if (status >= 300 && status < 400) return failure("bad-response", `HTTP ${status} with no valid ${name} reply`, status);
 		if (isRec(envelope.error)) {
-			if (status >= 500) return failure("server-error", `HTTP ${status}: the server could not complete the request`, status);
 			return failure("refused", `${name} was refused: ${typeof envelope.error.message === "string" ? envelope.error.message : "the server returned a JSON-RPC error"}`, status);
 		}
 		const result = isRec(envelope.result) ? envelope.result : {};

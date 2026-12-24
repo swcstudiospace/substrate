@@ -100,6 +100,20 @@ function rig(over: Partial<SteerDeps> = {}): Rig {
 				});
 				const answer = await r.reply(defined(calls[calls.length - 1], "the call just recorded"));
 				if (answer instanceof Error) throw answer;
+				// The fake server echoes the request's (nonce) id as a real JSON-RPC server would: rewrite a stub's
+				// fixed id 1/"1" on its last occurrence to the request id. Unrelated ids are left untouched.
+				const reqId = (calls[calls.length - 1]?.body as { id?: unknown } | undefined)?.id;
+				if (typeof reqId === "string") {
+					const reqJson = JSON.stringify(reqId);
+					const ct = answer.headers.get("content-type") ?? "";
+					const bodyText = await answer.clone().text();
+					if (bodyText.includes('"id":1') || bodyText.includes('"id":"1"')) {
+						const replaced = bodyText.replace(/"id":(?:"1"|1)(?=[,}])/g, `"id":${reqJson}`);
+						const last = replaced.lastIndexOf(`"id":${reqJson}`);
+						const head = replaced.slice(0, last).split(`"id":${reqJson}`).join('"id":1');
+						return new Response(head + replaced.slice(last), { status: answer.status, headers: { "content-type": ct } });
+					}
+				}
 				return answer;
 			},
 			sleep: async (ms) => {
@@ -1636,7 +1650,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 	test("receipts and mark-read prove the caller's session with the argument names each tool takes", async () => {
 		const r = rig();
 		retain(r);
-		r.reply = (call) => rpc((call.body?.params as { name?: string } | undefined)?.name === "steering_mark_read" ? { ok: true, directive_id: "d-7" } : { ok: true, receipt: { directive_id: "d-7" } });
+		r.reply = (call) => rpc((call.body?.params as { name?: string } | undefined)?.name === "steering_mark_read" ? { ok: true, directive_id: "d-7", read_at: "2026-01-01T01:05:00.000Z" } : { ok: true, receipt: { directive_id: "d-7", from_session: LIVE_ID, to_session: OTHER_LIVE_ID, queued_at: "2026-01-01T01:00:00.000Z", receipts: [{ kind: "queued", at: "2026-01-01T01:00:00.000Z" }] } });
 		expect(await steer(r, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
 		expect(await steer(r, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
 		expect(r.calls.map((call) => call.body?.params)).toEqual([
@@ -1680,7 +1694,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "x")).toBe(EXIT_DONE);
 		expect(text(r.out)).toBe(`sent d-7 to ${OTHER_LIVE_ID}\n`);
 		const b = rig(); retain(b);
-		b.reply = () => new Response(`\uFEFF${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-7" } } })}`);
+		b.reply = () => new Response(`\uFEFF${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-7", read_at: "2026-01-01T01:05:00.000Z" } } })}`);
 		expect(await steer(b, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
 	});
 
@@ -1739,10 +1753,10 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(await steer(r, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "  padded  ")).toBe(EXIT_DONE);
 		expect((defined((r.calls[0]?.body?.params as { arguments?: unknown } | undefined)?.arguments) as { body: string }).body).toBe("padded");
 		const s = rig(); retain(s);
-		s.reply = () => json({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-7" } } });
+		s.reply = () => json({ jsonrpc: "2.0", id: 1, result: { structuredContent: { ok: true, directive_id: "d-7", read_at: "2026-01-01T01:05:00.000Z" } } });
 		expect(await steer(s, "mark-read", "d-7", "--session", LIVE_ID)).toBe(EXIT_DONE);
 		const t = rig(); retain(t);
-		t.reply = () => json({ jsonrpc: "2.0", id: 1, error: { message: "rpc-denied" } }, 401);
+		t.reply = () => json({ jsonrpc: "2.0", id: 1, error: { message: "rpc-denied" } }, 400);
 		expect(await steer(t, "receipts", "d-7", "--session", LIVE_ID)).toBe(EXIT_REFUSED);
 		expect(text(t.err)).toContain("rpc-denied");
 		const u = rig(); retain(u);
@@ -1773,7 +1787,7 @@ describe("steer message, receipts and mark-read (agent to agent)", () => {
 		expect(await steer(c, "receipts", "d-7", "--session", LIVE_ID, "--binding-file", wrongPath)).toBe(EXIT_FAILED);
 		expect(c.calls).toHaveLength(0);
 		const d = rig(); retain(d);
-		expect(await steer(d, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "😀".repeat(300))).toBe(EXIT_USAGE);
+		expect(await steer(d, "message", "--session", LIVE_ID, "--to", OTHER_LIVE_ID, "--action", "annotate", "--body", "😀".repeat(600))).toBe(EXIT_USAGE);
 		expect(d.calls).toHaveLength(0);
 	});
 

@@ -203,7 +203,8 @@ function validate(parsed: ParsedSteer): string | undefined {
 		if (action === undefined || !AGENT_MESSAGE_ACTIONS.includes(action)) return `message needs --action ${AGENT_MESSAGE_ACTIONS.join("|")}`;
 		const body = flag(parsed, "body");
 		if (body === undefined || body.trim().length === 0) return "message needs --body TEXT";
-		if (new TextEncoder().encode(body.trim()).length > MAX_AGENT_BODY_CHARS) return `--body is at most ${MAX_AGENT_BODY_CHARS} bytes`;
+		// The server bounds `body.length` (characters, `STEERING_AGENT_BODY_MAX` in planning/steering.ts), not bytes.
+		if (body.trim().length > MAX_AGENT_BODY_CHARS) return `--body is at most ${MAX_AGENT_BODY_CHARS} characters`;
 	}
 
 	if (sub === "queue") {
@@ -428,8 +429,14 @@ export async function runSteer(argv: readonly string[], deps: SteerDeps): Promis
 			const sentTo = result.value.to_session_id;
 			const receipt = result.value.receipt;
 			if (parsed.sub === "message" && (typeof sentDirective !== "string" || !DIRECTIVE_ID_PATTERN.test(sentDirective) || typeof sentTo !== "string" || !LIVE_SESSION_ID_PATTERN.test(sentTo) || sentTo !== flag(parsed, "to"))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid directive_id and to_session_id" });
-			if (parsed.sub === "receipts" && (typeof receipt !== "object" || receipt === null || Array.isArray(receipt) || receipt.directive_id !== directiveId)) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
-			if (parsed.sub === "mark-read" && result.value.directive_id !== directiveId) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without the requested directive_id" });
+			// A bare matching directive_id is not a receipt: the server's receipt body carries the parties,
+			// queue time and timeline (steering-receipts `receiptBody`); require that payload, not just the id.
+			const receiptOk = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) && receipt.directive_id === directiveId &&
+				typeof receipt.from_session === "string" && receipt.from_session.length > 0 && typeof receipt.to_session === "string" && receipt.to_session.length > 0 &&
+				typeof receipt.queued_at === "string" && receipt.queued_at.length > 0 && Array.isArray(receipt.receipts);
+			if (parsed.sub === "receipts" && !receiptOk) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without a valid receipt" });
+			// mark-read success carries read_at, or already:true when the read was already recorded.
+			if (parsed.sub === "mark-read" && (result.value.directive_id !== directiveId || !((typeof result.value.read_at === "string" && result.value.read_at.length > 0) || result.value.already === true))) return failed({ ok: false, code: "bad-response", message: "the server answered ok:true without the requested directive_id" });
 			if (json) jsonLine(result.value);
 			else if (parsed.sub === "message") deps.out(`sent ${plain(sentDirective as string, 128)} to ${plain(sentTo as string, 128)}\n`);
 			else if (parsed.sub === "receipts") deps.out(`${JSON.stringify(receipt, null, 2)}\n`);
