@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { loadConfig } from "./config.ts";
 import { fakeDelta } from "./delta-rooms.test-support.ts";
 import type { GreptimeClient } from "./greptime.ts";
-import { GUEST_TOOLS, parseGuestTenants } from "./guest-tenants.ts";
+import { GUEST_TOOLS, guestMcpRefusal, parseGuestTenants } from "./guest-tenants.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import type { IndexStore } from "./index-store.ts";
 import { createMcpServer } from "./mcp.ts";
@@ -82,6 +82,7 @@ describe("guest tenant configuration", () => {
 			{ SUBSTRATE_GUEST_TENANTS: "friend:guest-01;acme:guest-01" },
 			{ SUBSTRATE_GUEST_TENANTS: "fr-iend:guest-01" },
 			{ SUBSTRATE_GUEST_TENANTS: "friend" },
+			{ SUBSTRATE_GUEST_RETIRED_SEATS: "omp" },
 			{ SUBSTRATE_GUEST_SHARED_GRAPHS: `nobody:${SHARED}` },
 			{ ...TENANTS, SUBSTRATE_GUEST_SHARED_GRAPHS: "friend:graph-a" },
 		]) {
@@ -169,6 +170,22 @@ describe("the HTTP door", () => {
 	});
 });
 
+describe("retired seats and notifications", () => {
+	test("a retired seat is refused everything, whatever tenant lists it", async () => {
+		const { substrate } = make({ SUBSTRATE_GUEST_RETIRED_SEATS: "guest-01" });
+		expect(await toolNames(substrate, "guest-01")).toEqual([]);
+		expect((await substrate.roomRead("guest-01", { graph_id: SHARED })).status).toBe(403);
+		expect(await toolNames(substrate, "guest-02")).toEqual([...GUEST_TOOLS].sort());
+	});
+
+	test("only the named notifications pass", () => {
+		const note = (method: string) => guestMcpRefusal({ jsonrpc: "2.0", method });
+		expect(note("notifications/initialized")).toBeUndefined();
+		expect(note("notifications/cancelled")).toBeUndefined();
+		expect(note("notifications/roots/list_changed")).toEqual([]);
+	});
+});
+
 describe("the tool registry", () => {
 	test("a tenant guest lists the allowlist, an unlisted one nothing", async () => {
 		const { substrate } = make();
@@ -193,6 +210,7 @@ describe("the tool registry", () => {
 			{ kind: "note", summary: "x", repo: "acme/app" },
 			{ kind: "note", summary: "x", graph_id: SHARED },
 			{ kind: "note", summary: "x", payload: { action: "huddle.closed" } },
+			{ kind: "note", summary: "x", payload: { wrapper: [{ action: "huddle.closed" }] } },
 		]) {
 			expect((await call(client, "events_emit", bad)).text).toContain("guest-arguments");
 		}
@@ -252,6 +270,10 @@ describe("guest memory", () => {
 				expect((await call(client, "memory_search", args)).text).toContain("guest-arguments");
 			}
 			expect(reads.length).toBe(1);
+			hindsight.failRecallWith = 500;
+			const failed = JSON.parse((await call(client, "memory_recall", { query: "lease" })).text) as Record<string, unknown>;
+			expect(Object.keys(failed).sort()).toEqual(["degraded", "notice", "reason", "results"]);
+			expect(failed.reason).toBe("recall is degraded");
 		} finally {
 			for (const [key, value] of Object.entries(saved)) {
 				if (value === undefined) delete process.env[key];
@@ -295,6 +317,22 @@ describe("guest rooms", () => {
 		expect((await substrate.roomPost("omp", { graph_id: "guest-friend-plan", text: "x" })).status).toBe(400);
 		expect((await substrate.roomPost("omp", { graph_id: SHARED, to: "guest-01", text: "x" })).status).toBe(200);
 		expect((await substrate.roomRead("guest-01", { graph_id: SHARED })).body).toMatchObject({ messages: [{ from: "omp" }] });
+	});
+
+	test("naming a surface in huddle_open grants it no seat", async () => {
+		const { substrate } = make();
+		for (const [surface, graph, named] of [["guest-01", "guest-friend-plan", "omp"], ["guest-01", SHARED, "guest-03"], ["omp", PRIVATE, "guest-01"]] as const) {
+			const refused = await substrate.huddleOpen(surface, { graph_id: graph, question: "x", surfaces: [named] });
+			expect([named, graph, refused.status, refused.body.error]).toEqual([named, graph, 403, "huddle-recipient"]);
+		}
+	});
+
+	test("a read holding a guest's words says they come from outside", async () => {
+		const { substrate } = make();
+		await substrate.roomPost("omp", { graph_id: SHARED, to: "muse", text: "ours" });
+		expect((await substrate.roomRead("muse", { graph_id: SHARED })).body.notice).not.toContain("outside operator");
+		await substrate.roomPost("guest-01", { graph_id: SHARED, to: "muse", text: "theirs" });
+		expect((await substrate.roomRead("muse", { graph_id: SHARED })).body.notice).toContain("outside operator");
 	});
 
 	test("our huddle asks only the guests the graph is shared with, and a private room has no guest inbox", async () => {

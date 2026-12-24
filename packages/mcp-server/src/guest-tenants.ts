@@ -36,8 +36,11 @@ function entries(raw: string | undefined, separator: string): Array<[string, str
 }
 
 /**
- * `SUBSTRATE_GUEST_TENANTS` (`friend:guest-01,guest-02;acme:guest-03`) and `SUBSTRATE_GUEST_SHARED_GRAPHS`
- * (`friend:ut-…|ut-…`). A problem names variables only, never a value.
+ * `SUBSTRATE_GUEST_TENANTS` (`friend:guest-01,guest-02;acme:guest-03`), `SUBSTRATE_GUEST_SHARED_GRAPHS`
+ * (`friend:ut-…|ut-…`) and `SUBSTRATE_GUEST_RETIRED_SEATS` (`guest-01,guest-02`). A problem names variables only, never a value.
+ *
+ * A retired seat is held by no tenant, whatever the tenant list says: memory rows are scoped to the seat, so a second
+ * holder could supersede the first one's.
  */
 export function parseGuestTenants(env: Record<string, string | undefined>): { ok: true; value: GuestTenants } | { ok: false; problem: string } {
 	const problem = (text: string) => ({ ok: false as const, problem: text });
@@ -64,6 +67,12 @@ export function parseGuestTenants(env: Record<string, string | undefined>): { ok
 		if (!ids.every((id) => GRAPH_ID_PATTERN.test(id))) return problem("SUBSTRATE_GUEST_SHARED_GRAPHS holds a value that is not a Graph ID (ut-<ts36>-<8hex>)");
 		shared.set(tenant, new Set([...(shared.get(tenant) ?? []), ...ids]));
 	}
+	for (const part of (env.SUBSTRATE_GUEST_RETIRED_SEATS ?? "").split(",")) {
+		const surface = part.trim();
+		if (surface === "") continue;
+		if (!isGuestSurface(surface)) return problem("SUBSTRATE_GUEST_RETIRED_SEATS holds a value that is not a guest surface");
+		tenantOf.delete(surface);
+	}
 	return { ok: true, value: { tenantOf, shared } };
 }
 
@@ -75,6 +84,9 @@ export function guestGraphOwner(graphId: string): string | null {
 /**
  * Whether `surface` may sit in `graphId`'s room. A guest needs the graph to be its tenant's own or shared with it. Any other
  * surface is as it always was, except that a guest's own graph is not one of its rooms.
+ *
+ * Sharing a graph is the whole grant, by design: the tenant's agents read the room's full history, what was said before the
+ * share included, and are among the default participants of huddles opened on it afterwards.
  */
 export function mayUseGraphRoom(guests: GuestTenants, surface: string, graphId: string): boolean {
 	const owner = guestGraphOwner(graphId);
@@ -100,8 +112,8 @@ export const GUEST_TOOLS: ReadonlySet<string> = new Set([
 
 /** The only routes a guest may request. */
 const GUEST_ROUTES: ReadonlySet<string> = new Set(["/mcp", "/healthz"]);
-/** The JSON-RPC methods a guest may send, beside notifications. */
-const GUEST_METHODS: ReadonlySet<string> = new Set(["initialize", "ping", "tools/list", "tools/call"]);
+/** The JSON-RPC methods a guest may send, notifications included by exact name. */
+const GUEST_METHODS: ReadonlySet<string> = new Set(["initialize", "ping", "tools/list", "tools/call", "notifications/initialized", "notifications/cancelled"]);
 
 export type GuestReason = "guest-unassigned" | "guest-route" | "guest-method" | "guest-tool" | "guest-arguments";
 
@@ -132,7 +144,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function messageRefusal(message: unknown): GuestRefusal | null {
 	if (!isRecord(message) || typeof message.method !== "string") return guestRefusal("guest-method", "that is not a JSON-RPC request a guest may send");
 	const { method, params } = message;
-	if (method.startsWith("notifications/")) return null;
 	if (!GUEST_METHODS.has(method)) return guestRefusal("guest-method", "a guest may not use that JSON-RPC method");
 	if (method !== "tools/call") return null;
 	const name = isRecord(params) ? params.name : undefined;
@@ -161,6 +172,18 @@ export function guestMcpRefusal(body: unknown): unknown {
 /** The repository every guest row and event carries: the tenant's own, so none is mistaken for work in one of ours. */
 export function guestRepo(tenant: string): string {
 	return `guest/${tenant}`;
+}
+
+/** Whether an `action` key sits anywhere in a payload. Walked without recursion: the depth is the caller's. */
+function namesAction(payload: unknown): boolean {
+	const pending: unknown[] = [payload];
+	while (pending.length > 0) {
+		const value = pending.pop();
+		if (typeof value !== "object" || value === null) continue;
+		if (Object.hasOwn(value, "action")) return true;
+		for (const child of Object.values(value)) pending.push(child);
+	}
+	return false;
 }
 
 /** The arguments of a guest's `memory_*` or `events_emit` call as the server will run it, or why it is refused. */
@@ -205,7 +228,7 @@ export function guestCall(surface: GuestSurface, tenant: string, tool: string, a
 	if (!EVENT_KINDS_OPEN.has(given.kind)) return refuse("a guest may emit note and warning events only");
 	if (given.actor !== undefined && given.actor !== "agent") return refuse("a guest's events are an agent's");
 	if (given.graph_id !== undefined && (typeof given.graph_id !== "string" || guestGraphOwner(given.graph_id) !== tenant)) return refuse(`graph_id must be omitted or start with guest-${tenant}-`);
-	// Readers trust a note by its payload.action, so a guest's payload names none.
-	if (isRecord(given.payload) && given.payload.action !== undefined) return refuse("a guest's payload may not name an action");
+	// Readers trust a note by its payload.action, so a guest's payload is a plain object that names none at any depth.
+	if (given.payload !== undefined && (!isRecord(given.payload) || namesAction(given.payload))) return refuse("a guest's payload is an object that names no action");
 	return { ok: true, args: { ...given, ...session, surface, repo } };
 }

@@ -30,7 +30,11 @@ function harness(healthy = "true") {
 	writeFileSync(join(release, "types.ts"), '\t"guest-01",\n');
 	const envFile = join(dir, "substrate.env");
 	writeFileSync(envFile, BASE_ENV, { mode: 0o600 });
-	writeExec(join(bin, "systemctl"), "#!/bin/sh\nexit 0\n");
+	// `<env file>.norestart` and `.nostop` make that verb fail; `.stopped` records a stop.
+	writeExec(
+		join(bin, "systemctl"),
+		'#!/bin/sh\nf="$SUBSTRATE_ENV_FILE"\n[ "$1" = restart ] && [ -e "$f.norestart" ] && exit 1\nif [ "$1" = stop ]; then [ -e "$f.nostop" ] && exit 1; : >"$f.stopped"; fi\nexit 0\n',
+	);
 	writeExec(join(bin, "curl"), `#!/bin/sh\n${healthy}\n`);
 	const guestDir = join(dir, "guests");
 	const env = {
@@ -63,6 +67,8 @@ describe("enable-guest.sh", () => {
 		expect(h.run("friend", "2").status).toBe(0);
 		const added = h.run("acme", "1");
 		expect(added.status).toBe(0);
+		expect(existsSync(`${h.envFile}.bak-guest`)).toBe(false);
+		expect(JSON.parse((h.value("SUBSTRATE_REPO_SCOPES") ?? "").slice(1, -1))).toMatchObject({ omp: ["acme/app"], "guest-03": ["guest/acme"] });
 		expect(added.output).toContain("https://substrate.example.test/mcp");
 		expect(h.value("SUBSTRATE_GUEST_TENANTS")).toBe("'friend:guest-01,guest-02;acme:guest-03'");
 		expect(h.value("SUBSTRATE_DELTA_SURFACES")).toBe("omp,guest-01,guest-02,guest-03");
@@ -77,6 +83,7 @@ describe("enable-guest.sh", () => {
 		expect(h.value("SUBSTRATE_TOKEN_GUEST_01")).toBeUndefined();
 		expect(h.value("SUBSTRATE_TOKEN_GUEST_03")).toBe(token);
 		expect(h.value("SUBSTRATE_GUEST_TENANTS")).toBe("acme:guest-03");
+		expect(h.value("SUBSTRATE_GUEST_RETIRED_SEATS")).toBe("guest-01,guest-02");
 		expect(h.value("SUBSTRATE_DELTA_SURFACES")).toBe("omp,guest-03");
 		expect(h.value("SUBSTRATE_REPO_SCOPES")).not.toContain("guest-01");
 		expect(existsSync(h.tokens("friend"))).toBe(false);
@@ -88,8 +95,9 @@ describe("enable-guest.sh", () => {
 		writeFileSync(`${h.envFile}.down`, "");
 		const failed = h.run("--remove", "friend");
 		expect(failed.status).not.toBe(0);
-		expect(failed.output).toContain("may still accept");
+		expect(failed.output).toContain("the old process is gone");
 		expect(failed.output).toContain("systemctl restart substrate-mcp.service");
+		expect(existsSync(`${h.envFile}.stopped`)).toBe(false);
 		expect(h.value("SUBSTRATE_TOKEN_GUEST_01")).toBeUndefined();
 		expect(h.value("SUBSTRATE_GUEST_TENANTS")).toBeUndefined();
 		expect(existsSync(h.tokens("friend"))).toBe(false);
@@ -99,6 +107,20 @@ describe("enable-guest.sh", () => {
 		expect(h.run("--remove", "friend").status).toBe(0);
 		expect(h.value("SUBSTRATE_TOKEN_GUEST_01")).toBeUndefined();
 		expect(h.run("--remove", "nobody").status).not.toBe(0);
+	});
+
+	test("a service that will not restart is stopped during --remove, and says so when it cannot be", () => {
+		const h = harness();
+		expect(h.run("friend", "1").status).toBe(0);
+		writeFileSync(`${h.envFile}.norestart`, "");
+		const stopped = h.run("--remove", "friend");
+		expect(stopped.status).not.toBe(0);
+		expect(stopped.output).toContain("SERVICE STOPPED");
+		expect(existsSync(`${h.envFile}.stopped`)).toBe(true);
+		writeFileSync(`${h.envFile}.nostop`, "");
+		const stuck = h.run("--remove", "friend");
+		expect(stuck.status).not.toBe(0);
+		expect(stuck.output).toContain("may still accept");
 	});
 
 	test("a seat is never given out twice", () => {

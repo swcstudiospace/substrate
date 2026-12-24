@@ -658,7 +658,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
-import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_GUEST_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -8046,15 +8046,20 @@ export class Substrate {
 	async guestMemoryRecall(surface: GuestSurface, tenant: string, query: string): Promise<RecallReply> {
 		const config = this.config.vmGuest ? null : hindsightFromEnv();
 		const repo = guestRepo(tenant);
-		const reply = await recallMemories(
+		const shared = await recallMemories(
 			{ config, banks: null, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, budgetMs: this.config.hindsightBudgets.recallBudgetMs },
 			query,
 			surface,
 			repo,
 		);
-		if (config === null) return reply;
-		const bank = bankForSurface(config, surface);
-		return { ...reply, results: reply.results.filter((hit) => hit.bank === bank && hit.scope === `agent:${surface}` && hit.repo === repo) };
+		const bank = config === null ? null : bankForSurface(config, surface);
+		// Built field by field: nothing else the shared recall answers with, its reason text included, reaches a guest.
+		return {
+			results: shared.results.filter((hit) => hit.bank === bank && hit.scope === `agent:${surface}` && hit.repo === repo),
+			degraded: shared.degraded,
+			notice: UNTRUSTED_MEMORY_NOTICE,
+			...(shared.reason === undefined ? {} : { reason: config === null ? "recall is not available" : "recall is degraded" }),
+		};
 	}
 
 	/**
@@ -11611,7 +11616,8 @@ export class Substrate {
 			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
 			return reply;
 		}
-		// A guest's plain post notices nobody, only a huddle's does, and the count of our sessions is never told to a guest.
+		// A guest's plain post notices nobody. Its huddle turns do, on purpose: a huddle on a shared graph is where we meet, and
+		// the notice carries none of its words. The count of our sessions is never told to a guest.
 		const guest = isGuestSurface(gate.surface);
 		const woken = guest && wake === undefined ? null : await this.wakeRoom(gate.graphId, gate.surface, to, wake);
 		return woken === null || guest ? reply : { status: 200, body: { ...reply.body, woken } };
@@ -11697,7 +11703,9 @@ export class Substrate {
 			const history = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
 			const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text) }));
 			await this.recordRoomMessages(gate.graphId, history.thread_id, source === "room" ? "room" : gate.surface, messages);
-			return { graph_id: gate.graphId, source, notice: DELTA_ROOM_NOTICE, messages: messages.map(({ from, text, id, sent_at }) => ({ from, text, message_id: id, sent_at })) };
+			// Guests and ours share a thread by design (docs/guest-tenants.md); the reader is told when some of it comes from outside.
+			const notice = messages.some((message) => isGuestSurface(message.from)) ? `${DELTA_ROOM_NOTICE} ${DELTA_ROOM_GUEST_NOTICE}` : DELTA_ROOM_NOTICE;
+			return { graph_id: gate.graphId, source, notice, messages: messages.map(({ from, text, id, sent_at }) => ({ from, text, message_id: id, sent_at })) };
 		});
 	}
 
@@ -11759,13 +11767,14 @@ export class Substrate {
 		const minutes = huddleCount(input.minutes, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX);
 		const turns = huddleCount(input.turns, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX);
 		if (minutes === null || turns === null) return invalid(`minutes is 1 to ${HUDDLE_MINUTES_MAX} and turns 1 to ${HUDDLE_TURNS_MAX}`);
-		const readers = (surface: string) => mayUseGraphRoom(this.config.guests, surface, gate.graphId) && this.memoryScopeGate("room_post", surface, `graph:${gate.graphId}`, "read") === null;
+		const mayJoin = (surface: string) => mayUseGraphRoom(this.config.guests, surface, gate.graphId) && this.memoryScopeGate("room_post", surface, `graph:${gate.graphId}`, "read") === null;
 		const asked = input.surfaces;
 		if (asked !== undefined && !(Array.isArray(asked) && asked.every((name) => typeof name === "string"))) return invalid("surfaces is a list of surface names");
-		const named = (asked as string[] | undefined) ?? this.config.deltaRooms.surfaces.filter(readers);
+		// Naming a surface grants it nothing: every name in `asked` passes the same `mayJoin` below as the default list.
+		const named = (asked as string[] | undefined) ?? this.config.deltaRooms.surfaces.filter(mayJoin);
 		const others = [...new Set(named)].filter((name) => name !== gate.surface);
 		if (others.length === 0) return invalid("a huddle needs at least one other surface");
-		if (!others.every((name) => (this.config.deltaRooms.surfaces as readonly string[]).includes(name) && readers(name))) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "every surface must be in SUBSTRATE_DELTA_SURFACES and may read this task's room" } };
+		if (!others.every((name) => (this.config.deltaRooms.surfaces as readonly string[]).includes(name) && mayJoin(name))) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "every surface must be in SUBSTRATE_DELTA_SURFACES and may read this task's room" } };
 		return this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
 	}
 

@@ -10,11 +10,13 @@
 # substrate-mcp and checks health. An add that fails puts the previous env file
 # back and restarts again. A seat once given out is never given out again
 # (SUBSTRATE_GUEST_USED_SEATS): the next holder could supersede its memory rows.
+# A removed seat is also listed in SUBSTRATE_GUEST_RETIRED_SEATS, which the
+# server enforces itself.
 #
 # --remove revokes the tenant's tokens, membership and shares. It is never rolled
-# back: if the restart fails, the file stays revoked and the script says how to
-# finish. It is safe to run again. --dry-run says what would change and writes
-# nothing.
+# back. If systemctl cannot restart the service, the script stops it, so no
+# process keeps accepting the tokens, and says how to finish. It is safe to run
+# again. --dry-run says what would change and writes nothing.
 #
 # Tests point SUBSTRATE_ENV_FILE, SUBSTRATE_RELEASE_ROOT, SUBSTRATE_GUEST_DIR,
 # SUBSTRATE_HEALTH_URL and PATH at stubs.
@@ -92,7 +94,7 @@ env_get() {
 # so a failed write never leaves it truncated.
 install_env_file() {
 	local tmp
-	tmp=$(mktemp "$ENV_FILE.tmp.XXXXXX") || return 1
+	tmp=$(mktemp "$ENV_FILE.tmp.XXXXXX") || return 1 # copied byte for byte: env_set's quoting survives
 	if cat "$1" >"$tmp" && chmod --reference="$ENV_FILE" "$tmp" && chown --reference="$ENV_FILE" "$tmp" &&
 		mv -f "$tmp" "$ENV_FILE"; then
 		return 0
@@ -109,6 +111,8 @@ env_set() {
 	next=$(mktemp "$ENV_FILE.next.XXXXXX") || die "cannot write next to $ENV_FILE"
 	grep -v -E "^[[:space:]]*${name}=" "$ENV_FILE" >"$next" || [[ $? == 1 ]] || die "cannot read $ENV_FILE"
 	if [[ -n $value ]]; then
+		# Anything else (the scopes JSON) is single-quoted: systemd takes it literally,
+		# and no value holding a quote, $ or \ gets this far.
 		if [[ $value =~ ^[A-Za-z0-9_,.:/@-]+$ ]]; then
 			printf '%s=%s\n' "$name" "$value" >>"$next"
 		else
@@ -147,9 +151,11 @@ token_name() {
 	printf 'SUBSTRATE_TOKEN_%s' "$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"
 }
 
+# 2 when systemctl could not restart the unit (the old process may still run), 1
+# when it did and the new one did not answer healthy.
 restart_and_check() {
 	local deadline left
-	systemctl restart "$UNIT" || return 1
+	systemctl restart "$UNIT" || return 2
 	deadline=$((SECONDS + HEALTH_DEADLINE))
 	while ((SECONDS <= deadline)); do
 		left=$((deadline - SECONDS))
@@ -199,7 +205,7 @@ if [[ $remove == 1 ]]; then
 	surfaces=(${mine[@]+"${mine[@]}"})
 else
 	[[ ${#mine[@]} == 0 ]] || die "tenant $tenant already exists; remove it first"
-	used=",$(env_get SUBSTRATE_GUEST_USED_SEATS),"
+	used=",$(env_get SUBSTRATE_GUEST_USED_SEATS),$(env_get SUBSTRATE_GUEST_RETIRED_SEATS),"
 	used="${used//[[:space:]]/}"
 	for ((seat = 1; seat <= SEATS && ${#surfaces[@]} < count; seat++)); do
 		surface=$(printf 'guest-%02d' "$seat")
@@ -264,6 +270,8 @@ if [[ $remove == 1 ]]; then
 	# An earlier add's backup may hold these tokens.
 	rm -f -- "$ENV_FILE.bak-guest" || die "cannot delete $ENV_FILE.bak-guest"
 	list_edit SUBSTRATE_GUEST_REVOKED add "$tenant"
+	# Early: from here on the server refuses these seats even if this run stops.
+	list_edit SUBSTRATE_GUEST_RETIRED_SEATS add ${surfaces[@]+"${surfaces[@]}"}
 	for surface in ${surfaces[@]+"${surfaces[@]}"}; do env_set "$(token_name "$surface")" ""; done
 	env_set SUBSTRATE_GUEST_SHARED_GRAPHS "$(without_tenant SUBSTRATE_GUEST_SHARED_GRAPHS)"
 	list_edit SUBSTRATE_DELTA_SURFACES drop ${surfaces[@]+"${surfaces[@]}"}
@@ -273,16 +281,28 @@ if [[ $remove == 1 ]]; then
 	# Last, so a run that stopped part way still finds the seats.
 	env_set SUBSTRATE_GUEST_TENANTS "$tenants"
 	rm -f -- "$token_file" || die "cannot delete $token_file"
-	if ! restart_and_check; then
-		trap - EXIT
-		say "REVOKED ON DISK ONLY: $tenant is out of $ENV_FILE, but substrate-mcp did not restart healthy," >&2
-		say "so the running process may still accept its tokens. Fix the cause (journalctl -u $UNIT), then run:" >&2
+	restarted=0
+	restart_and_check || restarted=$?
+	trap - EXIT
+	if [[ $restarted == 1 ]]; then
+		say "REVOKED, SERVICE UNHEALTHY: $tenant is out of $ENV_FILE and the old process is gone, but" >&2
+		say "substrate-mcp did not come up healthy. Fix the cause (journalctl -u $UNIT), then run:" >&2
+		say "  systemctl restart $UNIT" >&2
+		exit 1
+	elif [[ $restarted != 0 ]]; then
+		# Revocation outranks availability: a process that was not replaced is stopped.
+		if systemctl stop "$UNIT"; then
+			say "REVOKED, SERVICE STOPPED: substrate-mcp would not restart, so it was stopped and nothing" >&2
+			say "accepts $tenant's tokens. Fix the cause (journalctl -u $UNIT), then run:" >&2
+		else
+			say "REVOKED ON DISK ONLY: substrate-mcp would neither restart nor stop, so the running process" >&2
+			say "may still accept $tenant's tokens. Fix the cause (journalctl -u $UNIT), then run:" >&2
+		fi
 		say "  systemctl restart $UNIT" >&2
 		exit 1
 	fi
-	trap - EXIT
 	say "done: $tenant revoked (${joined:-its seats were already out of the file})"
-	exit 0
+	exit 0 # removal ends here; the add path below burns its seats before it mints a token
 fi
 
 backup=""
@@ -293,6 +313,7 @@ rollback_on_exit() {
 	if [[ $status -ne 0 && -n $backup ]]; then
 		if [[ $wrote_tokens == 1 ]]; then rm -f -- "$token_file"; fi
 		if install_env_file "$backup" && restart_and_check; then
+			rm -f -- "$backup"
 			say "the previous env file is restored" >&2
 		else
 			say "could not restore a healthy service; the previous env file is $backup, check journalctl -u $UNIT" >&2
@@ -308,13 +329,14 @@ backup="$ENV_FILE.bak-guest"
 (umask 077 && mkdir -p -- "$GUEST_DIR" && : >"$token_file") || die "cannot write $token_file"
 wrote_tokens=1
 chmod 600 "$token_file"
+# Before any token exists: a run killed part way leaves its seats used, never half given out.
+list_edit SUBSTRATE_GUEST_USED_SEATS add "${surfaces[@]}"
 for surface in "${surfaces[@]}"; do
 	token=$(openssl rand -hex 32) || die "openssl could not make a token"
 	env_set "$(token_name "$surface")" "$token"
 	printf '%s %s\n' "$surface" "$token" >>"$token_file"
 done
 env_set SUBSTRATE_GUEST_TENANTS "${tenants:+$tenants;}$tenant:$joined"
-list_edit SUBSTRATE_GUEST_USED_SEATS add "${surfaces[@]}"
 if is_on SUBSTRATE_DELTA_ROOMS; then list_edit SUBSTRATE_DELTA_SURFACES add "${surfaces[@]}"; fi
 if [[ -n $scopes_json ]]; then env_set SUBSTRATE_REPO_SCOPES "$scopes_json"; fi
 
@@ -323,4 +345,5 @@ trap - EXIT
 
 say "done: $tenant has $joined; tokens in $token_file (root only)"
 say "MCP URL: ${origin%/}/mcp"
-say "previous env file kept at $backup"
+# It holds every other bearer token on the host, and is only for the rollback above.
+rm -f -- "$backup" || say "delete $backup by hand: it holds bearer tokens" >&2
