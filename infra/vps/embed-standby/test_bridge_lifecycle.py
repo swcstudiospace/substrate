@@ -438,6 +438,123 @@ class ConfigTest(unittest.TestCase):
             bridge_lifecycle.SubstrateEmitter("http://127.evil.example", "tok")
 
 
+class RefusalTest(unittest.TestCase):
+    def test_a_redirect_is_not_followed_with_the_token_and_the_event_is_logged_unsent(self):
+        seen = []
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(self.path)
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        emitter = bridge_lifecycle.SubstrateEmitter(f"http://127.0.0.1:{server.server_address[1]}", "tok")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            lifecycle = bridge_lifecycle.Lifecycle(None, emitter)
+            lifecycle.accepted("d", _sent())
+            self.assertTrue(lifecycle.drain())
+        self.assertEqual(seen, ["/events"])
+        self.assertIn("HTTP 302", output.getvalue())
+
+    def test_names_that_only_look_like_loopback_are_not(self):
+        for host in ("127.evil.example", "127.0.0.1.evil.example", "localhost.evil.example"):
+            self.assertFalse(bridge_store.is_loopback(host), host)
+        with self.assertRaises(ValueError):
+            bridge_lifecycle.SubstrateEmitter("http://127.0.0.1@127.evil.example", "tok")
+
+    def test_a_token_that_cannot_be_a_header_value_refuses_to_start(self):
+        for token in ("two words", "line\r\nbreak"):
+            with self.assertRaises(ValueError):
+                bridge_lifecycle.SubstrateEmitter("http://127.0.0.1:1", token)
+
+    def test_ids_that_clean_alike_stay_two_events(self):
+        first, second = (bridge_lifecycle.event_for("fail", dispatch_id, {}) for dispatch_id in ("a b", "a_b"))
+        self.assertNotEqual(first["idempotency_key"], second["idempotency_key"])
+
+
+class RestoreFaultTest(unittest.TestCase):
+    def setUp(self):
+        self.broker = _FakeBroker()
+        self.notes = _notes_file(self)
+        self.store = bridge_store.DispatchStore(self.broker, "bridge-token", self.notes)
+
+    def test_a_pending_state_put_back_after_the_end_is_not_replayed(self):
+        lifecycle = bridge_lifecycle.Lifecycle(self.store)
+        lifecycle.pending("k", "c", {"prompt": "p"})
+        ((_, subject, unsent),) = self.broker.messages
+        lifecycle.accepted("d", _sent())
+        lifecycle.finished("d", "COMPLETED")
+        self.assertTrue(lifecycle.flush())
+        self.broker.request(subject, unsent)
+        self.assertEqual(self.store.load(), [])
+
+    def test_one_failed_read_does_not_discard_the_queue(self):
+        self.store.put("k", {"v": 1, "state": "pending", "key": "k", "at": time.time()})
+        working, failures = self.broker.request, [OSError("reset")]
+
+        def flaky(subject, payload):
+            if ".MSG.GET." in subject and failures:
+                raise failures.pop()
+            return working(subject, payload)
+
+        self.broker.request = flaky
+        self.assertEqual([r["key"] for r in self.store.load()], ["k"])
+
+    def test_an_existing_notes_file_is_closed_to_others(self):
+        os.chmod(self.notes, 0o644)
+        bridge_store.DispatchStore(self.broker, "bridge-token", self.notes)
+        self.assertEqual(os.stat(self.notes).st_mode & 0o777, 0o600)
+
+
+class BrokerReplyTest(unittest.TestCase):
+    def _client(self, serve):
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def run():
+            connection, _ = listener.accept()
+            with connection, connection.makefile("rb") as received:
+                connection.sendall(b"INFO {}\r\n")
+                received.readline()  # CONNECT
+                inbox = received.readline().split()[1]  # SUB <inbox> 1
+                received.readline()  # PUB
+                received.readline()  # its empty payload
+                serve(connection, inbox)
+
+        threading.Thread(target=run, daemon=True).start()
+        return bridge_store.NatsClient(f"nats://127.0.0.1:{listener.getsockname()[1]}")
+
+    def test_a_reply_split_across_packets_is_read_whole(self):
+        def serve(connection, inbox):
+            connection.sendall(b"MSG " + inbox + b" 1 6\r\nabc")
+            time.sleep(0.05)
+            connection.sendall(b"def\r\n")
+
+        self.assertEqual(self._client(serve).request("x", b""), b"abcdef")
+
+    def test_a_message_for_another_subject_is_not_taken_as_the_reply(self):
+        client = self._client(lambda connection, inbox: connection.sendall(b"MSG other 1 2\r\nhi\r\n"))
+        with self.assertRaises(bridge_store.NatsError):
+            client.request("x", b"")
+
+
 class LoneStandbyTest(unittest.TestCase):
     def test_standby_without_the_sibling_modules_still_starts(self):
         # The Mac and Windows installs run a single copied standby.py.

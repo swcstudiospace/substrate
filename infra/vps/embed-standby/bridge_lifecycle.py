@@ -39,8 +39,8 @@ _TERMINAL_ACTIONS = {"COMPLETED": "complete", "CANCELLED": "cancel"}
 
 
 def _log(message: str) -> None:
-    print(f"session provider: {message}", flush=True)
-
+    print(f"session provider: {message}", flush=True)  # the only trace of a failed store write or an unsent event
+# Callers pass _log fixed text, exception type names and cleaned event fields, never a prompt, token or URL.
 
 # Everything else, control characters and spaces included, so no id or label can pass for more of a summary.
 _UNSAFE_IN_LABEL = re.compile(r"[^A-Za-z0-9._:@/+-]")
@@ -54,9 +54,10 @@ def _clean(value, limit: int = 64) -> str:
 def event_for(action: str, dispatch_id: str, record: dict) -> dict:
     """The Substrate event for one step: ids and labels only, never the prompt or a reply.
 
-    Databend keeps the summary, not the payload, so tier and tool surface are in both.
-    """
-    dispatch_id = _clean(dispatch_id, 200)
+    Databend keeps the summary, not the payload, so tier and tool surface are in both. Ids and labels are cleaned
+    and cut short (what a caller spells in the allowed characters is still only its claim); the idempotency key
+    hashes the id as received, so two ids that clean alike stay two events."""
+    received, dispatch_id = str(dispatch_id), _clean(dispatch_id, 200)
     payload = {"action": action, "runtime": RUNTIME, "dispatch_id": dispatch_id}
     for name in ("tier", "tool_surface", "correlation_id"):
         if record.get(name):
@@ -69,8 +70,16 @@ def event_for(action: str, dispatch_id: str, record: dict) -> dict:
         "session_id": f"dispatch:{dispatch_id}",
         "summary": f"session provider dispatch {_VERBS[action]}{f' ({labels})' if labels else ''}: {dispatch_id}",
         "payload": payload,
-        "idempotency_key": "sp:" + hashlib.sha256(f"{dispatch_id}\n{action}".encode()).hexdigest()[:40],
+        "idempotency_key": "sp:" + hashlib.sha256(f"{received}\n{action}".encode("utf-8", "surrogatepass")).hexdigest()[:40],
     }
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """A followed redirect turns the POST into a GET without the event, and takes the token along to wherever it
+    points: refused, so it surfaces as an ``HTTPError``."""
+
+    def redirect_request(self, *args):
+        return None
 
 
 class SubstrateEmitter:
@@ -80,15 +89,16 @@ class SubstrateEmitter:
     def __init__(self, url: str, token: str, timeout_s: float = 5.0) -> None:
         parts = urlsplit(url)
         host = parts.hostname or ""
+        # is_loopback parses the address, so 127.evil.example and 127.0.0.1.evil.example are not loopback.
         if parts.scheme not in ("http", "https") or not host or (parts.scheme == "http" and not is_loopback(host)):
             raise ValueError("BRIDGE_SUBSTRATE_URL must be https://, or http:// with a loopback host")
-        if not token or not token.isascii():
-            raise ValueError("BRIDGE_SUBSTRATE_TOKEN_FILE must hold an ASCII token")
+        if not token or not token.isascii() or not token.isprintable() or " " in token:  # it goes into a header
+            raise ValueError("BRIDGE_SUBSTRATE_TOKEN_FILE must hold one ASCII token, without spaces or line breaks")
         self._url = url.rstrip("/") + "/events"
         self._token = token
         self._timeout = timeout_s
         # No proxy: the server is this host or an operator-named https one.
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects())
 
     def __call__(self, event: dict) -> None:
         request = urllib.request.Request(self._url, data=json.dumps(event).encode(), method="POST", headers={
@@ -112,7 +122,8 @@ class Lifecycle:
 
     def pending(self, key: str, correlation_id: str, arguments: dict) -> None:
         """Write-ahead, called before a dispatch is sent: returns once it is stored, or storing failed or outlasted
-        ``_STORE_WAIT_S``, each of which is logged and lets the dispatch go on. Never raises."""
+        ``_STORE_WAIT_S``, each of which is logged and lets the dispatch go on: the caller may wait that long, and a
+        dispatch sent without a stored record is not replayed after a restart. Never raises."""
         if self.store is not None:
             self._steps.put((self._pending, (key, correlation_id, arguments)))
             self.flush()
@@ -125,6 +136,7 @@ class Lifecycle:
         the broker never takes the claimed record. Never raises."""
         self._note("claimed", dispatch_id)
         self._steps.put((self._claimed, (dispatch_id,)))
+    # Reporting a step never blocks: the step queue is unbounded, and only flush() and drain() wait, with a timeout.
 
     def _note(self, what: str, dispatch_id: str) -> None:
         if self.store is None:
@@ -177,12 +189,14 @@ class Lifecycle:
         unsent = [r for r in records if r.get("state") == "pending" and isinstance(r.get("arguments"), dict)]
         self._first_at.update({r["key"]: r["at"] for r in unsent if "at" in r})
         return accepted, unsent
+    # A finished id reported accepted again would be recorded anew, with the same event idempotency keys as before,
+    # so Substrate keeps one of each.
 
     def _run(self, work: queue.Queue) -> None:
         while True:
             try:
                 handler, args = work.get(timeout=_STORE_RETRY_S if work is self._steps and self._owed else None)
-            except queue.Empty:
+            except queue.Empty:  # idle with writes owed: repeat them
                 handler, args = self._settle, ()
             try:
                 handler(*args)
@@ -192,7 +206,7 @@ class Lifecycle:
     def _write(self, key: str, record: dict | None) -> bool:
         """Put the record, or drop it when None; a write the broker does not take is kept to be repeated."""
         self._owed.pop(key, None)  # a newer write supersedes; a failed one goes behind the others
-        if self.store is None:
+        if self.store is None:  # events only: nothing is kept across restarts
             return True
         try:
             if record is None:
@@ -202,7 +216,7 @@ class Lifecycle:
         except Exception as error:
             what = "drop a dispatch record" if record is None else f"store a {record['state']} dispatch"
             _log(f"could not {what} ({type(error).__name__}); trying again later")
-            self._owed[key] = record
+            self._owed[key] = record  # in this process only; after a restart the local notes are what holds
             return False
         return True
 
@@ -212,7 +226,7 @@ class Lifecycle:
 
     def _settle(self) -> None:
         for key, record in list(self._owed.items()):
-            if not self._write(key, record):
+            if not self._write(key, record):  # still failing: the rest keep their turn
                 return
 
     def _pending(self, key: str, correlation_id: str, arguments: dict) -> None:
@@ -237,7 +251,7 @@ class Lifecycle:
         self._records[dispatch_id] = record
         self._store(record["key"], record)
         # A retry is not a new step. (A retry of an ended dispatch does not get here: standby abandons it instead.)
-        if known is None:
+        if known is None:  # restored records are known too: accepting one again adds no second event
             self._record_event("dispatch", dispatch_id, record)
 
     def _claimed(self, dispatch_id: str) -> None:
@@ -252,7 +266,10 @@ class Lifecycle:
         record = self._records.pop(dispatch_id, None)
         if record is None:
             return
-        self._note("done", dispatch_id)  # before the drop: one the broker refuses must not bring the dispatch back
+        # Noted before the drop: neither a drop the broker refuses nor an earlier state put back (the accepted
+        # record, or the pending one, which has only the key) may bring the dispatch back.
+        self._note("done", dispatch_id)
+        self._note("ended", record["key"])
         self._store(record["key"], None)
         self._record_event(_TERMINAL_ACTIONS.get(status, "fail"), dispatch_id, record)
 
@@ -265,6 +282,8 @@ class Lifecycle:
             return
         event = event_for(action, dispatch_id, record)
         try:
+            # Accepted risk: cleanup never waits for Substrate, so when it stalls or is flooded past the queue bound
+            # the event is not sent. _unsent logs it whole.
             self._events.put_nowait((self._send_event, (event,)))
         except queue.Full:
             self._unsent(event, "too many events waiting")
@@ -280,7 +299,7 @@ class Lifecycle:
                 return
             except urllib.error.HTTPError as error:
                 error.close()
-                if error.code < 500:
+                if error.code < 500:  # a redirect included: the event did not arrive
                     self._unsent(event, f"Substrate refused it: HTTP {error.code}")
                     return
             except (OSError, http.client.HTTPException):  # unreachable, or an answer that is not HTTP

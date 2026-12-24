@@ -14,6 +14,7 @@ import tempfile
 import time
 import threading
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1695,6 +1696,26 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertFalse(replay.is_alive())
         self.assertTrue(standby._LIFECYCLE.drain())
         self.assertEqual(store.records, {})
+
+    def test_a_dispatch_that_raises_after_the_write_ahead_is_not_replayed(self):
+        store = _RecordingStore()
+        self._with_lifecycle(store)
+        self._greeted()
+        with unittest.mock.patch.object(standby, "_try_send_frame", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                standby._bridge_dispatch("p", idempotency_key="k-raise")
+        self.assertTrue(standby._LIFECYCLE.drain())
+        self.assertEqual(store.records, {})
+
+    def test_a_replay_that_raises_keeps_its_record_for_the_next_start(self):
+        record = {"v": 1, "state": "pending", "key": "k-raise", "correlation_id": "c", "arguments": {"prompt": "p"}}
+        store = _RecordingStore([record])
+        self._with_lifecycle(store)
+        self._greeted()
+        with unittest.mock.patch.object(standby, "_try_send_frame", side_effect=RuntimeError("boom")):
+            standby._replay_dispatch(record)
+        self.assertTrue(standby._LIFECYCLE.drain())
+        self.assertIn("k-raise", store.records)
 
     def test_a_replay_muse_already_had_is_not_offered_now_or_after_another_restart(self):
         # The pending record may be a copy, or its accepted write may have failed after a driver had the prompt.

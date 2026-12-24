@@ -1645,7 +1645,7 @@ export const EVENT_SOURCES: readonly EventSource[] = [
 			surface: "substrate",
 			kind: "note",
 			actor: "agent",
-			summary: "session provider dispatch completed (ember): ut-p129-dispatch",
+			summary: "session provider dispatch completed (ember): ut-p129-dispatch", // COMPLETED only; fail and cancel are the next entry
 			session_id: "dispatch:ut-p129-dispatch",
 			payload: { action: "complete", runtime: "session-provider", dispatch_id: "ut-p129-dispatch", tier: "ember", correlation_id: "omp-ut-p129" },
 		}),

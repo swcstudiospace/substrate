@@ -32,6 +32,7 @@ MAX_BYTES = 64 * 1024 * 1024
 _NO_MESSAGE = 10037
 _NO_STREAM = 10059
 _LOAD_LIMIT = 10_000  # messages one restore examines
+_LOAD_ATTEMPTS = 3
 _STORE_SKEW_S = 60  # sealing to storing: one request, on one host's clock
 _SEALED_V1 = b"\x01"  # then a 16-byte nonce, a 32-byte tag and the ciphertext
 
@@ -59,7 +60,7 @@ def parse_url(url: str) -> tuple[str, int, dict]:
     if parts.scheme != "nats" or not is_loopback(host):
         raise ValueError("the NATS URL must be nats:// with a loopback host")
     auth: dict = {}
-    if parts.username and parts.password is None:
+    if parts.username and parts.password is None:  # nats://token@host; user:pass@ is a password login
         auth = {"auth_token": unquote(parts.username)}
     elif parts.username:
         auth = {"user": unquote(parts.username), "pass": unquote(parts.password or "")}
@@ -67,7 +68,8 @@ def parse_url(url: str) -> tuple[str, int, dict]:
 
 
 class _Reader:
-    """Lines and payloads off one socket, all of them within one deadline: a trickling peer cannot extend it."""
+    """Lines and payloads off one socket, all of them within one deadline: a trickling peer cannot extend it.
+    Both read on until whole, however the bytes are split."""
 
     def __init__(self, sock: socket.socket, timeout_s: float) -> None:
         self._sock = sock
@@ -106,8 +108,8 @@ class NatsClient:
         """Publish with a reply inbox and return the first reply. The inbox is this connection's only subscription."""
         inbox = f"_INBOX.{uuid.uuid4().hex}"
         connect = {"verbose": False, "pedantic": False, "lang": "python-stdlib", "version": "1",
-                   "protocol": 1, "name": "session-provider", **self._auth}
-        with socket.create_connection((self._host, self._port), self._timeout) as sock:
+                   "protocol": 1, "name": "session-provider", **self._auth}  # clear text: parse_url allows loopback only
+        with socket.create_connection((self._host, self._port), self._timeout) as sock:  # one per request
             reader = _Reader(sock, self._timeout)
             if not reader.line().startswith(b"INFO "):
                 raise NatsError("not a NATS server")
@@ -119,22 +121,26 @@ class NatsClient:
             while True:
                 line = reader.line()
                 if line.startswith(b"MSG "):  # MSG <subject> <sid> [reply-to] <size>, then the payload and CRLF
-                    return reader.exact(int(line.split()[-1]) + 2)[:-2]
+                    fields = line.split()
+                    if len(fields) < 4 or fields[1] != inbox.encode() or not fields[-1].isdigit():
+                        raise NatsError("not a reply to this request")
+                    return reader.exact(int(fields[-1]) + 2)[:-2]
                 if line.startswith(b"-ERR"):
                     raise NatsError(line.decode(errors="replace").strip())
-                if line.startswith(b"PING"):
+                if line.startswith(b"PING"):  # a broker drops a client that leaves one unanswered
                     sock.sendall(b"PONG\r\n")
 
 
 def subject_for(key: str) -> str:
-    """The subject of one dispatch; the caller's idempotency key is hashed into a single safe token."""
+    """The subject of one dispatch; the caller's idempotency key is hashed into a single safe token. ``load`` keeps
+    one record per such subject, whatever per-subject limit the stream really has."""
     return SUBJECT_PREFIX + hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _apply_keystream(key: bytes, nonce: bytes, data: bytes) -> bytes:
     """``data`` XOR an HMAC-SHA256 counter keystream (its own inverse)."""
     stream = b"".join(hmac.digest(key, nonce + block.to_bytes(8, "big"), "sha256") for block in range((len(data) + 31) // 32))
-    # One big-integer XOR: conversion to and from bytes and the XOR itself are all linear in len(data).
+    # One big-integer XOR. Base-256 conversion and XOR are linear in len(data) (only decimal text is quadratic).
     return (int.from_bytes(data, "big") ^ int.from_bytes(stream[: len(data)], "big")).to_bytes(len(data), "big")
 
 
@@ -142,7 +148,7 @@ def _digest(dispatch_id: str) -> str:
     return hashlib.sha256(dispatch_id.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-class DispatchStore:
+class DispatchStore:  # one process per notes file; only load() rewrites it, before any step is reported
     """One current, sealed record per idempotency key, and a local note of the dispatches claimed or finished."""
 
     def __init__(self, client: NatsClient, secret: str, notes_path: str) -> None:
@@ -151,6 +157,7 @@ class DispatchStore:
         self._notes_path = notes_path
         try:
             self._append_note("")  # an unwritable file refuses to start rather than failing at the first claim
+            os.chmod(notes_path, 0o600)  # a file that was already there keeps its mode otherwise
         except OSError as error:
             raise ValueError(f"BRIDGE_CLAIMS_FILE: cannot write {notes_path}: {error.strerror}") from None
         self._client = client
@@ -162,16 +169,17 @@ class DispatchStore:
         handle = os.open(self._notes_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(handle, line.encode())  # one appending write: safe from any thread
-        finally:
+        finally:  # nothing buffered here: os.write already handed the line to the kernel
             os.close(handle)
 
     def note(self, what: str, dispatch_id: str) -> None:
-        """Remember, off the broker, that a dispatch was ``claimed`` by a driver or is ``done``."""
+        """Remember, off the broker, that a dispatch was ``claimed`` by a driver or is ``done`` (by dispatch id), or
+        that its idempotency key has ``ended`` (by key)."""
         self._append_note(f"{int(time.time())} {what} {_digest(dispatch_id)}\n")
 
     def _notes(self) -> dict[str, set[str]]:
         """The noted dispatches still young enough to have a record; older lines are dropped from the file."""
-        found: dict[str, set[str]] = {"claimed": set(), "done": set()}
+        found: dict[str, set[str]] = {"claimed": set(), "done": set(), "ended": set()}
         oldest = time.time() - MAX_AGE_S
         kept = []
         with open(self._notes_path, encoding="utf-8", errors="replace") as handle:
@@ -183,19 +191,20 @@ class DispatchStore:
         fresh = f"{self._notes_path}.new"
         with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
             handle.writelines(kept)
+            handle.flush()
+            os.fsync(handle.fileno())  # on disk before it replaces the only copy
         os.replace(fresh, self._notes_path)
         return found
 
     def _seal(self, subject: str, record: dict) -> bytes:
-        nonce = os.urandom(16)
-        body = _apply_keystream(self._encrypt, nonce, json.dumps(record).encode())
+        nonce = os.urandom(16)  # fresh for every record: a keystream is never used twice
+        body = _apply_keystream(self._encrypt, nonce, json.dumps(record).encode())  # encrypt, then authenticate
         return _SEALED_V1 + nonce + hmac.digest(self._authenticate, subject.encode() + nonce + body, "sha256") + body
 
     def _open(self, subject: str, blob: bytes) -> dict | None:
         """The record, when this bridge sealed it for this subject; None otherwise."""
-        # The tag covers subject then nonce, so the subject's length must be fixed. A short blob needs no check of
-        # its own: its tag cannot match.
-        if len(subject) != len(SUBJECT_PREFIX) + 64:
+        # The tag covers subject then nonce, so both lengths must be fixed; 49 bytes are version, nonce and tag.
+        if len(subject) != len(SUBJECT_PREFIX) + 64 or len(blob) < 49:
             return None
         version, nonce, tag, body = blob[:1], blob[1:17], blob[17:49], blob[49:]
         expected = hmac.digest(self._authenticate, subject.encode() + nonce + body, "sha256")
@@ -227,14 +236,26 @@ class DispatchStore:
 
     def put(self, key: str, record: dict) -> None:
         self.ensure_stream()
-        subject = subject_for(key)
+        subject = subject_for(key)  # of the fixed length _open requires
         reply = json.loads(self._client.request(subject, self._seal(subject, {**record, "sealed_at": time.time()})))
         if reply.get("stream") != STREAM:
             raise NatsError("the dispatch record was not stored")
 
-    def drop(self, key: str) -> None:
+    def drop(self, key: str) -> None:  # raises when refused: the lifecycle owes the drop and repeats it
         self.ensure_stream()
         self._api(f"STREAM.PURGE.{STREAM}", {"filter": subject_for(key)})
+
+    def _next_message(self, seq: int) -> dict | None:
+        """The first record message at or after ``seq``, or None. A broker fault is retried: giving up at the first
+        would leave every queued dispatch unrestored."""
+        for attempt in range(1, _LOAD_ATTEMPTS + 1):
+            try:
+                return self._api(f"STREAM.MSG.GET.{STREAM}", {"seq": seq, "next_by_subj": SUBJECT_PREFIX + ">"})["message"]
+            except (NatsError, OSError) as error:
+                if isinstance(error, NatsError) and error.code == _NO_MESSAGE:
+                    return None
+                if attempt == _LOAD_ATTEMPTS:
+                    raise
 
     def load(self) -> list[dict]:
         """Every current record this bridge sealed, oldest first; one that does not verify is removed.
@@ -251,13 +272,8 @@ class DispatchStore:
         ignored = 0
         seq = 1
         for _ in range(_LOAD_LIMIT):
-            try:
-                message = self._api(f"STREAM.MSG.GET.{STREAM}", {"seq": seq, "next_by_subj": SUBJECT_PREFIX + ">"})["message"]
-            except NatsError as error:
-                if error.code != _NO_MESSAGE:
-                    raise
-                break
-            if message["seq"] > last:
+            message = self._next_message(seq)
+            if message is None or message["seq"] > last:
                 break
             seq = message["seq"] + 1
             record = self._open(message["subject"], base64.b64decode(message.get("data", "")))
@@ -266,18 +282,23 @@ class DispatchStore:
             if record is None or stored_at - record.pop("sealed_at", 0) > _STORE_SKEW_S:
                 ignored += 1
                 # This message only, by sequence: it is not a record of ours, so nothing replayable goes with it,
-                # and another message of this subject may still verify.
-                self._api(f"STREAM.MSG.DELETE.{STREAM}", {"seq": message["seq"]})
+                # and another message of this subject may still verify. Whoever can write to the broker can still
+                # displace or remove a queued record (accepted: that loses it, and can forge nothing). A delete the
+                # broker refuses does not stop the restore.
+                with contextlib.suppress(NatsError, OSError):
+                    self._api(f"STREAM.MSG.DELETE.{STREAM}", {"seq": message["seq"]})
             elif record.get("at", 0) > time.time() - MAX_AGE_S:
                 records.pop(message["subject"], None)
                 records[message["subject"]] = record
+        else:
+            print(f"session provider: stopped after {_LOAD_LIMIT} dispatch records; any after them are not restored", flush=True)
         if ignored:
             print(f"session provider: removed {ignored} dispatch records that did not verify", flush=True)
         notes = self._notes()
         current = []
         for record in records.values():
             noted = _digest(record.get("dispatch_id", ""))
-            if noted in notes["done"]:
+            if noted in notes["done"] or _digest(record["key"]) in notes["ended"]:
                 with contextlib.suppress(NatsError, OSError):  # left on the broker, the note still overrules it
                     self.drop(record["key"])
                 continue

@@ -633,12 +633,15 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
 def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
                      title: str = "", board_ref: str = "",
                      correlation_id: str = "", idempotency_key: str = "",
-                     tool_surface: str = "", workspace: str = "",
+                     tool_surface: str = "", workspace: str = "",  # a replay passes these back from the sealed record
                      tool_allowlist=None, tool_denylist=None, replaying: bool = False) -> tuple[int, dict]:
     """``_send_dispatch``, dropping the durable record when the caller is told the dispatch was not accepted,
     by a response or by an exception. ``written`` says whether a record was written ahead at all.
 
-    A replay (no caller) keeps its record on a transient 503/504, so a later process tries it again.
+    A record reported written may still be queued for the store; ``abandoned`` is queued behind it, so it wins.
+
+    A replay (no caller) keeps its record on a transient 503/504 or an exception, so a later process tries it again,
+    until the record expires. A duplicate Muse reports is never offered to a driver again.
     """
     idempotency_key = (idempotency_key or "").strip() or uuid.uuid4().hex
     written: list = []
@@ -646,7 +649,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
         status, payload = _send_dispatch(prompt, tier, reason, title, board_ref, correlation_id, idempotency_key,
                                          tool_surface, workspace, tool_allowlist, tool_denylist, written)
     except Exception:
-        if written:  # the caller sees a failure: the write-ahead record must not be replayed
+        if written and not replaying:  # the caller sees a failure: the write-ahead record must not be replayed
             _LIFECYCLE.abandoned(idempotency_key)
         raise
     if written and "dispatch_id" not in payload and not (replaying and status in (503, 504)):
@@ -812,8 +815,8 @@ def _send_dispatch(prompt: str, tier: str, reason: str, title: str, board_ref: s
         # acceptance. The dispatch stays QUEUED on the bridge until the
         # driver's session produces its events — the caller's deadline
         # semantics (CONTRACT §12) are unchanged, nothing is cancelled.
-        if _LIFECYCLE is not None:
-            _LIFECYCLE.flush()  # the accepted record is stored before a driver can see the handoff
+        if _LIFECYCLE is not None:  # its False is not acted on: a slow broker must not hold back the handoff
+            _LIFECYCLE.flush()  # gives the accepted record a head start on a claim; claims are noted locally anyway
         with _BRIDGE_STATE_LOCK:
             if not buf["done"].is_set():
                 _add_driver_handoff_locked({
@@ -1559,8 +1562,8 @@ class StandbyHandler(BaseHTTPRequestHandler):
             handoff["claimed"] = True
             handoff["claimed_at"] = time.time()
             payload = dict(handoff)
-        if _LIFECYCLE is not None:
-            # Stored before the driver learns it holds the claim, so a restart does not offer the work again.
+        if _LIFECYCLE is not None:  # claimed() notes the claim on local disk before it returns, broker or not
+            # So a restart does not offer the work again; flush() only gives the broker copy a head start.
             _LIFECYCLE.claimed(dispatch_id)
             _LIFECYCLE.flush()
         self._send_json(200, payload)
@@ -1623,7 +1626,7 @@ def _lifecycle_from_env() -> bridge_lifecycle.Lifecycle | None:
 
     Imported only then: the Mac and Windows installs run a lone standby.py without the sibling modules.
     """
-    settings = ("BRIDGE_NATS_URL_FILE", "BRIDGE_SUBSTRATE_URL", "BRIDGE_SUBSTRATE_TOKEN_FILE")
+    settings = ("BRIDGE_NATS_URL_FILE", "BRIDGE_SUBSTRATE_URL", "BRIDGE_SUBSTRATE_TOKEN_FILE")  # any one loads it
     if not any(os.environ.get(name, "").strip() for name in settings):
         return None
     import bridge_lifecycle
@@ -1635,14 +1638,14 @@ def _restore_dispatches(lifecycle: bridge_lifecycle.Lifecycle) -> None:
     """Take back what an earlier process left.
 
     Accepted dispatches get their buffers again, so Muse's re-sent events attach when it reconnects; unclaimed
-    kanbanos handoffs are offered again; dispatches never accepted are sent again under the same idempotency key,
-    which Muse deduplicates.
+    kanbanos handoffs are offered again; dispatches never accepted are sent again under the same idempotency key (a
+    field of the record, never one of its stored arguments), which Muse deduplicates.
     """
     accepted, pending = lifecycle.restore()
     with _BRIDGE_STATE_LOCK:
         for record in accepted:
             dispatch_id = record["dispatch_id"]
-            if dispatch_id not in _BRIDGE_EVENT_BUFFERS:
+            if dispatch_id not in _BRIDGE_EVENT_BUFFERS:  # restore() returns only records that have a dispatch_id
                 _make_room_for_buffer_locked()
                 _BRIDGE_EVENT_BUFFERS[dispatch_id] = _new_event_buffer(dispatch_id)
             arguments = record.get("arguments")
@@ -1677,12 +1680,16 @@ def _replay_dispatch(record: dict) -> None:
         with _BRIDGE_STATE_LOCK:
             if _BRIDGE_LIVE.get("wfile") is not None:
                 break
-        time.sleep(1)
+        time.sleep(1)  # this daemon thread ends at the expiry above at the latest
     stored = record["arguments"]
     # An argument the first send left out (it was empty) takes the same default again.
-    status, _ = _bridge_dispatch(**{name: stored[name] for name in _REPLAY_ARGUMENTS if name in stored},
-                                 correlation_id=record.get("correlation_id", ""), idempotency_key=record["key"],
-                                 replaying=True)
+    try:
+        status, _ = _bridge_dispatch(**{name: stored[name] for name in _REPLAY_ARGUMENTS if name in stored},
+                                     correlation_id=record.get("correlation_id", ""), idempotency_key=record["key"],
+                                     replaying=True)
+    except Exception as error:  # no caller to tell: the record stays, for the next start
+        print(f"session provider: could not replay an unsent dispatch ({type(error).__name__})", flush=True)
+        return
     print(f"session provider: replayed an unsent dispatch: HTTP {status}", flush=True)
 
 
