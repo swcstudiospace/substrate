@@ -108,6 +108,7 @@ import {
 	batchIngestPages,
 	documentProvenance,
 	batchPagesForIngest,
+	ingestPageRefusal,
 	planningContentHash,
 	planningHintFromJson,
 	planningIngestTrigger,
@@ -126,6 +127,7 @@ import {
 	type PageSettlement,
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
+import { PlanningBacklog } from "./planning-backlog.ts";
 import { fileStateIngestStore, ingestStateReflectDocument, stateReflectDocumentName } from "./state-ingest.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
@@ -2436,6 +2438,7 @@ export class Substrate {
 	/** The planning pass in flight, if any: one at a time, and a request during it marks the next pass dirty. */
 	private planningPass: Promise<void> | null = null;
 	private planningDirty = false;
+	private readonly planningBacklog = new PlanningBacklog();
 	/** Phase 100 (F1): epoch ms of the last planning pass that ingested without failure; null until one completes. Feeds the `state_freshness_lag_seconds` gauge. */
 	private lastStateReflectAtMs: number | null = null;
 	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
@@ -14673,8 +14676,8 @@ export class Substrate {
 
 	/**
 	 * Scan the planning roots and index what changed since the last pass. Changed pages go
-	 * through the guarded ingest in batches; a page the plane refused stays pending for the
-	 * next pass. The `docs.planning` note carries the planning hash steering sessions compare
+	 * through the guarded ingest in batches. A page the gates refuse is set aside until its
+	 * content changes; a page the plane failed stays pending and goes behind the rest. The `docs.planning` note carries the planning hash steering sessions compare
 	 * against. Never throws: a timer must not crash the process.
 	 */
 	private async runPlanningRefresh(reason: string): Promise<void> {
@@ -14694,15 +14697,6 @@ export class Substrate {
 			const hashes = this.planningHashes ?? new Map<string, string>();
 			this.planningHashes = hashes;
 			const registry = await this.docsRegistry;
-			const byDataset = new Map<string, PlanningPage[]>();
-			for (const page of pages) {
-				if (!pending.has(planningPageKey(page.checkout, page.path))) continue;
-				const dataset = registry.datasetOf.get(page.checkout) ?? page.checkout;
-				const group = byDataset.get(dataset) ?? [];
-				group.push(page);
-				byDataset.set(dataset, group);
-			}
-		const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
 		// The LightRAG pipeline settles a document only after extraction, and the
 		// bulk wait budget caps at five minutes: a batch sized only by bytes can
 		// hold hundreds of pages and never settle in time, so the whole pass fails,
@@ -14713,11 +14707,37 @@ export class Substrate {
 		// the duplicate settlement keeps most batches to fast original lookups.
 		const PLANNING_PASS_MAX_PAGES = 6;
 		const PLANNING_PASS_MAX_BATCHES = 32;
+		// The gates scan each page's text, so one pass gates a bounded number: a long run of refusals is worked off over
+		// several passes, and each verdict is kept until the page changes.
+		const PLANNING_PASS_MAX_GATED = 2_000;
+		const selection = await this.planningBacklog.select(
+			pages.filter((page) => pending.has(planningPageKey(page.checkout, page.path))),
+			{
+				limit: PLANNING_PASS_MAX_PAGES * PLANNING_PASS_MAX_BATCHES,
+				maxGated: PLANNING_PASS_MAX_GATED,
+				gate: (page) => ingestPageRefusal(page, this.config.docsIngestRoots),
+				urgent: (page) => isStateReflectPath(page.path),
+			},
+		);
+		// Nothing to send and nothing newly refused: every pending page was already refused as it stands.
+		if (selection.selected.length === 0 && selection.newlyRefused.size === 0) {
+			this.lastPlanningHash = planningContentHash(pages);
+			this.lastPlanningChangedCount = trigger.paths.length;
+			return;
+		}
+			const byDataset = new Map<string, PlanningPage[]>();
+			for (const page of selection.selected) {
+				const dataset = registry.datasetOf.get(page.checkout) ?? page.checkout;
+				const group = byDataset.get(dataset) ?? [];
+				group.push(page);
+				byDataset.set(dataset, group);
+			}
+		const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
 		const paced: { dataset: string; batch: PlanningPage[] }[] = [];
 		for (const { dataset, batch } of batches)
 			for (let i = 0; i < batch.length; i += PLANNING_PASS_MAX_PAGES) paced.push({ dataset, batch: batch.slice(i, i + PLANNING_PASS_MAX_PAGES) });
 		const due = paced.slice(0, PLANNING_PASS_MAX_BATCHES);
-		const deferred = paced.length - due.length;
+		const waiting = selection.waiting + paced.slice(PLANNING_PASS_MAX_BATCHES).reduce((total, { batch }) => total + batch.length, 0);
 		let ingestOk = true;
 		let ingested = 0;
 		let ingestFailed = 0;
@@ -14732,6 +14752,7 @@ export class Substrate {
 				ingestOk = false;
 				ingestFailed += batch.length;
 				firstFailure ??= outcome.reason;
+				for (const page of batch) this.planningBacklog.failed(planningPageKey(page.checkout, page.path));
 				continue;
 			}
 			const failedResults = outcome.results.filter((result) => result.status === "failed");
@@ -14745,17 +14766,25 @@ export class Substrate {
 				const stored = new Map<string, string>();
 				for (const page of batch) {
 					const key = planningPageKey(page.checkout, page.path);
-					if (failed.has(key)) continue;
+					if (failed.has(key)) {
+						this.planningBacklog.failed(key);
+						continue;
+					}
+					this.planningBacklog.stored(key);
 					const sha = planningPageSha(page);
 					hashes.set(key, sha);
 					stored.set(key, sha);
 				}
 			await this.savePlanningHashes(stored);
 		}
-		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${deferred > 0 ? `, ${deferred} batch(es) deferred` : ""}${firstFailure !== undefined ? `, first failure: ${redact(firstFailure).slice(0, 160)}` : ""}\n`);
+		const newRefusals = [...selection.newRefusalReasons].map(([why, count]) => `${why}: ${count}`).join(", ");
+		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${selection.refused > 0 ? `, ${selection.refused} refused${newRefusals === "" ? "" : ` (new: ${newRefusals})`}` : ""}${waiting > 0 ? `, ${waiting} page(s) waiting` : ""}${firstFailure !== undefined ? `, first failure: ${redact(firstFailure).slice(0, 160)}` : ""}\n`);
 			// Phase 100 (F1): STATE.md writes and SUMMARY transitions in this pass emit reflect events carrying run lineage.
 			// Fail-open: a builder refusal is logged and the pass (and its note) continues.
-			const stateReflect = this.buildStateReflectEvents(pages, pending, registry.datasetOf, reason);
+			// Only what this pass dealt with: a page still waiting is reflected in the pass that sends it, and a refused one
+			// once, so a backlog never re-uploads the same reflections.
+			const reflectable = new Set([...selection.newlyRefused, ...due.flatMap(({ batch }) => batch.map((page) => planningPageKey(page.checkout, page.path)))]);
+			const stateReflect = this.buildStateReflectEvents(pages, reflectable, registry.datasetOf, reason);
 		// Flush this pass's reflect events through the cache-aside STATE ingester, so
 		// the events on the note are also the documents the docs plane holds. The
 		// store is the sibling of the docs state file; without a LightRAG config or

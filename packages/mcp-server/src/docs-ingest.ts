@@ -739,6 +739,15 @@ function checkIngestPage(
 	return { ok: true, sourceUrl: page.source_url, body: stripped.body, size, stripped: stripped.stripped, sha: changeSha(stripped.body, hint) };
 }
 
+/**
+ * The reason the gates of an ingest call would refuse this one page, or undefined when it may be posted. The checks a
+ * posted page gets, with nothing emitted or uploaded; the per-call size is the call's own check.
+ */
+export function ingestPageRefusal(page: IngestPage, roots: readonly string[] = DEFAULT_INGEST_ROOTS): string | undefined {
+	const verdict = checkIngestPage(page, roots, undefined, 0, hintFor(page, undefined));
+	return verdict.ok ? undefined : verdict.reason;
+}
+
 /** How long a call waits behind another ingest of its dataset before it is refused `dataset-lock-timeout`. */
 const DATASET_INGEST_LOCK_WAIT_MS = 180_000;
 
