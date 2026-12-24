@@ -148,26 +148,53 @@ export async function ingestStateReflectDocument(
 			return fail("state-ingest refused: document needs a non-blank name and content");
 		}
 		const timeoutMs = opts.timeoutMs ?? 8000;
-		const upload = () =>
-			uploadDocument(
-				config,
-				{ name: doc.name, content: doc.content, metadata: { source_url: doc.source_url, commit: doc.commit, heading_path: "" } },
-				fetchImpl,
-				timeoutMs,
-			);
-		let uploaded = await upload();
-		if (!uploaded.ok && uploaded.conflict === true) {
-			// Only the document under this name may go: the last-good ids can belong to a different page.
-			const found = await findDocumentIdByName(config, doc.name, fetchImpl, timeoutMs);
-			if (!found.ok) return fail(`state-ingest 409 lookup failed: ${found.reason}`, true);
-			if (found.id !== null) {
-				const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
-				if (!removed.ok) return fail(`state-ingest 409 delete-first failed: ${removed.reason}`, removed.retryable);
-				uploaded = await upload();
+		const sleepFn = opts.sleep ?? (async (ms: number): Promise<void> => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); });
+		const uploadNamed = (name: string) =>
+			uploadDocument(config, { name, content: doc.content, metadata: { source_url: doc.source_url, commit: doc.commit, heading_path: "" } }, fetchImpl, timeoutMs);
+		type NamedOutcome = Awaited<ReturnType<typeof uploadNamed>> | { ok: false; reason: string; retryable: true };
+		// Deletion is async (`deletion_started`): wait for pipeline idle, then poll the listing until this name is absent before any re-upload races it.
+		const waitAbsent = async (name: string, deletedId: string): Promise<boolean> => {
+			const idle = await pollParseStatus(config, { dataset_id: "", document_id: deletedId }, fetchImpl, { sleep: sleepFn });
+			if (!idle.ok) return false;
+			for (let poll = 0; poll < 10; poll += 1) {
+				const again = await findDocumentIdByName(config, name, fetchImpl, timeoutMs);
+				if (!again.ok) return false;
+				if (again.id === null) return true;
+				if (poll < 9) await sleepFn(100);
 			}
-			// A delete is accepted before it finishes (`deletion_started`), and a listing can trail the conflict.
-			if (!uploaded.ok && uploaded.conflict === true) return fail(`state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}; the old copy is not gone yet`, true);
+			return false;
+		};
+		// One upload attempt plus one conflict clearing: poll the lookup (a listing can trail the conflict), delete only this name's document (never the last-good ids, which can belong to another page), wait for it to disappear, then upload once more.
+		const uploadClearingConflict = async (name: string): Promise<NamedOutcome> => {
+			const first = await uploadNamed(name);
+			if (first.ok || first.conflict !== true) return first;
+			let found: Awaited<ReturnType<typeof findDocumentIdByName>> | null = null;
+			for (let poll = 0; poll < 3; poll += 1) {
+				found = await findDocumentIdByName(config, name, fetchImpl, timeoutMs);
+				if (!found.ok) return { ok: false, reason: `state-ingest 409 lookup failed: ${found.reason}`, retryable: true };
+				if (found.id !== null) break;
+				if (poll < 2) await sleepFn(100);
+			}
+			if (found !== null && found.ok && found.id !== null) {
+				const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
+				if (!removed.ok) return removed.retryable === true ? { ok: false, reason: `state-ingest 409 delete-first failed: ${removed.reason}`, retryable: true } : { ok: false, reason: `state-ingest 409 delete-first failed: ${removed.reason}` };
+				if (!(await waitAbsent(name, found.id))) return { ok: false, reason: `state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}; the old copy is not gone yet`, retryable: true };
+			}
+			// No listed id (trailing listing or the copy already vanished): retry the upload once rather than giving up unattempted.
+			return uploadNamed(name);
+		};
+		let uploaded: NamedOutcome = await uploadClearingConflict(doc.name);
+		if (!uploaded.ok && uploaded.conflict === true) {
+			// The conflicting copy is under a name the listing never shows for `doc.name` (normalised differently upstream): retry resets would miss it forever, so fall back once to a deterministic per-commit name instead of losing the document.
+			const fallbackName = `${doc.name}@${doc.commit.replace(/[^A-Za-z0-9._-]/g, "-") || "state"}`;
+			const fallback = await uploadClearingConflict(fallbackName);
+			if (fallback.ok) uploaded = fallback;
+			else if ("retryable" in fallback && fallback.retryable === true) return fail(fallback.reason, true);
+			else if (!fallback.ok && fallback.conflict === true) return fail(`state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}; the old copy is not gone yet`, true);
+			else uploaded = fallback;
 		}
+		if (!uploaded.ok && "retryable" in uploaded && uploaded.retryable === true) return fail(uploaded.reason, true);
+		if (!uploaded.ok && uploaded.conflict === true) return fail(`state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}; the old copy is not gone yet`, true);
 		if (!uploaded.ok) return fail(`state-ingest upload failed: ${uploaded.reason}`);
 		const tracked = await resolveDocumentIds(config, uploaded.track_id, fetchImpl, {
 			maxPolls: opts.maxTrackPolls ?? 10,

@@ -20,7 +20,7 @@ const BUSY: StateIngestOutcome = { ok: false, reason: "lightrag delete busy", la
 const REFUSED: StateIngestOutcome = { ok: false, reason: "state-ingest refused", last_good: null };
 
 describe("StateReflectQueue", () => {
-	test("a busy plane keeps every document and the next flush delivers them", async () => {
+	test("a busy plane keeps every document, does not block later ones, and the next flush delivers them", async () => {
 		const sent: string[] = [];
 		let busy = true;
 		const queue = new StateReflectQueue(async (d) => {
@@ -30,11 +30,11 @@ describe("StateReflectQueue", () => {
 		queue.add(doc("a"));
 		queue.add(doc("b"));
 		await queue.flush();
-		expect(sent).toEqual(["a"]);
+		expect(sent).toEqual(["a", "b"]);
 		expect(queue.size).toBe(2);
 		busy = false;
 		await queue.flush();
-		expect(sent).toEqual(["a", "a", "b"]);
+		expect(sent).toEqual(["a", "b", "a", "b"]);
 		expect(queue.size).toBe(0);
 	});
 

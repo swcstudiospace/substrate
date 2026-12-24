@@ -109,14 +109,16 @@ describe("ingestStateReflectDocument", () => {
 		const calls: string[] = [];
 		const deleted: string[] = [];
 		let uploads = 0;
+		let listed = true;
 		const fetch = fakeFetch(
 			{
 				"/documents/upload": () => {
 					uploads += 1;
 					return uploads === 1 ? Response.json({ detail: "same name" }, { status: 409 }) : Response.json({ status: "success", track_id: "trk-2" });
 				},
-				"/documents/paginated": listing([{ id: "doc-state", file_path: "STATE.md" }]),
+				"/documents/paginated": () => listing(listed ? [{ id: "doc-state", file_path: "STATE.md" }] : [])(),
 				"/documents/delete_document": (_url, init) => {
+					listed = false;
 					deleted.push(...(JSON.parse(String(init?.body)) as { doc_ids: string[] }).doc_ids);
 					return Response.json({ status: "deletion_started" });
 				},

@@ -39,7 +39,7 @@ export class StateReflectQueue {
 		}
 	}
 
-	/** Offer the waiting documents oldest first, stopping at the first the plane cannot take yet. Never throws. */
+	/** Offer the waiting documents oldest first. A retryable outcome for one document does not block the rest: a 409 lookup/deletion stall is per-document, not plane-wide busy. Never throws. */
 	async flush(): Promise<void> {
 		for (const [name, entry] of [...this.waiting]) {
 			if (this.waiting.get(name) !== entry) continue;
@@ -60,8 +60,7 @@ export class StateReflectQueue {
 			const kept = retry && entry.attempts < STATE_REFLECT_MAX_ATTEMPTS;
 			if (!kept && this.waiting.get(name) === entry) this.waiting.delete(name);
 			this.log(`[substrate] state reflect ${kept ? "waiting" : "failed"} ${name} — ${reason}\n`);
-			// A busy plane is busy for every document: leave the rest for the next pass.
-			if (kept) return;
+			// Keep going: one document's retryable stall (lookup/deletion per-document) must not starve the rest.
 		}
 	}
 }
