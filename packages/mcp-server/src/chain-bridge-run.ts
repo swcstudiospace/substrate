@@ -43,12 +43,13 @@
  * Env: CHAIN_BRIDGE_SOON_RPC_URL (default http://127.0.0.1:8899),
  * CHAIN_BRIDGE_STATE_PATH (default
  * /var/lib/chain-bridge/state.json), CHAIN_BRIDGE_NATS_URL /
- * SUBSTRATE_NATS_URL (else read in-process from
- * /etc/substrate/substrate.env — see chain-bridge-publisher.ts),
+ * SUBSTRATE_NATS_URL (process environment only, delivered by the
+ * unit's EnvironmentFile — see chain-bridge-publisher.ts),
  * CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1 (operator escape above).
  */
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { dirname } from "node:path";
 import {
 	type BridgeState,
@@ -68,6 +69,8 @@ const POLL_MS = 10_000;
 const HEARTBEAT_MS = 60_000;
 const JOURNAL_RESCAN_MS = 300_000;
 const RPC_TIMEOUT_MS = 5_000;
+/** Cap on one unterminated journal-follow line held in memory (F-13). */
+const MAX_FOLLOW_LINE_BYTES = 1024 * 1024;
 
 function log(message: string): void {
 	process.stderr.write(`[chain-bridge] ${message}\n`);
@@ -106,8 +109,13 @@ function saveState(state: BridgeState): void {
 	try {
 		mkdirSync(dirname(STATE_PATH), { recursive: true });
 		state.updatedAt = new Date().toISOString();
-		const tmp = `${STATE_PATH}.tmp`;
+		// A per-process tmp name cannot collide with another writer or
+		// be pre-planted, and the mode is enforced after the write —
+		// writeFileSync's mode only applies when the file is created,
+		// so a pre-existing tmp would otherwise keep wider modes (F-12).
+		const tmp = `${STATE_PATH}.tmp-${process.pid}`;
 		writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+		chmodSync(tmp, 0o600);
 		renameSync(tmp, STATE_PATH);
 	} catch {
 		log("state save failed (continuing; dedupe keys keep re-emission safe)");
@@ -126,7 +134,11 @@ async function fetchSlot(): Promise<number | null> {
 		const body: unknown = await response.json();
 		if (typeof body !== "object" || body === null) return null;
 		const result = (body as Record<string, unknown>).result;
-		return typeof result === "number" ? result : null;
+		// A slot is a non-negative safe integer; a float, negative or
+		// >2^53 result would mint corrupt dedupe keys and payloads
+		// downstream, so it reads as no slot (F-27). A JSON-RPC error
+		// response has no result and lands here too.
+		return typeof result === "number" && Number.isSafeInteger(result) && result >= 0 ? result : null;
 	} catch {
 		return null;
 	}
@@ -192,8 +204,12 @@ function startJournalFollow(): void {
 	});
 	followProcess = child;
 	let pending = "";
+	// Decode incrementally: a multi-byte character split across chunks
+	// must not corrupt the line, and a line that never terminates must
+	// not grow the buffer without bound (F-13).
+	const decoder = new StringDecoder("utf8");
 	child.stdout?.on("data", (chunk: Buffer) => {
-		pending += chunk.toString("utf8");
+		pending += decoder.write(chunk);
 		for (;;) {
 			const idx = pending.indexOf("\n");
 			if (idx < 0) break;
@@ -204,6 +220,10 @@ function startJournalFollow(): void {
 			// the batch; a blocked (failed-anchor) result is held and
 			// logged by the dispatcher, never silently dropped.
 			if (event) void core.emitAnchor(event);
+		}
+		if (pending.length > MAX_FOLLOW_LINE_BYTES) {
+			log(`journal follow: dropping an unterminated line over ${MAX_FOLLOW_LINE_BYTES} bytes (periodic rescan covers the gap)`);
+			pending = "";
 		}
 	});
 	child.stderr?.on("data", (chunk: Buffer) => {
@@ -239,7 +259,11 @@ const rescanTimer = setInterval(() => {
 	if (!anchorsDisabled) void scanJournal();
 }, JOURNAL_RESCAN_MS);
 const pollTimer = setInterval(() => void core.pollSoon(), POLL_MS);
-let lastHeartbeatMs = 0;
+// Initialised to the start time so the first heartbeat goes out one
+// interval after start; starting at 0 made the 5s tick fire one
+// immediately, and a restart inside the same minute bucket collided
+// with the previous process's heartbeat dedupe key (F-26).
+let lastHeartbeatMs = Date.now();
 const heartbeatTimer = setInterval(() => {
 	const now = Date.now();
 	if (now - lastHeartbeatMs >= HEARTBEAT_MS) {

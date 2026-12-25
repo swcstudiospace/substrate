@@ -99,6 +99,13 @@ export interface PendingHealthTransition {
 	state: "up" | "down";
 	reason: string | null;
 	dedupeKey: string;
+	/**
+	 * When the transition happened. The flushed payload carries this
+	 * stamp, not the flush time: a transition retried minutes later
+	 * must not masquerade as a fresh episode (F-16). Optional for
+	 * state files written before the field existed.
+	 */
+	transitionMs?: number;
 }
 
 /** Persistable snapshot of SoonHealthTracker episode/advance state. */
@@ -222,6 +229,13 @@ export interface BridgeState {
 	/** Health transitions not yet acked by the plane. */
 	pendingHealth: PendingHealthTransition[];
 	lastSlotEmitMs: number | null;
+	/**
+	 * Anchors held behind the failed anchor. In-memory holding alone
+	 * lost them on a crash when their journal day rotated away before
+	 * the restart (F-28); persisted, a restart restores the hold and
+	 * flushes it when the block clears. Optional: absent means none.
+	 */
+	heldAnchors?: AnchorEvent[];
 }
 
 export function emptyBridgeState(): BridgeState {
@@ -238,8 +252,30 @@ export function emptyBridgeState(): BridgeState {
 	};
 }
 
-/** Tolerant state parse: a corrupt or partial state file degrades to the empty state (dedupe keys keep re-emission safe). */
-export function parseBridgeState(raw: string): BridgeState {
+/** Clock-skew allowance for persisted timestamps: a stamp further into the future than this is corrupt, not early. */
+const STATE_FUTURE_SKEW_MS = 60_000;
+
+function saneCount(value: unknown): number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function saneSlot(value: unknown): number | null {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function saneTimestamp(value: unknown, nowMs: number): number | null {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= nowMs + STATE_FUTURE_SKEW_MS ? value : null;
+}
+
+/**
+ * Tolerant state parse: a corrupt or partial state file degrades to
+ * the empty state (dedupe keys keep re-emission safe). Numeric fields
+ * are sanity-bounded (F-19): a corrupt `lastSlotEmitMs` far in the
+ * future would otherwise suppress slot emission until wall-clock
+ * catches up, and a fractional/negative counter or slot is not a
+ * value the bridge could have written.
+ */
+export function parseBridgeState(raw: string, nowMs: number = Date.now()): BridgeState {
 	try {
 		const parsed: unknown = JSON.parse(raw);
 		if (typeof parsed !== "object" || parsed === null) return emptyBridgeState();
@@ -258,7 +294,13 @@ export function parseBridgeState(raw: string): BridgeState {
 		if (typeof row.health === "object" && row.health !== null) {
 			const health = new SoonHealthTracker();
 			health.restore(row.health as Partial<SoonHealthSnapshot>);
-			state.health = health.snapshot();
+			const snap = health.snapshot();
+			// The same sanity bounds on the tracker snapshot: a corrupt
+			// future lastAdvanceMs would stop the stall check from ever
+			// firing; an impossible lastSlot is dropped (F-19).
+			snap.lastSlot = saneSlot(snap.lastSlot);
+			snap.lastAdvanceMs = saneTimestamp(snap.lastAdvanceMs, nowMs);
+			state.health = snap;
 		}
 		if (Array.isArray(row.pendingHealth)) {
 			for (const entry of row.pendingHealth as Array<Record<string, unknown>>) {
@@ -273,18 +315,38 @@ export function parseBridgeState(raw: string): BridgeState {
 						state: entry.state,
 						reason: typeof entry.reason === "string" ? entry.reason : null,
 						dedupeKey: entry.dedupeKey,
+						...(saneTimestamp(entry.transitionMs, nowMs) !== null ? { transitionMs: saneTimestamp(entry.transitionMs, nowMs) as number } : {}),
 					});
 				}
 			}
+		}
+		if (Array.isArray(row.heldAnchors)) {
+			const held: AnchorEvent[] = [];
+			const seenHeld = new Set<string>();
+			for (const entry of row.heldAnchors as Array<Record<string, unknown>>) {
+				if (
+					typeof entry === "object" &&
+					entry !== null &&
+					typeof entry.hour === "string" &&
+					typeof entry.signature === "string" &&
+					entry.signature.length > 0 &&
+					!seenHeld.has(entry.signature)
+				) {
+					seenHeld.add(entry.signature);
+					held.push({ hour: entry.hour, signature: entry.signature });
+					if (held.length >= 256) break;
+				}
+			}
+			if (held.length > 0) state.heldAnchors = held;
 		}
 		return {
 			...state,
 			lastAnchorSignature: typeof row.lastAnchorSignature === "string" ? row.lastAnchorSignature : null,
 			lastAnchorHour: typeof row.lastAnchorHour === "string" ? row.lastAnchorHour : null,
-			anchorsEmitted: typeof row.anchorsEmitted === "number" ? row.anchorsEmitted : 0,
-			lastSoonSlotEmitted: typeof row.lastSoonSlotEmitted === "number" ? row.lastSoonSlotEmitted : null,
+			anchorsEmitted: saneCount(row.anchorsEmitted),
+			lastSoonSlotEmitted: saneSlot(row.lastSoonSlotEmitted),
 			updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : null,
-			lastSlotEmitMs: typeof row.lastSlotEmitMs === "number" ? row.lastSlotEmitMs : null,
+			lastSlotEmitMs: saneTimestamp(row.lastSlotEmitMs, nowMs),
 		};
 	} catch {
 		return emptyBridgeState();
@@ -292,18 +354,31 @@ export function parseBridgeState(raw: string): BridgeState {
 }
 
 /**
- * The restart cursor rule for journal scans: given the day's anchor
- * events in journal order and the last signature a previous process
- * recorded in its state file, returns only the events after that
- * signature. This is what makes a restart safe beyond the broker's
- * 120s dedupe window — the state file, not the window, is the guard.
- * If the cursor signature is not in the list (a new day, a rotated
- * journal), every event is returned and dedupe keys arbitrate.
+ * The restart cursor rule for journal scans: given the scan window's
+ * anchor events in journal order and the last signature a previous
+ * process recorded in its state file, returns only the events after
+ * that signature. This is what makes a restart safe beyond the
+ * broker's 120s dedupe window — the state file, not the window, is
+ * the guard.
+ *
+ * When the cursor signature is NOT in the window — a new UTC day, a
+ * rotated journal, or a scan bound moved back to a failed anchor's
+ * day — the cursor's hour bounds the fallback (F-14): only events
+ * strictly after the cursor's hour can be new, because journal hours
+ * are non-decreasing and everything at or before the cursor's hour
+ * was already emitted (or is the cursor itself). The previous rule
+ * returned the whole window in that case, re-emitting hours-old
+ * anchors as duplicates the moment the dedupe window had expired —
+ * exactly at the day boundary. Without a recorded cursor hour there
+ * is nothing to bound by, and the whole window is returned (a first
+ * start, or a state file from before the hour was recorded).
  */
-export function eventsAfterCursor(events: AnchorEvent[], cursorSignature: string | null): AnchorEvent[] {
+export function eventsAfterCursor(events: AnchorEvent[], cursorSignature: string | null, cursorHour: string | null = null): AnchorEvent[] {
 	if (cursorSignature === null) return events;
 	const idx = events.findIndex((event) => event.signature === cursorSignature);
-	return idx < 0 ? events : events.slice(idx + 1);
+	if (idx >= 0) return events.slice(idx + 1);
+	if (cursorHour === null) return events;
+	return events.filter((event) => event.hour > cursorHour);
 }
 
 // --- orchestration (extracted from chain-bridge-run.ts so it is testable) ---
@@ -353,6 +428,12 @@ export class AnchorDispatcher {
 		this.deps = deps;
 		this.maxSeen = deps.maxSeenSignatures ?? DEFAULT_MAX_SEEN_ANCHOR_SIGNATURES;
 		this.failed = state.failedAnchor !== null ? { ...state.failedAnchor } : null;
+		// Restore anchors held behind the failed anchor by a previous
+		// process (F-28): without this, a crash while blocked lost
+		// them once their journal day rotated out of the scan window.
+		this.held = (state.heldAnchors ?? [])
+			.filter((event) => this.failed === null || event.signature !== this.failed.signature)
+			.map((event) => ({ ...event }));
 	}
 
 	get firstFailedAnchor(): AnchorEvent | null {
@@ -404,7 +485,11 @@ export class AnchorDispatcher {
 		const task = this.chain.then(async (): Promise<boolean> => {
 			if (this.seen.has(ev.signature)) return true;
 			if (this.failed !== null && this.failed.signature !== ev.signature) {
-				if (!this.held.some((held) => held.signature === ev.signature)) this.held.push(ev);
+				if (!this.held.some((held) => held.signature === ev.signature)) {
+					this.held.push(ev);
+					this.syncHeld();
+					this.deps.saveState();
+				}
 				this.log(
 					`anchor ${ev.signature} blocked behind failed anchor ${this.failed.signature}; held for publish after it succeeds or is skipped (CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1 to skip it)`,
 				);
@@ -495,10 +580,16 @@ export class AnchorDispatcher {
 		return true;
 	}
 
+	/** Mirrors the in-memory hold into the persisted state (F-28). */
+	private syncHeld(): void {
+		this.state.heldAnchors = this.held.map((event) => ({ ...event }));
+	}
+
 	private flushHeld(): void {
 		if (this.failed !== null || this.held.length === 0) return;
 		const held = this.held;
 		this.held = [];
+		this.syncHeld();
 		for (const event of held) void this.enqueue(event);
 	}
 
@@ -534,6 +625,8 @@ export class ChainBridgeCore {
 	readonly health: SoonHealthTracker;
 	readonly pendingHealth: PendingHealthTransition[];
 	lastSlotEmitMs: number | null;
+	/** Monotonic suffix for health dedupe keys, seeded past any restored pending key (F-16). */
+	private healthKeySeq: number;
 	private readonly deps: ChainBridgeCoreDeps;
 	private readonly nowFn: () => number;
 	private pollInFlight = false;
@@ -552,6 +645,10 @@ export class ChainBridgeCore {
 		this.health.restore(state.health);
 		this.pendingHealth = state.pendingHealth.map((pending) => ({ ...pending }));
 		this.lastSlotEmitMs = state.lastSlotEmitMs;
+		this.healthKeySeq = this.pendingHealth.reduce((max, pending) => {
+			const match = /:(\d+)$/.exec(pending.dedupeKey);
+			return match ? Math.max(max, Number(match[1])) : max;
+		}, 0);
 	}
 
 	get firstFailedAnchor(): AnchorEvent | null {
@@ -601,7 +698,7 @@ export class ChainBridgeCore {
 					if (event) events.push(event);
 				}
 			}
-			const batch = eventsAfterCursor(events, this.state.lastAnchorSignature);
+			const batch = eventsAfterCursor(events, this.state.lastAnchorSignature, this.state.lastAnchorHour);
 			const ordered: AnchorEvent[] = [];
 			const reserved = new Set<string>();
 			const reserve = (event: AnchorEvent): void => {
@@ -641,7 +738,7 @@ export class ChainBridgeCore {
 	async flushHealth(): Promise<void> {
 		while (this.pendingHealth.length > 0) {
 			const pending = this.pendingHealth[0] as PendingHealthTransition;
-			const ok = await this.deps.publish(SUBJECT_HEALTH, buildHealthPayload(pending.state, pending.reason, this.nowFn()), pending.dedupeKey);
+			const ok = await this.deps.publish(SUBJECT_HEALTH, buildHealthPayload(pending.state, pending.reason, pending.transitionMs ?? this.nowFn()), pending.dedupeKey);
 			if (!ok) return;
 			// Remove by identity, not shift(): a transition queued while this
 			// publish was in flight must never be dropped unpublished.
@@ -652,7 +749,12 @@ export class ChainBridgeCore {
 	}
 
 	async emitHealth(state_: "up" | "down", reason: string | null): Promise<void> {
-		this.pendingHealth.push({ state: state_, reason, dedupeKey: `chain-health:${state_}:${this.nowFn()}` });
+		const now = this.nowFn();
+		// The key carries the transition time AND a monotonic sequence:
+		// two episodes of the same state inside one millisecond (or a
+		// restored pending key from a previous process) must never
+		// collide into one dedupe key (F-16).
+		this.pendingHealth.push({ state: state_, reason, dedupeKey: `chain-health:${state_}:${now}:${++this.healthKeySeq}`, transitionMs: now });
 		this.persistHealthState();
 		await this.flushHealth();
 	}
@@ -677,7 +779,11 @@ export class ChainBridgeCore {
 			this.persistHealthState();
 			if (transition) await this.emitHealth(transition.state, transition.reason);
 			if (stall) await this.emitHealth(stall.state, stall.reason);
-			if (!this.health.isDown && shouldEmitSlot(this.lastSlotEmitMs, now)) {
+			// Slot events wait for the health queue: while any transition
+			// is still unacked (its flush failed), emitting a slot would
+			// let the plane observe progress ahead of the health record
+			// that precedes it (F-17).
+			if (!this.health.isDown && this.pendingHealth.length === 0 && shouldEmitSlot(this.lastSlotEmitMs, now)) {
 				const ok = await this.deps.publish(SUBJECT_SOON_SLOT, buildSlotPayload(slot, now), soonSlotDedupeKey(slot));
 				if (ok) {
 					this.lastSlotEmitMs = now;

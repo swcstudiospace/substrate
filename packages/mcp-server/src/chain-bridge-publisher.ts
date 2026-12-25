@@ -10,13 +10,15 @@
  * carrying the dedupe key, which is what makes journal/RPC re-emission
  * after a restart safe.
  *
- * Credential discipline: the endpoint comes from
- * `CHAIN_BRIDGE_NATS_URL`, else `SUBSTRATE_NATS_URL` in the process
- * environment, else `SUBSTRATE_NATS_URL` read in-process from
- * /etc/substrate/substrate.env via `sudo -n cat`. The value is never
- * printed, logged, or returned to callers.
+ * Credential discipline: the endpoint comes from the process
+ * environment only — `CHAIN_BRIDGE_NATS_URL`, else
+ * `SUBSTRATE_NATS_URL` (the unit delivers it via EnvironmentFile).
+ * The publisher never reads files and never shells out: an earlier
+ * revision fell back to `sudo -n cat /etc/substrate/substrate.env`,
+ * which the unit's NoNewPrivileges blocks anyway and which would
+ * have parsed the whole estate env file inside the bridge process
+ * (F-6). The value is never printed, logged, or returned to callers.
  */
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
@@ -44,10 +46,13 @@ function validPort(raw: string | undefined): number | null {
 export function endpointFromUrl(raw: string): NatsEndpoint | null {
 	try {
 		const url = new URL(raw);
-		if (url.protocol !== "nats:" && url.protocol !== "nats+tls:") return null;
+		if (url.protocol !== "nats:" && url.protocol !== "nats+tls:" && url.protocol !== "tls:") return null;
 		const port = validPort(url.port || undefined);
 		if (port === null || !url.hostname) return null;
-		const endpoint: NatsEndpoint = { host: url.hostname, port, secure: url.protocol === "nats+tls:" };
+		// WHATWG URL keeps the brackets on an IPv6 hostname; the
+		// socket layer wants the bare address (F-25).
+		const host = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
+		const endpoint: NatsEndpoint = { host, port, secure: url.protocol !== "nats:" };
 		if (url.password) {
 			endpoint.user = decodeURIComponent(url.username);
 			endpoint.password = decodeURIComponent(url.password);
@@ -65,23 +70,16 @@ export function buildHeaderBlock(dedupeKey: string): string {
 	return `NATS/1.0\r\nNats-Msg-Id: ${dedupeKey}\r\n\r\n`;
 }
 
-/** Extracts SUBSTRATE_NATS_URL from substrate.env text without ever logging the value. */
-export function substrateNatsUrlFromEnvText(text: string): string | null {
-	for (const rawLine of text.split("\n")) {
-		const line = rawLine.trim().replace(/^export\s+/, "");
-		const match = /^SUBSTRATE_NATS_URL=(.+)$/.exec(line);
-		const value = match?.[1];
-		if (value) {
-			const trimmed = value.trim();
-			const quote = trimmed[0];
-			if (quote && (quote === '"' || quote === "'")) {
-				const end = trimmed.indexOf(quote, 1);
-				return end > 0 ? trimmed.slice(1, end) : trimmed;
-			}
-			return trimmed.split(/\s+#/)[0] ?? trimmed;
-		}
-	}
-	return null;
+/**
+ * A subject or dedupe key is interpolated into the HPUB command line
+ * and the `Nats-Msg-Id` header verbatim, so anything outside printable
+ * non-space ASCII (CR/LF above all) would inject headers or split the
+ * frame and desync the broker. Keys and subjects are minted inside
+ * the bridge (signatures, `soon:slot:N`, `chain-health:…`,
+ * `chain-bridge:heartbeat:N`); anything else is refused (F-8).
+ */
+export function isWireSafe(value: string): boolean {
+	return /^[\x21-\x7e]+$/.test(value);
 }
 
 let cachedEndpoint: NatsEndpoint | null | undefined;
@@ -92,31 +90,27 @@ export function resetCachedEndpoint(): void {
 }
 
 /**
- * Resolves the plane endpoint once per process. The env file is read
- * in-process via `sudo -n cat` (the file is root-owned 0600); its
- * contents are parsed in memory and never written anywhere. Only a
- * successful resolution is cached: a failed read or parse returns
- * null without caching, so the next publish retries resolution
- * instead of serving a permanently disabled publisher.
+ * Resolves the plane endpoint once per process, from the process
+ * environment only: `CHAIN_BRIDGE_NATS_URL`, else
+ * `SUBSTRATE_NATS_URL` (the unit delivers it via EnvironmentFile).
+ * A configured value that does not parse falls through to the next
+ * source instead of permanently disabling the publisher (F-7); only
+ * a successful resolution is cached, so a failed resolution retries
+ * on the next publish. Userinfo shape decides the credential form,
+ * per the NATS URL convention: a bare username is the auth token,
+ * username:password is user/pass.
  */
 export async function resolveEndpoint(env: Record<string, string | undefined> = process.env): Promise<NatsEndpoint | null> {
 	if (cachedEndpoint !== undefined) return cachedEndpoint;
-	const direct = env.CHAIN_BRIDGE_NATS_URL ?? env.SUBSTRATE_NATS_URL;
-	if (direct) {
-		const endpoint = endpointFromUrl(direct);
-		if (endpoint !== null) cachedEndpoint = endpoint;
-		return endpoint;
+	for (const candidate of [env.CHAIN_BRIDGE_NATS_URL, env.SUBSTRATE_NATS_URL]) {
+		if (!candidate) continue;
+		const endpoint = endpointFromUrl(candidate);
+		if (endpoint !== null) {
+			cachedEndpoint = endpoint;
+			return endpoint;
+		}
 	}
-	const text = await new Promise<string | null>((resolve) => {
-		execFile("sudo", ["-n", "cat", "/etc/substrate/substrate.env"], { timeout: 5_000, maxBuffer: MAX_BUFFER_BYTES }, (error, stdout) => {
-			resolve(error ? null : stdout);
-		});
-	});
-	if (text === null) return null;
-	const url = substrateNatsUrlFromEnvText(text);
-	const endpoint = url ? endpointFromUrl(url) : null;
-	if (endpoint !== null) cachedEndpoint = endpoint;
-	return endpoint;
+	return null;
 }
 
 export interface PubAck {
@@ -131,10 +125,18 @@ export interface PubAck {
  * timeout, broker error). Never throws and never logs the endpoint.
  */
 export function publishJetStream(subject: string, payload: string, dedupeKey: string, endpoint: NatsEndpoint): Promise<PubAck | null> {
+	// Refuse wire-unsafe framing before any socket exists (F-8).
+	if (!isWireSafe(subject) || !isWireSafe(dedupeKey)) return Promise.resolve(null);
 	return new Promise((resolve) => {
 		let settled = false;
 		let ackTimer: ReturnType<typeof setTimeout> | undefined;
-		const handshakeTimer = setTimeout(() => done(null), CONNECT_TIMEOUT_MS + ACK_TIMEOUT_MS);
+		// The socket exists before any timer or closure can reference
+		// it: an earlier layout created the handshake timer (and the
+		// `done` closure over `socket`) before the socket declaration
+		// it captures (F-11).
+		const socket: Socket = endpoint.secure
+			? tlsConnect({ host: endpoint.host, port: endpoint.port, servername: endpoint.host, rejectUnauthorized: true })
+			: connect({ host: endpoint.host, port: endpoint.port });
 		const done = (value: PubAck | null) => {
 			if (settled) return;
 			settled = true;
@@ -147,9 +149,7 @@ export function publishJetStream(subject: string, payload: string, dedupeKey: st
 			}
 			resolve(value);
 		};
-		const socket: Socket = endpoint.secure
-			? tlsConnect({ host: endpoint.host, port: endpoint.port, servername: endpoint.host })
-			: connect({ host: endpoint.host, port: endpoint.port });
+		const handshakeTimer = setTimeout(() => done(null), CONNECT_TIMEOUT_MS + ACK_TIMEOUT_MS);
 		socket.setTimeout(CONNECT_TIMEOUT_MS + ACK_TIMEOUT_MS, () => done(null));
 		let buffer: Buffer = Buffer.alloc(0);
 		let phase: "info" | "pong" | "ack" = "info";
@@ -179,12 +179,22 @@ export function publishJetStream(subject: string, payload: string, dedupeKey: st
 					const payloadStart = end + 2;
 					const after = payloadStart + size;
 					if (buffer.length < after + 2) return;
-					const body = buffer.subarray(payloadStart, payloadStart + size).toString("utf8");
+					const bodyBytes = buffer.subarray(payloadStart, payloadStart + size);
 					buffer = buffer.subarray(after + 2);
 					if (parts[1] !== inbox) continue;
 					// With headers enabled a JetStream ack may arrive framed
-					// as a header block; strip it before parsing the JSON.
-					const jsonText = body.startsWith("NATS/1.0") ? (body.split("\r\n\r\n")[1] ?? "") : body;
+					// as a header block. Slice it off by the HMSG header
+					// byte count (exact even if a header value or the JSON
+					// contained the delimiter); fall back to the first
+					// delimiter split when no count was framed (F-10).
+					const headerBytes = line.startsWith("HMSG") ? Number(parts[parts.length - 2]) : Number.NaN;
+					const body = bodyBytes.toString("utf8");
+					const jsonText =
+						Number.isInteger(headerBytes) && headerBytes > 0 && headerBytes <= size
+							? bodyBytes.subarray(headerBytes).toString("utf8")
+							: body.startsWith("NATS/1.0")
+								? (body.split("\r\n\r\n")[1] ?? "")
+								: body;
 					try {
 						const parsed: unknown = JSON.parse(jsonText);
 						const ack: Record<string, unknown> =

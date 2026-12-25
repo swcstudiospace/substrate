@@ -26,10 +26,10 @@ import {
 	type NatsEndpoint,
 	buildHeaderBlock,
 	endpointFromUrl,
+	isWireSafe,
 	publishJetStream,
 	resetCachedEndpoint,
 	resolveEndpoint,
-	substrateNatsUrlFromEnvText,
 } from "./chain-bridge-publisher.ts";
 
 const SIG = "Dmu9e2WcxogZ4VLUkdCs8vCLA1WuFNKZG4pvkhfHL4EnhhDbFXiHQE9GUCDxzbzp23W827GMEBgo8knQC66GawY";
@@ -193,10 +193,21 @@ describe("publisher framing", () => {
 		expect(endpointFromUrl("http://127.0.0.1:4422")).toBeNull();
 	});
 
-	test("substrate env text yields only the NATS URL line", () => {
-		const text = "UNRELATED_URL=https://example.invalid\nSUBSTRATE_NATS_URL=nats://tok123@127.0.0.1:4422\nSUBSTRATE_NATS=on\n";
-		expect(substrateNatsUrlFromEnvText(text)).toBe("nats://tok123@127.0.0.1:4422");
-		expect(substrateNatsUrlFromEnvText("UNRELATED_URL=https://example.invalid\n")).toBeNull();
+	test("endpoint parsing accepts the tls:// form the registry documents, user/pass, IPv6 and encoded passwords", () => {
+		const tls = endpointFromUrl("tls://127.0.0.1:4222");
+		expect(tls?.secure).toBe(true);
+		const userPass = endpointFromUrl("nats+tls://user:p%40ss@[::1]:4222");
+		expect(userPass?.secure).toBe(true);
+		expect(userPass?.host).toBe("::1");
+		expect(userPass?.user).toBe("user");
+		expect(userPass?.password).toBe("p@ss");
+	});
+
+	test("wire safety refuses CR/LF and control characters in subjects and dedupe keys (F-8)", () => {
+		expect(isWireSafe("soon:slot:32129")).toBe(true);
+		expect(isWireSafe("bad\r\nkey")).toBe(false);
+		expect(isWireSafe("bad key")).toBe(false);
+		expect(isWireSafe("")).toBe(false);
 	});
 });
 
@@ -214,11 +225,19 @@ describe("eventsAfterCursor (restart guard beyond the dedupe window)", () => {
 		expect(eventsAfterCursor(events, null)).toEqual(events);
 		expect(eventsAfterCursor(events, "sigUnknown")).toEqual(events);
 	});
+
+	test("an unknown cursor WITH a recorded hour returns only events after that hour (F-14)", () => {
+		// The day-boundary case: the cursor is yesterday's last anchor,
+		// absent from today's window. Events at/before its hour were
+		// already emitted and must not re-emit past the dedupe window.
+		expect(eventsAfterCursor(events, "sigUnknown", "2026-12-25T01:00:00.000Z").map((e) => e.signature)).toEqual(["sigC"]);
+		expect(eventsAfterCursor(events, "sigUnknown", "2026-12-25T02:00:00.000Z")).toEqual([]);
+	});
 });
 
 // --- scripted-socket publisher tests ---------------------------------------
 
-type FakeMode = "ack" | "hmsg" | "err" | "never";
+type FakeMode = "ack" | "hmsg" | "err" | "never" | "dup" | "frag";
 
 interface ParsedHpub {
 	subject: string;
@@ -255,13 +274,32 @@ async function startFakeNats(mode: FakeMode): Promise<FakeNats> {
 	const server: Server = createServer((socket) => {
 		sockets.add(socket);
 		socket.on("close", () => sockets.delete(socket));
-		socket.write(`INFO {"server_id":"fake","version":"2.10.0","host":"127.0.0.1","port":4222,"auth_required":true,"headers":true,"max_payload":1048576}\r\n`);
+		// In "frag" mode every server write is dribbled out in 5-byte
+		// chunks, so protocol lines and frames arrive split across
+		// TCP chunks exactly as a loaded broker would send them (F-24).
+		const writeFramed = (text: string): void => {
+			if (mode !== "frag") {
+				socket.write(text);
+				return;
+			}
+			let offset = 0;
+			const step = (): void => {
+				if (offset >= text.length) return;
+				socket.write(text.slice(offset, offset + 5));
+				offset += 5;
+				setImmediate(step);
+			};
+			step();
+		};
+		writeFramed(`INFO {"server_id":"fake","version":"2.10.0","host":"127.0.0.1","port":4222,"auth_required":true,"headers":true,"max_payload":1048576}\r\n`);
 		let buffer: Buffer = Buffer.alloc(0);
 		let pending: { subject: string; replyTo: string; headerBytes: number; totalBytes: number } | null = null;
 		const ackNow = (toInbox: string, toSid: string): void => {
-			const json = JSON.stringify({ stream: "CONTINUUM_MACHINES", seq: 42 });
-			if (mode === "ack") {
-				socket.write(`MSG ${toInbox} ${toSid} ${Buffer.byteLength(json)}\r\n${json}\r\n`);
+			const json = JSON.stringify(
+				mode === "dup" ? { stream: "CONTINUUM_MACHINES", seq: 42, duplicate: true } : { stream: "CONTINUUM_MACHINES", seq: 42 },
+			);
+			if (mode === "ack" || mode === "dup" || mode === "frag") {
+				writeFramed(`MSG ${toInbox} ${toSid} ${Buffer.byteLength(json)}\r\n${json}\r\n`);
 			} else if (mode === "hmsg") {
 				const header = "NATS/1.0\r\nStatus: 200 OK\r\n\r\n";
 				const body = `${header}${json}`;
@@ -305,7 +343,7 @@ async function startFakeNats(mode: FakeMode): Promise<FakeNats> {
 						continue;
 					}
 				} else if (line === "PING") {
-					socket.write("PONG\r\n");
+					writeFramed("PONG\r\n");
 				} else if (line.startsWith("SUB ")) {
 					const parts = line.split(" ");
 					inbox = parts[1] ?? inbox;
@@ -380,6 +418,38 @@ describe("publishJetStream over a scripted socket", () => {
 		}
 	});
 
+	test("a duplicate PUBACK resolves with the duplicate flag set (F-24)", async () => {
+		const fake = await startFakeNats("dup");
+		try {
+			const ack = await publishJetStream("continuum.chain.soon.slot", "{}", "k", fake.endpoint);
+			expect(ack?.stream).toBe("CONTINUUM_MACHINES");
+			expect(ack?.duplicate).toBe(true);
+		} finally {
+			await fake.close();
+		}
+	});
+
+	test("fragmented protocol delivery still resolves with the PUBACK (F-24)", async () => {
+		const fake = await startFakeNats("frag");
+		try {
+			const ack = await publishJetStream("continuum.chain.soon.slot", "{}", "k", fake.endpoint);
+			expect(ack?.seq).toBe(42);
+			expect(fake.framingErrors).toEqual([]);
+		} finally {
+			await fake.close();
+		}
+	});
+
+	test("a wire-unsafe dedupe key resolves null without any frame reaching the broker (F-8)", async () => {
+		const fake = await startFakeNats("ack");
+		try {
+			expect(await publishJetStream("continuum.chain.soon.slot", "{}", "bad\r\nkey", fake.endpoint)).toBeNull();
+			expect(fake.hpubs).toEqual([]);
+		} finally {
+			await fake.close();
+		}
+	});
+
 	test("a broker -ERR resolves null instead of hanging", async () => {
 		const fake = await startFakeNats("err");
 		try {
@@ -404,6 +474,17 @@ describe("publishJetStream over a scripted socket", () => {
 });
 
 describe("resolveEndpoint caching", () => {
+	test("an unparseable CHAIN_BRIDGE_NATS_URL falls through to SUBSTRATE_NATS_URL (F-7)", async () => {
+		resetCachedEndpoint();
+		try {
+			const endpoint = await resolveEndpoint({ CHAIN_BRIDGE_NATS_URL: "http://127.0.0.1:4422", SUBSTRATE_NATS_URL: "nats://tok123@127.0.0.1:4422" });
+			expect(endpoint?.port).toBe(4422);
+			expect(endpoint?.token).toBe("tok123");
+		} finally {
+			resetCachedEndpoint();
+		}
+	});
+
 	test("a failed parse is not cached; the next call retries", async () => {
 		resetCachedEndpoint();
 		try {
@@ -560,6 +641,112 @@ describe("ChainBridgeCore pollSoon/health integration", () => {
 		const healthRows = published.filter((row) => row.subject === SUBJECT_HEALTH);
 		expect(healthRows.map((row) => row.payload.state)).toEqual(["down", "down", "down", "up"]);
 		expect(healthRows[2]?.dedupeKey).toBe(downDedupeKey);
+		expect(published.some((row) => row.subject === SUBJECT_SOON_SLOT)).toBe(true);
+	});
+});
+
+describe("ChainBridgeCore day-boundary scan (F-14)", () => {
+	test("a restart after UTC midnight does not re-emit yesterday's anchors when the cursor signature is absent from today's window", async () => {
+		const state = emptyBridgeState();
+		state.lastAnchorSignature = sigOf("Y");
+		state.lastAnchorHour = "2026-12-25T23:00:00.000Z";
+		const { core, published } = makeCore({ state });
+		const line = (iso: string, ch: string): string => `[anchor] ${iso} anchored ${sigOf(ch)}`;
+		await core.scanJournal(async () =>
+			[
+				line("2026-12-25T22:00:00.000Z", "W"),
+				line("2026-12-25T23:00:00.000Z", "X"),
+				line("2026-12-26T01:00:00.000Z", "Z"),
+			].join("\n"),
+		);
+		// Only the post-cursor-hour event is new; the at/before-hour
+		// events were emitted by the previous process and the broker's
+		// 120s dedupe window no longer covers them.
+		expect(anchorAttempts(published)).toEqual([sigOf("Z")]);
+	});
+});
+
+describe("bridge state sanity bounds (F-19)", () => {
+	test("corrupt counters, slots and future timestamps degrade instead of poisoning the bridge", () => {
+		const now = Date.parse("2026-12-25T00:00:00.000Z");
+		const parsed = parseBridgeState(
+			JSON.stringify({
+				anchorsEmitted: -3,
+				lastSoonSlotEmitted: 1.5,
+				lastSlotEmitMs: 9_999_999_999_999,
+				health: { state: "up", downKind: null, lastSlot: 100, lastAdvanceMs: 9_999_999_999_999 },
+			}),
+			now,
+		);
+		expect(parsed.anchorsEmitted).toBe(0);
+		expect(parsed.lastSoonSlotEmitted).toBeNull();
+		expect(parsed.lastSlotEmitMs).toBeNull();
+		expect(parsed.health.lastAdvanceMs).toBeNull();
+		expect(parsed.health.lastSlot).toBe(100);
+	});
+});
+
+describe("ChainBridgeCore held anchors survive a restart (F-28)", () => {
+	test("held anchors persist in state and flush after the failed anchor succeeds in a new process", async () => {
+		const state = emptyBridgeState();
+		const first = makeCore({
+			state,
+			shouldPublish: (_subject, payload) => payload.signature !== sigOf("A"),
+		});
+		await first.core.scanJournal(async () => [journalLine("A"), journalLine("B")].join("\n"));
+		await settle();
+		expect(first.core.firstFailedAnchor?.signature).toBe(sigOf("A"));
+		expect(state.heldAnchors?.map((event) => event.signature)).toEqual([sigOf("B")]);
+		// A new core over the same persisted state (the restart):
+		// the failed anchor retries, then the restored hold flushes.
+		const second = makeCore({ state });
+		expect(await second.core.retryFailedAnchor()).toBe(true);
+		await settle();
+		expect(anchorAttempts(second.published)).toEqual([sigOf("A"), sigOf("B")]);
+		expect(state.heldAnchors).toEqual([]);
+	});
+});
+
+describe("ChainBridgeCore health payload timing and slot gating (F-16/F-17)", () => {
+	test("a retried health transition keeps its transition-time payload stamp", async () => {
+		let nowMs = 1_000_000;
+		let healthOk = false;
+		const { core, published } = makeCore({
+			shouldPublish: (subject) => subject !== SUBJECT_HEALTH || healthOk,
+			fetchSlot: async () => null,
+			now: () => nowMs,
+		});
+		await core.pollSoon();
+		expect(core.pendingHealth).toHaveLength(1);
+		nowMs += 300_000;
+		healthOk = true;
+		await core.flushHealth();
+		const healthRows = published.filter((row) => row.subject === SUBJECT_HEALTH);
+		expect(healthRows[healthRows.length - 1]?.payload.ts).toBe(new Date(1_000_000).toISOString());
+	});
+
+	test("slot emission waits while a health transition is still unacked", async () => {
+		let nowMs = 5_000_000;
+		let slotValue: number | null = null;
+		let healthOk = false;
+		const { core, published } = makeCore({
+			shouldPublish: (subject) => subject !== SUBJECT_HEALTH || healthOk,
+			fetchSlot: async () => slotValue,
+			now: () => nowMs,
+		});
+		await core.pollSoon();
+		expect(core.pendingHealth.map((pending) => pending.state)).toEqual(["down"]);
+		slotValue = 100;
+		nowMs += 10_000;
+		await core.pollSoon();
+		// The recovery up is queued behind the unacked down; no slot
+		// may be observed ahead of the health record (F-17).
+		expect(core.pendingHealth.map((pending) => pending.state)).toEqual(["down", "up"]);
+		expect(published.some((row) => row.subject === SUBJECT_SOON_SLOT)).toBe(false);
+		healthOk = true;
+		nowMs += 10_000;
+		await core.pollSoon();
+		expect(core.pendingHealth).toEqual([]);
 		expect(published.some((row) => row.subject === SUBJECT_SOON_SLOT)).toBe(true);
 	});
 });

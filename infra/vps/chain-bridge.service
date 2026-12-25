@@ -3,23 +3,26 @@ Description=Agent Substrate chain bridge: SOON slot + Solana devnet anchor event
 Documentation=https://github.com/swcstudiospace/agent-substrate
 After=network-online.target substrate-anchor.service
 Wants=network-online.target
-# A missing entry point skips the start silently instead of failing into a
-# restart loop. The path is the pinned release, not the checkout:
-# ConditionPathExists follows the current symlink.
-ConditionPathExists=/opt/agent-substrate/current/packages/mcp-server/src/chain-bridge-run.ts
+# A missing entry point FAILS the start (assert, not condition): a
+# condition would skip the unit silently on a dangling release symlink
+# and hide a broken deploy (F-22). The path is the pinned release,
+# not the checkout: the assert follows the current symlink.
+AssertPathExists=/opt/agent-substrate/current/packages/mcp-server/src/chain-bridge-run.ts
 
 [Service]
 Type=simple
 # The bridge reads the substrate-anchor journal and the SOON RPC front on
 # loopback, and publishes to the JetStream plane at 127.0.0.1:4422. Its
-# plane credential is SUBSTRATE_NATS_URL. On this host it is delivered
-# through the EnvironmentFile below (/etc/substrate/chain-bridge.env, a
-# root-owned 0600 file holding only that one line, extracted by the
-# operator from /etc/substrate/substrate.env) because NoNewPrivileges=true
-# blocks the publisher sudo-cat fallback read of the substrate env file
-# (see chain-bridge-publisher.ts). Nothing secret lives in this unit
-# or the repo.
-EnvironmentFile=-/etc/substrate/chain-bridge.env
+# plane credential is SUBSTRATE_NATS_URL, delivered ONLY through the
+# EnvironmentFile below (/etc/substrate/chain-bridge.env, a root-owned
+# 0600 file holding only that one line, extracted by the operator from
+# /etc/substrate/substrate.env): the publisher resolves the endpoint
+# from its process environment and never reads files or shells out
+# (an earlier sudo-cat fallback was removed, F-6). The file is
+# REQUIRED (no `-`): without it the unit fails to start instead of
+# running as a silent no-op that publishes nothing (F-21). Nothing
+# secret lives in this unit or the repo.
+EnvironmentFile=/etc/substrate/chain-bridge.env
 WorkingDirectory=/opt/agent-substrate/current
 # Dedicated unprivileged user: compromise of the bridge must not yield
 # uid 0 or root's secrets. Before enabling, the operator creates the
@@ -48,10 +51,14 @@ MemoryMax=512M
 
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=full
 ProtectHome=true
+ProtectHostname=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
+LockPersonality=true
+CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
