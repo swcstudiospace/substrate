@@ -62,6 +62,10 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	// An externally seeded id (never inserted) appends at the end, in `rows` order.
 	// This is a fake-only tamper view for tests that mutate `rows` directly — a real plain Fuse table
 	// has no position-preserving view of external edits, so do not read live behavior into it.
+	// Limitation: tamper supersession applies whatever field changed (seq/to_state/at/node_id), while
+	// a live plain table retains earlier duplicates and heads dedup picks the max key among them, so
+	// a tamper+duplicate test here can mask a dedup-winner bug live would show; assert dedup winners
+	// only on untouched duplicates, and treat tamper tests as fake-view-only (see in-place test).
 	// Heads dedup below is strict (`>`): position never decides a full-key tie, seeded rows included —
 	// on a full tie the key carries identical ordering/to_state/node_id, so either winner reads the same.
 	// Value equality over every FakeRow field: `inserted` keeps a snapshot copy, so an external tamper
@@ -92,7 +96,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	};
 	// Top-level `;` split, quote-aware ('...' and "..." escape with backslash and doubling, `...`
 	// with doubling only), so a semicolon inside a quoted identifier/literal stays in its statement.
-	const splitStatements = (sql: string): string[] => {
+	const splitStatements = (sql: string): string[] | null => {
 		const parts: string[] = [];
 		let part = "";
 		let quote = "";
@@ -120,6 +124,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			}
 			part += ch;
 		}
+		if (quote !== "") return null;
 		const trimmed = part.trim();
 		if (trimmed !== "") parts.push(trimmed);
 		return parts;
@@ -136,6 +141,10 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		// as a single statement. A single multi-row INSERT likewise stays atomic here (see its branch);
 		// the ledger's re-SELECT after a refusal is what settles either outcome live.
 		const parts = splitStatements(sql);
+		if (parts === null) {
+			statements.push(sql);
+			return failed("unterminated quoted string");
+		}
 		statements.push(...(parts.length > 0 ? parts : [sql]));
 		if (parts.length > 1) return failed("multiple statements in one query are not permitted");
 		// The ledger's throwaway parser probe (`*_unique_probe_*`): judged by the same UNIQUE rules as the
@@ -331,16 +340,17 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			for (const { id, row, key } of byId.values()) {
 				const nodes = nodesById.get(id)?.size ?? 1;
 				const head = heads.get(row.node_id);
-				if (head === undefined) heads.set(row.node_id, { count: 1, key, to_state: row.to_state, conflictNodes: nodes, conflictId: nodes > 1 ? id : "" });
+				if (head === undefined) heads.set(row.node_id, { count: 1, key, to_state: row.to_state, conflictNodes: nodes, conflictId: id });
 				else {
 					head.count += 1;
 					if (compareKeys(key, head.key) > 0) {
 						head.key = key;
 						head.to_state = row.to_state;
 					}
-					// Only a genuinely conflicting id (nodes > 1) may set conflictId: for a nodes == 1
-					// group `id > ""` was always true, leaking a non-conflict id into _conflict_id.
-					if (nodes > 1 && (nodes > head.conflictNodes || (nodes === head.conflictNodes && id > head.conflictId))) {
+					// Live parity: _conflict_id is arg_max(id, tuple(_nodes, id)) per group, i.e. the
+					// max id among rows at the group's max _nodes — including nodes==1 groups, whose
+					// _conflict_id is their max id (not ""). Ledger skips nodes<=1 when reporting.
+					if (nodes > head.conflictNodes || (nodes === head.conflictNodes && id > head.conflictId)) {
 						head.conflictNodes = nodes;
 						head.conflictId = id;
 					}

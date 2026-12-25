@@ -11,11 +11,12 @@ const NATS = process.env.SUBSTRATE_TEST_NATS_URL?.trim();
 const DATABEND = process.env.SUBSTRATE_TEST_DATABEND_URL?.trim();
 const RUN = `ut-gpc-${Date.now().toString(36)}`;
 
+let scratchCounter = 0;
 /** Scratch database name with a random suffix, so parallel tests/workers cannot collide in the same millisecond. */
 const scratchDatabase = (suffix: string): string => {
 	const bytes = new Uint8Array(6);
 	globalThis.crypto?.getRandomValues?.(bytes);
-	const random = bytes.length > 0 && [...bytes].some((byte) => byte !== 0) ? [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("") : Math.random().toString(36).slice(2);
+	const random = bytes.length > 0 && [...bytes].some((byte) => byte !== 0) ? [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("") : `${Date.now().toString(36)}x${(scratchCounter++).toString(36)}`;
 	return `gpc_ut_${Date.now().toString(36)}${random}${suffix}`;
 };
 
@@ -103,11 +104,20 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			expect(Number.isSafeInteger(raced.node_seq)).toBe(true);
 			expect(Number.isInteger(dupSeq)).toBe(true);
 			expect(Number.isSafeInteger(dupSeq)).toBe(true);
-			const dup = await client.query(`INSERT INTO "${database}".continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at${liveHasSeq ? ", seq" : ""}) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, ${lit(raced.node_id)}, ${String(raced.node_seq)}, ${lit(raced.event)}, ${lit(raced.from_state)}, ${lit("landed")}, ${raced.origin === null ? "NULL" : lit(raced.origin)}, ${raced.evidence_ref === null ? "NULL" : lit(raced.evidence_ref)}, ${lit(raced.at)}, ${lit(raced.source_key)}, ${lit(new Date().toISOString())}${liveHasSeq ? `, ${String(dupSeq)}` : ""})`, 30_000);
+			const dup = await client.query(`INSERT INTO "${database}".continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at${liveHasSeq ? ", seq" : ""}) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, ${lit(raced.node_id)}, ${String(raced.node_seq)}, ${lit(raced.event)}, ${lit(raced.from_state)}, ${lit("landed")}, ${raced.origin === null ? "NULL" : lit(raced.origin)}, ${raced.evidence_ref === null ? "NULL" : lit(raced.evidence_ref)}, ${lit(raced.at)}, ${lit(raced.source_key)}, CAST(${lit(new Date().toISOString())} AS TIMESTAMP)${liveHasSeq ? `, ${String(dupSeq)}` : ""})`, 30_000);
 			expect(dup.ok).toBe(!hasUnique);
 			if (!dup.ok) expect(dup.reason).toBeTruthy();
 			const afterDup = await ledger.heads(`${RUN}.g/1`);
 			expect(afterDup.ok && afterDup.value.get("raced")).toEqual({ node_seq: 1, state: hasUnique ? "active" : "landed" });
+			// Live parity for _conflict_id semantics: arg_max(id, tuple(_nodes, id)) over the deduped
+			// graph is the max id (raced) even at _nodes===1, matching the fake's heads rows.
+			const conflictProbe = await client.query(`SELECT max(_nodes) AS _conflict_nodes, arg_max(id, tuple(_nodes, id)) AS _conflict_id FROM (SELECT id, count(DISTINCT node_id) AS _nodes FROM "${database}".continuum_transitions WHERE graph_id = ${lit(raced.graph_id)} GROUP BY id) AS deduped`, 30_000);
+			expect(conflictProbe.ok).toBe(true);
+			if (conflictProbe.ok) {
+				const row = (conflictProbe.value[0] ?? {}) as Record<string, unknown>;
+				expect(Number(row["_conflict_nodes"] ?? Object.values(row)[0])).toBe(1);
+				expect(String(row["_conflict_id"] ?? Object.values(row)[1] ?? "")).toBe(raced.id);
+			}
 		} finally {
 			if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)) expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
 		}
@@ -259,9 +269,9 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await client.query('DROP TABLE IF EXISTS "x\\";continuum_transitions"')).ok).toBe(true);
 		expect((await client.query('DROP TABLE IF EXISTS "a"";continuum_transitions"')).ok).toBe(true);
 		expect((await client.query("DROP TABLE IF EXISTS `x``;continuum_transitions`")).ok).toBe(true);
-		// An unterminated quote is malformed (the real server would reject it), so its partial
-		// segment must not be treated as the ledger table either.
-		expect((await client.query('DROP TABLE IF EXISTS "continuum_transitions')).ok).toBe(true);
+		// An unterminated quote is malformed: the fake now answers Failed (as live would), and
+		// its partial segment must not be treated as the ledger table either.
+		expect((await client.query('DROP TABLE IF EXISTS "continuum_transitions')).ok).toBe(false);
 		const heads = await ledger.heads("ut-g/1");
 		expect(heads.ok && byNode(heads.value)).toEqual([["keep", { node_seq: 1, state: "active" }]]);
 		// The quoted qualified ledger name itself still drops it.
@@ -379,9 +389,29 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		])).ok).toBe(true);
 		const row = databend.rows.get("ut-inplace-1#0");
 		expect(row).toBeDefined();
+		// Fake-only tamper supersession: a live plain table would retain the earlier duplicate and
+		// dedup to max to_state; this asserts the tamper view, not a live dedup winner.
 		if (row) row.to_state = "active";
 		const heads = await ledger.heads("ut-g/1");
 		expect(heads.ok && byNode(heads.value)).toEqual([["inplace", { node_seq: 1, state: "active" }]]);
+	});
+
+	test("fake heads rows carry arg_max _conflict_id even for nodes==1 groups (live parity)", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect((await rawInsert(client, [
+			tuple("ut-cid-a#0", "ut-g/1", "cid", "held", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-cid-b#0", "ut-g/1", "cid", "landed", "2026-12-23T00:00:00.000Z", "ut-b", 0),
+		])).ok).toBe(true);
+		const raw = await client.query(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(at, source_key, id, to_state)) AS state, max(_nodes) AS _conflict_nodes, arg_max(id, tuple(_nodes, id)) AS _conflict_id FROM (SELECT id, arg_max(node_id, tuple(at, source_key, id, to_state, node_id)) AS node_id, arg_max(to_state, tuple(at, source_key, id, to_state, node_id)) AS to_state, count(DISTINCT node_id) AS _nodes FROM gpc_ut.continuum_transitions WHERE graph_id = 'ut-g/1' GROUP BY id) AS deduped GROUP BY node_id`);
+		expect(raw.ok).toBe(true);
+		if (raw.ok) {
+			const row = raw.value[0] as Record<string, unknown>;
+			expect(String(row["_conflict_nodes"])).toBe("1");
+			expect(String(row["_conflict_id"])).toBe("ut-cid-b#0");
+		}
 	});
 
 	test("a multi-statement batch is refused whole and recorded per statement, while a quoted semicolon stays one statement", async () => {
