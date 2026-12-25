@@ -61,6 +61,7 @@ import {
 	dfRunner,
 	existingAncestor,
 	freeKbOf,
+	MarkerNoteSchema,
 	realish,
 	refusedMount,
 	refusedOutDir,
@@ -1109,7 +1110,7 @@ export interface PendingIndexNote {
 
 const PendingNoteSchema = z.object({
 	snapshot: z.string(),
-	note: z.looseObject({ surface: z.string(), kind: z.string(), summary: z.string() }),
+	note: MarkerNoteSchema,
 	attempts: z.number(),
 	lastError: z.string().nullable(),
 	firstAttemptAt: z.string(),
@@ -1184,7 +1185,7 @@ export function readPendingIndexNote(dir: string, snapshot: string): PendingInde
 	if (!existsSync(path)) return null;
 	try {
 		const parsed = PendingNoteSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
-		return parsed.success ? { ...parsed.data, note: parsed.data.note as unknown as EventInput } : null;
+		return parsed.success ? parsed.data : null;
 	} catch {
 		return null;
 	}

@@ -42,6 +42,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isRecord } from "../../cli/src/guards.ts";
 import { resolveBearer } from "../../cli/src/token.ts";
 import { redact, redactValue } from "../../mcp-server/src/redact.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
@@ -792,8 +793,8 @@ export function countSpoolDrops(dir: string = stateDir()): Record<string, number
 		for (const line of text.split("\n")) {
 			if (!line.includes('"dropped"')) continue;
 			try {
-				const row = JSON.parse(line) as { kind?: unknown; error?: unknown };
-				if (row.kind !== "dropped" || typeof row.error !== "string") continue;
+				const row: unknown = JSON.parse(line);
+				if (!isRecord(row) || row.kind !== "dropped" || typeof row.error !== "string") continue;
 				const match = /^spool-([a-z_]+)(?: more=(\d+))?/.exec(row.error);
 				if (!match?.[1]) continue;
 				counts[match[1]] = (counts[match[1]] ?? 0) + (match[2] === undefined ? 1 : Number(match[2]));

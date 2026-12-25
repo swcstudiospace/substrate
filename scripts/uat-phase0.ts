@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { PRODUCTION_PORTS, pickFreePort, refuseSmokeUrl, smokeToolResult } from "./rehearsal.ts";
 import { DEFAULT_TOKENS_DIR, firstLine, resolveBearer } from "../packages/cli/src/token.ts";
 import { mapNotionRows, type NotionRow } from "../packages/mcp-server/src/backfill.ts";
+import { isRecord } from "../packages/corpus/src/guards.ts";
 
 /**
  * Phase 16's production ports, referenced — never copied — so the guard
@@ -550,12 +551,15 @@ export interface PluginInfo {
 /** The installed claude-ultrathink plugin: version and commit recorded, never bodies. */
 export function resolvePlugin(home = process.env.HOME ?? "/root", fallback = "/root/src/repos/claude-ultrathink"): PluginInfo {
 	try {
-		const installed = JSON.parse(readFileSync(join(home, ".claude/plugins/installed_plugins.json"), "utf8")) as {
-			plugins?: Record<string, Array<{ installPath?: string; version?: string; gitCommitSha?: string }>>;
-		};
-		const entry = installed.plugins?.["ultrathink@ultrathink"]?.[0];
-		if (entry?.installPath && existsSync(entry.installPath)) {
-			return { dir: entry.installPath, version: entry.version ?? null, commit: entry.gitCommitSha ?? null };
+		const installed: unknown = JSON.parse(readFileSync(join(home, ".claude/plugins/installed_plugins.json"), "utf8"));
+		const entries = isRecord(installed) && isRecord(installed.plugins) ? installed.plugins["ultrathink@ultrathink"] : undefined;
+		const entry: unknown = Array.isArray(entries) ? entries[0] : undefined;
+		if (isRecord(entry) && typeof entry.installPath === "string" && entry.installPath && existsSync(entry.installPath)) {
+			return {
+				dir: entry.installPath,
+				version: typeof entry.version === "string" ? entry.version : null,
+				commit: typeof entry.gitCommitSha === "string" ? entry.gitCommitSha : null,
+			};
 		}
 	} catch {
 		// Fall through to the checkout fallback.
@@ -603,8 +607,8 @@ async function scenario5(ctx: RunContext): Promise<ScenarioVerdict> {
 		const configPath = process.env.CLAUDE_CONFIG_PATH ?? join(process.env.HOME ?? "/root", ".claude.json");
 		let servers: Record<string, unknown> | null = null;
 		try {
-			const config = JSON.parse(readFileSync(configPath, "utf8")) as { mcpServers?: Record<string, unknown> };
-			servers = config.mcpServers ?? null;
+			const config: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+			servers = isRecord(config) && isRecord(config.mcpServers) ? config.mcpServers : null;
 		} catch {
 			servers = null;
 		}
@@ -672,10 +676,9 @@ export async function runChild(
 	const childEnv = childProcessEnv(env);
 	try {
 		const proc = Bun.spawn(argv, { env: childEnv, stdin: stdin === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe", ...(cwd === undefined ? {} : { cwd }) });
-		if (stdin !== undefined && proc.stdin) {
-			const writer = proc.stdin as unknown as { write(s: string): void; end(): void };
-			writer.write(stdin);
-			writer.end();
+		if (stdin !== undefined && typeof proc.stdin === "object") {
+			proc.stdin.write(stdin);
+			proc.stdin.end();
 		}
 		const output = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 		let timedOut = false;
@@ -707,7 +710,9 @@ async function scenario6(ctx: RunContext): Promise<ScenarioVerdict> {
 		const desired = await runChild(checkoutArgv("packages/projector/src/cursor.ts", "--print-desired"), {});
 		let entries: Record<string, unknown> = {};
 		try {
-			entries = JSON.parse(desired.stdout) as Record<string, unknown>;
+			const parsed: unknown = JSON.parse(desired.stdout);
+			if (!isRecord(parsed)) throw new Error("not a JSON object");
+			entries = parsed;
 		} catch {
 			return [`cursor desired entries unreadable (exit ${desired.status})`];
 		}
