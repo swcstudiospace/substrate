@@ -6,7 +6,7 @@
  * vector (the embedding service is down) the lexical ranking serves alone. The lexical ranking does not wait for the vector.
  *
  * The lexical ranking is strict first: chunks holding all of the question's terms, and only when those do not fill the limit,
- * chunks holding any of them behind.
+ * chunks holding any of them behind. Each of the two scores at most {@link LEXICAL_CANDIDATES} matching chunks.
  *
  * A page is replaced whole, in one transaction: a reader sees the old chunks or the new ones, never a mix, and no superseded
  * copy is left behind to be retrieved. The Postgres adapter works over migration step 70; the in-memory adapter serves tests
@@ -20,8 +20,11 @@ export const DOC_INDEX_DIMENSIONS = 384;
 export const RANK_DEPTH = 60;
 /** The reciprocal-rank constant. */
 export const RRF_K = 60;
-/** How long the any-term ranking may run before the search keeps the all-terms matches alone: a common word matches much of the index. */
-export const ANY_TERM_TIMEOUT_MS = 1200;
+/**
+ * The most matching chunks one full-text query scores. A common word matches much of the index, and scoring every match outlasts
+ * a search's time budget; past this many, which matches are scored is the database's choice.
+ */
+export const LEXICAL_CANDIDATES = 2000;
 /** The best a chunk can sum to (first in both rankings): scores are reported as a share of it, 0..1. */
 const RRF_BEST = 2 / (RRF_K + 1);
 
@@ -167,11 +170,10 @@ export function memoryDocIndexStore(): DocIndexStore {
 			documents.set(keyOf(document.dataset, document.sourceUrl), document);
 		},
 		async search(query) {
-			const embedding = await query.embedding;
 			const wanted = new Set(query.datasets);
 			const asked = words(query.question);
 			const lexical: { hit: Unscored; rank: number }[] = [];
-			const semantic: { hit: Unscored; rank: number }[] = [];
+			const embedded: { hit: Unscored; model: string; embedding: Float32Array }[] = [];
 			for (const document of documents.values()) {
 				if (!wanted.has(document.dataset)) continue;
 				document.chunks.forEach((chunk, ordinal) => {
@@ -189,9 +191,12 @@ export function memoryDocIndexStore(): DocIndexStore {
 					let shared = 0;
 					for (const word of asked) if (held.has(word)) shared += 1;
 					if (shared > 0) lexical.push({ hit, rank: shared });
-					if (embedding !== null && document.model === embedding.model) semantic.push({ hit, rank: cosine(embedding.vector, chunk.embedding) });
+					embedded.push({ hit, model: document.model, embedding: chunk.embedding });
 				});
 			}
+			// As the Postgres adapter: the words are ranked before the question's vector is waited for.
+			const asking = await query.embedding;
+			const semantic = asking === null ? [] : embedded.filter((chunk) => chunk.model === asking.model).map(({ hit, embedding }) => ({ hit, rank: cosine(asking.vector, embedding) }));
 			const top = (list: { hit: Unscored; rank: number }[]): Unscored[] => list.sort((left, right) => right.rank - left.rank).slice(0, RANK_DEPTH).map((entry) => entry.hit);
 			// A chunk's rank is the number of terms it holds, so the all-terms matches already sort first.
 			const strict = lexical.filter((entry) => entry.rank === asked.size);
@@ -249,11 +254,6 @@ export function hasIterativeScan(version: string): boolean {
 	return major > 0 || minor >= 8;
 }
 
-/** Postgres `query_canceled`, what an expired `statement_timeout` raises. */
-function isStatementTimeout(cause: unknown): boolean {
-	return cause instanceof Error && "errno" in cause && cause.errno === "57014";
-}
-
 /** The Postgres adapter over `doc_index_documents` and `doc_index_chunks` (migration step 70). */
 export function bunDocIndexStore(sql: SQL): DocIndexStore {
 	let iterative: boolean | undefined;
@@ -265,31 +265,34 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 		return iterative;
 	};
 	/** The chunks matching the question's terms joined by `operator`: all of them (`&`) or any of them (`|`). */
-	const matching = async (db: SQL, query: DocIndexQuery, operator: "&" | "|"): Promise<HitRow[]> =>
-		(await db`
-			with asked as (select nullif(replace(plainto_tsquery('english', ${query.question})::text, '&', ${operator}), '')::tsquery as q)
+	const matching = async (query: DocIndexQuery, operator: "&" | "|"): Promise<Unscored[]> => {
+		const rows = (await sql`
+			with asked as (select nullif(replace(plainto_tsquery('english', ${query.question})::text, '&', ${operator}), '')::tsquery as q),
+			candidates as (
+				select c.document_id, c.ordinal, c.tsv
+				from doc_index_chunks c cross join asked
+				where c.dataset in ${sql([...query.datasets])} and c.tsv @@ asked.q
+				limit ${LEXICAL_CANDIDATES}
+			),
+			best as (
+				select k.document_id, k.ordinal, ts_rank_cd(k.tsv, asked.q, 32) as rank
+				from candidates k cross join asked
+				order by rank desc, k.document_id, k.ordinal
+				limit ${RANK_DEPTH}
+			)
 			select c.dataset, c.document_id, c.ordinal, c.title, d.source_url, c.heading_path, d.commit_sha, c.content
-			from doc_index_chunks c
+			from best b
+			join doc_index_chunks c on c.document_id = b.document_id and c.ordinal = b.ordinal
 			join doc_index_documents d on d.document_id = c.document_id
-			cross join asked
-			where c.dataset in ${db([...query.datasets])} and c.tsv @@ asked.q
-			order by ts_rank_cd(c.tsv, asked.q, 32) desc, d.source_url, c.ordinal
-			limit ${RANK_DEPTH}`) as HitRow[];
+			order by b.rank desc, d.source_url, c.ordinal`) as HitRow[];
+		return rows.map(hitOf);
+	};
 	const lexicalRanking = async (query: DocIndexQuery): Promise<Unscored[]> => {
-		const strict = (await matching(sql, query, "&")).map(hitOf);
+		const strict = await matching(query, "&");
 		if (strict.length >= query.limit) return strict;
-		let loose: HitRow[];
-		try {
-			loose = (await sql.begin(async (tx: SQL) => {
-				await tx`select set_config('statement_timeout', ${String(ANY_TERM_TIMEOUT_MS)}, true)`;
-				return await matching(tx, query, "|");
-			})) as HitRow[];
-		} catch (cause) {
-			if (!isStatementTimeout(cause)) throw cause;
-			return strict;
-		}
 		const held = new Set(strict.map((hit) => `${hit.documentId}#${hit.ordinal}`));
-		return [...strict, ...loose.map(hitOf).filter((hit) => !held.has(`${hit.documentId}#${hit.ordinal}`))].slice(0, RANK_DEPTH);
+		const loose = (await matching(query, "|")).filter((hit) => !held.has(`${hit.documentId}#${hit.ordinal}`));
+		return [...strict, ...loose].slice(0, RANK_DEPTH);
 	};
 	const semanticRanking = async (query: DocIndexQuery): Promise<Unscored[]> => {
 		const embedding = await query.embedding;
