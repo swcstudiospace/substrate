@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, resolveDocsBackend } from "../config.ts";
+import { docIndexEnabled, loadConfig, resolveDocsBackend } from "../config.ts";
 import { normalizeEvent } from "../event.ts";
 import { applicableMigrationSteps } from "../index-store.ts";
 import { planningSessionId } from "../planning/checkout.ts";
@@ -61,9 +61,16 @@ function server(docIndex: DocIndexStore, planningHashes: PlanningHashStore) {
 describe("the index backend", () => {
 	test("is selected by name, and its migration runs only then", () => {
 		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "INDEX" })).toEqual({ backend: "index", rejected: null });
-		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "ragflow" })).toEqual({ backend: "lightrag", rejected: "ragflow" });
+		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "ragflow" })).toEqual({ backend: "index", rejected: "ragflow" });
 		expect(applicableMigrationSteps({}).some((step) => step.name === "doc_index")).toBe(false);
 		expect(applicableMigrationSteps({ "doc-index": true }).some((step) => step.name === "doc_index")).toBe(true);
+	});
+
+	test("the database is set up for it only when it is named, never by default", () => {
+		expect(docIndexEnabled(loadConfig({}))).toBe(false);
+		expect(docIndexEnabled(loadConfig({ TEI_URL: "http://tei.invalid" }))).toBe(false);
+		expect(docIndexEnabled(loadConfig({ SUBSTRATE_DOCS_BACKEND: "lightragg", TEI_URL: "http://tei.invalid" }))).toBe(false);
+		expect(docIndexEnabled(loadConfig({ SUBSTRATE_DOCS_BACKEND: "index" }))).toBe(true);
 	});
 
 	test("the planning refresh fills the index and search answers from it, with no LightRAG", async () => {

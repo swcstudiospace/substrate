@@ -27,7 +27,9 @@ Embeddings (`bge-small-en-v1.5` on TEI) and Postgres with `pgvector` were alread
 
 `SUBSTRATE_DOCS_BACKEND=index` serves `docs_search`, `docs_ingest`, the planning refresh, `docs_lightrag_query` and the documents
 leg of memory recall from `doc_index_documents` and `doc_index_chunks` (migration step 70, opt-in, so no other deployment needs
-`pgvector`). `lightrag` stays the default until the cutover is verified; its code is removed in a later change.
+`pgvector`). The default, with `SUBSTRATE_DOCS_BACKEND` unset, is `lightrag` where `LIGHTRAG_URL` is set and `index` where it
+is not (amended 2026-12-24: the LightRAG service was removed, so a host without a URL has none to ask). A host on `index` by
+default has no index yet: step 70 runs only when `SUBSTRATE_DOCS_BACKEND=index` names it. The LightRAG code is removed in a later change.
 
 - A page is replaced whole in one transaction, so no superseded copy is retrieved and there is nothing to prune.
 - The ingest gates are unchanged: roots, size caps and the secret scan run before anything is chunked.

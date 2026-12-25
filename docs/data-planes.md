@@ -125,7 +125,7 @@ Only the VPS and the operator's admin machines hold access to the forwarders (`d
 
 ## Current wiring
 
-What `substrate-mcp` reads today. Hindsight is read by `substrate-mcp` `planes/hindsight.ts` since Phase 26 (the desk gateway keeps its own keys for its own paths). Documents are read by `substrate-mcp` `planes/lightrag.ts` when `LIGHTRAG_URL` is set; unset, search degrades and ingest refuses.
+What `substrate-mcp` reads today. Hindsight is read by `substrate-mcp` `planes/hindsight.ts` since Phase 26 (the desk gateway keeps its own keys for its own paths). Documents are read by `substrate-mcp` `planes/lightrag.ts` when `LIGHTRAG_URL` is set; unset, the document index (`docs-index/`, ADR 0029) serves them.
 
 | Store | Reader | Env var | Status |
 |---|---|---|---|
