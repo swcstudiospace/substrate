@@ -1589,8 +1589,8 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_CURSOR_ROOT", kind: "path", plane: "clients", default: "/root/.cursor", allowed: "directory", unset: "/root/.cursor", readBy: "collectors/cursor-stop.ts", documented: true, doc: "docs/collectors.md" },
 	{ name: "SUBSTRATE_CURSOR_STOP", kind: "path", plane: "clients", default: "the stop hook in the checkout", allowed: "path", unset: "the built-in path", readBy: "projector/cursor.ts", documented: true },
 	{ name: "SUBSTRATE_TRANSCRIPTS_DIR", kind: "path", plane: "clients", default: "/var/lib/substrate/transcripts/cursor", allowed: "directory", unset: "the default directory", readBy: "collectors/cursor-stop.ts", documented: true, doc: "docs/collectors.md" },
-	{ name: "SUBSTRATE_COLLECTOR_STATE", kind: "path", plane: "clients", default: "/var/lib/substrate/herdr-offsets.json (herdr) or the muse state file", allowed: "file path", unset: "each collector's own default", readBy: "collectors/herdr-state.ts, muse.ts", documented: true, doc: "docs/collectors.md" },
-	{ name: "SUBSTRATE_STATE_DIR", kind: "path", plane: "clients", default: "/var/lib/substrate", allowed: "directory", unset: "/var/lib/substrate", readBy: "collectors/emit.ts, muse.ts, projector/muse.ts", documented: true, doc: "docs/collectors.md" },
+	{ name: "SUBSTRATE_COLLECTOR_STATE", kind: "path", plane: "clients", default: "/var/lib/substrate/herdr-offsets.json (herdr) or the muse state file", allowed: "file path", unset: "each collector's own default", readBy: "collectors/herdr-state.ts, muse.ts, claude-mem.ts", documented: true, doc: "docs/collectors.md" },
+	{ name: "SUBSTRATE_STATE_DIR", kind: "path", plane: "clients", default: "/var/lib/substrate", allowed: "directory", unset: "/var/lib/substrate", readBy: "collectors/emit.ts, muse.ts, claude-mem.ts, projector/muse.ts", documented: true, doc: "docs/collectors.md" },
 	{
 		name: "SUBSTRATE_EVENT_SPOOL",
 		kind: "toggle",
@@ -1624,6 +1624,8 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "GROK_SESSIONS_DIR", kind: "path", plane: "clients", default: "$HOME/.grok/sessions", allowed: "directory", unset: "the default under HOME", readBy: "collectors/grok.ts", documented: true, doc: "docs/collectors.md" },
 	{ name: "HERDR_SOCKET_PATH", kind: "path", plane: "clients", default: "none", allowed: "socket path", unset: "falls through to HERDR_SESSION, then the default socket", readBy: "collectors/herdr.ts", documented: true, doc: "docs/collectors.md" },
 	{ name: "HERDR_SESSION", kind: "string", plane: "clients", default: "none", allowed: "session name", unset: "the default socket under HOME", readBy: "collectors/herdr.ts", documented: true, doc: "docs/collectors.md" },
+	{ name: "SUBSTRATE_CLAUDE_MEM_PROJECTS", kind: "list", plane: "clients", default: "none", allowed: "comma separated project=owner/repo or project=-", unset: "the claude-mem collector refuses: no project is forwarded unless named", readBy: "collectors/claude-mem.ts", documented: true, doc: "docs/claude-mem.md" },
+	{ name: "SUBSTRATE_CLAUDE_MEM_DB", kind: "path", plane: "clients", default: "~/.claude-mem/claude-mem.db", allowed: "file path", unset: "the database in the running user's claude-mem folder", readBy: "collectors/claude-mem.ts", documented: true, doc: "docs/claude-mem.md" },
 
 	// ── harness ───────────────────────────────────────────────────────────────
 	{ name: "SUBSTRATE_TEST_PG_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "scratch postgres URL", unset: "the live index tests are skipped", readBy: "scripts/verify.ts, mirror-smoke.ts", documented: true, doc: "docs/ci.md" },

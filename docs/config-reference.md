@@ -682,8 +682,8 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_CURSOR_ROOT` | path | /root/.cursor | directory | /root/.cursor. See `docs/collectors.md` | collectors/cursor-stop.ts | yes |
 | `SUBSTRATE_CURSOR_STOP` | path | the stop hook in the checkout | path | the built-in path | projector/cursor.ts | yes |
 | `SUBSTRATE_TRANSCRIPTS_DIR` | path | /var/lib/substrate/transcripts/cursor | directory | the default directory. See `docs/collectors.md` | collectors/cursor-stop.ts | yes |
-| `SUBSTRATE_COLLECTOR_STATE` | path | /var/lib/substrate/herdr-offsets.json (herdr) or the muse state file | file path | each collector's own default. See `docs/collectors.md` | collectors/herdr-state.ts, muse.ts | yes |
-| `SUBSTRATE_STATE_DIR` | path | /var/lib/substrate | directory | /var/lib/substrate. See `docs/collectors.md` | collectors/emit.ts, muse.ts, projector/muse.ts | yes |
+| `SUBSTRATE_COLLECTOR_STATE` | path | /var/lib/substrate/herdr-offsets.json (herdr) or the muse state file | file path | each collector's own default. See `docs/collectors.md` | collectors/herdr-state.ts, muse.ts, claude-mem.ts | yes |
+| `SUBSTRATE_STATE_DIR` | path | /var/lib/substrate | directory | /var/lib/substrate. See `docs/collectors.md` | collectors/emit.ts, muse.ts, claude-mem.ts, projector/muse.ts | yes |
 | `SUBSTRATE_EVENT_SPOOL` | toggle | off | off \| on | off: a failed event is dropped and counted as before and no spool file is touched. See `docs/collectors.md` | collectors/spool.ts, collectors/emit.ts | yes |
 | `SUBSTRATE_EVENT_SPOOL_MAX` | number | 5000 | 1..100000 (not a positive integer: the default; above the ceiling: clamped to it; each with one stderr warning) | 5000 parked lines; over it the oldest is dropped with a visible line. See `docs/collectors.md` | collectors/spool.ts | yes |
 | `SUBSTRATE_EVENT_SPOOL_MAX_BYTES` | number | 8388608 | 1024..64 MiB (not a positive integer: the default; below 1024: raised to 1024; above the ceiling: clamped; each with one stderr warning) | 8 MiB spool file. See `docs/collectors.md` | collectors/spool.ts | yes |
@@ -699,6 +699,8 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `GROK_SESSIONS_DIR` | path | $HOME/.grok/sessions | directory | the default under HOME. See `docs/collectors.md` | collectors/grok.ts | yes |
 | `HERDR_SOCKET_PATH` | path | none | socket path | falls through to HERDR_SESSION, then the default socket. See `docs/collectors.md` | collectors/herdr.ts | yes |
 | `HERDR_SESSION` | string | none | session name | the default socket under HOME. See `docs/collectors.md` | collectors/herdr.ts | yes |
+| `SUBSTRATE_CLAUDE_MEM_PROJECTS` | list | none | comma separated project=owner/repo or project=- | the claude-mem collector refuses: no project is forwarded unless named. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
+| `SUBSTRATE_CLAUDE_MEM_DB` | path | ~/.claude-mem/claude-mem.db | file path | the database in the running user's claude-mem folder. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
 
 ## Smoke, rehearsal and test harness
 
