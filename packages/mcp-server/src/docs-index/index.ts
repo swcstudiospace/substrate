@@ -11,7 +11,7 @@ import { redact } from "../redact.ts";
 import type { DocsChunk } from "../planes/docs-wire.ts";
 import type { TeiEmbedOptions } from "../planes/tei.ts";
 import { chunkMarkdown, MAX_CHUNKS_PER_DOCUMENT } from "./chunk.ts";
-import { DOC_INDEX_DIMENSIONS, type DocIndexHeader, type DocIndexStats, type DocIndexStore } from "./store.ts";
+import { DOC_INDEX_DIMENSIONS, type DocIndexHeader, type DocIndexQueryVector, type DocIndexStats, type DocIndexStore } from "./store.ts";
 
 /** A question longer than this is cut: the embedding model reads far less, and a longer text query only costs the database. */
 export const MAX_QUESTION_CHARS = 2000;
@@ -20,7 +20,7 @@ export const QUERY_INSTRUCTION = "Represent this sentence for searching relevant
 /** The most chunks one search returns. */
 export const DOC_INDEX_SEARCH_LIMIT = 10;
 /** How long a search waits for its query vector before it serves the lexical ranking alone. */
-export const QUERY_EMBED_TIMEOUT_MS = 3000;
+export const QUERY_EMBED_TIMEOUT_MS = 1500;
 /** How long one request of a page's chunks may take to embed. */
 export const PAGE_EMBED_TIMEOUT_MS = 120_000;
 /** How long a whole page may take: it holds its dataset's ingest lock, so a slow embedding service must not keep it for hours. */
@@ -149,17 +149,17 @@ export function createDocsIndex(deps: DocsIndexDeps): DocsIndex {
 
 	async function retrieve(asked: string, datasets: readonly string[], limit: number = DOC_INDEX_SEARCH_LIMIT): Promise<DocIndexRetrieval> {
 		const question = asked.slice(0, MAX_QUESTION_CHARS);
-		let vector: Float32Array | null = null;
-		let model: string | null = null;
 		let lexicalOnly: string | undefined;
-		const answered = await embedded(deps.queries, [`${QUERY_INSTRUCTION}${question}`], QUERY_EMBED_TIMEOUT_MS);
-		const first = answered.ok ? answered.vectors[0] : undefined;
-		if (answered.ok && first?.length === DOC_INDEX_DIMENSIONS && first.every(Number.isFinite)) {
-			vector = first;
-			model = answered.model;
-		} else lexicalOnly = answered.ok ? "embedding answer unusable" : `embedding ${answered.reason}`;
+		// Not awaited here: the store ranks by words while the question is embedded, so a slow embedder costs at most its timeout.
+		const embedding = embedded(deps.queries, [`${QUERY_INSTRUCTION}${question}`], QUERY_EMBED_TIMEOUT_MS).then((answered): DocIndexQueryVector | null => {
+			const first = answered.ok ? answered.vectors[0] : undefined;
+			if (answered.ok && first?.length === DOC_INDEX_DIMENSIONS && first.every(Number.isFinite)) return { vector: first, model: answered.model };
+			lexicalOnly = answered.ok ? "embedding answer unusable" : `embedding ${answered.reason}`;
+			return null;
+		});
 		try {
-			const hits = await store.search({ question, vector, model, datasets, limit });
+			// The embedding is awaited beside the search, so `lexicalOnly` is settled whatever the store read of it.
+			const [hits] = await Promise.all([store.search({ question, embedding, datasets, limit }), embedding]);
 			return {
 				ok: true,
 				chunks: hits.map((hit) => ({
