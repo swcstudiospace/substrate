@@ -73,8 +73,6 @@ export interface TeiSnapshot {
 	dim: number | null;
 	/** The round trip of the last successful request, ms; null before one. */
 	lastLatencyMs: number | null;
-	/** Successful observations so far, counted even when one rewrites the same latency/model values as its predecessor. */
-	successes: number;
 }
 
 export interface TeiEmbedOptions {
@@ -219,7 +217,6 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 	let batchLimit: number | null = null;
 	let modelCheckedAt: number | null = null;
 	let lastLatencyMs: number | null = null;
-	let successes = 0;
 	/** The model `/info` last named, for the fabric row only; never a cache key and never a pin. */
 	let observedModel: string | null = null;
 	/** Set when a read named a model other than the expected one; cleared only by a read that names the expected one. */
@@ -270,7 +267,7 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 				try {
 					const parsed: unknown = await response.json();
 					const latencyMs = Math.max(0, now() - started);
-					// No success is recorded here: a parsed 2xx body may still fail caller validation (`/info` parsing, vector/dim checks). Callers count it only once the body validates.
+					lastLatencyMs = latencyMs;
 					return { ok: true, body: parsed, latencyMs };
 				} catch (cause) {
 					return { ok: false, reason: isTimeout(cause) ? "timeout" : "bad-response" };
@@ -297,8 +294,6 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 		if (!sent.ok) return sent;
 		const parsed = parseTeiInfo(sent.body);
 		if (parsed === null) return { ok: false, reason: "bad-response" };
-		lastLatencyMs = sent.latencyMs;
-		successes += 1;
 		observedModel = parsed.modelId;
 		return { ok: true, info: parsed };
 	}
@@ -312,7 +307,6 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 		if (!sent.ok) return sent;
 		const latencyMs = Math.max(0, now() - started);
 		lastLatencyMs = latencyMs;
-		successes += 1;
 		return { ok: true, latencyMs };
 	}
 
@@ -402,7 +396,6 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 		const refusals = refusalCount;
 		const size = Math.max(1, Math.min(config.batch, batchLimit ?? config.batch));
 		const vectors: Float32Array[] = [];
-		let lastChunkLatencyMs: number | null = null;
 		for (let from = 0; from < texts.length; from += size) {
 			const inputs = texts.slice(from, from + size).map(clampText);
 			const sent = await send("POST", "/embed", { inputs, normalize: true, truncate: true }, true, timeoutMs);
@@ -412,14 +405,10 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 			const width = parsed.vectors[0]?.length ?? 0;
 			const pinned = expectedDim();
 			if (pinned !== null && width !== pinned) return { ok: false, reason: "dim-mismatch" };
-			if (refusalCount !== refusals) return { ok: false, reason: "model-mismatch" };
 			learnedDim ??= width;
-			lastChunkLatencyMs = sent.latencyMs;
 			vectors.push(...parsed.vectors);
+			if (refusalCount !== refusals) return { ok: false, reason: "model-mismatch" };
 		}
-		// Count the embed only once every chunk validated: an early chunk of a call that later fails must not move the successes signature (or latency) and resurrect the roster row.
-		lastLatencyMs = lastChunkLatencyMs;
-		successes += 1;
 		return { ok: true, vectors, model, dim: expectedDim() ?? vectors[0]?.length ?? 0 };
 	}
 
@@ -455,7 +444,7 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 	function snapshot(): TeiSnapshot {
 		const pinned = config?.model ?? null;
 		const source: TeiModelSource = pinned !== null ? "pinned" : learnedModel !== null ? "learned" : observedModel !== null ? "observed" : "none";
-		return { model: expectedModel(), observedModel, modelSource: source, dim: expectedDim(), lastLatencyMs, successes };
+		return { model: expectedModel(), observedModel, modelSource: source, dim: expectedDim(), lastLatencyMs };
 	}
 
 	return {

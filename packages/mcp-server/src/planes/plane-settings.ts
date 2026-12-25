@@ -15,8 +15,6 @@ export interface ExtraPlaneSettings {
 	cdcRelay: boolean;
 	/** `SUBSTRATE_DATAPLANE_ROUTER=on`: the router may prepend an ok plane to a data class's route. */
 	router: boolean;
-	/** `SUBSTRATE_ICEBERG`, parsed (and validated) here at boot so consumers read config, not the env. Optional only for hand-built literals. */
-	icebergMode?: PlaneMode;
 }
 
 const on = (raw: string | undefined): boolean => (raw?.trim().toLowerCase() ?? "") === "on";
@@ -28,7 +26,7 @@ export function loadExtraPlaneSettings(env: Record<string, string | undefined>):
 	const redpandaMode = parsePlaneMode("SUBSTRATE_REDPANDA", env.SUBSTRATE_REDPANDA);
 	const clickhouseMode = parsePlaneMode("SUBSTRATE_CLICKHOUSE", env.SUBSTRATE_CLICKHOUSE);
 	// The server opens no catalog: the lakehouse runs from `scripts/iceberg-lakehouse.ts`. A bad value still refuses boot here, so one shared env file cannot hold it unseen.
-	const icebergMode = loadIcebergSettings(env).mode;
+	loadIcebergSettings(env);
 	return {
 		qdrant: { mode: qdrantMode, url: qdrantMode === "off" ? null : parsePlaneUrl("SUBSTRATE_QDRANT_URL", env.SUBSTRATE_QDRANT_URL), apiKey: nonEmpty(env.SUBSTRATE_QDRANT_API_KEY) },
 		redpanda: { mode: redpandaMode, proxyUrl: redpandaMode === "off" ? null : parsePlaneUrl("SUBSTRATE_REDPANDA_PROXY_URL", env.SUBSTRATE_REDPANDA_PROXY_URL) },
@@ -36,7 +34,6 @@ export function loadExtraPlaneSettings(env: Record<string, string | undefined>):
 		vectorSync: on(env.SUBSTRATE_VECTOR_SYNC),
 		cdcRelay: on(env.SUBSTRATE_CDC_RELAY),
 		router: on(env.SUBSTRATE_DATAPLANE_ROUTER),
-		icebergMode,
 	};
 }
 

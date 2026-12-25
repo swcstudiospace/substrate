@@ -1213,193 +1213,22 @@ describe("append-mode enforcement", () => {
 
 	test("healthz.planeRoster lists all 14 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
 		const { greptime } = ledger(false);
-		// One failure opens the breaker (threshold 1), so the down row carries breaker "open", not merely a failed probe.
 		const lightragFetch = async (): Promise<Response> => {
 			throw new Error("connect ECONNREFUSED lightrag.test");
 		};
 		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never, lightragFetch });
-		const health = await substrate.health();
-		const { planeRoster } = health;
-		// Every plane asserted, not just names: gated (tei/anda/databend), own-breaker (nats/qdrant/redpanda/clickhouse/superset) and iceberg all read off while unconfigured — in particular NATS deliberately off is off, never down.
-		expect(planeRoster).toEqual([
-			{ name: "greptime", state: "up", breaker: "closed" },
-			{ name: "index", state: "off" },
-			{ name: "cache", state: "off" },
-			{ name: "hindsight", state: "off" },
-			{ name: "lightrag", state: "down", breaker: "open" },
-			{ name: "tei", state: "off" },
-			{ name: "anda", state: "off" },
-			{ name: "databend", state: "off" },
-			{ name: "nats", state: "off" },
-			{ name: "qdrant", state: "off" },
-			{ name: "redpanda", state: "off" },
-			{ name: "clickhouse", state: "off" },
-			{ name: "superset", state: "off" },
-			{ name: "iceberg", state: "off" },
-		]);
-		expect(health.planes.lightrag.breaker).toMatchObject({ state: "open", failures: 1 });
+		const { planeRoster } = await substrate.health();
+		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "qdrant", "redpanda", "clickhouse", "superset", "iceberg"]);
+		expect(planeRoster.find((row) => row.name === "qdrant")).toEqual({ name: "qdrant", state: "off" });
+		expect(planeRoster.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "down", breaker: "open" });
 	});
 
-	test("healthz.planeRoster: a reported plane and a gated plane with an open breaker read down/open, and half-open once the open window has elapsed", async () => {
-		const { greptime } = ledger(false);
-		// The cache is the reported plane health never probes, so its breaker can be observed half-open; tei is gated the same way.
-		const substrate = new Substrate(loadConfig({ DRAGONFLY_URL: "redis://127.0.0.1:6379", TEI_URL: "http://tei.test", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never });
-		const gates = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void } | undefined } } }).planes;
-		gates.gate("cache").breaker?.onFailure("cache unreachable");
-		gates.gate("tei").breaker?.onFailure("tei unreachable");
-		const row = async (name: string) => (await substrate.health()).planeRoster?.find((entry) => entry.name === name);
-		expect(await row("cache")).toEqual({ name: "cache", state: "down", breaker: "open" });
-		expect(await row("tei")).toEqual({ name: "tei", state: "down", breaker: "open" });
-		// Age both breakers past the default 30 s open window: half-open with no succeeding observation since they tripped still reads down.
-		for (const entry of [gates.gate("cache").breaker, gates.gate("tei").breaker]) {
-			(entry as unknown as { openedAt: number | null }).openedAt = Date.now() - 60_000;
-		}
-		expect(await row("cache")).toEqual({ name: "cache", state: "down", breaker: "half-open" });
-		expect(await row("tei")).toEqual({ name: "tei", state: "down", breaker: "half-open" });
-	});
-
-	test("healthz.planeRoster: an own-breaker plane with an open breaker reads down/open, and half-open once its open window has elapsed", async () => {
-		const { greptime } = ledger(false);
-		const { QdrantPlane } = await import("./planes/qdrant.ts");
-		let now = 1_000_000;
-		let failing = true;
-		const plane = new QdrantPlane({
-			mode: "shadow",
-			port: { probe: async () => { if (failing) throw new Error("qdrant down"); }, close: async () => {} } as never,
-			breaker: { failureThreshold: 1, openMs: 1000 },
-			now: () => now,
-		});
-		await plane.probe();
-		const substrate = new Substrate(loadConfig({ SUBSTRATE_QDRANT: "shadow", SUBSTRATE_QDRANT_URL: "https://qdrant.test" }), { index: null, greptime: greptime as never });
-		(substrate as unknown as { extraPlanes: unknown }).extraPlanes = { qdrant: plane };
-		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "qdrant");
-		expect(await row()).toEqual({ name: "qdrant", state: "down", breaker: "open" });
-		now += 1001;
-		expect(await row()).toEqual({ name: "qdrant", state: "down", breaker: "half-open" });
-		// A succeeding trial closes the breaker and reads up; forcing the breaker back to half-open afterwards leaves a stale pre-trip `lastCall: "ok"`, which must not resurrect the row.
-		failing = false;
-		await plane.probe();
-		expect(await row()).toEqual({ name: "qdrant", state: "up", breaker: "closed" });
-		(plane as unknown as { breaker: { openedAt: number | null } }).breaker.openedAt = now - 2000;
-		expect(await row()).toEqual({ name: "qdrant", state: "down", breaker: "half-open" });
-	});
-
-	test("healthz.planeRoster reads iceberg from config, not the process env", async () => {
-		const { greptime } = ledger(false);
-		const substrate = new Substrate(loadConfig({ SUBSTRATE_ICEBERG: "shadow", SUBSTRATE_ICEBERG_CATALOG_URL: "https://catalog.test/base" }), { index: null, greptime: greptime as never });
-		expect((await substrate.health()).planeRoster?.find((row) => row.name === "iceberg")).toEqual({ name: "iceberg", state: "unknown" });
-	});
-
-	test("healthz.planeRoster: a gated plane whose last observation failed reads down even after its consecutive failures reset, until a client success is recorded", async () => {
-		const { greptime } = ledger(false);
-		const substrate = new Substrate(loadConfig({ TEI_URL: "http://tei.test" }), { index: null, greptime: greptime as never });
-		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("tei").breaker;
-		expect(breaker).toBeDefined();
-		breaker?.onFailure("tei unreachable");
-		// The failure counter resets (as a success that cached no version/latency would leave it), but the error is still the last observation: down, not unknown.
-		breaker?.onSuccess();
-		expect((await substrate.health()).planeRoster?.find((row) => row.name === "tei")).toMatchObject({ name: "tei", state: "down" });
-	});
-
-	test("healthz.planeRoster: a gated plane that succeeded, failed, then only reset its breaker stays down until a new client success is recorded", async () => {
-		const { greptime } = ledger(false);
-		const substrate = new Substrate(loadConfig({ TEI_URL: "http://tei.test" }), { index: null, greptime: greptime as never });
-		let latencyMs: number | null = 10;
-		let successes = 1;
-		(substrate as unknown as { teiClient: unknown }).teiClient = { configured: true, snapshot: () => ({ model: null, observedModel: null, modelSource: "none", dim: null, lastLatencyMs: latencyMs, successes }) };
-		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("tei").breaker;
-		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "tei");
-		expect(await row()).toMatchObject({ name: "tei", state: "up" });
-		breaker?.onFailure("tei unreachable");
-		// The gate observer freezes the baseline at this observation in production; drive that site directly here, since `health()` itself must stay read-only.
-		(substrate as unknown as { noteGatedError(name: "tei"): void }).noteGatedError("tei");
-		expect(await row()).toMatchObject({ name: "tei", state: "down" });
-		// Breaker-only reset leaves the ever-set snapshot untouched: still down, not resurrected to up.
-		breaker?.onSuccess();
-		expect(await row()).toMatchObject({ name: "tei", state: "down" });
-		// A latency-only rewrite is not a genuine success: still down (only the successes counter signs, as for Anda).
-		latencyMs = 20;
-		expect(await row()).toMatchObject({ name: "tei", state: "down" });
-		successes = 2;
-		expect(await row()).toMatchObject({ name: "tei", state: "up" });
-	});
-
-	test("healthz.planeRoster: a gated-plane retry that rewrites the same latency/model values still resurrects the row (the successes counter moved)", async () => {
-		const { greptime } = ledger(false);
-		const substrate = new Substrate(loadConfig({ TEI_URL: "http://tei.test" }), { index: null, greptime: greptime as never });
-		let successes = 1;
-		(substrate as unknown as { teiClient: unknown }).teiClient = { configured: true, snapshot: () => ({ model: null, observedModel: "m", modelSource: "observed", dim: null, lastLatencyMs: 10, successes }) };
-		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("tei").breaker;
-		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "tei");
-		expect(await row()).toMatchObject({ name: "tei", state: "up" });
-		breaker?.onFailure("tei unreachable");
-		(substrate as unknown as { noteGatedError(name: "tei"): void }).noteGatedError("tei");
-		expect(await row()).toMatchObject({ name: "tei", state: "down" });
-		// Same latency and model as the frozen baseline, but a new successful observation: up again.
-		successes = 2;
-		breaker?.onSuccess();
-		expect(await row()).toMatchObject({ name: "tei", state: "up" });
-	});
-
-	test("healthz.planeRoster: a latency-only Databend rewrite does not resurrect the row; a successes increment does", async () => {
-		const { greptime } = ledger(false);
-		const substrate = new Substrate(loadConfig({ DATABEND_URL: "http://databend.test" }), { index: null, greptime: greptime as never });
-		let latencyMs: number | null = 10;
-		let successes = 1;
-		(substrate as unknown as { databendClient: unknown }).databendClient = { configured: true, snapshot: () => ({ version: "v1", database: "db", latencyMs, successes }) };
-		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("databend").breaker;
-		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "databend");
-		expect(await row()).toMatchObject({ name: "databend", state: "up" });
-		breaker?.onFailure("databend unreachable");
-		(substrate as unknown as { noteGatedError(name: "databend"): void }).noteGatedError("databend");
-		expect(await row()).toMatchObject({ name: "databend", state: "down" });
-		breaker?.onSuccess();
-		latencyMs = 99;
-		expect(await row()).toMatchObject({ name: "databend", state: "down" });
-		successes = 2;
-		expect(await row()).toMatchObject({ name: "databend", state: "up" });
-	});
-
-	test("healthz.planeRoster: a failed or degraded settled Anda operation does not resurrect the row; a genuine success does", async () => {
-		const { greptime } = ledger(false);
-		const substrate = new Substrate(loadConfig({ ANDA_URL: "http://anda.test" }), { index: null, greptime: greptime as never });
-		const operations = { success: 1, empty: 0, error: 0, degraded: 0, cancelled: 0 };
-		let successes = 1;
-		let latencyMs: number | null = 10;
-		(substrate as unknown as { andaClient: unknown }).andaClient = { configured: true, snapshot: () => ({ version: "v1", lastLatencyMs: latencyMs, lifecycle: "ready", operations: { ...operations }, successes }) };
-		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("anda").breaker;
-		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "anda");
-		expect(await row()).toMatchObject({ name: "anda", state: "up" });
-		breaker?.onFailure("anda unreachable");
-		(substrate as unknown as { noteGatedError(name: "anda"): void }).noteGatedError("anda");
-		expect(await row()).toMatchObject({ name: "anda", state: "down" });
-		// A degraded then a failed settlement: only non-success evidence moved, so still down.
-		operations.degraded = 1;
-		operations.error = 1;
-		latencyMs = 99;
-		breaker?.onSuccess();
-		expect(await row()).toMatchObject({ name: "anda", state: "down" });
-		operations.success = 2;
-		successes = 2;
-		expect(await row()).toMatchObject({ name: "anda", state: "up" });
-	});
-
-	test("healthz.planeRoster: a configured cache with successful traffic and a closed breaker reads up though never probed", async () => {
-		const { greptime } = ledger(false);
-		const substrate = new Substrate(loadConfig({ DRAGONFLY_URL: "redis://127.0.0.1:6379" }), { index: null, greptime: greptime as never });
-		(substrate as unknown as { cache: unknown }).cache = { health: () => ({ enabled: true, connected: false, mode: "on", hits: 3, misses: 1, coalesced: 0, stale: 0, refreshes: 0, errors: 0, bypasses: 0, wouldServeStale: 0, cooldownUntil: null }) };
-		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("cache").breaker;
-		breaker?.onFailure("cache unreachable");
-		breaker?.onSuccess();
-		expect((await substrate.health()).planeRoster?.find((entry) => entry.name === "cache")).toEqual({ name: "cache", state: "up", breaker: "closed" });
-	});
-
-	test("healthz.planeRoster: a shadow NATS plane whose dial failed reads down, as in enforce mode", async () => {
+	test("healthz.planeRoster: a shadow NATS plane whose dial failed reads down", async () => {
 		const { greptime } = ledger(false);
 		// Nothing listens on port 1, so the dial is refused.
 		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:1" }), { index: null, greptime: greptime as never });
 		await substrate.startFabricDataplane("nats://127.0.0.1:1");
-		expect((await substrate.health()).planeRoster?.find((row) => row.name === "nats")).toEqual({ name: "nats", state: "down" });
+		expect((await substrate.health()).planeRoster.find((row) => row.name === "nats")).toEqual({ name: "nats", state: "down" });
 	});
 
 	test("healthz anda operations is a copy of the client snapshot counts, zero-filled while unconfigured", async () => {

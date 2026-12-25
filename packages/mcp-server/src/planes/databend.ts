@@ -104,8 +104,6 @@ export interface DatabendSnapshot {
 	version: string | null;
 	database: string;
 	latencyMs: number | null;
-	/** Successful queries so far, counted even when one rewrites the same version/latency values as its predecessor. */
-	successes: number;
 }
 
 /** The search worker's promise type, inferred so the client interface cannot drift from it. */
@@ -441,7 +439,6 @@ interface DatabendState {
 	database: string;
 	lastVersion: string | null;
 	lastLatencyMs: number | null;
-	successes: number;
 }
 
 type Sent = { ok: true; rows: DatabendRow[]; latencyMs: number } | { ok: false; reason: DatabendReason };
@@ -503,7 +500,6 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 		const rows = parseQueryRows(body);
 		if (rows === null) return { ok: false, reason: "bad-response" };
 		state.lastLatencyMs = latencyMs;
-		// No success is recorded here: callers may still fail downstream validation (or abort mid-coverage). Each worker counts only once its own reading validates.
 		return { ok: true, rows, latencyMs };
 	} finally {
 		clearTimeout(timer);
@@ -520,7 +516,6 @@ function timeoutFor(state: DatabendState, timeoutMs: number | undefined): number
 async function queryWorker(state: DatabendState, sql: string, timeoutMs?: number, signal?: AbortSignal) {
 	const sent: Sent = await sendQuery(state, sql, timeoutFor(state, timeoutMs), signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
-	state.successes += 1;
 	return { ok: true as const, rows: sent.rows };
 }
 
@@ -536,7 +531,6 @@ async function probeWorker(state: DatabendState, timeoutMs?: number) {
 		if (first !== undefined) version = String(first);
 	}
 	state.lastVersion = version;
-	state.successes += 1;
 	return { ok: true as const, version, latencyMs: sent.latencyMs };
 }
 
@@ -554,7 +548,6 @@ async function searchWorker(state: DatabendState, text: string, limit?: number, 
 		contentHash: textOf(row.content_hash),
 		updatedAt: timestampOf(row.updated_at),
 	}));
-	state.successes += 1;
 	return { ok: true as const, hits };
 }
 
@@ -567,7 +560,6 @@ async function coverageWorker(state: DatabendState, signal?: AbortSignal) {
 		rows: countOf(row.rows),
 		newestIngestedAt: timestampOf(row.newest_ingested_at),
 	}));
-	// Counted into `state.successes` only when the whole coverage reading returns ok: an abort mid-way must not resurrect the row.
 	// Views fail soft one by one: a view that cannot be counted reads 0 rows and never
 	// fails the tables' reading. Views carry no ingested_at, so newest stays null.
 	const views: WarehouseTableCoverage[] = [];
@@ -586,8 +578,6 @@ async function coverageWorker(state: DatabendState, signal?: AbortSignal) {
 	const provenanceRow = provenanceSent.ok ? provenanceSent.rows[0] : undefined;
 	const docsProvenanceMissing = provenanceRow === undefined ? 0 : countOf(provenanceRow.rows);
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
-	// One success per coverage() call that returns ok, like every other worker counts its validated request once: the fail-soft sub-queries must not inflate the counter per sub-query.
-	state.successes += 1;
 	return { ok: true as const, coverage: { database: state.database, tables, views, docsStale, docsProvenanceMissing, totalRows } };
 }
 
@@ -602,7 +592,6 @@ export function createDatabendClient(config: DatabendConfig | null, deps: Databe
 		database: databaseName(config?.database),
 		lastVersion: null,
 		lastLatencyMs: null,
-		successes: 0,
 	};
 	return {
 		configured: config !== null,
@@ -610,6 +599,6 @@ export function createDatabendClient(config: DatabendConfig | null, deps: Databe
 		probe: (timeoutMs) => probeWorker(state, timeoutMs),
 		search: (text, limit, opts) => searchWorker(state, text, limit, opts),
 		coverage: (signal) => coverageWorker(state, signal),
-		snapshot: () => ({ version: state.lastVersion, database: state.database, latencyMs: state.lastLatencyMs, successes: state.successes }),
+		snapshot: () => ({ version: state.lastVersion, database: state.database, latencyMs: state.lastLatencyMs }),
 	};
 }

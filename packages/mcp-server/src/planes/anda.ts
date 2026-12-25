@@ -83,8 +83,6 @@ export interface AndaSnapshot {
 	lastLatencyMs: number | null;
 	lifecycle: NexusState;
 	operations: { [state: string]: number };
-	/** Genuine successes so far (health reads and `success`/`empty` settled operations); failed or degraded settlements never count. */
-	successes: number;
 }
 
 /** The bounded operation label for one Anda request: a fixed table, never the path itself. */
@@ -110,7 +108,7 @@ const READABLE_ID_PATTERN = /^([CE])-[0-9]+$/;
 const SPACE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 
 type Sent = { ok: true; body: unknown; latencyMs: number } | { ok: false; reason: NexusReason };
-type KipSent = { ok: true; response: KipResponse; latencyMs: number } | { ok: false; reason: NexusReason };
+type KipSent = { ok: true; response: KipResponse } | { ok: false; reason: NexusReason };
 
 function errorName(cause: unknown): string {
 	return cause instanceof Error ? cause.name : "";
@@ -249,7 +247,6 @@ export function createAndaClient(
 	const fetchImpl = deps.fetch;
 	let version: string | null = null;
 	let lastLatencyMs: number | null = null;
-	let successes = 0;
 	let lifecycle: NexusState =
 		config === null ? "unconfigured" : transitionNexus("unconfigured", "configure").state;
 	let nextId = 1;
@@ -270,7 +267,6 @@ export function createAndaClient(
 		if (!landed.accepted) return;
 		if (!operationTerminalStates.includes(landed.state)) return;
 		operationCounts[landed.state] = (operationCounts[landed.state] ?? 0) + 1;
-		if (landed.state === "success" || landed.state === "empty") successes += 1;
 	}
 
 	/** Count an envelope-level failure once per operation it carried (none of them settled). */
@@ -334,7 +330,7 @@ export function createAndaClient(
 			try {
 				const parsed: unknown = await response.json();
 				const latencyMs = Math.max(0, Math.round(performance.now() - started));
-				// No success is recorded here: a parsed 2xx body may still be an error envelope or otherwise fail the caller's validation in `health()`. The caller counts it only once the body validates.
+				lastLatencyMs = latencyMs;
 				return { ok: true, body: parsed, latencyMs };
 			} catch (cause) {
 				return { ok: false, reason: isTimeout(cause) ? "timeout" : "bad-response" };
@@ -374,8 +370,8 @@ export function createAndaClient(
 			if (isTimeout(cause)) return { ok: false, reason: "timeout" };
 			return { ok: false, reason: response.status === 429 || response.status >= 500 ? "unavailable" : "bad-response" };
 		}
-		const latencyMs = Math.max(0, Math.round(performance.now() - started));
-		if (isKipResponse(parsed)) return { ok: true, response: parsed, latencyMs };
+		lastLatencyMs = Math.max(0, Math.round(performance.now() - started));
+		if (isKipResponse(parsed)) return { ok: true, response: parsed };
 		if (response.status === 413) return { ok: false, reason: "input-refused" };
 		if (response.status === 429 || response.status >= 500) return { ok: false, reason: "unavailable" };
 		return { ok: false, reason: "bad-response" };
@@ -431,12 +427,7 @@ export function createAndaClient(
 			recordOperationFailure("fail", operations.length);
 			return { ok: false, reason: "bad-response" };
 		}
-		for (const op of response.results) {
-			const event = operationEventFor(op, response.status);
-			recordOperation(event);
-			// Successful non-health traffic updates latency alongside `successes` (health() sets it for its own read): a settled success/empty is the genuine success, failed/degraded settlements alone must not move it.
-			if (event === "succeed" || event === "no_results") lastLatencyMs = sent.latencyMs;
-		}
+		for (const op of response.results) recordOperation(operationEventFor(op, response.status));
 		return { ok: true, value: response.results };
 	}
 
@@ -494,8 +485,6 @@ export function createAndaClient(
 				applyHealth("probe_failed");
 				return { ok: false, reason: "bad-response" };
 			}
-			lastLatencyMs = sent.latencyMs;
-			successes += 1;
 			const namedVersion: unknown = Reflect.get(sent.body, "version");
 			const healthVersion = typeof namedVersion === "string" && namedVersion !== "" ? namedVersion : null;
 			version = healthVersion;
@@ -869,6 +858,6 @@ export function createAndaClient(
 		maintain,
 		exportDigest,
 		exactRead,
-		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts }, successes }),
+		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts } }),
 	};
 }

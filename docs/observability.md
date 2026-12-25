@@ -221,23 +221,12 @@ plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 |---|---|
 | `off` | not configured, or disabled |
 | `unknown` | configured, but nothing has been observed since boot |
-| `down` | the breaker is open (or half-open with no succeeding observation since it tripped), or the last observation failed |
+| `down` | the breaker is open, or the last observation failed |
 | `up` | the last observation succeeded |
 
-The roster adds no probe or network call, and computing it mutates nothing: `health()` is read-only over roster state, so the answer depends on observations alone, never on how often health was polled. The first five planes read the same
-result as `planes` (the cache, never pinged, reads `up` once recorded traffic
-left a closed, failure-free breaker — that traffic is itself the succeeding observation, so it overrides an earlier stale `ok: false`); the rest report what earlier traffic left behind, so a plane
-nothing has called yet reads `unknown`, and a gated plane (`tei`, `anda`,
-`databend`) reads `down` after a breaker error until a new success is recorded
-on its client snapshot — a success counts when the snapshot's monotonic
-`successes` counter moves (counted on every genuine success, even one that
-rewrites the same latency/model/version values: TEI and Databend on each
-successful request, Anda on a health read or a `success`/`empty` settled
-operation), against the signature frozen when the gate observer first saw that
-error, so an ever-set version or latency alone, a breaker-only reset, or —
-for Anda — a failed/degraded/cancelled settlement does not resurrect it. An own-breaker plane in
-`half-open` reads `down`: a trial success closes its breaker, so a stale
-pre-trip `ok` never resurrects it. The server never opens the Iceberg
+The roster adds no probe or network call. The first five planes read the same
+result as `planes`; the rest report what earlier traffic left behind, so a plane
+nothing has called yet reads `unknown`. The server never opens the Iceberg
 catalog, so `iceberg` is only ever `off` or `unknown`. A row carries no URL, host
 or error text.
 

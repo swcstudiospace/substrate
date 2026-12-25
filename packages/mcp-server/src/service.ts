@@ -336,7 +336,7 @@ import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSigne
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
-import { PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
+import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
 import type { TimerApi } from "./metrics-history.ts";
 import { TimescaleLedger } from "./timescale-ledger.ts";
 // phase-115m:end
@@ -2333,14 +2333,12 @@ export class Substrate {
 	private natsPlane: NatsPlane | null = null;
 	/** True once `startFabricDataplane` dialled NATS and got no connection: the roster's "down" as against "never tried". */
 	private natsUnreachable = false;
-	/** Per gated plane: the breaker error at whose observation the baseline froze, and the client-snapshot signature then. Written only by {@link Substrate.noteGatedError} from the gate observer (an observation site), never by `health()`: a post-error success counts only when the live signature moves from this baseline. */
-	private readonly gatedWatermark = new Map<AuxPlaneName, { errorAt: number; baseline: string | null }>();
-	/** Last gated signature seen while no breaker error stood (or on an ok gate sample): the pre-error baseline a lazily frozen watermark (F-4) compares against when the error never passed through the observer. */
-	private readonly gatedPrevSignature = new Map<AuxPlaneName, string | null>();
+	/** `SUBSTRATE_ICEBERG` is not off. The server never opens the catalog, so this is all it knows about that plane. */
+	private readonly icebergConfigured = parsePlaneMode("SUBSTRATE_ICEBERG", process.env.SUBSTRATE_ICEBERG) !== "off";
+	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
 	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
 	private subjectRegistry: SubjectRegistryCache | null = null;
 	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
-	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
 	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
@@ -2670,8 +2668,6 @@ export class Substrate {
 		// settings come from config so a test can inject them; the observer feeds
 		// the per-plane series.
 		this.planes = new PlaneRegistry(config.breaker, (sample) => {
-			// Observation site for the gated roster watermark: freeze the baseline when a new breaker error is first observed here, not in `health()`.
-			if (sample.plane === "tei" || sample.plane === "anda" || sample.plane === "databend") this.noteGatedError(sample.plane, sample.outcome);
 			this.observer.plane?.(sample);
 		});
 		this.index =
@@ -8889,9 +8885,7 @@ export class Substrate {
 		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
-		// Only a dial in a non-off mode can prove unreachability: off returns above untouched, and a live plane clears the flag regardless of how it was reached.
-		if (plane !== null) this.natsUnreachable = false;
-		else if (this.natsMode !== "off") this.natsUnreachable = true;
+		this.natsUnreachable = plane === null;
 		await plane?.probe();
 		if (this.config.fabricDataplane.fabricConsumer && plane !== null) {
 			this.envelopeConsumer = new EnvelopeConsumer({ plane, registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
@@ -17879,55 +17873,6 @@ export class Substrate {
 	}
 
 	/**
-	 * The signature of a gated plane's client snapshot, or null when no success has been recorded on it yet. A client
-	 * counts as having recorded a success when *any* field its successes write is set — never one named field alone:
-	 * TEI writes `observedModel` (`/info`) and `lastLatencyMs` (any parsed 2xx), either of which a success may be the
-	 * only one to set (the pinned `model`/`dim` are config, not observations, so they never count); Databend writes
-	 * `latencyMs` on every successful query and `version` on a probe; Anda writes `version`/`lastLatencyMs` on health
-	 * and terminal operation counts on settled calls. The signature signs only genuine-success evidence (the
-	 * `successes` counter for TEI/Databend; version plus success counters for Anda): a latency rewrite alone must
-	 * not move it, so it cannot resurrect a row after a breaker error the way Anda already guaranteed.
-	 */
-	private gatedSignature(name: AuxPlaneName): string | null {
-		switch (name) {
-			case "tei": {
-				const seen = this.teiClient.snapshot();
-				// Genuine-success only: ever-set fields (`observedModel`/`lastLatencyMs`) with `successes === 0` are stale/stub evidence, never a signature.
-				if ((seen.successes ?? 0) === 0) return null;
-				return JSON.stringify({ successes: seen.successes ?? 0 });
-			}
-			case "anda": {
-				const seen = this.andaClient.snapshot();
-				const successOps = (seen.operations.success ?? 0) + (seen.operations.empty ?? 0);
-				if ((seen.successes ?? 0) === 0 && successOps === 0) return null;
-				// Only genuine-success evidence signs: `version` is excluded, so a version-only change (or version appearing on a health read) cannot move the signature or resurrect the row; nor can a failed/degraded/cancelled settlement or a latency rewrite.
-				return JSON.stringify({ successes: seen.successes ?? 0, success: seen.operations.success ?? 0, empty: seen.operations.empty ?? 0 });
-			}
-			case "databend": {
-				const seen = this.databendClient.snapshot();
-				if ((seen.successes ?? 0) === 0) return null;
-				return JSON.stringify({ successes: seen.successes ?? 0 });
-			}
-		}
-	}
-
-	/**
-	 * Freeze a gated plane's watermark baseline for the breaker's current error, from the gate observer — an
-	 * observation site — so the baseline is the signature the error was observed against even when the next success
-	 * (and any `health()` call) comes later. Idempotent per error: a sample that carries no new error changes nothing.
-	 */
-	private noteGatedError(name: AuxPlaneName, outcome?: string): void {
-		// An ok sample must not freeze a baseline from its own post-success signature: it only refreshes the pre-error signature a later lazy freeze needs (F-4).
-		if (outcome === "ok") {
-			this.gatedPrevSignature.set(name, this.gatedSignature(name));
-			return;
-		}
-		const errorAt = this.planes.gate(name).breaker?.snapshot().lastErrorAt ?? null;
-		if (errorAt === null || this.gatedWatermark.get(name)?.errorAt === errorAt) return;
-		this.gatedWatermark.set(name, { errorAt, baseline: this.gatedSignature(name) });
-	}
-
-	/**
 	 * `/healthz.planeRoster`: every data plane, from what the process already holds (never a probe or a call of its own).
 	 * `/healthz` is unauthenticated, so a row carries the name, the state and the breaker state's name, nothing else.
 	 */
@@ -17935,51 +17880,25 @@ export class Substrate {
 		const configured = this.planesConfigured();
 		const reported = (name: PlaneName): PlaneRosterEntry => {
 			if (!configured[name]) return { name, state: "off" };
-			const breakerSnap = this.planes.gate(name).breaker?.snapshot();
-			const breaker = breakerSnap?.state;
-			// Open always reads down. Half-open means the breaker tripped and no observation has succeeded since (a gated success closes it), so it reads down unless this probe just succeeded.
-			// Cache is never probed, so ok.cache can stay null after successful traffic: recorded traffic with a closed, failure-free breaker is that success.
-			const cacheHealth = name === "cache" ? this.cache.health() : null;
-			const cacheTraffic = cacheHealth === null ? 0 : cacheHealth.hits + cacheHealth.misses + cacheHealth.coalesced + cacheHealth.stale + cacheHealth.refreshes;
-			// Recorded traffic with a closed, failure-free breaker is a success observation in its own right: it overrides a stale `ok.cache === false` from an earlier probe, so `cacheUp` is checked before `ok[name] === false` (it already requires the breaker closed, so an open breaker still reads down).
-			const cacheUp = name === "cache" && breaker === "closed" && (breakerSnap?.failures ?? 0) === 0 && cacheHealth !== null && cacheHealth.mode !== "degraded" && cacheHealth.cooldownUntil === null && cacheTraffic > 0;
-			const state = cacheUp ? "up" : breaker === "open" || (breaker === "half-open" && ok[name] !== true) || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
+			const breaker = this.planes.gate(name).breaker?.state();
+			const state = breaker === "open" || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
-		// The planes `/healthz` never probes: the last observation's outcome is on the breaker, a success on the client's snapshot.
-		// `failures` alone is consecutive-since-last-success (CircuitBreaker.onSuccess resets it to 0, and a success that left no
-		// cached version/latency on the client snapshot must not resurrect the row), so an error stamped on the breaker with no
-		// client-side success since reads down just as failures > 0 does; a later success recorded on the snapshot flips it to up.
-		// Ever-set snapshot fields never clear, so a success counts only when the snapshot signature moves after the last breaker error (the watermark baseline): a breaker-only reset with an unchanged signature stays down.
-		// Pure: reads the watermark frozen by `noteGatedError` at observation time and never writes it, so the answer depends on observations alone, not on how often or in what order `health()` was called.
-		const gated = (name: AuxPlaneName, isConfigured: boolean, signature: string | null): PlaneRosterEntry => {
+		// The planes `/healthz` never probes: a failure since the last success is on the breaker, a success on the client's snapshot.
+		const gated = (name: AuxPlaneName, isConfigured: boolean, succeeded: boolean): PlaneRosterEntry => {
 			if (!isConfigured) return { name, state: "off" };
 			const breaker = this.planes.gate(name).breaker?.snapshot();
-			const errorAt = breaker?.lastErrorAt ?? null;
-			// Lazily freeze a missing/stale watermark for this error (F-4: a direct breaker failure, or a success sample arriving before any failure sample, never froze one): the baseline is the last signature seen while no error stood, else the current one — either way a later genuine success moves the signature and resurrects the row instead of spinning down forever.
-			let seen = this.gatedWatermark.get(name);
-			if (errorAt === null) {
-				this.gatedPrevSignature.set(name, signature);
-			} else if (seen === undefined || seen.errorAt !== errorAt) {
-				seen = { errorAt, baseline: this.gatedPrevSignature.has(name) ? (this.gatedPrevSignature.get(name) ?? null) : signature };
-				this.gatedWatermark.set(name, seen);
-			}
-			// Only a signature moved from the watermark baseline counts as a post-error success: an unchanged signature with a reset breaker is not evidence the last observation succeeded.
-			const succeededSinceError =
-				signature !== null &&
-				(errorAt === null || (seen?.errorAt === errorAt && signature !== seen.baseline));
-			const failed = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0 || (errorAt !== null && !succeededSinceError));
-			const state = failed ? "down" : signature !== null ? "up" : "unknown";
+			const state = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0) ? "down" : succeeded ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };
 		};
 		// The planes with their own breaker. No snapshot means never started: off by configuration, or nothing observed yet.
 		const own = (name: PlaneRosterName, snapshot: Pick<PlaneSnapshot, "breaker" | "lastCall"> | null | undefined, isConfigured: boolean): PlaneRosterEntry => {
 			if (!snapshot) return { name, state: isConfigured ? "unknown" : "off" };
 			const { breaker, lastCall } = snapshot;
-			// Half-open always reads down: a trial success closes this breaker (`onSuccess` clears `openedAt`), so `lastCall === "ok"` while half-open is a stale pre-trip success, not a post-trip trial success.
-			const state = breaker === "open" || breaker === "half-open" || lastCall === "failed" ? "down" : lastCall === "ok" ? "up" : "unknown";
-			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
+			const state = breaker === "open" || lastCall === "failed" ? "down" : lastCall === "ok" ? "up" : "unknown";
+			return { name, state, breaker };
 		};
+		const anda = this.andaClient.snapshot();
 		const { extraPlanes } = this.config;
 		return [
 			reported("greptime"),
@@ -17987,16 +17906,15 @@ export class Substrate {
 			reported("cache"),
 			reported("hindsight"),
 			reported("lightrag"),
-			gated("tei", this.teiClient.configured, this.gatedSignature("tei")),
-			gated("anda", this.andaClient.configured, this.gatedSignature("anda")),
-			gated("databend", this.databendClient.configured, this.gatedSignature("databend")),
-			// Shadow dials too (`startNatsPlane` returns early only when off), so a failed dial is a failed observation in both modes.
-			this.natsMode !== "off" && this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
+			gated("tei", this.teiClient.configured, this.teiClient.snapshot().lastLatencyMs !== null),
+			gated("anda", this.andaClient.configured, anda.version !== null || (anda.operations.success ?? 0) + (anda.operations.empty ?? 0) > 0),
+			gated("databend", this.databendClient.configured, this.databendClient.snapshot().version !== null),
+			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
 			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
 			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
 			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
 			own("superset", this.superset?.snapshot(), this.superset !== null),
-			{ name: "iceberg", state: (extraPlanes.icebergMode ?? "off") !== "off" ? "unknown" : "off" },
+			{ name: "iceberg", state: this.icebergConfigured ? "unknown" : "off" },
 		];
 	}
 
@@ -18936,8 +18854,8 @@ export interface SubstrateHealth {
 	/** Phase 76: the ledger event buffer and its dead-letter store. Present whether or not a ledger is configured. */
 	eventBuffer: EventBufferHealth;
 	planes: Record<PlaneName, PlaneHealth>;
-	/** Every data plane, always all of them and in {@link PlaneRosterName} order. Optional so pre-roster literals/mocks still satisfy this type; `health()` always sets it. */
-	planeRoster?: PlaneRosterEntry[];
+	/** Every data plane, always all of them and in {@link PlaneRosterName} order. */
+	planeRoster: PlaneRosterEntry[];
 	/** The Databend warehouse's cached part (ADR 0016): configured or not, the last probe's version and latency, and its breaker. Health never probes it; `ok` is null until a probe has answered. */
 	databend: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null };
 	/** The Anda nexus's cached part (v1.15 W2), mirroring the `databend` sibling entry: configured or not, the last probe's version and latency, the nexus lifecycle (FSM state), and a copy of the client snapshot's terminal operation-outcome counts — zero-filled when unconfigured, exactly as `AndaSnapshot` returns them. Health never probes it; `ok` is null until a probe has answered. */
