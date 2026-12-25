@@ -1305,7 +1305,8 @@ describe("append-mode enforcement", () => {
 		const { greptime } = ledger(false);
 		const substrate = new Substrate(loadConfig({ TEI_URL: "http://tei.test" }), { index: null, greptime: greptime as never });
 		let latencyMs: number | null = 10;
-		(substrate as unknown as { teiClient: unknown }).teiClient = { configured: true, snapshot: () => ({ model: null, observedModel: null, modelSource: "none", dim: null, lastLatencyMs: latencyMs }) };
+		let successes = 1;
+		(substrate as unknown as { teiClient: unknown }).teiClient = { configured: true, snapshot: () => ({ model: null, observedModel: null, modelSource: "none", dim: null, lastLatencyMs: latencyMs, successes }) };
 		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("tei").breaker;
 		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "tei");
 		expect(await row()).toMatchObject({ name: "tei", state: "up" });
@@ -1316,7 +1317,10 @@ describe("append-mode enforcement", () => {
 		// Breaker-only reset leaves the ever-set snapshot untouched: still down, not resurrected to up.
 		breaker?.onSuccess();
 		expect(await row()).toMatchObject({ name: "tei", state: "down" });
+		// A latency-only rewrite is not a genuine success: still down (only the successes counter signs, as for Anda).
 		latencyMs = 20;
+		expect(await row()).toMatchObject({ name: "tei", state: "down" });
+		successes = 2;
 		expect(await row()).toMatchObject({ name: "tei", state: "up" });
 	});
 
@@ -1335,6 +1339,25 @@ describe("append-mode enforcement", () => {
 		successes = 2;
 		breaker?.onSuccess();
 		expect(await row()).toMatchObject({ name: "tei", state: "up" });
+	});
+
+	test("healthz.planeRoster: a latency-only Databend rewrite does not resurrect the row; a successes increment does", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({ DATABEND_URL: "http://databend.test" }), { index: null, greptime: greptime as never });
+		let latencyMs: number | null = 10;
+		let successes = 1;
+		(substrate as unknown as { databendClient: unknown }).databendClient = { configured: true, snapshot: () => ({ version: "v1", database: "db", latencyMs, successes }) };
+		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("databend").breaker;
+		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "databend");
+		expect(await row()).toMatchObject({ name: "databend", state: "up" });
+		breaker?.onFailure("databend unreachable");
+		(substrate as unknown as { noteGatedError(name: "databend"): void }).noteGatedError("databend");
+		expect(await row()).toMatchObject({ name: "databend", state: "down" });
+		breaker?.onSuccess();
+		latencyMs = 99;
+		expect(await row()).toMatchObject({ name: "databend", state: "down" });
+		successes = 2;
+		expect(await row()).toMatchObject({ name: "databend", state: "up" });
 	});
 
 	test("healthz.planeRoster: a failed or degraded settled Anda operation does not resurrect the row; a genuine success does", async () => {

@@ -17882,13 +17882,16 @@ export class Substrate {
 	 * TEI writes `observedModel` (`/info`) and `lastLatencyMs` (any parsed 2xx), either of which a success may be the
 	 * only one to set (the pinned `model`/`dim` are config, not observations, so they never count); Databend writes
 	 * `latencyMs` on every successful query and `version` on a probe; Anda writes `version`/`lastLatencyMs` on health
-	 * and terminal operation counts on settled calls.
+	 * and terminal operation counts on settled calls. The signature signs only genuine-success evidence (the
+	 * `successes` counter for TEI/Databend; version plus success counters for Anda): a latency rewrite alone must
+	 * not move it, so it cannot resurrect a row after a breaker error the way Anda already guaranteed.
 	 */
 	private gatedSignature(name: AuxPlaneName): string | null {
 		switch (name) {
 			case "tei": {
 				const seen = this.teiClient.snapshot();
-				return seen.observedModel === null && seen.lastLatencyMs === null ? null : JSON.stringify(seen);
+				if (seen.observedModel === null && seen.lastLatencyMs === null && (seen.successes ?? 0) === 0) return null;
+				return JSON.stringify({ successes: seen.successes ?? 0 });
 			}
 			case "anda": {
 				const seen = this.andaClient.snapshot();
@@ -17899,7 +17902,8 @@ export class Substrate {
 			}
 			case "databend": {
 				const seen = this.databendClient.snapshot();
-				return seen.version === null && seen.latencyMs === null ? null : JSON.stringify(seen);
+				if (seen.version === null && seen.latencyMs === null && (seen.successes ?? 0) === 0) return null;
+				return JSON.stringify({ successes: seen.successes ?? 0 });
 			}
 		}
 	}
