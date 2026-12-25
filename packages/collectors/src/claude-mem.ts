@@ -162,30 +162,49 @@ async function mappedProjects(settings: Settings, deps: Deps): Promise<string[]>
 	return body["projects"].filter((name): name is string => typeof name === "string" && repoFor(name, settings.projects) !== null).sort();
 }
 
-/** Rows of one project's feed newer than `floor` and not yet handled, oldest first. */
-async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: string, floor: number, done: Record<string, number>): Promise<FeedRow[]> {
-	const rows: FeedRow[] = [];
+/** The items of one feed query, a page at a time, newest first. */
+async function* pages(settings: Settings, deps: Deps, feed: FeedName, filter: Record<string, string>): AsyncGenerator<unknown[]> {
 	let cursor = "";
 	const seenCursors = new Set<string>([cursor]);
 	for (;;) {
-		const query = new URLSearchParams({ project, limit: String(PAGE_SIZE), cursor });
+		const query = new URLSearchParams({ ...filter, limit: String(PAGE_SIZE), cursor });
 		const body = await workerJson(settings, deps, `${FEED_PATHS[feed]}?${query}`);
 		if (!isRecord(body) || !Array.isArray(body["items"])) throw new Error(`claude-mem worker's ${feed} feed is not the expected shape`);
-		let reachedFloor = false;
-		for (const item of body["items"]) {
-			const row = parseRow(feed, item);
-			if (row === null) continue;
-			if (row.at < floor) reachedFloor = true;
-			else if (done[String(row.id)] !== row.at) rows.push(row);
-		}
-		if (reachedFloor || body["hasMore"] !== true) break;
+		yield body["items"];
+		if (body["hasMore"] !== true) return;
 		const next = body["nextCursor"];
 		// hasMore without a usable cursor would silently skip the older rows still unfetched; a repeated one loops.
 		if (typeof next !== "string" || next === "" || seenCursors.has(next)) throw new Error(`claude-mem worker's ${feed} feed says hasMore without a usable nextCursor`);
 		seenCursors.add(next);
 		cursor = next;
 	}
+}
+
+/** Rows of one project's feed newer than `floor` and not yet handled, oldest first. */
+async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: string, floor: number, done: Record<string, number>): Promise<FeedRow[]> {
+	const rows: FeedRow[] = [];
+	for await (const items of pages(settings, deps, feed, { project })) {
+		let reachedFloor = false;
+		for (const item of items) {
+			const row = parseRow(feed, item);
+			if (row === null) continue;
+			if (row.at < floor) reachedFloor = true;
+			else if (done[String(row.id)] !== row.at) rows.push(row);
+		}
+		if (reachedFloor) break;
+	}
 	return rows.sort((a, b) => a.at - b.at || a.id - b.id);
+}
+
+/**
+ * Whether claude-mem holds a `sensitive` observation for the session, however long ago this collector handled it:
+ * a summary usually arrives passes after the observations it distils.
+ */
+async function sessionHasSensitive(settings: Settings, deps: Deps, project: string, sessionId: string): Promise<boolean> {
+	for await (const items of pages(settings, deps, "observations", { project, contentSessionId: sessionId })) {
+		if (items.some((item) => parseRow("observations", item)?.type === "sensitive")) return true;
+	}
+	return false;
 }
 
 type Verdict = { kind: "stored" | "quarantined" | "refused" } | { kind: "retry"; reason: string };
@@ -243,7 +262,8 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 		return report;
 	}
 	for (const project of projects) {
-		const sensitiveSessions = new Set<string>();
+		/** Sessions of this project already looked up, and whether their summaries are withheld. */
+		const sensitiveBySession = new Map<string, boolean>();
 		for (const feed of ["observations", "summaries"] as const) {
 			const key = `${feed}:${project}`;
 			try {
@@ -252,8 +272,13 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 				// rows it gained between two passes.
 				const floor = Math.max(state.since, held.high - OVERLAP_MS);
 				for (const row of await newRows(settings, deps, feed, project, floor, held.done)) {
-					if (row.type.toLowerCase() === "sensitive" && row.sessionId !== null) sensitiveSessions.add(row.sessionId);
-					const mapped = mapRow(row, settings.projects, feed === "summaries" ? sensitiveSessions : undefined);
+					const withheld = new Set<string>();
+					if (feed === "summaries" && row.sessionId !== null) {
+						const sensitive = sensitiveBySession.get(row.sessionId) ?? (await sessionHasSensitive(settings, deps, project, row.sessionId));
+						sensitiveBySession.set(row.sessionId, sensitive);
+						if (sensitive) withheld.add(row.sessionId);
+					}
+					const mapped = mapRow(row, settings.projects, withheld);
 					if (mapped.kind === "skip") {
 						skip(mapped.reason);
 					} else {

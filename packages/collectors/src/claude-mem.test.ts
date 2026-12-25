@@ -290,6 +290,8 @@ describe("a pass", () => {
 				if (target.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
 				expect(new Headers(init.headers).get("x-claude-mem-token")).toBe("w-token");
 				if (target.pathname === "/api/projects") return Response.json({ projects: ["substrate"] });
+				// The feed fails; the per-session lookup a summary needs still answers.
+				if (target.pathname.endsWith("observations") && target.searchParams.has("contentSessionId")) return Response.json({ items: [], hasMore: false, nextCursor: null });
 				if (target.pathname.endsWith("observations")) return Response.json({}, { status: 500 });
 				return Response.json({ items: [summary()], hasMore: false, nextCursor: null });
 			},
@@ -372,6 +374,34 @@ describe("a pass", () => {
 			expect(report.blocked.join(" ")).toContain("nextCursor");
 			expect(state.feeds["observations:substrate"]).toBeUndefined();
 		}
+	});
+
+	test("a summary is held, not sent, when its session cannot be checked for sensitive observations", async () => {
+		const deps: Deps = {
+			bearer: (surface) => `token-${surface}`,
+			fetch: async (url) => {
+				const target = new URL(url);
+				if (target.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+				if (target.pathname === "/api/projects") return Response.json({ projects: ["substrate"] });
+				if (target.pathname.endsWith("observations")) return Response.json({}, { status: 500 });
+				return Response.json({ items: [summary()], hasMore: false, nextCursor: null });
+			},
+		};
+		const state = fresh();
+		const report = await pass(settings, deps, state);
+		expect(report.stored).toBe(0);
+		expect(report.blocked).toHaveLength(2);
+		expect(state.feeds["summaries:substrate"]).toBeUndefined();
+	});
+
+	test("a summary is withheld when its session's sensitive observation was handled on an earlier pass", async () => {
+		const rows = { observations: [observation({ type: "sensitive", content_session_id: "sess-2" })], summaries: [] as Array<Record<string, unknown>> };
+		const { deps, posted } = world(rows);
+		const state = fresh();
+		expect((await pass(settings, deps, state)).skipped).toEqual({ "withheld-type": 1 });
+		rows.summaries.push(summary({ created_at_epoch: AT + 60_000 }));
+		expect((await pass(settings, deps, state)).skipped).toEqual({ "withheld-type": 1 });
+		expect(posted).toHaveLength(0);
 	});
 
 	test("a reused id at a new time is forwarded again; the same row at the same time is not", async () => {

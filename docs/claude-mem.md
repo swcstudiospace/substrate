@@ -22,7 +22,10 @@ No claude-mem code is copied or bundled here; the collector reads the JSON its w
 1. Install and configure claude-mem yourself by following its README. Its installer edits agent settings, and
    by its own documentation it sends usage analytics and updates itself unless you turn those off. The
    substrate neither installs nor manages it. `npx claude-mem status` prints the worker's port.
-2. Name the projects to forward. A claude-mem project is the folder name it shows; a worktree is
+2. Turn on claude-mem's local API token: set `CLAUDE_MEM_LOCAL_API_TOKEN` in its `settings.json` (off by
+   default, which lets anything on loopback read your history) and restart its worker. The collector will not run
+   without `SUBSTRATE_CLAUDE_MEM_TOKEN` set to the same value.
+3. Name the projects to forward. A claude-mem project is the folder name it shows; a worktree is
    `project/worktree` and follows its project unless it has its own entry. `-` excludes one.
 
    ```sh
@@ -31,10 +34,10 @@ No claude-mem code is copied or bundled here; the collector reads the JSON its w
    export SUBSTRATE_CLAUDE_MEM_PROJECTS='agent-substrate=owner/repo,agent-substrate/private=-'
    ```
 
-3. Give the collector a bearer for each surface whose sessions it forwards. It reads the per-surface token
+4. Give the collector a bearer for each surface whose sessions it forwards. It reads the per-surface token
    files like herdr does (`SUBSTRATE_TOKENS_DIR`). If `SUBSTRATE_TOKEN` is set, every write is attributed to
    that one token's surface instead.
-4. Look before writing, then run it:
+5. Look before writing, then run it:
 
    ```sh
    bun packages/collectors/src/claude-mem.ts --once --backfill --dry-run
@@ -58,6 +61,7 @@ If it is damaged the collector stops instead of starting over at now.
 | observation (any type but `sensitive`) | `fact` at `repo:<owner/repo>` |
 | session summary | `fact` at `repo:<owner/repo>` |
 | `sensitive` observation, user prompts, raw tool output, images | never read or never sent |
+| summary of a session that has a `sensitive` observation | withheld; one recorded after the summary was sent does not recall it |
 | a row that reads as an instruction to whoever recalls it | skipped, counted as `instruction-like` |
 | `platform_source` `claude` | written as `claude-code`; `codex`, `cursor`, `grok-build`, `grok-bot`, `hermes`, `muse`, `omp`, `opencode` and `pi` keep their names; any other source is skipped |
 
