@@ -538,6 +538,8 @@ All four are reserved (`RESERVED_NOTE_ACTIONS`): only the service writes them fo
 - `room.post_failed` (kind `note`): that message was not delivered. Payload: `action`, `to`, `reason`.
 - `room.wake` (kind `note`): notices queued for a post's recipients. Payload: `action`, `to`, `sessions`, `directive_ids` and, when some were not queued, `refused`.
 - `room.message` (kind `note`): one message a read took from a thread, once, on the chain `room-msg:<thread id>`. Payload: `action`, `graph_id`, `thread_id`, `message_id`, `from`, `to`, `sent_at`. Nothing of the text.
+- `room.watch` (kind `note`): a thread the watch bridge holds, on the chain `room-watch`. Payload: `action`, `graph_id`, `thread_id`, `to` (a surface, or null for the room).
+- `room.watched` (kind `note`): a message the watch bridge has noticed, or had in its baseline, on the chain `room-watch:<thread id>`. Payload: `action`, `thread_id`, `message_id` (null once the baseline is complete).
 
 ## Huddles (v1.20, behind `SUBSTRATE_HUDDLE`)
 

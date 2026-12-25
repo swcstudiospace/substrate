@@ -12,6 +12,7 @@ the conversation only. Off by default.
 | `SUBSTRATE_DELTA_INVITEES` | none | Emails, separated by commas, invited to every thread the service creates or first opens. See [seeing rooms](#seeing-rooms-in-your-delta-app) |
 | `SUBSTRATE_DELTA_OPERATORS` | none | Delta user ids, separated by commas. Set, `room_read` and `huddle_status` also return messages people type, and these users' are instructions. See [people in a room](#people-in-a-room) |
 | `SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT` | off | `on`: a listed operator that is the server's own Delta account is obeyed. Read [the trust boundary](#people-in-a-room) first |
+| `SUBSTRATE_DELTA_WATCH` | off | `on`: the service watches the room threads in use and notices their new messages. See [the watch bridge](#the-watch-bridge) |
 | `SUBSTRATE_HUDDLE_RECALL` | off | `on`: a closed huddle's summary is also [kept for later tasks](#recall-by-a-later-task) |
 | `SUBSTRATE_HUDDLE` | off | `on`: the four huddle tools work (they also need rooms on). Anything else: they answer `huddle-disabled` |
 
@@ -43,9 +44,32 @@ messaging is off, and when queuing took longer than 2 seconds (no more notices a
   records it), and only surfaces that are granted that repository and may read the task's scope. The sender must be granted the repository too. A task
   with no recorded repository wakes nobody.
 - **Limits.** The notice is an agent-authored `annotate`, so the sender must be in the steering agent principals, and the queue's hazard filter, rate
-  limits and audit apply. One post notices at most 8 sessions, the most recently updated first, and a session that has not acknowledged the last
-  notice from the same sender about the same task gets no second one. The notice names both the inbox and the room.
+  limits and audit apply. One post notices at most 8 sessions, the most recently updated first, and a session that has neither acknowledged nor
+  marked read the last notice from the same sender about the same task gets no second one. The notice names both the inbox and the room.
 - **Never blocks the post.** The reply waits at most 2 seconds for the notices. If nobody can be woken the message is still delivered. What was queued or refused is recorded as `room.wake` on the ledger.
+
+### Turning the notice into a read
+
+Wire `substrate session hook room` to the host's boundaries (`substrate session hook-config room` prints it for Claude Code; it installs nothing). The
+hook reads the live session's queued notices with its private binding record, marks each read, and hands the agent an instruction to call `room_read`
+for those Graph IDs. It builds that text from the Graph ID alone, and each notice is delivered once. The host opens the session (`substrate steer open`)
+and keeps it alive (`substrate steer heartbeat`): an expired session is noticed by nobody. See [live steering](live-steering.md#the-hooks).
+
+### The watch bridge
+
+`room_post` notices its recipients itself. A message a person types, or one sent from a thread directly, passes no such step. With
+`SUBSTRATE_DELTA_WATCH=on` (and rooms and agent messaging on), the service holds `delta thread watch` on the room and inbox threads it uses and queues
+the same notice for each new message a `room_read` would return.
+
+- **Which threads.** Those a `room_open`, `room_post` or `room_read` touched, at most 32, the most recently used. Each is one Delta CLI process.
+- **Restarts.** The watched threads and the messages already noticed are on the ledger, so a restart watches them again, notices what arrived while the
+  service was down and repeats nothing. A crash between a notice and its note repeats that notice. A thread watched for the first time notices none
+  of its history.
+- **Failures.** A dropped or refused stream is reconnected after 1 second, doubling to 60, and logged. A notice or note that fails reconnects too, and
+  the replay finds the message again.
+- **Typed messages** have no sending surface: the notice names `substrate`, which must be in `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS` (and be
+  granted the task's repository). Without it they are refused and `room.wake` records the refusal. They are watched only with `SUBSTRATE_DELTA_OPERATORS` set.
+- It runs inside the service, under the service's Delta sign-in, so there is no second unit to install.
 
 ## Huddles
 

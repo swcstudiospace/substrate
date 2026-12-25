@@ -36,6 +36,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_DELTA_INVITEES` | string | none | email addresses separated by commas | nobody is invited to room threads. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | yes |
 | `SUBSTRATE_DELTA_OPERATORS` | string | none | Delta user ids (`user_…`) separated by commas; emails match nothing | messages people type in the Delta app are not read. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | yes |
 | `SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT` | toggle | off | on \| off | off: a listed operator that is the server's own Delta account gives no instruction, and nobody does while that account cannot be read. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | yes |
+| `SUBSTRATE_DELTA_WATCH` | toggle | off | on \| off | off: no thread is watched; only room_post queues a room notice. See `docs/delta-rooms.md` | mcp-server/delta-rooms.ts | yes |
 | `SUBSTRATE_HUDDLE` | toggle | off | on \| off | off: the huddle tools answer huddle-disabled. See `docs/delta-rooms.md` | mcp-server/huddle.ts | no |
 | `SUBSTRATE_HUDDLE_RECALL` | toggle | off | on \| off | off: a huddle summary is kept at the task's graph scope only. See `docs/delta-rooms.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_GUEST_TENANTS` | string | none | tenant:guest-NN,guest-NN entries separated by ; (anything else refuses the boot) | every guest surface is refused everything. See `docs/guest-tenants.md` | mcp-server/guest-tenants.ts | yes |
