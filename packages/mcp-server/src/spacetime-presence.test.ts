@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -24,6 +24,7 @@ function fakePorts() {
 	const spacetimeCalls: string[] = [];
 	const events: Array<{ subject: string; dedupeKey: string }> = [];
 	let failRegister = false;
+	let failEvents = false;
 	let rows: Array<{ session_id: string; state: string }> = [];
 	const spacetime: SpacetimePort = {
 		async register(id) {
@@ -42,7 +43,7 @@ function fakePorts() {
 	const eventPort: EventPort = {
 		async publish(subject, _payload, dedupeKey) {
 			events.push({ subject, dedupeKey });
-			return { stream: "CONTINUUM_MACHINES", seq: events.length };
+			return failEvents ? null : { stream: "CONTINUUM_MACHINES", seq: events.length };
 		},
 	};
 	return {
@@ -52,6 +53,9 @@ function fakePorts() {
 		events,
 		setFailRegister: (v: boolean) => {
 			failRegister = v;
+		},
+		setFailEvents: (v: boolean) => {
+			failEvents = v;
 		},
 		seedRows: (r: Array<{ session_id: string; state: string }>) => {
 			rows = r;
@@ -227,5 +231,74 @@ describe("PresenceMirror", () => {
 		const resyncs = fakes.events.filter((e) => e.subject === "continuum.presence.mirror.resync");
 		expect(resyncs).toHaveLength(2);
 		expect(resyncs[0]?.dedupeKey).toBe(resyncs[1]?.dedupeKey);
+	});
+
+	test("null PUBACK on OPEN and CLOSE fails the cycle and retries under the same dedupe key", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		fakes.setFailEvents(true);
+		const failedOpen = await mirror.cycle([SESSION_A]);
+		expect(failedOpen.mirrorOk).toBe(false);
+		fakes.setFailEvents(false);
+		const recovered = await mirror.cycle([SESSION_A]);
+		expect(recovered.mirrorOk).toBe(true);
+		await mirror.cycle([SESSION_A]);
+		await mirror.cycle([]);
+		fakes.setFailEvents(true);
+		const failedClose = await mirror.cycle([]);
+		expect(failedClose.mirrorOk).toBe(false);
+		fakes.setFailEvents(false);
+		const retriedClose = await mirror.cycle([]);
+		expect(retriedClose.mirrorOk).toBe(true);
+		const opens = fakes.events.filter((e) => e.subject === "continuum.presence.session.open");
+		expect(opens).toHaveLength(2);
+		expect(opens[0]?.dedupeKey).toBe(opens[1]?.dedupeKey);
+		const closes = fakes.events.filter((e) => e.subject === "continuum.presence.session.close");
+		expect(closes).toHaveLength(2);
+		expect(closes[0]?.dedupeKey).toBe(closes[1]?.dedupeKey);
+	});
+
+	test("reopen after close gets a fresh OPEN dedupe key", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		await mirror.cycle([SESSION_A]);
+		await mirror.cycle([SESSION_A]);
+		await mirror.cycle([]);
+		await mirror.cycle([]);
+		await mirror.cycle([SESSION_A]);
+		const opens = fakes.events.filter((e) => e.subject === "continuum.presence.session.open");
+		expect(opens).toHaveLength(2);
+		expect(opens[1]?.dedupeKey).not.toBe(opens[0]?.dedupeKey);
+	});
+
+	test("unsafe session_id from DB rows never traverses the state dir or reflects planted stamps", async () => {
+		const outer = mkdtempSync(join(tmpdir(), "presence-outer-"));
+		const dir = join(outer, "state");
+		mkdirSync(dir);
+		writeFileSync(
+			join(outer, "outside-evil.json"),
+			JSON.stringify({ session_id: "outside-evil", principal: "omp", surface: "omp", first_seen: "PLANTED", last_seen: "PLANTED", source: "/x" }),
+		);
+		const fakes = fakePorts();
+		fakes.seedRows([{ session_id: "../outside-evil", state: "open" }]);
+		const mirror = makeMirror(dir, fakes);
+		await mirror.cycle([]);
+		const close = fakes.events.find((e) => e.subject === "continuum.presence.session.close");
+		expect(close?.dedupeKey).not.toContain("PLANTED");
+		expect(fakes.spacetimeCalls).toContain("close:../outside-evil");
+		// Write path: an unsafe live id fails closed into the outage path.
+		const unsafe = await mirror.cycle([{ ...SESSION_A, session_id: "../outside-evil" }]);
+		expect(unsafe.mirrorOk).toBe(false);
+	});
+
+	test("file records and mirror state are written 0o600", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		await mirror.cycle([SESSION_A]);
+		expect(statSync(join(dir, `${SESSION_A.session_id}.json`)).mode & 0o777).toBe(0o600);
+		expect(statSync(join(dir, "_mirror.json")).mode & 0o777).toBe(0o600);
 	});
 });

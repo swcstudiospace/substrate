@@ -40,7 +40,7 @@
  * record; the daemon entry (`spacetime-presence-run.ts`) wires the
  * real CLI/NATS ports.
  */
-import { existsSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 export interface LiveSession {
@@ -81,6 +81,13 @@ export const SUBJECT_OPEN = "continuum.presence.session.open";
 export const SUBJECT_CLOSE = "continuum.presence.session.close";
 export const SUBJECT_FALLBACK = "continuum.presence.mirror.fallback";
 export const SUBJECT_RESYNC = "continuum.presence.mirror.resync";
+
+/** Filename-safe session id: the same shape `sessionIdFromFileName` extracts. */
+export const SAFE_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9-]{7,}$/;
+
+export function isSafeSessionId(session_id: string): boolean {
+	return SAFE_SESSION_ID_RE.test(session_id);
+}
 
 /** Session id from an omp session file name: `<timestamp>_<id>.jsonl`. */
 export function sessionIdFromFileName(name: string): string | null {
@@ -167,6 +174,9 @@ export function parseSessionRows(output: string): Array<{ session_id: string; st
 }
 
 export function readFileRecord(stateDir: string, session_id: string): FileRecord | null {
+	// session_id may come from SpacetimeDB rows (untrusted): never join the
+	// state dir with an id that could traverse out of it.
+	if (!isSafeSessionId(session_id)) return null;
 	const path = join(stateDir, `${session_id}.json`);
 	if (!existsSync(path)) return null;
 	try {
@@ -177,9 +187,13 @@ export function readFileRecord(stateDir: string, session_id: string): FileRecord
 }
 
 export function writeFileRecord(stateDir: string, record: FileRecord): void {
+	if (!isSafeSessionId(record.session_id)) throw new Error("unsafe session_id in file record write");
 	const path = join(stateDir, `${record.session_id}.json`);
 	const tmp = `${path}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+	// Records hold absolute home/repo source paths: keep them private
+	// regardless of umask or a pre-existing tmp file's mode.
+	writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+	chmodSync(tmp, 0o600);
 	renameSync(tmp, path);
 }
 
@@ -241,7 +255,8 @@ export class PresenceMirror {
 	private saveState(): void {
 		const path = join(this.stateDir, MIRROR_STATE_FILE);
 		const tmp = `${path}.tmp`;
-		writeFileSync(tmp, `${JSON.stringify(this.state, null, 2)}\n`);
+		writeFileSync(tmp, `${JSON.stringify(this.state, null, 2)}\n`, { mode: 0o600 });
+		chmodSync(tmp, 0o600);
 		renameSync(tmp, path);
 	}
 
@@ -257,7 +272,23 @@ export class PresenceMirror {
 			},
 			dedupeKey,
 		);
-		if (ack === null) this.ports.log(`event publish not acked: ${subject} (${dedupeKey})`);
+		// PUBACK-required: a null ack is a failed cycle, not a log line.
+		// Callers emit before advancing mirror state, so the throw routes
+		// to the outage path with the transition unadvanced and the retry
+		// re-emits under the same dedupe key.
+		if (ack === null) throw new Error(`event publish not acked: ${subject} (${dedupeKey})`);
+	}
+
+	/**
+	 * Reset `first_seen` on close so the next open of the same session
+	 * file gets a fresh per-episode OPEN dedupe key (the OPEN key is
+	 * derived from `first_seen`, which is otherwise never reset and
+	 * would make a legitimate reopen dedupe-collide with the first open).
+	 */
+	private resetFirstSeenOnClose(session_id: string, stamp: string): void {
+		const record = readFileRecord(this.stateDir, session_id);
+		if (!record) return;
+		writeFileRecord(this.stateDir, { ...record, first_seen: stamp });
 	}
 
 	/** Stable per-episode stamp for a close dedupe key: survives a crash-before-save retry. */
@@ -302,15 +333,21 @@ export class PresenceMirror {
 				const rows = await this.ports.spacetime.listSessions();
 				for (const row of rows) {
 					if (row.state === "open" && !liveIds.has(row.session_id)) {
+						// Emit before closing/deleting state: a failed publish
+						// leaves the row open and `known` intact for retry.
+						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${this.closeStamp(row.session_id, this.state.known[row.session_id]?.lastSeen, nowIso)}`, { resync: true });
 						await this.ports.spacetime.close(row.session_id);
 						closed++;
-						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${this.closeStamp(row.session_id, this.state.known[row.session_id]?.lastSeen, nowIso)}`, { resync: true });
+						this.resetFirstSeenOnClose(row.session_id, nowIso);
 						delete this.state.known[row.session_id];
 					}
 				}
 				// Known sessions that vanished during the outage close too.
 				for (const id of Object.keys(this.state.known)) {
-					if (!liveIds.has(id)) delete this.state.known[id];
+					if (!liveIds.has(id)) {
+						this.resetFirstSeenOnClose(id, nowIso);
+						delete this.state.known[id];
+					}
 				}
 				const episode = this.state.episodeStartedAt ?? nowIso;
 				// Emit before clearing the episode, and only clear it once the
@@ -335,11 +372,13 @@ export class PresenceMirror {
 				const isNew = !this.state.known[session.session_id]?.open;
 				await this.ports.spacetime.register(session.session_id, session.principal, session.surface);
 				registered++;
-				this.state.known[session.session_id] = { misses: 0, open: true, lastSeen: nowIso };
+				// Emit before marking open: a null PUBACK throws here with
+				// `known` unadvanced, so the resync retry re-emits OPEN.
 				if (isNew) {
 					const record = readFileRecord(this.stateDir, session.session_id);
 					await this.emit(SUBJECT_OPEN, session.session_id, `presence-open:${session.session_id}:${record?.first_seen ?? nowIso}`);
 				}
+				this.state.known[session.session_id] = { misses: 0, open: true, lastSeen: nowIso };
 			}
 			// Startup reconcile (fresh/lost mirror state): close open DB rows that
 			// are neither live nor known — the absent loop below only iterates
@@ -349,9 +388,10 @@ export class PresenceMirror {
 				const rows = await this.ports.spacetime.listSessions();
 				for (const row of rows) {
 					if (row.state === "open" && !liveIds.has(row.session_id) && !this.state.known[row.session_id]) {
+						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${this.closeStamp(row.session_id, undefined, nowIso)}`, { resync: true });
 						await this.ports.spacetime.close(row.session_id);
 						closed++;
-						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${this.closeStamp(row.session_id, undefined, nowIso)}`, { resync: true });
+						this.resetFirstSeenOnClose(row.session_id, nowIso);
 					}
 				}
 				this.state.bootstrapped = true;
@@ -367,10 +407,12 @@ export class PresenceMirror {
 				}
 				entry.misses++;
 				if (entry.misses >= this.closeAfterMisses && entry.open) {
+					// Emit before closing/deleting: a null PUBACK throws with
+					// the entry still open, so the retry re-emits CLOSE.
+					await this.emit(SUBJECT_CLOSE, id, `presence-close:${id}:${this.closeStamp(id, entry.lastSeen, nowIso)}`);
 					await this.ports.spacetime.close(id);
 					closed++;
-					entry.open = false;
-					await this.emit(SUBJECT_CLOSE, id, `presence-close:${id}:${this.closeStamp(id, entry.lastSeen, nowIso)}`);
+					this.resetFirstSeenOnClose(id, nowIso);
 					delete this.state.known[id];
 				}
 			}

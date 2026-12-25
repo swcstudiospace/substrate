@@ -27,7 +27,7 @@
  *   PRESENCE_EVENTS=0         disable event emission
  */
 import { execFile } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { publishJetStream, resolveEndpoint } from "./spacetime-presence-events.ts";
@@ -73,7 +73,11 @@ async function main(): Promise<void> {
 	const env = process.env;
 	const stateDir = env.PRESENCE_STATE_DIR ?? "/var/lib/substrate-presence";
 	try {
-		mkdirSync(stateDir, { recursive: true });
+		// Records hold absolute home/repo paths: create/harden the dir
+		// private (0700, matching the unit) regardless of umask or a
+		// pre-existing wider mode.
+		mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+		chmodSync(stateDir, 0o700);
 	} catch (cause) {
 		// Fallback-first: log and enter the cycle loop; per-cycle writes
 		// will keep failing into the outage path until the dir is usable.
