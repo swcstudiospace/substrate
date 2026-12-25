@@ -70,6 +70,7 @@ import {
 	unmappedBearer,
 	type SubstrateConfig,
 } from "./config.ts";
+import { startedFabricViewCache, resolveFabricAuth } from "./fabric-auth.ts";
 import { Admission, admitBatch, budgetBody, budgetRefusal, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSlots, routeClass, type AdmissionVerdict } from "./admission.ts";
 import type { SteeringAcknowledgeReply } from "./planning/steering-delivery.ts";
 import { LeaseExpirySweeper, loadLeaseReapSettings } from "./lease-sweeper.ts";
@@ -956,7 +957,75 @@ export function createHttpServer(
 			return;
 		}
 		const authorization = effectiveAuthorization(config.superset, req.method, url.pathname, req.headers.authorization);
-		const surface: Surface | null = surfaceForToken(config, authorization);
+		const legacySurface: Surface | null = surfaceForToken(config, authorization);
+		const legacyOperator = isOperator(config, authorization);
+		// The Identity Fabric branch (fabric-auth.ts, W2-DESIGN §8): a second
+		// credential system resolved beside the legacy one, per-surface by
+		// SUBSTRATE_FABRIC_MODE_<SURFACE>. With every mode off — the shipped
+		// state — this returns the legacy outcome untouched, and no fabric
+		// state is consulted at all.
+		// F-3: known REST operations are checked against the credential;
+		// MCP tool operations are gated downstream via McpCaller.fabric.
+		const fabricPath = normalizeRoute(url.pathname) !== "other" ? normalizeRoute(url.pathname) : url.pathname.replace(/\/+$/, "");
+		// F-2: map REST routes to the operation a fabric credential must
+		// grant; an unmapped non-/mcp route gets a sentinel no credential
+		// grants, so dual/enforce refuse it. /mcp is gated per-tool in
+		// mcp.ts; global probe routes carry no agent action.
+		const REST_FABRIC_OPS: Record<string, string> = {
+			"/brief": "memory_brief", "/events": "events_emit", "/events/stream": "events_stream_read", "/events/query": "events_query",
+			"/memory": "memory_write", "/memory/recall": "memory_recall", "/handoff": "coord_handoff", "/handoffs": "coord_handoff_list",
+			"/drift": "coord_drift_scan", "/verify": "memory_verify", "/evidence": "evidence", "/docs/search": "docs_search",
+			"/docs/ingest": "docs_ingest", "/docs/feedback": "docs_feedback", "/docs/lightrag/query": "docs_lightrag_query",
+			"/corpus/ingest": "corpus_ingest", "/corpus/reflect": "corpus_ingest",
+			"/corpus/status": "corpus_status", "/corpus/plan": "corpus_status", "/corpus/neardup": "corpus_status", "/corpus/gaps": "corpus_status", "/corpus/root": "corpus_status", "/corpus/proof": "corpus_status", "/corpus/anchor": "corpus_status",
+			"/skills/propose": "skills_propose", "/skills/approve": "skills_approve", "/skills": "skills_list",
+			"/session/context": "session_context", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
+			"/cross-repo/fanout": "cross_repo_fanout", "/cross-repo/status": "cross_repo_status", "/cross-repo/compensate": "cross_repo_compensate",
+			"/repo-scope/status": "repo_scope_status", "/insights": "insight_list",
+		};
+		const fabricExempt = fabricPath === "/mcp" || fabricPath === "/healthz" || fabricPath === "/livez" || fabricPath === "/metrics" || fabricPath === "/slo" || fabricPath === "/slo/history" || fabricPath === "/.well-known/agent-card.json";
+		const fabricOperation = fabricExempt ? undefined
+			: fabricPath.startsWith("/insights/") ? "insight_run"
+			: REST_FABRIC_OPS[fabricPath] ?? `rest:${fabricPath}`;
+		const fabric = resolveFabricAuth({
+			config: config.fabric,
+			authorization,
+			legacySurface,
+			legacyIsOperator: legacyOperator,
+			view: startedFabricViewCache(config.fabric)?.current() ?? null,
+			nowUnix: Math.floor(Date.now() / 1000),
+			...(fabricOperation !== undefined ? { operation: fabricOperation } : {}),
+		});
+		if (fabric.audit) {
+			const audit = fabric.audit;
+			// F-6: shadow is legacy-decides, so its audit is fail-open even
+			// on a fabric denial; only dual/enforce admissions fail closed.
+			// Await fail-closed appends to completion (no race, so no late
+			// append after a 503); shadow appends are fire-and-forget.
+			const auditMode: "fail-open" | "fail-closed" = audit.mode === "shadow" || audit.mode === "off" ? "fail-open" : "fail-closed";
+			const appendFabricAudit = () => observability.audit.append({
+				surface: audit.surface ?? legacySurface ?? "unknown",
+				tool: "fabric_present",
+				decision: audit.decision,
+				mode: auditMode,
+				reason: audit.reason,
+				actor: audit.principalId,
+				args: { principal_id: audit.principalId, credential_id: audit.credentialId, fabric_mode: audit.mode },
+			});
+			if (auditMode === "fail-open" && !fabric.refuse) {
+				void appendFabricAudit().catch(() => {});
+			} else {
+				try { await appendFabricAudit(); } catch {
+					sendJson(res, 503, { error: "fabric audit unavailable" });
+					return;
+				}
+			}
+		}
+		if (fabric.refuse) {
+			sendJson(res, 401, { error: fabric.refuse.reason });
+			return;
+		}
+		const surface: Surface | null = fabric.surface;
 		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route. It passes the public
 		// edge on purpose: the twin is another host and Superset can sign in only from the URL. A holder of that secret can publish a
 		// numbers-only alert event and nothing more; docs/runbooks/cloud-accounts.md says where to narrow who can reach the route.
@@ -967,9 +1036,10 @@ export function createHttpServer(
 		// from this and never from an argument.
 		const caller: McpCaller = {
 			surface,
-			isOperator: isOperator(config, authorization),
+			isOperator: fabric.isOperator,
+			...(fabric.attribution ? { fabric: fabric.attribution } : {}),
 			// Only while the bridge is on. A bare local run keeps the MCP defaults.
-			...(anonymousBridge(config) ? { tokenedSurfaces: tokenedSurfaces(config) } : {}),
+			...(anonymousBridge(config) ? { tokenedSurfaces: new Set([...tokenedSurfaces(config), ...(surface !== null ? [surface] : [])]) } : {}),
 		};
 		const route = normalizeRoute(url.pathname);
 

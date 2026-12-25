@@ -1196,6 +1196,10 @@ describe("append-mode enforcement", () => {
 				hindsight: { ok: null, breaker: closed("hindsight"), lastErrorAt: null },
 				lightrag: { ok: null, breaker: closed("lightrag"), lastErrorAt: null },
 			},
+			planeRoster: [
+				{ name: "greptime", state: "up", breaker: "closed" },
+				...(["index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "qdrant", "redpanda", "clickhouse", "superset", "iceberg"] as const).map((name) => ({ name, state: "off" as const })),
+			],
 			databend: { configured: false, ok: null, breaker: closed("databend"), lastErrorAt: null, version: null, latencyMs: null },
 			anda: { configured: false, ok: null, breaker: closed("anda"), lastErrorAt: null, version: null, latencyMs: null, lifecycle: "unconfigured", operations: { success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 } },
 			capacity: { index: null, ledger: null },
@@ -1205,6 +1209,26 @@ describe("append-mode enforcement", () => {
 			// Phase 100 (F1): no planning checkouts and no completed pass reads unknown.
 			stateFreshness: { lagSeconds: null, stale: false, reason: expect.stringContaining("unknown") },
 		});
+	});
+
+	test("healthz.planeRoster lists all 14 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
+		const { greptime } = ledger(false);
+		const lightragFetch = async (): Promise<Response> => {
+			throw new Error("connect ECONNREFUSED lightrag.test");
+		};
+		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never, lightragFetch });
+		const { planeRoster } = await substrate.health();
+		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "qdrant", "redpanda", "clickhouse", "superset", "iceberg"]);
+		expect(planeRoster.find((row) => row.name === "qdrant")).toEqual({ name: "qdrant", state: "off" });
+		expect(planeRoster.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "down", breaker: "open" });
+	});
+
+	test("healthz.planeRoster: a shadow NATS plane whose dial failed reads down", async () => {
+		const { greptime } = ledger(false);
+		// Nothing listens on port 1, so the dial is refused.
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:1" }), { index: null, greptime: greptime as never });
+		await substrate.startFabricDataplane("nats://127.0.0.1:1");
+		expect((await substrate.health()).planeRoster.find((row) => row.name === "nats")).toEqual({ name: "nats", state: "down" });
 	});
 
 	test("healthz anda operations is a copy of the client snapshot counts, zero-filled while unconfigured", async () => {

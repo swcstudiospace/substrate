@@ -34,6 +34,7 @@ import {
 	type RecallPrefetchResult,
 	type ServedTokenTool,
 	AUX_PLANES,
+	type AuxPlaneName,
 	type BreakerState,
 	type ConsistencySloResult,
 	type PlaneCallSample,
@@ -335,7 +336,7 @@ import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSigne
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
-import { PlaneBreaker } from "./planes/plane-kit.ts";
+import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
 import type { TimerApi } from "./metrics-history.ts";
 import { TimescaleLedger } from "./timescale-ledger.ts";
 // phase-115m:end
@@ -2330,6 +2331,10 @@ export class Substrate {
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
+	/** True once `startFabricDataplane` dialled NATS and got no connection: the roster's "down" as against "never tried". */
+	private natsUnreachable = false;
+	/** `SUBSTRATE_ICEBERG` is not off. The server never opens the catalog, so this is all it knows about that plane. */
+	private readonly icebergConfigured = parsePlaneMode("SUBSTRATE_ICEBERG", process.env.SUBSTRATE_ICEBERG) !== "off";
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
 	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
 	private subjectRegistry: SubjectRegistryCache | null = null;
@@ -8880,6 +8885,7 @@ export class Substrate {
 		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
+		this.natsUnreachable = plane === null;
 		await plane?.probe();
 		if (this.config.fabricDataplane.fabricConsumer && plane !== null) {
 			this.envelopeConsumer = new EnvelopeConsumer({ plane, registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
@@ -17838,6 +17844,7 @@ export class Substrate {
 			eventBus: this.eventBusHealth(),
 			eventBuffer: this.eventBufferHealth(),
 			planes,
+			planeRoster: this.planeRoster(ok),
 			databend: {
 				configured: this.config.databend !== null,
 				ok: this.config.databend === null ? null : databendSeen.version !== null,
@@ -17863,6 +17870,52 @@ export class Substrate {
 			// Phase 100 (F1): the STATE freshness SLI. Fail-open local stats only; never the status code.
 			stateFreshness: await this.stateFreshness(),
 		};
+	}
+
+	/**
+	 * `/healthz.planeRoster`: every data plane, from what the process already holds (never a probe or a call of its own).
+	 * `/healthz` is unauthenticated, so a row carries the name, the state and the breaker state's name, nothing else.
+	 */
+	private planeRoster(ok: Record<PlaneName, boolean | null>): PlaneRosterEntry[] {
+		const configured = this.planesConfigured();
+		const reported = (name: PlaneName): PlaneRosterEntry => {
+			if (!configured[name]) return { name, state: "off" };
+			const breaker = this.planes.gate(name).breaker?.state();
+			const state = breaker === "open" || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
+			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
+		};
+		// The planes `/healthz` never probes: a failure since the last success is on the breaker, a success on the client's snapshot.
+		const gated = (name: AuxPlaneName, isConfigured: boolean, succeeded: boolean): PlaneRosterEntry => {
+			if (!isConfigured) return { name, state: "off" };
+			const breaker = this.planes.gate(name).breaker?.snapshot();
+			const state = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0) ? "down" : succeeded ? "up" : "unknown";
+			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };
+		};
+		// The planes with their own breaker. No snapshot means never started: off by configuration, or nothing observed yet.
+		const own = (name: PlaneRosterName, snapshot: Pick<PlaneSnapshot, "breaker" | "lastCall"> | null | undefined, isConfigured: boolean): PlaneRosterEntry => {
+			if (!snapshot) return { name, state: isConfigured ? "unknown" : "off" };
+			const { breaker, lastCall } = snapshot;
+			const state = breaker === "open" || lastCall === "failed" ? "down" : lastCall === "ok" ? "up" : "unknown";
+			return { name, state, breaker };
+		};
+		const anda = this.andaClient.snapshot();
+		const { extraPlanes } = this.config;
+		return [
+			reported("greptime"),
+			reported("index"),
+			reported("cache"),
+			reported("hindsight"),
+			reported("lightrag"),
+			gated("tei", this.teiClient.configured, this.teiClient.snapshot().lastLatencyMs !== null),
+			gated("anda", this.andaClient.configured, anda.version !== null || (anda.operations.success ?? 0) + (anda.operations.empty ?? 0) > 0),
+			gated("databend", this.databendClient.configured, this.databendClient.snapshot().version !== null),
+			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
+			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
+			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
+			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
+			own("superset", this.superset?.snapshot(), this.superset !== null),
+			{ name: "iceberg", state: this.icebergConfigured ? "unknown" : "off" },
+		];
 	}
 
 	/**
@@ -18801,6 +18854,8 @@ export interface SubstrateHealth {
 	/** Phase 76: the ledger event buffer and its dead-letter store. Present whether or not a ledger is configured. */
 	eventBuffer: EventBufferHealth;
 	planes: Record<PlaneName, PlaneHealth>;
+	/** Every data plane, always all of them and in {@link PlaneRosterName} order. */
+	planeRoster: PlaneRosterEntry[];
 	/** The Databend warehouse's cached part (ADR 0016): configured or not, the last probe's version and latency, and its breaker. Health never probes it; `ok` is null until a probe has answered. */
 	databend: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null };
 	/** The Anda nexus's cached part (v1.15 W2), mirroring the `databend` sibling entry: configured or not, the last probe's version and latency, the nexus lifecycle (FSM state), and a copy of the client snapshot's terminal operation-outcome counts — zero-filled when unconfigured, exactly as `AndaSnapshot` returns them. Health never probes it; `ok` is null until a probe has answered. */
@@ -18812,6 +18867,19 @@ export interface SubstrateHealth {
 	reconcile: ReconcileHealth;
 	/** Phase 100 (F1): the STATE freshness SLI gauge; `lagSeconds` null while unknown. Never the status code. */
 	stateFreshness: StateFreshnessReading;
+}
+
+export type PlaneRosterName = PlaneName | AuxPlaneName | "nats" | "qdrant" | "redpanda" | "clickhouse" | "superset" | "iceberg";
+
+/**
+ * One `/healthz.planeRoster` row. `off`: not configured or disabled. `unknown`: configured, nothing observed yet. `down`:
+ * breaker open or the last observation failed. `up`: the last observation succeeded.
+ */
+export interface PlaneRosterEntry {
+	name: PlaneRosterName;
+	state: "up" | "down" | "off" | "unknown";
+	/** The breaker state's name; absent for a plane that is off, was never started, or has no breaker. */
+	breaker?: BreakerState;
 }
 
 /** `/healthz.eventBus` (phase 50): the bus's counters since boot; `{ enabled: false }` while `SUBSTRATE_EVENT_BUS` is off. */

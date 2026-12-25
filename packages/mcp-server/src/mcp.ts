@@ -637,14 +637,23 @@ export interface McpCaller {
 	 * rather than signed as `claude-code`.
 	 */
 	tokenedSurfaces?: ReadonlySet<Surface>;
+	/**
+	 * Set when the caller authenticated with an Identity Fabric
+	 * credential (fabric-auth.ts, mode dual/enforce): the fabric
+	 * principal, the credential's id, and the operations the
+	 * credential grants. The surface and operator authority are
+	 * already folded into the fields above; this is the attribution
+	 * record handlers and audits cite. Never the credential itself.
+	 */
+	fabric?: { principalId: string; credentialId: string; operations: readonly string[] };
 }
 
 export function createMcpServer(substrate: Substrate, caller: McpCaller | Surface | null, context?: { preparedLiveDispatch?: PreparedLiveDispatch | undefined }): McpServer {
 	// A bare surface is still accepted so existing callers and tests keep working;
 	// it means "authenticated as this surface, not an operator".
-	const { surface: callerSurface, isOperator: claimsOperator, tokenedSurfaces: bridgeSurfaces } =
+	const { surface: callerSurface, isOperator: claimsOperator, tokenedSurfaces: bridgeSurfaces, fabric: fabricAttribution } =
 		caller === null || typeof caller === "string"
-			? { surface: caller, isOperator: false, tokenedSurfaces: undefined }
+			? { surface: caller, isOperator: false, tokenedSurfaces: undefined, fabric: undefined }
 			: caller;
 	const isOperator = claimsOperator && !isGuestSurface(callerSurface);
 
@@ -662,7 +671,40 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		return null;
 	}
 	const server = new McpServer({ name: "substrate", version: "0.1.0" });
-	const liveCaller = { surface: callerSurface, isOperator };
+	// F-3 (MCP path): a fabric-attributed caller (dual/enforce accept)
+	// may invoke only tools whose name — its operation — the credential
+	// grants. Legacy/shadow callers carry no attribution and are unaffected.
+	if (fabricAttribution !== undefined) {
+		const granted = new Set(fabricAttribution.operations);
+		const originalRegisterTool = server.registerTool.bind(server) as (...a: never[]) => unknown;
+		(server as { registerTool: (...a: never[]) => unknown }).registerTool = ((name: string, config: unknown, handler: (...a: unknown[]) => Promise<unknown>) => {
+			const gated = async (...a: unknown[]) => {
+				if (!granted.has(name)) {
+					return { content: [{ type: "text" as const, text: JSON.stringify({ error: "operation-not-granted", operation: name, reason: "operation-not-granted" }) }], isError: true };
+				}
+				return handler(...a);
+			};
+			return (originalRegisterTool as (n: string, c: unknown, h: typeof gated) => unknown)(name, config, gated);
+		}) as never;
+		// F-5: the SDK `tool()` alias must not bypass the gate.
+		interface ToolAlias { tool(name: string, ...rest: unknown[]): unknown }
+		const aliasHolder: ToolAlias = server;
+		const originalTool = aliasHolder.tool;
+		aliasHolder.tool = (name: string, ...rest: unknown[]) => {
+			const idx = rest.findLastIndex((a) => typeof a === "function");
+			if (idx < 0) return originalTool.call(server, name, ...rest);
+			const handler = rest[idx] as (...a: unknown[]) => Promise<unknown>;
+			const gated = async (...a: unknown[]) => {
+				if (!granted.has(name)) {
+					return { content: [{ type: "text" as const, text: JSON.stringify({ error: "operation-not-granted", operation: name, reason: "operation-not-granted" }) }], isError: true };
+				}
+				return handler(...a);
+			};
+			const next = [...rest]; next[idx] = gated;
+			return originalTool.call(server, name, ...next);
+		};
+	}
+	const liveCaller = { surface: callerSurface, isOperator, fabric: fabricAttribution };
 	const liveOptions = (args: unknown, sessionBinding?: string) => ({ caller: liveCaller, sessionBinding, preparedLiveDispatch: context?.preparedLiveDispatch, invocationArgs: args });
 	const liveReply = async (run: () => Promise<unknown>) => {
 		try { const result = await run(); return result !== null && typeof result === "object" && "status" in result && result.status === "refused" ? { ...json(result), isError: true } : json(result); }
