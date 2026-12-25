@@ -35,9 +35,10 @@ CLAIM_TIMEOUT_SECONDS = 900
 # Hermes was seen ignoring SIGTERM (02-09 tracer): terminate, then kill once this has passed.
 TERMINATE_GRACE_SECONDS = 10
 LANDED_STATES = frozenset({"started_review", "completed"})
-# D43-A: a persisted VM task that substrate-host stays unreachable for is dropped after this many
-# failed re-adoption attempts in a row.
+# D43-A: a persisted VM task that substrate-host stays unreachable for is held, with its reason, after
+# this many failed re-adoption attempts in a row. A held record is probed at the slower interval.
 READOPT_UNREACHABLE_LIMIT = 60
+HELD_PROBE_INTERVAL_S = 300
 # The 15-minute claim timeout: a younger record's 404 means the host may still be opening the task.
 PENDING_GRACE_S = 900
 VM_SURFACE = "claude-code"
@@ -146,6 +147,8 @@ def _valid_vm_record(record: object) -> bool:
     claim_session = record.get("claim_session")
     if claim_session is not None and not isinstance(claim_session, str):
         return False
+    if not isinstance(record.get("held", ""), str):
+        return False
     prior = record.get("prior_claim_sessions", [])
     return isinstance(prior, list) and all(isinstance(sid, str) for sid in prior)
 
@@ -206,6 +209,7 @@ class SessionRegistry:
         self._host = host
         self._vm_tasks: dict[str, dict] = {}
         self._vm_failures: dict[str, int] = {}
+        self._vm_next_probe: dict[str, float] = {}
         self._given_up_path = Path(state_dir) / "given_up.json" if state_dir is not None else None
         self._vm_tasks_path = Path(state_dir) / VM_TASKS_FILE if state_dir is not None else None
         if self._given_up_path is not None:
@@ -355,6 +359,7 @@ class SessionRegistry:
         for key in keys:
             del self._vm_tasks[key]
             self._vm_failures.pop(key, None)
+            self._vm_next_probe.pop(key, None)
         if self._vm_tasks_path is not None:
             self._save_vm_tasks()
 
@@ -375,10 +380,14 @@ class SessionRegistry:
         """Slots held by live sessions and by pending VM tasks, one each.
 
         A pending VM task has no session yet, but its host task may still be running, so it keeps
-        its slot until readopt() resolves it. ``except_issue`` leaves out one issue's own record: a
-        launch in progress has just written that record and must not count against itself.
+        its slot until readopt() resolves or holds it. A held record keeps its issue and graph out of
+        dispatch but holds no slot. ``except_issue`` leaves out one issue's own record: a launch in
+        progress has just written that record and must not count against itself.
         """
-        pending = {record["issue_id"] for record in self._vm_tasks.values() if record["issue_id"] != except_issue}
+        pending = {
+            record["issue_id"] for record in self._vm_tasks.values()
+            if record["issue_id"] != except_issue and "held" not in record
+        }
         return len(self._sessions) + len(pending - set(self._sessions))
 
     def capacity_left(self) -> int:
@@ -391,8 +400,9 @@ class SessionRegistry:
         substrate-host answers for each record: a 404 drops it once the record is older than
         PENDING_GRACE_S, and otherwise waits; a running or finished task becomes a
         session (a finished one is reaped like any other exit); an unreachable host keeps the record
-        for a later call, and READOPT_UNREACHABLE_LIMIT failed attempts in a row drop it. Records
-        beyond the free session slots stay recorded for a later call.
+        for a later call, and READOPT_UNREACHABLE_LIMIT failed attempts in a row hold it: it is then
+        probed every HELD_PROBE_INTERVAL_S until the host answers. Records beyond the free session
+        slots stay recorded for a later call.
         """
         if self._host is None:
             return
@@ -408,20 +418,29 @@ class SessionRegistry:
                 continue
             if len(self._sessions) >= self.max_sessions:
                 return
+            if "held" in record and now < self._vm_next_probe.get(key, now):
+                continue
             try:
                 status = self._host.status(graph_id, node_id)
             except HostRefused:
-                failures = self._vm_failures.get(key, 0) + 1
-                if failures < READOPT_UNREACHABLE_LIMIT:
-                    self._vm_failures[key] = failures
-                    continue
-                self._log(
-                    f"{record['identifier']}: substrate-host unreachable for VM task {graph_id}/{node_id} "
-                    f"{failures} times; dropping its record"
-                )
-                self._forget_vm_task(issue_id)
+                if "held" not in record:
+                    failures = self._vm_failures.get(key, 0) + 1
+                    if failures < READOPT_UNREACHABLE_LIMIT:
+                        self._vm_failures[key] = failures
+                        continue
+                    record["held"] = f"substrate-host unreachable {failures} times"
+                    self._log(
+                        f"{record['identifier']}: {record['held']} for VM task {graph_id}/{node_id}; "
+                        "holding its record"
+                    )
+                    self._put_vm_record(record)
+                self._vm_next_probe[key] = now + HELD_PROBE_INTERVAL_S
                 continue
             self._vm_failures.pop(key, None)
+            self._vm_next_probe.pop(key, None)
+            if record.pop("held", None) is not None:
+                self._log(f"{record['identifier']}: substrate-host answered for held VM task {graph_id}/{node_id}")
+                self._put_vm_record(record)
             if status is None and now - record["started_at"] < PENDING_GRACE_S:
                 self._log(
                     f"{record['identifier']}: substrate-host has no VM task {graph_id}/{node_id} yet; "

@@ -3,11 +3,38 @@
 // The VM never holds the bearer: whatever Authorization header the VM sends is dropped.
 // The bearer is resolved on the host (SubstrateClient: SUBSTRATE_TOKEN_SUBSTRATE, then
 // SUBSTRATE_TOKEN, SUBSTRATE_TOKEN_FILE, SUBSTRATE_TOKENS_DIR) and is never logged.
+// Callers present a key in the path, `/mcp/<key>`, that only the VM is seeded with; the key is kept
+// in a root-only file so a session restored after a host restart still reaches the proxy.
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, type Server, type ServerResponse, createServer, request as httpRequest } from "node:http";
+import { isListenerHost } from "./loopback.ts";
 
 export const SUBSTRATE_PROXY_PORT = 7413;
 export const SUBSTRATE_PROXY_URL = `http://127.0.0.1:${SUBSTRATE_PROXY_PORT}/mcp`;
 export const SUBSTRATE_PROXY_PATH = "/mcp";
+const PROXY_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+
+/** The URL seeded into the VM. */
+export function substrateProxyUrl(key: string): string {
+	return `${SUBSTRATE_PROXY_URL}/${key}`;
+}
+
+/** The proxy key in `path`, created (32 random bytes, mode 0600) when the file is absent or unusable. */
+export function loadProxyKey(path: string): string {
+	try {
+		const stored = readFileSync(path, "utf8").trim();
+		if (PROXY_KEY_RE.test(stored)) return stored;
+	} catch (cause) {
+		if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT")) throw cause;
+	}
+	const key = randomBytes(32).toString("base64url");
+	const temporary = `${path}.${process.pid}.tmp`;
+	writeFileSync(temporary, key, { mode: 0o600 });
+	renameSync(temporary, path);
+	return key;
+}
+
 /** Same bound as mcp-proxy.ts: one MCP message is never near it. */
 export const MAX_BODY_BYTES = 1_000_000;
 
@@ -31,6 +58,8 @@ export type SubstrateProxyOptions = {
 	upstream: string;
 	/** The host's job bearer; attached to every forwarded request. */
 	bearer: string;
+	/** The path key a caller must present (loadProxyKey). */
+	key: string;
 	log: (line: string) => void;
 };
 
@@ -66,6 +95,7 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 /** The node:http server; the caller binds it (startSubstrateProxy binds 127.0.0.1 only). */
 export function createSubstrateProxy(options: SubstrateProxyOptions): Server {
 	const upstream = new URL(options.upstream);
+	const expectedPath = createHash("sha256").update(`${SUBSTRATE_PROXY_PATH}/${options.key}`).digest();
 
 	function forward(req: IncomingMessage, res: ServerResponse, body: Buffer): void {
 		const headers: Record<string, string> = {};
@@ -93,9 +123,14 @@ export function createSubstrateProxy(options: SubstrateProxyOptions): Server {
 	}
 
 	return createServer((req, res) => {
+		if (!isListenerHost(req.headers.host, req.socket.localPort)) {
+			sendJson(res, 421, { error: "Host must be 127.0.0.1, localhost, or [::1] on this listener's port" });
+			return;
+		}
+		// The path is never echoed: it carries the key.
 		const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-		if (path !== SUBSTRATE_PROXY_PATH) {
-			sendJson(res, 404, { error: `no route for ${req.method} ${path}` });
+		if (!timingSafeEqual(createHash("sha256").update(path).digest(), expectedPath)) {
+			sendJson(res, 404, { error: "no route" });
 			return;
 		}
 		readBody(req).then(
@@ -108,7 +143,7 @@ export function createSubstrateProxy(options: SubstrateProxyOptions): Server {
 	});
 }
 
-/** Binds 127.0.0.1:7413 only: the VM reaches it through the loopback exemption, nothing else does. */
+/** Binds 127.0.0.1:7413 only. Any local process can connect, so the Host and path key checks apply to all. */
 export function startSubstrateProxy(options: SubstrateProxyOptions): Server {
 	const server = createSubstrateProxy(options);
 	server.listen(SUBSTRATE_PROXY_PORT, "127.0.0.1", () => {

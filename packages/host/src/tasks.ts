@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { createPhaseNode, type PhaseEvent, type PhaseTransitionRecord } from "../../continuum-kernel/src/index.ts";
 import { TEST_RUN_LABEL, type Route, sessionEnv, type TestsRoute, trackerRoute, worktreeFor } from "./options.ts";
 import { SUBSTRATE_PROXY_URL } from "./substrate-proxy.ts";
 import { GRAPH_LABEL, isValidGraphId } from "./sandbox-options.ts";
@@ -84,7 +85,32 @@ export type TaskRecord = {
 	approvals_allowed: number;
 	/** D-13: taps that answered reject_once. Old records read as 0. */
 	approvals_denied: number;
+	/** The task's continuum transitions (holds and resumes), append-only. Absent reads as never held. */
+	phase_history?: PhaseTransitionRecord[];
+	/** Boot resumes stop when `resumes` reaches this; absent reads as MAX_BOOT_RESUMES. */
+	resume_ceiling?: number;
 };
+
+/** Continuations a host restart may send one turn before the task is held. */
+export const MAX_BOOT_RESUMES = 3;
+
+/** Why the task is held, or null. A held task continues only on an explicit resume. */
+export function holdReason(record: Pick<TaskRecord, "phase_history">): string | null {
+	const last = record.phase_history?.at(-1);
+	return last?.to === "held" ? (last.note ?? "held") : null;
+}
+
+/** Apply one event to the task's kernel phase node; false (nothing changes) when the machine refuses it. */
+function transition(record: TaskRecord, event: PhaseEvent): boolean {
+	const node = createPhaseNode({ nodeId: record.node_id, title: record.identifier, owner: "substrate-host" });
+	node.send({ type: "ACTIVATE", at: record.opened_at });
+	const held = holdReason(record);
+	if (held !== null) node.send({ type: "HOLD", at: event.at, reason: held });
+	const next = node.send(event);
+	if (!next) return false;
+	record.phase_history = [...(record.phase_history ?? []), next];
+	return true;
+}
 
 /** model: the sync host function; model_mcp: in-VM ultrathink-sync verified read-only; host: the turn-settle backstop. */
 export type SyncBy = "model" | "model_mcp" | "host";
@@ -560,6 +586,8 @@ export type TaskServiceDeps = {
 	/** D-10 backstop; absent means no tracker sync on this host. */
 	sync?: HostSyncLike | undefined;
 	log?: (line: string) => void;
+	/** The substrate MCP URL the VM is given (the keyed proxy URL); absent means the bare proxy URL. */
+	substrateMcpUrl?: string;
 	now?: () => Date;
 	/** Heartbeat tick period in ms; the half-TTL default stands in production, tests inject short values. */
 	heartbeatIntervalMs?: number;
@@ -582,7 +610,7 @@ export type TaskStatus = TaskRecord & {
 	history_events: number | null;
 };
 
-export type OpenResult = { status: 200 | 202 | 400 | 409 | 502; body: TaskStatus | { error: string } };
+export type OpenResult = { status: 200 | 202 | 400 | 404 | 409 | 502; body: TaskStatus | { error: string } };
 
 function sha256(content: string | Uint8Array): string {
 	return createHash("sha256").update(content).digest("hex");
@@ -600,6 +628,10 @@ export class TaskService {
 	resumedThisBoot: boolean;
 	/** Set by beginShutdown: prompt rejections after this point are the shutdown's, not the turn's. */
 	stopping: boolean;
+	/** Keys with an explicit resume in progress, so two requests never send two continuations. */
+	resuming = new Set<string>();
+	/** Keys with a kill still in progress: its `killed` marker is written last, so a resume must not start under it. */
+	killing = new Set<string>();
 
 	constructor(deps: TaskServiceDeps) {
 		this.deps = deps;
@@ -819,6 +851,7 @@ export class TaskService {
 				nodeId: nid,
 				route: this.deps.route,
 				prompt,
+				...(this.deps.substrateMcpUrl === undefined ? {} : { substrateMcpUrl: this.deps.substrateMcpUrl }),
 			});
 			const seeded: SeededFile[] = [];
 			const dirs = new Set(files.map((f) => f.path.slice(0, f.path.lastIndexOf("/"))));
@@ -837,7 +870,9 @@ export class TaskService {
 				cwd: VM_WORK,
 				env: sessionEnv({ model: this.deps.model, graphId: gid, nodeId: nid }),
 				mcpServers:
-					this.deps.route.s === "mcp" ? [{ type: "http", name: "substrate", url: SUBSTRATE_PROXY_URL, headers: [] }] : [],
+					this.deps.route.s === "mcp"
+						? [{ type: "http", name: "substrate", url: this.deps.substrateMcpUrl ?? SUBSTRATE_PROXY_URL, headers: [] }]
+						: [],
 				permissionPolicy: "ask",
 				additionalInstructions: ADDITIONAL_INSTRUCTIONS,
 			});
@@ -973,7 +1008,8 @@ export class TaskService {
 	 * turn can never be answered, so they leave pending_approvals as a stale count (T-03-06-02).
 	 * The model route is re-established first (on a:hostfn_proxy the restart killed the in-VM relay),
 	 * then the persisted lease is heartbeat-or-reclaimed (D32-06); a task whose route, lease or
-	 * prompt fails is marked failed on its own and the others still resume.
+	 * prompt fails is marked failed on its own and the others still resume. A task that has used up
+	 * its boot resumes is held instead: nothing is sent until an explicit resume.
 	 * Returns the number of continuation prompts sent.
 	 */
 	async resumeInterrupted(): Promise<number> {
@@ -983,6 +1019,11 @@ export class TaskService {
 		for (const interrupted of interruptedTasks(this.deps.store.list())) {
 			const { graph_id: gid, node_id: nid } = interrupted;
 			const key = `${gid}/${nid}`;
+			// Checked before the VM is touched: a turn that takes the host down must not be reached again.
+			if (interrupted.resumes >= (interrupted.resume_ceiling ?? MAX_BOOT_RESUMES)) {
+				await this.hold(gid, nid, `the turn was still in flight after ${interrupted.resumes} resumes`);
+				continue;
+			}
 			let handle: VmHandle;
 			try {
 				handle = this.deps.vmFor(gid);
@@ -1024,6 +1065,68 @@ export class TaskService {
 			sent += 1;
 		}
 		return sent;
+	}
+
+	/** Hold a task with its reason and release its lease; the record and the session are kept. */
+	private async hold(graphId: string, nodeId: string, reason: string): Promise<void> {
+		this.update(graphId, nodeId, (r) => {
+			if (!transition(r, { type: "HOLD", at: this.now().toISOString(), reason })) return;
+			r.turn_in_flight = false;
+			r.last_error = `held: ${reason}`;
+			r.exit_code = 1;
+		});
+		await this.releaseOnce(graphId, nodeId);
+		this.log(`[substrate-host] task held ${graphId}/${nodeId}: ${reason}`);
+	}
+
+	/**
+	 * The explicit RESUME of a held task: re-claim the node, then send one continuation. The task
+	 * stays held unless the route and the claim both succeed.
+	 */
+	async resume(graphId: string, nodeId: string): Promise<OpenResult> {
+		const key = `${graphId}/${nodeId}`;
+		const record = this.deps.store.get(graphId, nodeId);
+		if (!record) return { status: 404, body: { error: `no task ${key}` } };
+		if (holdReason(record) === null || record.last_stop_reason === "killed") {
+			return { status: 409, body: { error: `task ${key} is not held` } };
+		}
+		if (this.resuming.has(key)) return { status: 409, body: { error: `task ${key} is already resuming` } };
+		this.resuming.add(key);
+		try {
+			const handle = this.deps.vmFor(graphId);
+			await this.deps.ensureModelRoute(handle, graphId);
+			const claim = await this.deps.substrate.claimAndPersist(this.deps.leases, graphId, nodeId, HOST_SURFACE, record.session_id, this.now().getTime());
+			if (!claim.claimed) return { status: 409, body: { error: claim.reason ?? "claim refused" } };
+			// A grant without a readable lease, or a kill that arrived meanwhile: give the claim back.
+			if (!this.deps.leases.load(graphId, nodeId) || this.killing.has(key) || this.deps.store.get(graphId, nodeId)?.last_stop_reason === "killed") {
+				await this.deps.substrate
+					.graphRelease(graphId, nodeId, HOST_SURFACE, record.session_id)
+					.catch((cause: unknown) => this.log(`[substrate-host] release ${key} failed: ${String(cause)}`));
+				return { status: 409, body: { error: `task ${key} was not resumed` } };
+			}
+			const resumed = this.update(graphId, nodeId, (r) => {
+				if (!transition(r, { type: "RESUME", at: this.now().toISOString() })) return;
+				r.resumes += 1;
+				r.resume_ceiling = r.resumes + MAX_BOOT_RESUMES;
+				r.prompt_count += 1;
+				r.stale_approvals += r.pending_approvals.length;
+				r.pending_approvals = [];
+				r.turn_in_flight = true;
+				r.released = false;
+				r.exit_code = null;
+				r.last_error = null;
+				r.last_stop_reason = null;
+			});
+			if (!resumed) return { status: 404, body: { error: `no task ${key}` } };
+			this.startPrompt(handle, resumed, RESUME_TEXT, `${graphId}:${nodeId}:resume:${resumed.resumes}`);
+			this.log(`[substrate-host] resumed held task ${key}`);
+			return { status: 202, body: await this.statusOf(resumed) };
+		} catch (cause) {
+			this.log(`[substrate-host] resume ${key} failed: ${String(cause)}`);
+			return { status: 502, body: { error: String(cause) } };
+		} finally {
+			this.resuming.delete(key);
+		}
 	}
 
 	update(graphId: string, nodeId: string, change: (record: TaskRecord) => void): TaskRecord | null {
@@ -1189,19 +1292,24 @@ export class TaskService {
 		const record = this.deps.store.get(graphId, nodeId);
 		if (!record) return false;
 		const handle = this.deps.vmFor(graphId);
-		this.clearHeartbeat(graphId, nodeId);
-		await handle.sessions
-			.cancelPrompt({ sessionId: record.session_id })
-			.catch((cause: unknown) => this.log(`[substrate-host] kill cancel ${graphId}/${nodeId}: ${String(cause)}`));
-		await handle.sessions
-			.unload({ sessionId: record.session_id })
-			.catch((cause: unknown) => this.log(`[substrate-host] kill unload ${graphId}/${nodeId}: ${String(cause)}`));
-		await this.releaseOnce(graphId, nodeId);
-		this.update(graphId, nodeId, (r) => {
-			r.turn_in_flight = false;
-			if (r.last_stop_reason === null) r.last_stop_reason = "killed";
-			r.exit_code = pollCode(r);
-		});
+		this.killing.add(`${graphId}/${nodeId}`);
+		try {
+			this.clearHeartbeat(graphId, nodeId);
+			await handle.sessions
+				.cancelPrompt({ sessionId: record.session_id })
+				.catch((cause: unknown) => this.log(`[substrate-host] kill cancel ${graphId}/${nodeId}: ${String(cause)}`));
+			await handle.sessions
+				.unload({ sessionId: record.session_id })
+				.catch((cause: unknown) => this.log(`[substrate-host] kill unload ${graphId}/${nodeId}: ${String(cause)}`));
+			await this.releaseOnce(graphId, nodeId);
+			this.update(graphId, nodeId, (r) => {
+				r.turn_in_flight = false;
+				if (r.last_stop_reason === null) r.last_stop_reason = "killed";
+				r.exit_code = pollCode(r);
+			});
+		} finally {
+			this.killing.delete(`${graphId}/${nodeId}`);
+		}
 		this.log(`[substrate-host] task killed ${graphId}/${nodeId}`);
 		return true;
 	}

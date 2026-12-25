@@ -6,9 +6,11 @@ import { parseRoute, TEST_RUN_LABEL } from "./options.ts";
 import { GRAPH_LABEL, WORKTREES_ROOT } from "./sandbox-options.ts";
 import {
 	APPROVAL_TIMEOUT_MS,
+	holdReason,
 	hostCallTarget,
 	interruptedTasks,
 	isHostSandboxLabel,
+	MAX_BOOT_RESUMES,
 	MemoryTaskStore,
 	parseApprovalTimeoutMs,
 	pollCode,
@@ -722,6 +724,59 @@ describe("TaskService.resumeInterrupted", () => {
 		expect(boot2.prompts.map((p) => p.idempotencyKey)).toEqual([`${GID}:${NID}:resume:2`]);
 		expect(store.get(GID, NID)?.resumes).toBe(2);
 		expect(store.get(GID, NID)?.prompt_count).toBe(3);
+	});
+
+	test("a turn that keeps outliving the host is held after three resumes and continues only on an explicit resume", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ resumes: MAX_BOOT_RESUMES }));
+		const boot = harness({ store });
+
+		expect(await boot.service.resumeInterrupted()).toBe(0);
+		expect(boot.prompts).toHaveLength(0);
+		expect(boot.sequence).toEqual([]); // the VM is not touched
+		expect(boot.named("graphRelease")).toHaveLength(1);
+		const held = store.get(GID, NID) as TaskRecord;
+		expect(holdReason(held)).toContain(`after ${MAX_BOOT_RESUMES} resumes`);
+		expect(held).toMatchObject({ turn_in_flight: false, released: true, exit_code: 1 });
+
+		// A later boot leaves it held.
+		const later = harness({ store });
+		expect(await later.service.resumeInterrupted()).toBe(0);
+		expect(later.prompts).toHaveLength(0);
+
+		expect((await later.service.resume(GID, NID)).status).toBe(202);
+		expect(later.prompts.map((p) => p.idempotencyKey)).toEqual([`${GID}:${NID}:resume:${MAX_BOOT_RESUMES + 1}`]);
+		const resumed = store.get(GID, NID) as TaskRecord;
+		expect(holdReason(resumed)).toBeNull();
+		expect(resumed).toMatchObject({ turn_in_flight: true, released: false, exit_code: null, last_error: null });
+		expect(resumed.phase_history?.map((t) => t.event)).toEqual(["HOLD", "RESUME"]);
+		expect((await later.service.resume(GID, NID)).status).toBe(409);
+		await later.settlePrompt("end_turn");
+	});
+
+	test("a held task stays held when the re-claim is refused", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ resumes: MAX_BOOT_RESUMES }));
+		const h = harness({ store, claimed: false });
+		await h.service.resumeInterrupted();
+
+		expect((await h.service.resume(GID, NID)).status).toBe(409);
+		expect(h.prompts).toHaveLength(0);
+		expect(holdReason(store.get(GID, NID) as TaskRecord)).not.toBeNull();
+	});
+
+	test("a resume overlapping an unfinished kill sends no continuation", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ resumes: MAX_BOOT_RESUMES }));
+		const h = harness({ store });
+		await h.service.resumeInterrupted();
+
+		const killed = h.service.kill(GID, NID);
+		const resumed = h.service.resume(GID, NID);
+		expect((await resumed).status).toBe(409);
+		await killed;
+		expect(h.prompts).toHaveLength(0);
+		expect(store.get(GID, NID)?.last_stop_reason).toBe("killed");
 	});
 
 	test("released, finished and not-in-flight records get no prompt", async () => {

@@ -49,7 +49,7 @@ for the issue posts one `already-running` comment; an issue the registry gave up
 | `graph-busy` | this graph already has a running session; queued, not dispatched | next tick; emits nothing |
 | `already-running` | a session for this issue is already running; no second launch | next tick; emits nothing |
 
-Give-ups persist in `STATE_DIR/given_up.json` (0600, atomic replace) and survive a restart: a new process never relaunches a given-up issue. A dispatcher restart ends every dispatched Hermes session, by design: the unit keeps the default `KillMode=control-group`, so a stop or restart takes the sessions in its cgroup with it. VM tasks (`dispatch:claude-code`) run on substrate-host outside that cgroup, and the dispatcher re-adopts their persisted records from `vm_tasks.json` under `STATE_DIR` on its next start.
+Give-ups persist in `STATE_DIR/given_up.json` (0600, atomic replace) and survive a restart: a new process never relaunches a given-up issue. A dispatcher restart ends every dispatched Hermes session, by design: the unit keeps the default `KillMode=control-group`, so a stop or restart takes the sessions in its cgroup with it. VM tasks (`dispatch:claude-code`) run on substrate-host outside that cgroup, and the dispatcher re-adopts their persisted records from `vm_tasks.json` under `STATE_DIR` on its next start. A record substrate-host cannot be reached for after 60 attempts in a row is held, not dropped: `vm_tasks.json` keeps it with a `held` reason, its issue and graph stay out of dispatch, it takes no session slot, and the host is probed every 5 minutes until it answers.
 
 ## Session lifecycle
 

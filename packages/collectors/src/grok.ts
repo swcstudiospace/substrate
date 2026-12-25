@@ -15,7 +15,7 @@
  * overrides that when the history is actually wanted.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isRecord } from "../../cli/src/guards.ts";
 import { decodeSessionCwd, mapGrokEvent, type GrokEvent } from "./grok-map.ts";
@@ -104,6 +104,17 @@ function findSessionLogs(): SessionLog[] {
 		}
 	}
 	return logs;
+}
+
+/** The bytes of `path` from byte `from`, at most `length` of them. Offsets count bytes, never characters. */
+function readTail(path: string, from: number, length: number): Buffer {
+	const buffer = Buffer.allocUnsafe(length);
+	const fd = openSync(path, "r");
+	try {
+		return buffer.subarray(0, readSync(fd, buffer, 0, length, from));
+	} finally {
+		closeSync(fd);
+	}
 }
 
 const refusalLoggedAt = new Map<string, number>();
@@ -230,17 +241,16 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 		if (from > size) from = 0;
 		if (from === size) continue;
 
-		let text: string;
+		let tail: Buffer;
 		try {
-			text = readFileSync(log.path, "utf8").slice(from);
+			tail = readTail(log.path, from, size - from);
 		} catch {
 			continue;
 		}
 
 		// A trailing partial line is left for the next pass rather than dropped.
-		const lines = text.split("\n");
-		const complete = text.endsWith("\n") ? lines.slice(0, -1) : lines.slice(0, -1);
-		const consumed = complete.reduce((n, line) => n + Buffer.byteLength(line) + 1, 0);
+		const consumed = tail.lastIndexOf("\n") + 1;
+		const complete = tail.toString("utf8", 0, consumed).split("\n").slice(0, -1);
 
 		const cwd = log.cwd;
 		const context = {

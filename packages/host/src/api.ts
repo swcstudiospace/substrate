@@ -6,6 +6,7 @@
  *   GET  /tasks/<gid>/<nid>              status (404 unknown)
  *   POST /tasks/<gid>/<nid>/terminate    cancel the running turn (202)
  *   POST /tasks/<gid>/<nid>/kill         cancel, unload the session, release the claim (202)
+ *   POST /tasks/<gid>/<nid>/resume       re-claim and continue a held task (202 | 404 | 409 | 502)
  *   GET  /healthz                        { engine, api }
  *
  * Transport copied from packages/mcp-server/src/server.ts: one createServer handler, bounded body,
@@ -19,6 +20,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isValidGraphId } from "./sandbox-options.ts";
 import { isValidNodeId } from "./seed.ts";
+import { isListenerHost } from "./loopback.ts";
 import type { OpenResult, TaskStatus } from "./tasks.ts";
 
 const MAX_BODY_BYTES = 1_000_000;
@@ -30,6 +32,7 @@ export type ApiService = {
 	list(): Promise<TaskStatus[]>;
 	terminate(graphId: string, nodeId: string): Promise<boolean>;
 	kill(graphId: string, nodeId: string): Promise<boolean>;
+	resume(graphId: string, nodeId: string): Promise<OpenResult>;
 };
 
 export type ApiOptions = {
@@ -55,15 +58,13 @@ function sendJson(res: ServerResponse, status: number, value: unknown): void {
 	res.end(JSON.stringify(value));
 }
 
-const TASK_PATH_RE = /^\/tasks\/([^/]+)\/([^/]+)(?:\/(terminate|kill))?$/;
-
-const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true };
+const TASK_PATH_RE = /^\/tasks\/([^/]+)\/([^/]+)(?:\/(terminate|kill|resume))?$/;
 
 /** The Host header and the request target, both parsed; undefined when either is malformed. */
-function parseTarget(req: IncomingMessage): { host: URL; url: URL } | undefined {
+function parseTarget(req: IncomingMessage): { url: URL } | undefined {
 	try {
 		const host = new URL(`http://${req.headers.host ?? ""}`);
-		return { host, url: new URL(req.url ?? "/", host) };
+		return { url: new URL(req.url ?? "/", host) };
 	} catch {
 		return undefined;
 	}
@@ -87,10 +88,9 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 				sendJson(res, 400, { error: "malformed Host header or request URL" });
 				return;
 			}
-			const { host, url } = target;
+			const { url } = target;
 			pathname = url.pathname;
-			const onListener = LOOPBACK_HOSTNAMES[host.hostname] === true && (host.port || "80") === String(req.socket.localPort);
-			if (!onListener) {
+			if (!isListenerHost(req.headers.host, req.socket.localPort)) {
 				sendJson(res, 421, { error: "Host must be 127.0.0.1, localhost, or [::1] on this listener's port" });
 				return;
 			}
@@ -137,6 +137,11 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 					const status = await service.status(gid, nid);
 					if (!status) sendJson(res, 404, { error: `no task ${gid}/${nid}` });
 					else sendJson(res, 200, status);
+					return;
+				}
+				if (verb === "resume" && req.method === "POST") {
+					const result = await service.resume(gid, nid);
+					sendJson(res, result.status, result.body);
 					return;
 				}
 				if (verb && req.method === "POST") {

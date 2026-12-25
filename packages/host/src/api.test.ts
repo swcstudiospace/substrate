@@ -71,6 +71,11 @@ function fakeService() {
 			calls.push(`kill ${gid}/${nid}`);
 			return tasks.has(`${gid}/${nid}`);
 		},
+		resume: async (gid, nid) => {
+			calls.push(`resume ${gid}/${nid}`);
+			const task = tasks.get(`${gid}/${nid}`);
+			return task ? { status: 202, body: task } : { status: 404, body: { error: "unknown task" } };
+		},
 	};
 	return { service, calls, tasks };
 }
