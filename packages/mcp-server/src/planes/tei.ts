@@ -270,8 +270,7 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 				try {
 					const parsed: unknown = await response.json();
 					const latencyMs = Math.max(0, now() - started);
-					lastLatencyMs = latencyMs;
-					successes += 1;
+					// No success is recorded here: a parsed 2xx body may still fail caller validation (`/info` parsing, vector/dim checks). Callers count it only once the body validates.
 					return { ok: true, body: parsed, latencyMs };
 				} catch (cause) {
 					return { ok: false, reason: isTimeout(cause) ? "timeout" : "bad-response" };
@@ -298,6 +297,8 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 		if (!sent.ok) return sent;
 		const parsed = parseTeiInfo(sent.body);
 		if (parsed === null) return { ok: false, reason: "bad-response" };
+		lastLatencyMs = sent.latencyMs;
+		successes += 1;
 		observedModel = parsed.modelId;
 		return { ok: true, info: parsed };
 	}
@@ -410,6 +411,8 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 			const width = parsed.vectors[0]?.length ?? 0;
 			const pinned = expectedDim();
 			if (pinned !== null && width !== pinned) return { ok: false, reason: "dim-mismatch" };
+			lastLatencyMs = sent.latencyMs;
+			successes += 1;
 			learnedDim ??= width;
 			vectors.push(...parsed.vectors);
 			if (refusalCount !== refusals) return { ok: false, reason: "model-mismatch" };

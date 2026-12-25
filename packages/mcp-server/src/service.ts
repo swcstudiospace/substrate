@@ -17890,19 +17890,20 @@ export class Substrate {
 		switch (name) {
 			case "tei": {
 				const seen = this.teiClient.snapshot();
-				if (seen.observedModel === null && seen.lastLatencyMs === null && (seen.successes ?? 0) === 0) return null;
+				// Genuine-success only: ever-set fields (`observedModel`/`lastLatencyMs`) with `successes === 0` are stale/stub evidence, never a signature.
+				if ((seen.successes ?? 0) === 0) return null;
 				return JSON.stringify({ successes: seen.successes ?? 0 });
 			}
 			case "anda": {
 				const seen = this.andaClient.snapshot();
 				const successOps = (seen.operations.success ?? 0) + (seen.operations.empty ?? 0);
-				if (seen.version === null && seen.lastLatencyMs === null && successOps === 0 && (seen.successes ?? 0) === 0) return null;
-				// Only genuine-success evidence signs: a failed/degraded/cancelled settlement (or a latency rewrite from one) must not move the signature.
-				return JSON.stringify({ version: seen.version, successes: seen.successes ?? 0, success: seen.operations.success ?? 0, empty: seen.operations.empty ?? 0 });
+				if ((seen.successes ?? 0) === 0 && successOps === 0) return null;
+				// Only genuine-success evidence signs: `version` is excluded, so a version-only change (or version appearing on a health read) cannot move the signature or resurrect the row; nor can a failed/degraded/cancelled settlement or a latency rewrite.
+				return JSON.stringify({ successes: seen.successes ?? 0, success: seen.operations.success ?? 0, empty: seen.operations.empty ?? 0 });
 			}
 			case "databend": {
 				const seen = this.databendClient.snapshot();
-				if (seen.version === null && seen.latencyMs === null && (seen.successes ?? 0) === 0) return null;
+				if ((seen.successes ?? 0) === 0) return null;
 				return JSON.stringify({ successes: seen.successes ?? 0 });
 			}
 		}
@@ -17934,7 +17935,7 @@ export class Substrate {
 			const cacheHealth = name === "cache" ? this.cache.health() : null;
 			const cacheTraffic = cacheHealth === null ? 0 : cacheHealth.hits + cacheHealth.misses + cacheHealth.coalesced + cacheHealth.stale + cacheHealth.refreshes;
 			// Recorded traffic with a closed, failure-free breaker is a success observation in its own right: it overrides a stale `ok.cache === false` from an earlier probe, so `cacheUp` is checked before `ok[name] === false` (it already requires the breaker closed, so an open breaker still reads down).
-			const cacheUp = name === "cache" && breaker === "closed" && (breakerSnap?.failures ?? 0) === 0 && cacheHealth !== null && cacheHealth.mode !== "degraded" && cacheHealth.cooldownUntil === null && cacheTraffic > 0;
+			const cacheUp = name === "cache" && ok[name] !== false && breaker === "closed" && (breakerSnap?.failures ?? 0) === 0 && cacheHealth !== null && cacheHealth.mode !== "degraded" && cacheHealth.cooldownUntil === null && cacheTraffic > 0;
 			const state = cacheUp ? "up" : breaker === "open" || (breaker === "half-open" && ok[name] !== true) || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
@@ -17949,7 +17950,10 @@ export class Substrate {
 			const breaker = this.planes.gate(name).breaker?.snapshot();
 			const errorAt = breaker?.lastErrorAt ?? null;
 			const seen = this.gatedWatermark.get(name);
-			const succeededSinceError = signature !== null && (errorAt === null || (seen !== undefined && seen.errorAt === errorAt && signature !== seen.baseline));
+			// With a watermark for this error, only a signature moved from its baseline counts. Without one (the observer missed the first error sample, or a later error overwrote `lastErrorAt` unseen) the row must still be recoverable: a non-null signature with a closed, failure-free breaker means a genuine success was recorded after the error (a stale pre-error signature cannot coexist with `failures === 0` unless the breaker itself reset on a success), so it counts instead of reading `down` forever.
+			const succeededSinceError =
+				signature !== null &&
+				(errorAt === null || (seen !== undefined && seen.errorAt === errorAt ? signature !== seen.baseline : breaker !== undefined && breaker.state === "closed" && breaker.failures === 0));
 			const failed = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0 || (errorAt !== null && !succeededSinceError));
 			const state = failed ? "down" : signature !== null ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };

@@ -334,8 +334,7 @@ export function createAndaClient(
 			try {
 				const parsed: unknown = await response.json();
 				const latencyMs = Math.max(0, Math.round(performance.now() - started));
-				lastLatencyMs = latencyMs;
-				successes += 1;
+				// No success is recorded here: a parsed 2xx body may still be an error envelope or otherwise fail the caller's validation in `health()`. The caller counts it only once the body validates.
 				return { ok: true, body: parsed, latencyMs };
 			} catch (cause) {
 				return { ok: false, reason: isTimeout(cause) ? "timeout" : "bad-response" };
@@ -490,6 +489,13 @@ export function createAndaClient(
 				applyHealth("probe_failed");
 				return { ok: false, reason: "bad-response" };
 			}
+			// An error envelope on a 2xx is a semantic failure, not a genuine success: no counter moves.
+			if (Reflect.get(sent.body, "error") !== undefined && Reflect.get(sent.body, "error") !== null) {
+				applyHealth("probe_failed");
+				return { ok: false, reason: "bad-response" };
+			}
+			lastLatencyMs = sent.latencyMs;
+			successes += 1;
 			const namedVersion: unknown = Reflect.get(sent.body, "version");
 			const healthVersion = typeof namedVersion === "string" && namedVersion !== "" ? namedVersion : null;
 			version = healthVersion;
