@@ -20,7 +20,7 @@ export const QUERY_INSTRUCTION = "Represent this sentence for searching relevant
 /** The most chunks one search returns. */
 export const DOC_INDEX_SEARCH_LIMIT = 10;
 /** How long a search waits for its query vector before it serves the lexical ranking alone. */
-export const QUERY_EMBED_TIMEOUT_MS = 3000;
+export const QUERY_EMBED_TIMEOUT_MS = 1500;
 /** How long one request of a page's chunks may take to embed. */
 export const PAGE_EMBED_TIMEOUT_MS = 120_000;
 /** How long a whole page may take: it holds its dataset's ingest lock, so a slow embedding service must not keep it for hours. */

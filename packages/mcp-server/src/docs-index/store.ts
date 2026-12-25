@@ -17,6 +17,12 @@ export const DOC_INDEX_DIMENSIONS = 384;
 export const RANK_DEPTH = 60;
 /** The reciprocal-rank constant. */
 export const RRF_K = 60;
+/**
+ * The most matching chunks the full-text ranking scores of each kind (holding every term, holding any). A common word matches
+ * much of the index, and scoring every match outlasts a search's time budget; past this many, which are scored is the
+ * database's choice.
+ */
+export const LEXICAL_CANDIDATES = 1000;
 /** The best a chunk can sum to (first in both rankings): scores are reported as a share of it, 0..1. */
 const RRF_BEST = 2 / (RRF_K + 1);
 
@@ -273,17 +279,32 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 			if (query.datasets.length === 0) return [];
 			const datasets = [...query.datasets];
 			const depth = RANK_DEPTH;
-			// Any of the question's words may match (`|`): a whole sentence rarely has every word in one chunk, and the rank
-			// still puts the chunks that hold most of them first.
+			// Chunks holding every term of the question come first, then chunks holding any (`|`): a whole sentence rarely has
+			// every word in one chunk. Each kind is capped before it is scored, so a common word costs no more than a rare one.
 			const lexical = (await sql`
-				with asked as (select nullif(replace(plainto_tsquery('english', ${query.question})::text, '&', '|'), '')::tsquery as q)
+				with asked as (
+					select plainto_tsquery('english', ${query.question}) as all_of,
+						nullif(replace(plainto_tsquery('english', ${query.question})::text, '&', '|'), '')::tsquery as any_of
+				),
+				matched as (
+					(select c.document_id, c.ordinal, c.tsv from doc_index_chunks c cross join asked
+						where c.dataset in ${sql(datasets)} and c.tsv @@ asked.all_of limit ${LEXICAL_CANDIDATES})
+					union
+					-- One term asks the same twice: the second query is skipped.
+					(select c.document_id, c.ordinal, c.tsv from doc_index_chunks c cross join asked
+						where asked.any_of <> asked.all_of and c.dataset in ${sql(datasets)} and c.tsv @@ asked.any_of limit ${LEXICAL_CANDIDATES})
+				),
+				best as (
+					select m.document_id, m.ordinal, m.tsv @@ asked.all_of as holds_all, ts_rank_cd(m.tsv, asked.any_of, 32) as rank
+					from matched m cross join asked
+					order by holds_all desc, rank desc, m.document_id, m.ordinal
+					limit ${depth}
+				)
 				select c.dataset, c.document_id, c.ordinal, c.title, d.source_url, c.heading_path, d.commit_sha, c.content
-				from doc_index_chunks c
+				from best b
+				join doc_index_chunks c on c.document_id = b.document_id and c.ordinal = b.ordinal
 				join doc_index_documents d on d.document_id = c.document_id
-				cross join asked
-				where c.dataset in ${sql(datasets)} and c.tsv @@ asked.q
-				order by ts_rank_cd(c.tsv, asked.q, 32) desc, d.source_url, c.ordinal
-				limit ${depth}`) as HitRow[];
+				order by b.holds_all desc, b.rank desc, d.source_url, c.ordinal`) as HitRow[];
 			let semantic: HitRow[] = [];
 			if (query.vector !== null && query.model !== null) {
 				const literal = vectorLiteral(query.vector);

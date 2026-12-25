@@ -117,6 +117,40 @@ describe("the index backend", () => {
 		expect(ingest).not.toHaveBeenCalled();
 	});
 
+	const mergeTrigger = {
+		dataset: "agent-skills",
+		commit: "c-merge",
+		content_sha256: "sha-merge",
+		pages: async () => [{ path: "docs/data-planes.md", source_url: "https://example.com/data-planes", body: "The substrate is the only door to the data planes." }],
+	};
+
+	test("a merge-trigger with no LightRAG stores its pages in the index and records the version", async () => {
+		const store = memoryDocIndexStore();
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_DOCS_BACKEND: "index", TEI_URL: "http://tei.invalid", SUBSTRATE_DOCS_STATE_FILE: join(dir, "docs-state.json") }), {
+			index: null,
+			greptime: null,
+			docIndex: store,
+			teiFetch,
+		});
+		spyOn(substrate, "emit").mockImplementation(async (event) => ({ event: normalizeEvent(event, null), stored: true }));
+
+		const accepted = await substrate.startDocsRefresh(mergeTrigger, "omp", { wait: true });
+
+		expect(accepted).toMatchObject({ status: 200, body: { ok: true } });
+		expect((await store.stats()).documents).toBe(1);
+		expect(await substrate.latestDocsVersion("agent-skills")).toMatchObject({ commit: "c-merge", content_sha256: "sha-merge", backend: "index" });
+	});
+
+	test("a merge-trigger with no database reports the index as not configured", async () => {
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_DOCS_BACKEND: "index", SUBSTRATE_DOCS_STATE_FILE: join(dir, "docs-state.json") }), { index: null, greptime: null });
+		spyOn(substrate, "emit").mockImplementation(async (event) => ({ event: normalizeEvent(event, null), stored: true }));
+
+		const accepted = await substrate.startDocsRefresh(mergeTrigger, "omp", { wait: true });
+
+		expect(accepted).toMatchObject({ status: 503, body: { ok: false, reason: "doc-index-not-configured" } });
+		expect(await substrate.latestDocsVersion("agent-skills")).toBeUndefined();
+	});
+
 	test("maps each checkout's origin to its dataset, so recall finds a repository named unlike its directory", async () => {
 		for (const args of [["init", "-q"], ["remote", "add", "origin", "https://github.com/Owner/Renamed.git"]]) {
 			expect(Bun.spawnSync(["git", "-C", dir, ...args]).exitCode).toBe(0);

@@ -66,6 +66,16 @@ describe.skipIf(!url)("bunDocIndexStore", () => {
 		expect(await store.search({ question: "the of and", vector: null, model: null, datasets: [run], limit: 5 })).toEqual([]);
 	});
 
+	test("ranks chunks holding every term ahead of chunks holding some", async () => {
+		// The partial match repeats its one term, so only the all-terms ordering can put it behind.
+		await store.put(document("partial.md", ["quasar quasar quasar quasar"]));
+		await store.put(document("full.md", ["a quasar seen through the nebula"]));
+		const ranked = async (limit: number) =>
+			(await store.search({ question: "quasar nebula", vector: null, model: null, datasets: [run], limit })).map((hit) => hit.sourceUrl);
+		expect(await ranked(5)).toEqual(["full.md", "partial.md"]);
+		expect(await ranked(1)).toEqual(["full.md"]);
+	});
+
 	test("removes the named pages in one statement, however many ids it is given", async () => {
 		await store.put(document("gone.md", ["to be removed"]));
 		await store.put(document("kept.md", ["to be kept"]));
