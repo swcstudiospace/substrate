@@ -71,6 +71,11 @@ export type FetchFn = (
 
 const defaultFetch: FetchFn = (url, init) => fetch(url, init);
 
+/** Base64 MD5 for the config-upload calls whose handlers require a Content-MD5 header (S3 spec for lifecycle; MinIO enforces it). */
+function md5Base64(data: Uint8Array): string {
+	return createHash("md5").update(data).digest("base64");
+}
+
 function sha256Hex(data: Uint8Array | string): string {
 	return createHash("sha256").update(data).digest("hex");
 }
@@ -298,14 +303,11 @@ export class MinioS3Client {
 	}
 
 	async putBucketVersioning(bucket: string): Promise<void> {
-		await this.request(
-			"PUT",
-			bucket,
-			null,
-			[["versioning", ""]],
-			Buffer.from(buildVersioningXml(), "utf8"),
-			[["content-type", "application/xml"]],
-		);
+		const body = Buffer.from(buildVersioningXml(), "utf8");
+		await this.request("PUT", bucket, null, [["versioning", ""]], body, [
+			["content-type", "application/xml"],
+			["content-md5", md5Base64(body)],
+		]);
 	}
 
 	async getBucketVersioningStatus(bucket: string): Promise<string | null> {
@@ -314,8 +316,10 @@ export class MinioS3Client {
 	}
 
 	async putBucketLifecycle(bucket: string, xml: string): Promise<void> {
-		await this.request("PUT", bucket, null, [["lifecycle", ""]], Buffer.from(xml, "utf8"), [
+		const body = Buffer.from(xml, "utf8");
+		await this.request("PUT", bucket, null, [["lifecycle", ""]], body, [
 			["content-type", "application/xml"],
+			["content-md5", md5Base64(body)],
 		]);
 	}
 
