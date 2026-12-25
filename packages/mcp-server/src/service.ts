@@ -2333,8 +2333,7 @@ export class Substrate {
 	private natsPlane: NatsPlane | null = null;
 	/** True once `startFabricDataplane` dialled NATS and got no connection: the roster's "down" as against "never tried". */
 	private natsUnreachable = false;
-	/** `SUBSTRATE_ICEBERG` is not off. The server never opens the catalog, so this is all it knows about that plane. */
-	private readonly icebergConfigured = parsePlaneMode("SUBSTRATE_ICEBERG", process.env.SUBSTRATE_ICEBERG) !== "off";
+	/** `SUBSTRATE_ICEBERG` is not off, as parsed into `config.extraPlanes.icebergMode` at boot (never re-read from the env here, so a hand-built config cannot diverge and an invalid value refuses boot in loadConfig, not construction). The server never opens the catalog, so this is all it knows about that plane. */
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
 	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
 	private subjectRegistry: SubjectRegistryCache | null = null;
@@ -17881,10 +17880,13 @@ export class Substrate {
 		const reported = (name: PlaneName): PlaneRosterEntry => {
 			if (!configured[name]) return { name, state: "off" };
 			const breaker = this.planes.gate(name).breaker?.state();
-			const state = breaker === "open" || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
+			// Open always reads down. Half-open means the breaker tripped and no observation has succeeded since (a gated success closes it), so it reads down unless this probe just succeeded.
+			const state = breaker === "open" || (breaker === "half-open" && ok[name] !== true) || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
 		// The planes `/healthz` never probes: a failure since the last success is on the breaker, a success on the client's snapshot.
+		// `failures` is consecutive-since-last-success (CircuitBreaker.onSuccess resets it to 0, and every client success here goes
+		// through the gate), so failures > 0 means the last gated observation failed and a later success flips the row back to up.
 		const gated = (name: AuxPlaneName, isConfigured: boolean, succeeded: boolean): PlaneRosterEntry => {
 			if (!isConfigured) return { name, state: "off" };
 			const breaker = this.planes.gate(name).breaker?.snapshot();
@@ -17895,8 +17897,8 @@ export class Substrate {
 		const own = (name: PlaneRosterName, snapshot: Pick<PlaneSnapshot, "breaker" | "lastCall"> | null | undefined, isConfigured: boolean): PlaneRosterEntry => {
 			if (!snapshot) return { name, state: isConfigured ? "unknown" : "off" };
 			const { breaker, lastCall } = snapshot;
-			const state = breaker === "open" || lastCall === "failed" ? "down" : lastCall === "ok" ? "up" : "unknown";
-			return { name, state, breaker };
+			const state = breaker === "open" || (breaker === "half-open" && lastCall !== "ok") || lastCall === "failed" ? "down" : lastCall === "ok" ? "up" : "unknown";
+			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
 		const anda = this.andaClient.snapshot();
 		const { extraPlanes } = this.config;
@@ -17909,12 +17911,12 @@ export class Substrate {
 			gated("tei", this.teiClient.configured, this.teiClient.snapshot().lastLatencyMs !== null),
 			gated("anda", this.andaClient.configured, anda.version !== null || (anda.operations.success ?? 0) + (anda.operations.empty ?? 0) > 0),
 			gated("databend", this.databendClient.configured, this.databendClient.snapshot().version !== null),
-			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
+			this.natsMode !== "off" && this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
 			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
 			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
 			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
 			own("superset", this.superset?.snapshot(), this.superset !== null),
-			{ name: "iceberg", state: this.icebergConfigured ? "unknown" : "off" },
+			{ name: "iceberg", state: (extraPlanes.icebergMode ?? "off") !== "off" ? "unknown" : "off" },
 		];
 	}
 
@@ -18854,8 +18856,8 @@ export interface SubstrateHealth {
 	/** Phase 76: the ledger event buffer and its dead-letter store. Present whether or not a ledger is configured. */
 	eventBuffer: EventBufferHealth;
 	planes: Record<PlaneName, PlaneHealth>;
-	/** Every data plane, always all of them and in {@link PlaneRosterName} order. */
-	planeRoster: PlaneRosterEntry[];
+	/** Every data plane, always all of them and in {@link PlaneRosterName} order. Optional so pre-roster literals/mocks still satisfy this type; `health()` always sets it. */
+	planeRoster?: PlaneRosterEntry[];
 	/** The Databend warehouse's cached part (ADR 0016): configured or not, the last probe's version and latency, and its breaker. Health never probes it; `ok` is null until a probe has answered. */
 	databend: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null };
 	/** The Anda nexus's cached part (v1.15 W2), mirroring the `databend` sibling entry: configured or not, the last probe's version and latency, the nexus lifecycle (FSM state), and a copy of the client snapshot's terminal operation-outcome counts — zero-filled when unconfigured, exactly as `AndaSnapshot` returns them. Health never probes it; `ok` is null until a probe has answered. */

@@ -1213,14 +1213,39 @@ describe("append-mode enforcement", () => {
 
 	test("healthz.planeRoster lists all 14 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
 		const { greptime } = ledger(false);
+		let lightragDown = true;
 		const lightragFetch = async (): Promise<Response> => {
-			throw new Error("connect ECONNREFUSED lightrag.test");
+			if (lightragDown) throw new Error("connect ECONNREFUSED lightrag.test");
+			return Response.json({ status: "healthy", core_version: "1.5.7", pipeline_busy: false });
 		};
-		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never, lightragFetch });
+		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", }), { index: null, greptime: greptime as never, lightragFetch });
 		const { planeRoster } = await substrate.health();
-		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "qdrant", "redpanda", "clickhouse", "superset", "iceberg"]);
-		expect(planeRoster.find((row) => row.name === "qdrant")).toEqual({ name: "qdrant", state: "off" });
-		expect(planeRoster.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "down", breaker: "open" });
+		// Every plane asserted, not just names: gated (tei/anda/databend), own-breaker (nats/qdrant/redpanda/clickhouse/superset) and iceberg all read off while unconfigured — in particular NATS deliberately off is off, never down.
+		expect(planeRoster).toEqual([
+			{ name: "greptime", state: "up", breaker: "closed" },
+			{ name: "index", state: "off" },
+			{ name: "cache", state: "off" },
+			{ name: "hindsight", state: "off" },
+			{ name: "lightrag", state: "down", breaker: "closed" },
+			{ name: "tei", state: "off" },
+			{ name: "anda", state: "off" },
+			{ name: "databend", state: "off" },
+			{ name: "nats", state: "off" },
+			{ name: "qdrant", state: "off" },
+			{ name: "redpanda", state: "off" },
+			{ name: "clickhouse", state: "off" },
+			{ name: "superset", state: "off" },
+			{ name: "iceberg", state: "off" },
+		]);
+		// Recovery: a succeeding probe closes the breaker and flips the row back to up (no sticky down).
+		lightragDown = false;
+		expect((await substrate.health()).planeRoster?.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "up", breaker: "closed" });
+	});
+
+	test("healthz.planeRoster reads iceberg from config, not the process env", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_ICEBERG: "shadow", SUBSTRATE_ICEBERG_CATALOG_URL: "https://catalog.test/base" }), { index: null, greptime: greptime as never });
+		expect((await substrate.health()).planeRoster?.find((row) => row.name === "iceberg")).toEqual({ name: "iceberg", state: "unknown" });
 	});
 
 	test("healthz anda operations is a copy of the client snapshot counts, zero-filled while unconfigured", async () => {

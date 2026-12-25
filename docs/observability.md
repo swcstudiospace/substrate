@@ -221,7 +221,7 @@ plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 |---|---|
 | `off` | not configured, or disabled |
 | `unknown` | configured, but nothing has been observed since boot |
-| `down` | the breaker is open, or the last observation failed |
+| `down` | the breaker is open (or half-open with no succeeding observation since it tripped), or the last observation failed |
 | `up` | the last observation succeeded |
 
 The roster adds no probe or network call. The first five planes read the same
