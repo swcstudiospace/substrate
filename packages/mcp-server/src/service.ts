@@ -15249,8 +15249,8 @@ export class Substrate {
 			return outcome;
 		};
 		try {
-			if (this.config.lightrag === null) {
-				return finish({ ok: false, reason: "lightrag-not-configured", job });
+			if (!this.docsBackendReady()) {
+				return finish({ ok: false, reason: this.config.docsBackend === "index" ? "doc-index-not-configured" : "lightrag-not-configured", job });
 			}
 			// The checkout's roots are read before any plane call: a checkout that cannot be read
 			// fails this job alone, and the pinned version keeps serving with its age (D42-5).
