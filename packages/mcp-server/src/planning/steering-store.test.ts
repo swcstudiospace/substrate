@@ -433,7 +433,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(3_000),
 		};
 		const ackEvent: OrderedEventRow = { eventId: "steering:3:d-1:acknowledged", kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: null, occurredAt: new Date(3_000) };
-		const adapterWithQueuedSeq = (queuedSeq: number | null | undefined, maxSeq = 41) => {
+		const adapterWithQueuedSeq = (queuedSeq: number | null | undefined, maxSeq: number | string = 41) => {
 			const eventValues: unknown[][] = [];
 			const tx = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
 				const text = strings.join(" ");
@@ -474,6 +474,43 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		expect(absent.eventValues).toHaveLength(1);
 		expect(absent.eventValues[0]).toContain(1);
 		expect(absent.eventValues[0]).not.toContain(-1);
+
+		// A frontier at the safe-integer / bigint column maximum: the derived seq must be refused
+		// before inserting (never overflow into an unsafe seq rolled back on every retry).
+		for (const frontierMax of [Number.MAX_SAFE_INTEGER, "9223372036854775807"]) {
+			const overflow = adapterWithQueuedSeq(7, frontierMax);
+			await expect(overflow.port.insertAbsent(ackRow, ackEvent)).rejects.toThrow(RangeError);
+			expect(overflow.eventValues).toEqual([]);
+		}
+
+		// Explicit-seq path: the advisory lock is taken and the frontier re-read under it, so a seq
+		// already held by another event for this graph (e.g. an ack resolved to frontier + 1 after
+		// this seq was allocated) collides instead of duplicating (graph_id, seq).
+		const explicitStatements: string[] = [];
+		const explicitEventValues: unknown[][] = [];
+		const txExplicit = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+			const text = strings.join(" ");
+			explicitStatements.push(text);
+			if (text.includes("insert into ordered_event_log")) { explicitEventValues.push(values); return [{ event_id: 1 }]; }
+			if (text.includes("max(seq)")) return [{ max_seq: 42 }];
+			if (text.includes("and seq =")) return [{ event_id: "steering:3:d-1:acknowledged" }];
+			return [{ id: 1 }];
+		}) as unknown as SQL;
+		const sqlExplicit = Object.assign(txExplicit, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(txExplicit) }) as unknown as SQL;
+		const portExplicit = bunSteeringAuditSql(sqlExplicit);
+		const queuedRow: SteeringAuditRow = {
+			directiveId: "d-1", transition: "queued", outcome: null, confirmed: null, authorPrincipal: HUMAN, authorKind: "human",
+			targetSessionId: WORKER, bodyRedacted: "x", action: "pause", priority: "normal", planPhase: null, planPlan: null,
+			conflictsWithActivePlan: false, directiveCreatedAtMs: 1_000, reason: null, deliverySequence: 42,
+			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(3_000),
+		};
+		await expect(portExplicit.insertAbsent(queuedRow, { ...ackEvent, eventId: "steering:3:d-1:queued", kind: "steering.queued", seq: 42 })).rejects.toBeInstanceOf(SteeringEventCollisionError);
+		expect(explicitStatements.some((s) => s.includes("pg_advisory_xact_lock"))).toBe(true);
+		expect(explicitStatements.some((s) => s.includes("max(seq)"))).toBe(true);
+		expect(explicitEventValues).toEqual([]);
+		// A seq above the re-read frontier still inserts, under the same lock.
+		await expect(portExplicit.insertAbsent({ ...queuedRow, deliverySequence: 43 }, { ...ackEvent, eventId: "steering:3:d-1:queued", kind: "steering.queued", seq: 43 })).resolves.toBe(true);
+		expect(explicitEventValues).toHaveLength(1);
 	});
 
 	test("the Bun adapter refuses a sentinel-colliding event sequence (-1/0) before opening a transaction", async () => {

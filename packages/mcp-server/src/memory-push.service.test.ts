@@ -9,7 +9,7 @@ import { HindsightFake } from "./hindsight-fake.ts";
 import { loadConfig } from "./config.ts";
 import { clearEnsuredBanks } from "./planes/hindsight.ts";
 import { createTestLiveSessionAuthority, issueLiveSession, type TestLiveSessionAuthority } from "./planning/live-session.test-support.ts";
-import { SteeringAuditSink, type OrderedEventRow, type SteeringAuditReadSql, type SteeringAuditSql, type SteeringAuditRow, type SteeringKeyedAckSaved, type SteeringKeyedQueueSaved, type SteeringSavedRow, type SteeringSessionRow, type SteeringStoredAckRow, type SteeringStoredDirectiveRow } from "./planning/steering-store.ts";
+import { SteeringAuditSink, SteeringEventCollisionError, type OrderedEventRow, type SteeringAuditReadSql, type SteeringAuditSql, type SteeringAuditRow, type SteeringKeyedAckSaved, type SteeringKeyedQueueSaved, type SteeringSavedRow, type SteeringSessionRow, type SteeringStoredAckRow, type SteeringStoredDirectiveRow } from "./planning/steering-store.ts";
 import { acknowledgeSteeringWithState } from "./planning/steering-tools.ts";
 import { Substrate } from "./service.ts";
 
@@ -24,7 +24,17 @@ class EmptySteeringSql implements SteeringAuditSql, SteeringAuditReadSql {
 		// Verify event content, not just its id: a surface/seq mapping regression in the sink fails here.
 		const expectedSurface = row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering";
 		if (event.eventId !== `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}` || event.kind !== `steering.${row.transition}` || event.surface !== expectedSurface || event.graphId !== row.targetSessionId || event.seq !== row.deliverySequence || event.occurredAt.getTime() !== row.recordedAt.getTime()) throw new Error(`ordered event does not match its audit row: ${event.eventId}`);
-		this.events.push({ ...event });
+		// Mirrors the Bun adapter: identical pre-held eventId is a no-op; any field mismatch collides.
+		const held = this.events.find((saved) => saved.eventId === event.eventId);
+		const identical =
+			held === undefined ||
+			(held.kind === event.kind &&
+				held.surface === event.surface &&
+				held.graphId === event.graphId &&
+				held.seq === event.seq &&
+				held.occurredAt.getTime() === event.occurredAt.getTime());
+		if (!identical) throw new SteeringEventCollisionError(event.eventId);
+		if (held === undefined) this.events.push({ ...event });
 		return true;
 	}
 	async savedRow(_directiveId: string, _transition: SteeringAuditRow["transition"]): Promise<SteeringSavedRow | null> {

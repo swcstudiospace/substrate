@@ -555,14 +555,44 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 				// ambiguously. The advisory lock serializes this graph's allocations so two concurrent
 				// transactions cannot both read the same frontier and both take frontier + 1.
 				if (written.length === 1) {
+					// The lock serializes this graph's allocations on BOTH paths: an explicit-seq write must not
+					// race a null-seq resolution that commits frontier + 1 while this seq was allocated from the
+					// stale frontier (the event_id-only conflict clause cannot detect a duplicate (graph_id, seq)).
+					await tx`select pg_advisory_xact_lock(hashtext(${event.graphId}))`;
 					let seq = event.seq;
 					if (seq === null) {
-						await tx`select pg_advisory_xact_lock(hashtext(${event.graphId}))`;
 						const queued = await tx`select delivery_sequence from planning_steering_audit where directive_id = ${row.directiveId} and transition = 'queued'`;
-						const queuedSeq = integerOrNull(queued[0]?.delivery_sequence);
+						const queuedRaw = queued[0]?.delivery_sequence;
+						const queuedSeq = integerOrNull(queuedRaw);
+						if (queuedRaw !== undefined && queuedRaw !== null && queuedSeq === null) throw new RangeError("delivery sequence must be a positive integer");
 						const frontier = await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`;
-						const frontierSeq = integerOrNull(frontier[0]?.max_seq) ?? 0;
+						const frontierRaw = frontier[0]?.max_seq;
+						const frontierParsed = integerOrNull(frontierRaw);
+						// A frontier at/near the column maximum parses to null (beyond MAX_SAFE_INTEGER) and must
+						// not collapse to 0: frontier + 1 would overflow or lose precision instead of failing loudly.
+						if (frontierRaw !== undefined && frontierRaw !== null && frontierParsed === null) throw new RangeError("delivery sequence must be a positive integer");
+						const frontierSeq = frontierParsed ?? 0;
+						if (frontierSeq < 0) throw new RangeError("delivery sequence must be a positive integer");
 						seq = Math.max(queuedSeq !== null && queuedSeq >= 1 ? queuedSeq : 0, frontierSeq) + 1;
+						// Same bound as a caller-supplied seq, applied to the RESOLVED seq before inserting: a
+						// frontier of MAX_SAFE_INTEGER makes the derived seq unsafe (and a bigint column bound
+						// check guards the column even if the drivers' representation changes).
+						if (!Number.isSafeInteger(seq) || seq < 1 || BigInt(seq) > 9223372036854775807n) throw new RangeError("delivery sequence must be a positive integer");
+					} else {
+						// Re-read the frontier under the lock on the explicit path too, and reject an exact
+						// (graph_id, seq) already held by a different event (e.g. an acknowledgement that
+						// resolved to frontier + 1 after this seq was allocated) before it can duplicate.
+						const frontier = await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`;
+						const frontierRaw = frontier[0]?.max_seq;
+						const frontierParsed = integerOrNull(frontierRaw);
+						if (frontierRaw !== undefined && frontierRaw !== null && frontierParsed === null) throw new RangeError("delivery sequence must be a positive integer");
+						const frontierSeq = frontierParsed ?? 0;
+						if (frontierSeq < 0) throw new RangeError("delivery sequence must be a positive integer");
+						if (seq <= frontierSeq) {
+							const heldBySeqRows = await tx`select event_id from ordered_event_log where graph_id = ${event.graphId} and seq = ${seq}`;
+							const heldBySeq = heldBySeqRows[0] as Record<string, unknown> | undefined;
+							if (heldBySeq !== undefined && String(heldBySeq.event_id) !== event.eventId) throw new SteeringEventCollisionError(event.eventId);
+						}
 					}
 					const insertedEvent = await tx`
 						insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
@@ -724,7 +754,7 @@ export function bunSteeringAuditReadSql(sql: SQL): SteeringAuditReadSql {
 			for (const row of rows as Array<Record<string, unknown>>) {
 				const sessionId = textOrNull(row.session_id);
 				const maxSequence = integerOrNull(row.max_sequence);
-				if (sessionId !== null && maxSequence !== null) floors.set(sessionId, maxSequence);
+				if (sessionId !== null && maxSequence !== null && maxSequence >= 0) floors.set(sessionId, maxSequence);
 			}
 			return floors;
 		},

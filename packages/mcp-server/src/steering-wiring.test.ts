@@ -20,6 +20,7 @@ import { SteeringInbox } from "./planning/steering.ts";
 import type { SessionStateOutcome, SessionStatePort } from "./planning/steering-delivery.ts";
 import {
 	SteeringAuditSink,
+	SteeringEventCollisionError,
 	type OrderedEventRow,
 	type SteeringAuditReadQuery,
 	type SteeringAuditReadSql,
@@ -97,10 +98,19 @@ class FakeAuditSql implements SteeringAuditSql, SteeringAuditReadSql {
 		const expectedSurface = row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering";
 		if (event.eventId !== `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}` || event.kind !== `steering.${row.transition}` || event.surface !== expectedSurface || event.graphId !== row.targetSessionId || event.seq !== row.deliverySequence || event.occurredAt.getTime() !== row.recordedAt.getTime()) throw new Error(`ordered event does not match its audit row: ${event.eventId}`);
 		if (this.find(row.directiveId, row.transition) !== undefined) return false;
-		// Pre-existing eventId: idempotent no-op on the event half; the audit row still lands.
-		const eventAlreadyHeld = this.events.some((saved) => saved.eventId === event.eventId);
+		// Mirrors the Bun adapter: a pre-held eventId with identical fields is an idempotent no-op; any
+		// field mismatch is a collision thrown before commit, so neither half lands (never silent acceptance).
+		const held = this.events.find((saved) => saved.eventId === event.eventId);
+		const identical =
+			held === undefined ||
+			(held.kind === event.kind &&
+				held.surface === event.surface &&
+				held.graphId === event.graphId &&
+				held.seq === event.seq &&
+				held.occurredAt.getTime() === event.occurredAt.getTime());
+		if (!identical) throw new SteeringEventCollisionError(event.eventId);
 		this.rows.push({ ...row });
-		if (!eventAlreadyHeld) this.events.push({ ...event });
+		if (held === undefined) this.events.push({ ...event });
 		return true;
 	}
 
