@@ -1259,11 +1259,12 @@ describe("append-mode enforcement", () => {
 		expect((await substrate.health()).planeRoster?.find((row) => row.name === "tei")).toMatchObject({ name: "tei", state: "down" });
 	});
 
-	test("healthz.planeRoster: a shadow NATS plane that never connected reads unknown, not down (only the dialling enforce mode reads down)", async () => {
+	test("healthz.planeRoster: a shadow NATS plane whose dial failed reads down, as in enforce mode", async () => {
 		const { greptime } = ledger(false);
-		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "shadow" }), { index: null, greptime: greptime as never });
-		(substrate as unknown as { natsUnreachable: boolean }).natsUnreachable = true;
-		expect((await substrate.health()).planeRoster?.find((row) => row.name === "nats")).toEqual({ name: "nats", state: "unknown" });
+		// Nothing listens on port 1, so the dial is refused.
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:1" }), { index: null, greptime: greptime as never });
+		await substrate.startFabricDataplane("nats://127.0.0.1:1");
+		expect((await substrate.health()).planeRoster?.find((row) => row.name === "nats")).toEqual({ name: "nats", state: "down" });
 	});
 
 	test("healthz anda operations is a copy of the client snapshot counts, zero-filled while unconfigured", async () => {

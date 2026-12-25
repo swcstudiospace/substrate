@@ -17912,7 +17912,8 @@ export class Substrate {
 			gated("tei", this.teiClient.configured, this.teiClient.snapshot().lastLatencyMs !== null),
 			gated("anda", this.andaClient.configured, anda.version !== null || (anda.operations.success ?? 0) + (anda.operations.empty ?? 0) > 0),
 			gated("databend", this.databendClient.configured, this.databendClient.snapshot().version !== null),
-			this.natsMode === "enforce" && this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
+			// Shadow dials too (`startNatsPlane` returns early only when off), so a failed dial is a failed observation in both modes.
+			this.natsMode !== "off" && this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
 			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
 			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
 			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
