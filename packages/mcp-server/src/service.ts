@@ -11990,9 +11990,9 @@ export class Substrate {
 		for (const id of directiveIds) {
 			if (this.messagesRead.has(id)) continue;
 			// The receipt is on the ledger, so a restart does not forget it.
-			// Asked for by action, so later notes on the chain cannot push it out of a window.
-			const receipt = await this.queryEvents({ session_id: `steering-msg:${id}`, payload_key: "action", payload_value: MESSAGE_READ_ACTION, limit: 1 });
-			if (receipt.events.length === 0) return true;
+			// The bound the chain's own reader uses: one message's chain holds only its few lifecycle notes.
+			const chain = await this.queryEvents({ session_id: `steering-msg:${id}`, order: "desc", include_payload: true, limit: 50 });
+			if (!chain.events.some((event) => event.payload?.["action"] === MESSAGE_READ_ACTION)) return true;
 		}
 		return false;
 	}
