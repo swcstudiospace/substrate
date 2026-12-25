@@ -1,0 +1,86 @@
+# substrate-presence.service sandbox drop-in (uplift-5 U5-2 shape, added with the unit in W3). AN EXAMPLE: the
+# `.example` suffix keeps it out of every `*.conf` reader (systemd, doctor-units.ts, doctor-runtime.ts), and
+# nothing in this repo installs it. It is operator-installed, in its own window, after the transient test
+# below. See docs/runbooks/vps-hardening.md for the class rationale and the full procedure.
+#
+# sandbox-class: A
+# exposure-ceiling: 5.0
+#
+# Purpose: take the presence unit from the shipped 7.9 EXPOSED (`systemd-analyze security`) to 4.7 by
+#   ending its access to what it does not use. Measured offline with `systemd-analyze security
+#   --offline=true` (systemd 259): unit alone 7.9, with this drop-in 4.7. The base unit already carries
+#   PrivateTmp, ProtectSystem=full, ProtectKernelTunables, ProtectControlGroups and
+#   RestrictAddressFamilies; this file only adds directives and tightens ProtectSystem/ProtectHome.
+# Class A: the daemon writes only its own state directory (/var/lib/substrate-presence, its
+#   StateDirectory=) — the file record and the mirror state — so the whole filesystem becomes read-only
+#   (ProtectSystem=strict) and home becomes read-only (ProtectHome=read-only). It reads the omp session
+#   table out of /proc (cmdline and fd scan of the service user's own processes, which a read-only /proc
+#   still serves), executes the spacetime CLI from ~/.local/bin and reads that CLI's identity under
+#   home — reads, never writes. bun is /usr/local/bin/bun on this host, not under home.
+#
+# Writes: /var/lib/substrate-presence only (the StateDirectory).
+# Reads: /proc, ~/.local/bin/spacetime and its identity, the network (SpacetimeDB over HTTPS/WSS,
+#   the plane on loopback). The publisher's credential arrives via the base unit's EnvironmentFile
+#   (systemd reads it as root before the sandbox applies); the daemon itself opens no env file.
+#
+# Directive reasons (the shared rationale and every REJECTED directive are in the runbook):
+#  - ProtectKernelModules/ProtectKernelLogs/ProtectClock/ProtectHostname: the daemon loads no modules,
+#    reads no dmesg, sets no clock and renames no host.
+#  - LockPersonality/RestrictRealtime: it changes no ABI personality and takes no realtime class.
+#  - SystemCallArchitectures=native: bun and the spacetime CLI are native binaries.
+#  - RestrictNamespaces=true: nothing here unshares a namespace.
+#  - CapabilityBoundingSet=~...: a DENY list that keeps CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH,
+#    CAP_FOWNER, CAP_CHOWN, CAP_SETUID/GID and CAP_KILL (an empty or allow-list set was rejected, see
+#    the runbook; the kept set is the estate-wide convention the sandbox checks enforce for every
+#    unit). The presence daemon itself execs no setuid binary and reads no shared env file — its
+#    publisher takes PRESENCE_NATS_URL from the unit's own env file — and the base unit sets
+#    NoNewPrivileges=true.
+#  - RestrictSUIDSGID is absent, as in the shared set: the kept-capability convention above is
+#    estate-wide, and no presence code path needs a setuid exec for this to matter either way.
+#
+# Test first, as a transient unit (changes no unit file; the properties are the drop-in's below):
+#
+#   systemd-run --pipe --wait --collect \
+#     -p ProtectSystem=strict \
+#     -p ProtectHome=read-only \
+#     -p ProtectKernelModules=true \
+#     -p ProtectKernelLogs=true \
+#     -p ProtectClock=true \
+#     -p ProtectHostname=true \
+#     -p LockPersonality=true \
+#     -p RestrictRealtime=true \
+#     -p RestrictNamespaces=true \
+#     -p SystemCallArchitectures=native \
+#     -p 'CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE' \
+#     -p StateDirectory=u5-sandbox-test \
+#     /bin/sh -c '/usr/local/bin/bun --version && test -w /var/lib/u5-sandbox-test && ! test -w /home/administrator && ! test -w /usr'
+#
+# Success prints the version and exits 0. Remove the throwaway directory afterwards:
+# rm -rf /var/lib/u5-sandbox-test. Failure looks like: `Read-only file system` or `Permission denied`
+# naming a path (add it to ReadWritePaths= only if the daemon really writes there), exit status
+# 226/NAMESPACE (a ReadWritePaths= path without a `-` prefix is missing), 218/CAPABILITIES (a denied
+# capability is needed) or the process killed by SIGSYS (a non-native syscall architecture).
+#
+# Install (nothing below runs unless the operator runs it):
+#
+#   install -d -m 0755 /etc/systemd/system/substrate-presence.service.d
+#   install -m 0644 infra/vps/substrate-presence.service.d/30-sandbox.conf.example \
+#     /etc/systemd/system/substrate-presence.service.d/30-sandbox.conf
+#   systemctl daemon-reload && systemctl restart substrate-presence.service
+#   bun scripts/doctor-runtime.ts   # the exposure and sandbox rows for this unit
+#
+# Rollback: rm /etc/systemd/system/substrate-presence.service.d/30-sandbox.conf
+#   then `systemctl daemon-reload` and `systemctl restart substrate-presence.service`. Back to the base unit.
+
+[Service]
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE

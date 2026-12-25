@@ -129,9 +129,8 @@ const FLAGS = {
 	redact: { bool: [], value: ["ids", "reason", "out", "surface"] },
 } as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
-// Control characters are refused in every operator-typed value.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects C0 and DEL control characters in operator-typed values
-const CONTROL = /[\u0000-\u001f\u007f]/;
+// Control characters are refused in every operator-typed value: C0 and DEL, which is Unicode Cc without C1.
+const CONTROL = /[^\P{Cc}\x80-\x9f]/u;
 
 function checkText(flag: string, value: string, max: number): string {
 	if (value.length === 0 || value.length > max || CONTROL.test(value)) {

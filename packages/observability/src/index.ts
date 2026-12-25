@@ -270,6 +270,8 @@ export {
 } from "./burn.ts";
 
 export {
+	type BurnCalls,
+	type PlaneBurn,
 	type ErrorBurnCounts,
 	type ErrorBurnOptions,
 	type ErrorBurnResult,

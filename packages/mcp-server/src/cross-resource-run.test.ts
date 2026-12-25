@@ -70,7 +70,7 @@ describe("arguments", () => {
 		const refusals = [[], ["repair"], ["verify", "--apply"], ["verify", "--period", "yesterday"], ["verify", "--period", "2026-12-22"], ["verify", "extra"], ["parity", "--sample", "0"], ["parity", "--sample", "5000"], ["forget"], ["forget", "--id", "fg_1"], ["backfill"], ["backfill", "--plane", "hindsight"], ["backfill", "--plane", "databend"], ["backfill", "--plane", "databend", "--from", DAY, "--to", DAY], ["backfill", "--plane", "qdrant", "--from", DAY], ["backfill", "--plane", "qdrant", "--batch", "x"], ["backfill", "--plane", "qdrant", "--batch", "0"], ["backfill", "--plane", "qdrant", "--batch", "1001"], ["backfill", "--plane", "qdrant", "--max-rows", "0"], ["backfill", "--plane", "qdrant", "--max-rows", "1000001"]];
 		for (const argv of refusals) expect([argv, problem(argv)]).toEqual([argv, expect.any(String)]);
 		expect(problem(["backfill", "--plane", "qdrant", "--apply"])).toContain("--cursor");
-		expect(problem(["backfill", "--plane", "iceberg"])).toContain("phase 130");
+		expect(problem(["backfill", "--plane", "iceberg"])).toContain("--from");
 		expect(problem(["backfill", "--plane", "clickhouse"])).toContain("Redpanda");
 	});
 });

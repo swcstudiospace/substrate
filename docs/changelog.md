@@ -2,6 +2,26 @@
 
 Shipped changes, newest first. Each entry names the switch or command an operator uses. Commit hashes give the detail.
 
+## 2026-12-24
+
+### claude-mem collector (`packages/collectors/src/claude-mem.ts`)
+
+- Reads a local [claude-mem](https://github.com/thedotmack/claude-mem) database (read-only) and forwards its observations and session summaries into governed memory as `fact` entries at the mapped repository's scope. Run it with `--once`, `--watch`, `--backfill` or `--dry-run`.
+- Off until `SUBSTRATE_CLAUDE_MEM_PROJECTS` is set. It installs nothing and changes no agent's settings. Details in [`docs/claude-mem.md`](claude-mem.md).
+
+### Stricter hosted endpoints (SWC-673, breaking for some configurations)
+
+- `SUBSTRATE_INDEX_CLOUD_URL` on a hosted host needs `sslmode=verify-full`. `require` and `verify-ca` now refuse boot.
+- A plaintext `TEI_URL` or Anda URL under a suffix in `SUBSTRATE_DB_CLOUD_SUFFIXES` now refuses boot in every endpoint policy. Use `https`, or take the host out of the list.
+- Databend queries fail with `bad-response` on a redirect. Point `DATABEND_URL` at the final endpoint.
+- A Postgres URL on a listed cloud host with an `ssl` or `tls` query parameter now counts as plaintext and refuses boot: Bun lets a later one override `sslmode`, up to turning TLS off. State the mode with `sslmode` alone.
+
+### Dependency advisories: `basic-ftp` and `drizzle-orm` overridden
+
+- `basic-ftp` is held at 6.2.6 (GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr) and `drizzle-orm` at 0.45.4 (GHSA-gpj5-g38j-94v9), by `overrides` in the root `package.json` (`bun.lock`) and in `packages/host/package.json` (its npm lock). Both sit outside what their dependents declare, so drop an override once the dependent accepts the fixed version itself. `bun test scripts/dependency-overrides.test.ts` loads each through its dependent, uses it, and holds the two lockfiles to the same version.
+- `fast-uri`, `hono`, `@hono/node-server`, `ip-address` and `semver` moved to patched releases within their declared ranges.
+- Their two accepted risks are removed from `.github/audit-accepted-risk.json`. `extract-zip` and `@mariozechner/pi-coding-agent` stay accepted: no patched release exists. Check with `bun scripts/audit-gate.ts`.
+
 ## 2026-11-14
 
 ### Claim refused while a prerequisite is open (SPE-5717)

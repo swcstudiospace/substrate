@@ -671,7 +671,10 @@ describe("index (Postgres) migration steps added since the 9231f43 reference rel
 	test("every step added since is additive: create table / create index / add column, all if not exists (a NOT NULL column has a default)", () => {
 		for (const step of stepsSinceReference(MIGRATION_STEPS)) {
 			// Step 48's only non-additive statement is its fail-closed guard: a do block that raises when the index is invalid, and drops nothing. Any other statement still fails the rule.
-			const notAdditive = nonAdditiveStatements(step).filter((statement) => !(step.version === 48 && statement.toLowerCase().startsWith("do $$")));
+			// Step 70's only other statement installs pgvector for its own new table (opt-in): an older release never calls it.
+			const notAdditive = nonAdditiveStatements(step).filter(
+				(statement) => !(step.version === 48 && statement.toLowerCase().startsWith("do $$")) && !(step.version === 70 && statement === "create extension if not exists vector"),
+			);
 			expect({ step: step.version, name: step.name, notAdditive }).toEqual({ step: step.version, name: step.name, notAdditive: [] });
 		}
 	});

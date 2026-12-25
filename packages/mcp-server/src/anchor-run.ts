@@ -15,12 +15,14 @@
  * envelope the broker did not take is logged and lost, and the anchors row stays
  * the record. An unreachable broker never stops an anchor.
  */
-import { createRpc, execFileRunner, isClosed } from "@substrate/ledger";
+import { createEvmRpc, createRpc, execFileRunner, isClosed } from "@substrate/ledger";
 import { ANCHOR_USAGE, UsageError, parseAnchorArgs, runAnchorJob } from "./anchor.ts";
 import type { AnchorCliOptions } from "./anchor.ts";
 import { loadConfig } from "./config.ts";
+import { EVM_RPC_TIMEOUT_MS, runEvmAnchorJob } from "./evm-anchor.ts";
 import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
 import { startNatsPlane } from "./planes/nats.ts";
+import { PlaneBreaker } from "./planes/plane-kit.ts";
 import { Substrate } from "./service.ts";
 
 /** Devnet reads: one slow call each, three tries, room to breathe between. */
@@ -79,4 +81,14 @@ try {
 	process.exit(1);
 }
 await plane?.close().catch(() => undefined);
+// Chain B (SUBSTRATE_EVM_ANCHOR) follows chain A's rows. Its outcome never changes the exit code.
+const evm = config.evmAnchor;
+if (evm !== null && flags.dryRun !== true) {
+	try {
+		if (evm.problem !== null) process.stderr.write(`[anchor-evm] not usable: ${evm.problem}\n`);
+		else await runEvmAnchorJob({ ledger: greptime, rpc: createEvmRpc({ url: evm.rpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS }), runner: execFileRunner, config: evm, breaker: new PlaneBreaker() });
+	} catch {
+		process.stderr.write("[anchor-evm] job failed before completing\n");
+	}
+}
 process.exit(result.code);

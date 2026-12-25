@@ -21,7 +21,7 @@
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import type { DrainReport, FabricOutbox, Publish } from "../fabric-outbox.ts";
 import type { PlaneCallObserver } from "./plane-kit.ts";
-import { jetstream, jetstreamManager, type JetStreamManager } from "@nats-io/jetstream";
+import { type ConsumerConfig, jetstream, jetstreamManager, type JetStreamManager } from "@nats-io/jetstream";
 import { type EnsureStreamResult, ensureFabricStreamTemplate, jetStreamStreamAdmin } from "./nats-stream.ts";
 import type { OutboxShedGate } from "../fabric/outbox-shed.ts";
 
@@ -96,6 +96,8 @@ export interface NatsPort {
 	pull(consumer: string, batch: number, expiresMs: number): Promise<NatsDelivery[]>;
 	/** The newest stored message on a literal subject, or null when the stream holds none. */
 	lastOnSubject(subject: string): Promise<string | null>;
+	/** Creates the durable pull consumer on FABRIC, or confirms it. Optional: the live adapter and consumer fakes implement it. */
+	ensureConsumer?(config: Partial<ConsumerConfig>): Promise<void>;
 	/** Confirms the broker and the FABRIC stream answer. */
 	probe(): Promise<void>;
 	close(): Promise<void>;
@@ -287,6 +289,13 @@ export class NatsPlane {
 		const result = await this.call("pull", () => this.port.pull(consumer, batch, timeoutMs), timeoutMs + NATS_PULL_GRACE_MS);
 		if (result.ok) return { ok: true, outcome: "pulled", messages: result.value };
 		return { ok: false, outcome: "failed", reason: result.reason };
+	}
+
+	/** Creates or confirms a durable pull consumer. False when off, when the port cannot, or on broker trouble. Never rejects. */
+	async ensureConsumer(config: Partial<ConsumerConfig>): Promise<boolean> {
+		const ensure = this.port.ensureConsumer?.bind(this.port);
+		if (this.mode === "off" || ensure === undefined) return false;
+		return (await this.call("pull", () => ensure(config), this.deadlineMs)).ok;
 	}
 
 	/** The newest message on `subject`: the flow's head for one aggregate. Off never touches the port; broker trouble answers `failed`, never an empty head. */
@@ -497,7 +506,7 @@ export async function connectNatsPort(options: {
 		lastOnSubject: async (subject) => {
 			let stored: Awaited<ReturnType<typeof jsm.streams.getMessage>>;
 			try {
-				stored = await jsm.streams.getMessage(FABRIC_STREAM, { last_by_subj: subject });
+				stored = await jsm.streams.getMessage(streamName, { last_by_subj: subject });
 			} catch (cause) {
 				// JetStream answers a missing last-by-subject message with an API error, not null: that is "no message".
 				// Error shapes vary by client/server version (numeric or string code, apiCode/errCode/status fields, casing), so collect every field that can carry the miss signal before deciding.
@@ -512,6 +521,9 @@ export async function connectNatsPort(options: {
 				throw cause;
 			}
 			return stored === null ? null : stored.string();
+		},
+		ensureConsumer: async (config) => {
+			await jsm.consumers.add(streamName, config);
 		},
 		probe: async () => {
 			await jsm.streams.info(streamName);

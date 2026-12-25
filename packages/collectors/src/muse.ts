@@ -25,6 +25,7 @@
  */
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { isRecord } from "../../cli/src/guards.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
 import { boundedGit, branchFor, repoSlug } from "./git-context.ts";
 import { graphIdForWorktree } from "./worktree-graph.ts";
@@ -80,17 +81,17 @@ export function stateFile(): string {
 export function loadState(path = stateFile()): MuseState {
 	const state = emptyState();
 	try {
-		const raw = JSON.parse(readFileSync(path, "utf8")) as { counters?: Record<string, unknown>; repos?: Record<string, unknown> };
-		if (raw.counters && typeof raw.counters === "object") {
+		const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (!isRecord(raw)) return state;
+		if (isRecord(raw.counters)) {
 			for (const key of Object.keys(state.counters) as Array<keyof MuseCounters>) {
 				const value = raw.counters[key];
 				if (typeof value === "number" && Number.isFinite(value)) state.counters[key] = value;
 			}
 		}
-		if (raw.repos && typeof raw.repos === "object") {
-			for (const [repo, record] of Object.entries(raw.repos)) {
-				if (record === null || typeof record !== "object") continue;
-				const entry = record as Record<string, unknown>;
+		if (isRecord(raw.repos)) {
+			for (const [repo, entry] of Object.entries(raw.repos)) {
+				if (!isRecord(entry)) continue;
 				const next: RepoRecord = {};
 				if (typeof entry.last_success === "string") next.last_success = entry.last_success;
 				if (typeof entry.last_failure === "string") next.last_failure = entry.last_failure;

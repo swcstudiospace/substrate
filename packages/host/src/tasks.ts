@@ -207,6 +207,7 @@ export class TaskStore implements TaskStoreLike {
 
 	get(graphId: string, nodeId: string): TaskRecord | null {
 		try {
+			// Trusted, not validated: the host's own file. A stricter check would turn one record from an earlier plan into a host that cannot list its tasks.
 			return withRecordDefaults(JSON.parse(readFileSync(this.path(graphId, nodeId), "utf8")) as TaskRecord);
 		} catch (cause) {
 			if ((cause as { code?: unknown }).code === "ENOENT") return null;
@@ -496,6 +497,11 @@ export type VmHandle = {
 		readHistory(input: { sessionId: string }): Promise<{ events: unknown[] }>;
 		cancelPrompt(input: { sessionId: string }): Promise<unknown>;
 		unload(input: { sessionId: string }): Promise<void>;
+	};
+	/** Present on the client handle; only the a:hostfn_proxy model relay (vm.ts) uses it. */
+	process?: {
+		execFile(command: string, args: string[], options: { output: { capture: "all" }; timeoutMs: number }): Promise<{ exitCode?: number }>;
+		spawn(command: string, args: string[], options: { cwd: string }): Promise<unknown>;
 	};
 	/** The only answer path (D-13). vm.ts never calls this; the broker does, through TaskService. */
 	respondPermission(input: { sessionId: string; requestId: string; optionId: string }): Promise<{ status: "accepted" | "not_pending" }>;

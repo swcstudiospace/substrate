@@ -384,3 +384,86 @@ describe("operation outcome counts", () => {
 		expect(slow.snapshot().operations).toMatchObject({ error: 2, success: 0 });
 	});
 });
+
+describe("exact read (MF16)", () => {
+	function readingClient(fake: AndaFake) {
+		return createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, exactRead: true }, { fetch: fake.fetch });
+	}
+
+	test("off (absent or false) answers not-configured and sends nothing", async () => {
+		const fake = new AndaFake();
+		const id = fake.seed(SPACE, "held");
+		for (const anda of [clientOver(fake), createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, exactRead: false }, { fetch: fake.fetch })]) {
+			expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "not-configured" });
+		}
+		expect(await createAndaClient(null, { fetch: fake.fetch }).exactRead(SPACE, id)).toEqual({ ok: false, reason: "not-configured" });
+		expect(fake.requests).toHaveLength(0);
+	});
+
+	test("an observation comes back verbatim, quotes, backslashes and newlines included", async () => {
+		const fake = new AndaFake();
+		const text = 'line one\r\nsay "hi" \\ done  ';
+		const id = fake.seed(SPACE, text);
+		expect(await readingClient(fake).exactRead(SPACE, id)).toEqual({ ok: true, value: { assertionId: id, text, concept: id } });
+		const envelope = fake.requests[0]?.body as { params: { space: { id: string }; operations: { language: string; command: string }[] } };
+		expect(envelope.params.space).toEqual({ id: SPACE });
+		expect(envelope.params.operations).toEqual([{ language: "KQL", command: `FIND(?x) WHERE { ?x EVIDENCE {id: "${id}"} }` }]);
+	});
+
+	test("a concept answers its summary, and its revised text once corrected", async () => {
+		const fake = new AndaFake();
+		const id = fake.seedCommitment(SPACE, { name: "ship", summary: "ship the slice" });
+		const anda = readingClient(fake);
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: true, value: { assertionId: id, text: "ship the slice", concept: "ship" } });
+		await anda.revise({ space: SPACE, assertionId: id, text: "ship the slice, revised", idempotencyKey: "rev" });
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: true, value: { assertionId: id, text: "ship the slice, revised", concept: "ship" } });
+	});
+
+	test("a missing or forgotten element is unavailable, never an empty success", async () => {
+		const fake = new AndaFake();
+		const id = fake.seed(SPACE, "to be forgotten");
+		const anda = readingClient(fake);
+		expect(await anda.exactRead(SPACE, "E-999")).toEqual({ ok: false, reason: "unavailable" });
+		await anda.forget({ space: SPACE, assertionId: id, dryRun: false });
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "unavailable" });
+		expect(await anda.exactRead(SPACE, fake.seed(SPACE, ""))).toEqual({ ok: false, reason: "bad-response" });
+	});
+
+	test("an element is read only from the space that holds it", async () => {
+		const fake = new AndaFake();
+		const id = fake.seed(SPACE, "mine");
+		fake.provision("sub-other");
+		expect(await readingClient(fake).exactRead("sub-other", id)).toEqual({ ok: false, reason: "unavailable" });
+	});
+
+	test("a blank or unreadable id, or an unnameable space, is input-refused and sends nothing", async () => {
+		const fake = new AndaFake();
+		const anda = readingClient(fake);
+		for (const id of ["", "   ", "zzz", "P-1", " E-1", 'E-1"} }']) {
+			expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "input-refused" });
+		}
+		expect(await anda.exactRead("Not A Space", "E-1")).toEqual({ ok: false, reason: "input-refused" });
+		expect(fake.requests).toHaveLength(0);
+	});
+
+	test("a space the nexus does not hold is input-refused", async () => {
+		expect(await readingClient(new AndaFake()).exactRead("sub-ghost", "E-1")).toEqual({ ok: false, reason: "input-refused" });
+	});
+
+	test("a failing nexus keeps its closed reason", async () => {
+		const fake = new AndaFake();
+		const id = fake.seed(SPACE, "held");
+		const anda = readingClient(fake);
+		fake.failNext(1, "http500");
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "unavailable" });
+		fake.failNext(1, "garbage");
+		expect(await anda.exactRead(SPACE, id)).toEqual({ ok: false, reason: "bad-response" });
+	});
+
+	test("an answer naming another element is bad-response", async () => {
+		const fetch: PlaneFetch = async () =>
+			Response.json({ kip: "2.0", status: "succeeded", results: [{ status: "succeeded", result: [{ id: "E-2", payload: { inline: "other" } }] }] });
+		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, exactRead: true }, { fetch });
+		expect(await anda.exactRead(SPACE, "E-1")).toEqual({ ok: false, reason: "bad-response" });
+	});
+});

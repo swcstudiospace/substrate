@@ -41,6 +41,7 @@ import { briefRecallConfigWarnings } from "./recall-snapshot.ts";
 import { bufferRunner, createDesktopDriver } from "./desktop/driver.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
+import { anyFabricModeOn, fabricViewCache, loadBiscuitModule } from "./fabric-auth.ts";
 import { Substrate } from "./service.ts";
 import { SloNotifier } from "./slo-notify.ts";
 import { DROPPED_METRIC, MetricsHistorySampler } from "./metrics-history.ts";
@@ -152,6 +153,8 @@ substrate.startRetrievalSweep();
 // Off, with nothing read, unless SUBSTRATE_PLANNING_STEERING and the audit table opt-in are both on; a failed read is
 // reported and the inbox starts empty, so it never refuses boot.
 await substrate.startSteering();
+// v1.20 HC-23: after the inbox is restored, so a replayed message finds the notice it already queued. Off unless SUBSTRATE_DELTA_WATCH=on.
+substrate.startRoomWatch();
 
 // v1.17 phase 112: the NATS plane and the outbox relay, only when SUBSTRATE_NATS is not off. Off never calls the seam, so nothing dials.
 await substrate.startExtraPlanes(config.extraPlanes, config.analytics);
@@ -206,6 +209,28 @@ if (substrate.startLedgerDivergenceSweep()) {
 // staged unit+timer (op gate: cp + enable --now). memory.forget pair complete. Repair via CLI noted
 // with op gate. (In-process like this one for frequent; daily external as designed.)
 process.stdout.write(`[substrate] cross-layer reconcile: daily via external run (infra staged, op gate)\n`);
+// Identity Fabric middleware (fabric-auth.ts): engaged only when a
+// SUBSTRATE_FABRIC_MODE_<SURFACE> is set. The Biscuit verifier loads
+// here — a load failure refuses the boot, because an engaged fabric
+// branch that cannot verify must not half-exist. The view cache then
+// refreshes against fabricd in the background; a failed first refresh
+// is not fatal (shadow/dual degrade to legacy, enforce fails closed
+// per request) but it is said out loud.
+if (anyFabricModeOn(config.fabric)) {
+	await loadBiscuitModule();
+	const cache = fabricViewCache(config.fabric);
+	if (cache) {
+		const loaded = await cache.refresh();
+		cache.start();
+		process.stdout.write(
+			`[substrate] identity fabric: modes engaged (${Object.entries(config.fabric.modes)
+				.filter(([, m]) => m && m !== "off")
+				.map(([surface, m]) => `${surface}=${m}`)
+				.join(", ")}), view ${loaded ? "loaded" : "UNAVAILABLE — refreshing in background"}\n`,
+		);
+	}
+}
+
 const server = createHttpServer(substrate, config, observability);
 // uplift-4 S3: the systemd watchdog. A no-op unless SUBSTRATE_WATCHDOG=1 and
 // systemd gave this process a NOTIFY_SOCKET (Type=notify); `start()` below is
@@ -294,6 +319,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		const recallStopped = substrate.stopRecall();
 		// Phase 47: the cache preloader's timer is cleared with them; a tick in flight finishes on its own.
 		substrate.stopPreload();
+		void substrate.stopRoomWatch();
 		void substrate.stopContinuum().catch(() => process.stderr.write("[substrate] continuum: queued records were not all written\n"));
 		// Phase 52: the planning observer's timer is cleared now; a scan in flight is awaited inside the bound below.
 		const planningStopped = substrate.stopPlanning();

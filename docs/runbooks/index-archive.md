@@ -24,9 +24,10 @@ check it.
 | `memory_entries.ndjson`, `memory_writes.ndjson` | Accepted memory and the idempotency ledger |
 | `memory_quarantine.ndjson`, `memory_reviews.ndjson` | Parked writes — **without their text** (below) |
 | `context_matrix_entries.ndjson` | Planning context matrix rows (candidate, accepted and superseded), one JSON row per line; `body_redacted`, redacted on write, is exported |
+| `memory_banks.ndjson`, `memory_bank_edges.ndjson` | Memory bank registrations (owner, readers, mission) and the links between banks |
 | `manifest.json` | Format version, `createdAt`, release sha, Postgres `server_version`, the schema hash, and per table `{file, rows, bytes, sha256, columns, withheld, rowDigest, entryHashDigest}` |
 
-The closed list is the ten tables in `index-archive-spec.ts` (graph, memory and context matrix), **not every table created by `IndexStore.migrate()`**. Adding `context_matrix_entries` changed the schema hash, so an archive written before it does not pass `verify-archive`: take a fresh archive after the change. Live-authority migration 42 left the schema hash unchanged. Excluding a table preserves old logical-archive compatibility; it does not provide backup coverage.
+The closed list is the tables in `index-archive-spec.ts` (graph, memory, memory banks, context matrix and the corpus manifest), **not every table created by `IndexStore.migrate()`**. Adding `context_matrix_entries` changed the schema hash, so an archive written before it does not pass `verify-archive`: take a fresh archive after the change. Adding `memory_banks` and `memory_bank_edges` changed it again, with the same consequence. Live-authority migration 42 left the schema hash unchanged. Excluding a table preserves old logical-archive compatibility; it does not provide backup coverage.
 
 `skills_registry` is also excluded. Its `skill.*` events are best-effort trail, not restore source: approvals must be decided again ([skills-propose.md](../skills-propose.md#approving-a-skill)). Unlike rebuildable metadata, live binding/tombstone history cannot safely be decided again from events or legacy rows.
 `index-store.archive.test.ts` compares the list

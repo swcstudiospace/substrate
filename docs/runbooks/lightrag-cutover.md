@@ -1,5 +1,7 @@
 # LightRAG cutover record (Phase 46)
 
+> **Retired (ADR 0029).** The operator removed the LightRAG service; this repository ships no LightRAG unit, probe or bridge. Kept as a record: do not run the steps below. Docs are served by the document index ([docs-search-ingest.md](../docs-search-ingest.md#document-index)); remove leftovers with `infra/vps/remove-lightrag.sh --dry-run`.
+
 This is the durable record of the docs-plane cutover to LightRAG. STATE.md Run 11 (2026-10-28) holds the full narrative; this file keeps the facts an operator needs. It names environment keys only. It records no key value, host name or internal address.
 
 Decided by the operator: nothing in this file. Pending, each an agent default awaiting operator confirmation in the phase 46 plan: the reversal limit and rollback procedure (D4, stated below as facts), removal of the retired docs-plane client and its waivers (D6), and hybrid query mode in production (D5).

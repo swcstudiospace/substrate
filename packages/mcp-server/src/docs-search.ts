@@ -1,4 +1,4 @@
-/** DOCS-01: substrate docs search over the LightRAG backend. */
+/** DOCS-01: substrate docs search over the configured docs backend: LightRAG, or the document index (ADR 0029). */
 /**
  * DOCS-01: substrate-only docs search over lightrag (D25-03, D25-04).
  *
@@ -54,6 +54,7 @@ import type { SteeringNotice } from "./planning/steering-delivery.ts";
 import { redact, redactValue } from "./redact.ts";
 import { DEFAULT_RAG_MACHINE_SETTINGS, type DocsBackend, type LightragConfig, type RagMachineSettings } from "./config.ts";
 import type { DocumentProvenance, IngestRecord } from "./docs-ingest.ts";
+import type { DocIndexRetrieval } from "./docs-index/index.ts";
 import { datasetIdentity } from "./dataset-identity.ts";
 import { CORPUS_DATASET, parseCorpusDocumentName, sourceUrl as corpusSourceUrl } from "@substrate/corpus";
 import type { CitationGraphProvenance, EventInput, PlanningGraphHint, SearchGraphStats, Surface } from "./types.ts";
@@ -385,9 +386,8 @@ export interface SearchDeps {
 	 */
 	lightrag?: (question: string) => Promise<unknown>;
 	/**
-	 * Which plane serves this search. Unset follows the configured reach: a
-	 * `lightragConfig` present means lightrag, otherwise lightrag — the same
-	 * rule `resolveDocsBackend` applies to the environment.
+	 * Which plane serves this search; unset means lightrag. The server passes
+	 * the backend `resolveDocsBackend` chose.
 	 */
 	backend?: DocsBackend;
 	/** LightRAG reach; presence selects the LightRAG path when `backend` is unset. */
@@ -397,6 +397,8 @@ export interface SearchDeps {
 	 * omitted. Only consulted on the LightRAG path.
 	 */
 	lightragRetrieve?: LightragRetriever;
+	/** The document index's retrieval, used when `backend` is `index`. It filters by dataset; no breaker or RAG machine stands before it. */
+	indexRetrieve?: (question: string, datasets: readonly string[]) => Promise<DocIndexRetrieval>;
 	/** Fetch the LightRAG retrieval goes out on; `fetchImpl` when omitted. */
 	lightragFetch?: FetchLike;
 	/** The LightRAG dataset list reader; the wanted names stand as their own ids when omitted. */
@@ -491,7 +493,9 @@ function cite(
 	const age = markPinAge ? pinAgeMs(pin, nowMs) : undefined;
 	const record = chunk.document_id !== undefined ? provenanceOf?.(chunk.document_id) : undefined;
 	const sourceUrl = chunk.source_url ?? record?.source_url;
-	const commit = record !== undefined ? (record.commit ?? `dataset-pin:${datasetName}:unpinned`) : `dataset-pin:${datasetName}:unrecorded`;
+	// The document index keeps each document's commit beside its chunks; LightRAG's comes from the ingest record.
+	const known = chunk.commit !== undefined ? { commit: chunk.commit ?? undefined } : record;
+	const commit = known !== undefined ? (known.commit ?? `dataset-pin:${datasetName}:unpinned`) : `dataset-pin:${datasetName}:unrecorded`;
 	return {
 		title: redact(chunk.document_name),
 		source_url: sourceUrl !== undefined ? redact(sourceUrl) : `dataset:${datasetName}`,
@@ -666,8 +670,8 @@ export async function searchDocs(deps: SearchDeps, question: string): Promise<Se
 	const surface = deps.surface ?? "claude-code";
 	const sessionId = deps.sessionId ?? `docs-search:${randomUUID()}`;
 	if (question.trim().length === 0) return failed(deps, sessionId, "question is required");
-	// LightRAG is the only docs backend; unconfigured degrades to Hindsight when available.
-	return searchDocsLightrag(deps, question, surface, sessionId);
+	// An unconfigured backend degrades to Hindsight when available.
+	return searchDocsPlane(deps, question, surface, sessionId);
 }
 
 /** The reason the LightRAG plane client gives a call its open breaker refused (`planes/lightrag.ts`). */
@@ -873,6 +877,7 @@ export function lightragDocumentDataset(records: ReadonlyMap<string, IngestRecor
  * filed under) is the dataset id of the chunk's record. Undefined when the record names no configured dataset.
  */
 function chunkDataset(deps: SearchDeps, chunk: DocsChunk): string | undefined {
+	if (chunk.dataset !== undefined) return deps.datasetNames.includes(chunk.dataset) ? chunk.dataset : undefined;
 	if (chunk.document_id === undefined || deps.lightragRecords === undefined) return undefined;
 	const datasetId = lightragDocumentDataset(deps.lightragRecords, chunk.document_id);
 	if (datasetId === undefined) return undefined;
@@ -880,7 +885,8 @@ function chunkDataset(deps: SearchDeps, chunk: DocsChunk): string | undefined {
 }
 
 /**
- * Search via the LightRAG plane (cutover backend).
+ * Search via the configured docs backend. The document index (`backend: "index"`) filters by dataset, names each chunk's
+ * dataset and commit, and builds no graph; the rest of the shape is shared. What follows about LightRAG applies to it alone.
  *
  * One retrieval serves every resolved dataset: LightRAG hosts a single
  * knowledge base per server, so dataset scope is accepted-ignored (never
@@ -897,15 +903,18 @@ function chunkDataset(deps: SearchDeps, chunk: DocsChunk): string | undefined {
  * the lightrag path (`degraded: true` with a reason, never a throw). A refused search (breaker open) falls back the
  * same way. An unconfigured plane is answered likewise: Hindsight recall when it finds something, else the degraded reply.
  */
-async function searchDocsLightrag(deps: SearchDeps, question: string, surface: Surface, sessionId: string): Promise<SearchReply> {
-	const lightrag = deps.lightragConfig;
+async function searchDocsPlane(deps: SearchDeps, question: string, surface: Surface, sessionId: string): Promise<SearchReply> {
+	const backend: DocsBackend = deps.backend === "index" ? "index" : "lightrag";
+	const indexRetrieve = backend === "index" ? deps.indexRetrieve : undefined;
+	const lightrag = backend === "lightrag" ? (deps.lightragConfig ?? null) : null;
 	const retrieve = deps.lightragRetrieve ?? retrieveForSearchLightrag;
-	if (lightrag == null) return lightragFallback(deps, sessionId, question, "lightrag-not-configured");
+	if (backend === "index" && indexRetrieve === undefined) return lightragFallback(deps, sessionId, question, "doc-index-not-configured");
+	if (backend === "lightrag" && lightrag === null) return lightragFallback(deps, sessionId, question, "lightrag-not-configured");
 	// The RAG machine refused the plane (see `lightragCooling`): the search answers without asking LightRAG.
-	if (deps.lightragCooling === true) return lightragFallback(deps, sessionId, question, RAG_BREAKER_OPEN);
+	if (backend === "lightrag" && deps.lightragCooling === true) return lightragFallback(deps, sessionId, question, RAG_BREAKER_OPEN);
 	// Only the LightRAG plane's own breaker is consulted: the lightrag state never
 	// stands in for it, so a lightrag outage cannot refuse a LightRAG search.
-	const breakerState = deps.lightragBreakerState;
+	const breakerState = backend === "lightrag" ? deps.lightragBreakerState : undefined;
 	if (breakerState?.() === "open") return lightragFallback(deps, sessionId, question, LIGHTRAG_CIRCUIT_OPEN);
 	const wanted = deps.datasetNames;
 	// Dataset resolution never touches lightrag: a search must not depend on its
@@ -924,11 +933,22 @@ async function searchDocsLightrag(deps: SearchDeps, question: string, surface: S
 	const fetchImpl = deps.lightragFetch ?? deps.fetchImpl;
 	const deadline = sharedDeadline(deps.budgetMs ?? 0, "docs budget");
 	const policy = deps.lightragRetry ?? DEFAULT_RAG_MACHINE_SETTINGS;
+	// Why the index answered without its semantic ranking, when it did, kept with the outcome it belongs to: the reply is
+	// then partial and is not cached.
+	const lexicalOnlyOf = new WeakMap<object, string>();
+	const fromIndex = async (read: NonNullable<SearchDeps["indexRetrieve"]>): Promise<LightragQueryOutcome> => {
+		const answered = await read(effectiveQuestion, readable.map((dataset) => dataset.name));
+		if (!answered.ok) return answered;
+		const served: LightragQueryOutcome = { ok: true, chunks: answered.chunks, detail: { mode: "naive", counts: { entities: 0, relations: 0 }, provenance: { entities: [], relations: 0 } } };
+		if (answered.lexicalOnly !== undefined) lexicalOnlyOf.set(served, answered.lexicalOnly);
+		return served;
+	};
 	// A client that throws synchronously is a failed search, not an
 	// exception out of the search.
 	const once = (): Promise<LightragQueryOutcome> => {
 		try {
-			return deadline.race(retrieve(lightrag, effectiveQuestion, readable.map((dataset) => dataset.id), fetchImpl));
+			if (indexRetrieve !== undefined) return deadline.race(fromIndex(indexRetrieve));
+			return deadline.race(retrieve(lightrag as LightragConfig, effectiveQuestion, readable.map((dataset) => dataset.id), fetchImpl));
 		} catch (cause) {
 			return Promise.reject(cause);
 		}
@@ -963,6 +983,7 @@ async function searchDocsLightrag(deps: SearchDeps, question: string, surface: S
 		return lightragFallback(deps, sessionId, question, reason, [{ dataset: first.name, reason }]);
 	}
 	const { detail } = outcome.value;
+	const lexicalOnly = lexicalOnlyOf.get(outcome.value);
 	// Each chunk is cited against the dataset its own record names: that dataset's pin and degradation, never the first readable one's.
 	const citations = outcome.value.chunks.map((chunk) => {
 		const name = chunkDataset(deps, chunk);
@@ -1003,7 +1024,7 @@ async function searchDocsLightrag(deps: SearchDeps, question: string, surface: S
 		session_id: sessionId,
 		payload: {
 			action: "docs.search",
-			backend: "lightrag",
+			backend,
 			dataset_ids: readable.map((dataset) => dataset.id),
 			...(repoId !== null ? { repo_id: repoId, scope: repoScopePrefix(repoId) } : {}),
 			...(deps.eventQuestion === undefined ? {} : { question: deps.eventQuestion }),
@@ -1017,7 +1038,8 @@ async function searchDocsLightrag(deps: SearchDeps, question: string, surface: S
 	return {
 		chunks,
 		untrusted: UNTRUSTED_DOCS_NOTICE,
-		backend: "lightrag",
+		backend,
+		...(lexicalOnly !== undefined ? { degraded_datasets: readable.map((dataset) => ({ dataset: dataset.name, reason: `lexical only: ${lexicalOnly}`.slice(0, REASON_CAP) })) } : {}),
 		...(graph !== undefined ? { graph } : {}),
 		...(tandem !== undefined ? { tandem } : {}),
 	};

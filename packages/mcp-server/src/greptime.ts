@@ -199,11 +199,17 @@ export const DEFAULT_QUERY_LIMIT = 50;
 export const MAX_RECENT_EVENTS = 200;
 
 /**
- * The JSON pair a read may narrow by in the payload text: a lowercase key and a 40-character lowercase hex
- * value (a git SHA). Both fixed shapes, so neither can carry a quote or a LIKE wildcard other than `_`.
+ * The JSON pair a read may narrow by in the payload text: a lowercase key with a 40-character lowercase hex value (a git
+ * SHA), or the key `action` with an action name. No value shape can carry a quote or a LIKE wildcard, and `_` in a key
+ * matches any character, which only widens the match to a field named like the key with the same exact value.
  */
 export const PAYLOAD_KEY_PATTERN = /^[a-z_]{1,64}$/;
-export const PAYLOAD_VALUE_PATTERN = /^[0-9a-f]{40}$/;
+const PAYLOAD_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const PAYLOAD_ACTION_PATTERN = /^(?=.{1,64}$)[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
+export function isPayloadValue(key: string, value: string): boolean {
+	return PAYLOAD_SHA_PATTERN.test(value) || (key === "action" && PAYLOAD_ACTION_PATTERN.test(value));
+}
 
 /** A ledger read. Values are expected already normalised — see `Substrate.queryEvents`. */
 export interface EventQuery {
@@ -416,12 +422,29 @@ class ChainTipCache {
 interface GreptimeResponse {
 	output?: Array<{
 		records?: {
-			schema?: { column_schemas?: Array<{ name: string }> };
-			rows?: unknown[][];
-		};
-		affectedrows?: number;
-	}>;
-	error?: string;
+			schema?: { column_schemas?: Array<{ name: string }> | null } | null;
+			rows?: unknown[][] | null;
+		} | null;
+	} | null> | null;
+	error?: unknown;
+}
+
+/** Checks what `sql()` reads of an answer: `error`, and the columns and rows of the first output. */
+function isGreptimeResponse(value: unknown): value is GreptimeResponse {
+	if (typeof value !== "object" || value === null) return false;
+	if (!("output" in value) || value.output === undefined || value.output === null) return true;
+	if (!Array.isArray(value.output)) return false;
+	const first: unknown = value.output[0];
+	if (typeof first !== "object" || first === null || !("records" in first)) return true;
+	const records = first.records;
+	if (records === undefined || records === null) return true;
+	if (typeof records !== "object") return false;
+	if ("rows" in records && records.rows !== undefined && records.rows !== null && !(Array.isArray(records.rows) && records.rows.every(Array.isArray))) return false;
+	if (!("schema" in records) || typeof records.schema !== "object" || records.schema === null) return true;
+	if (!("column_schemas" in records.schema)) return true;
+	const columns = records.schema.column_schemas;
+	if (columns === undefined || columns === null) return true;
+	return Array.isArray(columns) && columns.every((column: unknown) => typeof column === "object" && column !== null && "name" in column && typeof column.name === "string");
 }
 
 /**
@@ -661,6 +684,40 @@ function parseAnchorRow(row: Record<string, unknown>): AnchorRow {
 		slot: Number(row.slot),
 		anchored_at: isoTime(row.anchored_at),
 		stale_hashes: row.stale_hashes === null || row.stale_hashes === undefined ? null : Number(row.stale_hashes),
+	};
+}
+
+/**
+ * One row of `anchors_evm`: one hour's memo on one EVM testnet (SUBSTRATE_EVM_ANCHOR). Written before the send with an empty
+ * `tx_hash` and a null `block_number`, then replaced (same hour and chain) as the hash and the block become known.
+ */
+export interface EvmAnchorRow {
+	period_start: string;
+	chain_id: number;
+	memo: string;
+	tx_hash: string;
+	/** Lowercase address that signs, and its nonce: how a transaction whose hash was lost is found again. */
+	sender: string;
+	nonce: number;
+	/** Head block when the send was first recorded. */
+	from_block: number;
+	block_number: number | null;
+	anchored_at: string;
+}
+
+const EVM_ANCHOR_COLUMNS = `"period_start", "chain_id", "memo", "tx_hash", "sender", "nonce", "from_block", "block_number", "anchored_at"`;
+
+function parseEvmAnchorRow(row: Record<string, unknown>): EvmAnchorRow {
+	return {
+		period_start: isoTime(row.period_start),
+		chain_id: Number(row.chain_id),
+		memo: String(row.memo),
+		tx_hash: String(row.tx_hash),
+		sender: String(row.sender),
+		nonce: Number(row.nonce),
+		from_block: Number(row.from_block),
+		block_number: row.block_number === null || row.block_number === undefined ? null : Number(row.block_number),
+		anchored_at: isoTime(row.anchored_at),
 	};
 }
 
@@ -1045,11 +1102,14 @@ export class GreptimeClient {
 			throw new GreptimeError(`greptime ${status}: ${this.clippedBody(text, 500)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 500)) });
 		}
 
-		let body: GreptimeResponse;
+		let body: unknown;
 		try {
-			body = JSON.parse(text) as GreptimeResponse;
+			body = JSON.parse(text);
 		} catch {
 			throw new GreptimeError(`greptime returned non-JSON: ${this.clippedBody(text, 200)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 200)) });
+		}
+		if (!isGreptimeResponse(body)) {
+			throw new GreptimeError(`greptime returned an unexpected body: ${this.clippedBody(text, 200)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 200)) });
 		}
 		if (body.error) {
 			const reported = `greptime: ${body.error}`;
@@ -1874,10 +1934,10 @@ export class GreptimeClient {
 		// phase-G9:end
 		if (query.payloadPair !== undefined) {
 			const { key, value } = query.payloadPair;
-			if (!PAYLOAD_KEY_PATTERN.test(key) || !PAYLOAD_VALUE_PATTERN.test(value)) {
-				throw new GreptimeError("refusing a payload filter that is not a lowercase key and a 40-character lowercase hex value");
+			if (!PAYLOAD_KEY_PATTERN.test(key) || !isPayloadValue(key, value)) {
+				throw new GreptimeError("refusing a payload filter that is not a lowercase key with a 40-character hex value or an action name");
 			}
-			// Plain LIKE: `_` in the key matches any character, which can only widen the match to a field named like the key with the same exact 40-character SHA. The value is hex, so it carries no wildcard.
+			// Plain LIKE: see the patterns for why neither part can widen it past the pair asked for.
 			where.push(`"payload" LIKE ${this.q(`%"${key}":"${value}"%`)}`);
 		}
 
@@ -2197,6 +2257,45 @@ export class GreptimeClient {
 				`${v(row.period_start)}, ${v(row.period_end)}, ${v(row.root)}, ${v(row.event_count)}, ` +
 				`${v(row.memo)}, ${v(row.tx_sig)}, ${v(row.signer)}, ${v(row.cluster)}, ` +
 				`${v(row.slot)}, ${v(row.anchored_at)}, NULL)`,
+		);
+	}
+
+	/**
+	 * Created on first use, not by `migrate`, so a deployment with SUBSTRATE_EVM_ANCHOR off has no such table. A row's identity
+	 * in GreptimeDB is the primary key tags plus the TIME INDEX, so this keeps one row per (`chain_id`, `period_start`): another
+	 * hour or chain is another row, and a re-insert of the same pair replaces it (last write wins).
+	 */
+	async ensureEvmAnchorsTable(): Promise<void> {
+		await this.sql(
+			`CREATE TABLE IF NOT EXISTS "anchors_evm" ("period_start" TIMESTAMP TIME INDEX, "chain_id" BIGINT, "memo" STRING, "tx_hash" STRING, "sender" STRING, "nonce" BIGINT, "from_block" BIGINT, "block_number" BIGINT, "anchored_at" TIMESTAMP, PRIMARY KEY ("chain_id"))`,
+		);
+	}
+
+	/** One chain's rows for the hours in `[windowStartMs, windowEndMs)`; none while the table does not exist. */
+	async evmAnchorsBetween(windowStartMs: number, windowEndMs: number, chainId: number): Promise<EvmAnchorRow[]> {
+		const at = (ms: number): string => this.q(new Date(ms).toISOString());
+		return this.readEvmAnchors(`"period_start" >= ${at(windowStartMs)} AND "period_start" < ${at(windowEndMs)} AND "chain_id" = ${this.q(chainId)}`);
+	}
+
+	async evmAnchorForPeriod(periodStartMs: number, chainId: number): Promise<EvmAnchorRow | null> {
+		const rows = await this.readEvmAnchors(`"period_start" = ${this.q(new Date(periodStartMs).toISOString())} AND "chain_id" = ${this.q(chainId)}`);
+		return rows[0] ?? null;
+	}
+
+	private async readEvmAnchors(where: string): Promise<EvmAnchorRow[]> {
+		try {
+			return (await this.sql(`SELECT ${EVM_ANCHOR_COLUMNS} FROM "anchors_evm" WHERE ${where} ORDER BY "period_start" ASC`)).map(parseEvmAnchorRow);
+		} catch (cause) {
+			if (cause instanceof GreptimeError && !(cause instanceof GreptimeUnavailable) && cause.missingTable) return [];
+			throw cause;
+		}
+	}
+
+	async insertEvmAnchor(row: EvmAnchorRow): Promise<void> {
+		const v = (value: string | number | null): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anchors_evm" (${EVM_ANCHOR_COLUMNS}) VALUES (${v(row.period_start)}, ${v(row.chain_id)}, ${v(row.memo)}, ${v(row.tx_hash)}, ` +
+				`${v(row.sender)}, ${v(row.nonce)}, ${v(row.from_block)}, ${v(row.block_number)}, ${v(row.anchored_at)})`,
 		);
 	}
 

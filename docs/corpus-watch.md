@@ -26,6 +26,12 @@ hashes live in the index table `planning_page_hashes` when `SUBSTRATE_PLANNING_H
 re-ingests nothing unchanged. With the flag off (`SUBSTRATE_PLANNING_HASH_STORE` set to a value other than `on`), they are kept in memory only and every restart re-ingests every
 planning page. They are not in the corpus manifest (`corpus_documents`).
 
+One pass sends at most 192 pages. Each pending page goes through the ingest gates before it is batched: a page they refuse (a
+secret finding, a path outside the ingest roots, an oversize page) is set aside until its content changes, so it never holds
+back the pages behind it. A page the plane failed stays pending and goes behind the pages that failed less often. The pass log
+counts what was refused by reason, without naming pages or content. Both memories live in the process, so a restart gates and
+tries again.
+
 Only the sweep and the reconcile go to the network (they fetch the mirrors, below). A sync that a watch event or a hint
 starts reads the mirror as it is.
 

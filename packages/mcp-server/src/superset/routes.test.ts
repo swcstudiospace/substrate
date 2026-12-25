@@ -17,6 +17,11 @@ afterAll(() => {
 	for (const close of closing) close();
 });
 
+/** Denial records are appended without being awaited. */
+async function until(predicate: () => boolean): Promise<void> {
+	for (let i = 0; i < 200 && !predicate(); i++) await Bun.sleep(5);
+}
+
 async function start(env: Record<string, string | undefined>) {
 	const config = loadConfig(env);
 	const observability = createObservability(config, env);
@@ -108,9 +113,52 @@ describe("the embedded view needs the API's own identity", () => {
 		const { url } = await start(twin().env);
 		const response = await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, ...BEARER } });
 		expect([response.status, await response.json()]).toEqual([409, { outcome: "nats-off" }]);
-		// An ordinary authenticated surface suffices for the alert; the view stays operator-only.
+		// An ordinary authenticated surface suffices for both routes.
 		expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: `Bearer ${HERMES_TOKEN}` } })).status).toBe(409);
-		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { headers: { authorization: `Bearer ${HERMES_TOKEN}` } })).status).toBe(403);
+		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { headers: { authorization: `Bearer ${HERMES_TOKEN}` } })).status).toBe(200);
+	});
+});
+
+describe("denials (XFD-84)", () => {
+	test("a caller substrate does not know is denied with a record, on a closed server and on an open one", async () => {
+		for (const extra of [{}, { SUBSTRATE_ALLOW_ANONYMOUS: "1" }]) {
+			const { url, observability } = await start({ ...twin().env, ...extra });
+			expect((await fetch(`${url}/superset/view?dashboard=ledger`)).status).toBe(401);
+			expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: "Bearer tok-nobody" } })).status).toBe(401);
+			await until(() => observability.audit.recent().length >= 2);
+			expect(observability.audit.recent().map(({ tool, decision, surface, reason }) => ({ tool, decision, surface, reason }))).toEqual([
+				{ tool: "superset_view", decision: "denied", surface: "unknown", reason: "unauthenticated" },
+				{ tool: "superset_alert", decision: "denied", surface: "unknown", reason: "unauthenticated" },
+			]);
+		}
+	});
+
+	test("each route is capped, says when it is, and a flood of one never hides the other", async () => {
+		const { url, observability } = await start(twin().env);
+		for (let i = 0; i < 35; i++) await fetch(`${url}/superset/view?dashboard=ledger`);
+		await fetch(`${url}/superset/alert`, alert);
+		const reasons = (tool: string) => observability.audit.recent().filter((record) => record.tool === tool).map((record) => record.reason);
+		await until(() => reasons("superset_alert").length >= 1);
+		await Bun.sleep(30);
+		expect(reasons("superset_view")).toHaveLength(31);
+		expect(reasons("superset_view").at(-1)).toContain("limit reached");
+		expect(reasons("superset_alert")).toEqual(["unauthenticated"]);
+	});
+
+	test("with Superset off, a refused call leaves no record", async () => {
+		const { url, observability } = await start(TOKENS);
+		expect((await fetch(`${url}/superset/view?dashboard=ledger`)).status).toBe(401);
+		await Bun.sleep(30);
+		expect(observability.audit.recent()).toEqual([]);
+	});
+
+	test("a wrong method leaves no record, and a hung audit chain does not delay the 401", async () => {
+		const { url, observability } = await start(twin().env);
+		expect((await fetch(`${url}/superset/alert`)).status).toBe(401);
+		await Bun.sleep(30);
+		expect(observability.audit.recent()).toEqual([]);
+		observability.audit.append = (() => new Promise(() => {})) as typeof observability.audit.append;
+		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { signal: AbortSignal.timeout(2_000) })).status).toBe(401);
 	});
 });
 
@@ -122,10 +170,10 @@ describe("the embedded view's iframe src", () => {
 			expect(() => renderView({ ...view, embedUrl })).toThrow();
 		}
 		const door = { plane: { guestView: async () => ({ ok: true as const, value: { token: "tok", embedUrl: "javascript:alert(1)" } }) }, alerts: { deliver: async () => "published" as const } };
-		expect([ (await viewRoute(door, { surface: "omp", isOperator: true }, "ledger", "nonce")).status, await Promise.resolve(viewRoute(door, { surface: "omp", isOperator: true }, "ledger", "nonce")).then((a) => a.body) ]).toEqual([503, JSON.stringify({ error: "Superset did not answer", reason: "error" })]);
-		// A non-operator and an `anonymous` caller are refused by the route itself.
-		expect((await viewRoute(door, { surface: "hermes", isOperator: false }, "ledger", "nonce")).status).toBe(403);
-		expect((await viewRoute(door, { surface: "anonymous", isOperator: false }, "ledger", "nonce")).status).toBe(401);
+		expect([ (await viewRoute(door, { surface: "omp" }, "ledger", "nonce")).status, await Promise.resolve(viewRoute(door, { surface: "omp" }, "ledger", "nonce")).then((a) => a.body) ]).toEqual([503, JSON.stringify({ error: "Superset did not answer", reason: "error" })]);
+		// The route itself refuses a caller with no authenticated surface.
+		expect((await viewRoute(door, { surface: "anonymous" }, "ledger", "nonce")).status).toBe(401);
+		expect((await viewRoute(door, { surface: null }, "ledger", "nonce")).status).toBe(401);
 	});
 
 	test("quotes and spaces in an https embed URL, and a hostile nonce, cannot break out of their attributes", () => {

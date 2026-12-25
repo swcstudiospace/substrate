@@ -125,7 +125,7 @@ Only the VPS and the operator's admin machines hold access to the forwarders (`d
 
 ## Current wiring
 
-What `substrate-mcp` reads today. Hindsight is read by `substrate-mcp` `planes/hindsight.ts` since Phase 26 (the desk gateway keeps its own keys for its own paths). Documents are read by `substrate-mcp` `planes/lightrag.ts` when `LIGHTRAG_URL` is set; unset, search degrades and ingest refuses.
+What `substrate-mcp` reads today. Hindsight is read by `substrate-mcp` `planes/hindsight.ts` since Phase 26 (the desk gateway keeps its own keys for its own paths). Documents are read by `substrate-mcp` `planes/lightrag.ts` when `LIGHTRAG_URL` is set; unset, the document index (`docs-index/`, ADR 0029) serves them.
 
 | Store | Reader | Env var | Status |
 |---|---|---|---|
@@ -368,7 +368,7 @@ server never opens the catalog: `scripts/iceberg-lakehouse.ts` does.
 ## Hosted read copies (v1.19 phase 131)
 
 All off by default; off opens no connection and leaves every answer and status byte as it was. No hosted store is a system of
-record. See ADR 0027. There is no account yet, so none of this has run against a real cloud.
+record. See ADR 0027 and [the account steps](runbooks/cloud-accounts.md). There is no account yet, so none of this has run against a real cloud.
 
 | Flag | Default | Allowed | Off or unset behavior |
 |---|---|---|---|
@@ -377,7 +377,8 @@ record. See ADR 0027. There is no account yet, so none of this has run against a
 | `SUBSTRATE_DATABEND` | `off` | `off`, `shadow`, `enforce` | The hosted warehouse twin is never contacted. `shadow`: the sync may write it. `enforce`: reads try it first. |
 | `DATABEND_CLOUD_URL`, `DATABEND_CLOUD_USER`, `DATABEND_CLOUD_PASSWORD` | unset | an `https://` URL under a listed suffix, or loopback | Required while `SUBSTRATE_DATABEND` is not `off`. |
 | `SUBSTRATE_DRAGONFLY_GATE` | `off` | `off`, `enforce` | No boot check. `enforce` refuses boot unless the cache proves it keeps counters. |
-| `SUBSTRATE_SPACETIME` | `off` | `off` | The spike runs on a fixture only. |
+| `SUBSTRATE_SPACETIME` | `off` | `off`, `shadow`, `on` | Nothing is sent to SpacetimeDB. `shadow` and `on`: presence and huddle posts are mirrored to the live board, write-only (ADR 0030). |
+| `SUBSTRATE_SPACETIME_DB`, `SUBSTRATE_SPACETIME_TOKEN` | unset | a database name; the board writer's token | Required while `SUBSTRATE_SPACETIME` is not `off`. |
 
 **Endpoint classes.** `loopback`, `proxy`, `cloud-tls`, `direct`. Under a listed suffix, a plaintext URL refuses boot, and so does
 `GREPTIME_URL` or `SUBSTRATE_PG_URL`: those stores are authoritative and stay local. `DRAGONFLY_URL` and `DATABEND_URL` may be
@@ -401,8 +402,8 @@ in `not-probed`, `timeout`, `error`, `breaker-open`. A row holds no host, user o
 **Boot exit codes for the counter gate.** 78 when the cache reports a policy that evicts counters (the unit stays down); 75 when it did
 not answer or reported none (the unit retries).
 
-**Records.** `bun scripts/cloud-latency-baseline.ts` writes `docs/cloud-latency-baseline.json` from loopback stores only;
-`bun scripts/spacetime-spike.ts` writes `docs/spacetimedb-spike.json`. Hosted figures in both are unmeasured.
+**Records.** `bun scripts/cloud-latency-baseline.ts` writes `docs/cloud-latency-baseline.json` from loopback stores only.
+Hosted figures in it are unmeasured.
 
 Rollback: unset the URL or set the mode to `off`, and restart. Nothing needs copying back.
 

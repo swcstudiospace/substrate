@@ -48,6 +48,13 @@ human_verification:
     why_human: "Criterion 6 is an operator control. No approval for T6 to T8 is recorded."
 ---
 
+## Update 2026-12-24: owner decision and corrections
+
+- **Criterion 2: closed by attestation.** The owner decided to attest the operator's 2026-10-25 check (the source was empty) instead of an archive: `SOURCE-EMPTY-ATTESTATION.md`, sha256 `f2950d3a95c6dd7be66fbfc4637e49394a51b8118dd4101ba1fde7ef059e3688`.
+- **Criterion 4: the comparator exists** (`packages/mcp-server/src/parity-gate.ts`, with its tests); there is no source data for it to gate. The statements below that no comparator exists describe the tree of 2026-11-18.
+- **Criterion 5: the retired plane's code is gone** (no `planes/ragflow.ts`; `DOCS_BACKENDS` is `["lightrag"]`). Deleting the storage services that may be shared stays operator-gated.
+- Status stays `human_needed`: criterion 6 and the LightRAG graph and hybrid modes need per-run operator approval.
+
 # 46-VERIFICATION: LightRAG hybrid RAG and the RAGFlow migration
 
 **Phase Goal:** Docs answers come from LightRAG with hybrid search and Hindsight context. The RAGFlow to LightRAG migration runs inside this phase: archive, LightRAG deploy, migration job, parity gate, cutover, then RAGFlow removal after the RAG-dependent phases pass. Each live step needs the operator's approval for that run.

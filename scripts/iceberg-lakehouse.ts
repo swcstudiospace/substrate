@@ -16,20 +16,17 @@
  * Exit codes: 0 done or off, 1 a refusal, a mismatch or a failed drill, 2 usage or configuration, 3 a service did not answer.
  */
 import { writeFileSync } from "node:fs";
-import type { S3Like } from "../packages/mcp-server/src/blob-store-s3.ts";
-import { ConfigError, databendFromEnv, loadFabricDataplaneSettings } from "../packages/mcp-server/src/config.ts";
+import { ConfigError, databendFromEnv } from "../packages/mcp-server/src/config.ts";
 import { chainParity, type DrillReport, exportRecallDay, restoreDrill, writePeriod } from "../packages/mcp-server/src/iceberg-lakehouse.ts";
-import { dayStartMs, PeriodReadError } from "../packages/mcp-server/src/ledger-period-archive.ts";
-import { S3ArchiveObjectStore } from "../packages/mcp-server/src/ledger-period-archive-s3.ts";
-import { S3BlobStore, normalizePrefix } from "../packages/mcp-server/src/blob-store-s3.ts";
+import { type LakehouseSeams, openLakehouse } from "../packages/mcp-server/src/iceberg-lakehouse-open.ts";
+import { dayStartMs } from "../packages/mcp-server/src/ledger-period-archive.ts";
 import { startClickHousePlane } from "../packages/mcp-server/src/planes/clickhouse.ts";
 import { createDatabendClient } from "../packages/mcp-server/src/planes/databend.ts";
 import { IcebergFormatError } from "../packages/mcp-server/src/planes/iceberg-format.ts";
 import { ICEBERG_TABLES } from "../packages/mcp-server/src/planes/iceberg-schema.ts";
-import { createRestCatalog, type IcebergCatalog, IcebergError, Lakehouse, loadIcebergSettings } from "../packages/mcp-server/src/planes/iceberg.ts";
+import { IcebergError } from "../packages/mcp-server/src/planes/iceberg.ts";
 import { PlaneConfigError } from "../packages/mcp-server/src/planes/plane-kit.ts";
 import { loadExtraPlaneSettings } from "../packages/mcp-server/src/planes/plane-settings.ts";
-import { createR2Client } from "../packages/mcp-server/src/r2.ts";
 import { ICEBERG_ATTRIBUTION_SQL, recallAttribution } from "../packages/mcp-server/src/recall-telemetry.ts";
 
 const COMMANDS = ["health", "write-period", "export-recall", "attribution", "chain-parity", "maintain", "drill"] as const;
@@ -42,13 +39,7 @@ export interface LakehouseRun {
 	readonly stderr: string;
 }
 
-/** Test seams. Production uses the live clients. */
-export interface LakehouseDeps {
-	readonly catalog?: IcebergCatalog;
-	readonly store?: S3Like;
-	readonly fetchImpl?: typeof fetch;
-	readonly now?: () => number;
-}
+export type LakehouseDeps = LakehouseSeams;
 
 interface Parsed {
 	readonly command: Command;
@@ -96,25 +87,11 @@ export async function main(argv: readonly string[], env: Record<string, string |
 	const args = parseArgs(argv);
 	if (args === null) return done(2, "", USAGE);
 	try {
-		const settings = loadIcebergSettings(env);
-		if (settings.mode === "off" || settings.catalogUrl === null) return done(0, "SUBSTRATE_ICEBERG is off: nothing was opened\n");
-		const commit = settings.mode === "enforce";
-		const { r2, ledgerArchiveBucket: bucket, ledgerArchivePrefix } = loadFabricDataplaneSettings(env);
-		if (bucket === null) return done(2, "", "SUBSTRATE_LEDGER_ARCHIVE_BUCKET is unset; the lakehouse shares the archive's bucket\n");
-		if (r2 === null && deps.store === undefined) return done(2, "", "SUBSTRATE_R2_ENDPOINT is unset; the lakehouse needs the R2 settings\n");
-		const store = deps.store ?? (r2 === null ? null : createR2Client(r2, bucket));
-		if (store === null) return done(2, "", USAGE);
-		const catalog = deps.catalog ?? createRestCatalog({ url: settings.catalogUrl, warehouse: settings.warehouse, token: r2?.apiToken ?? undefined, fetchImpl: deps.fetchImpl });
+		const opened = openLakehouse(env, deps);
+		if (opened === null) return done(0, "SUBSTRATE_ICEBERG is off: nothing was opened\n");
+		if (typeof opened === "string") return done(2, "", `${opened}\n`);
+		const { commit, lake, archive } = opened;
 		const now = deps.now ?? Date.now;
-		const lake = new Lakehouse({ catalog, store, bucket, now });
-		const prefix = normalizePrefix(ledgerArchivePrefix);
-		const archive = {
-			objects: new S3ArchiveObjectStore(store, { prefix }),
-			blobs: new S3BlobStore(store, { prefix: `${prefix}blobs/` }),
-			readPeriod: async () => {
-				throw new PeriodReadError("unavailable", "the lakehouse reads the archive, not the ledger");
-			},
-		};
 		const clickhouse = async () => {
 			const { mode, url, user, password } = loadExtraPlaneSettings(env).clickhouse;
 			const plane = await startClickHousePlane({ mode, url: url ?? undefined, user, password, fetchImpl: deps.fetchImpl, deadlineMs: 30_000 });

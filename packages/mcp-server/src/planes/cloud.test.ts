@@ -5,7 +5,7 @@
  */
 import { callPlane } from "@substrate/observability";
 import type { SQL } from "bun";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { type CacheRedis, ReadThroughCache, bunRedis } from "../cache.ts";
 import { ConfigError, loadConfig } from "../config.ts";
 import { placeRoute } from "../dataplane-router.ts";
@@ -63,6 +63,12 @@ const never = (): Promise<never> => new Promise(() => {});
 const CLOUD_GRAPH = { graph_id: "from-cloud", repo: null };
 const LOCAL_GRAPH = { graph_id: "from-local", repo: null };
 
+/** `startCloudPlanes` leaves an unref'd reprobe interval: unstopped, it keeps probing while later test files run in this process. */
+const services: Substrate[] = [];
+afterEach(async () => {
+	await Promise.all(services.splice(0).map((substrate) => substrate.stopFabricDataplane()));
+});
+
 /** A service whose local index answers one graph and whose hosted copy is `port`. The placed read is called directly. */
 function serviceWith(env: Record<string, string>, stores: Record<string, unknown> = {}) {
 	const reads: string[] = [];
@@ -73,6 +79,7 @@ function serviceWith(env: Record<string, string>, stores: Record<string, unknown
 		},
 	};
 	const substrate = new Substrate(loadConfig(env), { index: index as unknown as IndexStore, greptime: null, cache: new ReadThroughCache({ redis: null, enabled: false, log: () => {} }), steering: { history: null, liveSessions: null }, ...stores });
+	services.push(substrate);
 	const recent = () => (substrate as unknown as { recentGraphsPlaced(index: unknown, sinceMs: number, limit: number): Promise<unknown[]> }).recentGraphsPlaced(index, 0, 10);
 	return { substrate, recent, reads };
 }
@@ -106,6 +113,10 @@ describe("boot settings", () => {
 		const refused: Record<string, string>[] = [
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=prefer") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-ca") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full&ssl=require") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full&tls=disable") },
 			{ SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
 			{ SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: `https://${AUTH}@${SENTINEL.host}.${SUFFIX}` },
@@ -125,6 +136,15 @@ describe("boot settings", () => {
 		expect(message({ SUBSTRATE_DATABEND: "on" })).toContain("SUBSTRATE_DATABEND");
 		expect(message({ ...twin, SUBSTRATE_DATABEND: "enforce" })).toContain("DATABEND_URL");
 		expect(message({ DATABEND_CLOUD_URL: `http://${SENTINEL.host}.${SUFFIX}`, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_DATABEND: "shadow" })).not.toContain(SENTINEL.host);
+	});
+
+	test("a plaintext TEI or Anda URL under a listed suffix refuses boot even in warn mode, without naming the host", () => {
+		const env = { SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX };
+		for (const variable of ["TEI_URL", "ANDA_NEXUS_URL"]) {
+			const refusal = message({ ...env, [variable]: `http://${SENTINEL.host}.${SUFFIX}:8080` });
+			expect(refusal).toContain(`${variable} is a plaintext URL`);
+			expect(refusal).not.toContain(SENTINEL.host);
+		}
 	});
 
 	test("under a listed suffix plaintext refuses boot, and so does an authoritative store, in warn mode too", () => {

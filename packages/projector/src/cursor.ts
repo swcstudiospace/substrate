@@ -22,6 +22,7 @@ import { existsSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "../../cli/src/guards.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** This checkout's CLI and stop script. A VPS checkout at the historical path resolves to that path. */
@@ -37,16 +38,23 @@ const DEFAULT_PATH = join(cursorHome(), ".cursor", "hooks.json");
 const CLI = process.env.SUBSTRATE_CLI?.trim() || PACKAGE_CLI;
 const STOP_SCRIPT = process.env.SUBSTRATE_CURSOR_STOP?.trim() || PACKAGE_STOP;
 
-interface HookEntry {
+type HookEntry = {
 	type: string;
 	command: string;
-	"gsd-managed"?: boolean;
-	"substrate-managed"?: boolean;
-}
+	"substrate-managed": boolean;
+};
+/** Only the shape this script reads; every other key, and every foreign entry, is written back untouched. */
 interface HooksFile {
-	hooks?: Record<string, HookEntry[]>;
-	version?: number;
+	hooks?: Record<string, unknown> | null;
 	[key: string]: unknown;
+}
+
+function isHooksFile(value: unknown): value is HooksFile {
+	return isRecord(value) && (value.hooks === undefined || value.hooks === null || isRecord(value.hooks));
+}
+
+function isEntryList(value: unknown): value is Array<Record<string, unknown>> {
+	return Array.isArray(value) && value.every(isRecord);
 }
 
 /** `|| true` keeps a substrate outage from failing the hook and stalling the turn. */
@@ -90,20 +98,29 @@ if (!existsSync(path)) {
 }
 
 const original = readFileSync(path, "utf8");
-let file: HooksFile;
+let file: unknown;
 try {
-	file = JSON.parse(original) as HooksFile;
+	file = JSON.parse(original);
 } catch (cause) {
 	process.stderr.write(`[projector] ${path} is not valid JSON, refusing to touch it: ${String(cause)}\n`);
 	process.exit(1);
 }
+if (!isHooksFile(file)) {
+	process.stderr.write(`[projector] ${path} is not a hooks file, refusing to touch it\n`);
+	process.exit(1);
+}
 
-file.hooks ??= {};
+const hooks = file.hooks ?? {};
+file.hooks = hooks;
 const changes: string[] = [];
 
 for (const [event, entry] of Object.entries(DESIRED)) {
-	const list: HookEntry[] = file.hooks[event] ?? [];
-	file.hooks[event] = list;
+	const list = hooks[event] ?? [];
+	if (!isEntryList(list)) {
+		process.stderr.write(`[projector] ${path} hooks.${event} is not a list of hook entries, refusing to touch it\n`);
+		process.exit(1);
+	}
+	hooks[event] = list;
 	const mine = list.findIndex((e) => e["substrate-managed"] === true);
 
 	if (remove) {
@@ -122,9 +139,9 @@ for (const [event, entry] of Object.entries(DESIRED)) {
 	}
 }
 
-const foreign = Object.values(file.hooks)
+const foreign = Object.values(hooks)
 	.flat()
-	.filter((e) => e["gsd-managed"]).length;
+	.filter((e) => isRecord(e) && e["gsd-managed"]).length;
 
 if (changes.length === 0) {
 	process.stdout.write(`[projector] ${path} already current (${foreign} gsd-managed entries untouched)\n`);

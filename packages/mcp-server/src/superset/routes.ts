@@ -1,6 +1,7 @@
 /**
  * The two Superset routes (v1.19 phase 133, XFD-48 and XFD-49). Both answer 404 while `SUBSTRATE_SUPERSET` is off, and both need
- * the same bearer as the rest of the API: an untokened caller is refused even on a server that lets untokened callers in, because
+ * the same bearer as the rest of the API
+ * (or, where enabled, the HTTP Basic sign-ins of `sign-in.ts`): an untokened caller is refused even on a server that lets untokened callers in, because
  * a guest token must be issued to somebody.
  *
  *   POST /superset/alert              a fired Superset alert, as its webhook sends it
@@ -8,7 +9,6 @@
  */
 import type { SupersetPlane } from "../planes/superset.ts";
 import type { SupersetAlertBridge, SupersetAlertOutcome } from "./alert-bridge.ts";
-import { supersetRoleFor, type SupersetRole } from "./roles.ts";
 
 /** The dashboards in `infra/superset/assets/dashboards`, and so the only ones a view may name. */
 export const OPS_DASHBOARDS: Readonly<Record<string, string>> = { "fabric-health": "Fabric health", "recall-latency": "Recall latency", ledger: "Ledger" };
@@ -29,34 +29,30 @@ export interface SupersetDoor {
 const json = (status: number, value: unknown): RouteAnswer => ({ status, contentType: "application/json", body: JSON.stringify(value) });
 const OFF = json(404, { error: "Superset is off", reason: "superset-off" });
 const NO_IDENTITY = json(401, { error: "the Superset routes need an authenticated surface", reason: "unauthenticated" });
-const NOT_OPERATOR = json(403, { error: "the Superset view is operator-only", reason: "operator-required" });
 
 /** The caller the routes decide on, judged here rather than trusting how the caller was built:
- * no surface, an empty one, or the `anonymous` of an open server is unauthenticated. The alert
- * route then needs no more than that authenticated surface (its only holder on the twin host is
- * a webhook proxy, which must not carry an operator bearer); the view additionally needs the
- * operator role {@link supersetRoleFor} maps an operator surface to. */
-function routeCaller(caller: { surface: string | null; isOperator?: boolean | undefined }, requireOperator: boolean): { surface: string; role: SupersetRole } | RouteAnswer {
+ * no surface, an empty one, or the `anonymous` of an open server is unauthenticated. Any
+ * authenticated surface may use both routes: the alert's only holder on the twin host is a webhook
+ * proxy, which must not carry an operator bearer, and the dashboards show aggregate views only. */
+function routeCaller(caller: { surface: string | null }): { surface: string } | RouteAnswer {
 	if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") return NO_IDENTITY;
-	const role = supersetRoleFor({ surface: caller.surface, isOperator: caller.isOperator ?? false });
-	if (requireOperator && role !== "substrate_operator") return NOT_OPERATOR;
-	return { surface: caller.surface, role };
+	return { surface: caller.surface };
 }
 
 /** Superset gives up on a 4xx and tries a 5xx again, so only a publish that may yet succeed is a 5xx. */
 const ALERT_STATUS: Readonly<Record<SupersetAlertOutcome, number>> = { published: 202, repeat: 200, malformed: 400, "nats-off": 409, "not-published": 503 };
 
-export async function alertRoute(door: SupersetDoor, caller: { surface: string | null; isOperator?: boolean | undefined }, readBody: () => Promise<string>): Promise<RouteAnswer> {
+export async function alertRoute(door: SupersetDoor, caller: { surface: string | null }, readBody: () => Promise<string>): Promise<RouteAnswer> {
 	if (door.plane === null) return OFF;
-	const who = routeCaller(caller, false);
+	const who = routeCaller(caller);
 	if ("status" in who) return who;
 	const outcome = await door.alerts.deliver(await readBody());
 	return json(ALERT_STATUS[outcome], { outcome });
 }
 
-export async function viewRoute(door: SupersetDoor, caller: { surface: string | null; isOperator?: boolean | undefined }, dashboard: string | null, nonce: string): Promise<RouteAnswer> {
+export async function viewRoute(door: SupersetDoor, caller: { surface: string | null }, dashboard: string | null, nonce: string): Promise<RouteAnswer> {
 	if (door.plane === null) return OFF;
-	const who = routeCaller(caller, true);
+	const who = routeCaller(caller);
 	if ("status" in who) return who;
 	const title = dashboard !== null && Object.hasOwn(OPS_DASHBOARDS, dashboard) ? OPS_DASHBOARDS[dashboard] : undefined;
 	if (dashboard === null || title === undefined) return json(400, { error: `dashboard must be one of ${Object.keys(OPS_DASHBOARDS).join(", ")}` });

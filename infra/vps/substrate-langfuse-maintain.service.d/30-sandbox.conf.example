@@ -1,0 +1,55 @@
+# The Langfuse maintenance unit's sandbox drop-in. AN EXAMPLE: the `.example` suffix keeps it out of
+# every `*.conf` reader (systemd, doctor-units.ts, doctor-runtime.ts), and nothing in this repo
+# installs it. It is operator-installed, in its own window, after the transient test below.
+# See docs/runbooks/vps-hardening.md for the class rationale, every directive's reason and the full procedure.
+#
+# sandbox-class: A
+# exposure-ceiling: 5.0
+#
+# Class A: the job writes no file, so the whole filesystem is read-only and /root is read-only
+# (ProtectSystem=strict and ProtectHome=read-only, both already on the unit). The bun binary under
+# /root/.local stays executable. User= stays unset (root) because bun lives there. This file adds the kernel,
+# ABI and capability restrictions.
+#
+# Writes: none. Reads: /opt/agent-substrate/current and, read-only, the bun binary under /root.
+#
+# Test first, as a transient unit (changes no unit file; the properties are the drop-in's below):
+#
+#   systemd-run --pipe --wait --collect \
+#     -p ProtectSystem=strict \
+#     -p ProtectHome=read-only \
+#     -p ProtectKernelModules=true \
+#     -p ProtectKernelLogs=true \
+#     -p ProtectClock=true \
+#     -p ProtectHostname=true \
+#     -p LockPersonality=true \
+#     -p RestrictRealtime=true \
+#     -p RestrictSUIDSGID=true \
+#     -p RestrictNamespaces=true \
+#     -p SystemCallArchitectures=native \
+#     -p 'CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE' \
+#     /bin/sh -c '/root/.local/share/reflex/bun/bin/bun --version && ! test -w /root'
+#
+# Install (nothing below runs unless the operator runs it):
+#
+#   install -d -m 0755 /etc/systemd/system/substrate-langfuse-maintain.service.d
+#   install -m 0644 infra/vps/substrate-langfuse-maintain.service.d/30-sandbox.conf.example \
+#     /etc/systemd/system/substrate-langfuse-maintain.service.d/30-sandbox.conf
+#   systemctl daemon-reload
+#
+# Rollback: rm /etc/systemd/system/substrate-langfuse-maintain.service.d/30-sandbox.conf
+#   then `systemctl daemon-reload`. Back to the base unit.
+
+[Service]
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE

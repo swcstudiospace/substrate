@@ -38,7 +38,7 @@ import {
 	type SteeringStoredAckRow,
 	type SteeringStoredDirectiveRow,
 } from "./steering-store.ts";
-import type { SteeringKeyedAckSaved, SteeringKeyedQueueSaved, SteeringSessionRow } from "./steering-store.ts";
+import type { OrderedEventRow, SteeringKeyedAckSaved, SteeringKeyedQueueSaved, SteeringSessionRow } from "./steering-store.ts";
 import type { SessionStateOutcome } from "./steering-delivery.ts";
 import { loadConfig } from "../config.ts";
 import { auditToolCalls, createObservability } from "../observe.ts";
@@ -67,12 +67,16 @@ class DurableSql implements SteeringAuditSql, SteeringAuditReadSql {
 	failReads: unknown = null;
 	insertAttempts = 0;
 	readonly sessions: SteeringSessionRow[] = [];
+	readonly events: OrderedEventRow[] = [];
 
-	async insertAbsent(row: SteeringAuditRow): Promise<boolean> {
+	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
 		this.insertAttempts += 1;
 		if (this.failInsert !== null) throw this.failInsert;
+		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
 		if (this.find(row.directiveId, row.transition) !== undefined) return false;
+		if (this.events.some((saved) => saved.eventId === event.eventId)) throw new Error(`ordered event id collision: ${event.eventId}`);
 		this.rows.push({ ...row });
+		this.events.push({ ...event });
 		return true;
 	}
 

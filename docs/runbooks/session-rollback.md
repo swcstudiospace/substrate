@@ -49,8 +49,8 @@ substrate session checkpoints [--session ID] [--surface S] [--offline] [--json]
 substrate session rollback <ckpt|seq|previous> [--session ID] [--surface S] [--dry-run] [--force] [--offline] [--json]
 substrate session recover [--json]
 substrate session sync [--json]
-substrate session hook <turn|plan-step|steering|baseline|context> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]
-substrate session hook-config <claude-code|git-post-commit|steering|baseline|context>
+substrate session hook <turn|plan-step|steering|baseline|context|room> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]
+substrate session hook-config <claude-code|git-post-commit|steering|baseline|context|zcode|room>
 substrate session hook-install claude-code --settings PATH [--write]
 ```
 

@@ -8,12 +8,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { KERNEL_VERSION } from "@continuum/kernel";
-import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
-import { acceptsSigner, createRpc, formatMemo, headsRoot, hourEnd, hourIso, hourStart, isClosed, merkleRootHex, parseMemo, HOUR_MS, type Rpc, type SignerSet, type TransactionMemo } from "@substrate/ledger";
+import { acceptsSigner, createEvmRpc, createRpc, type EvmRpc, formatMemo, headsRoot, hourEnd, hourIso, hourStart, isClosed, merkleRootHex, parseMemo, HOUR_MS, type Rpc, type SignerSet, type TransactionMemo } from "@substrate/ledger";
 import {
 	INGEST_STALE_MS,
 	IngestLagTracker,
@@ -34,6 +34,7 @@ import {
 	type RecallPrefetchResult,
 	type ServedTokenTool,
 	AUX_PLANES,
+	type AuxPlaneName,
 	type BreakerState,
 	type ConsistencySloResult,
 	type PlaneCallSample,
@@ -79,7 +80,7 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, docIndexEnabled, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
 import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
@@ -91,7 +92,6 @@ import {
 	latestVersionFor,
 	lightragSearchDatasets,
 	noteSkillsSyncFastForward,
-	pinsFromVersions,
 	pinsByName,
 	recordVersion,
 	recordTrigger,
@@ -108,6 +108,7 @@ import {
 	batchIngestPages,
 	documentProvenance,
 	batchPagesForIngest,
+	ingestPageRefusal,
 	planningContentHash,
 	planningHintFromJson,
 	planningIngestTrigger,
@@ -126,7 +127,8 @@ import {
 	type PageSettlement,
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
-import { fileStateIngestStore, ingestStateReflectDocument } from "./state-ingest.ts";
+import { PlanningBacklog } from "./planning-backlog.ts";
+import { fileStateIngestStore, ingestStateReflectDocument, stateReflectDocumentName } from "./state-ingest.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
@@ -167,7 +169,11 @@ import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, 
 import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
 // phase-G19:end
 // phase-J4:begin
-import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph } from "./verdict-graph.ts";
+import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph, type VerdictNode } from "./verdict-graph.ts";
+// insights:begin
+import type { HtilQuestionRow } from "./loop-htil-bus.ts";
+import type { Loaded as InsightRead, RecentMemoryReceipt } from "./insights/types.ts";
+// insights:end
 // phase-J4:end
 // phase-J5:begin
 import { findPrecedents, PRECEDENT_APPLIED_ACTION, PRECEDENT_SESSION_PREFIX, type PrecedentRow } from "./gate-precedent.ts";
@@ -232,7 +238,7 @@ import {
 	epochMsAnyUnit,
 	MAX_QUERY_LIMIT,
 	PAYLOAD_KEY_PATTERN,
-	PAYLOAD_VALUE_PATTERN,
+	isPayloadValue,
 	queryLimit,
 	type EventQuery,
 	type LedgerCapacity,
@@ -282,7 +288,8 @@ import { runDodGate, type DodEvidence } from "./dod-gate.ts";
 import { nodeArtifact, type NodeArtifact } from "./node-artifact.ts";
 import { CAUSAL_WINDOW, LINKED_EVENTS, causalChain, graphLinks, type ReducedEvent } from "./memory-graph.ts";
 import { conflictKey, grantedToCaller, memoryExpiry, normalizeSubject, parseScope, visibleToCaller } from "./memory-policy.ts";
-import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallReply } from "./memory-recall.ts";
+import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallDeps, type RecallReply } from "./memory-recall.ts";
+import { linkBanks, listTopology, type BankLinkInput, type BankLinkReply, type BankListReply, type BankPolicy } from "./memory-banks.ts";
 // phase-113b:begin
 import { buildCausalChain, CAUSAL_DEADLINE_MS, CAUSAL_MAX_ROOTS, fitBecauseUnits, renderBecauseLines, type CausalReader } from "./brief-causal.ts";
 import { BANDIT_READ_MS, classifyIntent, DEFAULT_ROUTED_LIMIT, RECALL_SOURCE_NAMES, shareLimit, staticSourceMix, type RecallIntent, type RecallSourceMix } from "./brief-recall-intent.ts";
@@ -296,8 +303,9 @@ import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type 
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
 import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
 import { CANARY_INTERVAL_MS, CANARY_PLANE_DEADLINE_MS, andaPlanePort, type GoldenCanaryOutcome, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
-import { loadGoldenSet } from "./canary-golden-set.ts";
+import { type GoldenSet, loadGoldenSet } from "./canary-golden-set.ts";
 import { type CanaryPlane, type CanaryPlanePort, startCanaryTimer } from "./canary-golden.ts";
+import { evaluateGoldenRecall, GOLDEN_PLANES, type GoldenEvalReport, type GoldenPlane, type GoldenRecallFixture } from "./golden-recall-eval.ts";
 import { type LessonDeps, type LessonsMode, writeLaneLesson } from "./lessons.ts";
 // phase-113c:begin
 import { runContradictionPass } from "./memory-contradiction.ts";
@@ -326,7 +334,9 @@ import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenan
 import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
 // phase-115m:begin
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
-import { divergenceSources } from "./anchor-verify-deps.ts";
+import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
+import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
+import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
 import type { TimerApi } from "./metrics-history.ts";
 import { TimescaleLedger } from "./timescale-ledger.ts";
 // phase-115m:end
@@ -346,9 +356,9 @@ import {
 	type SessionRollbackDeps,
 } from "./session-rollback.ts";
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
-import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
+import { bankForSurface, hindsightBankPrefixFromEnv, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
-import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
+import { LIGHTRAG_SNIPPET_CAP, lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
 import type { ClassVerdict } from "./memory-class.ts";
@@ -375,13 +385,14 @@ import { R2Counters } from "./r2.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { createSupersetPort, SupersetPlane, type SupersetPort } from "./planes/superset.ts";
+import { type SpacetimeFetch, SpacetimePlane } from "./planes/spacetime.ts";
 import { SupersetAlertBridge } from "./superset/alert-bridge.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { DecisionEnvelope } from "./anda/decision-events.ts";
 import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
-import type { SourceHit } from "./anda/recall-compose.ts";
+import { RECALL_DEFAULT_PLANE_DEADLINES_MS, type SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 // phase-114a:begin
@@ -393,16 +404,16 @@ import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
 import { parseTailnetTeiConfig, tailnetToTeiConfig } from "./tailnet-tei-config.ts";
-import { createEmbedRouter, EMBED_SPILLOVER_DEFAULTS } from "./embed-router.ts";
+import { createEmbedRouter, EMBED_SPILLOVER_DEFAULTS, type EmbedPlaneSnapshot } from "./embed-router.ts";
 import { planeEconomicsRows } from "./embed-economics.ts";
 import { createLightragBulkPlane, type LightragBulkPlane } from "./planes/lightrag-bulk.ts";
 import { corpusNeardupReply } from "./corpus/neardup.ts";
 import { driftedFiles } from "./corpus/ingest.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
-import { type CrossRepoDeps, type CrossRepoReply, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
+import { type CrossRepoDeps, type CrossRepoOperation, type CrossRepoReply, crossRepoStatus as crossRepoOperationOf, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
 import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
-import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
+import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, isGovernedScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
 import type { AnchorVerifier } from "./corpus/anchor.ts";
 import { CorpusRootKeeper, type RootClock } from "./corpus/root.ts";
 import type { CorpusStore } from "./corpus/store.ts";
@@ -426,6 +437,10 @@ import { corpusGapsReply, corpusReflectReply, docsFeedbackReply, type FeedbackSt
 import { RETRIEVAL_SWEEP_BATCH, type ReflectStore } from "./corpus/reflect-store.ts";
 import { RETRIEVAL_SWEEP_INTERVAL_MS, RetrievalRecorder, retrievalRowOf, sweepExpiredRetrievals, type RecorderCounters } from "./corpus/telemetry.ts";
 import { CorpusSloState, DOCS_CANARY_ACTION, DOCS_CANARY_SURFACE, type CorpusRefresh } from "./corpus/slo.ts";
+import { createDocsIndex, type DocsIndex } from "./docs-index/index.ts";
+import { createDocIndexBulkPlane } from "./corpus/index-plane.ts";
+import { datasetsByOrigin, recallDatasets } from "./docs-index/repo-datasets.ts";
+import type { DocIndexStore } from "./docs-index/store.ts";
 import { memoryPlanningHashStore, planningDestinationKey, planningPageKey, type PlanningHashStore } from "./planning-hash-store.ts";
 import { RailwayClient } from "./railway.ts";
 import { nodePlanningFs } from "./planning/fs.ts";
@@ -438,6 +453,11 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
+import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
+import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
+import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
+import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, ROOM_WATCH_ACTION, ROOM_WATCH_SESSION, ROOM_WATCHED_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
+import { RoomWatcher, type WatchedThread } from "./room-watch.ts";
 // phase-F24:begin
 import { enqueueStagedDirective } from "./planning/steering-tools.ts";
 import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
@@ -457,6 +477,7 @@ import { nextQueuedDirective, SteeringWaiters, type SteeringWaitResult } from ".
 import { listRestDirectives, steeringUnavailable, SteeringReadUnavailableError, STEERING_ACKNOWLEDGED_HISTORY_LIMIT, type DirectivesQuery, type DurableAcknowledged, type RestDirective, type SessionsQuery, type WaitQuery } from "./planning/steering-rest.ts";
 import type { AuditOutcome, McpToolCall } from "./observe.ts";
 import { z } from "zod";
+import { isRecord } from "./corpus/validate.ts";
 import { composeLiveSections, type BriefSteeringInput, type BriefWorktreesInput } from "./brief-sessions.ts";
 import { assembleSessionContext, HANDOFF_READ_LIMIT, OPEN_GRAPHS_READ_LIMIT, planningChangedCount, SESSION_CONTEXT_BUDGET_MS, type SessionContext, type SessionContextRequest } from "./session-context.ts";
 import { assembleSessionSnapshot, gateSnapshotScope, SESSION_SNAPSHOT_MAX_REPOS, snapshotNotAllowed } from "./session-snapshot.ts";
@@ -491,6 +512,8 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
 import { OutboxShedGate } from "./fabric/outbox-shed.ts";
+import { EnvelopeConsumer } from "./fabric/envelope-consumer.ts";
+import { FABRIC_SUBJECTS, SubjectRegistryCache, type SubjectRegistrySnapshot } from "./fabric/subjects.ts";
 import { FanOutPublisher } from "./fabric/fanout.ts";
 import { SequenceGapDetector, flushSequenceGapAlert } from "./fabric/sequence-gap.ts";
 import { redpandaPublisher } from "./cdc-relay.ts";
@@ -602,7 +625,11 @@ import {
 	type NodeState,
 	type Surface,
 	type SubstrateEvent,
+	GRAPH_ID_PATTERN,
+	isGuestSurface,
+	type GuestSurface,
 } from "./types.ts";
+import { guestGraphOwner, guestRepo, mayUseGraphRoom } from "./guest-tenants.ts";
 import { liveClaims, type WorktreeClaimsOutcome } from "./worktree-claims.ts";
 import {
 	staleCutoff,
@@ -643,6 +670,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, HUDDLE_TYPED_BUDGET_MS, DeltaError, type DeltaRunner, DeltaRooms, type RoomHistory, type RoomMessage, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_GUEST_NOTICE, DELTA_ROOM_PEOPLE_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -685,6 +713,7 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 	const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
 	let payload: Record<string, unknown> = {};
 	try {
+		// Kept cast: a caller's scalar or array payload is stored as given and is part of the hashed bytes, so narrowing it here would break verification.
 		payload = row.payload ? (JSON.parse(String(row.payload)) as Record<string, unknown>) : {};
 	} catch {
 		payload = {};
@@ -891,7 +920,7 @@ function payloadPairOf(key: unknown, value: unknown): { key: string; value: stri
 	if (value === undefined || value === null) throw new InvalidEventError("payload_key needs payload_value: give both, or neither");
 	if (typeof value !== "string") throw wrongType("payload_value", "a string");
 	if (!PAYLOAD_KEY_PATTERN.test(key)) throw new InvalidEventError("payload_key must be 1 to 64 lowercase letters or underscores");
-	if (!PAYLOAD_VALUE_PATTERN.test(value)) throw new InvalidEventError("payload_value must be a 40-character lowercase hex string");
+	if (!isPayloadValue(key, value)) throw new InvalidEventError("payload_value must be a 40-character lowercase hex string, or an action name when payload_key is action");
 	return { key, value };
 }
 
@@ -991,6 +1020,8 @@ export function freshnessAlerterFromConfig(config: Pick<SubstrateConfig, "freshn
 
 /** Keeps the section-shaped brief entry apart from the plain-text entries older processes wrote under the same cache class. */
 const BRIEF_CACHE_SHAPE = "sections-v1";
+/** The hash held for a page whose STATE reflection met a busy pipeline: it matches no page, so the next pass sends it again. */
+const STATE_REFLECT_PENDING = "state-reflect-pending";
 
 /**
  * The brief as `POST /brief` answers it (uplift-2 R1). `text` is what every
@@ -1167,6 +1198,29 @@ const KEY_TURN_PREFIX = "\u0000idempotency:";
 
 /** Longest the lag pass waits for the corpus manifest's status before it treats the corpus as unread this pass. */
 const CORPUS_STATUS_DEADLINE_MS = 3_000;
+/** XFD-10: a registry snapshot older than this is stale; it is reloaded each minute. */
+const SUBJECT_REGISTRY_TTL_MS = 300_000;
+const SUBJECT_REGISTRY_REFRESH_MS = 60_000;
+/** A registry snapshot is a few kilobytes; a larger file is not one. */
+const SUBJECT_REGISTRY_MAX_BYTES = 1_048_576;
+
+/**
+ * Reads the operator's snapshot through one open handle, so what is checked is what is read: a regular file of bounded
+ * size, owned by this user or root, that others cannot write. `SubjectRegistryCache` then rejects a snapshot that drops
+ * or reclassifies a static subject, so the file can only add subjects.
+ */
+async function loadSubjectSnapshot(path: string): Promise<SubjectRegistrySnapshot> {
+	// Non-blocking, so a FIFO at the path opens at once and is refused instead of holding boot.
+	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const info = await handle.stat();
+		const ownerOk = info.uid === 0 || info.uid === process.getuid?.();
+		if (!info.isFile() || info.size > SUBJECT_REGISTRY_MAX_BYTES || (info.mode & 0o002) !== 0 || !ownerOk) throw new Error("subject registry snapshot refused");
+		return await Bun.file(handle.fd).json();
+	} finally {
+		await handle.close();
+	}
+}
 
 /**
  * One closed UTC hour of the ledger, digested in ingest order for the hourly anchor.
@@ -1500,8 +1554,6 @@ export interface ClaimResult {
 /** Re-exported from `loop-event.ts`, which owns the definition (it needs the pattern at module-init). */
 export { CORRELATION_ID_PATTERN } from "./loop-event.ts";
 /** A Graph ID as minted by the ultrathink uplift: `ut-<ts36>-<8hex>`. */
-export const GRAPH_ID_PATTERN = /^ut-[a-z0-9]+-[0-9a-f]{8}$/;
-
 export class InvalidBindError extends Error {}
 
 /** A graph's edge set that the graph cannot hold. The message names the offending edge; nothing was written. */
@@ -2279,12 +2331,21 @@ export class Substrate {
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
+	/** True once `startFabricDataplane` dialled NATS and got no connection: the roster's "down" as against "never tried". */
+	private natsUnreachable = false;
+	/** `SUBSTRATE_ICEBERG` is not off. The server never opens the catalog, so this is all it knows about that plane. */
+	private readonly icebergConfigured = parsePlaneMode("SUBSTRATE_ICEBERG", process.env.SUBSTRATE_ICEBERG) !== "off";
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
-	readonly outboxShedGate = new OutboxShedGate();
+	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
+	private subjectRegistry: SubjectRegistryCache | null = null;
+	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
+	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
 	readonly superset: SupersetPlane | null;
+	/** ADR 0030: the SpacetimeDB live board mirror, null while `SUBSTRATE_SPACETIME` is off. Written, never read. */
+	readonly spacetime: SpacetimePlane | null;
 	readonly supersetAlerts = new SupersetAlertBridge(() => this.natsPlane);
 	/** XFD-40: mismatch and lag counters per data class, for this process's lifetime. */
 	private readonly consistency = new ConsistencyTally();
@@ -2302,6 +2363,8 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
+	/** XFD-03: the envelope-check pull consumer, when `SUBSTRATE_FABRIC_CONSUMER` is on. */
+	private envelopeConsumer: EnvelopeConsumer | null = null;
 	/** XFD-09: the relay's per-plane fan-out verdicts/compare, when the CDC sink is on. Read via `fabricFanOutStatus()`. */
 	fabricFanOut: FanOutPublisher | null = null;
 
@@ -2361,6 +2424,10 @@ export class Substrate {
 	private eventDrainClosed = false;
 	/** Source-URL ingest records for hash idempotency, held for the process lifetime. */
 	private docsIngestSeen = new Map<string, IngestRecord>();
+	/** The document index (ADR 0029), when it is the docs backend and there is a database to keep it in; else null. */
+	private docsIndex: DocsIndex | null = null;
+	/** Each planning checkout's origin repository to its datasets, for recall on the document index; read once, at first use. */
+	private recallOrigins: Promise<ReadonlyMap<string, readonly string[]>> | null = null;
 	/** In-flight page uploads by record key, tagged with the uploading sha. */
 	private docsIngestFlight = new Map<string, { task: Promise<PageSettlement>; sha: string }>();
 	/** Ingest-record hydration from the state file; awaited once per process. */
@@ -2403,6 +2470,7 @@ export class Substrate {
 	/** The planning pass in flight, if any: one at a time, and a request during it marks the next pass dirty. */
 	private planningPass: Promise<void> | null = null;
 	private planningDirty = false;
+	private readonly planningBacklog = new PlanningBacklog();
 	/** Phase 100 (F1): epoch ms of the last planning pass that ingested without failure; null until one completes. Feeds the `state_freshness_lag_seconds` gauge. */
 	private lastStateReflectAtMs: number | null = null;
 	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
@@ -2471,12 +2539,24 @@ export class Substrate {
 	readonly sessionState: SessionStatePort | null;
 	/** Phase 67: the long-poll waiters behind `GET /steering/wait`. Woken by `onSteeringQueued`, closed by `stopSteering`. */
 	readonly steeringWaiters: SteeringWaiters;
+	private readonly deltaRun: DeltaRunner | null;
+	private rooms: DeltaRooms | null = null;
+	/** v1.20 HC-11: what the rooms delivered, noted once. */
+	private readonly roomRecorder = new RoomRecorder(this.roomLedger());
+	/** v1.20 HC-23: the watch bridge; null until started, and always with `SUBSTRATE_DELTA_WATCH` off. */
+	private roomWatcher: RoomWatcher | null = null;
+	/** v1.20 HC-20: one lane per sender and task, so two room wakes never check for an unread notice at once. Only its `serialize` is used. */
+	private readonly roomWakes = new SteeringIdempotency<never>();
+	/** v1.20 HC-30 to HC-33: one move per task at a time. */
+	private readonly huddles = new HuddleRunner(this.huddlePorts());
 
 	/** `stores` is a test seam; production always builds them from config. */
 	constructor(
 		readonly config: SubstrateConfig,
 		stores?: {
 			index?: IndexStore | null;
+			/** Tests inject the document index's store (ADR 0029); production builds it over the index's Postgres. */
+			docIndex?: DocIndexStore | null;
 			/** Phase 68: the worktree registry store. Absent builds it from the index. */
 			worktrees?: WorktreeRegistryStore | null;
 			greptime?: GreptimeClient | null;
@@ -2486,6 +2566,8 @@ export class Substrate {
 			// phase-114a:end
 			skills?: SkillProposer;
 			skillRun?: Runner;
+			/** Tests inject a fake Delta CLI; production runs the configured one. */
+			deltaRun?: DeltaRunner;
 			mirror?: Mirror | null;
 			dodGate?: { fetchImpl?: typeof fetch; hermesLinearUrl?: string; timeoutMs?: number };
 			cache?: ReadThroughCache;
@@ -2498,6 +2580,8 @@ export class Substrate {
 			extraPlanes?: ExtraPlanes;
 			/** Tests inject the Superset port; production builds the HTTP one from the settings. */
 			supersetPort?: SupersetPort;
+			/** Tests inject the `fetch` under the SpacetimeDB live board mirror. */
+			spacetimeFetch?: SpacetimeFetch;
 			// phase-120a:end
 			// phase-114b:begin
 			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
@@ -2598,6 +2682,8 @@ export class Substrate {
 								"steering-audit": config.steeringAuditTable,
 								"steering-sessions": config.steeringSessionsTable,
 								"memory-receipts": config.memoryReceipts,
+								// ADR 0029: the document index's tables (and pgvector) exist only when it is the docs backend.
+								"doc-index": docIndexEnabled(config),
 							},
 							// uplift-3 N4: the mode is config, the count goes to the observer.
 							memoryExpiry: {
@@ -2733,7 +2819,7 @@ export class Substrate {
 		const andaConfig =
 			config.anda !== null && (config.anda.mode !== "off" || config.anda.recallMode !== "off" || config.anda.ledgerMode !== "off") ? config.anda : null;
 		this.andaClient = createAndaClient(
-			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs },
+			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs, exactRead: config.andaCognition.exactRead },
 			{ fetch: this.andaFetch },
 		);
 		// SUBSTRATE_ANDA_LEDGER_SUBMIT (MF18): the devnet decision submitter, built only when its mode is not off, so off
@@ -2762,6 +2848,8 @@ export class Substrate {
 						ledgerThreshold: andaConfig.ledgerThreshold,
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
+						// XFD-72: a late plane settles `timed-out` instead of holding the answer (LightRAG's own timeout is 180 s).
+						planeDeadlinesMs: RECALL_DEFAULT_PLANE_DEADLINES_MS,
 						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
 						...(andaSubmitMode === "enforce" && config.fabricDataplane.nats !== "off" && config.solana.pubkey !== null
 							? {
@@ -2787,6 +2875,7 @@ export class Substrate {
 		// phase-114b:end
 		this.extraPlanes = stores?.extraPlanes ?? null;
 		this.superset = config.superset === null ? null : new SupersetPlane({ port: stores?.supersetPort ?? createSupersetPort(config.superset), observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
+		this.spacetime = config.spacetime === null ? null : new SpacetimePlane({ settings: config.spacetime, fetch: stores?.spacetimeFetch, observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
 		// phase-120a:begin
 		// v1.18 phase 120 (NF10-NF15): built only when a recall intelligence switch is on; otherwise null and the memory search is unchanged.
 		this.recallEnhancer = !anyRecallEnhance(config.recallEnhance)
@@ -2898,6 +2987,16 @@ export class Substrate {
 			cacheEnabled: config.embedCache.enabled,
 			ttlS: config.embedCache.ttlS,
 		});
+		if (config.docsBackend === "index") {
+			const store = stores?.docIndex !== undefined ? stores.docIndex : docIndexEnabled(config) ? (this.index?.docIndexStore?.() ?? null) : null;
+			// Passages go to the embedding service directly: a backfill's vectors would push query vectors out of the cache.
+			this.docsIndex = store === null ? null : createDocsIndex({ store, passages: this.teiClient, queries: this.embeddings });
+			// A host that only defaulted to the index, with no database at all, never asked for docs: it is not warned.
+			if (this.docsIndex === null && (!config.docsBackendDefaulted || config.postgresUrl !== undefined)) {
+				const needs = config.docsBackendDefaulted ? "SUBSTRATE_DOCS_BACKEND=index to build it (it is only the default without LIGHTRAG_URL)" : "SUBSTRATE_PG_URL";
+				process.stderr.write(`[substrate] the index docs backend needs ${needs}: docs search and ingest are unavailable\n`);
+			}
+		}
 		this.eventBus = stores?.eventBus !== undefined ? stores.eventBus() : productionEventBus(config);
 		// Phase 52 (SOTA-08): the planning reads and the observer share one filesystem and one presence store. Presence rides the cache endpoint; with none, the sessions read says so.
 		const planningDeps = stores?.planning ?? {};
@@ -2983,6 +3082,7 @@ export class Substrate {
 			durable: this.steeringDurable,
 			executeLiveCall: (invocation, effect, dispatch) => this.executeLiveCall(invocation, effect, dispatch),
 		};
+		this.deltaRun = stores?.deltaRun ?? null;
 		this.steeringWaiters = steeringSeam?.waiters ?? new SteeringWaiters();
 		this.sessionState = steeringSeam?.sessionState !== undefined ? steeringSeam.sessionState : steeringInbox !== null ? new LiveSessionStatePort({ authority: this.liveSessions, emit: (event) => this.emit(event) }) : null;
 		this.steeringHints = new SteeringHintAnnouncer({
@@ -4310,8 +4410,12 @@ export class Substrate {
 		return result;
 	}
 
-	/** What follows an append, for a single emit and for each event of a batch alike: planning ingest, the docs canary, the wake-up hint, anchor formation and the loop checkpoint. */
+	/**
+	 * What follows an append, for a single emit and for each event of a batch alike: planning ingest, the docs canary, the wake-up hint, anchor formation and the loop checkpoint.
+	 * None of it for a guest's event: its words are a record, and never set our automation going.
+	 */
 	private afterAppend(input: EventInput, result: EmitResult): void {
+		if (isGuestSurface(input.surface)) return;
 		this.planningEvent(input);
 		if (result.stored) this.noteContinuum(result.event);
 		if (result.stored) this.noteDocsCanary(result.event);
@@ -5288,6 +5392,28 @@ export class Substrate {
 
 	// phase-J6:begin
 	/** The observations of the newest {@link DIFF_RISK_WINDOW} gate runs, as the chain stands. */
+	/**
+	 * The observations `surface` may count, the one rule `diff_risk` and the insights share: under repository scope those of a
+	 * granted repository, plus those recorded with no repository (`repo: null`), which belong to none and are counted for every caller.
+	 */
+	private async grantedObservations(surface: Surface, observations: readonly Observation[]): Promise<Observation[]> {
+		if (!this.config.repoScope.enforced) return [...observations];
+		const memo = new Map<string, boolean>();
+		const seen: Observation[] = [];
+		for (const observation of observations) {
+			if (observation.repo !== null) {
+				let allowed = memo.get(observation.repo);
+				if (allowed === undefined) {
+					allowed = (await this.scopedRepoRefusal("diff_risk", surface, observation.repo, false)) === null;
+					memo.set(observation.repo, allowed);
+				}
+				if (!allowed) continue;
+			}
+			seen.push(observation);
+		}
+		return seen;
+	}
+
 	private async diffRiskObservations(): Promise<{ observations: Observation[] } | null> {
 		const read = await this.queryEvents({ session_id: DIFF_RISK_SESSION, order: "desc", include_payload: true, limit: DIFF_RISK_WINDOW });
 		if (read.error !== undefined) return null;
@@ -5334,20 +5460,7 @@ export class Substrate {
 		try {
 			const known = await this.diffRiskObservations();
 			if (known === null) return { status: 503, body: { ok: false, error: "diff-risk.unavailable", problem: "the observations could not be read" } };
-			const memo = new Map<string, boolean>();
-			const seen: Observation[] = [];
-			for (const observation of known.observations) {
-				if (typeof input.repo === "string" && observation.repo !== input.repo) continue;
-				if (observation.repo !== null && this.config.repoScope.enforced) {
-					let allowed = memo.get(observation.repo);
-					if (allowed === undefined) {
-						allowed = (await this.scopedRepoRefusal("diff_risk", caller.surface, observation.repo, false)) === null;
-						memo.set(observation.repo, allowed);
-					}
-					if (!allowed) continue;
-				}
-				seen.push(observation);
-			}
+			const seen = await this.grantedObservations(caller.surface, typeof input.repo === "string" ? known.observations.filter((observation) => observation.repo === input.repo) : known.observations);
 			const advice = adviseDiffRisk(shapeOfDiff(files.files), seen, typeof input.gate === "string" ? input.gate : undefined);
 			return { status: 200, body: { ok: true, ...advice, window: DIFF_RISK_WINDOW } };
 		} catch (cause) {
@@ -5429,6 +5542,149 @@ export class Substrate {
 		return { status: 200, body: { ok: true, patterns: library.slice(0, limit), total: library.length, window: FAILURE_WINDOW } };
 	}
 	// phase-J7:end
+	// insights:begin
+	/** The read ports the insight crossovers (docs/insights.md) need beyond the public tool replies. Each applies the same repository grant its tool applies. */
+
+	/**
+	 * Graphs touched in the last `days` whose repository `surface` is granted (and is `named`, when given), newest first, at most
+	 * `limit`. Only the newest 200 graphs are looked at: fewer than `limit` out of a full window is reported as partial.
+	 */
+	async insightGraphs(surface: Surface, days: number, limit: number, named?: string): Promise<InsightRead<Array<{ graph_id: string; repo: string }>>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const out: Array<{ graph_id: string; repo: string }> = [];
+		const recent = await this.recentGraphsPlaced(index, Date.now() - days * 86_400_000, 200);
+		const only = named?.toLowerCase();
+		for (const graph of recent) {
+			const repo = scopeRepoId(graph.repo);
+			if (only !== undefined && repo.toLowerCase() !== only) continue;
+			if (this.config.repoScope.enforced && !authorizeRepo(this.config.repoScope, surface, repo).ok) continue;
+			out.push({ graph_id: graph.graph_id, repo });
+			if (out.length >= limit) break;
+		}
+		return { ok: true, data: out, ...(recent.length >= 200 && out.length < limit ? { partial: "newest-200-graphs-only" } : {}) };
+	}
+
+	/** Every verdict node `surface` may see, from one bounded fold of the provenance chain. */
+	async insightVerdicts(surface: Surface): Promise<InsightRead<VerdictNode[]>> {
+		if (!this.config.verdicts) return { ok: false, reason: "verdicts.disabled" };
+		const { graph, truncated } = await this.verdictGraph();
+		if (truncated) return { ok: false, reason: "verdicts.too-large" };
+		const memo = new Map<string, boolean>();
+		const nodes: VerdictNode[] = [];
+		for (const node of graph.nodes.values()) if (await this.verdictVisible(surface, node, memo)) nodes.push(node);
+		return { ok: true, data: nodes };
+	}
+
+	/** The gate observations `diff_risk` would count for `surface`. */
+	async insightDiffRisk(surface: Surface): Promise<InsightRead<Observation[]>> {
+		if (!this.config.diffRisk) return { ok: false, reason: "diff-risk.disabled" };
+		const known = await this.diffRiskObservations();
+		return known === null ? { ok: false, reason: "diff-risk.unavailable" } : { ok: true, data: await this.grantedObservations(surface, known.observations) };
+	}
+
+	/** The failure-mode library as `surface` may see it. */
+	async insightFailures(surface: Surface): Promise<InsightRead<Pattern[]>> {
+		if (!this.config.failureModes) return { ok: false, reason: "failure-modes.disabled" };
+		const library = await this.failureLibrary(surface);
+		return library === null ? { ok: false, reason: "failure-modes.unavailable" } : { ok: true, data: library };
+	}
+
+	/** The answered HTIL questions `gate_precedent` would consider for `surface`. */
+	async insightPrecedents(surface: Surface): Promise<InsightRead<PrecedentRow[]>> {
+		if (!this.config.gatePrecedent) return { ok: false, reason: "gate-precedent.disabled" };
+		const rows = await this.visiblePrecedents(surface);
+		return rows === null ? { ok: false, reason: "index-not-configured" } : { ok: true, data: rows };
+	}
+
+	/** The caller's own teachables under the grants a memory search applies: each entry's memory-scope read grant, then its repository. */
+	async insightLessons(surface: Surface): Promise<InsightRead<MemoryEntry[]>> {
+		if (this.index === null) return { ok: false, reason: "index-not-configured" };
+		const held = (await this.teachablesForSurface(surface)).filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
+		return { ok: true, data: (await this.memoryReplyInGrant({ entries: held }, surface)).entries };
+	}
+
+	/** The open HTIL questions of graphs `surface` is granted. */
+	async insightOpenQuestions(surface: Surface): Promise<InsightRead<HtilQuestionRow[]>> {
+		const bus = this.index?.htilBus({});
+		if (bus === undefined) return { ok: false, reason: "index-not-configured" };
+		const memo = new Map<string, boolean>();
+		const open: HtilQuestionRow[] = [];
+		for (const { question } of (await bus.queue(Date.now())).items) {
+			let allowed = memo.get(question.graph_id);
+			if (allowed === undefined) {
+				allowed = (await this.scopedGraphRefusal("insight_run", surface, question.graph_id)) === null;
+				memo.set(question.graph_id, allowed);
+			}
+			if (allowed) open.push(question);
+		}
+		return { ok: true, data: open };
+	}
+
+	/** The newest in-force memory entries `surface` may read: the recent page less forgotten rows, under the grants a memory search applies. */
+	async insightRecentMemory(surface: Surface, limit: number): Promise<InsightRead<MemoryEntry[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const recent = await index.memoryEntriesRecent(limit);
+		const forgotten = await index.forgottenEntryIds(recent.map((entry) => entry.id));
+		const held = recent.filter((entry) => !forgotten.has(entry.id) && this.memoryScopeAllows(surface, entry.scope, "read"));
+		return { ok: true, data: (await this.memoryReplyInGrant({ entries: held }, surface)).entries, ...(recent.length >= limit ? { partial: `newest-${limit}-entries` } : {}) };
+	}
+
+	/** The newest cross-repository operations whose every repository `surface` is granted, as `cross_repo_status` would answer each. */
+	async insightCrossRepo(surface: Surface, limit: number): Promise<InsightRead<CrossRepoOperation[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const keys = await index.recentCrossRepoKeys(limit);
+		const deps: CrossRepoDeps = { scope: this.config.repoScope, surface, store: index.crossRepoStore() };
+		const operations: CrossRepoOperation[] = [];
+		for (const key of keys) {
+			const operation = await crossRepoOperationOf(key, deps);
+			if (operation !== null) operations.push(operation);
+		}
+		return { ok: true, data: operations, ...(keys.length >= limit ? { partial: `newest-${limit}-operations` } : {}) };
+	}
+
+	/** The fabric outbox backlog. Unlike {@link fabricOutboxLag}, a server with no outbox is an absence, not an empty backlog. */
+	async insightOutboxLag(): Promise<InsightRead<{ pending: number; oldestCreatedAt: string | null; relayDrained: boolean }>> {
+		return this.fabricOutbox === null ? { ok: false, reason: "outbox-not-configured" } : { ok: true, data: await this.fabricOutboxLag() };
+	}
+
+	/** The newest memory write receipts, for an operator: they span every writer's bank. */
+	async insightMemoryReceipts(limit: number): Promise<InsightRead<RecentMemoryReceipt[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		if (!(await index.memoryReceiptsTablePresent())) return { ok: false, reason: "memory-receipts.disabled" };
+		const data = await index.recentMemoryReceipts(limit);
+		return { ok: true, data, ...(data.length >= limit ? { partial: `newest-${limit}-receipts` } : {}) };
+	}
+
+	/** How many bearer tokens each surface holds, and how many of them are operator tokens. Counts only, never a token. */
+	insightTokenInventory(): Array<{ surface: Surface; tokens: number; operator_tokens: number }> {
+		const held = new Map<Surface, { surface: Surface; tokens: number; operator_tokens: number }>();
+		for (const [token, surface] of this.config.tokens) {
+			const row = held.get(surface) ?? { surface, tokens: 0, operator_tokens: 0 };
+			row.tokens += 1;
+			if (this.config.operatorTokens.has(token)) row.operator_tokens += 1;
+			held.set(surface, row);
+		}
+		return [...held.values()];
+	}
+
+	/** The configured golden recall set the canary runs. */
+	insightGoldenSet(): InsightRead<GoldenSet> {
+		const file = this.config.canaryGoldenFile;
+		if (file === null) return { ok: false, reason: "golden-set-not-configured" };
+		const set = loadGoldenSet(file);
+		return set === null ? { ok: false, reason: "golden-set-unreadable" } : { ok: true, data: set };
+	}
+
+	/** The embed router's per-plane state and accounting since start. */
+	insightEmbeddingPlanes(): EmbedPlaneSnapshot[] {
+		return [...this.embeddings.planes()];
+	}
+	// insights:end
+
 
 	// phase-J8:begin
 	/**
@@ -6784,7 +7040,7 @@ export class Substrate {
 		// outbox, drained in the background; Feature B decides each formed write into the ledger there.
 		// A deduplicated replay enqueues nothing — the first write already mirrored this entry — and the
 		// mirror never blocks or fails the write: the outbox is in-memory and the drain is the timer's.
-		if (this.andaWiring !== null && result.outcome === "accepted" && result.verified_persisted && result.entry && !result.deduplicated) {
+		if (this.andaWiring !== null && !isGuestSurface(result.writer) && result.outcome === "accepted" && result.verified_persisted && result.entry && !result.deduplicated) {
 			this.andaWiring.noteWrite({ id: result.entry.id, surface: result.writer, text: result.entry.text, accepted: true });
 			this.ensureAndaDrainTimer();
 		}
@@ -6832,6 +7088,60 @@ export class Substrate {
 		};
 	}
 	// phase-116b:end
+
+	/** What `HINDSIGHT_BANK_TOPOLOGY=shadow` has seen since boot: recalls that looked edges up, the banks they would have added, and recalls whose edges were not read. */
+	private readonly bankShadow = { recalls: 0, would_add: 0, unread: 0 };
+
+	private bankPolicy(): BankPolicy {
+		return { mode: this.config.bankTopology, grants: this.config.memoryGrants, prefix: hindsightBankPrefixFromEnv(), fanout: hindsightBanksFromEnv() ?? [] };
+	}
+
+	/** The topology leg of one recall: nothing while the flag is off. Without an index the edges are unread, never silently absent. */
+	private recallTopology(index: IndexStore | null): Pick<RecallDeps, "topology"> {
+		const mode = this.config.bankTopology;
+		if (mode === "off") return {};
+		return {
+			topology: {
+				mode,
+				neighbours: async (from, reader) => {
+					if (index === null) throw new Error("bank edges need the index (SUBSTRATE_PG_URL)");
+					return index.memoryBankNeighbours(from, reader);
+				},
+				onShadow: (wouldAdd) => { // null: the edges were not read, counted apart so it never passes for "nothing to add".
+					if (wouldAdd === null) {
+						this.bankShadow.unread += 1;
+						return;
+					}
+					this.bankShadow.recalls += 1;
+					this.bankShadow.would_add += wouldAdd;
+				},
+			},
+		};
+	}
+
+	/** `memory_bank_link`: one edge, gated like a memory write, noted in the ledger. */
+	async memoryBankLink(callerSurface: Surface | null, isOperator: boolean, input: BankLinkInput): Promise<BankLinkReply> {
+		// No surface is the writer `unknown`, which holds no grant: refused before any write, so no write goes without the bump below.
+		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
+		const reply = await linkBanks(this.index, this.bankPolicy(), caller, input);
+		// A refusal wrote nothing: there is nothing to invalidate or note.
+		if (!reply.ok) return reply;
+		// An edge or a reader list changes what a recall may serve, so no cached one survives it.
+		await this.cache.bump(MEMORY_GENERATION_KEY);
+		const { from_bank, to_bank, kind, weight } = reply.edge;
+		// A link needs a write grant, which no caller without a surface holds; the check narrows the type.
+		if (callerSurface !== null) {
+			await this.emit({ surface: callerSurface, kind: "note", summary: `memory bank link ${from_bank} ${kind} ${to_bank}`, payload: { action: "memory.bank-link", from_bank, to_bank, kind, weight } }).catch(() => undefined);
+		}
+		return reply;
+	}
+
+	/** `memory_bank_list`: the banks and edges the caller may see, with the shadow counts under `shadow`. */
+	async memoryBankList(callerSurface: Surface | null, isOperator: boolean): Promise<BankListReply & { shadow?: { recalls: number; would_add: number; unread: number } }> {
+		const caller = { writer: callerSurface ?? "unknown", isOperator, granted: this.memoryGrant(callerSurface) };
+		const reply = await listTopology(this.index, this.bankPolicy(), caller);
+		return reply.ok && this.config.bankTopology === "shadow" ? { ...reply, shadow: { ...this.bankShadow } } : reply;
+	}
 
 	// phase-123b:begin
 	/**
@@ -6919,6 +7229,23 @@ export class Substrate {
 						  return outcome.chunks;
 					  }),
 		};
+	}
+
+	/**
+	 * XFD-79: the golden-question eval over the canary's plane ports. The index and greptime legs have no port and are
+	 * reported as skipped. Report-only: a regression is a finding, never an error.
+	 */
+	goldenRecallEval(fixtures: readonly GoldenRecallFixture[], baseline: Readonly<Partial<Record<GoldenPlane, number>>>, surface: string | null): Promise<GoldenEvalReport> {
+		const planes = this.canaryPlanes(surface);
+		const topIds = async (plane: GoldenPlane, query: string, k: number): Promise<readonly string[]> => {
+			if (plane === "index" || plane === "greptime") throw new Error(`golden recall: no port for ${plane}`);
+			return planes[plane].topIds(query, k);
+		};
+		// The index and Greptime planes have no port here, so the report says they were skipped whatever the fixtures name.
+		return evaluateGoldenRecall({ topIds }, baseline, fixtures).then((report) => ({
+			...report,
+			skippedPlanes: GOLDEN_PLANES.filter((plane) => plane === "index" || plane === "greptime" || report.skippedPlanes.includes(plane)),
+		}));
 	}
 
 	/** Arms the nightly canary when the flag is on and a golden-set file is configured. The timer is unref'd and a tick never overlaps a run. */
@@ -7179,7 +7506,7 @@ export class Substrate {
 					this.routedRecall({ query }, surface, this.config.hindsightBudgets.searchRecallBudgetMs, callerRepo, mix),
 				]);
 				const merged = mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
-				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, skipped, ...(limit !== undefined ? { limit } : {}) });
+				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, skipped, ...(typeof callerRepo === "string" ? { repo: callerRepo } : {}), ...(limit !== undefined ? { limit } : {}) });
 				// phase-113g:begin
 				const withGreptime = await this.withGreptimeLeg(query, surface, mix, withAnda);
 				// phase-113g:end
@@ -7330,7 +7657,7 @@ export class Substrate {
 	 */
 	private async andaRecallHook(
 		merged: MergedMemoryResults,
-		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; limit?: number; mix?: RecallSourceMix | null; skipped: RecallRoute["skipped"] },
+		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; repo?: string; limit?: number; mix?: RecallSourceMix | null; skipped: RecallRoute["skipped"] },
 	): Promise<MergedMemoryResults> {
 		const wiring = this.andaWiring;
 		// phase-113b: a zero Anda share calls no composition; a null mix (flag off) changes nothing.
@@ -7346,7 +7673,7 @@ export class Substrate {
 					// No per-hit lagMs here: a document's `created` age is not plane sync lag, so deriving lag from it would down-weight old-but-valid entries. Plane lag, when a plane reports it, arrives via `planeLagMs`.
 					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id, id: entry.id })),
 					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank, id: hit.entry_id ?? hit.id })),
-					lightragSearch: (query, limit) => this.routedLightragHits(query, limit, context.mix ?? null),
+					lightragSearch: (query, limit) => this.routedLightragHits(query, limit, context.mix ?? null, context.repo),
 				},
 			});
 			if (outcome === null || !wiring.recallServes) return merged;
@@ -7360,10 +7687,27 @@ export class Substrate {
 				const key = normalizeRecallText(hit.text);
 				if (servedTexts.has(key)) continue;
 				servedTexts.add(key);
-				extra.push({ bank: hit.source, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
+				// On the document index the documents leg is not LightRAG: name it for what it is.
+				const bank = hit.source === "lightrag" && this.config.docsBackend === "index" ? "docs" : hit.source;
+				extra.push({ bank, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
 			}
-			if (extra.length === 0) return merged;
-			return { ...merged, derived: [...merged.derived, ...extra] };
+			// XFD-77: a hit served from the index or Hindsight that other planes also returned keeps their provenance.
+			// It rides beside the hits, so the authoritative entries are passed through untouched. The match key is the
+			// composer's own (normalizeRecallText equals the normalizeText it hashes: case and whitespace only), so there is one
+			// composed hit per key and at most one entry per served id; index entries take the id first.
+			const servedIds = new Map<string, string>();
+			for (const hit of [...context.entries, ...merged.derived, ...extra]) {
+				const key = normalizeRecallText(hit.text);
+				if (!servedIds.has(key)) servedIds.set(key, hit.id);
+			}
+			const provenance = outcome.composed.hits.flatMap((hit) => {
+				const id = servedIds.get(normalizeRecallText(hit.text));
+				// Only a merge of distinct planes is provenance worth adding; one plane already names itself on the hit.
+				const planes = new Set(hit.sources?.map((source) => source.plane));
+				return hit.sources === undefined || id === undefined || planes.size < 2 ? [] : [{ id, sources: hit.sources }];
+			});
+			if (extra.length === 0 && provenance.length === 0) return merged;
+			return { ...merged, derived: [...merged.derived, ...extra], ...(provenance.length > 0 ? { recall_provenance: provenance } : {}) };
 		} catch {
 			return merged;
 		}
@@ -7553,10 +7897,10 @@ export class Substrate {
 	}
 
 	/** MF7: the LightRAG leg of the composed recall, sized by its share; a zero share is not called. */
-	private routedLightragHits(query: string, limit: number, mix: RecallSourceMix | null): Promise<SourceHit[]> {
-		if (mix === null) return this.andaLightragHits(query, limit);
+	private routedLightragHits(query: string, limit: number, mix: RecallSourceMix | null, repo?: string): Promise<SourceHit[]> {
+		if (mix === null) return this.andaLightragHits(query, limit, repo);
 		if (mix.lightrag === 0) return Promise.resolve([]);
-		return this.andaLightragHits(query, shareLimit(mix.lightrag, limit));
+		return this.andaLightragHits(query, shareLimit(mix.lightrag, limit), repo);
 	}
 
 	/**
@@ -7586,13 +7930,40 @@ export class Substrate {
 	}
 	// phase-113b:end
 
-	/** The LightRAG leg of one composed recall: the docs plane's own query door, adapted to source hits. An unconfigured plane answers empty, never a failure. */
-	private async andaLightragHits(query: string, limit: number): Promise<SourceHit[]> {
+	/** The documents leg of one composed recall: the docs plane's own query door, adapted to source hits. An unconfigured plane answers empty, never a failure. */
+	private async andaLightragHits(query: string, limit: number, repo?: string): Promise<SourceHit[]> {
+		if (this.config.docsBackend === "index") return this.indexHits(query, limit, repo);
 		const lightrag = this.config.lightrag;
 		if (lightrag === null) return [];
 		const outcome = await this.lightragQuery(lightrag, { question: query, topK: Math.min(limit, MAX_LIGHTRAG_TOP_K) });
 		if (!outcome.ok) throw new Error(outcome.reason);
 		return outcome.chunks.map((chunk): SourceHit => ({ source: "lightrag", concept: chunk.title, text: chunk.content, score: chunk.score, provenance: chunk.sourceUrl }));
+	}
+
+	/**
+	 * The documents leg over the document index (ADR 0029), in the caller's repository when it is a dataset (`recallDatasets`). It keeps the `lightrag` source name,
+	 * which the composer's deadlines, mix weights and parity rows are keyed by. Under repository scoping it is empty: a
+	 * document hit carries no repository to filter on, the same rule `docs_search` applies.
+	 */
+	private async indexHits(query: string, limit: number, repo?: string): Promise<SourceHit[]> {
+		const index = this.docsIndex;
+		if (index === null || this.config.repoScope.enforced) return [];
+		this.recallOrigins ??= datasetsByOrigin(this.config.planningCheckouts, this.docsRegistry, nodePlanningFs()).catch((cause: unknown) => {
+			// Read again at the next recall rather than keep a failure for the life of the process.
+			this.recallOrigins = null;
+			throw cause;
+		});
+		const datasets = recallDatasets(await this.knownDocsDatasets(), repo, await this.recallOrigins);
+		if (datasets.length === 0) return [];
+		const answered = await index.retrieve(query, datasets, limit);
+		if (!answered.ok) throw new Error(answered.reason);
+		return answered.chunks.map((chunk): SourceHit => ({
+			source: "lightrag",
+			concept: redact(chunk.document_name),
+			text: redact(chunk.content),
+			score: chunk.score ?? 0,
+			provenance: chunk.source_url === undefined ? null : redact(chunk.source_url),
+		}));
 	}
 
 	/**
@@ -7775,7 +8146,7 @@ export class Substrate {
 	private async asOfCandidates(index: IndexStore, query: string, asker: MemoryCaller): Promise<AsOfCandidate[]> {
 		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT + 1, true);
 		return Promise.all(
-			entries.map(async (entry) => ({ id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
+			entries.map(async (entry) => ({ plane: "index" as const, id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
 		);
 	}
 
@@ -7900,6 +8271,32 @@ export class Substrate {
 		}
 	}
 
+	/** A guest's `memory_search`: the index rows of its own agent scope in its tenant's repository, and nothing derived. */
+	async guestMemorySearch(surface: GuestSurface, tenant: string, query: string, limit?: number): Promise<MemorySearchReply> {
+		const scope = `agent:${surface}`;
+		// The MCP schema already holds `limit` to an integer 1..100; an in-process caller's NaN or fraction must not reach the index either.
+		const rows = limit === undefined || !Number.isFinite(limit) ? 20 : Math.max(1, Math.min(Math.trunc(limit), 100));
+		const entries = this.index === null ? [] : await this.index.searchMemory(query, scope, rows, false, this.memoryRead(surface, false, guestRepo(tenant)));
+		return { entries: entries.filter((entry) => entry.scope === scope), derived: [], degraded: this.index === null, notice: UNTRUSTED_MEMORY_NOTICE };
+	}
+
+	/** A guest's `memory_recall`: its own Hindsight bank alone, keeping the hits of its own agent scope and tenant. */
+	async guestMemoryRecall(surface: GuestSurface, tenant: string, query: string): Promise<RecallReply> {
+		const config = this.config.vmGuest ? null : hindsightFromEnv();
+		const repo = guestRepo(tenant);
+		// The shared composition's reply is never passed on, whole or spread: each field below is written here, its reason
+		// text replaced, and its hits are filtered whether or not a config exists (no config means no bank, so no hit).
+		const bank = config === null ? null : bankForSurface(config, surface);
+		const deps = { config, banks: null, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, budgetMs: this.config.hindsightBudgets.recallBudgetMs };
+		const composed = await recallMemories(deps, query, surface, repo);
+		return {
+			results: composed.results.filter((hit) => bank !== null && hit.bank === bank && hit.scope === `agent:${surface}` && hit.repo === repo),
+			degraded: composed.degraded,
+			notice: UNTRUSTED_MEMORY_NOTICE,
+			...(composed.reason === undefined ? {} : { reason: config === null ? "recall is not available" : "recall is degraded" }),
+		};
+	}
+
 	/**
 	 * Hindsight recall, uncounted.
 	 *
@@ -7936,6 +8333,7 @@ export class Substrate {
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
+					...this.recallTopology(index),
 					// phase-F9:begin
 					...(this.config.recallTrustWeight ? { trust: () => this.surfaceVerdictRecords() } : {}),
 					// phase-F9:end
@@ -7968,7 +8366,7 @@ export class Substrate {
 		const reply = privateLive ? await load() : await this.cache.getOrLoad({
 			klass: "memory-search",
 			surface,
-			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
+			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.bankTopology === "enforce" ? { topology: "enforce" as const } : {}), ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
 			// An accepted memory write bumps the memory generation, so a fresh
 			// retain is never hidden behind a stale recall (D26-06a). The retain
 			// itself lands later: under `narrow` it bumps the recall generation,
@@ -8477,15 +8875,22 @@ export class Substrate {
 	}
 
 	/**
-	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off returns at once and dials nothing. The relay
+	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off dials nothing and starts no plane, but a
+	 * configured subject-registry snapshot still loads (XFD-10): only an unset file falls back to static. The relay
 	 * starts only when SUBSTRATE_FABRIC_OUTBOX is on as well. A mode other than off with no `servers` rejects: a configuration error.
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
+		await this.startSubjectRegistry();
 		if (this.natsMode === "off") return;
 		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample), streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
+		this.natsUnreachable = plane === null;
 		await plane?.probe();
+		if (this.config.fabricDataplane.fabricConsumer && plane !== null) {
+			this.envelopeConsumer = new EnvelopeConsumer({ plane, registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
+			this.envelopeConsumer.start();
+		}
 		if (this.fabricOutbox === null) return;
 		if (plane === null) {
 			process.stderr.write(`[substrate] fabric dataplane: NATS unreachable, outbox relay started with failing publish so enqueues keep draining and recording failures\n`);
@@ -8504,6 +8909,26 @@ export class Substrate {
 		// phase-G1:begin
 		this.startEventSweep();
 		// phase-G1:end
+	}
+
+	/** XFD-10: loads the operator's snapshot once and reloads it each minute. A failed or stale one leaves the static registry in force and is logged; nothing here rejects. */
+	private async startSubjectRegistry(): Promise<void> {
+		const path = this.config.fabricDataplane.subjectRegistryFile;
+		if (path === null || this.subjectRegistry !== null) return;
+		const cache = new SubjectRegistryCache({ load: () => loadSubjectSnapshot(path), ttlMs: SUBJECT_REGISTRY_TTL_MS });
+		this.subjectRegistry = cache;
+		let reported: string | null = null;
+		const refresh = async (): Promise<void> => {
+			await cache.refresh();
+			const { fallback } = cache.view();
+			if (fallback !== null && fallback !== reported) process.stderr.write(`[substrate] subject registry: the static registry is in force (${fallback})\n`);
+			reported = fallback;
+		};
+		await refresh();
+		// A stop during the first load: do not start a timer for a cache nobody reads.
+		if (this.subjectRegistry !== cache) return;
+		this.subjectRegistryTimer = setInterval(() => void refresh(), SUBJECT_REGISTRY_REFRESH_MS);
+		this.subjectRegistryTimer.unref?.();
 	}
 
 	/**
@@ -8755,6 +9180,9 @@ export class Substrate {
 		this.cloudReprobeTimer = null;
 		if (this.sequenceGapTimer !== null) clearInterval(this.sequenceGapTimer);
 		this.sequenceGapTimer = null;
+		if (this.subjectRegistryTimer !== null) clearInterval(this.subjectRegistryTimer);
+		this.subjectRegistryTimer = null;
+		this.subjectRegistry = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
 		if (this.canaryTimer !== null) this.canaryTimer.stop();
@@ -8771,6 +9199,8 @@ export class Substrate {
 		// phase-G19:begin
 		this.stopDrills();
 		// phase-G19:end
+		await this.envelopeConsumer?.stop();
+		this.envelopeConsumer = null;
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
 		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. It enqueues the
@@ -8783,6 +9213,7 @@ export class Substrate {
 		await Promise.all([this.indexCloud?.close(), this.databendCloud?.close()]);
 		await this.natsPlane?.close();
 		this.natsPlane = null;
+		await this.spacetime?.close();
 	}
 
 	// phase-114b:begin
@@ -8951,7 +9382,7 @@ export class Substrate {
 			const breaker = configured[plane] ? this.planes.gate(plane).breaker : null;
 			if (breaker !== null) breakers[plane] = breaker.state();
 		}
-		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
+		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null, spacetime: this.spacetime?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
 		const [outbox, lag] = await Promise.all([
 			this.fabricOutbox === null ? null : within(() => this.fabricOutboxLag(), FABRIC_SOURCE_DEADLINE_MS),
 			gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }),
@@ -9794,10 +10225,45 @@ export class Substrate {
 	}
 	// phase-115m:end
 
+	/** The per-chain breakers of two-chain verification: they outlive the per-call ports. */
+	private anchorBreakers: { solana: PlaneBreaker; evm: PlaneBreaker; witness: PlaneBreaker } | null = null;
+
+	/** Chain B's reads, or null when SUBSTRATE_EVM_ANCHOR is off. */
+	private evmPorts(): EvmPorts | null {
+		const config = this.config.evmAnchor;
+		if (config === null) return null;
+		this.anchorBreakers ??= { solana: new PlaneBreaker(), evm: new PlaneBreaker(), witness: new PlaneBreaker() };
+		const greptime = this.greptime;
+		let rpc: EvmRpc | null = null;
+		let second: EvmRpc | null = null;
+		const { witnessRpcUrl } = config;
+		return {
+			config,
+			witness:
+				witnessRpcUrl === null
+					? null
+					: {
+							rpc: () => {
+								second ??= createEvmRpc({ url: witnessRpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS });
+								return second;
+							},
+							breaker: this.anchorBreakers.witness,
+						},
+			rpc: () => {
+				rpc ??= createEvmRpc({ url: config.rpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS });
+				return rpc;
+			},
+			readRow: async (hourStartMs) => (greptime === null ? null : greptime.evmAnchorForPeriod(hourStartMs, config.chainId)),
+			solanaBreaker: this.anchorBreakers.solana,
+			evmBreaker: this.anchorBreakers.evm,
+		};
+	}
+
 	/** The ledger and devnet reads anchor verification goes through. Built per call; the RPC client is built on first use, so an unconfigured Solana never constructs one. */
 	private anchorVerifyPorts(): AnchorVerifyPorts {
 		let rpc: Rpc | null = null;
 		return {
+			evm: this.evmPorts(),
 			ledger: this.greptime,
 			rowToEvent,
 			rpc: () => {
@@ -11342,6 +11808,505 @@ export class Substrate {
 	}
 	// phase-F5:end
 
+	// delta-rooms:begin
+	/** The refusal for a room call, or the rooms client and who is calling. */
+	private roomGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
+		const refuse = (status: number, error: string, problem: string) => ({ status, body: { ok: false, error, problem } });
+		const { mode, surfaces } = this.config.deltaRooms;
+		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
+		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
+		const guest = isGuestSurface(callerSurface);
+		if (typeof rawGraphId !== "string" || !(GRAPH_ID_PATTERN.test(rawGraphId) || (guest && guestGraphOwner(rawGraphId) !== null))) return refuse(400, "delta-rooms-invalid", guest ? "graph_id must look like ut-<ts36>-<8hex> or guest-<tenant>-<name>" : "graph_id must look like ut-<ts36>-<8hex>");
+		if (surfaces.length > 0 && !surfaces.includes(callerSurface)) return refuse(403, "delta-rooms-surface", "this surface is not in SUBSTRATE_DELTA_SURFACES");
+		if (guest && !mayUseGraphRoom(this.config.guests, callerSurface, rawGraphId)) return refuse(403, "delta-rooms-guest", "a guest may use its own tenant's graphs and the graphs shared with it");
+		// Who may use a task's room is who may use the task's memory scope (F14): an unregistered `graph:<id>` is open, a registered one is its owner's and grantees'.
+		const denied = this.memoryScopeGate(route, callerSurface, `graph:${rawGraphId}`, access);
+		if (denied !== null) return refuse(403, denied, MEMORY_SCOPE_REFUSAL_MESSAGES[denied]);
+		const client = this.roomsClient();
+		if (typeof client === "string") return refuse(503, "delta-rooms-unconfigured", client);
+		return { rooms: client, surface: callerSurface, graphId: rawGraphId };
+	}
+
+	/** The one rooms client, or what is missing to build it. */
+	private roomsClient(): DeltaRooms | string {
+		if (this.rooms !== null) return this.rooms;
+		const { organization, cli, surfaces } = this.config.deltaRooms;
+		if (organization === "" || surfaces.length === 0 || (cli === "" && this.deltaRun === null)) return "set SUBSTRATE_DELTA_ORG, SUBSTRATE_DELTA_SURFACES and SUBSTRATE_DELTA_CLI";
+		if (this.deltaRun === null) {
+			const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
+			if ("distrust" in checked) return `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`;
+		}
+		this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, this.config.deltaRooms, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
+		return this.rooms;
+	}
+
+	/** The hourly allowance, charged only once a call is otherwise good: a malformed one spends nothing. */
+	private roomAllowance({ rooms, surface, graphId }: { rooms: DeltaRooms; surface: Surface; graphId: string }): { status: number; body: Record<string, unknown> } | null {
+		if (rooms.admit(graphId, surface)) return null;
+		return { status: 429, body: { ok: false, error: "delta-rooms-rate", problem: `a surface may use the rooms of at most ${DELTA_ROOM_TASKS_PER_HOUR} tasks an hour` } };
+	}
+
+	private async roomReply(work: () => Promise<Record<string, unknown>>): Promise<{ status: number; body: Record<string, unknown> }> {
+		try {
+			return { status: 200, body: { ok: true, ...(await work()) } };
+		} catch (cause) {
+			const code = cause instanceof DeltaError ? cause.code : "delta-unavailable";
+			return { status: 502, body: { ok: false, error: "delta-rooms-failed", reason: code, problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/** `room_open`: the room for a Graph ID and the caller's inbox in it, created once. */
+	async roomOpen(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id, "write", "room_open");
+		if (!("rooms" in gate)) return gate;
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
+		const opened = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
+		if (opened.status === 200) this.watchRoom(gate, gate.surface);
+		return opened;
+	}
+
+	/**
+	 * `room_post`: redact, record on the ledger, then deliver. A message the ledger did not store is not sent: what agents say to each other leaves this
+	 * host only after it is on the record.
+	 */
+	async roomPost(callerSurface: Surface | null, input: { graph_id?: unknown; to?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id, "write", "room_post");
+		if (!("rooms" in gate)) return gate;
+		const to = input.to === undefined || input.to === null ? null : input.to;
+		if (to !== null && (typeof to !== "string" || !isSurfaceName(to) || to === gate.surface)) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "to must be another surface's name; omit it to post to the room" } };
+		if (typeof input.text !== "string" || input.text.trim() === "") return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "text is required" } };
+		const trimmed = input.text.trim();
+		if (trimmed.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
+		if (to !== null && !this.config.deltaRooms.surfaces.includes(to)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface is not in SUBSTRATE_DELTA_SURFACES" } };
+		if (to !== null && (!mayUseGraphRoom(this.config.guests, to, gate.graphId) || this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
+		const sent = await this.sendRoomMessage(gate, to, trimmed); // Delivery first: the board mirrors only what the room accepted.
+		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: redact(trimmed) });
+		return sent;
+	}
+
+	/** Whether a task's words have restricted readers, resolved as {@link restrictedScope} does for `graph:<id>`. */
+	private taskScopeGoverned(graphId: string): boolean {
+		return this.restrictedScope(`graph:${graphId}`);
+	}
+
+	/**
+	 * Whether a scope has restricted readers. Resolved as {@link memoryScopeGate} resolves it: the canonical form, looked up
+	 * exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
+	 */
+	private restrictedScope(raw: string): boolean {
+		const scope = canonicalMemoryScope(raw);
+		return scope === null || isGovernedScope(this.memoryScopeState(), scope);
+	}
+
+	/** The live board for a task's words, or null: off, or the task's words have restricted readers (ADR 0030). A guest's words go to our board like ours, redacted. */
+	private boardFor(graphId: string): SpacetimePlane | null {
+		return this.taskScopeGoverned(graphId) ? null : this.spacetime;
+	}
+
+	/** Redacts, records, delivers and wakes: the one way words leave for a room. `wake` narrows who is noticed; omitted, the recipients are. */
+	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[]): Promise<{ status: number; body: Record<string, unknown> }> {
+		const text = redact(words);
+		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
+		const stored = this.taskScopeGoverned(gate.graphId) ? { withheld: "registered-scope" } : { text };
+		const repo = this.guestSenderRepo(gate.surface);
+		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }).catch(() => null);
+		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
+		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
+		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
+		if (reply.status !== 200) {
+			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
+			return reply;
+		}
+		this.watchRoom(gate, to ?? gate.surface);
+		// A guest's plain post notices nobody. Its huddle turns do, on purpose: a huddle on a shared graph is where we meet, and
+		// the notice carries none of its words. The count of our sessions is never told to a guest.
+		const guest = isGuestSurface(gate.surface);
+		const woken = guest && wake === undefined ? null : await this.wakeRoom(gate.graphId, gate.surface, to, wake);
+		return woken === null || guest ? reply : { status: 200, body: { ...reply.body, woken } };
+	}
+
+	/** The repository field of a record made for a guest's message: its tenant's own. Empty for any other sender. */
+	private guestSenderRepo(sender: string): { repo?: string } {
+		const tenant = isGuestSurface(sender) ? this.config.guests.tenantOf.get(sender) : undefined;
+		return tenant === undefined ? {} : { repo: guestRepo(tenant) };
+	}
+
+	/**
+	 * v1.20 HC-20: the number of the post's recipient sessions that hold an unread notice, or null when it is not known: agent messaging is off, or the
+	 * wake outlived {@link ROOM_WAKE_BUDGET_MS}, counted from here so that time spent waiting in the lane is part of it. A wake past its budget queues
+	 * nothing more and frees its lane. Never throws: the message is delivered whether or not anyone could be woken.
+	 */
+	private async wakeRoom(graphId: string, from: Surface, to: string | null, only?: readonly string[]): Promise<number | null> {
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return null;
+		const cutoff = new AbortController();
+		const deadline = sharedDeadline(ROOM_WAKE_BUDGET_MS, "room wake");
+		try {
+			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, cutoff.signal, only)));
+		} catch (cause) {
+			cutoff.abort();
+			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			return cause instanceof DeadlineError ? null : 0;
+		} finally {
+			deadline.clear();
+		}
+	}
+
+	/**
+	 * Queues the room notice to the live sessions of the post's recipients, in the task's repository. It rides the steering queue as an agent-authored
+	 * annotate, so the inbox's agent allowlist, hazard filter, rate limits and audit apply.
+	 */
+	private async noticeRoom(graphId: string, from: Surface, to: string | null, cutoff: AbortSignal, only?: readonly string[]): Promise<number> {
+		const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
+		// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
+		if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
+		const candidates = (to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface]).filter((surface) => only === undefined || only.includes(surface));
+		const recipients = new Set<string>(candidates.filter((surface) => !isGuestSurface(surface) && authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
+		// The listing is ordered by session id, so every page is read before the newest are chosen; the budget bounds the reading.
+		const live: LiveSessionMetadata[] = [];
+		let cursor: string | undefined;
+		do {
+			const listed = await this.liveSessions.listMetadata({ repoId: repo, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
+			if (!listed.ok) return 0;
+			live.push(...listed.sessions);
+			cursor = listed.nextCursor;
+		} while (cursor !== undefined && !cutoff.aborted);
+		const body = roomNotice(graphId, from);
+		const inbox = this.steering.inbox;
+		const sessions: string[] = [];
+		const directives: string[] = [];
+		const refused = new Set<string>();
+		let holding = 0;
+		for (const target of roomWakeTargets(live, recipients)) {
+			if (cutoff.aborted) break;
+			// An unread notice already says what this one would. Only for a sender that could still queue one: any other goes to the inbox and is refused.
+			if (inbox?.isAgentPrincipal(from) && (await this.holdsUnread(inbox.queuedFor(target.session_id).flatMap(({ record }) => (record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body ? [record.directive.id] : []))))) {
+				holding += 1;
+				continue;
+			}
+			const result = await enqueueAgentMessage(this.steering, from, { target_session_id: target.session_id, action: "annotate", body });
+			if (result.status === "queued") {
+				holding += 1;
+				sessions.push(target.session_id);
+				directives.push(result.directive_id);
+			} else refused.add(result.status === "refused" ? result.error.code : result.status);
+		}
+		if (sessions.length > 0 || refused.size > 0) {
+			// The notices are queued by now, so a ledger that cannot take this note does not change the count.
+			await this.emit({ surface: from, kind: "note", graph_id: graphId, repo, summary: `room ${graphId}: noticed ${sessions.length} session(s)`, payload: { action: ROOM_WAKE_ACTION, to: to ?? "room", sessions, directive_ids: directives, ...(refused.size > 0 ? { refused: [...refused].sort() } : {}) } }).catch((cause) => {
+				process.stderr.write(`[substrate] room wake not recorded: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			});
+		}
+		return holding;
+	}
+
+	/** Whether one of these queued notices is still unread: the target's `steering_mark_read` ends its hold on later ones, as an acknowledgement does. */
+	private async holdsUnread(directiveIds: readonly string[]): Promise<boolean> {
+		for (const id of directiveIds) {
+			if (this.messagesRead.has(id)) continue;
+			// The receipt is on the ledger, so a restart does not forget it.
+			// The bound the chain's own reader uses: one message's chain holds only its few lifecycle notes.
+			const chain = await this.queryEvents({ session_id: `steering-msg:${id}`, order: "desc", include_payload: true, limit: 50 });
+			if (!chain.events.some((event) => event.payload?.["action"] === MESSAGE_READ_ACTION)) return true;
+		}
+		return false;
+	}
+
+	/** v1.20 HC-23: resumes the watch on the threads used before. Does nothing unless rooms, the watch and agent messaging are all on. */
+	startRoomWatch(): void {
+		const { mode, watch } = this.config.deltaRooms;
+		if (mode === "off" || !watch || this.roomWatcher !== null) return;
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) {
+			process.stderr.write("[substrate] room watch off: it needs SUBSTRATE_PLANNING_STEERING and SUBSTRATE_STEERING_MESSAGING=on\n");
+			return;
+		}
+		const rooms = this.roomsClient();
+		if (typeof rooms === "string") {
+			process.stderr.write(`[substrate] room watch off: ${rooms}\n`);
+			return;
+		}
+		this.roomWatcher = this.newRoomWatcher(rooms);
+		void this.roomWatcher.resume();
+	}
+
+	async stopRoomWatch(): Promise<void> {
+		await this.roomWatcher?.stop();
+		this.roomWatcher = null;
+	}
+
+	/** Watches the room and `surface`'s inbox of a task just used. Never holds or fails the call that used it. */
+	private watchRoom({ rooms, graphId }: { rooms: DeltaRooms; graphId: string }, surface: string): void {
+		const watcher = this.roomWatcher;
+		if (watcher === null) return;
+		void rooms.open(graphId, surface).then(
+			({ room, inbox }) => {
+				watcher.follow({ graphId, threadId: room, to: null });
+				watcher.follow({ graphId, threadId: inbox, to: surface });
+			},
+			(cause: unknown) => {
+				process.stderr.write(`[substrate] room watch: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			},
+		);
+	}
+
+	private newRoomWatcher(rooms: DeltaRooms): RoomWatcher {
+		const note = async (session: string, graphId: string, summary: string, payload: Record<string, unknown>): Promise<boolean> => {
+			const repo = scopeRepoId((await this.index?.getGraph(graphId).catch(() => null))?.repo ?? null);
+			const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: session, ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
+			return written?.stored === true;
+		};
+		const chainOf = (threadId: string) => `${ROOM_WATCH_SESSION}:${threadId}`;
+		return new RoomWatcher({
+			watch: (thread, sink, signal) =>
+				// A typed message has no sending surface; the service names itself as the notice's sender.
+				rooms.watch(thread.graphId, thread.threadId, { live: () => sink.live(), message: ({ id, from, typed }) => sink.message({ id, from: typed ? "substrate" : from }) }, signal),
+			threads: async () => {
+				const read = await this.queryEvents({ session_id: ROOM_WATCH_SESSION, order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				const threads = new Map<string, WatchedThread>();
+				for (const event of read.events) {
+					const payload: Record<string, unknown> = event.payload ?? {};
+					const { action, graph_id: graphId, thread_id: threadId, to } = payload;
+					if (action !== ROOM_WATCH_ACTION || typeof graphId !== "string" || typeof threadId !== "string" || threads.has(threadId)) continue;
+					threads.set(threadId, { graphId, threadId, to: typeof to === "string" ? to : null });
+				}
+				return [...threads.values()];
+			},
+			remember: (thread) => note(ROOM_WATCH_SESSION, thread.graphId, `room ${thread.graphId}: watching a thread`, { action: ROOM_WATCH_ACTION, graph_id: thread.graphId, thread_id: thread.threadId, to: thread.to }),
+			seen: async (threadId) => {
+				const read = await this.queryEvents({ session_id: chainOf(threadId), order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				const notes = read.events.filter((event) => event.payload?.["action"] === ROOM_WATCHED_ACTION);
+				// The completion marker is the oldest note: on a chain that fills the read it has fallen out of it, so the baseline was made.
+				return { baselined: notes.some((event) => event.payload?.["message_id"] === null) || notes.length === ROOM_RECORD_IDS_MAX, ids: notes.flatMap((event) => {
+					const id = event.payload?.["message_id"];
+					return typeof id === "string" ? [id] : [];
+				}) };
+			},
+			mark: (thread, messageId) => note(chainOf(thread.threadId), thread.graphId, `room ${thread.graphId}: watched`, { action: ROOM_WATCHED_ACTION, thread_id: thread.threadId, message_id: messageId }),
+			notice: async (thread, from) => (await this.wakeRoom(thread.graphId, from as Surface, thread.to as Surface | null)) !== null,
+			delay: (ms, signal) =>
+				new Promise((resolve) => {
+					const done = () => {
+						clearTimeout(timer);
+						signal.removeEventListener("abort", done);
+						resolve();
+					};
+					const timer = setTimeout(done, ms);
+					timer.unref();
+					if (signal.aborted) done();
+					else signal.addEventListener("abort", done, { once: true });
+				}),
+			log: (line) => {
+				process.stderr.write(`[substrate] room watch: ${redact(line).slice(0, 200)}\n`);
+			},
+		});
+	}
+
+	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
+	async roomRead(callerSurface: Surface | null, input: { graph_id?: unknown; source?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id, "read", "room_read");
+		if (!("rooms" in gate)) return gate;
+		const over = this.roomAllowance(gate);
+		if (over !== null) return over;
+		const source = input.source === "room" ? "room" : "inbox";
+		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
+		return this.roomReply(async () => {
+			const history = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
+			this.watchRoom(gate, gate.surface);
+			const messages = await this.deliverRoomMessages(gate.graphId, history, source === "room" ? "room" : gate.surface, gate.surface);
+			// Guests and ours share a thread by design (docs/guest-tenants.md); the reader is told when some of it comes from outside.
+			const notice = messages.some((message) => "author" in message) ? DELTA_ROOM_PEOPLE_NOTICE : DELTA_ROOM_NOTICE;
+			return { graph_id: gate.graphId, source, notice: messages.some((message) => isGuestSurface(message.from)) ? `${notice} ${DELTA_ROOM_GUEST_NOTICE}` : notice, messages };
+		});
+	}
+
+	/**
+	 * What a read hands its caller: redacted, noted on the ledger, in the reply's shape. The listed operators are ours, so a guest `reader` sees what
+	 * they typed but never as an instruction; the ledger keeps the message's own flag, because it notes each message once for all readers.
+	 */
+	private async deliverRoomMessages(graphId: string, history: RoomHistory, to: string, reader: Surface) {
+		const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text), ...(message.author === undefined ? {} : { author: { id: redact(message.author.id), name: redact(message.author.name) } }) }));
+		await this.recordRoomMessages(graphId, history.thread_id, to, messages);
+		const guest = isGuestSurface(reader);
+		return messages.map(({ from, text, id, sent_at, author, instruction }) => ({ from, text, message_id: id, sent_at, ...(author === undefined ? {} : { author, instruction: instruction === true && !guest }) }));
+	}
+
+	/** v1.20 HC-11: notes what a read delivered. Never throws and waits at most {@link ROOM_RECORD_BUDGET_MS}: the messages are returned either way, and what was not noted in time is noted by a later read. */
+	private async recordRoomMessages(graphId: string, threadId: string, to: string, messages: readonly RoomMessage[]): Promise<void> {
+		const cutoff = new AbortController();
+		const deadline = sharedDeadline(ROOM_RECORD_BUDGET_MS, "room record");
+		try {
+			await deadline.race(this.roomRecorder.record(graphId, threadId, to, messages, cutoff.signal));
+		} catch (cause) {
+			cutoff.abort();
+			process.stderr.write(`[substrate] room record not finished: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+		} finally {
+			deadline.clear();
+		}
+	}
+
+	private roomLedger(): RoomLedger {
+		return {
+			recorded: async (session) => {
+				const read = await this.queryEvents({ session_id: session, order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				return read.events.flatMap((event) => (event.payload?.["action"] === ROOM_MESSAGE_ACTION && typeof event.payload["message_id"] === "string" ? [event.payload["message_id"]] : []));
+			},
+			append: async (session, delivery) => {
+				const repo = scopeRepoId((await this.index?.getGraph(delivery.graph_id).catch(() => null))?.repo ?? null);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: delivery.graph_id, session_id: session, ...(repo === "" ? {} : { repo }), ...this.guestSenderRepo(delivery.from), summary: `room ${delivery.graph_id}: ${delivery.from} to ${delivery.to}`, payload: { ...delivery } }).catch(() => null);
+				return written?.stored === true;
+			},
+		};
+	}
+	// delta-rooms:end
+
+	// huddle:begin
+	/** The refusal for a huddle call, or the room it runs in. A huddle needs its own switch and everything a room needs. */
+	private huddleGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
+		if (this.config.huddle === "off") return { status: 503, body: { ok: false, error: "huddle-disabled", problem: "huddles are off: set SUBSTRATE_HUDDLE=on" } };
+		const gate = this.roomGate(callerSurface, rawGraphId, access, route);
+		if (!("rooms" in gate)) return gate;
+		// A participant reads as well as writes: the same check the others are held to when they are asked.
+		if (this.memoryScopeGate("room_post", gate.surface, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "this surface may not read this task's room" } };
+		return this.roomAllowance(gate) ?? gate;
+	}
+
+	/** The words of a huddle call, or the refusal. */
+	private huddleWords(value: unknown, name: string): { words: string } | { status: number; body: Record<string, unknown> } {
+		const words = typeof value === "string" ? value.trim() : "";
+		if (words === "" || words.length > HUDDLE_TEXT_MAX) return { status: 400, body: { ok: false, error: "huddle-invalid", problem: `${name} is required, at most ${HUDDLE_TEXT_MAX} characters` } };
+		return { words: redact(words) };
+	}
+
+	/** `huddle_open`: asks named surfaces a question, under a deadline and a turn limit. */
+	async huddleOpen(callerSurface: Surface | null, input: { graph_id?: unknown; question?: unknown; surfaces?: unknown; minutes?: unknown; turns?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_open");
+		if (!("rooms" in gate)) return gate;
+		const invalid = (problem: string) => ({ status: 400, body: { ok: false, error: "huddle-invalid", problem } });
+		const question = this.huddleWords(input.question, "question");
+		if (!("words" in question)) return question;
+		const minutesMax = isGuestSurface(gate.surface) ? HUDDLE_GUEST_MINUTES_MAX : HUDDLE_MINUTES_MAX;
+		const minutes = huddleCount(input.minutes, HUDDLE_MINUTES_DEFAULT, minutesMax);
+		const turns = huddleCount(input.turns, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX);
+		if (minutes === null || turns === null) return invalid(`minutes is 1 to ${minutesMax} and turns 1 to ${HUDDLE_TURNS_MAX}`);
+		const mayJoin = (surface: string) => mayUseGraphRoom(this.config.guests, surface, gate.graphId) && this.memoryScopeGate("room_post", surface, `graph:${gate.graphId}`, "read") === null;
+		const asked = input.surfaces;
+		if (asked !== undefined && !(Array.isArray(asked) && asked.every((name) => typeof name === "string"))) return invalid("surfaces is a list of surface names");
+		// Naming a surface grants it nothing: every name in `asked` passes the same `mayJoin` below as the default list.
+		const named = (asked as string[] | undefined) ?? this.config.deltaRooms.surfaces.filter(mayJoin);
+		const others = [...new Set(named)].filter((name) => name !== gate.surface);
+		if (others.length === 0) return invalid("a huddle needs at least one other surface");
+		if (!others.every((name) => (this.config.deltaRooms.surfaces as readonly string[]).includes(name) && mayJoin(name))) return { status: 403, body: { ok: false, error: "huddle-recipient", problem: "every surface must be in SUBSTRATE_DELTA_SURFACES and may read this task's room" } };
+		const reply = await this.huddles.open({ graphId: gate.graphId, surface: gate.surface, question: question.words, participants: others, minutes, turns });
+		const huddleId = reply.body["huddle_id"];
+		// Without an id there is nothing later turns could be matched to, so nothing is mirrored.
+		if (reply.status === 200 && typeof huddleId === "string" && huddleId !== "") this.boardFor(gate.graphId)?.openHuddle({ graphId: gate.graphId, huddleId, openedBy: gate.surface, participants: [gate.surface, ...others], question: question.words, ttlS: minutes * 60 });
+		return reply;
+	}
+
+	/** `huddle_say`: one turn, sent to the room. */
+	async huddleSay(callerSurface: Surface | null, input: { graph_id?: unknown; huddle_id?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_say");
+		if (!("rooms" in gate)) return gate;
+		const turn = this.huddleWords(input.text, "text");
+		if (!("words" in turn)) return turn;
+		const huddleId = String(input.huddle_id ?? "");
+		const said = await this.huddles.say({ graphId: gate.graphId, surface: gate.surface, huddleId, words: turn.words });
+		if (said.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId, sender: gate.surface, recipient: "room", body: turn.words });
+		return said;
+	}
+
+	/** `huddle_close`: ends it with a summary to each participant's inbox and to task memory. */
+	async huddleClose(callerSurface: Surface | null, input: { graph_id?: unknown; huddle_id?: unknown; summary?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_close");
+		if (!("rooms" in gate)) return gate;
+		const summary = this.huddleWords(input.summary, "summary");
+		if (!("words" in summary)) return summary;
+		const huddleId = String(input.huddle_id ?? "");
+		const closed = await this.huddles.close({ graphId: gate.graphId, surface: gate.surface, huddleId, summary: summary.words });
+		if (closed.status === 200) this.boardFor(gate.graphId)?.closeHuddle({ graphId: gate.graphId, huddleId, closedBy: gate.surface, summary: summary.words });
+		return closed;
+	}
+
+	/** `huddle_status`: the task's newest huddle as it stands now. */
+	async huddleStatus(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.huddleGate(callerSurface, input.graph_id, "read", "huddle_status");
+		if (!("rooms" in gate)) return gate;
+		const reply = await this.huddles.status(gate.graphId);
+		const huddle = reply.body["huddle"];
+		// With operators listed, every answered status says either what people typed or why it cannot.
+		if (this.config.deltaRooms.operators.length === 0 || reply.status !== 200) return reply;
+		if (typeof huddle !== "object" || huddle === null || !("opened_at" in huddle) || typeof huddle.opened_at !== "string") return { status: 200, body: { ...reply.body, human_messages: [] } };
+		// Only the room noted at the opening is read: a status poll never creates a thread.
+		const room = "room_thread" in huddle && typeof huddle.room_thread === "string" ? huddle.room_thread : null;
+		if (room === null) return { status: 200, body: { ...reply.body, human_messages_error: "room-unknown" } };
+		// What people typed into the room since the huddle opened. The huddle's state is answered whether or not Delta can be read, and a poll waits
+		// for Delta at most HUDDLE_TYPED_BUDGET_MS.
+		const since = Date.parse(huddle.opened_at);
+		const typed = await this.roomReply(async () => {
+			const deadline = sharedDeadline(HUDDLE_TYPED_BUDGET_MS, "huddle typed messages");
+			try {
+				const history = await deadline.race(gate.rooms.typedInRoom(room, since, DELTA_ROOM_READ_MAX));
+				return { human_messages: await this.deliverRoomMessages(gate.graphId, history, "room", gate.surface), notice: DELTA_ROOM_PEOPLE_NOTICE };
+			} finally {
+				deadline.clear();
+			}
+		});
+		const { ok: _, ...people } = typed.body;
+		// The fallback keeps a failed read visible even if a refusal ever came without a `reason`.
+		return { status: reply.status, body: { ...reply.body, ...(typed.status === 200 ? people : { human_messages_error: typed.body["reason"] ?? "delta-unavailable" }) } };
+	}
+
+	private huddlePorts(): HuddlePorts {
+		const repoOf = async (graphId: string) => scopeRepoId((await this.index?.getGraph(graphId).catch(() => null))?.repo ?? null);
+		return {
+			notes: async (graphId) => {
+				const read = await this.queryEvents({ session_id: huddleSession(graphId), order: "desc", include_payload: true, limit: HUDDLE_RECORDS_MAX });
+				return read.error === undefined ? read.events : null;
+			},
+			note: async (graphId, summary, payload) => {
+				// A guest's own graph has no repository of ours.
+				const owner = guestGraphOwner(graphId);
+				const repo = owner === null ? await repoOf(graphId) : guestRepo(owner);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: huddleSession(graphId), ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
+				return written?.stored === true ? written.event.id : null;
+			},
+			post: async (graphId, from, to, words, wake) => {
+				const rooms = this.rooms;
+				if (rooms === null) return { status: 503, body: { ok: false, error: "delta-rooms-unconfigured" } };
+				// A participant's read grant may have been withdrawn since the huddle opened; an inbox send answers to the same check as `room_post`.
+				if (to !== null && (!(this.config.deltaRooms.surfaces as readonly string[]).includes(to) || !mayUseGraphRoom(this.config.guests, to, graphId) || this.memoryScopeGate("room_post", to, `graph:${graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient" } };
+				return this.sendRoomMessage({ rooms, surface: from as Surface, graphId }, to, words, wake);
+			},
+			thread: async (graphId, surface) => (await this.rooms?.open(graphId, surface))?.room ?? null,
+			remember: async (graphId, surface, huddleId, summary, sourceEvent) => {
+				// A guest writes its own agent scope only, so a huddle it closes is not kept as the task's memory. One of ours
+				// that closes a huddle a guest spoke in keeps the summary it wrote itself, under its own name: no guest turn is
+				// copied in, and what it read of them came with the outside-operator notice (docs/guest-tenants.md).
+				if (isGuestSurface(surface)) return "skipped-guest";
+				const fact = { kind: "fact" as const, subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, writer: surface };
+				const keep = async (request: MemoryWriteRequest) => {
+					const written = await this.writeMemory(request, surface);
+					if (written.outcome !== "accepted") return written.outcome;
+					return written.verified_persisted ? "kept" : "unverified";
+				};
+				const kept = await keep({ ...fact, scope: `graph:${graphId}`, text: redact(summary), idempotency_key: `huddle:${graphId}:${huddleId}` });
+				// v1.20 HC-40: a graph row is gone from search once its graph is, so a later task needs a copy at the repository. Never where
+				// that would widen who reads it: a task with restricted readers, a guest's graph, or a repository unknown or not the closer's.
+				if (!this.config.huddleRecall || this.taskScopeGoverned(graphId) || guestGraphOwner(graphId) !== null) return kept;
+				const repo = await repoOf(graphId);
+				if (repo === "" || this.restrictedScope(`repo:${repo}`) || !authorizeRepo(this.config.repoScope, surface as Surface, repo).ok) return kept;
+				const durable = await keep({ ...fact, scope: `repo:${repo}`, repo, ttl: "permanent", text: redact(`Graph ${graphId}. ${summary}`), idempotency_key: `huddle-recall:${graphId}:${huddleId}` });
+				return kept === "kept" ? durable : kept;
+			},
+		};
+	}
+	// huddle:end
+
 	// phase-F2:begin
 	/**
 	 * The board a blackboard call acts on, or the refusal. Off refuses everything; the scope must be canonical and registered as a `programme` scope (F14),
@@ -11899,7 +12864,15 @@ export class Substrate {
 			return { status: refusal.status, body: refusal.body };
 		}
 		const board = this.presenceBoardOf();
-		if (input.clear === true) return { status: 200, body: { ok: true, cleared: board.clear(callerSurface, sessionId) } };
+		// Presence names no task, so once any memory scope is registered it may describe restricted work: nothing of it, not even who is
+		// active on which repository, is mirrored (ADR 0030).
+		const mirror = this.config.memoryScope.registry.size > 0 ? null : this.spacetime;
+		if (input.clear === true) {
+			const cleared = board.clear(callerSurface, sessionId);
+			// Sent even when this process held nothing: the mirror can still hold a focus published before a restart.
+			mirror?.clearPresence({ surface: callerSurface, sessionId });
+			return { status: 200, body: { ok: true, cleared } };
+		}
 		const rawFiles = input.files === undefined ? [] : input.files;
 		if (!Array.isArray(rawFiles) || rawFiles.length > PRESENCE_MAX_FILES || rawFiles.some((file) => typeof file !== "string")) {
 			return invalid(`files must be an array of at most ${PRESENCE_MAX_FILES} paths`);
@@ -11916,6 +12889,7 @@ export class Substrate {
 		if (typeof intentRaw !== "string" || intentRaw.length > PRESENCE_MAX_INTENT) return invalid(`intent must be text of at most ${PRESENCE_MAX_INTENT} characters`);
 		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()) }, this.config.presence.ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
+		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS: this.config.presence.ttlS });
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 
@@ -13184,7 +14158,7 @@ export class Substrate {
 		const repoId = normalizeRepoId(typeof input.repo_id === "string" ? input.repo_id : checked?.snapshot.session.repo_id ?? null);
 		const planningHash = checked === null && typeof input.planning_hash === "string" && input.planning_hash.trim().length > 0 ? input.planning_hash.trim() : null;
 		await this.hydrateDocsSeen();
-		const pins = this.config.docsBackend === "lightrag" ? pinsByName(this.docsVersions, names, this.config.docsBackend) : pinsFromVersions(this.docsVersions, this.config.docsBackend);
+		const pins = pinsByName(this.docsVersions, names, this.config.docsBackend);
 		const degradedDatasets = isSyncLive(this.docsSkillsSync) && !this.docsSkillsRefreshFailed ? [] : ["agent-skills"];
 		const load = (): Promise<SearchReply> => {
 			noteLoaded();
@@ -13211,6 +14185,7 @@ export class Substrate {
 					retrieval: this.config.docsRetrieval,
 					provenanceOf: (documentId) => documentProvenance(this.docsIngestSeen, documentId),
 					lightragRecords: this.docsIngestSeen,
+					...(this.docsIndex === null ? {} : { indexRetrieve: ((index: DocsIndex) => (query: string, datasets: readonly string[]) => index.retrieve(query, datasets))(this.docsIndex) }),
 					budgetMs: this.config.docsSearchBudgetMs,
 					breakerState: () => this.planes.gate("lightrag").breaker?.state() ?? "closed",
 					lightragBreakerState: () => this.planes.gate("lightrag").breaker?.state() ?? "closed",
@@ -13246,7 +14221,7 @@ export class Substrate {
 		// reach the plane, or a cached reply would clear ERROR without the plane answering. A refused search (`cooling`)
 		// keeps the cache: a reply cached for its question is served, and a miss runs `load`, which answers from
 		// Hindsight on the cooling path, so LightRAG is not asked.
-		const configured = this.config.lightrag !== null;
+		const configured = this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
 		const served = prepared !== undefined || typeof input.steering === "string" || question.trim().length === 0 || !configured || input.probe === true ? await load() : await cached();
 		// The re-rank reads the answer after the cache, per call, so the stored answer never carries it and a manifest change shows at once.
 		const reflected = await this.reflectAnswer(served);
@@ -13924,8 +14899,10 @@ export class Substrate {
 	 */
 	private corpusDeps(): CorpusServiceDeps {
 		const lightrag = this.config.docsBackend === "lightrag" ? this.config.lightrag : null;
-		if (this.config.corpus.enabled && this.corpusPlaneCache === null && this.corpusSeam?.plane === undefined && lightrag !== null) {
-			this.corpusPlaneCache = createLightragBulkPlane(lightrag, { fetch: this.lightragFetch });
+		if (this.config.corpus.enabled && this.corpusPlaneCache === null && this.corpusSeam?.plane === undefined) {
+			// `docsIndex` is set only on the index backend.
+			if (this.docsIndex !== null) this.corpusPlaneCache = createDocIndexBulkPlane(this.docsIndex);
+			else if (lightrag !== null) this.corpusPlaneCache = createLightragBulkPlane(lightrag, { fetch: this.lightragFetch });
 		}
 		return {
 			settings: this.config.corpus,
@@ -14108,6 +15085,7 @@ export class Substrate {
 			knownDatasets: await this.knownDocsDatasets(),
 			backend: this.config.docsBackend,
 			lightragConfig: this.config.lightrag,
+			...(this.docsIndex === null ? {} : { documentIndex: this.docsIndex }),
 			roots: roots ?? this.config.docsIngestRoots,
 			vmGuest: this.config.vmGuest,
 			seen: this.docsIngestSeen,
@@ -14178,7 +15156,7 @@ export class Substrate {
 			commit: fields.commit,
 			content_sha256: fields.content_sha256,
 			ingested_at: new Date().toISOString(),
-			backend: "lightrag",
+			backend: this.config.docsBackend,
 		};
 		recordVersion(this.docsVersions, version);
 		await this.emit({
@@ -14186,7 +15164,7 @@ export class Substrate {
 			kind: "note",
 			summary: `docs dataset ${fields.dataset} refreshed to ${version.version}`,
 			session_id: `docs-refresh:${version.version}`,
-			payload: { action: "docs.ingest", backend: "lightrag", dataset_id: fields.dataset, version: version.version, commit: fields.commit, content_sha256: fields.content_sha256 },
+			payload: { action: "docs.ingest", backend: this.config.docsBackend, dataset_id: fields.dataset, version: version.version, commit: fields.commit, content_sha256: fields.content_sha256 },
 		});
 		await this.persistDocsSeen();
 		await this.cache.bump(DOCS_GENERATION_KEY);
@@ -14350,12 +15328,17 @@ export class Substrate {
 	}
 
 	/**
-	 * Whether the planning pass runs: the LightRAG plane only, and not while `SUBSTRATE_PLANNING_PASS=off`. The boot pass, the
+	 * Whether the planning pass runs: a configured docs backend, and not while `SUBSTRATE_PLANNING_PASS=off`. The boot pass, the
 	 * poll timer and the planning events all answer through here, and `requestPlanningRefresh` is reached only from them, so
 	 * with the switch off none of them reads `.planning/` for LightRAG or writes to it.
 	 */
 	private planningEnabled(): boolean {
-		return this.config.docsBackend === "lightrag" && this.config.lightrag !== null && this.config.planningPassOn;
+		return this.docsBackendReady() && this.config.planningPassOn;
+	}
+
+	/** Whether the selected docs backend is configured: LightRAG, or the document index. */
+	docsBackendReady(): boolean {
+		return this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
 	}
 
 	/**
@@ -14409,8 +15392,8 @@ export class Substrate {
 
 	/**
 	 * Scan the planning roots and index what changed since the last pass. Changed pages go
-	 * through the guarded ingest in batches; a page the plane refused stays pending for the
-	 * next pass. The `docs.planning` note carries the planning hash steering sessions compare
+	 * through the guarded ingest in batches. A page the gates refuse is set aside until its
+	 * content changes; a page the plane failed stays pending and goes behind the rest. The `docs.planning` note carries the planning hash steering sessions compare
 	 * against. Never throws: a timer must not crash the process.
 	 */
 	private async runPlanningRefresh(reason: string): Promise<void> {
@@ -14430,15 +15413,6 @@ export class Substrate {
 			const hashes = this.planningHashes ?? new Map<string, string>();
 			this.planningHashes = hashes;
 			const registry = await this.docsRegistry;
-			const byDataset = new Map<string, PlanningPage[]>();
-			for (const page of pages) {
-				if (!pending.has(planningPageKey(page.checkout, page.path))) continue;
-				const dataset = registry.datasetOf.get(page.checkout) ?? page.checkout;
-				const group = byDataset.get(dataset) ?? [];
-				group.push(page);
-				byDataset.set(dataset, group);
-			}
-		const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
 		// The LightRAG pipeline settles a document only after extraction, and the
 		// bulk wait budget caps at five minutes: a batch sized only by bytes can
 		// hold hundreds of pages and never settle in time, so the whole pass fails,
@@ -14449,11 +15423,37 @@ export class Substrate {
 		// the duplicate settlement keeps most batches to fast original lookups.
 		const PLANNING_PASS_MAX_PAGES = 6;
 		const PLANNING_PASS_MAX_BATCHES = 32;
+		// The gates scan each page's text, so one pass gates a bounded number: a long run of refusals is worked off over
+		// several passes, and each verdict is kept until the page changes.
+		const PLANNING_PASS_MAX_GATED = 2_000;
+		const selection = await this.planningBacklog.select(
+			pages.filter((page) => pending.has(planningPageKey(page.checkout, page.path))),
+			{
+				limit: PLANNING_PASS_MAX_PAGES * PLANNING_PASS_MAX_BATCHES,
+				maxGated: PLANNING_PASS_MAX_GATED,
+				gate: (page) => ingestPageRefusal(page, this.config.docsIngestRoots),
+				urgent: (page) => isStateReflectPath(page.path),
+			},
+		);
+		// Nothing to send and nothing newly refused: every pending page was already refused as it stands.
+		if (selection.selected.length === 0 && selection.newlyRefused.size === 0) {
+			this.lastPlanningHash = planningContentHash(pages);
+			this.lastPlanningChangedCount = trigger.paths.length;
+			return;
+		}
+			const byDataset = new Map<string, PlanningPage[]>();
+			for (const page of selection.selected) {
+				const dataset = registry.datasetOf.get(page.checkout) ?? page.checkout;
+				const group = byDataset.get(dataset) ?? [];
+				group.push(page);
+				byDataset.set(dataset, group);
+			}
+		const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
 		const paced: { dataset: string; batch: PlanningPage[] }[] = [];
 		for (const { dataset, batch } of batches)
 			for (let i = 0; i < batch.length; i += PLANNING_PASS_MAX_PAGES) paced.push({ dataset, batch: batch.slice(i, i + PLANNING_PASS_MAX_PAGES) });
 		const due = paced.slice(0, PLANNING_PASS_MAX_BATCHES);
-		const deferred = paced.length - due.length;
+		const waiting = selection.waiting + paced.slice(PLANNING_PASS_MAX_BATCHES).reduce((total, { batch }) => total + batch.length, 0);
 		let ingestOk = true;
 		let ingested = 0;
 		let ingestFailed = 0;
@@ -14468,6 +15468,7 @@ export class Substrate {
 				ingestOk = false;
 				ingestFailed += batch.length;
 				firstFailure ??= outcome.reason;
+				for (const page of batch) this.planningBacklog.failed(page);
 				continue;
 			}
 			const failedResults = outcome.results.filter((result) => result.status === "failed");
@@ -14481,23 +15482,32 @@ export class Substrate {
 				const stored = new Map<string, string>();
 				for (const page of batch) {
 					const key = planningPageKey(page.checkout, page.path);
-					if (failed.has(key)) continue;
+					if (failed.has(key)) {
+						this.planningBacklog.failed(page);
+						continue;
+					}
+					this.planningBacklog.stored(page);
 					const sha = planningPageSha(page);
 					hashes.set(key, sha);
 					stored.set(key, sha);
 				}
 			await this.savePlanningHashes(stored);
 		}
-		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${deferred > 0 ? `, ${deferred} batch(es) deferred` : ""}${firstFailure !== undefined ? `, first failure: ${redact(firstFailure).slice(0, 160)}` : ""}\n`);
+		const newRefusals = [...selection.newRefusalReasons].map(([why, count]) => `${why}: ${count}`).join(", ");
+		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${selection.refused > 0 ? `, ${selection.refused} refused${newRefusals === "" ? "" : ` (new: ${newRefusals})`}` : ""}${waiting > 0 ? `, ${waiting} page(s) waiting` : ""}${firstFailure !== undefined ? `, first failure: ${redact(firstFailure).slice(0, 160)}` : ""}\n`);
 			// Phase 100 (F1): STATE.md writes and SUMMARY transitions in this pass emit reflect events carrying run lineage.
 			// Fail-open: a builder refusal is logged and the pass (and its note) continues.
-			const stateReflect = this.buildStateReflectEvents(pages, pending, registry.datasetOf, reason);
+			// Only what this pass dealt with: a page still waiting is reflected in the pass that sends it, and a refused one
+			// once, so a backlog never re-uploads the same reflections.
+			const reflectable = new Set([...selection.newlyRefused, ...due.flatMap(({ batch }) => batch.map((page) => planningPageKey(page.checkout, page.path)))]);
+			const stateReflect = this.buildStateReflectEvents(pages, reflectable, registry.datasetOf, reason);
 		// Flush this pass's reflect events through the cache-aside STATE ingester, so
 		// the events on the note are also the documents the docs plane holds. The
 		// store is the sibling of the docs state file; without a LightRAG config or
 		// that file there is nowhere durable to record them, so the flush is a no-op.
 		// Each flush is fail-open: one refusal is logged and the pass continues.
-		const stateIngestStore = this.config.lightrag !== null && this.config.docsStateFile !== null
+		// LightRAG only: the document index holds the changed STATE and SUMMARY pages themselves.
+		const stateIngestStore = this.config.docsBackend === "lightrag" && this.config.lightrag !== null && this.config.docsStateFile !== null
 			? fileStateIngestStore(this.config.docsStateFile.replace(/[^/]+$/, ".lightrag_ingest_state.json"))
 			: null;
 		for (const event of stateReflect) {
@@ -14510,7 +15520,7 @@ export class Substrate {
 			}
 			try {
 				const outcome = await ingestStateReflectDocument(lightrag, {
-					name: event.path.split("/").pop() ?? event.path,
+					name: stateReflectDocumentName(planningPageKey(event.lineage.graph_id, event.path)),
 					content: event.body,
 					source_url: page.source_url,
 					commit: event.lineage.commit,
@@ -14527,6 +15537,12 @@ export class Substrate {
 					},
 				}, this.lightragFetch, stateIngestStore);
 				if (!outcome.ok) process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${outcome.reason}\n`);
+				if (!outcome.ok && outcome.busy === true) {
+					// A busy pipeline only delays: the page is pending again, so the next pass sends and reflects it.
+					const key = planningPageKey(event.lineage.graph_id, event.path);
+					hashes.set(key, STATE_REFLECT_PENDING);
+					await this.savePlanningHashes(new Map([[key, STATE_REFLECT_PENDING]]));
+				}
 			} catch (cause) {
 				process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}\n`);
 			}
@@ -14604,7 +15620,8 @@ export class Substrate {
 	 */
 	private planningHashStore(): PlanningHashStore | null {
 		if (!this.config.planningHashStore) return null;
-		const url = this.config.lightrag?.url ?? "";
+		// The stored hashes are per destination: moving to the document index re-ingests every planning page once.
+		const url = this.config.docsBackend === "index" ? "doc-index:v1" : (this.config.lightrag?.url ?? "");
 		this.planningHashStoreCache ??= this.planningHashSeam ?? this.index?.planningHashStore(planningDestinationKey(url)) ?? memoryPlanningHashStore();
 		return this.planningHashStoreCache;
 	}
@@ -15725,11 +16742,12 @@ export class Substrate {
 				candidates === null
 					? null
 					: candidates.some((row) => {
-							let payload: Record<string, unknown> = {};
+							let payload: Record<string, unknown> | undefined;
 							try {
-								payload = row.payload ? (JSON.parse(String(row.payload)) as Record<string, unknown>) : {};
+								const parsed: unknown = row.payload ? JSON.parse(String(row.payload)) : undefined;
+								if (isRecord(parsed)) payload = parsed;
 							} catch {
-								payload = {};
+								payload = undefined;
 							}
 							const sha = extractCommitSha(String(row.summary ?? ""), payload);
 							return shaMatches(sha, git.sha) || shaMatches(sha, git.short_sha);
@@ -16683,10 +17701,33 @@ export class Substrate {
 	 * process's gated fetch, so the plane's circuit breaker sees every call and the mode, top-k clamp and timeout are the
 	 * same as `docs_search`'s. Never throws; a refusal or failure is the reason.
 	 */
-	lightragQuery(lightrag: LightragConfig, input: { question: string; mode?: LightragQueryMode; topK?: number }): Promise<LightragToolOutcome> {
+	lightragQuery(lightrag: LightragConfig | null, input: { question: string; mode?: LightragQueryMode; topK?: number }): Promise<LightragToolOutcome> {
+		if (this.config.docsBackend === "index") return this.indexToolQuery(input);
+		if (lightrag === null) return Promise.resolve({ ok: false, reason: "lightrag-not-configured" });
 		return queryForTool(lightrag, input, this.lightragFetch, undefined, (provenance) => {
 			this.lastLightragProvenance = provenance;
 		});
+	}
+
+	/** `docs_lightrag_query` while the document index is the docs backend: same reply shape, no graph, so the mode is `naive`. */
+	private async indexToolQuery(input: { question: string; topK?: number }): Promise<LightragToolOutcome> {
+		const index = this.docsIndex;
+		if (index === null) return { ok: false, reason: "doc-index-not-configured" };
+		const asked = input.topK !== undefined && Number.isFinite(input.topK) ? Math.trunc(input.topK) : MAX_LIGHTRAG_TOP_K;
+		const limit = Math.max(1, Math.min(asked, MAX_LIGHTRAG_TOP_K));
+		const answered = await index.retrieve(input.question, await this.knownDocsDatasets(), limit);
+		if (!answered.ok) return answered;
+		return {
+			ok: true,
+			mode: "naive",
+			...(answered.lexicalOnly === undefined ? {} : { partial: `lexical only: ${answered.lexicalOnly}` }),
+			chunks: answered.chunks.map((chunk) => ({
+				title: redact(chunk.document_name),
+				content: redact(chunk.content).slice(0, LIGHTRAG_SNIPPET_CAP),
+				score: chunk.score ?? 0,
+				sourceUrl: chunk.source_url ?? "",
+			})),
+		};
 	}
 
 	/**
@@ -16803,6 +17844,7 @@ export class Substrate {
 			eventBus: this.eventBusHealth(),
 			eventBuffer: this.eventBufferHealth(),
 			planes,
+			planeRoster: this.planeRoster(ok),
 			databend: {
 				configured: this.config.databend !== null,
 				ok: this.config.databend === null ? null : databendSeen.version !== null,
@@ -16828,6 +17870,52 @@ export class Substrate {
 			// Phase 100 (F1): the STATE freshness SLI. Fail-open local stats only; never the status code.
 			stateFreshness: await this.stateFreshness(),
 		};
+	}
+
+	/**
+	 * `/healthz.planeRoster`: every data plane, from what the process already holds (never a probe or a call of its own).
+	 * `/healthz` is unauthenticated, so a row carries the name, the state and the breaker state's name, nothing else.
+	 */
+	private planeRoster(ok: Record<PlaneName, boolean | null>): PlaneRosterEntry[] {
+		const configured = this.planesConfigured();
+		const reported = (name: PlaneName): PlaneRosterEntry => {
+			if (!configured[name]) return { name, state: "off" };
+			const breaker = this.planes.gate(name).breaker?.state();
+			const state = breaker === "open" || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
+			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
+		};
+		// The planes `/healthz` never probes: a failure since the last success is on the breaker, a success on the client's snapshot.
+		const gated = (name: AuxPlaneName, isConfigured: boolean, succeeded: boolean): PlaneRosterEntry => {
+			if (!isConfigured) return { name, state: "off" };
+			const breaker = this.planes.gate(name).breaker?.snapshot();
+			const state = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0) ? "down" : succeeded ? "up" : "unknown";
+			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };
+		};
+		// The planes with their own breaker. No snapshot means never started: off by configuration, or nothing observed yet.
+		const own = (name: PlaneRosterName, snapshot: Pick<PlaneSnapshot, "breaker" | "lastCall"> | null | undefined, isConfigured: boolean): PlaneRosterEntry => {
+			if (!snapshot) return { name, state: isConfigured ? "unknown" : "off" };
+			const { breaker, lastCall } = snapshot;
+			const state = breaker === "open" || lastCall === "failed" ? "down" : lastCall === "ok" ? "up" : "unknown";
+			return { name, state, breaker };
+		};
+		const anda = this.andaClient.snapshot();
+		const { extraPlanes } = this.config;
+		return [
+			reported("greptime"),
+			reported("index"),
+			reported("cache"),
+			reported("hindsight"),
+			reported("lightrag"),
+			gated("tei", this.teiClient.configured, this.teiClient.snapshot().lastLatencyMs !== null),
+			gated("anda", this.andaClient.configured, anda.version !== null || (anda.operations.success ?? 0) + (anda.operations.empty ?? 0) > 0),
+			gated("databend", this.databendClient.configured, this.databendClient.snapshot().version !== null),
+			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
+			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
+			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
+			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
+			own("superset", this.superset?.snapshot(), this.superset !== null),
+			{ name: "iceberg", state: this.icebergConfigured ? "unknown" : "off" },
+		];
 	}
 
 	/**
@@ -17186,6 +18274,7 @@ export class Substrate {
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			cloudRows: (checkedAt) => this.cloudRows(checkedAt),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
+			subjectRegistry: () => this.subjectRegistry?.view() ?? null,
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });
@@ -17765,6 +18854,8 @@ export interface SubstrateHealth {
 	/** Phase 76: the ledger event buffer and its dead-letter store. Present whether or not a ledger is configured. */
 	eventBuffer: EventBufferHealth;
 	planes: Record<PlaneName, PlaneHealth>;
+	/** Every data plane, always all of them and in {@link PlaneRosterName} order. */
+	planeRoster: PlaneRosterEntry[];
 	/** The Databend warehouse's cached part (ADR 0016): configured or not, the last probe's version and latency, and its breaker. Health never probes it; `ok` is null until a probe has answered. */
 	databend: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null };
 	/** The Anda nexus's cached part (v1.15 W2), mirroring the `databend` sibling entry: configured or not, the last probe's version and latency, the nexus lifecycle (FSM state), and a copy of the client snapshot's terminal operation-outcome counts — zero-filled when unconfigured, exactly as `AndaSnapshot` returns them. Health never probes it; `ok` is null until a probe has answered. */
@@ -17776,6 +18867,19 @@ export interface SubstrateHealth {
 	reconcile: ReconcileHealth;
 	/** Phase 100 (F1): the STATE freshness SLI gauge; `lagSeconds` null while unknown. Never the status code. */
 	stateFreshness: StateFreshnessReading;
+}
+
+export type PlaneRosterName = PlaneName | AuxPlaneName | "nats" | "qdrant" | "redpanda" | "clickhouse" | "superset" | "iceberg";
+
+/**
+ * One `/healthz.planeRoster` row. `off`: not configured or disabled. `unknown`: configured, nothing observed yet. `down`:
+ * breaker open or the last observation failed. `up`: the last observation succeeded.
+ */
+export interface PlaneRosterEntry {
+	name: PlaneRosterName;
+	state: "up" | "down" | "off" | "unknown";
+	/** The breaker state's name; absent for a plane that is off, was never started, or has no breaker. */
+	breaker?: BreakerState;
 }
 
 /** `/healthz.eventBus` (phase 50): the bus's counters since boot; `{ enabled: false }` while `SUBSTRATE_EVENT_BUS` is off. */

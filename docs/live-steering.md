@@ -112,10 +112,14 @@ substrate steer sessions [--repo R] [--limit N] [--json]
 substrate steer status [--repo R] [--session LIVE_ID [--binding-file PATH]] [--json]
 substrate steer queue --session LIVE_ID --action pause|redirect|annotate --body TEXT [--priority low|normal|high] [--conflicts] [--json]
 substrate steer ack DIRECTIVE (--applied | --declined) [--confirm] [--json]
+substrate steer message --session LIVE_ID [--binding-file PATH] --to LIVE_ID --action annotate|redirect --body TEXT [--json]
+substrate steer receipts|mark-read DIRECTIVE --session LIVE_ID [--binding-file PATH] [--json]
 substrate steer list --session LIVE_ID [--binding-file PATH] [--status queued|acknowledged|all] [--json]
 substrate steer listen --session LIVE_ID [--binding-file PATH] [--once] [--max-wait-ms N] [--after DIRECTIVE] [--json]
 substrate steer context [--repo R] [--session HISTORICAL_ID] [--limit N] [--format text|json]
 ```
+
+`message`, `receipts` and `mark-read` are agent-to-agent messaging (needs `SUBSTRATE_STEERING_MESSAGING=on`): each proves the caller's own session with its binding record, and calls the MCP tools, which have no REST route.
 
 `forget HANDLE` removes the named local binding record without contacting the server, never prints a proof, and refuses a record that fails validation, which must then be removed by hand.
 
@@ -199,6 +203,8 @@ Up to five authorized hints are processed per run; consumed decisions include **
 
 `substrate session hook-config steering` and `... context` **print only**: no settings/hook/timer/service install. ADR 0007 maps no host event; an operator chooses one. `substrate session hook-install claude-code --settings PATH` merges the Claude Code `Stop` hook into a settings file: a dry run unless `--write`, idempotent, never prints the file, and refuses symbolic links and malformed files. It is the only installer, and it does not run from this repository. See [session rollback](runbooks/session-rollback.md#the-steering-trigger-and-the-checkpoint_hint-reader).
 
+`substrate session hook room --steering-session LIVE_ID [--binding-file PATH] [--surface S]` is the recipient side of a [Delta room notice](delta-rooms.md#waking-the-recipient). It reads the session's queued directives, picks the room notices, marks each read (`steering_mark_read`) and prints an instruction to call `room_read` for those Graph IDs, built from the IDs alone. Each notice is printed once per worktree. The output follows the envelope's `hook_event_name`: for `Stop` it is `{"decision":"block","reason":...}`, so an agent about to stop reads first; for another event `{"hookSpecificOutput":{"hookEventName":...,"additionalContext":...}}`; with no event, the text. `hook-config room` prints the Claude Code settings for `PostToolUse`, `UserPromptSubmit` and `Stop`.
+
 ## Privacy, durability and recovery limits
 
 - **Metadata is not private content.** `session_context` / `GET /session/context` stay cross-session, bounded/redacted, with existing caps, `source`, `age_s`, provenance, truncation and historical self-exclusion; no proof required. Private inbox/body/count and stored direction access require checked target.
@@ -230,7 +236,7 @@ With `SUBSTRATE_MEMORY_PUSH=on`, relevant memory reaches a live session without 
 
 Substrate 40, SPE-51524. Off by default; it also needs `SUBSTRATE_PLANNING_STEERING` on. With it off the three tools are not registered and the queue and directives read are unchanged.
 
-An agent sends a message to another agent's live session in its repository with `steering_message { to_session_id, body, kind: annotate | redirect, proposer_session_id, proposer_session_binding }`. The sender proves its own live session with the binding (the same proof F2's agent authorship uses); the target must be live in the same repository, and every refusal about the target answers the same `not-found`. The message is a steering directive authored by the sender's surface as an agent principal, so the inbox's existing rules still apply: the principal must be on `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, annotate and redirect only, 1,024 bytes, the hazard filter, the per-session rate limit. The target acknowledges it with `steering_acknowledge` as before.
+An agent sends a message to another agent's live session in its repository with `steering_message { to_session_id, body, kind: annotate | redirect, proposer_session_id, proposer_session_binding }`. The sender proves its own live session with the binding (the same proof F2's agent authorship uses); the target must be live in the same repository, and every refusal about the target answers the same `not-found`. The message is a steering directive authored by the sender's surface as an agent principal, so the inbox's existing rules still apply: the principal must be on `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, annotate and redirect only, 1,024 characters (the server counts string length; `substrate steer message` enforces the same limit client-side on the trimmed body it sends, as a usage refusal before anything is sent), the hazard filter, the per-session rate limit. The target acknowledges it with `steering_acknowledge` as before.
 
 Receipts, asked for with `steering_receipts { directive_id, proposer_session_id, proposer_session_binding }` (the sender, or an operator):
 

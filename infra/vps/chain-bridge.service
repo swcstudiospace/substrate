@@ -1,0 +1,77 @@
+[Unit]
+Description=Agent Substrate chain bridge: SOON slot + Solana devnet anchor events onto the JetStream plane (continuum.chain.*)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-anchor.service
+Wants=network-online.target
+# A missing entry point FAILS the start (assert, not condition): a
+# condition would skip the unit silently on a dangling release symlink
+# and hide a broken deploy (F-22). The path is the pinned release,
+# not the checkout: the assert follows the current symlink.
+AssertPathExists=/opt/agent-substrate/current/packages/mcp-server/src/chain-bridge-run.ts
+
+[Service]
+Type=simple
+# The bridge reads the substrate-anchor journal and the SOON RPC front on
+# loopback, and publishes to the JetStream plane at 127.0.0.1:4422. Its
+# plane credential is SUBSTRATE_NATS_URL, delivered ONLY through the
+# EnvironmentFile below (/etc/substrate/chain-bridge.env, a root-owned
+# 0600 file holding only that one line, extracted by the operator from
+# /etc/substrate/substrate.env): the publisher resolves the endpoint
+# from its process environment and never reads files or shells out
+# (an earlier sudo-cat fallback was removed, F-6). The file is
+# REQUIRED (no `-`): without it the unit fails to start instead of
+# running as a silent no-op that publishes nothing (F-21). Nothing
+# secret lives in this unit or the repo.
+EnvironmentFile=/etc/substrate/chain-bridge.env
+WorkingDirectory=/opt/agent-substrate/current
+# Dedicated unprivileged user: compromise of the bridge must not yield
+# uid 0 or root's secrets. Before enabling, the operator creates the
+# chain-bridge system user/group, installs bun at /opt/bun/bin/bun
+# (readable by that user), and grants journal access via the
+# systemd-journal group below. systemd reads EnvironmentFile before
+# dropping privileges, so the 0600 plane credential still loads.
+User=chain-bridge
+Group=chain-bridge
+SupplementaryGroups=systemd-journal
+ExecStart=/opt/bun/bin/bun packages/mcp-server/src/chain-bridge-run.ts
+Restart=always
+RestartSec=10
+
+# The only writable state: the anchor cursor / emission counters.
+StateDirectory=chain-bridge
+StateDirectoryMode=0700
+Environment=CHAIN_BRIDGE_STATE_PATH=/var/lib/chain-bridge/state.json
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=chain-bridge
+
+Slice=substrate.slice
+MemoryMax=512M
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+# strict, not full (F-42): /etc is read-only too; the bridge writes
+# only its StateDirectory (systemd keeps it writable under strict,
+# and it is named in ReadWritePaths as well). EnvironmentFile is read
+# by systemd as root before the namespace is built, so the credential
+# still loads.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/chain-bridge
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+RestrictRealtime=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

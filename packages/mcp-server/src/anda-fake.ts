@@ -499,6 +499,21 @@ export class AndaFake {
 		}
 
 		if (command.startsWith("FIND")) {
+			// The point read, as the pinned server answers it: the matcher's kind must be the id's kind,
+			// and a missing or purged element is an empty result.
+			const point = /\?x (EVIDENCE|CONCEPT) \{id: "([^"]*)"\}/.exec(command);
+			if (point !== null) {
+				const kind = point[1] === "EVIDENCE" ? "evidence" : "concept";
+				const element = fakeSpace.elements.get(point[2] ?? "");
+				if (element === undefined || element.purged) return { status: "succeeded", result: [] };
+				if (element.kind !== kind) {
+					return {
+						status: "failed",
+						error: { code: "StructuralReferenceInvalid", category: "data", message: `${element.id} names a ${element.kind} where a ${kind} was required` },
+					};
+				}
+				return { status: "succeeded", result: [this.elementView(element, space)] };
+			}
 			const typeMatch = /\{type: "([^"]+)"\}/.exec(command);
 			const conceptType = typeMatch?.[1] ?? "";
 			const views: Record<string, unknown>[] = [];

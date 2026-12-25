@@ -87,7 +87,7 @@ describeLive("anda plane against the pinned Nexus binary (live)", () => {
 			if (Date.now() > deadline) throw new Error("the pinned Nexus server did not come up in 30 s");
 			await Bun.sleep(200);
 		}
-		client = createAndaClient({ url, apiKey: API_KEY, timeoutMs: 15_000 }, { fetch: (input, init) => fetch(input, init) });
+		client = createAndaClient({ url, apiKey: API_KEY, timeoutMs: 15_000, exactRead: true }, { fetch: (input, init) => fetch(input, init) });
 	}, 300_000);
 
 	afterAll(() => {
@@ -205,6 +205,17 @@ describeLive("anda plane against the pinned Nexus binary (live)", () => {
 			ok: true,
 			value: { forgotten: false, dryRun: false },
 		});
+	});
+
+	test("exactRead answers an element verbatim by id, and a missing one is unavailable", async () => {
+		const text = 'exact "harbour"\\ledger\nsecond line';
+		await client?.observe({ space: SPACE, text, actor: "live-test", idempotencyKey: "live-obs-3" });
+		const recall = await client?.recall({ space: SPACE, query: "ledger" });
+		const id = recall?.ok ? (recall.value.hits[0]?.concept ?? "") : "";
+		expect(await client?.exactRead(SPACE, id)).toEqual({ ok: true, value: { assertionId: id, text, concept: id } });
+		expect(await client?.exactRead(SPACE, "E-9999")).toEqual({ ok: false, reason: "unavailable" });
+		expect(await client?.exactRead(SPACE, "C-9999")).toEqual({ ok: false, reason: "unavailable" });
+		expect(await client?.exactRead("sub-ghost", id)).toEqual({ ok: false, reason: "input-refused" });
 	});
 
 	test("maintain and exportDigest answer their honest refusals against the pinned server", async () => {

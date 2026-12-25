@@ -28,6 +28,7 @@ On the server (`/etc/substrate/substrate.env`):
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `SUBSTRATE_CORPUS` | `off` | `on` opens the corpus routes, including `POST /corpus/reconcile`. Off: every corpus route answers `503 corpus.disabled`. |
+| `SUBSTRATE_DOCS_BACKEND` | `lightrag` with `LIGHTRAG_URL`, else `index` | `index` sends the corpus to the document index ([docs-search-ingest.md](../docs-search-ingest.md#document-index)); it also needs `SUBSTRATE_PG_URL` (with `pgvector`) and `TEI_URL`. Without a configured backend, ingest and reconcile answer `503 corpus.backend-unavailable`. |
 | `SUBSTRATE_PLANNING_HASH_STORE` | `off` | `on` keeps the server's planning refresh hashes in the index table `planning_page_hashes` (migration step 39), loaded at the first pass. Without an index the hashes stay in memory, as with the flag off. Off: a restart re-ingests every planning page. |
 | `SUBSTRATE_CORPUS_FRESH_MAX_AGE_S` | `172800` | While `SUBSTRATE_CORPUS=on`, a corpus whose last ingest is older than this many seconds raises the existing `docs.freshness` warning once, and one note when an ingest clears it. `0` judges nothing. A corpus whose documents never change is as old as its last change, so a quiet corpus warns after the limit; raise the limit for one. |
 
@@ -70,13 +71,24 @@ failed or was not confirmed is not counted as repaired (`repaired.deleted` is sm
 At most 500 of each are repaired per run.
 
 The route is `POST /corpus/reconcile` with `{protocol: 1, execute}`. It needs a bearer (401 without one), answers
-`503 corpus.disabled` while the corpus is off, `503 corpus.backend-unavailable` without a LightRAG plane,
+`503 corpus.disabled` while the corpus is off, `503 corpus.backend-unavailable` without a configured docs backend,
 `503 corpus.index-unavailable` when the manifest does not answer and `503 corpus.plane-unreachable` when the plane cannot list.
 A dry run is audited under `corpus_status` (fail-open); `execute` is audited under `corpus_ingest` (fail-closed: an audit chain that
 cannot take the record refuses it). It takes the same lock as the ingest, so a repair never overlaps an insert.
 
 **Proof.** Run the dry run again after `--execute` and then a `substrate corpus sync --execute`: `missingInPlane` and the repaired
 orphans are gone from the report.
+
+## Before installing: backend and ownership
+
+On the index backend the server needs `SUBSTRATE_DOCS_BACKEND=index`, `SUBSTRATE_PG_URL` (with `pgvector`), `TEI_URL` and
+`SUBSTRATE_CORPUS=on` before these units are enabled (section 1).
+
+The units run as root. Git refuses a checkout another user owns, and the sweep then reports `git ls-files failed` (exit 128).
+Run the sweep as the user who owns the checkouts: a drop-in with `User=<owner>` and, because `/root` is not readable to that
+user, `ExecStart=` (empty, to clear it) followed by the same command with a `bun` the user can run. systemd reads the
+`EnvironmentFile=` itself and gives the state directories to that user. Checkouts of several owners need one unit per owner.
+Do not use `safe.directory=*`: the root sweep would then act on repository configuration other users write.
 
 ## 3. Install the units
 
