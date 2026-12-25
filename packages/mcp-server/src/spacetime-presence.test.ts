@@ -208,15 +208,60 @@ describe("PresenceMirror", () => {
 		expect(close?.dedupeKey).toBe(`presence-close:${SESSION_A.session_id}:${lastSeen}`);
 	});
 
-	test("absent open=false zombie entries are dropped, not counted forever", async () => {
+	test("absent open=false zombie with still-open DB row is reconciled, then dropped (crash after markCloseEmitted)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		writeFileSync(join(dir, "_mirror.json"), JSON.stringify({ known: { [SESSION_A.session_id]: { misses: 99, open: false, closeStamp: "2026-12-25T00:00:00.000Z" } }, outage: false, episodeStartedAt: null, bootstrapped: true }));
+		const fakes = fakePorts();
+		fakes.seedRows([{ session_id: SESSION_A.session_id, state: "open" }]);
+		const mirror = makeMirror(dir, fakes);
+		const report = await mirror.cycle([]);
+		expect(report.closed).toBe(1);
+		expect(fakes.spacetimeCalls).toContain(`close:${SESSION_A.session_id}`);
+		const rows = await fakes.spacetime.listSessions();
+		expect(rows.find((r) => r.session_id === SESSION_A.session_id)?.state).toBe("closed");
+		const saved = JSON.parse(readFileSync(join(dir, "_mirror.json"), "utf8")) as { known: Record<string, unknown> };
+		expect(saved.known[SESSION_A.session_id]).toBeUndefined();
+	});
+
+	test("absent open=false zombie whose DB row is already closed is dropped without a close call", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
 		writeFileSync(join(dir, "_mirror.json"), JSON.stringify({ known: { [SESSION_A.session_id]: { misses: 99, open: false } }, outage: false, episodeStartedAt: null, bootstrapped: true }));
 		const fakes = fakePorts();
+		fakes.seedRows([{ session_id: SESSION_A.session_id, state: "closed" }]);
 		const mirror = makeMirror(dir, fakes);
 		await mirror.cycle([]);
 		const saved = JSON.parse(readFileSync(join(dir, "_mirror.json"), "utf8")) as { known: Record<string, unknown> };
 		expect(saved.known[SESSION_A.session_id]).toBeUndefined();
 		expect(fakes.spacetimeCalls).not.toContain(`close:${SESSION_A.session_id}`);
+	});
+
+	test("FALLBACK whose first publish is not acked is retried until acked, under the episode dedupe key", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		fakes.setFailRegister(true);
+		fakes.setFailEvents(true);
+		const down = await mirror.cycle([SESSION_A]);
+		expect(down.mirrorOk).toBe(false);
+		// NATS recovers but spacetime is still down: resync branch fails in
+		// register, so the retry must come from the pending-fallback path.
+		fakes.setFailEvents(false);
+		const stillDown = await mirror.cycle([SESSION_A]);
+		expect(stillDown.mirrorOk).toBe(false);
+		let fallbacks = fakes.events.filter((e) => e.subject === "continuum.presence.mirror.fallback");
+		expect(fallbacks.length).toBeGreaterThanOrEqual(2);
+		expect(fallbacks[0]?.dedupeKey).toBe(fallbacks[fallbacks.length - 1]?.dedupeKey);
+		// No duplicate fallback once acked, even across another failed cycle.
+		await mirror.cycle([SESSION_A]);
+		fallbacks = fakes.events.filter((e) => e.subject === "continuum.presence.mirror.fallback");
+		const ackedCount = fallbacks.length;
+		await mirror.cycle([SESSION_A]);
+		expect(fakes.events.filter((e) => e.subject === "continuum.presence.mirror.fallback")).toHaveLength(ackedCount);
+		// Recovery resync must not re-emit FALLBACK for the acked episode.
+		fakes.setFailRegister(false);
+		const recovered = await mirror.cycle([SESSION_A]);
+		expect(recovered.resynced).toBe(true);
+		expect(fakes.events.filter((e) => e.subject === "continuum.presence.mirror.fallback")).toHaveLength(ackedCount);
 	});
 
 	test("resync retries reuse the episode dedupe key when the state save fails", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createServer, type Server } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import { MAX_INBOUND_BYTES, endpointFromUrl, publishJetStream } from "./spacetime-presence-events.ts";
 
@@ -34,5 +34,103 @@ describe("endpointFromUrl", () => {
 		expect(endpointFromUrl("http://127.0.0.1:4422")).toBeNull();
 		expect(endpointFromUrl("nats://127.0.0.1:99999")).toBeNull();
 		expect(endpointFromUrl("not a url")).toBeNull();
+	});
+});
+
+describe("publishJetStream happy path", () => {
+	test("completes INFO, CONNECT/PING, PONG, SUB, PUB and acked MSG PUBACK (token auth framing)", async () => {
+		const frames: string[] = [];
+		let inbox = "";
+		let pubSubject = "";
+		let pubPayload = "";
+		const server: Server = createServer((sock: Socket) => {
+			sock.on("error", () => undefined);
+			sock.write('INFO {"server_id":"fake","max_payload":1048576}\r\n');
+			let buffer = "";
+			let expectPayload = false;
+			sock.on("data", (chunk: Buffer) => {
+				buffer += chunk.toString("utf8");
+				for (;;) {
+					const end = buffer.indexOf("\r\n");
+					if (end < 0) return;
+					const line = buffer.slice(0, end);
+					buffer = buffer.slice(end + 2);
+					if (expectPayload) {
+						expectPayload = false;
+						pubPayload = line;
+						frames.push(`PAYLOAD ${line}`);
+						const body = JSON.stringify({ stream: "CONTINUUM_MACHINES", seq: 42 });
+						sock.write(`MSG ${inbox} ${inbox} ${Buffer.byteLength(body)}\r\n${body}\r\n`);
+						continue;
+					}
+					frames.push(line);
+					if (line.startsWith("CONNECT ")) sock.write("PONG\r\n");
+					else if (line.startsWith("SUB ")) inbox = line.split(" ")[1] ?? "";
+					else if (line.startsWith("PUB ")) {
+						const parts = line.split(" ");
+						pubSubject = parts[1] ?? "";
+						expectPayload = true;
+					}
+				}
+			});
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		const port = (server.address() as AddressInfo).port;
+		try {
+			const ack = await publishJetStream({ host: "127.0.0.1", port, token: "tok123" }, "continuum.presence.session.open", JSON.stringify({ hello: "world" }));
+			expect(ack).toEqual({ stream: "CONTINUUM_MACHINES", seq: 42 });
+			const connectLine = frames.find((f) => f.startsWith("CONNECT "));
+			expect(connectLine).toBeDefined();
+			const connect = JSON.parse((connectLine ?? "").slice("CONNECT ".length)) as Record<string, unknown>;
+			expect(connect.auth_token).toBe("tok123");
+			expect(connect.name).toBe("substrate-presence");
+			expect(connect.verbose).toBe(false);
+			expect(frames).toContain("PING");
+			expect(frames.some((f) => f.startsWith("SUB _INBOX.presence."))).toBe(true);
+			expect(pubSubject).toBe("continuum.presence.session.open");
+			expect(JSON.parse(pubPayload)).toEqual({ hello: "world" });
+			expect(inbox.startsWith("_INBOX.presence.")).toBe(true);
+		} finally {
+			server.closeAllConnections?.();
+			await new Promise<void>((r) => server.close(() => r()));
+		}
+	});
+	test("CONNECT frames user/pass credentials", async () => {
+		let connectLine = "";
+		const server: Server = createServer((sock: Socket) => {
+			sock.on("error", () => undefined);
+			sock.write("INFO {}\r\n");
+			let buffer = "";
+			let inbox = "";
+			let expectPayload = false;
+			sock.on("data", (chunk: Buffer) => {
+				buffer += chunk.toString("utf8");
+				for (;;) {
+					const end = buffer.indexOf("\r\n");
+					if (end < 0) return;
+					const line = buffer.slice(0, end);
+					buffer = buffer.slice(end + 2);
+					if (expectPayload) {
+						expectPayload = false;
+						const body = JSON.stringify({ stream: "S", seq: 7 });
+						sock.write(`MSG ${inbox} ${inbox} ${Buffer.byteLength(body)}\r\n${body}\r\n`);
+					} else if (line.startsWith("CONNECT ")) { connectLine = line; sock.write("PONG\r\n"); }
+					else if (line.startsWith("SUB ")) inbox = line.split(" ")[1] ?? "";
+					else if (line.startsWith("PUB ")) expectPayload = true;
+				}
+			});
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		const port = (server.address() as AddressInfo).port;
+		try {
+			const ack = await publishJetStream({ host: "127.0.0.1", port, user: "alice", password: "secret" }, "s", "{}");
+			expect(ack).toEqual({ stream: "S", seq: 7 });
+			const connect = JSON.parse(connectLine.slice("CONNECT ".length)) as Record<string, unknown>;
+			expect(connect.user).toBe("alice");
+			expect(connect.pass).toBe("secret");
+		} finally {
+			server.closeAllConnections?.();
+			await new Promise<void>((r) => server.close(() => r()));
+		}
 	});
 });

@@ -232,6 +232,8 @@ interface MirrorState {
 	known: Record<string, { misses: number; open: boolean; lastSeen?: string; closeStamp?: string }>;
 	outage: boolean;
 	episodeStartedAt: string | null;
+	/** True once the FALLBACK event for the current episode was PUBACKed. */
+	fallbackEmitted?: boolean;
 	/** True once open DB rows unknown to `known` have been reconciled at startup. */
 	bootstrapped?: boolean;
 }
@@ -295,6 +297,19 @@ export class PresenceMirror {
 	}
 
 	/**
+	 * Emit the per-episode FALLBACK event and mark it emitted only on
+	 * PUBACK (emit throws otherwise), so a later cycle retries it under
+	 * the episode's stable dedupe key instead of skipping it because
+	 * `outage` is already true.
+	 */
+	private async emitFallbackPending(reason: string): Promise<void> {
+		const episode = this.state.episodeStartedAt;
+		if (!episode) throw new Error("fallback emit without episode start");
+		await this.emit(SUBJECT_FALLBACK, null, `presence-fallback:${episode}`, { reason: reason.slice(0, 200) });
+		this.state.fallbackEmitted = true;
+	}
+
+	/**
 	 * Reset `first_seen` on close so the next open of the same session
 	 * file gets a fresh per-episode OPEN dedupe key (the OPEN key is
 	 * derived from `first_seen`, which is otherwise never reset and
@@ -354,6 +369,7 @@ export class PresenceMirror {
 		const liveIds = new Set(live.map((s) => s.session_id));
 		let registered = 0;
 		let closed = 0;
+		let fallbackAttempted = false;
 		try {
 			// 1. File record first — it is authoritative and never blocked by the mirror.
 			// Inside the try so a write failure (ENOSPC/EACCES/ENOENT) enters the outage path instead of escaping.
@@ -367,6 +383,15 @@ export class PresenceMirror {
 					last_seen: nowIso,
 					source: session.source,
 				});
+			}
+			if (this.state.outage && !this.state.fallbackEmitted) {
+				// Retry a FALLBACK whose first publish was not acked, before
+				// the resync clears the episode (a successful resync never
+				// reaches the catch, so retrying only there would lose it).
+				if (!this.state.episodeStartedAt) this.state.episodeStartedAt = nowIso;
+				fallbackAttempted = true;
+				await this.emitFallbackPending("mirror outage");
+				this.saveState();
 			}
 			if (this.state.outage) {
 				// Resync: register every live session, close every open mirror
@@ -409,12 +434,14 @@ export class PresenceMirror {
 				await this.emit(SUBJECT_RESYNC, null, `presence-resync:${episode}`, { episode_started_at: episode, live: live.length, closed_stale: closed });
 				this.state.outage = false;
 				this.state.episodeStartedAt = null;
+				this.state.fallbackEmitted = false;
 				this.state.bootstrapped = true;
 				try {
 					this.saveState();
 				} catch (saveCause) {
 					this.state.outage = true;
 					this.state.episodeStartedAt = episode;
+					this.state.fallbackEmitted = true;
 					throw saveCause;
 				}
 				return { live: live.length, registered, closed, mirrorOk: true, resynced: true };
@@ -451,11 +478,28 @@ export class PresenceMirror {
 				}
 				this.state.bootstrapped = true;
 			}
+			// `open=false` absent entries are zombies of a close whose CLOSE
+			// was acked and persisted by markCloseEmitted before the DB close
+			// ran. A crash there leaves outage=false/bootstrapped=true, so
+			// neither resync nor bootstrap revisits the row: reconcile it
+			// against the DB here instead of assuming the close completed.
+			const zombieIds = Object.entries(this.state.known)
+				.filter(([id, entry]) => !entry.open && !liveIds.has(id))
+				.map(([id]) => id);
+			if (zombieIds.length > 0) {
+				const rows = await this.ports.spacetime.listSessions();
+				const openIds = new Set(rows.filter((r) => r.state === "open").map((r) => r.session_id));
+				for (const id of zombieIds) {
+					if (openIds.has(id)) {
+						await this.ports.spacetime.close(id);
+						closed++;
+					}
+					delete this.state.known[id];
+				}
+			}
 			// Absent sessions: close after N consecutive missed cycles.
 			for (const [id, entry] of Object.entries(this.state.known)) {
 				if (liveIds.has(id)) continue;
-				// Already closed (e.g. emit threw after `open=false`): drop the
-				// zombie entry instead of counting misses forever.
 				if (!entry.open) {
 					delete this.state.known[id];
 					continue;
@@ -483,12 +527,21 @@ export class PresenceMirror {
 				if (!this.state.outage) {
 					this.state.outage = true;
 					this.state.episodeStartedAt = nowIso;
+					this.state.fallbackEmitted = false;
 					try {
 						this.saveState();
 					} catch (saveCause) {
 						this.ports.log(`mirror state save failed: ${saveCause instanceof Error ? saveCause.message : String(saveCause)}`);
 					}
-					await this.emit(SUBJECT_FALLBACK, null, `presence-fallback:${nowIso}`, { reason: reason.slice(0, 200) });
+				}
+				if (!this.state.fallbackEmitted && !fallbackAttempted) {
+					fallbackAttempted = true;
+					await this.emitFallbackPending(reason);
+					try {
+						this.saveState();
+					} catch (saveCause) {
+						this.ports.log(`mirror state save failed: ${saveCause instanceof Error ? saveCause.message : String(saveCause)}`);
+					}
 				}
 			} catch (inner) {
 				try {
