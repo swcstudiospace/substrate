@@ -120,6 +120,12 @@ export interface FabricView {
 	snapshotIssuedAtUnix: number;
 	snapshotVersion: number;
 	operationalPublicKey: Buffer;
+	/** True when the signed snapshot hash-binds the registry read. */
+	registryBound?: boolean;
+}
+
+export function anyFabricModeEnforce(config: FabricConfig): boolean {
+	return Object.values(config.modes).some((m) => m === "enforce");
 }
 
 const CERT_DOMAIN = "identity-fabric/opkey-cert/v1";
@@ -166,6 +172,7 @@ export function buildFabricView(
 	registry: unknown,
 	pinnedRootFingerprint: string,
 	nowUnix: number,
+	requireRegistryBinding = false,
 ): FabricView {
 	const snap = asRecord(snapshot);
 	if (snap === null) throw new FabricViewError("snapshot-not-an-object");
@@ -227,10 +234,14 @@ export function buildFabricView(
 	// loopback boundary, and the signed snapshot remains the sole
 	// authority for status, suspension and revocation (D-W2-3).
 	const regHash = typeof snap.registry_sha256 === "string" ? snap.registry_sha256 : typeof snap.registry_hash === "string" ? snap.registry_hash : null;
+	const registryBound = snap.registry !== undefined || regHash !== null;
 	if (snap.registry !== undefined) {
 		if (canonicalJson(snap.registry) !== canonicalJson(registry)) throw new FabricViewError("registry-unbound");
 	} else if (regHash !== null) {
 		if (sha256Hex(Buffer.from(canonicalJson(registry), "utf8")) !== regHash.toLowerCase()) throw new FabricViewError("registry-unbound");
+	} else if (requireRegistryBinding) {
+		// F-1: enforce must not engage on an unbound registry read.
+		throw new FabricViewError("registry-unbound");
 	}
 	// Neither binding present (fabricd's current v2 snapshot): the
 	// registry read stands on the loopback boundary, as above; the
@@ -282,6 +293,7 @@ export function buildFabricView(
 		snapshotIssuedAtUnix: snap.issued_at_unix as number,
 		snapshotVersion: snap.version as number,
 		operationalPublicKey: opPub,
+		registryBound,
 	};
 }
 
@@ -535,11 +547,16 @@ export class FabricViewCache {
 	private async doRefresh(nowUnix: number): Promise<boolean> {
 		if (!this.config.rootFingerprint) return false;
 		try {
-			const [registry, snapshot] = await Promise.all([
-				this.fetchJson(`${this.baseUrl}/v1/registry`),
-				this.fetchJson(`${this.baseUrl}/v1/revocation-snapshot`),
-			]);
-			const next = buildFabricView(snapshot, registry, this.config.rootFingerprint, nowUnix);
+			// F-4: read sequentially and confirm the snapshot did not
+			// change under the registry read, so a newer signed snapshot
+			// can never be paired with an older/replayed registry.
+			const snapshot = await this.fetchJson(`${this.baseUrl}/v1/revocation-snapshot`);
+			const registry = await this.fetchJson(`${this.baseUrl}/v1/registry`);
+			const confirm = await this.fetchJson(`${this.baseUrl}/v1/revocation-snapshot`);
+			if (canonicalJson(confirm) !== canonicalJson(snapshot)) throw new Error("fabric snapshot changed during registry read");
+			const requireBinding = anyFabricModeEnforce(this.config);
+			const next = buildFabricView(snapshot, registry, this.config.rootFingerprint, nowUnix, requireBinding);
+			if (requireBinding && next.registryBound !== true) throw new Error("registry-unbound");
 			const cur = this.view;
 			// F-5: a future-dated stored view must not block fresher
 			// lower-version replacements via the monotonic guard.
@@ -758,15 +775,18 @@ export function resolveFabricAuth(args: {
 		? (result.surface as Surface)
 		: null;
 	const tokenMode = fabricModeFor(config, tokenSurface);
+	// F-3: take the stricter of token and legacy modes so a shadow
+	// token presented against a legacy enforce surface fails closed.
+	const rank: Record<FabricMode, number> = { off: 0, shadow: 1, dual: 2, enforce: 3 };
+	const effectiveMode = [tokenMode, legacyMode, legacySurface === null ? engagedMode : "off"].reduce<FabricMode>((a, b) => (rank[b] > rank[a] ? b : a), "off");
 	const audit: FabricAudit = {
 		decision: "denied",
 		reason: result.reason,
 		principalId: result.principalId,
 		credentialId: result.credentialId,
 		surface: tokenSurface ?? legacySurface,
-		mode: tokenMode !== "off" ? tokenMode : legacyMode,
+		mode: effectiveMode,
 	};
-	const effectiveMode = tokenMode !== "off" ? tokenMode : legacyMode !== "off" ? legacyMode : engagedMode;
 	if (effectiveMode === "enforce" || effectiveMode === "dual") {
 		// F-9: a presented fabric-class credential that refuses must
 		// fail closed at the seam in dual/enforce, even when neither

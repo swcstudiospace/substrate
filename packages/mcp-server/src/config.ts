@@ -1697,8 +1697,10 @@ export function parseFabricConfig(env: Record<string, string | undefined>): Fabr
 	// F-8: use the normalized href fetch will parse, never the raw text.
 	const url = parsedUrl.href.replace(/\/+$/, "");
 	if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(parsedUrl.host) && parsedUrl.protocol === "http:") {
-		// Non-loopback plaintext fabricd: the registry is bound to the
-		// signed snapshot (F-5), but warn rather than silently trust.
+		// F-1: enforce must not trust a plaintext non-loopback fabricd.
+		if (Object.values(modes).includes("enforce")) {
+			throw new ConfigError("SUBSTRATE_FABRIC_URL is non-loopback http while a fabric surface is enforce; use https or loopback");
+		}
 		console.error("[substrate] warning: SUBSTRATE_FABRIC_URL is non-loopback http; use https or loopback");
 	}
 	const operatorOps = (env.SUBSTRATE_FABRIC_OPERATOR_OPS ?? "")

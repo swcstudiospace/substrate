@@ -258,6 +258,9 @@ describe("snapshot chain (buildFabricView)", () => {
 		delete unbound.signature;
 		unbound.signature = { signer_id: unbound.signer_id, algorithm: "ed25519", signature_b64: cryptoSign(null, Buffer.from(`identity-fabric/snapshot/v2\n${canonicalJson(unbound)}`, "utf8"), op.privateKey).toString("base64"), certified_by_root: fp(rootPub) };
 		expect(buildFabricView(unbound, registry, fp(rootPub), T0 + 60).snapshotVersion).toBe(7);
+		// F-1: enforce (requireRegistryBinding) refuses an unbound registry.
+		expect(() => buildFabricView(unbound, registry, fp(rootPub), T0 + 60, true)).toThrow(/registry-unbound/);
+		expect(buildFabricView(snapshot, registry, fp(rootPub), T0 + 60, true).registryBound).toBe(true);
 	});
 	test("a far-future snapshot refuses snapshot-future", () => {
 		const future: Record<string, unknown> = { ...snapshot, issued_at_unix: T0 + 100_000 };
@@ -290,8 +293,8 @@ describe("snapshot chain (buildFabricView)", () => {
 			const snap = bodies[Math.min(call++, bodies.length - 1)];
 			return { ok: true, status: 200, text: async () => JSON.stringify(snap && call % 2 === 1 ? registry : snap), json: async () => (call % 2 === 1 ? registry : snap) } as unknown as Response;
 		}) as unknown as typeof fetch;
-		// Simpler deterministic sequence via text(): registry, snapshot7, registry, snapshot6.
-		const seq = [registry, snapshot, registry, older];
+		// F-4: sequential snapshot, registry, confirming snapshot per refresh.
+		const seq = [snapshot, registry, snapshot, older, registry, older];
 		let i = 0;
 		const seqFetch = (async () => { const body = seq[Math.min(i++, seq.length - 1)]; return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body } as unknown as Response; }) as unknown as typeof fetch;
 		void fakeFetch;
@@ -398,6 +401,19 @@ describe("mode resolution (resolveFabricAuth)", () => {
 		const r = verifyFabricCredential(tok, ompView, { surface: "omp", nowUnix: now, maxSnapshotAgeS: 300 });
 		expect(r.kind).toBe("refused");
 		if (r.kind === "refused") expect(r.reason).toBe("missing-facts");
+	});
+	test("F-3: a shadow token against a legacy enforce surface fails closed", () => {
+		const r = resolveFabricAuth({ config: cfg({ omp: "shadow", corpus: "enforce" }), authorization: ompAuth, legacySurface: "corpus", legacyIsOperator: false, view: ompView, nowUnix: now });
+		expect(r.refuse).toBeDefined();
+		expect(r.audit?.mode).toBe("enforce");
+	});
+	test("F-2: a credential not granting the REST operation refuses in dual", () => {
+		const r = resolveFabricAuth({ config: cfg({ omp: "dual" }), authorization: ompAuth, legacySurface: null, legacyIsOperator: false, view: ompView, nowUnix: now, operation: "rest:/brief" });
+		expect(r.refuse).toBeDefined();
+		expect(r.audit?.reason).toBe("operation-not-granted");
+	});
+	test("F-1: parseFabricConfig refuses enforce over non-loopback http", () => {
+		expect(() => parseFabricConfig({ SUBSTRATE_FABRIC_MODE_OMP: "enforce", SUBSTRATE_FABRIC_ROOT_FINGERPRINT: "0".repeat(64), SUBSTRATE_FABRIC_URL: "http://fabric.example.test:7460" })).toThrow();
 	});
 	test("a legacy (non-biscuit) token is not a fabric refusal", () => {
 		const r = resolveFabricAuth({ config: cfg({ corpus: "dual" }), authorization: "Bearer legacy-token-value-1234", legacySurface: surface, legacyIsOperator: false, view, nowUnix: now });

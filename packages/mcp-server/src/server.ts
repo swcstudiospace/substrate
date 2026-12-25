@@ -967,10 +967,26 @@ export function createHttpServer(
 		// F-3: known REST operations are checked against the credential;
 		// MCP tool operations are gated downstream via McpCaller.fabric.
 		const fabricPath = normalizeRoute(url.pathname) !== "other" ? normalizeRoute(url.pathname) : url.pathname.replace(/\/+$/, "");
-		const fabricOperation =
-			fabricPath === "/corpus/ingest" || fabricPath === "/corpus/reflect" ? "corpus_ingest"
-			: fabricPath === "/corpus/status" || fabricPath === "/corpus/plan" || fabricPath === "/corpus/neardup" || fabricPath === "/corpus/gaps" || fabricPath === "/corpus/root" || fabricPath === "/corpus/proof" || fabricPath === "/corpus/anchor" ? "corpus_status"
-			: undefined;
+		// F-2: map REST routes to the operation a fabric credential must
+		// grant; an unmapped non-/mcp route gets a sentinel no credential
+		// grants, so dual/enforce refuse it. /mcp is gated per-tool in
+		// mcp.ts; global probe routes carry no agent action.
+		const REST_FABRIC_OPS: Record<string, string> = {
+			"/brief": "memory_brief", "/events": "events_emit", "/events/stream": "events_stream_read", "/events/query": "events_query",
+			"/memory": "memory_write", "/memory/recall": "memory_recall", "/handoff": "coord_handoff", "/handoffs": "coord_handoff_list",
+			"/drift": "coord_drift_scan", "/verify": "memory_verify", "/evidence": "evidence", "/docs/search": "docs_search",
+			"/docs/ingest": "docs_ingest", "/docs/feedback": "docs_feedback", "/docs/lightrag/query": "docs_lightrag_query",
+			"/corpus/ingest": "corpus_ingest", "/corpus/reflect": "corpus_ingest",
+			"/corpus/status": "corpus_status", "/corpus/plan": "corpus_status", "/corpus/neardup": "corpus_status", "/corpus/gaps": "corpus_status", "/corpus/root": "corpus_status", "/corpus/proof": "corpus_status", "/corpus/anchor": "corpus_status",
+			"/skills/propose": "skills_propose", "/skills/approve": "skills_approve", "/skills": "skills_list",
+			"/session/context": "session_context", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
+			"/cross-repo/fanout": "cross_repo_fanout", "/cross-repo/status": "cross_repo_status", "/cross-repo/compensate": "cross_repo_compensate",
+			"/repo-scope/status": "repo_scope_status", "/insights": "insight_list",
+		};
+		const fabricExempt = fabricPath === "/mcp" || fabricPath === "/healthz" || fabricPath === "/livez" || fabricPath === "/metrics" || fabricPath === "/slo" || fabricPath === "/slo/history" || fabricPath === "/.well-known/agent-card.json";
+		const fabricOperation = fabricExempt ? undefined
+			: fabricPath.startsWith("/insights/") ? "insight_run"
+			: REST_FABRIC_OPS[fabricPath] ?? `rest:${fabricPath}`;
 		const fabric = resolveFabricAuth({
 			config: config.fabric,
 			authorization,

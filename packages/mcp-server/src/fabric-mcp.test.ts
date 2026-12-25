@@ -104,6 +104,19 @@ describe("fabric tools", () => {
 		expect(denied.text).toContain("operation-not-granted");
 	});
 
+	test("F-5: a tool registered via the SDK tool() alias is gated for fabric callers", async () => {
+		const { fetch } = recordingFetch(() => ({}));
+		const substrate = substrateWith({}, fetch);
+		const fabricServer = createMcpServer(substrate, { surface: "omp", isOperator: false, fabric: { principalId: "did:key:ztest", credentialId: "cred-1", operations: ["fabric_status"] } });
+		(fabricServer as unknown as { tool: (name: string, cb: () => Promise<unknown>) => void }).tool("alias_probe_tool", async () => ({ content: [{ type: "text", text: "ok" }] }));
+		const client = new Client({ name: "substrate-test", version: "0.0.0" });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([fabricServer.connect(serverTransport), client.connect(clientTransport)]);
+		const denied = await call(client, "alias_probe_tool");
+		expect(denied.isError).toBe(true);
+		expect(denied.text).toContain("operation-not-granted");
+	});
+
 	test("fabric_optimize names an over-budget Railway cost with its figures, and nothing else", async () => {
 		const env = { RAILWAY_API_TOKEN: TOKEN, SUBSTRATE_RAILWAY_PROJECT_IDS: "proj-1", SUBSTRATE_RAILWAY_BUDGET_USD: "1", SUBSTRATE_RAILWAY_PRICE_CPU_USD: "5" };
 		const { fetch, calls } = recordingFetch((query) =>
