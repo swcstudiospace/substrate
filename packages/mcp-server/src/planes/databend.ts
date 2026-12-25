@@ -104,6 +104,8 @@ export interface DatabendSnapshot {
 	version: string | null;
 	database: string;
 	latencyMs: number | null;
+	/** Successful queries so far, counted even when one rewrites the same version/latency values as its predecessor. */
+	successes: number;
 }
 
 /** The search worker's promise type, inferred so the client interface cannot drift from it. */
@@ -439,6 +441,7 @@ interface DatabendState {
 	database: string;
 	lastVersion: string | null;
 	lastLatencyMs: number | null;
+	successes: number;
 }
 
 type Sent = { ok: true; rows: DatabendRow[]; latencyMs: number } | { ok: false; reason: DatabendReason };
@@ -500,6 +503,7 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 		const rows = parseQueryRows(body);
 		if (rows === null) return { ok: false, reason: "bad-response" };
 		state.lastLatencyMs = latencyMs;
+		state.successes += 1;
 		return { ok: true, rows, latencyMs };
 	} finally {
 		clearTimeout(timer);
@@ -592,6 +596,7 @@ export function createDatabendClient(config: DatabendConfig | null, deps: Databe
 		database: databaseName(config?.database),
 		lastVersion: null,
 		lastLatencyMs: null,
+		successes: 0,
 	};
 	return {
 		configured: config !== null,
@@ -599,6 +604,6 @@ export function createDatabendClient(config: DatabendConfig | null, deps: Databe
 		probe: (timeoutMs) => probeWorker(state, timeoutMs),
 		search: (text, limit, opts) => searchWorker(state, text, limit, opts),
 		coverage: (signal) => coverageWorker(state, signal),
-		snapshot: () => ({ version: state.lastVersion, database: state.database, latencyMs: state.lastLatencyMs }),
+		snapshot: () => ({ version: state.lastVersion, database: state.database, latencyMs: state.lastLatencyMs, successes: state.successes }),
 	};
 }

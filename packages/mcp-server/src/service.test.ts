@@ -1320,6 +1320,47 @@ describe("append-mode enforcement", () => {
 		expect(await row()).toMatchObject({ name: "tei", state: "up" });
 	});
 
+	test("healthz.planeRoster: a gated-plane retry that rewrites the same latency/model values still resurrects the row (the successes counter moved)", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({ TEI_URL: "http://tei.test" }), { index: null, greptime: greptime as never });
+		let successes = 1;
+		(substrate as unknown as { teiClient: unknown }).teiClient = { configured: true, snapshot: () => ({ model: null, observedModel: "m", modelSource: "observed", dim: null, lastLatencyMs: 10, successes }) };
+		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("tei").breaker;
+		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "tei");
+		expect(await row()).toMatchObject({ name: "tei", state: "up" });
+		breaker?.onFailure("tei unreachable");
+		(substrate as unknown as { noteGatedError(name: "tei"): void }).noteGatedError("tei");
+		expect(await row()).toMatchObject({ name: "tei", state: "down" });
+		// Same latency and model as the frozen baseline, but a new successful observation: up again.
+		successes = 2;
+		breaker?.onSuccess();
+		expect(await row()).toMatchObject({ name: "tei", state: "up" });
+	});
+
+	test("healthz.planeRoster: a failed or degraded settled Anda operation does not resurrect the row; a genuine success does", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({ ANDA_URL: "http://anda.test" }), { index: null, greptime: greptime as never });
+		const operations = { success: 1, empty: 0, error: 0, degraded: 0, cancelled: 0 };
+		let successes = 1;
+		let latencyMs: number | null = 10;
+		(substrate as unknown as { andaClient: unknown }).andaClient = { configured: true, snapshot: () => ({ version: "v1", lastLatencyMs: latencyMs, lifecycle: "ready", operations: { ...operations }, successes }) };
+		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("anda").breaker;
+		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "anda");
+		expect(await row()).toMatchObject({ name: "anda", state: "up" });
+		breaker?.onFailure("anda unreachable");
+		(substrate as unknown as { noteGatedError(name: "anda"): void }).noteGatedError("anda");
+		expect(await row()).toMatchObject({ name: "anda", state: "down" });
+		// A degraded then a failed settlement: only non-success evidence moved, so still down.
+		operations.degraded = 1;
+		operations.error = 1;
+		latencyMs = 99;
+		breaker?.onSuccess();
+		expect(await row()).toMatchObject({ name: "anda", state: "down" });
+		operations.success = 2;
+		successes = 2;
+		expect(await row()).toMatchObject({ name: "anda", state: "up" });
+	});
+
 	test("healthz.planeRoster: a configured cache with successful traffic and a closed breaker reads up though never probed", async () => {
 		const { greptime } = ledger(false);
 		const substrate = new Substrate(loadConfig({ DRAGONFLY_URL: "redis://127.0.0.1:6379" }), { index: null, greptime: greptime as never });

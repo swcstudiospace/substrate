@@ -83,6 +83,8 @@ export interface AndaSnapshot {
 	lastLatencyMs: number | null;
 	lifecycle: NexusState;
 	operations: { [state: string]: number };
+	/** Genuine successes so far (health reads and `success`/`empty` settled operations); failed or degraded settlements never count. */
+	successes: number;
 }
 
 /** The bounded operation label for one Anda request: a fixed table, never the path itself. */
@@ -247,6 +249,7 @@ export function createAndaClient(
 	const fetchImpl = deps.fetch;
 	let version: string | null = null;
 	let lastLatencyMs: number | null = null;
+	let successes = 0;
 	let lifecycle: NexusState =
 		config === null ? "unconfigured" : transitionNexus("unconfigured", "configure").state;
 	let nextId = 1;
@@ -267,6 +270,7 @@ export function createAndaClient(
 		if (!landed.accepted) return;
 		if (!operationTerminalStates.includes(landed.state)) return;
 		operationCounts[landed.state] = (operationCounts[landed.state] ?? 0) + 1;
+		if (landed.state === "success" || landed.state === "empty") successes += 1;
 	}
 
 	/** Count an envelope-level failure once per operation it carried (none of them settled). */
@@ -331,6 +335,7 @@ export function createAndaClient(
 				const parsed: unknown = await response.json();
 				const latencyMs = Math.max(0, Math.round(performance.now() - started));
 				lastLatencyMs = latencyMs;
+				successes += 1;
 				return { ok: true, body: parsed, latencyMs };
 			} catch (cause) {
 				return { ok: false, reason: isTimeout(cause) ? "timeout" : "bad-response" };
@@ -858,6 +863,6 @@ export function createAndaClient(
 		maintain,
 		exportDigest,
 		exactRead,
-		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts } }),
+		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts }, successes }),
 	};
 }

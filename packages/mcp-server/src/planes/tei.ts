@@ -73,6 +73,8 @@ export interface TeiSnapshot {
 	dim: number | null;
 	/** The round trip of the last successful request, ms; null before one. */
 	lastLatencyMs: number | null;
+	/** Successful observations so far, counted even when one rewrites the same latency/model values as its predecessor. */
+	successes: number;
 }
 
 export interface TeiEmbedOptions {
@@ -217,6 +219,7 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 	let batchLimit: number | null = null;
 	let modelCheckedAt: number | null = null;
 	let lastLatencyMs: number | null = null;
+	let successes = 0;
 	/** The model `/info` last named, for the fabric row only; never a cache key and never a pin. */
 	let observedModel: string | null = null;
 	/** Set when a read named a model other than the expected one; cleared only by a read that names the expected one. */
@@ -268,6 +271,7 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 					const parsed: unknown = await response.json();
 					const latencyMs = Math.max(0, now() - started);
 					lastLatencyMs = latencyMs;
+					successes += 1;
 					return { ok: true, body: parsed, latencyMs };
 				} catch (cause) {
 					return { ok: false, reason: isTimeout(cause) ? "timeout" : "bad-response" };
@@ -307,6 +311,7 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 		if (!sent.ok) return sent;
 		const latencyMs = Math.max(0, now() - started);
 		lastLatencyMs = latencyMs;
+		successes += 1;
 		return { ok: true, latencyMs };
 	}
 
@@ -444,7 +449,7 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 	function snapshot(): TeiSnapshot {
 		const pinned = config?.model ?? null;
 		const source: TeiModelSource = pinned !== null ? "pinned" : learnedModel !== null ? "learned" : observedModel !== null ? "observed" : "none";
-		return { model: expectedModel(), observedModel, modelSource: source, dim: expectedDim(), lastLatencyMs };
+		return { model: expectedModel(), observedModel, modelSource: source, dim: expectedDim(), lastLatencyMs, successes };
 	}
 
 	return {

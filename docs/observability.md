@@ -229,11 +229,13 @@ result as `planes` (the cache, never pinged, reads `up` once recorded traffic
 left a closed, failure-free breaker — that traffic is itself the succeeding observation, so it overrides an earlier stale `ok: false`); the rest report what earlier traffic left behind, so a plane
 nothing has called yet reads `unknown`, and a gated plane (`tei`, `anda`,
 `databend`) reads `down` after a breaker error until a new success is recorded
-on its client snapshot — a success counts when any field that plane's successes
-write moves (TEI: observed model or latency; Databend: version or latency;
-Anda: version, latency or a settled operation), against the signature frozen
-when the gate observer first saw that error, so an ever-set version or latency
-alone, or a breaker-only reset, does not resurrect it. An own-breaker plane in
+on its client snapshot — a success counts when the snapshot's monotonic
+`successes` counter moves (counted on every genuine success, even one that
+rewrites the same latency/model/version values: TEI and Databend on each
+successful request, Anda on a health read or a `success`/`empty` settled
+operation), against the signature frozen when the gate observer first saw that
+error, so an ever-set version or latency alone, a breaker-only reset, or —
+for Anda — a failed/degraded/cancelled settlement does not resurrect it. An own-breaker plane in
 `half-open` reads `down`: a trial success closes its breaker, so a stale
 pre-trip `ok` never resurrects it. The server never opens the Iceberg
 catalog, so `iceberg` is only ever `off` or `unknown`. A row carries no URL, host

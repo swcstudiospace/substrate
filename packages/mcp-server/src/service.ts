@@ -17892,7 +17892,10 @@ export class Substrate {
 			}
 			case "anda": {
 				const seen = this.andaClient.snapshot();
-				return seen.version === null && seen.lastLatencyMs === null && (seen.operations.success ?? 0) + (seen.operations.empty ?? 0) === 0 ? null : JSON.stringify(seen);
+				const successOps = (seen.operations.success ?? 0) + (seen.operations.empty ?? 0);
+				if (seen.version === null && seen.lastLatencyMs === null && successOps === 0 && (seen.successes ?? 0) === 0) return null;
+				// Only genuine-success evidence signs: a failed/degraded/cancelled settlement (or a latency rewrite from one) must not move the signature.
+				return JSON.stringify({ version: seen.version, successes: seen.successes ?? 0, success: seen.operations.success ?? 0, empty: seen.operations.empty ?? 0 });
 			}
 			case "databend": {
 				const seen = this.databendClient.snapshot();
