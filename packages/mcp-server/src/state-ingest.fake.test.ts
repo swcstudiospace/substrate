@@ -208,9 +208,12 @@ describe("ingestStateReflectDocument", () => {
 
 	test("409 with nothing listed under the name deletes nothing", async () => {
 		const calls: string[] = [];
-		const fetch = fakeFetch({ "/documents/upload": () => Response.json({ detail: "same name" }, { status: 409 }), "/documents/paginated": listing([]) }, calls);
+		const fetch = fakeFetch({ "/documents/upload": () => Response.json({ detail: "same name" }, { status: 409 }), "/documents/paginated": listing([]), "/documents/pipeline_status": idlePipeline }, calls);
 		const outcome = await ingestStateReflectDocument(CONFIG, doc(), fetch, memoryStore(), opts);
 		expect(outcome).toMatchObject({ ok: false, reason: expect.stringContaining("409") });
+		// An idle pipeline that refuses twice is a conflict, not a wait: nothing is left pending.
+		expect(outcome).not.toHaveProperty("busy");
+		expect(calls.filter((call) => call === "POST /documents/upload")).toHaveLength(2);
 		expect(calls).not.toContain("DELETE /documents/delete_document");
 	});
 

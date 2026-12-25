@@ -693,7 +693,7 @@ describe("docs backend selection (LightRAG cutover)", () => {
 			rejected: null,
 		});
 		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "LightRAG" })).toEqual({ backend: "lightrag", rejected: null });
-		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "lightragg" })).toEqual({ backend: "lightrag", rejected: "lightragg" });
+		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "lightragg" })).toEqual({ backend: "index", rejected: "lightragg" });
 		expect(resolveDocsBackend({ LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_DOCS_BACKEND: "weaviate" })).toEqual({
 			backend: "lightrag",
 			rejected: "weaviate",

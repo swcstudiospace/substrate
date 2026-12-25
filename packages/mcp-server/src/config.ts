@@ -466,9 +466,11 @@ export function embedCacheFromEnv(env: Record<string, string | undefined> = proc
  */
 export function resolveDocsBackend(env: Record<string, string | undefined> = process.env): { backend: DocsBackend; rejected: string | null } {
 	const raw = env.SUBSTRATE_DOCS_BACKEND?.trim();
-	if (!raw) return { backend: lightragFromEnv(env) === null ? "index" : "lightrag", rejected: null };
+	// A value that names no plane counts as unset: a typo must not pick a LightRAG that is not there.
+	const unset: DocsBackend = lightragFromEnv(env) === null ? "index" : "lightrag";
+	if (!raw) return { backend: unset, rejected: null };
 	const wanted = DOCS_BACKENDS.find((backend) => backend === raw.toLowerCase());
-	return wanted === undefined ? { backend: "lightrag", rejected: raw } : { backend: wanted, rejected: null };
+	return wanted === undefined ? { backend: unset, rejected: raw } : { backend: wanted, rejected: null };
 }
 
 /**
@@ -1950,7 +1952,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		lightrag: lightragFromEnv(env),
 		docsBackend: docsBackendPick.backend,
 		docsBackendRejected: docsBackendPick.rejected,
-		docsBackendDefaulted: !env.SUBSTRATE_DOCS_BACKEND?.trim(),
+		docsBackendDefaulted: !env.SUBSTRATE_DOCS_BACKEND?.trim() || docsBackendPick.rejected !== null,
 		lightragQueryModeRejected: resolveLightragQueryMode(env).rejected,
 		tei: teiFromEnv(env),
 		databend: databendFromEnv(env),

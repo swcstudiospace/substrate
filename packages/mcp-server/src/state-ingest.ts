@@ -186,6 +186,11 @@ export async function ingestStateReflectDocument(
 			let blocked: string | null = null;
 			if (found.id === null) {
 				blocked = `state-ingest: ${LIGHTRAG_SAME_NAME_CONFLICT}, but no document is listed under this name`;
+				// Only a busy pipeline is worth waiting out: an idle one that refuses a second upload will keep refusing it.
+				if (attempt > 0) {
+					const pipeline = await pollParseStatus(config, { dataset_id: "", document_id: "" }, fetchImpl, { ...wait, maxPolls: 1 });
+					if (pipeline.ok || pipeline.reason !== "parse-timeout") return fail(blocked);
+				}
 			} else {
 				const removed = await deleteDocuments(config, "", [found.id], fetchImpl, timeoutMs);
 				if (removed.ok) {
