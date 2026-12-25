@@ -38,7 +38,13 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
+
+# Annotations only, and never evaluated (the __future__ import above). The one runtime import is in
+# _lifecycle_from_env, so a lone standby.py with no lifecycle configured needs no sibling module.
+if TYPE_CHECKING:
+    import bridge_lifecycle
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 DIM = 384
@@ -128,6 +134,8 @@ def _discard_poisoned_lock(send_lock) -> None:
 _BRIDGE_INVOKE_PENDING: dict = {}
 _BRIDGE_EVENT_BUFFERS: dict = {}
 _BRIDGE_UNCLAIMED_EVENTS: dict = {}
+# The durable dispatch queue and Substrate recording (bridge_lifecycle.py); None unless configured.
+_LIFECYCLE: bridge_lifecycle.Lifecycle | None = None
 _BRIDGE_TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELLED"}
 BRIDGE_DISPATCH_ID_MAX_CHARS = 200
 BRIDGE_EVENTS_MAX_PER_DISPATCH = 1000
@@ -226,6 +234,8 @@ def _finish_event_buffer_locked(buf: dict, status: str) -> None:
     buf["done"].set()
     if _BRIDGE_EVENT_BUFFERS.get(buf["dispatch_id"]) is buf:
         _DRIVER_HANDOFFS.pop(buf["dispatch_id"], None)
+        if _LIFECYCLE is not None:
+            _LIFECYCLE.finished(buf["dispatch_id"], status)
 
 
 def _add_event_locked(buf: dict, event, size: int, event_class) -> None:
@@ -282,6 +292,13 @@ def _accept_dispatch_locked(slot: dict, dispatch_id: str) -> None:
     if buf is None:
         _make_room_for_buffer_locked()
         buf = _BRIDGE_EVENT_BUFFERS[dispatch_id] = _new_event_buffer(dispatch_id)
+    # Reported before the buffer replays any early terminal event, so the order is kept. The lifecycle only queues
+    # these in order (an earlier finished() is handled before abandoned()); its only I/O here is one unsynced note line.
+    if _LIFECYCLE is not None and "sent" in slot:
+        if buf["done"].is_set():
+            _LIFECYCLE.abandoned(slot["sent"]["key"])  # a retry of a dispatch that already ended
+        else:
+            _LIFECYCLE.accepted(dispatch_id, slot["sent"])
     if buf["owner"] is None:
         _own_event_buffer_locked(buf, slot["wfile"])
     buf["waiters"] += 1
@@ -618,8 +635,32 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
 def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
                      title: str = "", board_ref: str = "",
                      correlation_id: str = "", idempotency_key: str = "",
-                     tool_surface: str = "", workspace: str = "",
-                     tool_allowlist=None, tool_denylist=None) -> tuple[int, dict]:
+                     tool_surface: str = "", workspace: str = "",  # a replay passes these back from the sealed record
+                     tool_allowlist=None, tool_denylist=None, replaying: bool = False) -> tuple[int, dict]:  # replays stop at expiry
+    """``_send_dispatch``, dropping the durable record when the caller is told the dispatch was not accepted,
+    by a response or by an exception. ``written`` says whether a record was written ahead at all.
+    An acceptance reported during the send is queued ahead of any ``abandoned``, which leaves an accepted record be.
+    A record reported written may still be queued for the store; ``abandoned`` is queued behind it, so it wins.
+    A replay (no caller) keeps its record on a transient answer (408, 429 or any 5xx) or an exception, so a later
+    process tries it again, until the record expires; any other refusal drops it. A duplicate Muse reports is never offered to a driver again.
+    """
+    idempotency_key = (idempotency_key or "").strip() or uuid.uuid4().hex
+    written: list = []
+    try:
+        status, payload = _send_dispatch(prompt, tier, reason, title, board_ref, correlation_id, idempotency_key,
+                                         tool_surface, workspace, tool_allowlist, tool_denylist, written)
+    except Exception:
+        if written and not replaying:  # the caller sees a failure: the write-ahead record must not be replayed
+            _LIFECYCLE.abandoned(idempotency_key)
+        raise
+    if written and "dispatch_id" not in payload and not (replaying and (status in (408, 429) or status >= 500)):
+        _LIFECYCLE.abandoned(idempotency_key)
+    return status, payload
+
+
+def _send_dispatch(prompt: str, tier: str, reason: str, title: str, board_ref: str, correlation_id: str,
+                   idempotency_key: str, tool_surface: str, workspace: str, tool_allowlist, tool_denylist,
+                   written: list) -> tuple[int, dict]:
     """Dispatch to the Muse bridge via the contract v1 invoke envelope.
 
     Sends {"type":"invoke","method":"POST","path":"/dispatch", body with
@@ -654,7 +695,6 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
             return 503, {"error": "no live bridge"}
         invoke_id = str(uuid.uuid4())
         correlation_id = (correlation_id or "").strip() or f"kb-{invoke_id[:12]}"
-        idempotency_key = (idempotency_key or "").strip() or uuid.uuid4().hex
         slot = {
             "event": threading.Event(),
             "result": None,
@@ -711,6 +751,11 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
             _BRIDGE_LIVE["sock"] = None
             _BRIDGE_LIVE["generation"] = generation + 1
 
+    if _LIFECYCLE is not None:
+        # Write-ahead, before the send: a restart after this point replays the dispatch.
+        slot["sent"] = {"key": idempotency_key, "correlation_id": correlation_id, "arguments": arguments}
+        _LIFECYCLE.pending(idempotency_key, correlation_id, arguments)
+        written.append(True)
     # Identity/generation check is brief and under the state lock; the send
     # itself runs outside it, so a stuck writer cannot stall registration,
     # reply correlation, or disconnect cleanup behind the send timeouts.
@@ -761,6 +806,8 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
     buf = slot["buffer"]
     if (
         tool_surface == "kanbanos"
+        # A duplicate is never offered again, a replay included: a record still pending does not prove no driver
+        # saw it (a failed store write, a copy published again).
         and not body.get("duplicate_suppressed")
         and not buf["done"].is_set()
     ):
@@ -769,15 +816,18 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
         # acceptance. The dispatch stays QUEUED on the bridge until the
         # driver's session produces its events — the caller's deadline
         # semantics (CONTRACT §12) are unchanged, nothing is cancelled.
+        if _LIFECYCLE is not None:  # its False is not acted on: a slow broker must not hold back the handoff
+            _LIFECYCLE.flush()  # gives the accepted record a head start on a claim; claims are noted locally anyway
         with _BRIDGE_STATE_LOCK:
-            _add_driver_handoff_locked({
-                "dispatch_id": dispatch_id,
-                "prompt": prompt,
-                "tier": tier,
-                "arguments": arguments,
-                "claimed": False,
-                "handed_off_at": time.time(),
-            })
+            if not buf["done"].is_set():
+                _add_driver_handoff_locked({
+                    "dispatch_id": dispatch_id,
+                    "prompt": prompt,
+                    "tier": tier,
+                    "arguments": arguments,
+                    "claimed": False,
+                    "handed_off_at": time.time(),
+                })
             events = list(buf["events"])
             _release_buffer_locked(slot)
         return 202, {
@@ -1314,6 +1364,8 @@ class StandbyHandler(BaseHTTPRequestHandler):
                                     result = cleaned
                                     if not refused and _dispatch_id_valid(minted):
                                         slot["dispatch_id"] = minted
+                                        if "sent" in slot:
+                                            slot["sent"]["duplicate"] = bool(result["body"].get("duplicate_suppressed"))
                                         _accept_dispatch_locked(slot, minted)
                             slot["result"] = result
                             slot["event"].set()
@@ -1511,6 +1563,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
             handoff["claimed"] = True
             handoff["claimed_at"] = time.time()
             payload = dict(handoff)
+        if _LIFECYCLE is not None:  # claimed() notes the claim on local disk before it returns, broker or not
+            # So a restart does not offer the work again; flush() only gives the broker copy a head start.
+            _LIFECYCLE.claimed(dispatch_id)
+            _LIFECYCLE.flush()
         self._send_json(200, payload)
 
     def _post_driver_invoke(self) -> None:
@@ -1566,14 +1622,90 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
 
 
+def _lifecycle_from_env() -> bridge_lifecycle.Lifecycle | None:
+    """The durable queue and Substrate recording (bridge_lifecycle.py), when configured.
+
+    Imported only then: the Mac and Windows installs run a lone standby.py without the sibling modules.
+    """
+    settings = ("BRIDGE_NATS_URL_FILE", "BRIDGE_SUBSTRATE_URL", "BRIDGE_SUBSTRATE_TOKEN_FILE")  # any one loads it
+    if not any(os.environ.get(name, "").strip() for name in settings):
+        return None
+    import bridge_lifecycle
+
+    return bridge_lifecycle.from_env(BEARER_TOKEN)
+
+
+def _restore_dispatches(lifecycle: bridge_lifecycle.Lifecycle) -> None:
+    """Take back what an earlier process left. Each replay thread ends by its record's expiry at the latest.
+
+    Accepted dispatches get their buffers again, so Muse's re-sent events attach when it reconnects; unclaimed
+    kanbanos handoffs are offered again; dispatches never accepted are sent again under the same idempotency key (a
+    field of the record, never one of its stored arguments), which Muse deduplicates.
+    """
+    accepted, pending = lifecycle.restore()
+    with _BRIDGE_STATE_LOCK:
+        for record in accepted:
+            dispatch_id = record["dispatch_id"]
+            if dispatch_id not in _BRIDGE_EVENT_BUFFERS:  # restore() returns only records that have a dispatch_id
+                _make_room_for_buffer_locked()
+                _BRIDGE_EVENT_BUFFERS[dispatch_id] = _new_event_buffer(dispatch_id)
+            arguments = record.get("arguments")
+            if arguments and not record.get("claimed"):
+                _add_driver_handoff_locked({
+                    "dispatch_id": dispatch_id, "prompt": arguments.get("prompt", ""),
+                    "tier": arguments.get("tier", "ember"), "arguments": arguments,
+                    "claimed": False, "handed_off_at": record.get("at", time.time()),  # args never hold the key
+                })  # an argument left out of the record takes the dispatch default
+    for record in pending:
+        threading.Thread(target=_replay_dispatch, args=(record,), daemon=True).start()
+    if accepted or pending:
+        print(f"session provider: restored {len(accepted)} accepted and {len(pending)} unsent dispatches", flush=True)
+
+
+# The arguments of a stored dispatch that _bridge_dispatch takes back. Never correlation_id or idempotency_key: those
+# are fields of the record itself.
+_REPLAY_ARGUMENTS = ("prompt", "tier", "reason", "title", "board_ref", "tool_surface", "workspace",
+                     "tool_allowlist", "tool_denylist")
+_REPLAY_MAX_AGE_S = 24 * 3600  # as long as the stream keeps a record
+
+
+def _replay_dispatch(record: dict) -> None:
+    """Send an unaccepted dispatch once Muse is connected; give it up if that takes until the record has expired."""
+    expires = record.get("at", time.time()) + _REPLAY_MAX_AGE_S
+    while True:
+        if time.time() >= expires:
+            # Nothing to drop or note: load() skips an expired record, and a new attempt may be using its key.
+            print("session provider: an unsent dispatch expired before the bridge connected", flush=True)
+            return
+        with _BRIDGE_STATE_LOCK:
+            if _BRIDGE_LIVE.get("wfile") is not None:
+                break
+        time.sleep(1)  # this daemon thread ends at the expiry above at the latest
+    stored = record["arguments"]
+    # An argument the first send left out (it was empty) takes the same default again.
+    try:
+        status, _ = _bridge_dispatch(**{name: stored[name] for name in _REPLAY_ARGUMENTS if name in stored},
+                                     correlation_id=record.get("correlation_id", ""), idempotency_key=record["key"],
+                                     replaying=True)
+    except Exception as error:  # no caller to tell: the record stays, for the next start
+        print(f"session provider: could not replay an unsent dispatch ({type(error).__name__})", flush=True)
+        return
+    print(f"session provider: replayed an unsent dispatch: HTTP {status}", flush=True)
+
+
 def main() -> int:
-    global EMBEDDER, MODEL_NAME
+    global EMBEDDER, MODEL_NAME, _LIFECYCLE
     parser = argparse.ArgumentParser(description="FastEmbed embedding standby (cold, staging).")
     parser.add_argument("--host", default="127.0.0.1", help="bind host (staging: loopback only)")
     parser.add_argument("--port", type=int, default=18080, help="bind port")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="fastembed model name")
     parser.add_argument("--bridge-only", action="store_true", help="serve only /bridge/v1 (skip model load)")
     args = parser.parse_args()
+
+    _LIFECYCLE = _lifecycle_from_env()
+    if _LIFECYCLE is not None:
+        print(f"session provider: durable queue {'on' if _LIFECYCLE.store else 'off'}", flush=True)
+        _restore_dispatches(_LIFECYCLE)
 
     if args.bridge_only:
         print(f"ready http://{args.host}:{args.port} bridge-only path={BRIDGE_PATH}", flush=True)

@@ -3,6 +3,7 @@
  * `docs_search` over the in-memory store. The embedder is a fake: a deterministic bag-of-words vector.
  */
 import { describe, expect, test } from "bun:test";
+import { CORPUS_DATASET, CORPUS_NAME_PREFIX } from "@substrate/corpus";
 import { ingestDocs, type IngestDeps, type IngestRecord } from "../docs-ingest.ts";
 import { searchDocs, searchReplyStorable, type SearchDeps } from "../docs-search.ts";
 import type { EventInput } from "../types.ts";
@@ -299,5 +300,25 @@ describe("docs_ingest then docs_search on the index", () => {
 	test("an unconfigured index search is degraded with its reason", async () => {
 		const reply = await searchDocs({ config: null, backend: "index", datasetNames: ["agent-substrate"], emit: async () => undefined }, "anything");
 		expect(reply).toMatchObject({ degraded: true, reason: "doc-index-not-configured", chunks: [] });
+	});
+});
+
+describe("caller-chosen document ids", () => {
+	const page = { sourceUrl: URL_B, title: "leases.md", body: "# Leases\n\nA lease expires.", commit: null, sha256: "s1", version: 1 };
+
+	test("accepts a corpus name in the corpus dataset", async () => {
+		const docs = index();
+		const documentId = `${CORPUS_NAME_PREFIX}acme:leases`;
+		expect(await docs.write({ ...page, dataset: CORPUS_DATASET, documentId })).toMatchObject({ ok: true, documentId });
+		expect(await docs.store.has(documentId)).toBe(true);
+	});
+
+	test.each([
+		["another dataset", "agent-substrate", `${CORPUS_NAME_PREFIX}acme:leases`],
+		["an id outside the corpus namespace", CORPUS_DATASET, "idx-0123"],
+	])("refuses %s and writes nothing", async (_case, dataset, documentId) => {
+		const docs = index();
+		expect(await docs.write({ ...page, dataset, documentId })).toMatchObject({ ok: false });
+		expect((await docs.stats()).documents).toBe(0);
 	});
 });

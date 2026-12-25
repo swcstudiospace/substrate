@@ -1,0 +1,52 @@
+/**
+ * The lakehouse of an environment, for the operator commands (`scripts/iceberg-lakehouse.ts`, `check:resources`): the REST catalog
+ * over the archive's own R2 bucket. The server never calls this.
+ */
+import type { S3Like } from "./blob-store-s3.ts";
+import { normalizePrefix, S3BlobStore } from "./blob-store-s3.ts";
+import { loadFabricDataplaneSettings } from "./config.ts";
+import { type PeriodArchivePorts, PeriodReadError } from "./ledger-period-archive.ts";
+import { S3ArchiveObjectStore } from "./ledger-period-archive-s3.ts";
+import { createRestCatalog, type IcebergCatalog, Lakehouse, loadIcebergSettings } from "./planes/iceberg.ts";
+import { createR2Client } from "./r2.ts";
+
+/** Test seams. Production uses the live clients. */
+export interface LakehouseSeams {
+	readonly catalog?: IcebergCatalog | undefined;
+	readonly store?: S3Like | undefined;
+	readonly fetchImpl?: typeof fetch | undefined;
+	readonly now?: (() => number) | undefined;
+}
+
+export interface OpenedLakehouse {
+	/** `enforce`: writes commit. `shadow`: they are only planned. */
+	readonly commit: boolean;
+	readonly lake: Lakehouse;
+	readonly archive: PeriodArchivePorts;
+}
+
+/**
+ * Null while `SUBSTRATE_ICEBERG` is off; a string when a setting the lakehouse needs is unset (it names the variable only). A bad
+ * value throws `PlaneConfigError` or `ConfigError`. Nothing is sent: the catalog and bucket are first asked by the caller.
+ */
+export function openLakehouse(env: Record<string, string | undefined>, seams: LakehouseSeams = {}): OpenedLakehouse | string | null {
+	const settings = loadIcebergSettings(env);
+	if (settings.mode === "off" || settings.catalogUrl === null) return null;
+	const { r2, ledgerArchiveBucket: bucket, ledgerArchivePrefix } = loadFabricDataplaneSettings(env);
+	if (bucket === null) return "SUBSTRATE_LEDGER_ARCHIVE_BUCKET is unset; the lakehouse shares the archive's bucket";
+	const store = seams.store ?? (r2 === null ? null : createR2Client(r2, bucket));
+	if (store === null) return "SUBSTRATE_R2_ENDPOINT is unset; the lakehouse needs the R2 settings";
+	const catalog = seams.catalog ?? createRestCatalog({ url: settings.catalogUrl, warehouse: settings.warehouse, token: r2?.apiToken ?? undefined, fetchImpl: seams.fetchImpl });
+	const prefix = normalizePrefix(ledgerArchivePrefix);
+	return {
+		commit: settings.mode === "enforce",
+		lake: new Lakehouse({ catalog, store, bucket, now: seams.now ?? Date.now }),
+		archive: {
+			objects: new S3ArchiveObjectStore(store, { prefix }),
+			blobs: new S3BlobStore(store, { prefix: `${prefix}blobs/` }),
+			readPeriod: async () => {
+				throw new PeriodReadError("unavailable", "the lakehouse reads the archive, not the ledger");
+			},
+		},
+	};
+}

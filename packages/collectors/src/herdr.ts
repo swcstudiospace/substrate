@@ -12,6 +12,7 @@
  *   bun packages/collectors/src/herdr.ts --session <name>
  */
 import { createConnection, type Socket } from "node:net";
+import { isRecord } from "../../cli/src/guards.ts";
 import { drainEventSpool, postEvent, SPOOL_DRAIN_MS, type EmitOutcome } from "./emit.ts";
 import { spoolConfig } from "./spool.ts";
 import { branchFor, repoSlug } from "./git-context.ts";
@@ -79,23 +80,10 @@ export function makeLineReader(onLine: (line: string) => void): (chunk: Buffer |
 	};
 }
 
-interface RpcError {
-	code?: string;
-	message?: string;
-}
-
-/** What one request resolves to; `error` is read straight off the reply, so it may be `undefined`. */
+/** What one request resolves to; `error` is read straight off the reply and only tested for presence. */
 interface RpcReply {
 	result?: unknown;
-	error?: RpcError | undefined;
-}
-
-interface RpcMessage {
-	id?: string;
-	result?: unknown;
-	error?: RpcError;
-	event?: string;
-	data?: unknown;
+	error?: unknown;
 }
 
 export interface HerdrCollectorOptions {
@@ -337,13 +325,13 @@ export class HerdrCollector {
 			finish({ error: { code: "timeout", message: `${method} timed out` } });
 		}, timeoutMs);
 		sock.on("data", makeLineReader((line) => {
-			let msg: RpcMessage;
+			let msg: unknown;
 			try {
-				msg = JSON.parse(line) as RpcMessage;
+				msg = JSON.parse(line);
 			} catch {
 				return;
 			}
-			if (msg.id !== id) return;
+			if (!isRecord(msg) || msg.id !== id) return;
 			clearTimeout(timer);
 			sock.end();
 			finish({ result: msg.result, error: msg.error });
@@ -407,12 +395,13 @@ export class HerdrCollector {
 			socket.write(`${JSON.stringify({ id, method: "events.subscribe", params: { subscriptions } })}\n`);
 		});
 		socket.on("data", makeLineReader((line) => {
-			let msg: RpcMessage;
+			let msg: unknown;
 			try {
-				msg = JSON.parse(line) as RpcMessage;
+				msg = JSON.parse(line);
 			} catch {
 				return;
 			}
+			if (!isRecord(msg)) return;
 			if (msg.error) {
 				this.drop(live);
 				return;

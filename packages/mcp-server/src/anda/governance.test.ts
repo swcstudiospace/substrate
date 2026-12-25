@@ -150,6 +150,7 @@ function portHarness(patch: Partial<NexusPort> = {}): PortHarness {
 			value: { scope, formedSinceLast: 0, corrections: 0, commitmentsDue: 0, archived: 0 },
 		}),
 		exportDigest: async () => ({ ok: true, value: { digest: "", bytes: 0 } }),
+		exactRead: async () => ({ ok: false, reason: "not-configured" }),
 		...patch,
 	};
 	return { port, revised, forgotten };

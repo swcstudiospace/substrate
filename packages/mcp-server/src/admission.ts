@@ -31,6 +31,7 @@
  */
 import { ADMISSION_CLASSES, type AdmissionClass, type AdmissionDecision } from "@substrate/observability";
 import { CACHE_PREFIX, type ScriptOutcome } from "./cache.ts";
+import { INSIGHT_ROUTE, routeKey } from "./insights/route.ts";
 import type { Surface } from "./types.ts";
 
 export type AdmissionMode = "off" | "shadow" | "enforce";
@@ -224,6 +225,10 @@ export const ROUTE_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	"/events/dead-letters": "read",
 	"/events/dead-letters/replay": "write",
 	"/repo-scope/status": "read",
+	// The templated `/insights/<id>` is classed in `routeClass`, since this table is exact paths.
+	// insights:begin
+	"/insights": "read",
+	// insights:end
 };
 
 /** Monitoring traffic. Exempt on GET only: a POST to one of these is a 404, and a 404 is metered like any other unknown path. */
@@ -323,9 +328,15 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	docs_search: "read",
 	docs_lightrag_query: "read",
 	docs_rag_state: "read",
+	// insights:begin
+	insight_list: "read",
+	insight_run: "read",
+	// insights:end
 	memory_write: "write",
 	memory_scope_grant: "write",
 	memory_feedback: "write",
+	memory_bank_link: "write",
+	memory_bank_list: "read",
 	events_emit: "write",
 	// phase-G16:begin
 	events_emit_batch: "write",
@@ -578,6 +589,7 @@ export function routeClass(method: string, pathname: string): AdmissionClass | n
 	if (method === "GET" && pathname === LONG_POLL_ROUTE) return null;
 	if (pathname === MCP_ROUTE) return null;
 	if (method === "POST" && pathname === "/steering/sessions") return "write";
+	if (routeKey(pathname) === INSIGHT_ROUTE) return "read";
 	return (Object.hasOwn(ROUTE_CLASSES, pathname) ? ROUTE_CLASSES[pathname] : undefined) ?? DEFAULT_CLASS;
 }
 

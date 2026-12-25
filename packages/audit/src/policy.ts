@@ -66,6 +66,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	"corpus_ingest",
 	// Phase 74: a cross-repo fan-out writes branches in two or more repositories, so it is recorded before it runs.
 	"cross_repo_fanout",
+	// insights: a read, but one door to every insight, including those over operator-only sources (skill lend grants, as
+	// `skill_lend_status`), so it is recorded before it runs.
+	"insight_run",
 	// Phase 74: the operator's compensation of a stored fan-out deletes branches in two or more repositories, so it is recorded before it runs.
 	// The operator-only repository scope status: it names registries, grants and allowlist presence, so an unrecorded read is refused.
 	"repo_scope_status",
@@ -118,6 +121,8 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// v117 phase 113 (MF6): a recall verdict writes recall_feedback, and the bandit arms it updates change what every later recall serves
 	// under SUBSTRATE_RECALL_BANDIT shadow or enforce. Recorded before it runs: an unrecorded verdict is refused, not kept.
 	"memory_feedback",
+	// A bank edge changes what other recalls are served, so it is recorded before it runs.
+	"memory_bank_link",
 	// Delta rooms: opening creates threads and a post sends agents' words off this host, so both are recorded before they run; a read returns other
 	// agents' messages, gated like `planning_section_read`.
 	"room_open",
@@ -176,6 +181,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"warehouse_status",
 	"warehouse_search",
 	"warehouse_coverage",
+	// insights: `insight_list` is the static catalogue (ids, titles, source names); it reads nothing.
+	"insight_list",
 	// Phase 52 (SOTA-08): planning reads. An index or a presence listing is inspection only: both reads write nothing, and a failed
 	// read answers typed, so a planning outage must not refuse the turn. Writes come from the server's planning observer, not a read.
 	"planning_status",
@@ -299,6 +306,7 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"issue_get", // Phase 23: a read of untrusted tracker text.
 	"graph_find", // Phase 23: a read of the index.
 	"memory_recall", // Phase 26: a read like `memory_search`.
+	"memory_bank_list", // Lists banks and edges; a read like `memory_recall`.
 	"agent_card", // Phase 29: the Agent Card REST route is a read.
 	// SPE-19388: RAG plane reads, served as an MCP tool and a REST route under one name.
 	"docs_lightrag_query", // A read of the LightRAG plane, like `docs_search`.

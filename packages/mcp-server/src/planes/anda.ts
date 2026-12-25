@@ -17,6 +17,9 @@
  *   and maps the four counts when a primer ever prints them; the pinned primer carries none of them, so
  *   against it `maintain` answers `bad-response` — the counts are never zero-filled guesses (Wave C / F4
  *   names the Brain-side settlement surface that closes this).
+ * - There is no read by client key. `exactRead` (MF16, off unless configured) is a point read by element
+ *   id, `FIND` with an `{id}` matcher under `EVIDENCE` or `CONCEPT` as the id's kind tag says; checked
+ *   against the pinned server (0.14.2), where a missing or purged element is an empty result.
  * - There is no whole-space export. `exportDigest` attempts the only export there is (`EXPORT CAPSULE`,
  *   which is proposition-scoped) and answers `bad-response`: a capsule is not the space digest the port
  *   promises, and a refusal is mapped, never papered over (Wave D / F10 names this gap).
@@ -37,6 +40,7 @@ import { OPERATION_STATES, transitionNexus, transitionOperation, type NexusState
 import {
 	SETTLEMENT_SCOPES,
 	type AttentionItem,
+	type ExactAssertion,
 	type ForgetInput,
 	type ForgetOutput,
 	type NexusHealth,
@@ -67,6 +71,8 @@ export interface AndaClientConfig {
 	url: string;
 	apiKey?: string;
 	timeoutMs: number;
+	/** `SUBSTRATE_ANDA_EXACT_READ`: absent or false, `exactRead` answers `not-configured` and sends nothing. */
+	exactRead?: boolean;
 }
 
 /** What the client has seen, for status surfaces. Names and numbers only. `operations` counts terminal
@@ -94,6 +100,9 @@ export const MAX_ANDA_TEXT_CHARS = 20_000;
 export const MAX_ANDA_QUERY_CHARS = 2_000;
 /** Longest single KIP command sent, measured after construction; longer is `input-refused`. */
 export const MAX_ANDA_COMMAND_CHARS = 8_000;
+
+/** The element ids `exactRead` can read: a kind tag (`C` concept, `E` evidence), a hyphen, a sequence. */
+const READABLE_ID_PATTERN = /^([CE])-[0-9]+$/;
 
 /** What a space name may look like on this transport: lowercase slug with dashes or underscores, 1–80 chars. */
 const SPACE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
@@ -803,6 +812,39 @@ export function createAndaClient(
 		}
 	}
 
+	async function exactRead(space: string, assertionId: string): Promise<NexusResult<ExactAssertion>> {
+		try {
+			if (config === null || config.exactRead !== true) return { ok: false, reason: "not-configured" };
+			const tag = typeof assertionId === "string" ? READABLE_ID_PATTERN.exec(assertionId)?.[1] : undefined;
+			if (!validSpace(space) || tag === undefined) return { ok: false, reason: "input-refused" };
+			// The id pattern admits no quote or backslash, so it needs no escaping. A concept matcher refuses an
+			// evidence id (and the reverse), so the tag picks the matcher.
+			const command = `FIND(?x) WHERE { ?x ${tag === "E" ? "EVIDENCE" : "CONCEPT"} {id: "${assertionId}"} }`;
+			const sent = await executeOps(space, [{ language: "KQL", command }]);
+			// A space the nexus will not show is one the caller may not name.
+			if (!sent.ok) return sent.reason === "space-refused" ? { ok: false, reason: "input-refused" } : sent;
+			const op = sent.value[0];
+			if (op === undefined) return { ok: false, reason: "bad-response" };
+			const failure = opFailure(op);
+			if (failure === "space-refused") return { ok: false, reason: "input-refused" };
+			if (failure !== null) {
+				return { ok: false, reason: op.error?.code === "NotFoundOrNotVisible" ? "unavailable" : failure };
+			}
+			if (!Array.isArray(op.result)) return { ok: false, reason: "bad-response" };
+			if (op.result.length === 0) return { ok: false, reason: "unavailable" };
+			const element = op.result.length === 1 ? asRecord(op.result[0]) : null;
+			if (element === null || element.id !== assertionId) return { ok: false, reason: "bad-response" };
+			// The element's own current words, never a name or snippet stand-in: an evidence payload, else a
+			// concept's `text` (where `revise` writes), else the `summary` it was created with.
+			const attributes = asRecord(element.attributes) ?? {};
+			const text = tag === "E" ? asRecord(element.payload)?.inline : (attributes.text ?? attributes.summary);
+			if (typeof text !== "string" || text === "") return { ok: false, reason: "bad-response" };
+			return { ok: true, value: { assertionId, text, concept: stringField(element, "name") ?? assertionId } };
+		} catch (cause) {
+			return { ok: false, reason: classify(cause) };
+		}
+	}
+
 	return {
 		configured: config !== null,
 		health,
@@ -815,6 +857,7 @@ export function createAndaClient(
 		attention,
 		maintain,
 		exportDigest,
+		exactRead,
 		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts } }),
 	};
 }

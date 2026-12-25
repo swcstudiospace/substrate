@@ -31,6 +31,7 @@ function stubPort(overrides: Partial<{ observe: (text: string) => ObserveReceipt
 		attention: async () => ({ ok: true, value: [] }),
 		maintain: async () => ({ ok: false, reason: "unavailable" }),
 		exportDigest: async () => ({ ok: true, value: { digest: "", bytes: 0 } }),
+		exactRead: async () => ({ ok: false, reason: "not-configured" }),
 	};
 	return port;
 }

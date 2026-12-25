@@ -16,6 +16,7 @@ import { type FabricOutbox, type OutboxMessage, postgresFabricTx } from "./fabri
 import type { RecallFeedbackRow, RecallFeedbackWrite, RecallFeedbackWriteResult, RecallIssuedWrite } from "./recall-feedback.ts";
 import type { RecallIntent } from "./brief-recall-intent.ts";
 import type { BanditArmWrite, BanditSnapshotRow } from "./recall-bandit.ts";
+import type { RecentMemoryReceipt } from "./insights/types.ts";
 // phase-113a:end
 import {
 	TERMINAL_GRAPH_STATUSES,
@@ -28,6 +29,7 @@ import {
 	type SweepStatement,
 } from "./index-sweep.ts";
 import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, type ColumnType } from "./index-archive-spec.ts";
+import { MAX_EDGES_PER_BANK, type BankEdgeKind, type BankKind, type BankNeighbourRow, type MemoryBank, type MemoryBankEdge, type MemoryBankLinkWrite } from "./memory-banks.ts";
 import { grantedToCaller, memoryExpiry, memoryGraphId, needsReverification, type GraphLifetime } from "./memory-policy.ts";
 import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
 import {
@@ -1699,7 +1701,53 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			create index if not exists doc_index_chunks_dataset_idx on doc_index_chunks (dataset);
 			create index if not exists doc_index_chunks_embedding_idx on doc_index_chunks using hnsw (embedding vector_cosine_ops)`,
 	},
+	// Distributed memory banks and the directed edges between them (HINDSIGHT_BANK_TOPOLOGY). Additive and unconditional.
+	{
+		version: 71,
+		name: "memory_banks",
+		phase: "expand",
+		down: `drop table if exists memory_bank_edges; drop table if exists memory_banks`,
+		sql: `
+			create table if not exists memory_banks (
+				bank       text primary key,
+				kind       text not null check (kind in ('surface', 'repo', 'topic')),
+				repo       text,
+				mission    text,
+				readers    text[] not null default '{}',
+				created_by text not null,
+				created_at timestamptz not null default now()
+			);
+			create table if not exists memory_bank_edges (
+				from_bank    text not null,
+				to_bank      text not null,
+				kind         text not null check (kind in ('derives_from', 'depends_on', 'same_repo', 'same_topic', 'supersedes', 'informs')),
+				weight       double precision not null default 1 check (weight >= 0 and weight <= 1),
+				evidence_ref text,
+				created_by   text not null,
+				by_operator  boolean not null default false,
+				created_at   timestamptz not null default now(),
+				primary key (from_bank, to_bank, kind)
+			)`,
+	},
  ];
+
+/** `memory_banks.readers` travels as a JSON array both ways (`array_to_json` out, `jsonb_array_elements_text` in). */
+function parseReaders(value: unknown): string[] {
+	const parsed: unknown = typeof value === "string" ? JSON.parse(value) : value;
+	return Array.isArray(parsed) ? parsed.map(String) : [];
+}
+
+function toMemoryBank(row: Record<string, unknown>): MemoryBank {
+	return {
+		bank: String(row.bank),
+		kind: row.kind as BankKind,
+		repo: row.repo === null ? null : String(row.repo),
+		mission: row.mission === null ? null : String(row.mission),
+		readers: parseReaders(row.readers),
+		created_by: String(row.created_by),
+		created_at: new Date(row.created_at as string | Date).toISOString(),
+	};
+}
 
 /**
  * Drops the index `name` only when it is INVALID. A valid index is left alone. The name is an identifier from a migration step, and it
@@ -2040,6 +2088,28 @@ export class IndexStore implements MemoryStore {
 	async memoryReceiptsTablePresent(): Promise<boolean> {
 		const rows = (await this.sql`select to_regclass('memory_receipts') is not null as present`) as Array<{ present: boolean }>;
 		return rows[0]?.present === true;
+	}
+
+	/** The newest `limit` memory write receipts, each with whether the ledger write under its key names the same hash. Read only after {@link memoryReceiptsTablePresent}. */
+	async recentMemoryReceipts(limit: number): Promise<RecentMemoryReceipt[]> {
+		const rows = (await this.sql`
+			select r.bank, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash
+			from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key
+			order by r.recorded_at desc, r.bank, r.dedupe_key
+			limit ${limit}`) as Array<{ bank: string; event_hash: string; anchor_period: string | null; recorded_at: Date | string; entry_id: string | null; entry_hash: string | null }>;
+		return rows.map((row) => ({
+			bank: row.bank,
+			recorded_at: new Date(row.recorded_at).toISOString(),
+			anchor_period: row.anchor_period,
+			entry_id: row.entry_id,
+			hash_matches: row.entry_hash === null ? null : row.entry_hash === row.event_hash,
+		}));
+	}
+
+	/** The keys of the newest `limit` cross-repository operations. Reading one, with its grant check, stays with the operation store. */
+	async recentCrossRepoKeys(limit: number): Promise<string[]> {
+		const rows = (await this.sql`select op_key from cross_repo_operations order by updated_at desc, op_key limit ${limit}`) as Array<{ op_key: string }>;
+		return rows.map((row) => row.op_key);
 	}
 
 	/** Mandatory durable security authority over this pool; historical restart-cache rows cannot grant access. */
@@ -3665,6 +3735,103 @@ export class IndexStore implements MemoryStore {
 		});
 	}
 
+	// ── Distributed memory banks and their edges (HINDSIGHT_BANK_TOPOLOGY); no separator encodes `readers` ──
+
+	async readMemoryBanks(banks: readonly string[]): Promise<MemoryBank[]> {
+		if (banks.length === 0) return [];
+		const rows = (await this.sql`
+			select bank, kind, repo, mission, array_to_json(readers)::text as readers, created_by, created_at
+			from memory_banks where bank in ${this.sql([...banks])}`) as Array<Record<string, unknown>>;
+		return rows.map(toMemoryBank); // An empty `readers` arrives as `[]`: nobody reads the bank over an edge.
+	}
+
+	async writeMemoryBankLink(write: MemoryBankLinkWrite): Promise<boolean> {
+		const { edge } = write;
+		return this.sql.begin(async (tx: SQL) => {
+			// Links out of one bank take turns, so the count below holds until commit: under READ COMMITTED the statement after
+			// the lock sees what the previous holder wrote. Taken before any row lock, so it cannot close a deadlock cycle.
+			await tx`select pg_advisory_xact_lock(hashtextextended(${`memory-bank-edges:${edge.from_bank}`}::text, 0))`;
+			const [held] = (await tx`
+				select count(*)::int as edges, coalesce(bool_or(to_bank = ${edge.to_bank} and kind = ${edge.kind}), false) as present
+				from memory_bank_edges where from_bank = ${edge.from_bank}`) as Array<{ edges: number; present: boolean }>;
+			if (held !== undefined && !held.present && held.edges >= MAX_EDGES_PER_BANK) return false;
+			// Every transaction takes bank rows in name order, so two opposite links cannot deadlock.
+			for (const bank of [...write.create].sort((a, b) => a.bank.localeCompare(b.bank))) {
+				await tx`
+					insert into memory_banks (bank, kind, repo, mission, readers, created_by)
+					values (${bank.bank}, ${bank.kind}, ${bank.repo}, ${bank.mission}, array(select jsonb_array_elements_text(${JSON.stringify(bank.readers)}::text::jsonb)), ${bank.created_by})
+					on conflict (bank) do nothing`;
+			}
+			// Each column is set from the row as it is when locked, never from an earlier read.
+			for (const patch of [...write.updates].sort((a, b) => a.bank.localeCompare(b.bank))) {
+				const readers = patch.readers === undefined ? null : JSON.stringify(patch.readers);
+				await tx`
+					update memory_banks set
+						readers = case when ${readers}::text is null then readers else array(select jsonb_array_elements_text(${readers}::text::jsonb)) end,
+						mission = coalesce(${patch.mission ?? null}::text, mission)
+					where bank = ${patch.bank}`;
+			}
+			await tx`
+				insert into memory_bank_edges (from_bank, to_bank, kind, weight, evidence_ref, created_by, by_operator)
+				values (${edge.from_bank}, ${edge.to_bank}, ${edge.kind}, ${edge.weight}, ${edge.evidence_ref}, ${edge.created_by}, ${edge.by_operator})
+				on conflict (from_bank, to_bank, kind) do update
+				set weight = excluded.weight, evidence_ref = excluded.evidence_ref, created_by = excluded.created_by, by_operator = excluded.by_operator`;
+			return true;
+		});
+	}
+
+	async listMemoryBanks(reader: string | null, limit: number, after = ""): Promise<MemoryBank[]> {
+		const rows = (await this.sql`
+			select bank, kind, repo, mission, array_to_json(readers)::text as readers, created_by, created_at
+			from memory_banks
+			where bank > ${after} and (${reader}::text is null or created_by = ${reader}::text or ${reader}::text = any(readers) or '*' = any(readers))
+			order by bank limit ${limit}`) as Array<Record<string, unknown>>;
+		return rows.map(toMemoryBank);
+	}
+
+	async listMemoryBankEdges(among: readonly string[] | null, limit: number): Promise<MemoryBankEdge[]> {
+		if (among !== null && among.length === 0) return [];
+		const within = among === null ? this.sql`` : this.sql`where from_bank in ${this.sql([...among])} and to_bank in ${this.sql([...among])}`;
+		const rows = (await this.sql`
+			select from_bank, to_bank, kind, weight::float8 as weight, evidence_ref, created_by, by_operator, created_at
+			from memory_bank_edges ${within} order by from_bank, to_bank, kind limit ${limit}`) as Array<Record<string, unknown>>;
+		return rows.map((row) => ({
+			from_bank: String(row.from_bank),
+			to_bank: String(row.to_bank),
+			kind: row.kind as BankEdgeKind,
+			weight: Number(row.weight),
+			evidence_ref: row.evidence_ref === null ? null : String(row.evidence_ref),
+			created_by: String(row.created_by),
+			by_operator: row.by_operator === true,
+			created_at: new Date(row.created_at as string | Date).toISOString(),
+		}));
+	}
+
+	/**
+	 * The outgoing edges of `from` whose registered target bank lists `reader`, heaviest first, at most
+	 * {@link MAX_EDGES_PER_BANK} per bank of `from`. No bank is linked past that, so the limit hides no edge a link wrote;
+	 * it bounds the read should rows arrive another way.
+	 */
+	async memoryBankNeighbours(from: readonly string[], reader: string): Promise<BankNeighbourRow[]> {
+		if (from.length === 0) return [];
+		const rows = (await this.sql`
+			select e.from_bank, e.to_bank, e.kind, e.weight::float8 as weight, e.by_operator, b.kind as bank_kind, b.repo, array_to_json(b.readers)::text as readers
+			from memory_bank_edges e join memory_banks b on b.bank = e.to_bank
+			where e.from_bank in ${this.sql([...from])} and (${reader}::text = any(b.readers) or '*' = any(b.readers))
+			order by e.weight desc, e.to_bank
+			limit ${MAX_EDGES_PER_BANK * from.length}`) as Array<Record<string, unknown>>;
+		return rows.map((row) => ({
+			from_bank: String(row.from_bank),
+			to_bank: String(row.to_bank),
+			kind: row.kind as BankEdgeKind,
+			weight: Number(row.weight),
+			bank_kind: row.bank_kind as BankKind,
+			repo: row.repo === null ? null : String(row.repo),
+			readers: parseReaders(row.readers),
+			by_operator: row.by_operator === true,
+		}));
+	}
+
 	/**
 	 * Which of these entry ids are forgotten (their `superseded_by` is a forget marker). The recall leg uses it to drop
 	 * a Hindsight hit whose document outlived the forget (a pending plane deletion): the text of a forgotten entry
@@ -4606,7 +4773,7 @@ export const MAX_ARCHIVE_PAGE_ROWS = 5000;
 const RESTORE_BATCH_ROWS = 200;
 
 /** The Postgres type a column type is cast to when a restore binds it. `jsonb` binds as `text::jsonb`: the archive holds a jsonb value's canonical text form, and a straight `::jsonb` bind makes Bun JSON-encode the string parameter, double-encoding it; `text::jsonb` lets Postgres parse the text instead, so the value round-trips. */
-const PG_TYPE: Record<ColumnType, string> = { text: "text", int: "int", smallint: "smallint", bigint: "bigint", bool: "boolean", timestamptz: "timestamptz", jsonb: "text::jsonb" };
+const PG_TYPE: Record<ColumnType, string> = { text: "text", int: "int", smallint: "smallint", bigint: "bigint", bool: "boolean", float8: "float8", timestamptz: "timestamptz", jsonb: "text::jsonb", "text[]": "text::text[]" };
 
 /** One REPEATABLE READ READ ONLY view of the archived tables: every read through it sees the same instant. */
 export interface IndexSnapshotReader {
@@ -4635,7 +4802,7 @@ function exportSelectList(spec: ArchiveTableSpec): string {
 		.map((column) => {
 			const quoted = `"${column.name}"`;
 			if (column.type === "timestamptz") return `to_char(${quoted} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as ${quoted}`;
-			if (column.type === "bigint" || column.type === "jsonb") return `${quoted}::text as ${quoted}`;
+			if (column.type === "bigint" || column.type === "jsonb" || column.type === "text[]") return `${quoted}::text as ${quoted}`;
 			return quoted;
 		})
 		.join(", ");

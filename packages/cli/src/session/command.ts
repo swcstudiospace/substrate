@@ -72,7 +72,7 @@ export const SESSION_USAGE =
 	"       substrate session rollback <ckpt|seq|previous> [--session ID] [--surface S] [--dry-run] [--force] [--offline] [--json]\n" +
 	"       substrate session recover [--json]\n" +
 	"       substrate session sync [--json]\n" +
-	"       substrate session hook <turn|plan-step|steering|baseline|context> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]   (reads a JSON envelope on stdin; fail-open: always exits 0; `context` prints the historical-filtered live-context digest; steering hints require an explicit live handle and matching private record)\n" +
+	"       substrate session hook <turn|plan-step|steering|baseline|context|room> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]   (reads a JSON envelope on stdin; fail-open: always exits 0; `context` prints the historical-filtered live-context digest; `room` prints an instruction to read a Delta room that posted a notice; `room` and steering hints require an explicit live handle and matching private record)\n" +
 	"       substrate session operator --session ID [--surface S] [--graph G --node N] --take | --release --lease LSE [--json]   (take or release the single-operator lease; the holder check is the server's, never this CLI's own)\n" +
 	"       substrate session conflicts [--graph G] [--json]   (read-only: (worktree, file) pairs two or more live sessions touch, sorted)\n" +
 	`       substrate session hook-config <${HOOK_CONFIG_TARGETS.join("|")}>   (prints the hook configuration to install; installs nothing)\n` +
@@ -801,7 +801,7 @@ async function commandSync(deps: SessionDeps, out: Output, run: Runner, json: bo
 
 /**
  * `session hook <trigger>`: fail-open by contract. Whatever happens, the exit is 0. Stdout stays empty, except that the
- * `context` trigger prints its digest; `--verbose` adds one stderr line saying what happened. Phase 97: a hook that
+ * `context` trigger prints its digest and `room` its instruction; `--verbose` adds one stderr line saying what happened. Phase 97: a hook that
  * recorded nothing durable is always heard, not only with `--verbose` — `failed` means no checkpoint was taken, and
  * `unrecorded` means the local checkpoint stands but neither the ledger nor the pending journal holds it. A `pending`
  * ledger is journaled for `sync`, and a skip means no checkpoint was due, so those stay verbose-only.
@@ -829,7 +829,7 @@ async function commandHook(parsed: Parsed, deps: SessionDeps, out: Output, run: 
 			// The client gives up before the hook's own budget, so a slow server still leaves the record in the pending journal.
 			client: clientFor(surface, Math.min(deps.timeoutMs, Math.max(1, Math.floor(timeoutMs * 0.8)))),
 			// The REST client of the hint reader and the digest; the other triggers never call it.
-			...(trigger === "steering" || trigger === "context" ? { steer: steerClientFor(surface, Math.min(deps.timeoutMs, Math.max(1, Math.floor(timeoutMs * 0.3)))) } : {}),
+			...(trigger === "steering" || trigger === "context" || trigger === "room" ? { steer: steerClientFor(surface, Math.min(deps.timeoutMs, Math.max(1, Math.floor(timeoutMs * 0.3)))) } : {}),
 			now: deps.now,
 			randomBytes: deps.randomBytes,
 			readStdin: deps.stdin ?? readProcessStdin,
@@ -845,6 +845,8 @@ async function commandHook(parsed: Parsed, deps: SessionDeps, out: Output, run: 
 		alwaysHeard = outcome.status === "failed" || (outcome.status === "checkpointed" && outcome.ledger === "unrecorded");
 		// The `context` trigger is the one hook that prints: the digest, already bounded, for the host to inject.
 		if (outcome.status === "context") deps.out(`${out.clean(outcome.text).slice(0, MAX_DIGEST_CHARS - 1)}\n`);
+		// Built by the hook from Graph IDs it matched, so it needs no cleaning, and cutting it would break the JSON.
+		if (outcome.status === "notice") deps.out(`${outcome.text}\n`);
 	} catch (error) {
 		line = `substrate session hook ${trigger}: failed open (${error instanceof Error ? error.message : "unexpected"})`;
 	}

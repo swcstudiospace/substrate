@@ -48,7 +48,6 @@
     "audit:verify": "bun scripts/audit-verify.ts",
     "parity:check": "bun scripts/parity-check.ts",
     "parity:gate": "bun scripts/parity-gate.ts",
-    "probe:lightrag": "bun scripts/lightrag-probe.ts",
     "probe:anda": "bun scripts/anda-probe.ts",
     "setup:anda": "bun scripts/anda-setup.ts",
     "reconcile": "bun scripts/reconcile.ts",
@@ -79,6 +78,10 @@
   },
   "overrides": {
     "basic-ftp": "6.2.6",
-    "drizzle-orm": "0.45.4"
+    "drizzle-orm": "0.45.4",
+    "esbuild": "0.28.1",
+    "glob": "14.0.6",
+    "minimatch": "11.0.8",
+    "uuid": "11.1.1"
   }
 }

@@ -157,8 +157,8 @@ const HEX_64 = /^[0-9a-f]{64}$/;
 const GIT_HEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** Opaque ids: no slash, backslash, space or `~`, so a path can never pass as one. */
 const OPAQUE_ID = /^[A-Za-z0-9._:-]+$/;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: detects C0/DEL control characters in untrusted ids
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+/** C0/DEL control characters (Cc without C1), refused in untrusted ids. */
+const CONTROL_CHARS = /[^\P{Cc}\u0080-\u009f]/u;
 const SURFACE_SET: ReadonlySet<string> = new Set(SURFACES);
 
 /** Key names that look like content. Exact, after lower-casing and snake-casing. */

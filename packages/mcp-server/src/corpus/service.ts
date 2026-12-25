@@ -4,7 +4,7 @@
  * code with a closed reason. The HTTP server and the MCP tools only carry the body in and the answer out, so both doors decide the same way.
  *
  * Every gate is checked before anything is read from the manifest or sent to a plane, so a server with `SUBSTRATE_CORPUS`
- * off, no index, or no LightRAG backend does nothing.
+ * off, no index, or no configured docs backend does nothing.
  */
 import type { IngestLagTracker } from "@substrate/observability";
 import { randomUUID } from "node:crypto";
@@ -66,7 +66,7 @@ export interface CorpusServiceDeps {
 	vmGuest: boolean;
 	/** The manifest, or null when this server has no index. */
 	store: CorpusStore | null;
-	/** The LightRAG bulk plane, or null when the docs backend is not a configured LightRAG. */
+	/** The bulk plane of the docs backend (LightRAG or the document index), or null when that backend is not configured. */
 	plane: LightragBulkPlane | null;
 	emit: (event: EventInput) => Promise<unknown>;
 	signal?: AbortSignal | undefined;
@@ -87,7 +87,7 @@ const MESSAGES: Readonly<Record<CorpusRefusalReason, string>> = {
 	"vm-guest": "the corpus is not served to a VM guest; nothing was read or changed",
 	"operator-required": "the corpus ingest is an operator's write; nothing was sent or changed",
 	"corpus.disabled": "the corpus is switched off (SUBSTRATE_CORPUS is not on); nothing was read or changed",
-	"corpus.backend-unavailable": "the corpus ingest and reconcile need the LightRAG docs backend, which is not configured; nothing was sent",
+	"corpus.backend-unavailable": "the corpus ingest and reconcile need a configured docs backend (LightRAG, or the document index with SUBSTRATE_PG_URL), and there is none; nothing was sent",
 	"corpus.index-unavailable": "the corpus manifest is not reachable (no index, or it did not answer); nothing was changed",
 	"corpus.plane-unreachable": "the docs plane did not list its documents; nothing was changed",
 	"corpus.embeddings-unavailable": "the embedding service could not answer (the closed reason is in detail); nothing was compared",
@@ -192,7 +192,8 @@ export async function corpusPlanReply(deps: CorpusServiceDeps, raw: unknown, sur
 		// Rows are read for the repositories the entries name (to tell an add from a change or an update) and those the coverage
 		// lists (the only ones a row may be tombstoned in); the planner still tombstones only covered (repo, source) pairs.
 		const rows = await store.rowsForRepos(planRepos(entries, scope));
-		const plan = planCorpus(entries, scope, rows);
+		const holds = deps.plane?.holdsDocument?.bind(deps.plane); // Bound: a plane may implement it as a method that reads `this`.
+		const plan = planCorpus(entries, scope, rows, holds);
 		return { ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, items: plan.items, counts: plan.counts, manifestVersion: await store.manifestVersion() } };
 	} catch {
 		return refusal(503, "corpus.index-unavailable");

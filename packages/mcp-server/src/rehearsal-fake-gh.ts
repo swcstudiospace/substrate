@@ -15,6 +15,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
 export interface FakePr {
 	number: number;
@@ -121,10 +122,20 @@ function refExists(origin: string, name: string): boolean {
 	return result.exitCode === 0;
 }
 
+const STATE_FILE = z.object({
+	next: z.number().nullish(),
+	prs: z
+		.array(z.object({ number: z.number(), url: z.string(), head: z.string(), base: z.string(), title: z.string(), state: z.enum(["OPEN", "CLOSED", "MERGED"]) }))
+		.nullish(),
+	calls: z.array(z.array(z.string())).nullish(),
+	repo: z.unknown().optional(),
+	origin: z.unknown().optional(),
+});
+
 /** Read the state file; a missing or unreadable one is the empty state. */
 export function readState(statePath: string): FakeGhState {
 	try {
-		const parsed = JSON.parse(readFileSync(statePath, "utf8")) as Partial<FakeGhState>;
+		const parsed = STATE_FILE.parse(JSON.parse(readFileSync(statePath, "utf8")));
 		return {
 			next: parsed.next ?? 1,
 			prs: parsed.prs ?? [],

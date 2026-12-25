@@ -23,7 +23,7 @@ import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp.
 import { createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
 import { Substrate } from "./service.ts";
-import { SURFACES, SWARM_SURFACES, type SubstrateEvent } from "./types.ts";
+import { GUEST_SURFACES, SURFACES, SWARM_SURFACES, type SubstrateEvent } from "./types.ts";
 
 // Generated for each run, so no token-shaped literal sits in the repository.
 const HERMES_TOKEN = `hermes-${randomUUID()}`;
@@ -32,6 +32,7 @@ const OPERATOR_TOKEN = `operator-${randomUUID()}`;
 const NOWHERE_TOKEN = `nowhere-${randomUUID()}`;
 const SWARM_A05_TOKEN = `swarm-a05-${randomUUID()}`;
 const SWARM_A09_TOKEN = `swarm-a09-${randomUUID()}`;
+const CORPUS_TOKEN = randomUUID();
 
 /**
  * An operator credential is a *surface* token that is also listed as an
@@ -232,7 +233,7 @@ describe("the signed sender is the authenticated caller", () => {
 describe("the swarm surfaces", () => {
 	test("are the swarm agents, in A01..A30 order, after the original 12, with substrate last", () => {
 		expect(SURFACES.slice(12, 12 + SWARM_SURFACES.length)).toEqual([...SWARM_SURFACES]);
-		expect(SURFACES.at(-1)).toBe("substrate");
+		expect(SURFACES.at(-GUEST_SURFACES.length - 1)).toBe("substrate");
 		expect(SWARM_SURFACES[0]).toBe("swarm-a01-orch");
 		expect(SWARM_SURFACES[4]).toBe("swarm-a05-be");
 		expect(SWARM_SURFACES.at(-1)).toBe("swarm-a30-custody");
@@ -446,6 +447,26 @@ describe("swarmSessionRefusal", () => {
 		for (const session of ["sess-1", "A05", "A05@r1", `A05:${GRAPH}`, ""]) {
 			expect(swarmSessionRefusal("swarm-a05-be", session, GRAPH), session).toContain(`A05@<replica>:${GRAPH}`);
 		}
+	});
+});
+
+describe("the corpus surface", () => {
+	test("SUBSTRATE_TOKEN_CORPUS resolves to the corpus surface", () => {
+		const tokens = tokenConfig({ SUBSTRATE_TOKEN_CORPUS: CORPUS_TOKEN });
+		expect(tokens.get(CORPUS_TOKEN)).toBe("corpus");
+		expect(tokenEnvName("corpus")).toBe("SUBSTRATE_TOKEN_CORPUS");
+		expect(SURFACES).toContain("corpus");
+	});
+
+	test("a listed corpus token is an operator; an unlisted one is not", () => {
+		const listed = loadConfig({
+			SUBSTRATE_TOKEN_CORPUS: CORPUS_TOKEN,
+			SUBSTRATE_OPERATOR_TOKENS: CORPUS_TOKEN,
+		});
+		expect(surfaceForToken(listed, "Bearer " + CORPUS_TOKEN)).toBe("corpus");
+		expect(isOperator(listed, "Bearer " + CORPUS_TOKEN)).toBe(true);
+		const unlisted = loadConfig({ SUBSTRATE_TOKEN_CORPUS: CORPUS_TOKEN });
+		expect(isOperator(unlisted, "Bearer " + CORPUS_TOKEN)).toBe(false);
 	});
 });
 

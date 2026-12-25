@@ -128,6 +128,40 @@ describe("quote", () => {
 	});
 });
 
+describe("anchors_evm rows", () => {
+	/**
+	 * GreptimeDB's row identity, read from the DDL the client sends: primary key tags plus the TIME INDEX, last write wins.
+	 */
+	function stubKeyedTable(): Map<string, string> {
+		const rows = new Map<string, string>();
+		let key: string[] = [];
+		stubFetch((sql) => {
+			const time = /"(\w+)" TIMESTAMP TIME INDEX/.exec(sql);
+			const tags = /PRIMARY KEY \(([^)]*)\)/.exec(sql);
+			if (sql.startsWith("CREATE TABLE") && time !== null && tags !== null) key = [time[1] ?? "", ...(tags[1] ?? "").replaceAll('"', "").split(", ")];
+			const insert = /^INSERT INTO "anchors_evm" \(([^)]*)\) VALUES \((.*)\)$/.exec(sql);
+			if (insert !== null) {
+				const columns = (insert[1] ?? "").replaceAll('"', "").split(", ");
+				const values = (insert[2] ?? "").split(", ");
+				rows.set(key.map((column) => values[columns.indexOf(column)]).join("|"), values[columns.indexOf("tx_hash")] ?? "");
+			}
+			return affected;
+		});
+		return rows;
+	}
+
+	test("two hours of one chain are two rows, and re-inserting an hour replaces its row", async () => {
+		const rows = stubKeyedTable();
+		const client = new GreptimeClient(config);
+		await client.ensureEvmAnchorsTable();
+		const row = { period_start: "2026-12-01T10:00:00.000Z", chain_id: 80002, memo: "m", tx_hash: "first", sender: "s", nonce: 1, from_block: 1, block_number: null, anchored_at: "2026-12-01T11:00:00.000Z" };
+		await client.insertEvmAnchor(row);
+		await client.insertEvmAnchor({ ...row, period_start: "2026-12-01T11:00:00.000Z", tx_hash: "second" });
+		await client.insertEvmAnchor({ ...row, tx_hash: "replaced" });
+		expect([...rows.values()]).toEqual(["'replaced'", "'second'"]);
+	});
+});
+
 describe("assertAppendOnly", () => {
 	test("allows the verbs the ledger needs", () => {
 		for (const statement of [
@@ -1413,11 +1447,20 @@ describe("queryEvents", () => {
 		);
 	});
 
+	test("narrows by an action name under the key action", async () => {
+		const { sql } = stubFetch();
+		await new GreptimeClient(config).queryEvents({ payloadPair: { key: "action", value: "docs.canary" } });
+		expect(selectStatement(sql)).toContain(`"payload" LIKE '%"action":"docs.canary"%'`);
+	});
+
 	test("refuses a payload pair that is not a lowercase key and a lowercase hex value, before any read", async () => {
 		const { sql } = stubFetch();
 		const client = new GreptimeClient(config);
 		await expect(client.queryEvents({ payloadPair: { key: "head_key'--", value: "ab".repeat(20) } })).rejects.toThrow(/not a lowercase key/);
 		await expect(client.queryEvents({ payloadPair: { key: "head_key", value: "AB".repeat(20) } })).rejects.toThrow(/not a lowercase key/);
+		// An action name is a value only under `action`, and never carries a wildcard.
+		await expect(client.queryEvents({ payloadPair: { key: "head_key", value: "docs.canary" } })).rejects.toThrow(/not a lowercase key/);
+		await expect(client.queryEvents({ payloadPair: { key: "action", value: "docs%" } })).rejects.toThrow(/not a lowercase key/);
 		expect(selectStatement(sql)).toBe("");
 	});
 

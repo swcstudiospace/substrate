@@ -335,13 +335,6 @@ http.createServer((req, res) => {
 
 const RELAY_PROBE = `fetch("${MODEL_RELAY_URL}/", { signal: AbortSignal.timeout(3000) }).then(() => process.exit(0), () => process.exit(7));`;
 
-type ProcessHandle = {
-	process: {
-		execFile(command: string, args: readonly string[], options?: Record<string, unknown>): Promise<{ exitCode: number }>;
-		spawn(command: string, args?: string[], options?: Record<string, unknown>): Promise<unknown>;
-	};
-};
-
 /**
  * Awaited by TaskService before sessions.open and before every prompt. Off a:hostfn_proxy it
  * returns at once; on it, the in-VM relay is started when nothing answers on 127.0.0.1:3001
@@ -350,10 +343,10 @@ type ProcessHandle = {
 export function createEnsureModelRoute(route: Route, log: (line: string) => void) {
 	return async (handle: VmHandle, graphId: string): Promise<void> => {
 		if (route.a !== "hostfn_proxy") return;
-		const vm = handle as unknown as ProcessHandle; // the client handle carries every action; VmHandle names only the task slice
-		const probe = await vm.process.execFile("node", ["-e", RELAY_PROBE], { output: { capture: "all" }, timeoutMs: 10_000 });
+		if (!handle.process) throw new Error("VM handle has no process actions; the model relay cannot be started");
+		const probe = await handle.process.execFile("node", ["-e", RELAY_PROBE], { output: { capture: "all" }, timeoutMs: 10_000 });
 		if (probe.exitCode === 0) return;
-		await vm.process.spawn("node", ["-e", RELAY_SCRIPT], { cwd: "/home/agentos" });
+		await handle.process.spawn("node", ["-e", RELAY_SCRIPT], { cwd: "/home/agentos" });
 		log(`[substrate-host] model relay started ${graphId}`);
 	};
 }

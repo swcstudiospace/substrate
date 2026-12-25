@@ -71,6 +71,8 @@ function cell(column: ArchiveColumn, i: number): string | number | boolean | nul
 	if (column.type === "bigint") return String(i);
 	if (column.type === "jsonb") return `{"i":${i}}`;
 	if (column.type === "bool") return i % 2 === 0;
+	if (column.type === "float8") return i + 0.5;
+	if (column.type === "text[]") return `{reader-${pad}}`;
 	return `2026-10-14T00:00:00.${String(i % 1_000_000).padStart(6, "0")}Z`;
 }
 

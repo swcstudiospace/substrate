@@ -14,6 +14,7 @@ import { createMcpServer, type McpCaller } from "./mcp.ts";
 import { isForgetMarker } from "./memory-forget.ts";
 import { Substrate } from "./service.ts";
 import type { SessionRollbackDeps } from "./session-rollback.ts";
+import { isRecord } from "./corpus/validate.ts";
 import type { MemoryEntry, Surface, SubstrateEvent } from "./types.ts";
 
 export const GIT_TREE = "a".repeat(40);
@@ -106,7 +107,8 @@ export class FakeLedger {
 		const matched = indexed.filter(({ event }) => {
 			for (const [column, value] of Object.entries(query.match ?? {})) {
 				if (value === undefined || value === null) continue;
-				if ((event as unknown as Record<string, unknown>)[column] !== value) return false;
+				// `column` is a ledger column name, not necessarily a key of the event type.
+				if (Reflect.get(event, column) !== value) return false;
 			}
 			const ts = Date.parse(event.ts);
 			return ts >= since && ts <= until;
@@ -237,8 +239,16 @@ export type FetchLike = (input: string | URL | Request, init?: RequestInit) => P
  * a test reaches them to swap one port, such as the anchor check, for a slow or failing one.
  */
 export function rollbackDepsOf(substrate: Substrate): SessionRollbackDeps {
-	const seam = substrate as unknown as { sessionRollbackDeps(): SessionRollbackDeps };
-	return seam.sessionRollbackDeps();
+	// Element access is TypeScript's typed way into a private member.
+	return substrate["sessionRollbackDeps"]();
+}
+
+/**
+ * The fakes as `Substrate`'s stores. The seam asks for the two concrete classes, whose private fields no fake can have, so
+ * the double cast is unavoidable here; this is the one place the testkits make it.
+ */
+export function fakeStores(index: FakeIndex, ledger: FakeLedger): { index: IndexStore; greptime: GreptimeClient } {
+	return { index: index as unknown as IndexStore, greptime: ledger as unknown as GreptimeClient };
 }
 
 export interface World {
@@ -254,9 +264,8 @@ export function world(env: Record<string, string> = {}, options: { wrapPlane?: (
 	const index = new FakeIndex();
 	const plane = new HindsightFake();
 	const substrate = new Substrate(loadConfig(env), {
-		index: index as unknown as IndexStore,
+		...fakeStores(index, ledger),
 		steering: { history: null, liveSessions: null },
-		greptime: ledger as unknown as GreptimeClient,
 		hindsightFetch: options.wrapPlane === undefined ? plane.fetch : options.wrapPlane(plane.fetch),
 	});
 	return { substrate, ledger, index, plane };
@@ -314,7 +323,9 @@ export async function connectAs(substrate: Substrate, caller: McpCaller): Promis
 			const result = await client.callTool({ name, arguments: args });
 			const content = result.content as Array<{ type: string; text?: string }>;
 			const text = content[0]?.text ?? "";
-			return { isError: result.isError === true, text, json: JSON.parse(text) as Record<string, unknown> };
+			const json: unknown = JSON.parse(text);
+			if (!isRecord(json)) throw new Error(`${name} did not answer a JSON object: ${text}`);
+			return { isError: result.isError === true, text, json };
 		},
 	};
 }
