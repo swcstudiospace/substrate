@@ -11875,12 +11875,17 @@ export class Substrate {
 		return sent;
 	}
 
-	/**
-	 * Whether a task's words have restricted readers. Resolved as {@link memoryScopeGate} resolves `graph:<id>`: the canonical form,
-	 * looked up exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
-	 */
+	/** Whether a task's words have restricted readers, resolved as {@link restrictedScope} does for `graph:<id>`. */
 	private taskScopeGoverned(graphId: string): boolean {
-		const scope = canonicalMemoryScope(`graph:${graphId}`);
+		return this.restrictedScope(`graph:${graphId}`);
+	}
+
+	/**
+	 * Whether a scope has restricted readers. Resolved as {@link memoryScopeGate} resolves it: the canonical form, looked up
+	 * exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
+	 */
+	private restrictedScope(raw: string): boolean {
+		const scope = canonicalMemoryScope(raw);
 		return scope === null || isGovernedScope(this.memoryScopeState(), scope);
 	}
 
@@ -12271,9 +12276,20 @@ export class Substrate {
 				// that closes a huddle a guest spoke in keeps the summary it wrote itself, under its own name: no guest turn is
 				// copied in, and what it read of them came with the outside-operator notice (docs/guest-tenants.md).
 				if (isGuestSurface(surface)) return "skipped-guest";
-				const written = await this.writeMemory({ scope: `graph:${graphId}`, kind: "fact", text: redact(summary), subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, idempotency_key: `huddle:${graphId}:${huddleId}`, writer: surface }, surface);
-				if (written.outcome !== "accepted") return written.outcome;
-				return written.verified_persisted ? "kept" : "unverified";
+				const fact = { kind: "fact" as const, subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, writer: surface };
+				const keep = async (request: MemoryWriteRequest) => {
+					const written = await this.writeMemory(request, surface);
+					if (written.outcome !== "accepted") return written.outcome;
+					return written.verified_persisted ? "kept" : "unverified";
+				};
+				const kept = await keep({ ...fact, scope: `graph:${graphId}`, text: redact(summary), idempotency_key: `huddle:${graphId}:${huddleId}` });
+				// v1.20 HC-40: a graph row is gone from search once its graph is, so a later task needs a copy at the repository. Never where
+				// that would widen who reads it: a task with restricted readers, a guest's graph, or a repository unknown or not the closer's.
+				if (!this.config.huddleRecall || this.taskScopeGoverned(graphId) || guestGraphOwner(graphId) !== null) return kept;
+				const repo = await repoOf(graphId);
+				if (repo === "" || this.restrictedScope(`repo:${repo}`) || !authorizeRepo(this.config.repoScope, surface as Surface, repo).ok) return kept;
+				const durable = await keep({ ...fact, scope: `repo:${repo}`, repo, ttl: "permanent", text: redact(`Graph ${graphId}. ${summary}`), idempotency_key: `huddle-recall:${graphId}:${huddleId}` });
+				return kept === "kept" ? durable : kept;
 			},
 		};
 	}
