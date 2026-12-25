@@ -12,6 +12,7 @@ the conversation only. Off by default.
 | `SUBSTRATE_DELTA_INVITEES` | none | Emails, separated by commas, invited to every thread the service creates or first opens. See [seeing rooms](#seeing-rooms-in-your-delta-app) |
 | `SUBSTRATE_DELTA_OPERATORS` | none | Delta user ids, separated by commas. Set, `room_read` and `huddle_status` also return messages people type, and these users' are instructions. See [people in a room](#people-in-a-room) |
 | `SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT` | off | `on`: a listed operator that is the server's own Delta account is obeyed. Read [the trust boundary](#people-in-a-room) first |
+| `SUBSTRATE_HUDDLE_RECALL` | off | `on`: a closed huddle's summary is also [kept for later tasks](#recall-by-a-later-task) |
 | `SUBSTRATE_HUDDLE` | off | `on`: the four huddle tools work (they also need rooms on). Anything else: they answer `huddle-disabled` |
 
 ## What a room is
@@ -55,7 +56,7 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
 | --- | --- |
 | `huddle_open { graph_id, question, surfaces?, minutes?, turns? }` | Posts the question to the room and notices the others once. `surfaces`: every surface that may use the room, when omitted. `minutes`: 1 to 240 (30). `turns`: 1 to 40 (12) |
 | `huddle_say { graph_id, huddle_id, text }` | One turn, posted to the room; the other participants are noticed |
-| `huddle_close { graph_id, huddle_id, summary }` | Sends the summary and the room's thread id to each other participant's inbox, and keeps it as `graph:<id>` task memory |
+| `huddle_close { graph_id, huddle_id, summary }` | Sends the summary and the room's thread id to each other participant's inbox, and keeps it as `graph:<id>` task memory (and, with `SUBSTRATE_HUDDLE_RECALL=on`, [for later tasks](#recall-by-a-later-task)) |
 | `huddle_status { graph_id }` | The task's newest huddle, or null |
 
 - **States.** A huddle is a Graph Phase Continuum node ([ADR 0028](adr/0028-graph-phase-continuum.md)): `active`, then `held` at its deadline or turn
@@ -73,6 +74,14 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
   write's outcome). The surface that closed it may call `huddle_close` again to send the summary and write the memory once more, so a send that
   was missed or cut short can be made good; a participant may then receive it twice.
 - **One process.** The one-at-a-time order is kept inside the service process that writes the ledger; two processes on one ledger are not ordered.
+
+### Recall by a later task
+
+`graph:<id>` memory leaves search with its task. With `SUBSTRATE_HUDDLE_RECALL=on`, `huddle_close` also writes the summary as a permanent
+`repo:<repository>` fact (subject `huddle:<huddle_id>`), naming the graph, the huddle and the Delta thread, when Delta could say it. It stays
+`graph:<id>` only when the copy could be read by more people than the task: the task's scope is registered, the graph is a guest tenant's, its
+repository is unknown, or repository scoping does not grant it to the closer. A guest closer keeps nothing. A scope registered after the close
+does not withdraw a copy already written.
 
 ## Seeing rooms in your Delta app
 
