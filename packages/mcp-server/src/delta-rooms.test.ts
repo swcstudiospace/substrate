@@ -261,6 +261,23 @@ describe("people in a room", () => {
 		expect(invites(delta.calls)).toHaveLength(4);
 	});
 
+	test("an address Delta reports as already a member is not invited again", async () => {
+		const delta = fakeDelta();
+		const run: typeof delta.run = async (args, options) => {
+			const answered = await delta.run(args, options);
+			const results = [{ email: "a@example.com", status: "failed", reason: "already_member" }];
+			return args[1] === "invite" ? { ...answered, stdout: `${JSON.stringify({ operation: "invited", results })}\n` } : answered;
+		};
+		let now = 0;
+		const rooms = new DeltaRooms(run, "org_1", SURFACES, () => now, { invitees: ["a@example.com"] });
+		await rooms.open(GRAPH, "omp");
+		await Bun.sleep(0);
+		now += INVITE_RETRY_MS;
+		await rooms.open(GRAPH, "omp");
+		await Bun.sleep(0);
+		expect(invites(delta.calls)).toHaveLength(2);
+	});
+
 	test("a hung invitation holds no room call", async () => {
 		const delta = fakeDelta();
 		const run: typeof delta.run = (args, options) => (args[1] === "invite" ? new Promise(() => {}) : delta.run(args, options));
