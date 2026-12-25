@@ -411,11 +411,11 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 			const width = parsed.vectors[0]?.length ?? 0;
 			const pinned = expectedDim();
 			if (pinned !== null && width !== pinned) return { ok: false, reason: "dim-mismatch" };
+			if (refusalCount !== refusals) return { ok: false, reason: "model-mismatch" };
 			lastLatencyMs = sent.latencyMs;
 			successes += 1;
 			learnedDim ??= width;
 			vectors.push(...parsed.vectors);
-			if (refusalCount !== refusals) return { ok: false, reason: "model-mismatch" };
 		}
 		return { ok: true, vectors, model, dim: expectedDim() ?? vectors[0]?.length ?? 0 };
 	}

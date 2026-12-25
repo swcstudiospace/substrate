@@ -503,7 +503,7 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 		const rows = parseQueryRows(body);
 		if (rows === null) return { ok: false, reason: "bad-response" };
 		state.lastLatencyMs = latencyMs;
-		state.successes += 1;
+		// No success is recorded here: callers may still fail downstream validation (or abort mid-coverage). Each worker counts only once its own reading validates.
 		return { ok: true, rows, latencyMs };
 	} finally {
 		clearTimeout(timer);
@@ -520,6 +520,7 @@ function timeoutFor(state: DatabendState, timeoutMs: number | undefined): number
 async function queryWorker(state: DatabendState, sql: string, timeoutMs?: number, signal?: AbortSignal) {
 	const sent: Sent = await sendQuery(state, sql, timeoutFor(state, timeoutMs), signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
+	state.successes += 1;
 	return { ok: true as const, rows: sent.rows };
 }
 
@@ -535,6 +536,7 @@ async function probeWorker(state: DatabendState, timeoutMs?: number) {
 		if (first !== undefined) version = String(first);
 	}
 	state.lastVersion = version;
+	state.successes += 1;
 	return { ok: true as const, version, latencyMs: sent.latencyMs };
 }
 
@@ -552,6 +554,7 @@ async function searchWorker(state: DatabendState, text: string, limit?: number, 
 		contentHash: textOf(row.content_hash),
 		updatedAt: timestampOf(row.updated_at),
 	}));
+	state.successes += 1;
 	return { ok: true as const, hits };
 }
 
@@ -564,24 +567,30 @@ async function coverageWorker(state: DatabendState, signal?: AbortSignal) {
 		rows: countOf(row.rows),
 		newestIngestedAt: timestampOf(row.newest_ingested_at),
 	}));
+	// Counted into `state.successes` only when the whole coverage reading returns ok: an abort mid-way must not resurrect the row.
+	let validatedSuccesses = 1;
 	// Views fail soft one by one: a view that cannot be counted reads 0 rows and never
 	// fails the tables' reading. Views carry no ingested_at, so newest stays null.
 	const views: WarehouseTableCoverage[] = [];
 	for (const view of WH_VIEWS) {
 		if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
 		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), state.config.timeoutMs, signal);
+		if (viewSent.ok) validatedSuccesses += 1;
 		const viewRow = viewSent.ok ? viewSent.rows[0] : undefined;
 		views.push({ table: view, rows: viewRow === undefined ? 0 : countOf(viewRow.rows), newestIngestedAt: null });
 	}
 	// The stale-docs and provenance-gap counts fail soft like the views: unreadable reads 0 and never fails coverage.
 	if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
 	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs, signal);
+	if (staleSent.ok) validatedSuccesses += 1;
 	const staleRow = staleSent.ok ? staleSent.rows[0] : undefined;
 	const docsStale = staleRow === undefined ? 0 : countOf(staleRow.rows);
 	const provenanceSent: Sent = await sendQuery(state, buildDocsProvenanceGapSql(state.database), state.config.timeoutMs, signal);
+	if (provenanceSent.ok) validatedSuccesses += 1;
 	const provenanceRow = provenanceSent.ok ? provenanceSent.rows[0] : undefined;
 	const docsProvenanceMissing = provenanceRow === undefined ? 0 : countOf(provenanceRow.rows);
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
+	state.successes += validatedSuccesses;
 	return { ok: true as const, coverage: { database: state.database, tables, views, docsStale, docsProvenanceMissing, totalRows } };
 }
 

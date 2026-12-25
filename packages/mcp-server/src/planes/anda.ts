@@ -489,11 +489,6 @@ export function createAndaClient(
 				applyHealth("probe_failed");
 				return { ok: false, reason: "bad-response" };
 			}
-			// An error envelope on a 2xx is a semantic failure, not a genuine success: no counter moves.
-			if (Reflect.get(sent.body, "error") !== undefined && Reflect.get(sent.body, "error") !== null) {
-				applyHealth("probe_failed");
-				return { ok: false, reason: "bad-response" };
-			}
 			lastLatencyMs = sent.latencyMs;
 			successes += 1;
 			const namedVersion: unknown = Reflect.get(sent.body, "version");

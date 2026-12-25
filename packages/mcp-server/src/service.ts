@@ -17950,10 +17950,10 @@ export class Substrate {
 			const breaker = this.planes.gate(name).breaker?.snapshot();
 			const errorAt = breaker?.lastErrorAt ?? null;
 			const seen = this.gatedWatermark.get(name);
-			// With a watermark for this error, only a signature moved from its baseline counts. Without one (the observer missed the first error sample, or a later error overwrote `lastErrorAt` unseen) the row must still be recoverable: a non-null signature with a closed, failure-free breaker means a genuine success was recorded after the error (a stale pre-error signature cannot coexist with `failures === 0` unless the breaker itself reset on a success), so it counts instead of reading `down` forever.
+			// Only a signature moved from the watermark baseline counts as a post-error success. Without a watermark for this error the stale pre-error signature must never count: an unchanged signature with a reset breaker (`failures === 0` via an unrelated cached-path success) is not evidence the last observation succeeded, so the row reads down until a success moves the signature after a watermark is frozen.
 			const succeededSinceError =
 				signature !== null &&
-				(errorAt === null || (seen !== undefined && seen.errorAt === errorAt ? signature !== seen.baseline : breaker !== undefined && breaker.state === "closed" && breaker.failures === 0));
+				(errorAt === null || (seen !== undefined && seen.errorAt === errorAt && signature !== seen.baseline));
 			const failed = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0 || (errorAt !== null && !succeededSinceError));
 			const state = failed ? "down" : signature !== null ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };
