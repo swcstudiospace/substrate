@@ -90,37 +90,69 @@ describe("sessionIdFromFileName", () => {
 });
 
 describe("discoverLiveSessions", () => {
+	/** A real session file under a fake home: header line naming the id, as omp writes it. */
+	function makeSessionFile(root: string, id: string): LiveSession {
+		const source = join(root, "home", ".omp", "agent", "sessions", "-repo", `2026-12-25T00-00-00-000Z_${id}.jsonl`);
+		mkdirSync(join(source, ".."), { recursive: true });
+		writeFileSync(source, `${JSON.stringify({ type: "session", id })}\n`);
+		return { session_id: id, principal: "omp", surface: "omp", source };
+	}
+
 	test("finds sessions named on a live process cmdline", () => {
 		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const session = makeSessionFile(root, SESSION_A.session_id);
 		const pidDir = join(root, "4242");
 		mkdirSync(pidDir, { recursive: true });
-		writeFileSync(join(pidDir, "cmdline"), `omp\0--resume=${SESSION_A.source}\0`);
+		writeFileSync(join(pidDir, "cmdline"), `omp\0--resume=${session.source}\0`);
 		mkdirSync(join(pidDir, "fd"));
 		const found = discoverLiveSessions(root);
-		expect(found).toEqual([SESSION_A]);
+		expect(found).toEqual([session]);
 	});
 
 	test("finds a deleted-but-open session file via fd scan", () => {
 		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const session = makeSessionFile(root, SESSION_A.session_id);
 		const ompDir = join(root, "4245");
 		mkdirSync(join(ompDir, "fd"), { recursive: true });
 		writeFileSync(join(ompDir, "cmdline"), "omp\0--yolo\0");
-		symlinkSync(`${SESSION_A.source} (deleted)`, join(ompDir, "fd", "3"));
-		expect(discoverLiveSessions(root)).toEqual([SESSION_A]);
+		symlinkSync(`${session.source} (deleted)`, join(ompDir, "fd", "3"));
+		expect(discoverLiveSessions(root)).toEqual([session]);
 	});
 
 	test("ignores non-omp holders and finds omp sessions only via fd scan", () => {
 		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const session = makeSessionFile(root, SESSION_A.session_id);
 		const tailDir = join(root, "4243");
 		mkdirSync(join(tailDir, "fd"), { recursive: true });
-		writeFileSync(join(tailDir, "cmdline"), `tail\0-f\0${SESSION_A.source}\0`);
-		symlinkSync(SESSION_A.source, join(tailDir, "fd", "3"));
+		writeFileSync(join(tailDir, "cmdline"), `tail\0-f\0${session.source}\0`);
+		symlinkSync(session.source, join(tailDir, "fd", "3"));
 		expect(discoverLiveSessions(root)).toEqual([]);
 		const ompDir = join(root, "4244");
 		mkdirSync(join(ompDir, "fd"), { recursive: true });
 		writeFileSync(join(ompDir, "cmdline"), "omp\0--yolo\0");
-		symlinkSync(SESSION_A.source, join(ompDir, "fd", "3"));
-		expect(discoverLiveSessions(root)).toEqual([SESSION_A]);
+		symlinkSync(session.source, join(ompDir, "fd", "3"));
+		expect(discoverLiveSessions(root)).toEqual([session]);
+	});
+
+	test("ignores a cmdline-named session file that does not exist", () => {
+		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const pidDir = join(root, "4242");
+		mkdirSync(pidDir, { recursive: true });
+		// SESSION_A.source is a plausible path shape that was never created.
+		writeFileSync(join(pidDir, "cmdline"), `omp\0--resume=${SESSION_A.source}\0`);
+		mkdirSync(join(pidDir, "fd"));
+		expect(discoverLiveSessions(root)).toEqual([]);
+	});
+
+	test("ignores a session file whose header names a different id", () => {
+		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const session = makeSessionFile(root, SESSION_A.session_id);
+		writeFileSync(session.source, `${JSON.stringify({ type: "session", id: "01cccccc-3333-7000-8000-000000000003" })}\n`);
+		const pidDir = join(root, "4242");
+		mkdirSync(pidDir, { recursive: true });
+		writeFileSync(join(pidDir, "cmdline"), `omp\0--resume=${session.source}\0`);
+		mkdirSync(join(pidDir, "fd"));
+		expect(discoverLiveSessions(root)).toEqual([]);
 	});
 });
 
@@ -262,6 +294,49 @@ describe("PresenceMirror", () => {
 		const recovered = await mirror.cycle([SESSION_A]);
 		expect(recovered.resynced).toBe(true);
 		expect(fakes.events.filter((e) => e.subject === "continuum.presence.mirror.fallback")).toHaveLength(ackedCount);
+	});
+
+	test("a failed FALLBACK retry does not freeze the mirror: resync still registers while events are down", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		fakes.setFailRegister(true);
+		fakes.setFailEvents(true);
+		const down = await mirror.cycle([SESSION_A]);
+		expect(down.mirrorOk).toBe(false);
+		// SpacetimeDB recovers; the event plane is still down, so the
+		// pending FALLBACK retry fails again — but the cycle must still
+		// attempt the resync instead of aborting at the retry.
+		fakes.setFailRegister(false);
+		fakes.spacetimeCalls.length = 0;
+		const retry = await mirror.cycle([SESSION_A]);
+		expect(retry.mirrorOk).toBe(false);
+		expect(fakes.spacetimeCalls).toContain(`register:${SESSION_A.session_id}`);
+	});
+
+	test("startup reconcile closes open rows whose ids collide with Object prototype names", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		fakes.seedRows([{ session_id: "constructor", state: "open" }]);
+		const mirror = makeMirror(dir, fakes);
+		const report = await mirror.cycle([]);
+		expect(fakes.spacetimeCalls).toContain("close:constructor");
+		expect(report.closed).toBe(1);
+	});
+
+	test("startup reconcile runs on every process start, not only the first ever", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const first = makeMirror(dir, fakes);
+		await first.cycle([]);
+		// A row the persisted `known` has never seen (its creating cycle
+		// died before saveState) must still be reconciled by a restarted
+		// mirror on its first cycle.
+		fakes.seedRows([{ session_id: "01bbbbbb-2222-7000-8000-000000000002", state: "open" }]);
+		const restarted = makeMirror(dir, fakes);
+		const report = await restarted.cycle([]);
+		expect(fakes.spacetimeCalls).toContain("close:01bbbbbb-2222-7000-8000-000000000002");
+		expect(report.closed).toBe(1);
 	});
 
 	test("resync retries reuse the episode dedupe key when the state save fails", async () => {

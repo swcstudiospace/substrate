@@ -3,6 +3,21 @@ import { createServer, type Server, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import { MAX_INBOUND_BYTES, endpointFromUrl, publishJetStream } from "./spacetime-presence-events.ts";
 
+/** net.Server has no closeAllConnections in these types: track accepted sockets and destroy them so close() finishes. */
+function trackConnections(server: Server): Set<Socket> {
+	const sockets = new Set<Socket>();
+	server.on("connection", (sock: Socket) => {
+		sockets.add(sock);
+		sock.on("close", () => sockets.delete(sock));
+	});
+	return sockets;
+}
+
+async function closeServer(server: Server, sockets: Set<Socket>): Promise<void> {
+	for (const sock of sockets) sock.destroy();
+	await new Promise<void>((r) => server.close(() => r()));
+}
+
 describe("endpointFromUrl", () => {
 	test("token-only URL maps to auth_token", () => {
 		const endpoint = endpointFromUrl("nats://tok123@127.0.0.1:4422");
@@ -22,14 +37,20 @@ describe("endpointFromUrl", () => {
 				sock.on("error", () => undefined);
 				sock.write(bytes);
 			});
+			const sockets = trackConnections(server);
 			await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 			const port = (server.address() as AddressInfo).port;
 			const ack = await publishJetStream({ host: "127.0.0.1", port }, "s", "{}");
 			expect(ack).toBeNull();
-			server.closeAllConnections?.();
-			await new Promise<void>((r) => server.close(() => r()));
+			await closeServer(server, sockets);
 		}
 	});
+	test("rejects plaintext endpoints off this host (the credential rides CONNECT on INFO)", () => {
+		expect(endpointFromUrl("nats://tok123@nats.example.com:4222")).toBeNull();
+		expect(endpointFromUrl("nats://alice:secret@192.0.2.10")).toBeNull();
+		expect(endpointFromUrl("nats://tok123@localhost:4422")).toEqual({ host: "localhost", port: 4422, token: "tok123" });
+	});
+
 	test("rejects non-nats schemes and bad ports", () => {
 		expect(endpointFromUrl("http://127.0.0.1:4422")).toBeNull();
 		expect(endpointFromUrl("nats://127.0.0.1:99999")).toBeNull();
@@ -74,6 +95,7 @@ describe("publishJetStream happy path", () => {
 				}
 			});
 		});
+		const sockets = trackConnections(server);
 		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 		const port = (server.address() as AddressInfo).port;
 		try {
@@ -91,8 +113,7 @@ describe("publishJetStream happy path", () => {
 			expect(JSON.parse(pubPayload)).toEqual({ hello: "world" });
 			expect(inbox.startsWith("_INBOX.presence.")).toBe(true);
 		} finally {
-			server.closeAllConnections?.();
-			await new Promise<void>((r) => server.close(() => r()));
+			await closeServer(server, sockets);
 		}
 	});
 	test("CONNECT frames user/pass credentials", async () => {
@@ -120,6 +141,7 @@ describe("publishJetStream happy path", () => {
 				}
 			});
 		});
+		const sockets = trackConnections(server);
 		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 		const port = (server.address() as AddressInfo).port;
 		try {
@@ -129,8 +151,7 @@ describe("publishJetStream happy path", () => {
 			expect(connect.user).toBe("alice");
 			expect(connect.pass).toBe("secret");
 		} finally {
-			server.closeAllConnections?.();
-			await new Promise<void>((r) => server.close(() => r()));
+			await closeServer(server, sockets);
 		}
 	});
 });

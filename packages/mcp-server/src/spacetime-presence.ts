@@ -36,11 +36,18 @@
  * file name (`<ISO timestamp>_<id>.jsonl`); the file's own
  * `{"type":"session","id":…}` line carries the same id.
  *
+ * Discovery is a trust boundary (the daemon registers what it finds
+ * in the mirror and emits events for it), so a candidate path is
+ * accepted only when the file exists, is owned by the referencing
+ * process's uid, and its header line names the same session id; the
+ * number of discovered sessions is capped. A path that fails any
+ * check is ignored (fail closed).
+ *
  * This module is pure apart from the injected ports and the file
  * record; the daemon entry (`spacetime-presence-run.ts`) wires the
  * real CLI/NATS ports.
  */
-import { chmodSync, existsSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 export interface LiveSession {
@@ -112,14 +119,53 @@ function isOmpProcess(args: string[], exe: string | null): boolean {
 	return false;
 }
 
+/** Discovery cap: bounds what one cycle can register/emit, however many candidate paths /proc carries. */
+export const MAX_DISCOVERED_SESSIONS = 512;
+
+/** First line of a session file must be its `{"type":"session","id":…}` header naming the same id. */
+function sessionFileHeaderMatches(path: string, session_id: string): boolean {
+	let fd: number;
+	try {
+		fd = openSync(path, "r");
+	} catch {
+		return false;
+	}
+	try {
+		const buffer = Buffer.alloc(4096);
+		const read = readSync(fd, buffer, 0, buffer.length, 0);
+		const firstLine = buffer.toString("utf8", 0, read).split("\n")[0];
+		if (!firstLine) return false;
+		const parsed: unknown = JSON.parse(firstLine);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+		const header = parsed as Record<string, unknown>;
+		return header.type === "session" && header.id === session_id;
+	} catch {
+		return false;
+	} finally {
+		closeSync(fd);
+	}
+}
+
 export function discoverLiveSessions(procRoot = "/proc"): LiveSession[] {
 	const byId = new Map<string, LiveSession>();
-	const consider = (rawPath: string) => {
+	const consider = (rawPath: string, ownerUid: number | null) => {
 		// An fd symlink to a deleted-but-open file reads back "<path> (deleted)".
 		const path = rawPath.endsWith(" (deleted)") ? rawPath.slice(0, -" (deleted)".length) : rawPath;
 		if (!path.includes("/.omp/agent/") || !path.includes("/sessions/") || !path.endsWith(".jsonl")) return;
 		const session_id = sessionIdFromFileName(path);
-		if (!session_id || byId.has(session_id)) return;
+		if (!session_id || byId.has(session_id) || byId.size >= MAX_DISCOVERED_SESSIONS) return;
+		// Trust checks (see the module doc): the file must exist, belong
+		// to the referencing process's uid, and carry the header line
+		// naming this id. A cmdline string alone proves nothing.
+		let stat: ReturnType<typeof statSync>;
+		try {
+			stat = statSync(path);
+		} catch {
+			return;
+		}
+		if (!stat.isFile()) return;
+		if (ownerUid === null || stat.uid !== ownerUid) return;
+		if (!sessionFileHeaderMatches(path, session_id)) return;
 		byId.set(session_id, { session_id, principal: "omp", surface: "omp", source: path });
 	};
 	let pids: string[];
@@ -143,15 +189,21 @@ export function discoverLiveSessions(procRoot = "/proc"): LiveSession[] {
 			// No exe link (fake proc roots, other user); fall back to cmdline only.
 		}
 		if (!isOmpProcess(args, exe)) continue;
+		let ownerUid: number | null = null;
+		try {
+			ownerUid = statSync(join(procRoot, pid)).uid;
+		} catch {
+			// Cannot establish the process owner: its references stay unverified.
+		}
 		for (const arg of args) {
-			if (arg.startsWith("--resume=")) consider(arg.slice("--resume=".length));
-			else if (arg.endsWith(".jsonl")) consider(arg);
+			if (arg.startsWith("--resume=")) consider(arg.slice("--resume=".length), ownerUid);
+			else if (arg.endsWith(".jsonl")) consider(arg, ownerUid);
 		}
 		try {
 			const fdDir = join(procRoot, pid, "fd");
 			for (const fd of readdirSync(fdDir)) {
 				try {
-					consider(readlinkSync(join(fdDir, fd)));
+					consider(readlinkSync(join(fdDir, fd)), ownerUid);
 				} catch {
 					// Not a symlink we can read (socket/pipe/other user); skip.
 				}
@@ -234,7 +286,13 @@ interface MirrorState {
 	episodeStartedAt: string | null;
 	/** True once the FALLBACK event for the current episode was PUBACKed. */
 	fallbackEmitted?: boolean;
-	/** True once open DB rows unknown to `known` have been reconciled at startup. */
+	/**
+	 * Legacy state-file field, still written but no longer the gate:
+	 * the startup reconcile runs on every process start (see
+	 * `startupReconciled`), because a row created in a cycle that died
+	 * before `saveState` has no `known` entry after its session ends,
+	 * and only a per-startup reconcile ever closes it.
+	 */
 	bootstrapped?: boolean;
 }
 
@@ -250,6 +308,8 @@ const MIRROR_STATE_FILE = "_mirror.json";
 
 export class PresenceMirror {
 	private state: MirrorState;
+	/** True once THIS process has run the startup unknown-row reconcile (or a resync, which supersedes it). */
+	private startupReconciled = false;
 
 	constructor(
 		private readonly stateDir: string,
@@ -261,12 +321,19 @@ export class PresenceMirror {
 
 	private loadState(): MirrorState {
 		try {
-			const parsed = JSON.parse(readFileSync(join(this.stateDir, MIRROR_STATE_FILE), "utf8")) as MirrorState;
-			if (parsed && typeof parsed === "object" && parsed.known) return parsed;
+			const parsed: unknown = JSON.parse(readFileSync(join(this.stateDir, MIRROR_STATE_FILE), "utf8"));
+			if (parsed !== null && typeof parsed === "object" && (parsed as MirrorState).known) {
+				const state = parsed as MirrorState;
+				// `known` is keyed by session ids that can come from DB rows:
+				// a plain object would read inherited names ("toString",
+				// "constructor", "__proto__") as existing entries. Rebuild
+				// it null-prototype so every key is a real entry.
+				return { ...state, known: Object.assign(Object.create(null) as MirrorState["known"], state.known) };
+			}
 		} catch {
 			// First run: empty state.
 		}
-		return { known: {}, outage: false, episodeStartedAt: null, bootstrapped: false };
+		return { known: Object.create(null) as MirrorState["known"], outage: false, episodeStartedAt: null, bootstrapped: false };
 	}
 
 	private saveState(): void {
@@ -390,8 +457,18 @@ export class PresenceMirror {
 				// reaches the catch, so retrying only there would lose it).
 				if (!this.state.episodeStartedAt) this.state.episodeStartedAt = nowIso;
 				fallbackAttempted = true;
-				await this.emitFallbackPending("mirror outage");
-				this.saveState();
+				try {
+					await this.emitFallbackPending("mirror outage");
+					this.saveState();
+				} catch (cause) {
+					// The event plane is still down (null PUBACK), but the
+					// mirror may be reachable: aborting here would freeze
+					// register heartbeats and closes for the whole outage.
+					// Log and still attempt the resync below; the episode
+					// stays open and `fallbackEmitted` stays false, so a
+					// later cycle retries the emit under the same key.
+					this.ports.log(`fallback emit retry failed (continuing to resync): ${cause instanceof Error ? cause.message : String(cause)}`);
+				}
 			}
 			if (this.state.outage) {
 				// Resync: register every live session, close every open mirror
@@ -436,6 +513,7 @@ export class PresenceMirror {
 				this.state.episodeStartedAt = null;
 				this.state.fallbackEmitted = false;
 				this.state.bootstrapped = true;
+				this.startupReconciled = true;
 				try {
 					this.saveState();
 				} catch (saveCause) {
@@ -463,7 +541,7 @@ export class PresenceMirror {
 			// are neither live nor known — the absent loop below only iterates
 			// `known`, so probe/stale rows would otherwise stay open forever.
 			// Known-but-absent sessions keep their miss-count grace below.
-			if (!this.state.bootstrapped) {
+			if (!this.startupReconciled) {
 				const rows = await this.ports.spacetime.listSessions();
 				for (const row of rows) {
 					if (row.state === "open" && !liveIds.has(row.session_id) && !this.state.known[row.session_id]) {
@@ -477,12 +555,14 @@ export class PresenceMirror {
 					}
 				}
 				this.state.bootstrapped = true;
+				this.startupReconciled = true;
 			}
 			// `open=false` absent entries are zombies of a close whose CLOSE
 			// was acked and persisted by markCloseEmitted before the DB close
-			// ran. A crash there leaves outage=false/bootstrapped=true, so
-			// neither resync nor bootstrap revisits the row: reconcile it
-			// against the DB here instead of assuming the close completed.
+			// ran. A crash there leaves outage=false, so the resync branch
+			// never revisits the row and the startup reconcile has already
+			// run this process: reconcile it against the DB here instead
+			// of assuming the close completed.
 			const zombieIds = Object.entries(this.state.known)
 				.filter(([id, entry]) => !entry.open && !liveIds.has(id))
 				.map(([id]) => id);

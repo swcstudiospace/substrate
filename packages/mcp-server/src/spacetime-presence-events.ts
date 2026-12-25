@@ -41,12 +41,23 @@ const ACK_TIMEOUT_MS = 3_000;
 /** Hard cap on buffered inbound bytes / advertised MSG payload (PUBACKs are tiny). */
 export const MAX_INBOUND_BYTES = 1024 * 1024;
 
+/** Hosts a plaintext endpoint may target: the credential is sent in CONNECT on INFO, before any server authentication. */
+function isLoopbackHost(host: string): boolean {
+	return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
 export function endpointFromUrl(raw: string): NatsEndpoint | null {
 	try {
 		const url = new URL(raw);
 		const isTls = url.protocol === "tls:" || url.protocol === "nats+tls:";
 		if (url.protocol !== "nats:" && !isTls) return null;
 		if (!url.hostname) return null;
+		// The NATS handshake sends the credential in CONNECT as soon as
+		// INFO arrives, with no server authentication first; over TLS
+		// the server is authenticated by the handshake, but a plaintext
+		// endpoint must stay on this host, where the estate broker
+		// listens — credentials never cross a network in plaintext.
+		if (!isTls && !isLoopbackHost(url.hostname)) return null;
 		const port = url.port ? Number(url.port) : 4222;
 		if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
 		const endpoint: NatsEndpoint = { host: url.hostname, port, ...(isTls ? { tls: true } : {}) };
@@ -157,7 +168,9 @@ export function publishJetStream(
 					if (sid !== inbox) continue;
 					clearTimeout(overallTimer);
 					try {
-						const ack = JSON.parse(body) as { stream?: string; seq?: number };
+						const parsed: unknown = JSON.parse(body);
+						const ack: Record<string, unknown> =
+							typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
 						done(typeof ack.stream === "string" && typeof ack.seq === "number" ? { stream: ack.stream, seq: ack.seq } : null);
 					} catch {
 						done(null);
