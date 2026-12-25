@@ -21,10 +21,16 @@ Type=simple
 # or the repo.
 EnvironmentFile=-/etc/substrate/chain-bridge.env
 WorkingDirectory=/opt/agent-substrate/current
-# Machine-specific: `command -v bun`. The binary on this host is under
-# /root/.local, which is why the unit still runs as root (no User=) and why
-# ProtectHome=false stays. The code itself is the release at WorkingDirectory.
-ExecStart=/root/.local/share/reflex/bun/bin/bun packages/mcp-server/src/chain-bridge-run.ts
+# Dedicated unprivileged user: compromise of the bridge must not yield
+# uid 0 or root's secrets. Before enabling, the operator creates the
+# chain-bridge system user/group, installs bun at /opt/bun/bin/bun
+# (readable by that user), and grants journal access via the
+# systemd-journal group below. systemd reads EnvironmentFile before
+# dropping privileges, so the 0600 plane credential still loads.
+User=chain-bridge
+Group=chain-bridge
+SupplementaryGroups=systemd-journal
+ExecStart=/opt/bun/bin/bun packages/mcp-server/src/chain-bridge-run.ts
 Restart=always
 RestartSec=10
 
@@ -43,7 +49,7 @@ MemoryMax=512M
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ProtectHome=false
+ProtectHome=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

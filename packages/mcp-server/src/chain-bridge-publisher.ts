@@ -86,30 +86,37 @@ export function substrateNatsUrlFromEnvText(text: string): string | null {
 
 let cachedEndpoint: NatsEndpoint | null | undefined;
 
+/** Test seam: forget the cached endpoint so a test can resolve afresh. */
+export function resetCachedEndpoint(): void {
+	cachedEndpoint = undefined;
+}
+
 /**
  * Resolves the plane endpoint once per process. The env file is read
  * in-process via `sudo -n cat` (the file is root-owned 0600); its
- * contents are parsed in memory and never written anywhere.
+ * contents are parsed in memory and never written anywhere. Only a
+ * successful resolution is cached: a failed read or parse returns
+ * null without caching, so the next publish retries resolution
+ * instead of serving a permanently disabled publisher.
  */
 export async function resolveEndpoint(env: Record<string, string | undefined> = process.env): Promise<NatsEndpoint | null> {
 	if (cachedEndpoint !== undefined) return cachedEndpoint;
 	const direct = env.CHAIN_BRIDGE_NATS_URL ?? env.SUBSTRATE_NATS_URL;
 	if (direct) {
-		cachedEndpoint = endpointFromUrl(direct);
-		return cachedEndpoint;
+		const endpoint = endpointFromUrl(direct);
+		if (endpoint !== null) cachedEndpoint = endpoint;
+		return endpoint;
 	}
 	const text = await new Promise<string | null>((resolve) => {
 		execFile("sudo", ["-n", "cat", "/etc/substrate/substrate.env"], { timeout: 5_000, maxBuffer: MAX_BUFFER_BYTES }, (error, stdout) => {
 			resolve(error ? null : stdout);
 		});
 	});
-	if (text === null) {
-		cachedEndpoint = null;
-		return null;
-	}
+	if (text === null) return null;
 	const url = substrateNatsUrlFromEnvText(text);
-	cachedEndpoint = url ? endpointFromUrl(url) : null;
-	return cachedEndpoint;
+	const endpoint = url ? endpointFromUrl(url) : null;
+	if (endpoint !== null) cachedEndpoint = endpoint;
+	return endpoint;
 }
 
 export interface PubAck {
@@ -159,10 +166,13 @@ export function publishJetStream(subject: string, payload: string, dedupeKey: st
 				const end = buffer.indexOf("\r\n");
 				if (end < 0) return;
 				const line = buffer.subarray(0, end).toString("utf8");
-				if (line.startsWith("MSG ")) {
+				if (line.startsWith("MSG ") || line.startsWith("HMSG ")) {
 					const parts = line.split(" ");
 					const size = Number(parts[parts.length - 1]);
-					if ((parts.length !== 4 && parts.length !== 5) || !Number.isInteger(size) || size < 0) {
+					// MSG: subject sid [reply-to] bytes. HMSG adds a header
+					// byte count before the total; the size is last either way.
+					const framingOk = line.startsWith("HMSG") ? parts.length === 5 || parts.length === 6 : parts.length === 4 || parts.length === 5;
+					if (!framingOk || !Number.isInteger(size) || size < 0) {
 						done(null);
 						return;
 					}

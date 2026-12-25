@@ -116,17 +116,50 @@ function saveState(): void {
 // --- devnet anchor tailer --------------------------------------------------
 
 const seenAnchorSignatures = new Set<string>();
+const inFlightAnchors = new Map<string, Promise<boolean>>();
+let anchorChain: Promise<void> = Promise.resolve();
+// The earliest signature whose publish failed. Later anchors are held
+// behind it so the persisted cursor can never advance past a lost
+// anchor; the periodic rescan retries it before anything after it.
+let firstFailedAnchorSignature: string | null = null;
 
-async function emitAnchor(event: AnchorEvent): Promise<void> {
-	if (seenAnchorSignatures.has(event.signature)) return;
-	const ok = await publish(SUBJECT_DEVNET_ANCHOR, buildAnchorPayload(event, Date.now()), anchorDedupeKey(event.signature));
-	if (ok) {
+/**
+ * Publishes one anchor through a process-wide serial chain, so the
+ * follow tailer and journal scans can never publish concurrently,
+ * double-publish a signature, or complete out of journal order.
+ * Concurrent calls for the same signature share one in-flight
+ * promise. Resolves true only when the anchor is published (or a
+ * previous publish of it already succeeded).
+ */
+function emitAnchor(event: AnchorEvent): Promise<boolean> {
+	if (seenAnchorSignatures.has(event.signature)) return Promise.resolve(true);
+	const inFlight = inFlightAnchors.get(event.signature);
+	if (inFlight) return inFlight;
+	const task = anchorChain.then(async (): Promise<boolean> => {
+		if (seenAnchorSignatures.has(event.signature)) return true;
+		if (firstFailedAnchorSignature !== null && firstFailedAnchorSignature !== event.signature) return false;
+		const ok = await publish(SUBJECT_DEVNET_ANCHOR, buildAnchorPayload(event, Date.now()), anchorDedupeKey(event.signature));
+		if (!ok) {
+			if (firstFailedAnchorSignature === null) firstFailedAnchorSignature = event.signature;
+			return false;
+		}
+		if (firstFailedAnchorSignature === event.signature) firstFailedAnchorSignature = null;
 		seenAnchorSignatures.add(event.signature);
 		state.lastAnchorSignature = event.signature;
 		state.lastAnchorHour = event.hour;
 		state.anchorsEmitted++;
 		saveState();
-	}
+		return true;
+	});
+	anchorChain = task.then(
+		() => undefined,
+		() => undefined,
+	);
+	inFlightAnchors.set(event.signature, task);
+	void task.then(() => {
+		if (inFlightAnchors.get(event.signature) === task) inFlightAnchors.delete(event.signature);
+	});
+	return task;
 }
 
 function journalctlText(args: string[]): Promise<string> {
@@ -146,7 +179,14 @@ async function scanJournal(since: string): Promise<void> {
 		const event = parseAnchorLine(line);
 		if (event) events.push(event);
 	}
-	for (const event of eventsAfterCursor(events, state.lastAnchorSignature)) await emitAnchor(event);
+	// Stop at the first failed publish: continuing would let a later
+	// success advance the cursor past the failed signature, and the
+	// next rescan's eventsAfterCursor would then exclude it forever.
+	// The failed anchor stays ahead of the cursor and is retried by
+	// the next periodic rescan.
+	for (const event of eventsAfterCursor(events, state.lastAnchorSignature)) {
+		if (!(await emitAnchor(event))) break;
+	}
 }
 
 function todayUtcStart(): string {
@@ -173,11 +213,23 @@ function startJournalFollow(): void {
 			if (event) void emitAnchor(event);
 		}
 	});
-	child.on("exit", () => {
+	// Drain stderr so a chatty journalctl cannot stall on a full pipe.
+	child.stderr?.resume();
+	let restarted = false;
+	const restart = (): void => {
+		if (restarted) return;
+		restarted = true;
 		log("journal follow exited; restarting in 10s (periodic rescan covers the gap)");
-		followProcess = null;
+		if (followProcess === child) followProcess = null;
 		setTimeout(startJournalFollow, 10_000).unref();
+	};
+	// A spawn failure (e.g. journalctl missing) surfaces as `error`,
+	// not `exit`; without a listener it would crash the bridge.
+	child.on("error", (error: Error) => {
+		log(`journal follow failed to start: ${error.message}`);
+		restart();
 	});
+	child.on("exit", restart);
 }
 
 // --- SOON tailer + health ----------------------------------------------------
@@ -204,11 +256,34 @@ async function fetchSlot(): Promise<number | null> {
 	}
 }
 
+interface PendingHealth {
+	state: "up" | "down";
+	reason: string | null;
+	dedupeKey: string;
+}
+
+// Transitions the tracker has already consumed but the plane has not
+// yet acked. Retried (in order, with the original dedupe key) on
+// every poll until the publish succeeds, so a failed PUBACK cannot
+// permanently lose a down or up episode.
+const pendingHealth: PendingHealth[] = [];
+
+async function flushHealth(): Promise<void> {
+	while (pendingHealth.length > 0) {
+		const pending = pendingHealth[0] as PendingHealth;
+		const ok = await publish(SUBJECT_HEALTH, buildHealthPayload(pending.state, pending.reason, Date.now()), pending.dedupeKey);
+		if (!ok) return;
+		pendingHealth.shift();
+	}
+}
+
 async function emitHealth(state_: "up" | "down", reason: string | null): Promise<void> {
-	await publish(SUBJECT_HEALTH, buildHealthPayload(state_, reason, Date.now()), `chain-health:${state_}:${Date.now()}`);
+	pendingHealth.push({ state: state_, reason, dedupeKey: `chain-health:${state_}:${Date.now()}` });
+	await flushHealth();
 }
 
 async function pollSoon(): Promise<void> {
+	await flushHealth();
 	const now = Date.now();
 	const slot = await fetchSlot();
 	if (slot === null) {
