@@ -70,6 +70,7 @@ import {
 	unmappedBearer,
 	type SubstrateConfig,
 } from "./config.ts";
+import { fabricViewCache, resolveFabricAuth } from "./fabric-auth.ts";
 import { Admission, admitBatch, budgetBody, budgetRefusal, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSlots, routeClass, type AdmissionVerdict } from "./admission.ts";
 import type { SteeringAcknowledgeReply } from "./planning/steering-delivery.ts";
 import { LeaseExpirySweeper, loadLeaseReapSettings } from "./lease-sweeper.ts";
@@ -956,7 +957,48 @@ export function createHttpServer(
 			return;
 		}
 		const authorization = effectiveAuthorization(config.superset, req.method, url.pathname, req.headers.authorization);
-		const surface: Surface | null = surfaceForToken(config, authorization);
+		const legacySurface: Surface | null = surfaceForToken(config, authorization);
+		const legacyOperator = isOperator(config, authorization);
+		// The Identity Fabric branch (fabric-auth.ts, W2-DESIGN §8): a second
+		// credential system resolved beside the legacy one, per-surface by
+		// SUBSTRATE_FABRIC_MODE_<SURFACE>. With every mode off — the shipped
+		// state — this returns the legacy outcome untouched, and no fabric
+		// state is consulted at all.
+		const fabric = resolveFabricAuth({
+			config: config.fabric,
+			authorization,
+			legacySurface,
+			legacyIsOperator: legacyOperator,
+			view: fabricViewCache(config.fabric)?.current() ?? null,
+			nowUnix: Math.floor(Date.now() / 1000),
+		});
+		if (fabric.audit) {
+			// The fabric paper trail (§8.4): ids and reason codes only — the
+			// audit chain digests args and stores key names, never values,
+			// and the credential itself is not an arg. A failed append is
+			// logged by the chain's own accounting and never blocks auth:
+			// the tool-call gate below keeps its own fail-closed list.
+			await observability.audit
+				.append({
+					surface: fabric.audit.surface ?? legacySurface ?? "unknown",
+					tool: "fabric_present",
+					decision: fabric.audit.decision,
+					mode: "fail-open",
+					reason: fabric.audit.reason,
+					actor: fabric.audit.principalId,
+					args: {
+						principal_id: fabric.audit.principalId,
+						credential_id: fabric.audit.credentialId,
+						fabric_mode: fabric.audit.mode,
+					},
+				})
+				.catch(() => undefined);
+		}
+		if (fabric.refuse) {
+			sendJson(res, 401, { error: fabric.refuse.reason });
+			return;
+		}
+		const surface: Surface | null = fabric.surface;
 		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route. It passes the public
 		// edge on purpose: the twin is another host and Superset can sign in only from the URL. A holder of that secret can publish a
 		// numbers-only alert event and nothing more; docs/runbooks/cloud-accounts.md says where to narrow who can reach the route.
@@ -967,7 +1009,8 @@ export function createHttpServer(
 		// from this and never from an argument.
 		const caller: McpCaller = {
 			surface,
-			isOperator: isOperator(config, authorization),
+			isOperator: fabric.isOperator,
+			...(fabric.attribution ? { fabric: fabric.attribution } : {}),
 			// Only while the bridge is on. A bare local run keeps the MCP defaults.
 			...(anonymousBridge(config) ? { tokenedSurfaces: tokenedSurfaces(config) } : {}),
 		};

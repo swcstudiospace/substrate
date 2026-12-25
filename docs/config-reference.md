@@ -12,6 +12,9 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | --- | --- | --- | --- | --- | --- | --- |
 | `SUBSTRATE_ALLOW_ANONYMOUS` | toggle | none | 1 \| true \| yes \| 0 \| false \| no (case-insensitive; anything else is unset) | untokened callers are accepted only while no surface token is configured; 1 keeps them alongside tokens, 0 requires a bearer. See `docs/observability.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_OPERATOR_TOKENS` | secret-ref | none | comma separated tokens | no operator authority; each must also be a surface token. See `docs/memory-governance.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_FABRIC_ROOT_FINGERPRINT` | string | none | 64 hex characters (the SHA-256 fingerprint of the fabric root public key) | no fabric mode may engage; engaging one without the pin refuses the boot (fail closed). See `docs/identity-fabric.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_FABRIC_URL` | string | http://127.0.0.1:7460 | a URL (the fabricd base) | the loopback default: fabricd on this host. See `docs/identity-fabric.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_FABRIC_OPERATOR_OPS` | string | none | comma separated operation names | no fabric caller is an operator, whatever its credential grants. See `docs/identity-fabric.md` | mcp-server/config.ts, mcp-server/fabric-auth.ts | yes |
 | `SUBSTRATE_MEMORY_REVIEW_TOKENS` | secret-ref | none | comma or space separated, 16+ characters | global memories, human-confirmed trust and quarantine release stay closed. See `docs/memory-governance.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_MEMORY_GRANTS` | string | none | JSON array of grants | only the default-deny RBAC policy; malformed entries are dropped with a warning. See `docs/memory-governance.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_MEMORY_SCOPE_REGISTRY` | string | none | JSON object mapping each canonical memory scope to {kind: programme\|repo\|agent, owner: surface, bank?: sub-* bank} | no memory scope is registered, so memory tenancy governs nothing and every scope keeps today's behaviour; set, a malformed value refuses the boot. See `docs/memory-governance.md` | mcp-server/config.ts, mcp-server/memory-scope.ts | no |
@@ -80,6 +83,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_REPO_ALLOWLIST` | string | none | JSON object mapping each session id to an object of owner/name repositories, each mapped to the environment variable name of its credential | empty: every session-scoped git operation is refused before git runs; a malformed value grants nothing and fails closed per operation. See `docs/config-reference.md` | mcp-server/repo-allowlist.ts, mcp-server/cross-repo-ops.ts | no |
 | `SUBSTRATE_REPO_CREDENTIAL` | secret-ref | none | credential value, set only in the environment of one admitted git invocation | not set: the admitted git invocation runs without a repository credential. See `docs/config-reference.md` | mcp-server/repo-executor.ts | no |
 | `SUBSTRATE_TOKEN_<SURFACE>` | secret-ref | none | comma or space separated bearer tokens, 16 characters or more | that surface has no token; with no surface token at all the server accepts untokened callers. See `docs/swarm-workspace.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_FABRIC_MODE_<SURFACE>` | mode | off | off \| shadow \| dual \| enforce | off: the surface authenticates by its legacy token only and the fabric branch does not engage for it; any engaged mode requires SUBSTRATE_FABRIC_ROOT_FINGERPRINT and refuses the boot without it. See `docs/identity-fabric.md` | mcp-server/config.ts, mcp-server/fabric-auth.ts | no |
 
 ## Server, trackers and desktop
 
@@ -781,6 +785,7 @@ The scan sees only the prefix of a name the code builds, so each family is regis
 | Pattern | Prefix | Members |
 | --- | --- | --- |
 | `SUBSTRATE_TOKEN_<SURFACE>` | `SUBSTRATE_TOKEN_` | 61 |
+| `SUBSTRATE_FABRIC_MODE_<SURFACE>` | `SUBSTRATE_FABRIC_MODE_` | 61 |
 | `SUBSTRATE_BUDGET_<CLASS>_RPS \| _BURST` | `SUBSTRATE_BUDGET_` | 372 |
 | `SUBSTRATE_BUDGET_<CLASS>_BREAKER` | `SUBSTRATE_BUDGET_` | 3 |
 | `SUBSTRATE_REHEARSAL_<NAME>` | `SUBSTRATE_REHEARSAL_` | 1 |
