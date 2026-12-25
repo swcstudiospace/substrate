@@ -161,8 +161,14 @@ function xmlEscape(value: string): string {
 		.replace(/"/g, "&quot;");
 }
 
+function fromCodePointOrRaw(code: number, raw: string): string {
+	return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
+}
+
 function xmlUnescape(value: string): string {
 	return value
+		.replace(/&#x([0-9a-fA-F]+);/g, (raw, hex: string) => fromCodePointOrRaw(Number.parseInt(hex, 16), raw))
+		.replace(/&#(\d+);/g, (raw, dec: string) => fromCodePointOrRaw(Number.parseInt(dec, 10), raw))
 		.replace(/&lt;/g, "<")
 		.replace(/&gt;/g, ">")
 		.replace(/&quot;/g, '"')
