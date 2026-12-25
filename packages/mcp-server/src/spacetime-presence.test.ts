@@ -176,6 +176,35 @@ describe("discoverLiveSessions", () => {
 		mkdirSync(join(pidDir, "fd"));
 		expect(discoverLiveSessions(root)).toEqual([]);
 	});
+	/** A session file in the real omp format: a title record on line 1, the session record on line 2. */
+	function makeTitleFirstSessionFile(root: string, id: string, sessionRecordId = id): LiveSession {
+		const source = join(root, "home", ".omp", "agent", "sessions", "-repo", `2026-12-25T00-00-00-000Z_${id}.jsonl`);
+		mkdirSync(join(source, ".."), { recursive: true });
+		const title = JSON.stringify({ type: "title", v: 1, title: "a session", source: "auto", updatedAt: "2026-12-25T00:00:00.000Z" });
+		const session = JSON.stringify({ type: "session", version: 3, id: sessionRecordId, timestamp: "2026-12-25T00:00:00.000Z", cwd: "/repo" });
+		writeFileSync(source, `${title}\n${session}\n`);
+		return { session_id: id, principal: "omp", surface: "omp", source };
+	}
+
+	test("finds a title-first session file (the real omp format)", () => {
+		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const session = makeTitleFirstSessionFile(root, SESSION_A.session_id);
+		const pidDir = join(root, "4242");
+		mkdirSync(pidDir, { recursive: true });
+		writeFileSync(join(pidDir, "cmdline"), `omp\0--resume=${session.source}\0`);
+		mkdirSync(join(pidDir, "fd"));
+		expect(discoverLiveSessions(root)).toEqual([session]);
+	});
+
+	test("ignores a title-first session file whose session record names a different id", () => {
+		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const session = makeTitleFirstSessionFile(root, SESSION_A.session_id, "01cccccc-3333-7000-8000-000000000003");
+		const pidDir = join(root, "4242");
+		mkdirSync(pidDir, { recursive: true });
+		writeFileSync(join(pidDir, "cmdline"), `omp\0--resume=${session.source}\0`);
+		mkdirSync(join(pidDir, "fd"));
+		expect(discoverLiveSessions(root)).toEqual([]);
+	});
 });
 
 describe("parseSessionRows", () => {
