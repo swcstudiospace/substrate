@@ -152,6 +152,8 @@ substrate.startRetrievalSweep();
 // Off, with nothing read, unless SUBSTRATE_PLANNING_STEERING and the audit table opt-in are both on; a failed read is
 // reported and the inbox starts empty, so it never refuses boot.
 await substrate.startSteering();
+// v1.20 HC-23: after the inbox is restored, so a replayed message finds the notice it already queued. Off unless SUBSTRATE_DELTA_WATCH=on.
+substrate.startRoomWatch();
 
 // v1.17 phase 112: the NATS plane and the outbox relay, only when SUBSTRATE_NATS is not off. Off never calls the seam, so nothing dials.
 await substrate.startExtraPlanes(config.extraPlanes, config.analytics);
@@ -294,6 +296,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		const recallStopped = substrate.stopRecall();
 		// Phase 47: the cache preloader's timer is cleared with them; a tick in flight finishes on its own.
 		substrate.stopPreload();
+		void substrate.stopRoomWatch();
 		void substrate.stopContinuum().catch(() => process.stderr.write("[substrate] continuum: queued records were not all written\n"));
 		// Phase 52: the planning observer's timer is cleared now; a scan in flight is awaited inside the bound below.
 		const planningStopped = substrate.stopPlanning();

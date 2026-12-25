@@ -3,7 +3,7 @@ import {
 	EVENT_COLUMNS,
 	MAX_RECENT_EVENTS,
 	PAYLOAD_KEY_PATTERN,
-	PAYLOAD_VALUE_PATTERN,
+	isPayloadValue,
 	QUERYABLE_COLUMNS,
 	queryLimit,
 	type AnchorRow,
@@ -237,8 +237,8 @@ export class TimescaleLedger {
 		}
 		if (query.payloadPair !== undefined) {
 			const { key, value } = query.payloadPair;
-			if (!PAYLOAD_KEY_PATTERN.test(key) || !PAYLOAD_VALUE_PATTERN.test(value)) {
-				throw new Error("refusing a payload filter that is not a lowercase key and a 40-character lowercase hex value");
+			if (!PAYLOAD_KEY_PATTERN.test(key) || !isPayloadValue(key, value)) {
+				throw new Error("refusing a payload filter that is not a lowercase key with a 40-character hex value or an action name");
 			}
 			params.push(`%"${key}":"${value}"%`);
 			where.push(`"payload" LIKE $${params.length}`);

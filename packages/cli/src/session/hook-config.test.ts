@@ -7,7 +7,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTemp, makeRepo } from "../../../worktree-snapshot/src/testkit.ts";
 import { type SessionDeps, EXIT_DONE, EXIT_USAGE, parseSessionArgs, runSession } from "./command.ts";
-import { BASELINE_HOOK_COMMAND, CLAUDE_CODE_HOOK_COMMAND, CLAUDE_CODE_TIMEOUT_SECONDS, CONTEXT_HOOK_COMMAND, GIT_POST_COMMIT_HOOK_COMMAND, HOOK_CONFIG_TARGETS, STEERING_HOOK_COMMAND, ZCODE_SESSION_START_COMMAND, ZCODE_STOP_COMMAND, ZCODE_USER_PROMPT_SUBMIT_COMMAND, renderHookConfig } from "./hook-config.ts";
+import { BASELINE_HOOK_COMMAND, CLAUDE_CODE_HOOK_COMMAND, CLAUDE_CODE_TIMEOUT_SECONDS, CONTEXT_HOOK_COMMAND, GIT_POST_COMMIT_HOOK_COMMAND, HOOK_CONFIG_TARGETS, ROOM_HOOK_COMMAND, STEERING_HOOK_COMMAND, ZCODE_SESSION_START_COMMAND, ZCODE_STOP_COMMAND, ZCODE_USER_PROMPT_SUBMIT_COMMAND, renderHookConfig } from "./hook-config.ts";
 import { HOOK_TIMEOUT_MS } from "./hook.ts";
 import { HOOK_TRIGGERS, type HookTrigger } from "./trigger-policy.ts";
 import { FakeTranscript, seededRandomBytes } from "./testkit.ts";
@@ -115,9 +115,9 @@ describe("the printed text", () => {
 		expect(renderHookConfig("zcode")).toBe(`${JSON.stringify(expected, null, 2)}\n`);
 	});
 
-	test("there are six targets, and the context script emits the strict additionalContext object while discarding stderr", () => {
-		expect(HOOK_CONFIG_TARGETS).toHaveLength(6);
-		expect(HOOK_TRIGGERS).toHaveLength(5);
+	test("there are seven targets, and the context script emits the strict additionalContext object while discarding stderr", () => {
+		expect(HOOK_CONFIG_TARGETS).toHaveLength(7);
+		expect(HOOK_TRIGGERS).toHaveLength(6);
 		const script = renderHookConfig("context");
 		expect(script).toContain(`digest=$(${CONTEXT_HOOK_COMMAND} --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null) || exit 0`);
 		expect(script).toContain(`[ -n "$digest" ] || exit 0`);
@@ -154,6 +154,7 @@ describe("the printed text", () => {
 			steering: STEERING_HOOK_COMMAND,
 			baseline: BASELINE_HOOK_COMMAND,
 			context: CONTEXT_HOOK_COMMAND,
+			room: ROOM_HOOK_COMMAND,
 		};
 		const text = HOOK_CONFIG_TARGETS.map((target) => renderHookConfig(target)).join("\n");
 		for (const trigger of HOOK_TRIGGERS) {
@@ -274,6 +275,6 @@ describe("through the command", () => {
 		const r = rig();
 		expect(await runSession(["hook-config", "vim"], r.deps)).toBe(EXIT_USAGE);
 		expect(r.out).toEqual([]);
-		expect(r.err.join("")).toContain("hook-config takes exactly one target: claude-code, git-post-commit, steering, baseline, context, zcode");
+		expect(r.err.join("")).toContain("hook-config takes exactly one target: claude-code, git-post-commit, steering, baseline, context, zcode, room");
 	});
 });

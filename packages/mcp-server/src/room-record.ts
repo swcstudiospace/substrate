@@ -14,6 +14,11 @@ export const ROOM_MESSAGE_ACTION = "room.message";
 export const ROOM_POST_ACTION = "room.post";
 export const ROOM_POST_FAILED_ACTION = "room.post_failed";
 export const ROOM_WAKE_ACTION = "room.wake";
+/** A thread the watch bridge holds (HC-23), and a message of one it has dealt with. */
+export const ROOM_WATCH_ACTION = "room.watch";
+export const ROOM_WATCHED_ACTION = "room.watched";
+/** The ledger session that lists the watched threads. */
+export const ROOM_WATCH_SESSION = "room-watch";
 /** The longest `room_read` waits for the record. A record that outlives it finishes on its own. */
 export const ROOM_RECORD_BUDGET_MS = 2000;
 /** Threads whose recorded ids are remembered; the least recently read goes first. */

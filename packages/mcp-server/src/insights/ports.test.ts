@@ -1,7 +1,9 @@
 /** The source ports of batches 2 to 6: who they answer, and what they leave out of an answer. */
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "../config.ts";
+import type { GreptimeClient } from "../greptime.ts";
 import { Substrate } from "../service.ts";
+import { FakeLedger } from "../session-rollback.testkit.ts";
 import { substrateSources } from "./sources.ts";
 
 const OPERATOR_TOKEN = "operator-token-0123456789";
@@ -52,6 +54,13 @@ describe("ledger events", () => {
 		expect(await sources.events({})).toEqual({ ok: false, reason: "all-repos-not-granted" });
 		expect(await sources.events({ repo: "o/private" })).toMatchObject({ ok: false });
 		expect(reads).toBe(0);
+	});
+
+	test("an action filter passes the service's own validation to the ledger", async () => {
+		const ledger = new FakeLedger();
+		const made = new Substrate(loadConfig({}), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
+		expect(await sourcesOf(made).events({ action: "docs.canary" })).toMatchObject({ ok: true });
+		expect(ledger.queries.at(-1)?.payloadPair).toEqual({ key: "action", value: "docs.canary" });
 	});
 
 	test("an event answers its named facts and none of the rest of its payload", async () => {
