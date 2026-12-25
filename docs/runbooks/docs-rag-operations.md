@@ -28,7 +28,7 @@ The release applies its migrations at boot. The corpus manifest is migration ste
 
 ## 2. Turn the corpus on
 
-The corpus needs the LightRAG docs backend (`LIGHTRAG_URL` set, or `SUBSTRATE_DOCS_BACKEND=lightrag`) and the Postgres index. Add one line to `/etc/substrate/substrate.env`, then restart:
+The corpus needs a configured docs backend (LightRAG with `LIGHTRAG_URL`, or the document index with `TEI_URL`) and the Postgres index. Add one line to `/etc/substrate/substrate.env`, then restart:
 
 ```sh
 SUBSTRATE_CORPUS=on
@@ -150,7 +150,7 @@ The row's `detail` has `freshnessS`, `recall5` and `ingestDocsPerS`, each `{ rea
 | `docs canary regression: …` warning event | A fixture question stopped finding its page. | [`../docs-search-ingest.md`](../docs-search-ingest.md). |
 | `docs.freshness` warning event | An accepted merge trigger has no recorded ingest after `SUBSTRATE_DOCS_TRIGGER_LAG_MIN`. | [`../observability.md`](../observability.md). |
 | `corpus eval` exit 1 with `question(s) failed` or `degraded` | The server could not answer: an outage, not a retrieval miss. The scores printed cover only the answered questions. | Fix the plane first (`fabric_status`), then run it again. |
-| `503 corpus.backend-unavailable` | The docs backend is not a configured LightRAG. | Set `LIGHTRAG_URL` or `SUBSTRATE_DOCS_BACKEND=lightrag` and restart. |
+| `503 corpus.backend-unavailable` | No docs backend is configured. | Set `TEI_URL` and `SUBSTRATE_PG_URL` (document index), or `LIGHTRAG_URL` (LightRAG), and restart. |
 
 ## 9. CI and the baseline
 

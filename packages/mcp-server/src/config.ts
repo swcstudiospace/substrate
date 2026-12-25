@@ -460,14 +460,26 @@ export function embedCacheFromEnv(env: Record<string, string | undefined> = proc
 }
 
 /**
- * Which docs plane serves this process: `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`, case-insensitive), `lightrag` when unset.
- * Any other value is rejected and resolves to `lightrag`.
+ * Which docs plane serves this process: `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`, case-insensitive). Unset is
+ * `lightrag` where `LIGHTRAG_URL` names one, else `index`: no LightRAG service ships, so a host without a URL has none to ask.
+ * Any other value is rejected, named in a boot warning, and treated as unset.
  */
 export function resolveDocsBackend(env: Record<string, string | undefined> = process.env): { backend: DocsBackend; rejected: string | null } {
 	const raw = env.SUBSTRATE_DOCS_BACKEND?.trim();
-	if (!raw) return { backend: "lightrag", rejected: null };
+	// A value that names no plane counts as unset: a typo must not pick a LightRAG that is not there.
+	const unset: DocsBackend = lightragFromEnv(env) === null ? "index" : "lightrag";
+	if (!raw) return { backend: unset, rejected: null };
 	const wanted = DOCS_BACKENDS.find((backend) => backend === raw.toLowerCase());
-	return wanted === undefined ? { backend: "lightrag", rejected: raw } : { backend: wanted, rejected: null };
+	return wanted === undefined ? { backend: unset, rejected: raw } : { backend: wanted, rejected: null };
+}
+
+/**
+ * Whether the document index is set up in this database: only when `SUBSTRATE_DOCS_BACKEND=index` names it. Its
+ * migration needs `pgvector` and would hold back every later step where the extension is missing, so a default asks
+ * the database for nothing.
+ */
+export function docIndexEnabled(config: Pick<SubstrateConfig, "docsBackend" | "docsBackendDefaulted">): boolean {
+	return config.docsBackend === "index" && !config.docsBackendDefaulted;
 }
 
 /** Default ms between LightRAG planning polls (SPE-19385). */
@@ -606,15 +618,13 @@ export interface SubstrateConfig {
 	 */
 	notionApiUrl: string;
 	/**
-	 * Which docs plane serves `docs_search` / `docs_ingest`. Always lightrag.
-	 * An explicit other value is rejected and still resolves to lightrag.
-	 */
-	/**
 	 * Which docs plane serves `docs_search` / `docs_ingest` (LightRAG cutover).
 	 *
-	 * From `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`), `lightrag` when unset (`resolveDocsBackend`).
+	 * From `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`); unset follows `LIGHTRAG_URL` (`resolveDocsBackend`).
 	 */
 	docsBackend: DocsBackend;
+	/** `SUBSTRATE_DOCS_BACKEND` is unset, blank or rejected, so `docsBackend` was chosen from `LIGHTRAG_URL`. */
+	docsBackendDefaulted: boolean;
 	/**
 	 * The rejected `SUBSTRATE_DOCS_BACKEND` value, when one was set. A mode
 	 * name, never a credential, so the boot warning may quote it.
@@ -1941,6 +1951,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		lightrag: lightragFromEnv(env),
 		docsBackend: docsBackendPick.backend,
 		docsBackendRejected: docsBackendPick.rejected,
+		docsBackendDefaulted: !env.SUBSTRATE_DOCS_BACKEND?.trim() || docsBackendPick.rejected !== null,
 		lightragQueryModeRejected: resolveLightragQueryMode(env).rejected,
 		tei: teiFromEnv(env),
 		databend: databendFromEnv(env),

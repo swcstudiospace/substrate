@@ -1236,7 +1236,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	});
 
 	test("a refusal for a dataset with no lightrag configured never reaches a plane, so the machine stays out of ERROR", async () => {
-		const { client } = await connect(ledger().greptime, "omp", {});
+		const { client } = await connect(ledger().greptime, "omp", { SUBSTRATE_DOCS_BACKEND: "lightrag" });
 
 		for (const n of [1, 2, 3, 4]) {
 			const refused = await call(client, "docs_ingest", {
@@ -1291,7 +1291,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	});
 
 	test("the refusals that never reach a plane are gate refusals, and a plane error is not", () => {
-		for (const reason of ["dataset-lock-timeout", "lightrag-not-configured", "lightrag-not-configured", "version.stale"]) {
+		for (const reason of ["dataset-lock-timeout", "lightrag-not-configured", "doc-index-not-configured", "version.stale"]) {
 			expect(ingestRefusalIsGate(reason)).toBe(true);
 		}
 		expect(ingestRefusalIsGate("lightrag 500")).toBe(false);
