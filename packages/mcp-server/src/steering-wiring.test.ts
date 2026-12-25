@@ -20,7 +20,6 @@ import { SteeringInbox } from "./planning/steering.ts";
 import type { SessionStateOutcome, SessionStatePort } from "./planning/steering-delivery.ts";
 import {
 	SteeringAuditSink,
-	SteeringEventCollisionError,
 	type OrderedEventRow,
 	type SteeringAuditReadQuery,
 	type SteeringAuditReadSql,
@@ -94,29 +93,13 @@ class FakeAuditSql implements SteeringAuditSql, SteeringAuditReadSql {
 	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
 		this.insertAttempts += 1;
 		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
-		// Verify event content, not just its id: a surface/seq mapping regression in the sink fails here.
-		const expectedSurface = row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering";
-		if (event.eventId !== `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}` || event.kind !== `steering.${row.transition}` || event.surface !== expectedSurface || event.graphId !== row.targetSessionId || (event.seq !== null && event.seq !== row.deliverySequence) || event.occurredAt.getTime() !== row.recordedAt.getTime()) throw new Error(`ordered event does not match its audit row: ${event.eventId}`);
+		// Dumb store honouring only (directive_id, transition) uniqueness, like the adapter's audit
+		// insert: the event is recorded exactly as the production sink derived it. Seq resolution,
+		// surface/id mapping and collision handling belong to bunSteeringAuditSql and are covered
+		// against it in steering-store.test.ts, not reimplemented (or reordered) here.
 		if (this.find(row.directiveId, row.transition) !== undefined) return false;
-		// Mirrors the Bun adapter: resolve a null seq as max(queued seq, graph frontier) + 1 (never store
-		// null), collide on an explicit seq held by a different event, and on any held-field mismatch.
-		const queuedSeq = (row.transition === "queued" ? row : this.find(row.directiveId, "queued"))?.deliverySequence ?? null;
-		if (queuedSeq !== null && queuedSeq < 1) throw new RangeError("delivery sequence must be a positive integer");
-		const frontier = this.events.reduce((max, saved) => (saved.graphId === event.graphId && saved.seq !== null ? Math.max(max, saved.seq) : max), 0);
-		const resolved = { ...event, seq: event.seq ?? Math.max(queuedSeq ?? 0, frontier) + 1 };
-		if (!Number.isSafeInteger(resolved.seq) || (resolved.seq as number) >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
-		if (event.seq !== null && this.events.some((saved) => saved.graphId === event.graphId && saved.seq === event.seq && saved.eventId !== event.eventId)) throw new SteeringEventCollisionError(event.eventId);
-		const held = this.events.find((saved) => saved.eventId === event.eventId);
-		const identical =
-			held === undefined ||
-			(held.kind === resolved.kind &&
-				held.surface === resolved.surface &&
-				held.graphId === resolved.graphId &&
-				held.seq === resolved.seq &&
-				held.occurredAt.getTime() === resolved.occurredAt.getTime());
-		if (!identical) throw new SteeringEventCollisionError(event.eventId);
 		this.rows.push({ ...row });
-		if (held === undefined) this.events.push(resolved);
+		this.events.push({ ...event });
 		return true;
 	}
 

@@ -538,6 +538,10 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 			if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			return sql.begin(async (tx: SQL) => {
+				// Take the per-graph lock FIRST, before the audit insert: allocation (explicit or
+				// null-seq) and the (graph_id, seq) holder check are then atomic w.r.t. every writer
+				// on this path, instead of checking a stale frontier after the audit row has landed.
+				await tx`select pg_advisory_xact_lock(hashtext(${event.graphId}))`;
 				const written = await tx`
 					insert into planning_steering_audit (
 						directive_id, transition, outcome, confirmed, reason, author_principal, author_kind,
@@ -562,10 +566,6 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 				// ambiguously. The advisory lock serializes this graph's allocations so two concurrent
 				// transactions cannot both read the same frontier and both take frontier + 1.
 				if (written.length === 1) {
-					// The lock serializes this graph's allocations on BOTH paths: an explicit-seq write must not
-					// race a null-seq resolution that commits frontier + 1 while this seq was allocated from the
-					// stale frontier (the event_id-only conflict clause cannot detect a duplicate (graph_id, seq)).
-					await tx`select pg_advisory_xact_lock(hashtext(${event.graphId}))`;
 					let seq = event.seq;
 					if (seq === null) {
 						const queued = await tx`select delivery_sequence from planning_steering_audit where directive_id = ${row.directiveId} and transition = 'queued'`;
@@ -576,34 +576,31 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 						// which parses to null above): it is a corrupt audit row, never silently treated as 0.
 						if (queuedSeq !== null && queuedSeq < 1) throw new RangeError("delivery sequence must be a positive integer");
 						const frontier = await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`;
-						const frontierRaw = frontier[0]?.max_seq;
-						const frontierParsed = integerOrNull(frontierRaw);
-						// A frontier at/near the column maximum parses to null (beyond MAX_SAFE_INTEGER) and must
-						// not collapse to 0: frontier + 1 would overflow or lose precision instead of failing loudly.
-						if (frontierRaw !== undefined && frontierRaw !== null && frontierParsed === null) throw new RangeError("delivery sequence must be a positive integer");
-						const frontierSeq = frontierParsed ?? 0;
-						if (frontierSeq < 0) throw new RangeError("delivery sequence must be a positive integer");
+						// coalesce guarantees a present 0 on an empty log, so an absent/null/negative/
+						// unparseable frontier is a broken or poisoned read: fail loudly, never reseed to 1.
+						const frontierSeq = strictSeqOrThrow(frontier[0]?.max_seq);
 						seq = Math.max(queuedSeq !== null && queuedSeq >= 1 ? queuedSeq : 0, frontierSeq) + 1;
 						// Same bound as a caller-supplied seq, applied to the RESOLVED seq before inserting: a
 						// frontier of MAX_SAFE_INTEGER makes the derived seq unsafe (and a bigint column bound
 						// check guards the column even if the drivers' representation changes).
 						if (!Number.isSafeInteger(seq) || seq < 1 || BigInt(seq) > 9223372036854775807n) throw new RangeError("delivery sequence must be a positive integer");
 					} else {
-						// Re-read the frontier under the lock on the explicit path too, and reject an exact
-						// (graph_id, seq) already held by a different event (e.g. an acknowledgement that
-						// resolved to frontier + 1 after this seq was allocated) before it can duplicate.
+						// Under the lock taken before the audit insert, check holders of (graph_id, seq)
+						// unconditionally (not only when seq <= frontier: a non-locking/gap writer can
+						// hold seq while a stale frontier read misses it). A different-event holder is
+						// not a destructive collision: reallocate to max(frontier, seq) + 1 in this same
+						// transaction so the write converges instead of rolling back and retrying the
+						// same stale seq forever. A same-id holder falls through to the held-id check.
 						const frontier = await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`;
-						const frontierRaw = frontier[0]?.max_seq;
-						const frontierParsed = integerOrNull(frontierRaw);
-						if (frontierRaw !== undefined && frontierRaw !== null && frontierParsed === null) throw new RangeError("delivery sequence must be a positive integer");
-						const frontierSeq = frontierParsed ?? 0;
-						if (frontierSeq < 0) throw new RangeError("delivery sequence must be a positive integer");
-						if (seq <= frontierSeq) {
-							// Every holder of (graph_id, seq), deterministically ordered: checking only an
-							// unordered first row could miss a different event behind a same-id duplicate.
-							const heldBySeqRows = await tx`select event_id from ordered_event_log where graph_id = ${event.graphId} and seq = ${seq} order by event_id`;
-							for (const heldBySeq of heldBySeqRows as Array<Record<string, unknown>>) {
-								if (String(heldBySeq.event_id) !== event.eventId) throw new SteeringEventCollisionError(event.eventId);
+						const frontierSeq = strictSeqOrThrow(frontier[0]?.max_seq);
+						const heldBySeqRows = await tx`select event_id from ordered_event_log where graph_id = ${event.graphId} and seq = ${seq} order by event_id`;
+						if ((heldBySeqRows as Array<Record<string, unknown>>).some((heldBySeq) => String(heldBySeq.event_id) !== event.eventId)) {
+							seq = Math.max(frontierSeq, seq) + 1;
+							if (!Number.isSafeInteger(seq) || seq < 1 || BigInt(seq) > 9223372036854775807n) throw new RangeError("delivery sequence must be a positive integer");
+							if (row.deliverySequence !== null) {
+								// Keep the audit row's sequence (and its hash) naming the event seq actually written.
+								const { payloadSha256: _stale, ...rest } = row;
+								await tx`update planning_steering_audit set delivery_sequence = ${seq}, payload_sha256 = ${payloadSha256({ ...rest, deliverySequence: seq })} where directive_id = ${row.directiveId} and transition = ${row.transition}`;
 							}
 						}
 					}
@@ -751,10 +748,7 @@ export function bunSteeringAuditReadSql(sql: SQL): SteeringAuditReadSql {
 		},
 		async maxDeliverySequence(): Promise<number> {
 			const rows = await sql`select coalesce(max(delivery_sequence), 0) as max_sequence from planning_steering_audit`;
-			const raw = rows[0]?.max_sequence;
-			const parsed = integerOrNull(raw);
-			if (raw !== undefined && raw !== null && parsed === null) throw new RangeError("delivery sequence must be a positive integer");
-			const floor = parsed ?? 0;
+			const floor = strictSeqOrThrow(rows[0]?.max_sequence);
 			// A floor at the safe-integer ceiling leaves no headroom for the next allocation (+1): refuse
 			// loudly (operator deletes the poisoned row) instead of seeding a counter that stalls/overflows.
 			if (floor >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
@@ -764,22 +758,22 @@ export function bunSteeringAuditReadSql(sql: SQL): SteeringAuditReadSql {
 			// Union with the ordered-event frontier: a null-seq acknowledgement consumed frontier + 1 there
 			// (never the queued seq), so seeding delivery sequences from the audit table alone would hand
 			// that same seq to the next queued directive and recreate the (graph_id, seq) collision.
+			// Per-source rows, combined in JS after validating EACH: a SQL-side max() would let a
+			// smaller parseable side mask a poisoned (negative / beyond-MAX_SAFE_INTEGER) other side.
 			const rows = await sql`
-				select session_id, max(max_sequence) as max_sequence from (
+				select session_id, max_sequence from (
 					select target_session_id as session_id, max(delivery_sequence) as max_sequence from planning_steering_audit where delivery_sequence is not null group by target_session_id
 					union all
 					select graph_id as session_id, max(seq) as max_sequence from ordered_event_log group by graph_id
-				) as frontiers group by session_id`;
+				) as frontiers`;
 			const floors = new Map<string, number>();
 			for (const row of rows as Array<Record<string, unknown>>) {
 				const sessionId = textOrNull(row.session_id);
 				const raw = row.max_sequence;
-				const maxSequence = integerOrNull(raw);
-				// A present-but-unparseable frontier (negative, non-integer, or beyond MAX_SAFE_INTEGER) is
-				// corrupt, not absent: silently dropping it would reseed below a seq already consumed.
-				if (raw !== undefined && raw !== null && maxSequence === null) throw new RangeError("delivery sequence must be a positive integer");
-				if (maxSequence !== null && maxSequence >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
-				if (sessionId !== null && maxSequence !== null && maxSequence >= 0) floors.set(sessionId, maxSequence);
+				if (raw === undefined || raw === null) continue;
+				const maxSequence = strictSeqOrThrow(raw);
+				if (maxSequence >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
+				if (sessionId !== null) floors.set(sessionId, Math.max(floors.get(sessionId) ?? 0, maxSequence));
 			}
 			return floors;
 		},
@@ -989,6 +983,22 @@ function textOrNull(value: unknown): string | null {
 
 function booleanOrNull(value: unknown): boolean | null {
 	return typeof value === "boolean" ? value : null;
+}
+
+/**
+ * A present frontier value as a non-negative safe integer, or a RangeError. Unlike {@link integerOrNull}
+ * (a lenient read-back parser), a negative number, a negative/beyond-range bigint or text, a non-integer,
+ * and an absent/null value all throw: silently treating any of them as 0/absent reseeds allocation at 1
+ * below seqs already consumed. Callers with a legitimately-null column must skip before calling.
+ */
+function strictSeqOrThrow(value: unknown): number {
+	if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+	if (typeof value === "bigint" && value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(value);
+	if (typeof value === "string" && /^[0-9]+$/.test(value)) {
+		const parsed = Number(value);
+		if (Number.isSafeInteger(parsed)) return parsed;
+	}
+	throw new RangeError("delivery sequence must be a positive integer");
 }
 
 /** A bigint column arrives as a number, a bigint or decimal text depending on the driver setting; anything else is null. */

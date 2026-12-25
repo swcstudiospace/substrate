@@ -9,7 +9,7 @@ import { HindsightFake } from "./hindsight-fake.ts";
 import { loadConfig } from "./config.ts";
 import { clearEnsuredBanks } from "./planes/hindsight.ts";
 import { createTestLiveSessionAuthority, issueLiveSession, type TestLiveSessionAuthority } from "./planning/live-session.test-support.ts";
-import { SteeringAuditSink, SteeringEventCollisionError, type OrderedEventRow, type SteeringAuditReadSql, type SteeringAuditSql, type SteeringAuditRow, type SteeringKeyedAckSaved, type SteeringKeyedQueueSaved, type SteeringSavedRow, type SteeringSessionRow, type SteeringStoredAckRow, type SteeringStoredDirectiveRow } from "./planning/steering-store.ts";
+import { SteeringAuditSink, type OrderedEventRow, type SteeringAuditReadSql, type SteeringAuditSql, type SteeringAuditRow, type SteeringKeyedAckSaved, type SteeringKeyedQueueSaved, type SteeringSavedRow, type SteeringSessionRow, type SteeringStoredAckRow, type SteeringStoredDirectiveRow } from "./planning/steering-store.ts";
 import { acknowledgeSteeringWithState } from "./planning/steering-tools.ts";
 import { Substrate } from "./service.ts";
 
@@ -19,29 +19,12 @@ const SECRET = `ghp_${"a".repeat(40)}`;
 
 class EmptySteeringSql implements SteeringAuditSql, SteeringAuditReadSql {
 	readonly events: OrderedEventRow[] = [];
-	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
+	async insertAbsent(_row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
+		// Dumb store: records the event exactly as the production sink derived it. Seq resolution,
+		// surface/id mapping and collision handling are the real Bun adapter's job and are covered
+		// against bunSteeringAuditSql in steering-store.test.ts, not reimplemented here.
 		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
-		// Verify event content, not just its id: a surface/seq mapping regression in the sink fails here.
-		const expectedSurface = row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering";
-		if (event.eventId !== `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}` || event.kind !== `steering.${row.transition}` || event.surface !== expectedSurface || event.graphId !== row.targetSessionId || (event.seq !== null && event.seq !== row.deliverySequence) || event.occurredAt.getTime() !== row.recordedAt.getTime()) throw new Error(`ordered event does not match its audit row: ${event.eventId}`);
-		// Mirrors the Bun adapter: resolve a null seq as max(queued seq, graph frontier) + 1 (never store
-		// null), collide on an explicit seq held by a different event, and on any held-field mismatch.
-		const queuedSeq = row.transition === "queued" ? row.deliverySequence : (this.events.find((saved) => saved.eventId === `steering:${[...row.directiveId].length}:${row.directiveId}:queued`)?.seq ?? null);
-		if (queuedSeq !== null && queuedSeq < 1) throw new RangeError("delivery sequence must be a positive integer");
-		const frontier = this.events.reduce((max, saved) => (saved.graphId === event.graphId && saved.seq !== null ? Math.max(max, saved.seq) : max), 0);
-		const resolved = { ...event, seq: event.seq ?? Math.max(queuedSeq ?? 0, frontier) + 1 };
-		if (!Number.isSafeInteger(resolved.seq) || (resolved.seq as number) >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
-		if (event.seq !== null && this.events.some((saved) => saved.graphId === event.graphId && saved.seq === event.seq && saved.eventId !== event.eventId)) throw new SteeringEventCollisionError(event.eventId);
-		const held = this.events.find((saved) => saved.eventId === event.eventId);
-		const identical =
-			held === undefined ||
-			(held.kind === resolved.kind &&
-				held.surface === resolved.surface &&
-				held.graphId === resolved.graphId &&
-				held.seq === resolved.seq &&
-				held.occurredAt.getTime() === resolved.occurredAt.getTime());
-		if (!identical) throw new SteeringEventCollisionError(event.eventId);
-		if (held === undefined) this.events.push(resolved);
+		this.events.push({ ...event });
 		return true;
 	}
 	async savedRow(_directiveId: string, _transition: SteeringAuditRow["transition"]): Promise<SteeringSavedRow | null> {

@@ -510,7 +510,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			if (text.includes("insert into ordered_event_log")) { explicitEventValues.push(values); return [{ event_id: 1 }]; }
 			if (text.includes("max(seq)")) return [{ max_seq: 42 }];
 			// Same-id holder first, a different event second: every holder is checked, not just the first.
-			if (text.includes("and seq =")) return [{ event_id: "steering:3:d-1:queued" }, { event_id: "steering:3:other:queued" }];
+			if (text.includes("and seq =")) return values.includes(42) ? [{ event_id: "steering:3:d-1:queued" }, { event_id: "steering:3:other:queued" }] : [{ event_id: "steering:3:d-1:queued" }];
 			return [{ id: 1 }];
 		}) as unknown as SQL;
 		const sqlExplicit = Object.assign(txExplicit, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(txExplicit) }) as unknown as SQL;
@@ -521,13 +521,20 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			conflictsWithActivePlan: false, directiveCreatedAtMs: 1_000, reason: null, deliverySequence: 42,
 			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(3_000),
 		};
-		await expect(portExplicit.insertAbsent(queuedRow, { ...ackEvent, eventId: "steering:3:d-1:queued", kind: "steering.queued", seq: 42 })).rejects.toBeInstanceOf(SteeringEventCollisionError);
+		// A different-event holder of seq 42 does not roll the write back: under the pre-insert lock the
+		// adapter reallocates to max(frontier, seq) + 1 = 43 and lands the audit row (rewritten to 43)
+		// with its event, so a retry converges instead of repeating the stale seq.
+		await expect(portExplicit.insertAbsent(queuedRow, { ...ackEvent, eventId: "steering:3:d-1:queued", kind: "steering.queued", seq: 42 })).resolves.toBe(true);
 		expect(explicitStatements.some((s) => s.includes("pg_advisory_xact_lock"))).toBe(true);
 		expect(explicitStatements.some((s) => s.includes("max(seq)"))).toBe(true);
-		expect(explicitEventValues).toEqual([]);
+		expect(explicitStatements.findIndex((s) => s.includes("pg_advisory_xact_lock"))).toBeLessThan(explicitStatements.findIndex((s) => s.includes("insert into planning_steering_audit")));
+		expect(explicitEventValues).toHaveLength(1);
+		expect(explicitEventValues[0]).toContain(43);
+		expect(explicitEventValues[0]).not.toContain(42);
 		// A seq above the re-read frontier still inserts, under the same lock.
 		await expect(portExplicit.insertAbsent({ ...queuedRow, deliverySequence: 43 }, { ...ackEvent, eventId: "steering:3:d-1:queued", kind: "steering.queued", seq: 43 })).resolves.toBe(true);
-		expect(explicitEventValues).toHaveLength(1);
+		expect(explicitEventValues).toHaveLength(2);
+		expect(explicitEventValues[1]).toContain(43);
 	});
 
 	test("the Bun read adapter refuses a poisoned frontier at the safe-integer ceiling instead of seeding it", async () => {
@@ -536,6 +543,34 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		await expect(bunSteeringAuditReadSql(readSql([{ session_id: WORKER, max_sequence: Number.MAX_SAFE_INTEGER }])).maxDeliverySequences()).rejects.toThrow(RangeError);
 		await expect(bunSteeringAuditReadSql(readSql([{ session_id: WORKER, max_sequence: "9223372036854775807" }])).maxDeliverySequences()).rejects.toThrow(RangeError);
 		await expect(bunSteeringAuditReadSql(readSql([{ max_sequence: Number.MAX_SAFE_INTEGER }])).maxDeliverySequence()).rejects.toThrow(RangeError);
+		// Negative poison (numeric or text) fails the read path too, even beside a smaller parseable
+		// per-source row that a SQL-side max() would have let mask it.
+		for (const poisoned of [-1, "-1", -5n] as const) {
+			await expect(bunSteeringAuditReadSql(readSql([{ session_id: WORKER, max_sequence: poisoned }, { session_id: WORKER, max_sequence: 5 }])).maxDeliverySequences()).rejects.toThrow(RangeError);
+			await expect(bunSteeringAuditReadSql(readSql([{ max_sequence: poisoned }])).maxDeliverySequence()).rejects.toThrow(RangeError);
+		}
+		// An absent/null frontier (coalesce should have produced 0) on the write path fails loudly
+		// instead of reseeding seq 1 over rows the failed max() did not surface.
+		for (const absent of [null, undefined] as const) {
+			const ackRow: SteeringAuditRow = {
+				directiveId: "d-1", transition: "acknowledged", outcome: "applied", confirmed: true, authorPrincipal: null, authorKind: null,
+				targetSessionId: WORKER, bodyRedacted: null, action: null, priority: null, planPhase: null, planPlan: null,
+				conflictsWithActivePlan: null, directiveCreatedAtMs: null, reason: null, deliverySequence: null,
+				idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(3_000),
+			};
+			const ackEvent: OrderedEventRow = { eventId: "steering:3:d-1:acknowledged", kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: null, occurredAt: new Date(3_000) };
+			const eventValues: unknown[][] = [];
+			const tx = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+				const text = strings.join(" ");
+				if (text.includes("insert into ordered_event_log")) { eventValues.push(values); return [{ event_id: 1 }]; }
+				if (text.includes("max(seq)")) return absent === undefined ? [] : [{ max_seq: absent }];
+				if (text.includes("select delivery_sequence")) return [{ delivery_sequence: 7 }];
+				return [{ id: 1 }];
+			}) as unknown as SQL;
+			const sqlTx = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
+			await expect(bunSteeringAuditSql(sqlTx).insertAbsent(ackRow, ackEvent)).rejects.toThrow(RangeError);
+			expect(eventValues).toEqual([]);
+		}
 	});
 
 	test("the Bun adapter refuses a sentinel-colliding event sequence (-1/0) before opening a transaction", async () => {
