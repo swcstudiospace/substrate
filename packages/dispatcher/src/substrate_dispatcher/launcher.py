@@ -25,7 +25,7 @@ NODE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 HERMES_BIN = os.environ.get("SUBSTRATE_HERMES_BIN", "/usr/local/bin/hermes")
 # Rehearsal seam: the smoke points this at a tmp dir so no rehearsal run ever
-# touches the production state (prompts, sessions, lock, given_up.json).
+# touches the production state (prompts, sessions, lock, held.json).
 STATE_DIR = Path(os.environ.get("SUBSTRATE_STATE_DIR") or "/var/lib/substrate/dispatcher")
 DEFAULT_MAX_TURNS = int(os.environ.get("SUBSTRATE_DISPATCH_MAX_TURNS") or 60)
 DEFAULT_RUN_BUDGET = int(os.environ.get("SUBSTRATE_DISPATCH_RUN_BUDGET") or 3600)

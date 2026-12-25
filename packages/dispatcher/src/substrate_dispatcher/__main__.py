@@ -1,7 +1,8 @@
 """``python3 -m substrate_dispatcher``: the supervised dispatch loop (D-10, D-14, D-15).
 
 Default mode runs reap → tick every POLL_INTERVAL_SECONDS until SIGTERM/SIGINT. ``--once --dry-run``
-runs one reap and one tick. ``--dry-run`` logs decisions and writes nothing. ``--once`` alone is
+runs one reap and one tick. ``--dry-run`` logs decisions and writes nothing. ``resume <issue>``
+asks the running loop to release one held issue (Linear identifier or issue id). ``--once`` alone is
 refused: a real launch must stay under the loop's D-14 watch (claim timeout, SIGTERM→SIGKILL,
 registry). The real (non-dry) mode holds an exclusive flock on LOCK_PATH, so only one dispatcher
 can launch sessions; a second one
@@ -31,7 +32,7 @@ from .launcher import STATE_DIR
 from .linear import LinearClient
 from .mcp import McpClient
 from .quota import make_slo_fetcher
-from .sessions import SessionRegistry
+from .sessions import SessionRegistry, find_held, read_held, request_resume
 
 POLL_INTERVAL_SECONDS = 30  # D-10
 LOCK_PATH = STATE_DIR / "dispatcher.lock"
@@ -73,7 +74,7 @@ def run_loop(
     log: Log,
     slo: Callable[[], Any] | None = None,
 ) -> int:
-    """readopt → reap → tick → sleep until ``iterations`` ran or SIGTERM/SIGINT; returns iterations run.
+    """resume → readopt → hold orphans → reap → tick → sleep until ``iterations`` ran or SIGTERM/SIGINT; returns iterations run.
 
     A signal sets the stop flag: the current iteration finishes and the loop returns. The
     default sleep waits on that flag, so a stop never waits out the poll interval.
@@ -90,9 +91,17 @@ def run_loop(
         while not stop.is_set():
             if not dry_run:
                 try:
+                    registry.apply_resumes(mcp=mcp)
+                except Exception as exc:  # noqa: BLE001 — the loop outlives any one failure
+                    log(f"resume failed: {type(exc).__name__}: {exc}")
+                try:
                     registry.readopt()
                 except Exception as exc:  # noqa: BLE001 — the loop outlives any one failure
                     log(f"readopt failed: {type(exc).__name__}: {exc}")
+                try:
+                    registry.hold_orphans(mcp=mcp, linear=linear, log=log)
+                except Exception as exc:  # noqa: BLE001 — the loop outlives any one failure
+                    log(f"restart reconcile failed: {type(exc).__name__}: {exc}")
             try:
                 registry.reap(clock(), mcp=mcp, linear=linear, log=log)
             except Exception as exc:  # noqa: BLE001 — the loop outlives any one failure
@@ -116,6 +125,22 @@ def run_loop(
     return ran
 
 
+def resume(ref: str, log: Log) -> int:
+    """File a resume request for a held issue; the loop applies it (it owns held.json)."""
+    held = read_held(STATE_DIR, log)
+    if find_held(held, ref) is None:
+        names = ", ".join(sorted(r.get("identifier") or i for i, r in held.items())) or "none"
+        print(f"substrate_dispatcher: {ref} is not held (held: {names})", file=sys.stderr)
+        return 1
+    try:
+        request_resume(STATE_DIR, ref)
+    except (ValueError, OSError) as exc:
+        print(f"substrate_dispatcher: resume failed: {exc}", file=sys.stderr)
+        return 1
+    log(f"resume requested for {ref}; re-add its dispatch label if it was removed")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="substrate_dispatcher",
@@ -127,7 +152,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run", action="store_true", help="log decisions, write nothing (takes no lock)"
     )
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("resume", help="release a held issue").add_argument(
+        "issue", help="Linear identifier or issue id"
+    )
     args = parser.parse_args(argv)
+    if args.command == "resume":
+        return resume(args.issue, make_log())
     if args.once and not args.dry_run:
         # A real launch outlives one tick; only the loop enforces the D-14 claim timeout and kill.
         parser.error("--once requires --dry-run; real dispatch runs only as the supervised loop")
@@ -153,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
             run_loop(
                 linear=linear,
                 mcp=mcp,
-                # D24-05: the registry re-reads given_up.json before the first tick; D43-A: and
+                # D24-05: the registry re-reads held.json before the first tick; D43-A: and
                 # vm_tasks.json, whose VM tasks readopt() re-adopts from substrate-host.
                 registry=SessionRegistry(state_dir=STATE_DIR, log=log, host=host),
                 # U3: the launch path writes the signed handoff packet and runs the
