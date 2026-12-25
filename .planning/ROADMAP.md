@@ -182,30 +182,32 @@ Closeout: merged 2026-11-21 as PR #223 after a full green local gate (12615 pass
 
 ### 🚧 v1.20 Huddle Continuum and operator programme (opened 2026-12-24)
 
-Huddle Continuum, phases 139–144 ([plan](milestones/v1.20-huddle-continuum.md)). Merged so far, with no phase SUMMARY or VERIFICATION yet:
+Huddle Continuum, phases 139–144 ([plan](milestones/v1.20-huddle-continuum.md)). Merged, with no phase SUMMARY or VERIFICATION and no live proof yet:
 
-- 139 live fabric repair and deployment: open. HC-02 (retry a busy page) is still open per commit bc9bd564 (#489).
-- 140 Delta threads as a data plane: HC-10..13 merged (7dac41b4, #501).
-- 141 wake and steering: HC-20 merged (4508d6c4, #497); HC-21..23 open.
-- 142 huddle continuum: HC-30..33 merged (db8f3c2a, #504).
-- 143 recall: planned.
-- 144 Web3 within what can run: open (#477, #481).
+- 139 live fabric repair: HC-01..03 merged (#536). The 24-hour probe check, the largest burn source and HC-04..06 (deploy, sign-ins) are operator steps.
+- 140 Delta threads as a data plane: HC-10..13 merged (#501).
+- 141 wake and steering: HC-20 (#497), HC-22 (#517), HC-21 and HC-23 (#537) merged.
+- 142 huddle continuum: HC-30..33 merged (#504).
+- 143 recall: HC-40 merged (#534), behind `SUBSTRATE_HUDDLE_RECALL`.
+- 144 Web3 within what can run: open (#477, #481, separate sessions); HC-52 and HC-53 are owner decisions.
 
-Programme items. "In progress" means a branch and worktree were open at main 6e123372 with no commit on it yet (`git worktree list`, 2026-12-24); "planned" means no branch was found. Each needs one PR with green CI and a 5/5 automated review.
+Programme items merged 2026-12-24/25, each behind a flag that defaults off unless noted. Merged with CI green; where the automated review stayed below 5/5, the owner override left the remaining findings in a PR comment.
 
-| Item | Status | Branch |
+| Item | PR | Switch |
 |---|---|---|
-| Guest tenant onboarding | In progress | `feat/guest-tenants` |
-| Delta threads (invites and operator messages) | In progress | `feat/delta-invites-operator` |
-| RAG cleanup (LightRAG removal follow-ups) | In progress | `fix/lightrag-removal-followups` |
-| OpenWiki ingest | In progress | `feat/openwiki-ingest` |
-| Memory bank links | In progress | `feat/hindsight-bank-links` |
-| Dual-chain anchoring | In progress | `feat/dual-chain-anchor` |
-| Langfuse maintenance | In progress | `feat/langfuse-maintenance` |
-| SpacetimeDB live board | In progress | `feat/spacetime-live-board` |
-| Cloud-account items (parked v1.19 XFD work) | In progress | `feat/xfd-cloud-accounts` |
-| Crossover insight features | Planned | - |
-| Code quality pass | Planned | - |
+| Guest tenants with fail-closed isolation | #519 | `SUBSTRATE_GUEST_TENANTS` |
+| Delta invites and operator messages | #517 | `SUBSTRATE_DELTA_INVITEES`, `SUBSTRATE_DELTA_OPERATORS` |
+| LightRAG removal; corpus into the Postgres document index | #518 | `SUBSTRATE_DOCS_BACKEND=index` |
+| OpenWiki ingest of the repository and planning records | #516 | `SUBSTRATE_OPENWIKI` |
+| Distributed Hindsight banks with one-hop recall | #524 | `HINDSIGHT_BANK_TOPOLOGY` |
+| Second-chain EVM anchoring with breakers and quorum | #521 | `SUBSTRATE_EVM_ANCHOR`, `SUBSTRATE_ANCHOR_QUORUM` |
+| Agentic Langfuse maintenance | #523 | `LANGFUSE_MAINT_APPLY` |
+| SpacetimeDB presence and huddle board | #520 | `SUBSTRATE_SPACETIME` |
+| Cloud-account items (Iceberg legs, Superset alerts and sign-in) | #522 | see `docs/runbooks/cloud-accounts.md` |
+| 51 crossover insights | #525, #527, #538 | `SUBSTRATE_INSIGHTS` |
+| MF16 exact read (closes the v1.17 MF16 gap in code) | #515 | `SUBSTRATE_ANDA_EXACT_READ` |
+| Durable session-provider dispatch over JetStream | #508 | `BRIDGE_NATS_URL_FILE` |
+| Code quality: checked JSON boundaries; casts and suppressions down | #533 | none |
 
 ### Unison enhancements for coordinated operation of Hindsight, LightRAG, DragonflyDB, GreptimeDB and TimescaleDB (SPE-34076, SPE-34079)
 
