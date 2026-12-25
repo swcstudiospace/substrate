@@ -512,6 +512,11 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 	 * failure, and the transition stays held for a retry.
 	 */
 	private async recoverOrFail(row: SteeringAuditRow, cause: unknown): Promise<SteeringAuditResult> {
+		// A forged-event collision is reported before the saved-row adoption below: the Bun adapter
+		// commits the audit row as a tombstone before throwing, so the suppressed attempt is durable,
+		// but this attempt must still surface EVENT_COLLISION — adoption is for the retry, which then
+		// finds the saved row by key. A lost-reply collision with no tombstone is likewise a collision.
+		if (cause instanceof SteeringEventCollisionError) return { ok: false, error: cause };
 		try {
 			if ((await this.sql.savedRow(row.directiveId, row.transition))?.payloadSha256 === row.payloadSha256) {
 				return { ok: true, value: { inserted: false } };
@@ -519,9 +524,6 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 		} catch {
 			// Nothing is known to be saved, so the original write failure is the one reported below.
 		}
-		// A forged-event collision keeps its class and eventId (and distinct EVENT_COLLISION code) rather
-		// than being flattened into a generic audit error, so callers can name the operator recovery.
-		if (cause instanceof SteeringEventCollisionError) return { ok: false, error: cause };
 		return { ok: false, error: new SteeringAuditError(errnoCode(cause), cause) };
 	}
 }
@@ -537,7 +539,8 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 			// default 0), so refuse before writing; a null seq inherits the queued row's sequence below.
 			if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
-			return sql.begin(async (tx: SQL) => {
+			let collision: SteeringEventCollisionError | null = null;
+			const writtenFlag = await sql.begin(async (tx: SQL) => {
 				// Take the per-graph lock FIRST, before the audit insert: allocation (explicit or
 				// null-seq) and the (graph_id, seq) holder check are then atomic w.r.t. every writer
 				// on this path, instead of checking a stale frontier after the audit row has landed.
@@ -623,11 +626,18 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 							String(held.graph_id) === event.graphId &&
 							integerOrNull(held.seq) === seq &&
 							new Date(held.occurred_at as string | number | Date).getTime() === event.occurredAt.getTime();
-						if (!identical) throw new SteeringEventCollisionError(event.eventId);
+						if (!identical) collision = new SteeringEventCollisionError(event.eventId);
 					}
 				}
 				return written.length === 1;
 			});
+			// A mismatched pre-squatted event_id no longer rolls the audit row back: it committed
+			// above as a durable tombstone recording the suppressed attempt, and only now is the
+			// collision thrown, so the caller still sees EVENT_COLLISION and a retry adopts the
+			// saved row instead of regenerating occurredAt/seq against the same forged row forever
+			// with no audit trail. Operator deletion of the forged row remains the event recovery.
+			if (collision !== null) throw collision;
+			return writtenFlag;
 		},
 		async savedRow(directiveId: string, transition: SteeringAuditTransition): Promise<SteeringSavedRow | null> {
 			const rows = await sql`
@@ -767,13 +777,30 @@ export function bunSteeringAuditReadSql(sql: SQL): SteeringAuditReadSql {
 					select graph_id as session_id, max(seq) as max_sequence from ordered_event_log group by graph_id
 				) as frontiers`;
 			const floors = new Map<string, number>();
+			// F-2: a poisoned frontier row denies service only to its own graph/session. It is
+			// excluded from the seeded floors (that graph's write path still fails loudly on its
+			// own strict frontier check under its lock), while every other session seeds normally
+			// instead of one unrelated row aborting allocation for all graphs.
+			const poisoned = new Set<string>();
 			for (const row of rows as Array<Record<string, unknown>>) {
 				const sessionId = textOrNull(row.session_id);
 				const raw = row.max_sequence;
 				if (raw === undefined || raw === null) continue;
-				const maxSequence = strictSeqOrThrow(raw);
-				if (maxSequence >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
-				if (sessionId !== null) floors.set(sessionId, Math.max(floors.get(sessionId) ?? 0, maxSequence));
+				if (sessionId === null) continue;
+				let maxSequence: number;
+				try {
+					maxSequence = strictSeqOrThrow(raw);
+				} catch {
+					poisoned.add(sessionId);
+					floors.delete(sessionId);
+					continue;
+				}
+				if (maxSequence >= Number.MAX_SAFE_INTEGER) {
+					poisoned.add(sessionId);
+					floors.delete(sessionId);
+					continue;
+				}
+				if (!poisoned.has(sessionId)) floors.set(sessionId, Math.max(floors.get(sessionId) ?? 0, maxSequence));
 			}
 			return floors;
 		},
@@ -992,6 +1019,9 @@ function booleanOrNull(value: unknown): boolean | null {
  * below seqs already consumed. Callers with a legitimately-null column must skip before calling.
  */
 function strictSeqOrThrow(value: unknown): number {
+	// F-5: a missing/null/undefined frontier row (driver empty result, rows[0] absent) is the
+	// documented coalesce(...,0) floor, not corruption: no row surfaced a sequence to seed from.
+	if (value === undefined || value === null) return 0;
 	if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
 	if (typeof value === "bigint" && value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(value);
 	if (typeof value === "string" && /^[0-9]+$/.test(value)) {
