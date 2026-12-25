@@ -34,12 +34,21 @@ interface Row {
 	last_seen_at: string;
 }
 
-function parseRows(output: string): Row[] {
+const MIN_INTERVAL_MS = 1_000;
+
+/** Parse an interval env value; non-finite or sub-second values fall back to the default. */
+export function parseIntervalMs(raw: string | undefined, fallback: number): number {
+	const parsed = Number(raw ?? String(fallback));
+	return Number.isFinite(parsed) && parsed >= MIN_INTERVAL_MS ? parsed : fallback;
+}
+
+export function parseRows(output: string): Row[] {
 	const rows: Row[] = [];
 	for (const line of output.split("\n")) {
 		// String cells are quoted; the trailing timestamp cell is not.
 		const cells = [...line.matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
-		const ts = /(\d{4}-\d{2}-\d{2}T[0-9:.]+(?:\+[0-9:]+|Z)?)\s*$/.exec(line)?.[1] ?? "";
+		const remainder = line.includes("|") ? (line.split("|").pop()?.trim().replace(/^"|"$/g, "") ?? "") : "";
+		const ts = /(\d{4}-\d{2}-\d{2}T[0-9:.]+(?:\+[0-9:]+|Z)?)\s*$/.exec(line)?.[1] ?? remainder;
 		if (cells.length >= 4 && cells[0]) {
 			rows.push({ session_id: cells[0], principal: cells[1] ?? "", surface: cells[2] ?? "", state: cells[3] ?? "", last_seen_at: ts });
 		}
@@ -63,13 +72,15 @@ async function main(): Promise<void> {
 	const bin = env.PRESENCE_SPACETIME_BIN ?? join(homedir(), ".local/bin/spacetime");
 	const db = env.PRESENCE_SPACETIME_DB ?? "substrate-control-plane";
 	const serverArgs = env.PRESENCE_SPACETIME_SERVER ? ["-s", env.PRESENCE_SPACETIME_SERVER] : [];
-	const intervalMs = Number(env.PRESENCE_SUBSCRIBE_INTERVAL_MS ?? "5000") || 5_000;
+	const intervalMs = parseIntervalMs(env.PRESENCE_SUBSCRIBE_INTERVAL_MS, 5_000);
 	const once = process.argv.includes("--once");
 	const seen = new Map<string, string>();
 	const poll = async () => {
 		try {
 			const rows = await query(bin, db, serverArgs);
+			const current = new Set<string>();
 			for (const row of rows) {
+				current.add(row.session_id);
 				const fingerprint = `${row.state}|${row.last_seen_at}`;
 				if (seen.get(row.session_id) !== fingerprint) {
 					seen.set(row.session_id, fingerprint);
@@ -77,6 +88,11 @@ async function main(): Promise<void> {
 						`[presence-subscribe] ${new Date().toISOString()} ${row.session_id} ${row.state} principal=${row.principal} surface=${row.surface} last_seen_at=${row.last_seen_at}\n`,
 					);
 				}
+			}
+			// Evict sessions no longer present, so a reinserted session with
+			// an identical fingerprint is logged again and `seen` stays bounded.
+			for (const id of [...seen.keys()]) {
+				if (!current.has(id)) seen.delete(id);
 			}
 		} catch (cause) {
 			// Transient CLI timeout / dead endpoint: log and retry next interval.

@@ -24,6 +24,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect, type Socket } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 
 export interface NatsEndpoint {
 	host: string;
@@ -31,6 +32,8 @@ export interface NatsEndpoint {
 	token?: string;
 	user?: string;
 	password?: string;
+	/** True for tls:// / nats+tls:// endpoints: wrap the socket in TLS. */
+	tls?: boolean;
 }
 
 const CONNECT_TIMEOUT_MS = 3_000;
@@ -39,11 +42,12 @@ const ACK_TIMEOUT_MS = 3_000;
 export function endpointFromUrl(raw: string): NatsEndpoint | null {
 	try {
 		const url = new URL(raw);
-		if (url.protocol !== "nats:") return null;
+		const isTls = url.protocol === "tls:" || url.protocol === "nats+tls:";
+		if (url.protocol !== "nats:" && !isTls) return null;
 		if (!url.hostname) return null;
 		const port = url.port ? Number(url.port) : 4222;
 		if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-		const endpoint: NatsEndpoint = { host: url.hostname, port };
+		const endpoint: NatsEndpoint = { host: url.hostname, port, ...(isTls ? { tls: true } : {}) };
 		if (url.password) {
 			endpoint.user = decodeURIComponent(url.username);
 			endpoint.password = decodeURIComponent(url.password);
@@ -60,7 +64,7 @@ export function endpointFromUrl(raw: string): NatsEndpoint | null {
 export function substrateNatsUrl(): string | null {
 	let text: string;
 	try {
-		text = execFileSync("sudo", ["-n", "cat", "/etc/substrate/substrate.env"], { encoding: "utf8" });
+		text = execFileSync("sudo", ["-n", "cat", "/etc/substrate/substrate.env"], { encoding: "utf8", timeout: 5_000 });
 	} catch {
 		return null;
 	}
@@ -104,10 +108,12 @@ export function publishJetStream(
 	return new Promise((resolve) => {
 		let settled = false;
 		let ackTimer: ReturnType<typeof setTimeout> | undefined;
+		let overallTimer: ReturnType<typeof setTimeout> | undefined;
 		const done = (value: PublishAck | null) => {
 			if (settled) return;
 			settled = true;
 			if (ackTimer) clearTimeout(ackTimer);
+			if (overallTimer) clearTimeout(overallTimer);
 			try {
 				socket.destroy();
 			} catch {
@@ -115,12 +121,12 @@ export function publishJetStream(
 			}
 			resolve(value);
 		};
-		const overallTimer = setTimeout(() => done(null), CONNECT_TIMEOUT_MS + ACK_TIMEOUT_MS);
-		const socket: Socket = connect({ host: endpoint.host, port: endpoint.port });
-		socket.on("error", () => {
-			clearTimeout(overallTimer);
-			done(null);
-		});
+		overallTimer = setTimeout(() => done(null), CONNECT_TIMEOUT_MS + ACK_TIMEOUT_MS);
+		const socket: Socket = endpoint.tls
+			? tlsConnect({ host: endpoint.host, port: endpoint.port, servername: endpoint.host })
+			: connect({ host: endpoint.host, port: endpoint.port });
+		socket.on("error", () => done(null));
+		socket.on("close", () => done(null));
 		const inbox = `_INBOX.presence.${randomUUID()}`;
 		let buffer = Buffer.alloc(0);
 		let phase: "info" | "pong" | "ack" = "info";

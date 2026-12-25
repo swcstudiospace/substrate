@@ -107,7 +107,9 @@ function isOmpProcess(args: string[], exe: string | null): boolean {
 
 export function discoverLiveSessions(procRoot = "/proc"): LiveSession[] {
 	const byId = new Map<string, LiveSession>();
-	const consider = (path: string) => {
+	const consider = (rawPath: string) => {
+		// An fd symlink to a deleted-but-open file reads back "<path> (deleted)".
+		const path = rawPath.endsWith(" (deleted)") ? rawPath.slice(0, -" (deleted)".length) : rawPath;
 		if (!path.includes("/.omp/agent/") || !path.includes("/sessions/") || !path.endsWith(".jsonl")) return;
 		const session_id = sessionIdFromFileName(path);
 		if (!session_id || byId.has(session_id)) return;
@@ -311,11 +313,21 @@ export class PresenceMirror {
 					if (!liveIds.has(id)) delete this.state.known[id];
 				}
 				const episode = this.state.episodeStartedAt ?? nowIso;
+				// Emit before clearing the episode, and only clear it once the
+				// state save succeeds: if either throws, the catch keeps
+				// outage/episodeStartedAt, so the retry re-emits RESYNC under
+				// the same dedupe key instead of a fresh per-episode key.
+				await this.emit(SUBJECT_RESYNC, null, `presence-resync:${episode}`, { episode_started_at: episode, live: live.length, closed_stale: closed });
 				this.state.outage = false;
 				this.state.episodeStartedAt = null;
 				this.state.bootstrapped = true;
-				this.saveState();
-				await this.emit(SUBJECT_RESYNC, null, `presence-resync:${episode}`, { episode_started_at: episode, live: live.length, closed_stale: closed });
+				try {
+					this.saveState();
+				} catch (saveCause) {
+					this.state.outage = true;
+					this.state.episodeStartedAt = episode;
+					throw saveCause;
+				}
 				return { live: live.length, registered, closed, mirrorOk: true, resynced: true };
 			}
 			// Normal cycle: heartbeat every live session; open events for new ones.
@@ -347,6 +359,12 @@ export class PresenceMirror {
 			// Absent sessions: close after N consecutive missed cycles.
 			for (const [id, entry] of Object.entries(this.state.known)) {
 				if (liveIds.has(id)) continue;
+				// Already closed (e.g. emit threw after `open=false`): drop the
+				// zombie entry instead of counting misses forever.
+				if (!entry.open) {
+					delete this.state.known[id];
+					continue;
+				}
 				entry.misses++;
 				if (entry.misses >= this.closeAfterMisses && entry.open) {
 					await this.ports.spacetime.close(id);

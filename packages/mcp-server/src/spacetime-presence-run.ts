@@ -34,6 +34,13 @@ import { publishJetStream, resolveEndpoint } from "./spacetime-presence-events.t
 import { discoverLiveSessions, parseSessionRows, PresenceMirror, type SpacetimePort } from "./spacetime-presence.ts";
 
 const CLI_TIMEOUT_MS = 25_000;
+const MIN_INTERVAL_MS = 1_000;
+
+/** Parse an interval env value; non-finite or sub-second values fall back to the default. */
+export function parseIntervalMs(raw: string | undefined, fallback: number): number {
+	const parsed = Number(raw ?? String(fallback));
+	return Number.isFinite(parsed) && parsed >= MIN_INTERVAL_MS ? parsed : fallback;
+}
 
 function runCli(bin: string, args: string[]): Promise<string> {
 	return new Promise((resolve, reject) => {
@@ -65,8 +72,14 @@ export function createCliSpacetimePort(env: Record<string, string | undefined>):
 async function main(): Promise<void> {
 	const env = process.env;
 	const stateDir = env.PRESENCE_STATE_DIR ?? "/var/lib/substrate-presence";
-	mkdirSync(stateDir, { recursive: true });
-	const intervalMs = Number(env.PRESENCE_INTERVAL_MS ?? "60000") || 60_000;
+	try {
+		mkdirSync(stateDir, { recursive: true });
+	} catch (cause) {
+		// Fallback-first: log and enter the cycle loop; per-cycle writes
+		// will keep failing into the outage path until the dir is usable.
+		process.stderr.write(`[presence] state dir mkdir failed (continuing): ${cause instanceof Error ? cause.message : String(cause)}\n`);
+	}
+	const intervalMs = parseIntervalMs(env.PRESENCE_INTERVAL_MS, 60_000);
 	const once = process.argv.includes("--once");
 	const mirror = new PresenceMirror(stateDir, {
 		spacetime: createCliSpacetimePort(env),

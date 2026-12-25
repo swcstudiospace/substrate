@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -88,6 +88,15 @@ describe("discoverLiveSessions", () => {
 		mkdirSync(join(pidDir, "fd"));
 		const found = discoverLiveSessions(root);
 		expect(found).toEqual([SESSION_A]);
+	});
+
+	test("finds a deleted-but-open session file via fd scan", () => {
+		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const ompDir = join(root, "4245");
+		mkdirSync(join(ompDir, "fd"), { recursive: true });
+		writeFileSync(join(ompDir, "cmdline"), "omp\0--yolo\0");
+		symlinkSync(`${SESSION_A.source} (deleted)`, join(ompDir, "fd", "3"));
+		expect(discoverLiveSessions(root)).toEqual([SESSION_A]);
 	});
 
 	test("ignores non-omp holders and finds omp sessions only via fd scan", () => {
@@ -187,5 +196,36 @@ describe("PresenceMirror", () => {
 		await mirror.cycle([]);
 		const close = fakes.events.find((e) => e.subject === "continuum.presence.session.close");
 		expect(close?.dedupeKey).toBe(`presence-close:${SESSION_A.session_id}:${lastSeen}`);
+	});
+
+	test("absent open=false zombie entries are dropped, not counted forever", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		writeFileSync(join(dir, "_mirror.json"), JSON.stringify({ known: { [SESSION_A.session_id]: { misses: 99, open: false } }, outage: false, episodeStartedAt: null, bootstrapped: true }));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		await mirror.cycle([]);
+		const saved = JSON.parse(readFileSync(join(dir, "_mirror.json"), "utf8")) as { known: Record<string, unknown> };
+		expect(saved.known[SESSION_A.session_id]).toBeUndefined();
+		expect(fakes.spacetimeCalls).not.toContain(`close:${SESSION_A.session_id}`);
+	});
+
+	test("resync retries reuse the episode dedupe key when the state save fails", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		await mirror.cycle([SESSION_A]);
+		fakes.setFailRegister(true);
+		await mirror.cycle([SESSION_A]);
+		fakes.setFailRegister(false);
+		// Block saveState: its tmp path is occupied by a directory.
+		mkdirSync(join(dir, "_mirror.json.tmp"));
+		const failed = await mirror.cycle([SESSION_A]);
+		expect(failed.mirrorOk).toBe(false);
+		rmSync(join(dir, "_mirror.json.tmp"), { recursive: true });
+		const recovered = await mirror.cycle([SESSION_A]);
+		expect(recovered.resynced).toBe(true);
+		const resyncs = fakes.events.filter((e) => e.subject === "continuum.presence.mirror.resync");
+		expect(resyncs).toHaveLength(2);
+		expect(resyncs[0]?.dedupeKey).toBe(resyncs[1]?.dedupeKey);
 	});
 });
