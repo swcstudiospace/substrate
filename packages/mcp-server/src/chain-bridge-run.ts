@@ -1,0 +1,257 @@
+#!/usr/bin/env bun
+/**
+ * Chain bridge entry point (W3 Unit B, resource uplift).
+ *
+ *   bun packages/mcp-server/src/chain-bridge-run.ts
+ *
+ * One supervised long-running service (`chain-bridge.service`,
+ * Restart=always) that lifts the testnet chain's two log-only sources
+ * onto the estate JetStream plane:
+ *
+ *   1. SOON tailer — polls `getSlot` on the loopback RPC front
+ *      (default http://127.0.0.1:8899) every ~10s and emits
+ *      `continuum.chain.soon.slot` at most every ~30s.
+ *   2. Devnet anchor tailer — follows the substrate-anchor journal and
+ *      re-scans it periodically; `[anchor] <ISO> anchored <sig>` lines
+ *      become `continuum.chain.devnet.anchor`. On first start it
+ *      backfills today's (UTC) anchor signatures already in the
+ *      journal. A state file records the last processed signature;
+ *      JetStream dedupe keys (the signature itself) make any
+ *      re-emission safe regardless.
+ *   3. Health — a dead-man pattern: SOON RPC unreachable, or the slot
+ *      not advancing for >120s, emits `continuum.chain.health`
+ *      {state:"down"} once per episode and {state:"up"} on recovery.
+ *      A `continuum.chain.bridge.heartbeat` every 60s makes the
+ *      bridge's own silence detectable.
+ *
+ * The bridge consumes the anchor journal as its source; it does not
+ * fix or edit the anchor job (the `[anchor] NATS unreachable` defect
+ * at anchor-run.ts:58 belongs to the substrate lane).
+ *
+ * Env: CHAIN_BRIDGE_SOON_RPC_URL (default http://127.0.0.1:8899),
+ * CHAIN_BRIDGE_STATE_PATH (default
+ * /var/lib/chain-bridge/state.json), CHAIN_BRIDGE_NATS_URL /
+ * SUBSTRATE_NATS_URL (else read in-process from
+ * /etc/substrate/substrate.env — see chain-bridge-publisher.ts).
+ */
+import { execFile, spawn } from "node:child_process";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import {
+	type AnchorEvent,
+	type BridgeState,
+	SUBJECT_DEVNET_ANCHOR,
+	SUBJECT_HEARTBEAT,
+	SUBJECT_HEALTH,
+	SUBJECT_SOON_SLOT,
+	SoonHealthTracker,
+	anchorDedupeKey,
+	buildAnchorPayload,
+	buildHeartbeatPayload,
+	buildHealthPayload,
+	buildSlotPayload,
+	emptyBridgeState,
+	parseAnchorLine,
+	parseBridgeState,
+	shouldEmitSlot,
+	soonSlotDedupeKey,
+} from "./chain-bridge.ts";
+import { type NatsEndpoint, publishJetStream, resolveEndpoint } from "./chain-bridge-publisher.ts";
+
+const SOON_RPC_URL = process.env.CHAIN_BRIDGE_SOON_RPC_URL ?? "http://127.0.0.1:8899";
+const STATE_PATH = process.env.CHAIN_BRIDGE_STATE_PATH ?? "/var/lib/chain-bridge/state.json";
+const POLL_MS = 10_000;
+const HEARTBEAT_MS = 60_000;
+const JOURNAL_RESCAN_MS = 300_000;
+const RPC_TIMEOUT_MS = 5_000;
+
+function log(message: string): void {
+	process.stderr.write(`[chain-bridge] ${message}\n`);
+}
+
+let endpoint: NatsEndpoint | null = null;
+let publishFailures = 0;
+
+async function publish(subject: string, payload: Record<string, unknown>, dedupeKey: string): Promise<boolean> {
+	if (endpoint === null) endpoint = await resolveEndpoint();
+	if (endpoint === null) {
+		publishFailures++;
+		log(`publish skipped (no plane endpoint): ${subject}`);
+		return false;
+	}
+	const ack = await publishJetStream(subject, JSON.stringify(payload), dedupeKey, endpoint);
+	if (ack === null) {
+		publishFailures++;
+		log(`publish failed (no PUBACK): ${subject}`);
+		return false;
+	}
+	return true;
+}
+
+// --- state ---------------------------------------------------------------
+
+function loadState(): BridgeState {
+	try {
+		return parseBridgeState(readFileSync(STATE_PATH, "utf8"));
+	} catch {
+		return emptyBridgeState();
+	}
+}
+
+const state = loadState();
+
+function saveState(): void {
+	try {
+		mkdirSync(dirname(STATE_PATH), { recursive: true });
+		state.updatedAt = new Date().toISOString();
+		const tmp = `${STATE_PATH}.tmp`;
+		writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+		renameSync(tmp, STATE_PATH);
+	} catch {
+		log("state save failed (continuing; dedupe keys keep re-emission safe)");
+	}
+}
+
+// --- devnet anchor tailer --------------------------------------------------
+
+const seenAnchorSignatures = new Set<string>();
+
+async function emitAnchor(event: AnchorEvent): Promise<void> {
+	if (seenAnchorSignatures.has(event.signature)) return;
+	const ok = await publish(SUBJECT_DEVNET_ANCHOR, buildAnchorPayload(event, Date.now()), anchorDedupeKey(event.signature));
+	if (ok) {
+		seenAnchorSignatures.add(event.signature);
+		state.lastAnchorSignature = event.signature;
+		state.lastAnchorHour = event.hour;
+		state.anchorsEmitted++;
+		saveState();
+	}
+}
+
+function journalctlText(args: string[]): Promise<string> {
+	return new Promise((resolve) => {
+		execFile("journalctl", args, { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+			resolve(error ? "" : stdout);
+		});
+	});
+}
+
+/** Scans the journal from a cursor line count forward; used for the start-of-day backfill and periodic rescans. */
+async function scanJournal(since: string): Promise<void> {
+	const text = await journalctlText(["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "--since", since]);
+	if (!text) return;
+	for (const line of text.split("\n")) {
+		const event = parseAnchorLine(line);
+		if (event) await emitAnchor(event);
+	}
+}
+
+function todayUtcStart(): string {
+	const now = new Date();
+	return `${now.toISOString().slice(0, 10)} 00:00:00 UTC`;
+}
+
+let followProcess: ReturnType<typeof spawn> | null = null;
+
+function startJournalFollow(): void {
+	const child = spawn("journalctl", ["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "-f", "-n", "0"], {
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	followProcess = child;
+	let pending = "";
+	child.stdout?.on("data", (chunk: Buffer) => {
+		pending += chunk.toString("utf8");
+		for (;;) {
+			const idx = pending.indexOf("\n");
+			if (idx < 0) break;
+			const line = pending.slice(0, idx);
+			pending = pending.slice(idx + 1);
+			const event = parseAnchorLine(line);
+			if (event) void emitAnchor(event);
+		}
+	});
+	child.on("exit", () => {
+		log("journal follow exited; restarting in 10s (periodic rescan covers the gap)");
+		followProcess = null;
+		setTimeout(startJournalFollow, 10_000).unref();
+	});
+}
+
+// --- SOON tailer + health ----------------------------------------------------
+
+const health = new SoonHealthTracker();
+let lastSlotEmitMs: number | null = null;
+let lastHeartbeatMs = 0;
+
+async function fetchSlot(): Promise<number | null> {
+	try {
+		const response = await fetch(SOON_RPC_URL, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSlot" }),
+			signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+		});
+		if (!response.ok) return null;
+		const body: unknown = await response.json();
+		if (typeof body !== "object" || body === null) return null;
+		const result = (body as Record<string, unknown>).result;
+		return typeof result === "number" ? result : null;
+	} catch {
+		return null;
+	}
+}
+
+async function emitHealth(state_: "up" | "down", reason: string | null): Promise<void> {
+	await publish(SUBJECT_HEALTH, buildHealthPayload(state_, reason, Date.now()), `chain-health:${state_}:${Date.now()}`);
+}
+
+async function pollSoon(): Promise<void> {
+	const now = Date.now();
+	const slot = await fetchSlot();
+	if (slot === null) {
+		const transition = health.observeFailure("soon rpc unreachable");
+		if (transition) await emitHealth(transition.state, transition.reason);
+		return;
+	}
+	const transition = health.observeSlot(slot, now);
+	if (transition) await emitHealth(transition.state, transition.reason);
+	const stall = health.tick(now);
+	if (stall) await emitHealth(stall.state, stall.reason);
+	if (!health.isDown && shouldEmitSlot(lastSlotEmitMs, now)) {
+		const ok = await publish(SUBJECT_SOON_SLOT, buildSlotPayload(slot, now), soonSlotDedupeKey(slot));
+		if (ok) {
+			lastSlotEmitMs = now;
+			state.lastSoonSlotEmitted = slot;
+			saveState();
+		}
+	}
+}
+
+// --- main --------------------------------------------------------------------
+
+log(`starting: soon rpc ${SOON_RPC_URL}, state ${STATE_PATH}`);
+await scanJournal(todayUtcStart());
+log(`backfill done: ${state.anchorsEmitted} anchor(s) emitted this process, last=${state.lastAnchorSignature ?? "none"}`);
+startJournalFollow();
+
+const rescanTimer = setInterval(() => void scanJournal(todayUtcStart()), JOURNAL_RESCAN_MS);
+const pollTimer = setInterval(() => void pollSoon(), POLL_MS);
+const heartbeatTimer = setInterval(() => {
+	const now = Date.now();
+	if (now - lastHeartbeatMs >= HEARTBEAT_MS) {
+		lastHeartbeatMs = now;
+		void publish(SUBJECT_HEARTBEAT, buildHeartbeatPayload(now), `chain-bridge:heartbeat:${Math.floor(now / HEARTBEAT_MS)}`);
+	}
+}, 5_000);
+void pollSoon();
+
+function shutdown(signal: string): void {
+	log(`received ${signal}; shutting down (publish failures this run: ${publishFailures})`);
+	clearInterval(rescanTimer);
+	clearInterval(pollTimer);
+	clearInterval(heartbeatTimer);
+	followProcess?.kill();
+	process.exit(0);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

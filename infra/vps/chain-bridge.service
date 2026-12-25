@@ -1,0 +1,47 @@
+[Unit]
+Description=Agent Substrate chain bridge: SOON slot + Solana devnet anchor events onto the JetStream plane (continuum.chain.*)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-anchor.service
+Wants=network-online.target
+# A missing entry point skips the start silently instead of failing into a
+# restart loop. The path is the pinned release, not the checkout:
+# ConditionPathExists follows the current symlink.
+ConditionPathExists=/opt/agent-substrate/current/packages/mcp-server/src/chain-bridge-run.ts
+
+[Service]
+Type=simple
+# The bridge reads the substrate-anchor journal and the SOON RPC front on
+# loopback, and publishes to the JetStream plane at 127.0.0.1:4422. Its
+# plane credential is SUBSTRATE_NATS_URL, read in-process from
+# /etc/substrate/substrate.env via `sudo -n cat` (see
+# chain-bridge-publisher.ts); nothing secret lives in this unit or the repo.
+WorkingDirectory=/opt/agent-substrate/current
+# Machine-specific: `command -v bun`. The binary on this host is under
+# /root/.local, which is why the unit still runs as root (no User=) and why
+# ProtectHome=false stays. The code itself is the release at WorkingDirectory.
+ExecStart=/root/.local/share/reflex/bun/bin/bun packages/mcp-server/src/chain-bridge-run.ts
+Restart=always
+RestartSec=10
+
+# The only writable state: the anchor cursor / emission counters.
+StateDirectory=chain-bridge
+StateDirectoryMode=0700
+Environment=CHAIN_BRIDGE_STATE_PATH=/var/lib/chain-bridge/state.json
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=chain-bridge
+
+Slice=substrate.slice
+MemoryMax=512M
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

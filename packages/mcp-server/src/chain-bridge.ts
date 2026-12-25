@@ -1,0 +1,187 @@
+/**
+ * Testnet chain event bridge — pure logic (W3 Unit B, resource uplift).
+ *
+ * The bridge lifts two sources that today exist only as logs onto the
+ * estate JetStream plane (stream CONTINUUM_MACHINES, subjects
+ * `continuum.chain.*`):
+ *
+ *   - the SOON testnet node's slot, polled from its loopback RPC front;
+ *   - Solana devnet anchor signatures, parsed out of the
+ *     substrate-anchor journal. The bridge CONSUMES the journal only:
+ *     the `[anchor] NATS unreachable` defect in anchor-run.ts belongs to
+ *     the substrate lane and is not touched here.
+ *
+ * Ordering claim is per-chain only: SOON slot events are emitted in the
+ * order the RPC reports them, and no cross-chain ordering is implied.
+ * Every publish carries a JetStream dedupe key (`Nats-Msg-Id`), so
+ * re-emission after a restart is safe by construction.
+ */
+
+export const SUBJECT_SOON_SLOT = "continuum.chain.soon.slot";
+export const SUBJECT_DEVNET_ANCHOR = "continuum.chain.devnet.anchor";
+export const SUBJECT_HEALTH = "continuum.chain.health";
+export const SUBJECT_HEARTBEAT = "continuum.chain.bridge.heartbeat";
+
+export const SOON_POLL_MS = 10_000;
+export const SOON_EMIT_MIN_MS = 30_000;
+export const SOON_STALL_MS = 120_000;
+export const HEARTBEAT_MS = 60_000;
+
+export interface AnchorEvent {
+	hour: string;
+	signature: string;
+}
+
+const ANCHOR_LINE = /^\[anchor\] (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) anchored ([1-9A-HJ-NP-Za-km-z]{32,128})$/;
+
+/**
+ * Parses one substrate-anchor journal line (`-o cat` form). Returns null
+ * for everything else: `[anchor-evm]` lines (EXPChain, out of scope),
+ * the `NATS unreachable` notice, `nothing to anchor`, and systemd noise.
+ */
+export function parseAnchorLine(line: string): AnchorEvent | null {
+	const match = ANCHOR_LINE.exec(line.trim());
+	if (!match) return null;
+	const hour = match[1];
+	const signature = match[2];
+	if (hour === undefined || signature === undefined) return null;
+	return { hour, signature };
+}
+
+export function soonSlotDedupeKey(slot: number): string {
+	return `soon:slot:${slot}`;
+}
+
+export function anchorDedupeKey(signature: string): string {
+	return signature;
+}
+
+export function isoZ(nowMs: number): string {
+	return new Date(nowMs).toISOString();
+}
+
+export function buildSlotPayload(slot: number, nowMs: number): Record<string, unknown> {
+	return { ts: isoZ(nowMs), type: "chain.soon.slot", chain: "soon", slot };
+}
+
+export function buildAnchorPayload(event: AnchorEvent, nowMs: number): Record<string, unknown> {
+	return {
+		ts: isoZ(nowMs),
+		type: "chain.devnet.anchor",
+		chain: "solana-devnet",
+		signature: event.signature,
+		hour: event.hour,
+	};
+}
+
+export function buildHealthPayload(state: "up" | "down", reason: string | null, nowMs: number): Record<string, unknown> {
+	const payload: Record<string, unknown> = { ts: isoZ(nowMs), type: "chain.health", chain: "soon", state };
+	if (reason !== null) payload.reason = reason;
+	return payload;
+}
+
+export function buildHeartbeatPayload(nowMs: number): Record<string, unknown> {
+	return { ts: isoZ(nowMs), type: "chain.bridge.heartbeat", service: "chain-bridge" };
+}
+
+/** True when at least `minMs` has passed since the last slot emission (or none has happened). */
+export function shouldEmitSlot(lastEmitMs: number | null, nowMs: number, minMs: number = SOON_EMIT_MIN_MS): boolean {
+	return lastEmitMs === null || nowMs - lastEmitMs >= minMs;
+}
+
+export interface HealthTransition {
+	state: "up" | "down";
+	reason: string | null;
+}
+
+/**
+ * Dead-man health tracker for the SOON RPC path. Emits a `down`
+ * transition once per episode (RPC failure, or a slot that has not
+ * advanced for `stallMs`) and an `up` transition on the first good
+ * slot after an episode. Repeated failures inside one episode are
+ * silent, so the plane sees episodes, not noise.
+ */
+export class SoonHealthTracker {
+	readonly stallMs: number;
+	private state: "up" | "down" = "up";
+	private downKind: "failure" | "stall" | null = null;
+	private lastSlot: number | null = null;
+	private lastAdvanceMs: number | null = null;
+
+	constructor(stallMs: number = SOON_STALL_MS) {
+		this.stallMs = stallMs;
+	}
+
+	get isDown(): boolean {
+		return this.state === "down";
+	}
+
+	/** A slot was read successfully. Returns the recovery transition, if any. */
+	observeSlot(slot: number, nowMs: number): HealthTransition | null {
+		const advanced = this.lastSlot === null || slot > this.lastSlot;
+		if (advanced) {
+			this.lastSlot = slot;
+			this.lastAdvanceMs = nowMs;
+		}
+		if (this.state === "down") {
+			// A stall episode only ends when the slot actually advances;
+			// a failure episode ends on any successful read.
+			if (this.downKind === "stall" && !advanced) return null;
+			this.state = "up";
+			this.downKind = null;
+			return { state: "up", reason: null };
+		}
+		return null;
+	}
+
+	/** The RPC could not be read at all. Returns the down transition, once per episode. */
+	observeFailure(reason: string): HealthTransition | null {
+		if (this.state === "down") return null;
+		this.state = "down";
+		this.downKind = "failure";
+		return { state: "down", reason };
+	}
+
+	/** Periodic check for a stalled (reachable but not advancing) chain. */
+	tick(nowMs: number): HealthTransition | null {
+		if (this.state === "down") return null;
+		if (this.lastAdvanceMs === null) return null;
+		if (nowMs - this.lastAdvanceMs > this.stallMs) {
+			this.state = "down";
+			this.downKind = "stall";
+			return { state: "down", reason: `slot not advancing for >${Math.round(this.stallMs / 1000)}s` };
+		}
+		return null;
+	}
+}
+
+/** The bridge's persisted cursor: enough for a restart to resume without re-emitting knowingly. */
+export interface BridgeState {
+	lastAnchorSignature: string | null;
+	lastAnchorHour: string | null;
+	anchorsEmitted: number;
+	lastSoonSlotEmitted: number | null;
+	updatedAt: string | null;
+}
+
+export function emptyBridgeState(): BridgeState {
+	return { lastAnchorSignature: null, lastAnchorHour: null, anchorsEmitted: 0, lastSoonSlotEmitted: null, updatedAt: null };
+}
+
+/** Tolerant state parse: a corrupt or partial state file degrades to the empty state (dedupe keys keep re-emission safe). */
+export function parseBridgeState(raw: string): BridgeState {
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null) return emptyBridgeState();
+		const row = parsed as Record<string, unknown>;
+		return {
+			lastAnchorSignature: typeof row.lastAnchorSignature === "string" ? row.lastAnchorSignature : null,
+			lastAnchorHour: typeof row.lastAnchorHour === "string" ? row.lastAnchorHour : null,
+			anchorsEmitted: typeof row.anchorsEmitted === "number" ? row.anchorsEmitted : 0,
+			lastSoonSlotEmitted: typeof row.lastSoonSlotEmitted === "number" ? row.lastSoonSlotEmitted : null,
+			updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : null,
+		};
+	} catch {
+		return emptyBridgeState();
+	}
+}
