@@ -51,6 +51,7 @@ import {
 	buildHealthPayload,
 	buildSlotPayload,
 	emptyBridgeState,
+	eventsAfterCursor,
 	parseAnchorLine,
 	parseBridgeState,
 	shouldEmitSlot,
@@ -136,14 +137,16 @@ function journalctlText(args: string[]): Promise<string> {
 	});
 }
 
-/** Scans the journal from a cursor line count forward; used for the start-of-day backfill and periodic rescans. */
+/** Scans the journal since a wall-clock start; used for the start-of-day backfill and periodic rescans. Events up to the state file's recorded signature are skipped, so a restart does not re-emit beyond the broker's dedupe window. */
 async function scanJournal(since: string): Promise<void> {
 	const text = await journalctlText(["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "--since", since]);
 	if (!text) return;
+	const events: AnchorEvent[] = [];
 	for (const line of text.split("\n")) {
 		const event = parseAnchorLine(line);
-		if (event) await emitAnchor(event);
+		if (event) events.push(event);
 	}
+	for (const event of eventsAfterCursor(events, state.lastAnchorSignature)) await emitAnchor(event);
 }
 
 function todayUtcStart(): string {
@@ -229,12 +232,17 @@ async function pollSoon(): Promise<void> {
 
 // --- main --------------------------------------------------------------------
 
-log(`starting: soon rpc ${SOON_RPC_URL}, state ${STATE_PATH}`);
-await scanJournal(todayUtcStart());
-log(`backfill done: ${state.anchorsEmitted} anchor(s) emitted this process, last=${state.lastAnchorSignature ?? "none"}`);
-startJournalFollow();
+const anchorsDisabled = process.env.CHAIN_BRIDGE_DISABLE_ANCHORS === "1";
+log(`starting: soon rpc ${SOON_RPC_URL}, state ${STATE_PATH}${anchorsDisabled ? ", anchors disabled by env" : ""}`);
+if (!anchorsDisabled) {
+	await scanJournal(todayUtcStart());
+	log(`backfill done: ${state.anchorsEmitted} anchor(s) emitted this process, last=${state.lastAnchorSignature ?? "none"}`);
+	startJournalFollow();
+}
 
-const rescanTimer = setInterval(() => void scanJournal(todayUtcStart()), JOURNAL_RESCAN_MS);
+const rescanTimer = setInterval(() => {
+	if (!anchorsDisabled) void scanJournal(todayUtcStart());
+}, JOURNAL_RESCAN_MS);
 const pollTimer = setInterval(() => void pollSoon(), POLL_MS);
 const heartbeatTimer = setInterval(() => {
 	const now = Date.now();

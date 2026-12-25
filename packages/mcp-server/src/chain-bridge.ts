@@ -185,3 +185,18 @@ export function parseBridgeState(raw: string): BridgeState {
 		return emptyBridgeState();
 	}
 }
+
+/**
+ * The restart cursor rule for journal scans: given the day's anchor
+ * events in journal order and the last signature a previous process
+ * recorded in its state file, returns only the events after that
+ * signature. This is what makes a restart safe beyond the broker's
+ * 120s dedupe window — the state file, not the window, is the guard.
+ * If the cursor signature is not in the list (a new day, a rotated
+ * journal), every event is returned and dedupe keys arbitrate.
+ */
+export function eventsAfterCursor(events: AnchorEvent[], cursorSignature: string | null): AnchorEvent[] {
+	if (cursorSignature === null) return events;
+	const idx = events.findIndex((event) => event.signature === cursorSignature);
+	return idx < 0 ? events : events.slice(idx + 1);
+}

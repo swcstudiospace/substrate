@@ -10,6 +10,7 @@ import {
 	buildHealthPayload,
 	buildHeartbeatPayload,
 	buildSlotPayload,
+	eventsAfterCursor,
 	emptyBridgeState,
 	parseAnchorLine,
 	parseBridgeState,
@@ -119,5 +120,21 @@ describe("publisher framing", () => {
 		const text = "GREPTIME_URL=https://example.invalid\nSUBSTRATE_NATS_URL=nats://tok123@127.0.0.1:4422\nSUBSTRATE_NATS=on\n";
 		expect(substrateNatsUrlFromEnvText(text)).toBe("nats://tok123@127.0.0.1:4422");
 		expect(substrateNatsUrlFromEnvText("GREPTIME_URL=https://example.invalid\n")).toBeNull();
+	});
+});
+
+describe("eventsAfterCursor (restart guard beyond the dedupe window)", () => {
+	const events = [
+		{ hour: "2026-12-25T00:00:00.000Z", signature: "sigA" },
+		{ hour: "2026-12-25T01:00:00.000Z", signature: "sigB" },
+		{ hour: "2026-12-25T02:00:00.000Z", signature: "sigC" },
+	];
+	test("returns only events after the recorded signature", () => {
+		expect(eventsAfterCursor(events, "sigB").map((e) => e.signature)).toEqual(["sigC"]);
+		expect(eventsAfterCursor(events, "sigC")).toEqual([]);
+	});
+	test("no cursor or an unknown cursor returns everything", () => {
+		expect(eventsAfterCursor(events, null)).toEqual(events);
+		expect(eventsAfterCursor(events, "sigUnknown")).toEqual(events);
 	});
 });
