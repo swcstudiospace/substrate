@@ -5,11 +5,11 @@ milestone_name: Huddle Continuum and operator programme
 current_phase: 139
 current_phase_name: Live fabric repair and deployment
 status: in-progress
-stopped_at: Planning records refreshed 2026-12-24 at main 6e123372; v1.20 open, v1.17 to v1.19 not closed
-last_updated: "2026-12-24T18:00:00.000Z"
-last_activity: 2026-12-24
-last_activity_desc: Planning records refreshed for v1.17 to v1.20
-state_head: 6e1233725af70887f351273b69d5e7b383a0c7f1
+stopped_at: Programme and v1.20 phases 139-143 merged at main 01b660f0; not verified; v1.17 to v1.19 not closed
+last_updated: "2026-12-25T01:30:00.000Z"
+last_activity: 2026-12-25
+last_activity_desc: v1.20 phases 139-143 and the operator programme merged
+state_head: 01b660f0e5cdc2f881858bcce9edb587b81143fe
 progress:
   total_phases: 6
   completed_phases: 0
@@ -20,14 +20,14 @@ progress:
 
 # State
 
-## Current status of v1.17 to v1.20 (2026-12-24, main 6e123372)
+## Current status of v1.17 to v1.20 (2026-12-25, main 01b660f0)
 
 | Milestone | Status | Open items | Evidence |
 |---|---|---|---|
-| v1.17 (112–118) | All phases on `main`; not completed, archive held | MF16 (Nexus port has no exact read; owner-held, branch `feat/mf16-exact-read` open with no commit yet); live paths unverified; phase 118 review debt | `milestones/v1.17-MILESTONE-AUDIT.md` (`gaps_found`, condition 3 addendum) |
+| v1.17 (112–118) | All phases on `main`; not completed, archive held | MF16 exact read merged (#515, `SUBSTRATE_ANDA_EXACT_READ`, default off; audit not re-run); live paths unverified; phase 118 review debt | `milestones/v1.17-MILESTONE-AUDIT.md` (`gaps_found`, condition 3 addendum) |
 | v1.18 (119–123) | All phases on `main` (#361–#365); audit `complete_with_debt`, archive held | NF21 partial (producer #368); live paths unverified at audit time | `milestones/v1.18-MILESTONE-AUDIT.md`; ROADMAP v1.18 entry |
-| v1.19 (129–138) | On `main`; audit `gaps_found`, not completed | 14 gaps (phases 132, 135, 136, 137), 18 parked features; phases 130–133, 135 and 137 not deployed; HITL Q2–Q6 and Q8 | `v1.19-MILESTONE-AUDIT.md`; `phases/129-*` to `138-*` VERIFICATION.md |
-| v1.20 (139–144 and programme) | In progress | See ROADMAP, "v1.20" | ROADMAP; `milestones/v1.20-huddle-continuum.md` |
+| v1.19 (129–138) | On `main`; audit `gaps_found`, not completed | 14 gaps (phases 132, 135, 136, 137), 18 parked features; phases 130–133, 135 and 137 not deployed; HITL Q2–Q6 and Q8; cloud-account items merged since (#522), audit not re-run | `v1.19-MILESTONE-AUDIT.md`; `phases/129-*` to `138-*` VERIFICATION.md |
+| v1.20 (139–144 and programme) | Phases 139–143 and the programme merged; not verified; 144 open | Operator steps (deploy, switches, sign-ins, live checks); #477 and #481; HC-52, HC-53 | ROADMAP, "v1.20"; `milestones/v1.20-huddle-continuum.md` |
 
 ## Owner decisions on older phases (2026-12-24)
 
@@ -337,7 +337,7 @@ which is why Greptime worked immediately and Postgres did not.
 Phase: 139
 Plan: Not started
 Status: In progress (v1.20)
-Last activity: 2026-12-24 — planning records refreshed
+Last activity: 2026-12-25 — v1.20 phases 139-143 and the programme merged
 
 ## Preflight record (2026-10-23, graph ut-mvlknrx6-2849044e)
 
