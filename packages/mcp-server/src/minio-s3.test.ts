@@ -79,6 +79,17 @@ describe("S3 XML parsers", () => {
 		]);
 	});
 
+	test("list objects decodes numeric character references in etags (MinIO &#34; form)", () => {
+		const xml =
+			'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>' +
+			"<Contents><Key>prog/w4/c.md</Key><Size>56</Size><ETag>&#34;cc&#34;</ETag></Contents>" +
+			"<Contents><Key>prog/w4/d.md</Key><Size>78</Size><ETag>&#x22;dd&#x22;</ETag></Contents></ListBucketResult>";
+		expect(parseListObjects(xml)).toEqual([
+			{ key: "prog/w4/c.md", size: 56, etag: '"cc"', lastModified: null },
+			{ key: "prog/w4/d.md", size: 78, etag: '"dd"', lastModified: null },
+		]);
+	});
+
 	test("error code parses from an S3 error body and tolerates junk", () => {
 		expect(parseErrorCode("<Error><Code>NoSuchBucket</Code><Message>gone</Message></Error>")).toEqual({
 			code: "NoSuchBucket",
