@@ -6,6 +6,7 @@
  * EnvironmentFile. Nothing here ever reads a secret from the repo.
  */
 import { type AnalyticsSettings, loadAnalyticsSettings } from "./analytics-settings.ts";
+import { FABRIC_MODES, type FabricConfig, type FabricMode } from "./fabric-auth.ts";
 import { type CognitionSettings, loadCognitionSettings } from "./cognition-settings.ts";
 import type { BankTopologyMode } from "./memory-banks.ts";
 import { parseMemoryQuota } from "./memory-quota.ts";
@@ -752,6 +753,17 @@ export interface SubstrateConfig {
 	 * a forced release is always attributable to whoever used it.
 	 */
 	operatorTokens: Set<string>;
+	/**
+	 * The Identity & Capability Fabric middleware (Identity Fabric W2):
+	 * per-surface modes (`SUBSTRATE_FABRIC_MODE_<SURFACE>`), the pinned
+	 * root fingerprint, the fabricd URL and the operator-class
+	 * operations. Every mode is off unless configured, and a configured
+	 * mode without the root fingerprint refuses the boot — a fabric
+	 * branch that cannot verify its trust chain must not half-exist.
+	 * Parsed by {@link parseFabricConfig}; the seam lives in
+	 * `fabric-auth.ts` and is applied in server.ts.
+	 */
+	fabric: FabricConfig;
 	/**
 	 * Accept a ledger that is not provably append-only.
 	 *
@@ -1636,6 +1648,68 @@ export function tokenEnvName(surface: Surface): string {
 	return `SUBSTRATE_TOKEN_${surface.toUpperCase().replace(/-/g, "_")}`;
 }
 
+/** "swarm-a05-be" → "SUBSTRATE_FABRIC_MODE_SWARM_A05_BE": the fabric mode variable for a surface. */
+export function fabricModeEnvName(surface: Surface): string {
+	return `SUBSTRATE_FABRIC_MODE_${surface.toUpperCase().replace(/-/g, "_")}`;
+}
+
+/**
+ * The fabric middleware configuration (Identity Fabric W2). Modes are
+ * named per surface; an unknown mode value refuses the boot, as does
+ * any engaged mode without the pinned root fingerprint — both are
+ * operator errors that must surface at boot, not as a silent legacy
+ * fallback at request time. Messages name variables, never values.
+ */
+export function parseFabricConfig(env: Record<string, string | undefined>): FabricConfig {
+	const modes: Partial<Record<Surface, FabricMode>> = {};
+	for (const surface of SURFACES) {
+		const raw = env[fabricModeEnvName(surface)]?.trim().toLowerCase();
+		if (raw === undefined || raw === "") continue;
+		if (!(FABRIC_MODES as readonly string[]).includes(raw)) {
+			throw new ConfigError(
+				`${fabricModeEnvName(surface)} must be one of ${FABRIC_MODES.join(" | ")}; fix it or unset it (unset is off)`,
+			);
+		}
+		if (raw !== "off") modes[surface] = raw as FabricMode;
+	}
+	const rootFingerprint = env.SUBSTRATE_FABRIC_ROOT_FINGERPRINT?.trim().toLowerCase() || null;
+	if (rootFingerprint !== null && !/^[0-9a-f]{64}$/.test(rootFingerprint)) {
+		throw new ConfigError(
+			"SUBSTRATE_FABRIC_ROOT_FINGERPRINT must be the root key's SHA-256 fingerprint (64 hex characters); fix it or unset it",
+		);
+	}
+	if (Object.keys(modes).length > 0 && rootFingerprint === null) {
+		throw new ConfigError(
+			"a SUBSTRATE_FABRIC_MODE_* is engaged but SUBSTRATE_FABRIC_ROOT_FINGERPRINT is not set: a fabric mode without the pinned root cannot verify anything; set the fingerprint or unset the modes (fail closed)",
+		);
+	}
+	const rawUrl = env.SUBSTRATE_FABRIC_URL?.trim() || "http://127.0.0.1:7460";
+	let parsedUrl: URL;
+	try {
+		parsedUrl = new URL(rawUrl);
+	} catch {
+		throw new ConfigError("SUBSTRATE_FABRIC_URL must be a URL (the fabricd base; loopback by default)");
+	}
+	const hasControlChar = [...rawUrl].some((c) => { const n = c.codePointAt(0) ?? 0; return n <= 0x1f || n === 0x7f; });
+	if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "" || parsedUrl.search !== "" || parsedUrl.hash !== "" || parsedUrl.pathname !== "/" || /[\s\\]/.test(rawUrl) || hasControlChar) {
+		throw new ConfigError("SUBSTRATE_FABRIC_URL must be an origin-only http(s) base URL with no credentials, path, query, or fragment");
+	}
+	// F-8: use the normalized href fetch will parse, never the raw text.
+	const url = parsedUrl.href.replace(/\/+$/, "");
+	if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(parsedUrl.host) && parsedUrl.protocol === "http:") {
+		// F-1: enforce must not trust a plaintext non-loopback fabricd.
+		if (Object.values(modes).includes("enforce")) {
+			throw new ConfigError("SUBSTRATE_FABRIC_URL is non-loopback http while a fabric surface is enforce; use https or loopback");
+		}
+		process.stderr.write("[substrate] warning: SUBSTRATE_FABRIC_URL is non-loopback http; use https or loopback\n");
+	}
+	const operatorOps = (env.SUBSTRATE_FABRIC_OPERATOR_OPS ?? "")
+		.split(",")
+		.map((op) => op.trim())
+		.filter((op) => op.length > 0);
+	return { modes, rootFingerprint, url, operatorOps };
+}
+
 /**
  * A surface-token configuration that contradicts itself, reported at boot.
  *
@@ -2026,6 +2100,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F37:end
 		// phase-F5:begin
 		memoryCourt: parseCourtMode(env.SUBSTRATE_MEMORY_COURT),
+		// identity-fabric W2: the fabric middleware configuration (all modes off unless set).
+		fabric: parseFabricConfig(env),
 		// phase-F5:end
 		// phase-F2:begin
 		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
