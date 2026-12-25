@@ -338,4 +338,49 @@ describe("a pass", () => {
 		expect((await pass(settings, deps, state)).stored).toBe(1);
 		expect(posted.join("\n")).toContain("first in a new worktree");
 	});
+
+	test("inherited object names are unknown platforms, not surfaces", () => {
+		for (const platform of ["__proto__", "constructor", "toString"]) expect(mapRow(row({ platform_source: platform }), projects)).toEqual({ kind: "skip", reason: "unknown-platform" });
+	});
+
+	test("an excluded project's worktree stays excluded after a merge into a mapped one", () => {
+		const map = parseProjectMap("secret=-, public=acme/public") as ReadonlyMap<string, string>;
+		expect(mapRow(row({ project: "secret/wt", merged_into_project: "public" }), map)).toEqual({ kind: "skip", reason: "unmapped-project" });
+		const remapped = parseProjectMap("secret=-, secret/wt=acme/wt, public=acme/public") as ReadonlyMap<string, string>;
+		expect(mapRow(row({ project: "secret/wt", merged_into_project: "public" }), remapped)).toMatchObject({ kind: "write", request: { repo: "acme/public" } });
+	});
+
+	test("a repeated or empty nextCursor is a feed error, not a loop", async () => {
+		for (const mode of ["cycle", "empty"] as const) {
+			const deps: Deps = {
+				bearer: (surface) => `token-${surface}`,
+				fetch: async (url) => {
+					const target = new URL(url);
+					if (target.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+					if (target.pathname === "/api/projects") return Response.json({ projects: ["substrate"] });
+					if (target.pathname.endsWith("summaries")) return Response.json({ items: [], hasMore: false, nextCursor: null });
+					const cursor = target.searchParams.get("cursor") ?? "";
+					if (mode === "empty") return Response.json({ items: [observation()], hasMore: true, nextCursor: "" });
+					const next = cursor === "" ? "A" : cursor === "A" ? "B" : "A";
+					return Response.json({ items: [observation({ id: 1 })], hasMore: true, nextCursor: next });
+				},
+			};
+			const state = fresh();
+			const report = await pass(settings, deps, state);
+			expect(report.stored).toBe(0);
+			expect(report.blocked.join(" ")).toContain("nextCursor");
+			expect(state.feeds["observations:substrate"]).toBeUndefined();
+		}
+	});
+
+	test("a reused id at a new time is forwarded again; the same row at the same time is not", async () => {
+		const rows = { observations: [observation()], summaries: [] as Array<Record<string, unknown>> };
+		const { deps, posted } = world(rows);
+		const state = fresh();
+		expect((await pass(settings, deps, state)).stored).toBe(1);
+		expect((await pass(settings, deps, state)).stored).toBe(0);
+		rows.observations = [observation({ created_at_epoch: AT + 60_000, title: "after a reinstall" })];
+		expect((await pass(settings, deps, state)).stored).toBe(1);
+		expect(posted).toHaveLength(2);
+	});
 });

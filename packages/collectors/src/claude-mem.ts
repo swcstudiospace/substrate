@@ -163,6 +163,7 @@ async function mappedProjects(settings: Settings, deps: Deps): Promise<string[]>
 async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: string, floor: number, done: Record<string, number>): Promise<FeedRow[]> {
 	const rows: FeedRow[] = [];
 	let cursor = "";
+	const seenCursors = new Set<string>([cursor]);
 	for (;;) {
 		const query = new URLSearchParams({ project, limit: String(PAGE_SIZE), cursor });
 		const body = await workerJson(settings, deps, `${FEED_PATHS[feed]}?${query}`);
@@ -172,12 +173,13 @@ async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: 
 			const row = parseRow(feed, item);
 			if (row === null) continue;
 			if (row.at < floor) reachedFloor = true;
-			else if (done[String(row.id)] === undefined) rows.push(row);
+			else if (done[String(row.id)] !== row.at) rows.push(row);
 		}
 		if (reachedFloor || body["hasMore"] !== true) break;
 		const next = body["nextCursor"];
-		// hasMore without a usable cursor would silently skip the older rows still unfetched.
-		if (typeof next !== "string" || next === cursor) throw new Error(`claude-mem worker's ${feed} feed says hasMore without a usable nextCursor`);
+		// hasMore without a usable cursor would silently skip the older rows still unfetched; a repeated one loops.
+		if (typeof next !== "string" || next === "" || seenCursors.has(next)) throw new Error(`claude-mem worker's ${feed} feed says hasMore without a usable nextCursor`);
+		seenCursors.add(next);
 		cursor = next;
 	}
 	return rows.sort((a, b) => a.at - b.at || a.id - b.id);
@@ -316,8 +318,8 @@ async function main(): Promise<number> {
 		let failed = true;
 		try {
 			const report = await pass(settings, deps, state, { dryRun });
-			// A dry run holds nothing: it names what a real run would hold and still succeeds.
-			failed = !dryRun && report.blocked.length > 0;
+			// A dry run naming only a missing token still succeeds; one that could not read exits 1.
+			failed = dryRun ? report.blocked.some((line) => !line.includes(": no token for surface ")) : report.blocked.length > 0;
 			const moved = report.stored + report.quarantined + report.refused + report.planned;
 			if (!watch || moved > 0 || report.blocked.length > 0) process.stdout.write(`${summarise(report, dryRun)}\n`);
 			for (const line of report.blocked) process.stderr.write(`[claude-mem-collector] held ${line}\n`);

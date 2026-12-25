@@ -128,12 +128,8 @@ export function parseProjectMap(raw: string | undefined): ReadonlyMap<string, st
 	return map;
 }
 
-/**
- * The repository a claude-mem project belongs to, or null. claude-mem names a worktree `<repo>/<worktree>`, so a
- * name with no entry of its own takes the longest mapped prefix of its name: an intermediate entry, exclusion
- * included, wins over a shorter one. Its project names compare case-insensitively.
- */
-export function repoFor(project: string, map: ReadonlyMap<string, string>): string | null {
+/** The longest-prefix entry for a project, exclusion included, or undefined when none matches. */
+function projectValueFor(project: string, map: ReadonlyMap<string, string>): string | undefined {
 	const key = project.toLowerCase();
 	let found: string | undefined;
 	let longest = -1;
@@ -144,6 +140,16 @@ export function repoFor(project: string, map: ReadonlyMap<string, string>): stri
 			longest = prefix.length;
 		}
 	}
+	return found;
+}
+
+/**
+ * The repository a claude-mem project belongs to, or null. claude-mem names a worktree `<repo>/<worktree>`, so a
+ * name with no entry of its own takes the longest mapped prefix of its name: an intermediate entry, exclusion
+ * included, wins over a shorter one. Its project names compare case-insensitively.
+ */
+export function repoFor(project: string, map: ReadonlyMap<string, string>): string | null {
+	const found = projectValueFor(project, map);
 	return found === undefined || found === EXCLUDED ? null : found;
 }
 
@@ -192,10 +198,10 @@ export function idempotencyKeyFor(row: FeedRow, repo: string): string {
 export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>): Mapping {
 	if (WITHHELD_TYPES.has(row.type.toLowerCase())) return { kind: "skip", reason: "withheld-type" };
 	// An exclusion of the row's own project holds even when claude-mem has since merged it into a mapped one.
-	if (projects.get(row.project.toLowerCase()) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
+	if (projectValueFor(row.project, projects) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
 	const repo = (row.mergedInto ? repoFor(row.mergedInto, projects) : null) ?? repoFor(row.project, projects);
 	if (repo === null) return { kind: "skip", reason: "unmapped-project" };
-	const surface = PLATFORM_SURFACES[row.platform];
+	const surface = Object.hasOwn(PLATFORM_SURFACES, row.platform) ? PLATFORM_SURFACES[row.platform] : undefined;
 	if (surface === undefined) return { kind: "skip", reason: "unknown-platform" };
 	const text = renderText(row, surface);
 	if (!text) return { kind: "skip", reason: "empty" };

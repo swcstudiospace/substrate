@@ -1,10 +1,10 @@
 {
-  "briefHash": "ee9ef05319777ee98153817376f6ec103ca634b107150a79a80d9e15f7920cd8",
+  "briefHash": "4252bd1dee3af0eeb698bc93000825981b99e259c6d6def793eed7518b1fe511",
   "verdict": {
-    "briefHash": "ee9ef05319777ee98153817376f6ec103ca634b107150a79a80d9e15f7920cd8",
+    "briefHash": "4252bd1dee3af0eeb698bc93000825981b99e259c6d6def793eed7518b1fe511",
     "repo": "swcstudiospace/substrate",
     "pr": 535,
-    "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
+    "headSha": "4adb8bb6fa94ac531ba9ee04ab8ad227ea3f296c",
     "round": 2,
     "score": {
       "score": 3,
@@ -25,7 +25,7 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
+        "headSha": "4adb8bb6fa94ac531ba9ee04ab8ad227ea3f296c",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
@@ -34,9 +34,9 @@
           "lineStart": 188,
           "side": "RIGHT"
         },
-        "title": "Collector trusts structured fields from the same untrusted claude-mem/model pipeline as the free text: mapRow routes a row by merged_into_project before falling back to project, and only an explicit '",
-        "body": "Collector trusts structured fields from the same untrusted claude-mem/model pipeline as the free text: mapRow routes a row by merged_into_project before falling back to project, and only an explicit '-' exclusion blocks it. Tool-output influenced rows from an unmapped (not excluded) private project whose merged_into_project points at a mapped project are written at the mapped repo scope, leaking cross-repo content to readers/grantees of that repo.\n\nChain: 1) Attacker-controlled tool output/file in a private/unmapped project session shapes claude-mem's distilled row (or a project merge/sync sets merged_into_project to a mapped project). 2) Collector fetches only mapped projects via /api/projects, but mapRow prefers repoFor(mergedInto) and skips only when the origin project is explicitly '-'; an merely-unmapped origin passes. 3) Row is POSTed as fact at repo:<mapped repo> with the surface token, passing RBAC for that repo, redaction/quarantine for credentials only. 4) Later brief/search for the mapped repo (agents/users without access to the origin project) recalls the private narrative, breaking the operator's project=repo allowlist isolation.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: docs/claude-mem.md states only mapped projects are forwarded and '-' excludes one, but code only enforces '-' for the origin project while preferring mergedInto for unmapped origins\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Excluded-subtree leakage via feed/row project mismatch combined with merged_into_project routing: mapRow only exact-excludes row.project, while repoFor() would correctly null an excluded descendant, b",
+        "body": "Excluded-subtree leakage via feed/row project mismatch combined with merged_into_project routing: mapRow only exact-excludes row.project, while repoFor() would correctly null an excluded descendant, but a mergedInto value pointing at a mapped parent rescues the row. pass() never verifies that a returned row's project matches the project queried from the worker.\n\nChain: 1) Operator maps substrate=owner/repo and excludes substrate/private=-. 2) Attacker-influenced claude-mem DB/worker returns, in the mapped substrate feed, a row whose project field is substrate/private/wt (a descendant of the excluded project, so the exact projects.get(row.project) exclusion check misses) and whose merged_into_project is substrate. 3) Collector fetched the row because mappedProjects() filters the worker's project list by repoFor(), but newRows()/pass() never compare parsed row.project to the queried feed project. 4) mapRow computes repoFor(mergedInto) first and writes a fact at repo:owner/repo with a provisioned surface token, bypassing the exclusion that repoFor(row.project) alone would have enforced. 5) Readers/grantees of owner/repo (without access to the private/excluded project) later recall the private narrative via brief/search.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: mappedProjects()/repoFor() enforce longest-prefix exclusion for listed projects, but the exclusion in mapRow is an exact-match get() on row.project only and no code compares the returned row.project to the queried feed project\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -48,18 +48,18 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
+        "headSha": "4adb8bb6fa94ac531ba9ee04ab8ad227ea3f296c",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/collectors/src/claude-mem-map.ts",
-          "lineStart": 53,
+          "path": "packages/collectors/src/claude-mem.ts",
+          "lineStart": 95,
           "side": "RIGHT"
         },
-        "title": "Surface attribution and credential selection are taken verbatim from the worker row's platform_source. A row claiming a different known platform causes the collector to write with that surface's beare",
-        "body": "Surface attribution and credential selection are taken verbatim from the worker row's platform_source. A row claiming a different known platform causes the collector to write with that surface's bearer (resolveBearer(surface)) and writer attribution, bypassing the originating surface's grant/quota posture if the claimed surface has a token and repo grant available to the collector.\n\nChain: 1) Untrusted session/tool output influences claude-mem row creation/import/sync so platform_source is a known but false value (e.g. muse while the session was claude-code). 2) mapRow maps that string via PLATFORM_SURFACES with no binding to the actual session surface, and pass() calls bearer(mapped.surface). 3) POST /memory is authenticated as the claimed surface; if that surface's token file/env is provisioned for the collector and granted the repo, the gate accepts row the real surface could not write. 4) Memory is stored/quarantined under false writer attribution, poisoning the claimed surface's repo memory and evading per-surface RBAC/quota expectations.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: PLATFORM_SURFACES is a static allowlist lookup on row.platform with unknown-platform skip, while bearer selection in pass() is keyed solely on that mapped surface\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Confused-deputy impersonation of all provisioned surfaces via unauthenticated loopback worker trust: SUBSTRATE_CLAUDE_MEM_TOKEN is optional, settingsFrom() only requires an http loopback URL, and the ",
+        "body": "Confused-deputy impersonation of all provisioned surfaces via unauthenticated loopback worker trust: SUBSTRATE_CLAUDE_MEM_TOKEN is optional, settingsFrom() only requires an http loopback URL, and the collector then trusts row-controlled platform_source to select which per-surface bearer from resolveBearer() to write with.\n\nChain: 1) A local process able to bind the configured loopback worker port while the real claude-mem worker is down (or any local user when no worker token is set) serves fake /api/projects and feed responses naming a mapped project. 2) It returns rows with platform_source set to any allowlisted surface (e.g. muse/codex/pi), merged_into_project or project naming a mapped repo, and attacker-chosen non-instruction-like text. 3) Collector accepts the rows (loopback + optional token is its only worker authentication), mapRow maps platform_source via PLATFORM_SURFACES with no binding to the actual session surface, and pass() calls bearer(mapped.surface). 4) The collector, which can read the per-surface token files the attacker cannot, POSTs /memory as the impersonated surface at the mapped repo scope. 5) Attacker content is stored/quarantined under false writer attribution across every surface the operator provisioned for the collector, defeating per-surface RBAC/quota expectations.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: workerJson() sends the worker token header only when SUBSTRATE_CLAUDE_MEM_TOKEN is set and pass() selects the bearer solely from mapped.surface derived from the untrusted row, with no worker identity beyond loopback host/port\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -71,18 +71,18 @@
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
+        "headSha": "4adb8bb6fa94ac531ba9ee04ab8ad227ea3f296c",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/collectors/src/claude-mem-map.ts",
-          "lineStart": 38,
+          "lineStart": 94,
           "side": "RIGHT"
         },
-        "title": "Sensitive-type withholding is an exact case-sensitive match on attacker/model-influenced type text, while cleaning only trims. Variants such as Sensitive/SENSITIVE (or any non-lowercase sensitive mark",
-        "body": "Sensitive-type withholding is an exact case-sensitive match on attacker/model-influenced type text, while cleaning only trims. Variants such as Sensitive/SENSITIVE (or any non-lowercase sensitive marker from observer/import) fall through to fact forwarding; only credential-shaped secrets are then caught by the downstream gate.\n\nChain: 1) claude-mem observer/import produces a sensitive observation with type casing differing from lowercase 'sensitive'. 2) parseRow preserves case and WITHHELD_TYPES.has(row.type) misses, so mapRow renders and detectInjection-checks it as a normal fact. 3) Collector writes it with a provisioned surface token to the mapped repo. 4) Non-credential sensitive content (internal names, private context, health/financial/family details distilled from tool output) that contains no secret pattern bypasses quarantine and becomes recallable memory, contrary to the never-forward-sensitive rule.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: docs and map comment promise sensitive observations are never forwarded, but the only guard is exact Set membership against un-normalized textOf(type)\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Sensitive-content bypass by re-expression as a session summary, chained with merged-project routing: parseRow() forces every summary row's type to 'summary', so the sensitive withholding that protects",
+        "body": "Sensitive-content bypass by re-expression as a session summary, chained with merged-project routing: parseRow() forces every summary row's type to 'summary', so the sensitive withholding that protects observations never applies to summaries, and mapRow then routes by merged_into_project.\n\nChain: 1) Sensitive/private session content (internal names, credentials-adjacent context, health/financial/family details) from an unmapped or private project is distilled by claude-mem into a session summary (request/investigated/learned/notes fields) rather than a sensitive observation, or is imported/synced as a summary row with merged_into_project set to a mapped project. 2) parseRow() hard-codes summary type='summary', so WITHHELD_TYPES.has('sensitive') can never match regardless of content. 3) mapRow() prefers repoFor(mergedInto), renders the summary fields, and detectInjection only screens instruction-like phrasing; downstream gate redaction catches only credential-shaped secrets. 4) Collector writes it as a recallable fact at the mapped repo scope. 5) Content that the never-forward-sensitive rule would have withheld as an observation thus reaches readers of the mapped repo, including audiences with no access to the origin project.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: docs/claude-mem.md promises sensitive observations are never forwarded, but the withholding is keyed only on row.type and summaries are unconditionally typed 'summary' in parseRow() with no per-field sensitivity check\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -94,18 +94,18 @@
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
+        "headSha": "4adb8bb6fa94ac531ba9ee04ab8ad227ea3f296c",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/collectors/src/claude-mem-map.ts",
-          "lineStart": 196,
+          "path": "packages/collectors/src/claude-mem.ts",
+          "lineStart": 250,
           "side": "RIGHT"
         },
-        "title": "Instruction-like screening is a single rule-based detectInjection pass over the rendered text, expressly unable to catch plausible false statements. Attacker tool output can be distilled by claude-mem",
-        "body": "Instruction-like screening is a single rule-based detectInjection pass over the rendered text, expressly unable to catch plausible false statements. Attacker tool output can be distilled by claude-mem into a benign-looking false fact (no imperative/injection phrasing) that the collector forwards as agent-claimed fact; later agents recall it as governed memory despite the machine-distilled header.\n\nChain: 1) Attacker plants misleading claims in a file/tool output the victim agent reads. 2) claude-mem's observer paraphrases it into an observation narrative/fact list without instruction-like wording (e.g. a false statement about a release, lease, credential location, or safe command side-effect), so detectInjection passes. 3) Collector writes it via POST /memory as a fact at the mapped repo; gate redaction/RBAC/quarantine do not judge truth. 4) Next agent brief/search surfaces the fact (decisions/warnings are protected, but facts are the normal recall path) and acts on the planted claim, achieving indirect prompt/memory poisoning the header disclaimer does not prevent.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: docs/claude-mem.md itself states the rule-based check catches blunt cases, not a plausible false statement, and every write claims only agent-claimed trust\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Persistent feed suppression (head-of-line denial of memory forwarding) by spoofing platform_source to an unprovisioned or ungranted surface, chained with break-on-retry feed semantics: row-controlled ",
+        "body": "Persistent feed suppression (head-of-line denial of memory forwarding) by spoofing platform_source to an unprovisioned or ungranted surface, chained with break-on-retry feed semantics: row-controlled surface selection meets oldest-first processing where a missing token or retry verdict stops the whole project feed.\n\nChain: 1) Attacker-influenced earliest/backfilled row for a mapped project carries platform_source naming an allowlisted surface for which the collector has no token file, or whose token lacks a grant for the mapped repo. 2) mapRow() accepts the row (allowlisted platform, mapped/merged repo, non-instruction-like text); pass() finds bearer(surface)===null and breaks, or POSTs and gets a retry verdict (401/403 rbac.no-grant) and breaks. 3) Because rows are processed oldest-first and the feed stops at the first retry, every later legitimate row in that project+feed is never attempted or marked done, on this and every subsequent 30s watch pass. 4) --once exits 1 and governed memory for that repo silently stops advancing until the operator provisions the attacker-claimed surface or manually intervenes in claude-mem state, while the held row itself was never a legitimate write for that surface.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: verdictFor() deliberately maps bad-token/missing-grant answers to retry to avoid data loss, and pass() breaks the feed loop on both missing-token and retry verdicts, while surface/token selection is keyed solely on the untrusted row platform_source\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -118,7 +118,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 11 files"
+        "detail": "5 parts across 12 files"
       },
       {
         "stage": "ember",
@@ -143,7 +143,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -252,8 +252,8 @@
         }
       ]
     },
-    "synthesisAt": 1798156638589,
-    "signature": "f3d923bb700d95122a70b386586e50c8256d49d94321f74740cf65c1ad368582"
+    "synthesisAt": 1798157786738,
+    "signature": "97530e87820a8a74cee19f9406b7a20a72b6a83342ee95d75346807bc4f0630f"
   },
   "panelScore": {
     "score": 3,
@@ -270,11 +270,11 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 8,
+    "openMajors": 2,
+    "openMinors": 6,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -294,7 +294,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -305,21 +305,20 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/collectors/src/claude-mem-map.ts|security|Collector trusts structured fields from the same untrusted claude-mem/model pipeline as the free text: mapRow routes a r",
-      "packages/collectors/src/claude-mem-map.ts|security|Instruction-like screening is a single rule-based detectInjection pass over the rendered text, expressly unable to catch",
-      "packages/collectors/src/claude-mem-map.ts|security|Sensitive-type withholding is an exact case-sensitive match on attacker/model-influenced type text, while cleaning only ",
-      "packages/collectors/src/claude-mem-map.ts|security|Surface attribution and credential selection are taken verbatim from the worker row's platform_source. A row claiming a "
+      "packages/collectors/src/claude-mem-map.ts|security|Excluded-subtree leakage via feed/row project mismatch combined with merged_into_project routing: mapRow only exact-excl",
+      "packages/collectors/src/claude-mem-map.ts|security|Sensitive-content bypass by re-expression as a session summary, chained with merged-project routing: parseRow() forces e",
+      "packages/collectors/src/claude-mem.ts|security|Confused-deputy impersonation of all provisioned surfaces via unauthenticated loopback worker trust: SUBSTRATE_CLAUDE_ME",
+      "packages/collectors/src/claude-mem.ts|security|Persistent feed suppression (head-of-line denial of memory forwarding) by spoofing platform_source to an unprovisioned o"
     ],
     "incumbentOnly": [
-      "packages/collectors/src/claude-mem-map.ts|correctness|repoFor checks only the exact project name and then its first segment, ignoring intermediate map entries: with a=o/r and",
-      "packages/collectors/src/claude-mem-map.ts|runtime|parseRow accepts any finite positive epoch; values at or above ~8.64e15 ms (including ns-scale timestamps) make new Date",
-      "packages/collectors/src/claude-mem-map.ts|security|Attacker-controlled tool output can persist into governed memory and be recalled by later agents: claude-mem's model dis",
-      "packages/collectors/src/claude-mem-map.ts|security|Exclusion and attribution trust worker-supplied fields: mapRow checks exact exclusion only for row.project, then prefers",
-      "packages/collectors/src/claude-mem-map.ts|security|WITHHELD_TYPES.has(row.type) is an exact lowercase match while parseRow preserves the worker type's case, so a row typed",
-      "packages/collectors/src/claude-mem.ts|correctness|newRows() silently breaks when hasMore is true but nextCursor is missing, non-string, or repeats the current cursor. The",
-      "packages/collectors/src/claude-mem.ts|correctness|since is a single global floor (the first-run time, or 0 forever after any --backfill) applied to every feed. A project ",
-      "packages/collectors/src/claude-mem.ts|runtime|pass() awaits mappedProjects() and newRows() with no per-feed guard: a worker 500, a feed shape error, or a throw while ",
-      "packages/collectors/src/claude-mem.ts|security|The collector trusts whatever serves the configured loopback worker port, with the worker token optional: settingsFrom a"
+      "packages/collectors/src/claude-mem-map.ts|security|PLATFORM_SURFACES[row.platform] is a plain-object lookup, so platform_source values '__proto__', 'constructor' or 'toStr",
+      "packages/collectors/src/claude-mem-map.ts|security|Sensitive withholding is a check on observation type only, but the summaries feed is force-typed to 'summary' in parseRo",
+      "packages/collectors/src/claude-mem-map.ts|security|The exclusion check is exact-match only for the origin project. With 'secret=-' and a mapped 'public' project, a row fro",
+      "packages/collectors/src/claude-mem-map.ts|security|The explicit-exclusion guard in mapRow is exact-match only for the row's own project, while repo selection prefers merge",
+      "packages/collectors/src/claude-mem.ts|correctness|docs/claude-mem.md promises a dry run exits 1 if it cannot read, but main sets failed = !dryRun && report.blocked.length",
+      "packages/collectors/src/claude-mem.ts|correctness|newRows suppresses a row solely because done[id] exists, ignoring the stored time for that id. If claude-mem is reinstal",
+      "packages/collectors/src/claude-mem.ts|runtime|newRows only rejects a non-string nextCursor or one equal to the immediately current cursor. An empty nextCursor returne",
+      "packages/collectors/src/claude-mem.ts|security|The collector treats whatever answers on the configured loopback URL as the real claude-mem worker: http (no server auth"
     ]
   },
   "perLens": [
@@ -360,7 +359,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-535-384248e109d2",
+    "runId": "ci-swcstudiospace/substrate-535-4adb8bb6fa94",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
