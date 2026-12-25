@@ -24,8 +24,8 @@
 - 🚧 **v1.16 Databend & Anda cohesion (Phase 111)** — 20 features over the v1.15 derived warehouse/nexus estate (ADR 0020): warehouse WH-1..WH-10 (views `wh_v_anda_sessions`/`wh_v_anda_decisions_daily`/`wh_v_swarm_handoffs` — v1.15 spec'd, never built, built here — plus WH_VIEWS parity, `wh_v_sync_dlq_trend` over new table `wh_sync_dlq`, `wh_v_graph_progress`, `wh_v_resource_stale`, `wh_v_corpus_lag`, `wh_v_anchor_trend`, Dragonfly cache class `warehouse` (TTL 300, gen `substrate:v1:gen:warehouse`, `warehouseCacheKey(gen,op,argsHash)`, sync bump fail-soft, fail-open serving), compliance `warehouse-shadow-parity` (F2/F3 **gate-only, no flip**, default `off` unchanged), probe `warehouseReconciliation`, brief `WarehouseBriefSnapshot.docsProvenanceMissing` + line) and nexus NX-1..NX-10 (journal legs — formation queue `$SUBSTRATE_ANDA_FORMATION_QUEUE_PATH` else `/var/lib/substrate/anda-formation-queue.jsonl` → `wh_anda_formation_queue`; salience `$SUBSTRATE_ANDA_SALIENCE_PATH` else `/var/lib/substrate/anda-salience.jsonl` → `wh_anda_salience`; FSM transitions `$SUBSTRATE_ANDA_FSM_TRANSITION_PATH` else `/var/lib/substrate/anda-fsm-transitions.jsonl` → `wh_anda_fsm_transitions` + `wh_anda_fsm_snapshots` healthz-loopback sampling — all read-only, fail-soft), compliance `anda-operations-budget` (gauge `ANDA_ERROR_BUDGET_MAX=0.05` in `fabric/types.ts`), probes `andaHindsightAgreement`/`andaLightragOverlap` (parity v3 fields), views `wh_v_handoff_formation`/`wh_v_anda_settlement_lag`/`wh_v_anda_nexus_trend`, recall `latency_ms` (Greptime + warehouse ALTERs → `wh_v_anda_recall_perf`). Schema totals: **23 tables + 4 ALTERs + 29 views = 57 statements**. Waves: W1 SPE-48202 (warehouse, Databend side), W2 SPE-48203 (nexus + WH-2 wiring + WH-3/NX-5 compliance + WH-10 line), W3 SPE-48204 (probes + brief field), W4 SPE-48205 (ship gate — score enforced when it runs, quota/infra fallback on green CI recorded — deploy + fabric proof + live sync/journal proofs). Parent SPE-48201; predecessors SPE-47693/SPE-47816/SPE-47878/SPE-48021. Plan: [phases/111-databend-anda-cohesion/PLAN.md](phases/111-databend-anda-cohesion/PLAN.md); context: [phases/111-databend-anda-cohesion/CONTEXT.md](phases/111-databend-anda-cohesion/CONTEXT.md). No live-proof claims — pending post-merge proof.
 - 🚧 **v1.17 Memory fabric intelligence (Phases 112–118)** — 30 enhancements MF1–MF30 plus quality QR1–QR5 over the v1.16 estate, every behavior behind a flag that defaults off. On main: 112 (#350, dataplane foundations), 113 (#353, recall intelligence), 114 (#352, cognition wiring), 115 (#351, verifiable ledger), 116 (#354, learning loops and cache), 117 (#355, observability and self-learning; library only, not wired), 118 (#356, quality baseline, REVIEW.md), MF20 `as_of` (#357, verify-all), migration step 48 recovery (#358). MF7 closed (#372), MF8 closed (#370), MF14 closed (the MF14 producer PR, 2026-12-17). Open: partial MF16 only (the Nexus port has no exact read; closing needs a Nexus exact-read API or an owner waiver of milestone condition 3); live paths (NATS, Dragonfly Lua, Databend views, Nexus replay, devnet); 48 retained exports and the Medium and Low debt in the phase 118 review. Milestone archive on hold, pending MF16 or an explicit owner override.
 - ✅ **v1.18 Memory fabric dataplanes and cognition (Phases 119–123)** — 30 new enhancements NF1–NF30 over the v1.17 estate: three derived planes (Qdrant vector, Redpanda stream, ClickHouse OLAP; ADR 0022), hybrid recall, cognition and analytics (ADR 0023), write guard, quota and a plane failover drill. Every behavior behind a flag that defaults off. On main: 119 (#361), 120 (#362), 121 (#363), 122 (#364), 123 (#365), each Muse 5/5 with green CI. 29 delivered, 1 partial (NF21: producer only). After the closeout: #367 wires MF28 and MF30 (v1.17 phase 117 remainder), #368 is the NF21 producer. Linear SPE-50867. Audit: [milestones/v1.18-MILESTONE-AUDIT.md](milestones/v1.18-MILESTONE-AUDIT.md). Archive held.
-- 🚧 **v1.19 XFD cross-resource data & event fabric (Phases 129–138, PROPOSED 2026-12-21 — HITL Q1 and Q7 answered 2026-12-21: Linear spectrumwebco (SWC) parent SWC-670, phases SWC-671…SWC-680, features SWC-681…SWC-727 for XFD-01…XFD-47; merge at Muse 5/5 with green CI per `AGENTS.md`. Q2–Q6 and Q8 open.)** Audit 2026-12-23: `gaps_found`, see `v1.19-MILESTONE-AUDIT.md` (implemented on `main`, not verified, six phases not deployed). — 100 features XFD-01…XFD-100: NATS JetStream + outbox hardening, Apache Iceberg over Cloudflare R2, hosted TimescaleDB/DragonflyDB/Databend/SpacetimeDB placement (derived-only-to-cloud default), OpenTelemetry + Apache Superset, scoped UI-only XState (core FSM stays F22), Qdrant/Redpanda/ClickHouse live promotion incl. NF21 completion plus Solana devnet ledger events (anchoring stopped after 2026-11-28), MF16 Nexus exact-read decision, security/cost governance, Greptile-5/5-path delivery gates. Catalogue: [issue-programming/cross-resource-fabric-100.md](issue-programming/cross-resource-fabric-100.md) · audit/archive of v1.17 (MF16) and v1.18 (NF21) remain held pending XFD-71/XFD-61 or owner override. Phase 129 (event backbone, XFD-01…10) delivered 2026-12-21: `.planning/phases/129-xfd-event-backbone/SUMMARY.md`.
-- 📋 **v1.20 Huddle Continuum (Phases 139–144, proposed 2026-12-24)**: live fabric repair, Delta threads as a data plane, wake and steering, huddles as continuum nodes, recall, and Web3 limited to what can run. Plan: [milestones/v1.20-huddle-continuum.md](milestones/v1.20-huddle-continuum.md).
+- 🚧 **v1.19 XFD cross-resource data & event fabric (Phases 129–138, PROPOSED 2026-12-21 — HITL Q1 and Q7 answered 2026-12-21: Linear spectrumwebco (SWC) parent SWC-670, phases SWC-671…SWC-680, features SWC-681…SWC-727 for XFD-01…XFD-47; merge at Muse 5/5 with green CI per `AGENTS.md`. Q2–Q6 and Q8 open.)** Audit (re-scored 2026-12-24): `gaps_found`, see [v1.19-MILESTONE-AUDIT.md](v1.19-MILESTONE-AUDIT.md) (implemented and statically verified: 68 satisfied, 14 gaps, 18 parked; phases 130–133, 135 and 137 not deployed; not completed). — 100 features XFD-01…XFD-100: NATS JetStream + outbox hardening, Apache Iceberg over Cloudflare R2, hosted TimescaleDB/DragonflyDB/Databend/SpacetimeDB placement (derived-only-to-cloud default), OpenTelemetry + Apache Superset, scoped UI-only XState (core FSM stays F22), Qdrant/Redpanda/ClickHouse live promotion incl. NF21 completion plus Solana devnet ledger events (anchoring stopped after 2026-11-28), MF16 Nexus exact-read decision, security/cost governance, Greptile-5/5-path delivery gates. Catalogue: [issue-programming/cross-resource-fabric-100.md](issue-programming/cross-resource-fabric-100.md) · audit/archive of v1.17 (MF16) and v1.18 (NF21) remain held pending XFD-71/XFD-61 or owner override. Phase 129 (event backbone, XFD-01…10) delivered 2026-12-21: `.planning/phases/129-xfd-event-backbone/SUMMARY.md`.
+- 🚧 **v1.20 Huddle Continuum and operator programme (Phases 139–144 plus unnumbered programme items, opened 2026-12-24)**: in progress; nothing is verified or complete. Huddle plan: [milestones/v1.20-huddle-continuum.md](milestones/v1.20-huddle-continuum.md). See "v1.20" below.
 
 <details>
 <summary>⚠️ v1.0 build plan (Phases 0-6, with 0.5) — CLOSED 2026-10-01 with known gaps</summary>
@@ -179,6 +179,33 @@ Closeout: merged 2026-11-21 as PR #223 after a full green local gate (12615 pass
 - [x] **Phase 104: F5 Live Session Steering injection v2** - event-driven TODO injection with subscription filters, idempotency and ordering (builds on steering + registry) (completed 2026-11-28)
 - [x] **Phase 105: F6 in-session recall** - on-demand recall during sessions with provenance and latency budget (completed 2026-11-28)
 - [x] **Phase 106: F7 15-repo ingest verification + steering test** - ingest all 15 repos, prove realtime markdown→state→session steering updates (completed 2026-11-28)
+
+### 🚧 v1.20 Huddle Continuum and operator programme (opened 2026-12-24)
+
+Huddle Continuum, phases 139–144 ([plan](milestones/v1.20-huddle-continuum.md)). Merged so far, with no phase SUMMARY or VERIFICATION yet:
+
+- 139 live fabric repair and deployment: open. HC-02 (retry a busy page) is still open per commit bc9bd564 (#489).
+- 140 Delta threads as a data plane: HC-10..13 merged (7dac41b4, #501).
+- 141 wake and steering: HC-20 merged (4508d6c4, #497); HC-21..23 open.
+- 142 huddle continuum: HC-30..33 merged (db8f3c2a, #504).
+- 143 recall: planned.
+- 144 Web3 within what can run: open (#477, #481).
+
+Programme items. "In progress" means a branch and worktree were open at main 6e123372 with no commit on it yet (`git worktree list`, 2026-12-24); "planned" means no branch was found. Each needs one PR with green CI and a 5/5 automated review.
+
+| Item | Status | Branch |
+|---|---|---|
+| Guest tenant onboarding | In progress | `feat/guest-tenants` |
+| Delta threads (invites and operator messages) | In progress | `feat/delta-invites-operator` |
+| RAG cleanup (LightRAG removal follow-ups) | In progress | `fix/lightrag-removal-followups` |
+| OpenWiki ingest | In progress | `feat/openwiki-ingest` |
+| Memory bank links | In progress | `feat/hindsight-bank-links` |
+| Dual-chain anchoring | In progress | `feat/dual-chain-anchor` |
+| Langfuse maintenance | In progress | `feat/langfuse-maintenance` |
+| SpacetimeDB live board | In progress | `feat/spacetime-live-board` |
+| Cloud-account items (parked v1.19 XFD work) | In progress | `feat/xfd-cloud-accounts` |
+| Crossover insight features | Planned | - |
+| Code quality pass | Planned | - |
 
 ### Unison enhancements for coordinated operation of Hindsight, LightRAG, DragonflyDB, GreptimeDB and TimescaleDB (SPE-34076, SPE-34079)
 
@@ -1721,3 +1748,35 @@ Plans:
 | 104. F5 steering injection v2 | v1.11 | 1/1 | Complete    | 2026-11-28 |
 | 105. F6 in-session recall | v1.11 | 1/1 | Complete    | 2026-11-28 |
 | 106. F7 ingest + steering test | v1.11 | 1/1 | Complete    | 2026-11-28 |
+| 107. Databend warehouse | v1.12 | 1/1 | Merged (PR #333), live-proven per SUMMARY; merged without a review score | 2026-12-11 |
+| 108. Databend and Anda enhancements | v1.13 | 1/1 | Merged (PR #334); deployed per STATE.md v1.13 record | 2026-12-11 |
+| 109. Databend and Anda features | v1.14 | 1/1 | Merged (PR #339); deployed per STATE.md v1.14 record | 2026-12-13 |
+| 110. Databend and Anda specializations | v1.15 | 1/1 | Shipped per SUMMARY (PR #345, deployed) | 2026-12-13 |
+| 111. Databend and Anda cohesion | v1.16 | 1/1 | Shipped per SUMMARY (PR #347, deployed); some live overlap values pending | 2026-12-14 |
+| 112. Dataplane foundations | v1.17 | 0/1 | Merged (PR #350); no SUMMARY; live NATS test not run at audit | - |
+| 113. Recall intelligence | v1.17 | 0/1 | Merged (PRs #353, #370, #372); no SUMMARY; live paths unverified | - |
+| 114. Cognition wiring | v1.17 | 0/1 | Partial: merged (PRs #352, #373), MF14 closed; MF16 open (owner-held) | - |
+| 115. Verifiable ledger | v1.17 | 0/1 | Merged (PRs #351, #357); no SUMMARY; live paths unverified | - |
+| 116. Learning loops and cache | v1.17 | 0/1 | Merged (PR #354); no SUMMARY; live paths unverified | - |
+| 117. Observability and self-learning | v1.17 | 0/1 | Merged (PRs #355, #367); no SUMMARY; debt per v1.17 and v1.18 audits | - |
+| 118. Quality baseline | v1.17 | 0/1 | Merged (PRs #356, #358); REVIEW.md lists open Medium and Low debt | - |
+| 119. Derived planes (Qdrant, Redpanda, ClickHouse) | v1.18 | 0/1 | Merged (PR #361); audit: live paths unverified | - |
+| 120. Recall intelligence on the vector plane | v1.18 | 0/0 | Merged (PR #362) | - |
+| 121. Cognition and self-learning | v1.18 | 0/0 | Partial: merged (PRs #363, #368); NF21 producer only | - |
+| 122. Stream and OLAP analytics | v1.18 | 0/0 | Merged (PR #364) | - |
+| 123. Trust, operations and wiring | v1.18 | 0/0 | Merged (PR #365); summary covers 119-123 | - |
+| 124. Live Session Steering P1+P2 | Substrate programme | 0/0 | Done in production per LSS-P1P2-RECORD (7-day observation opened then) | 2026-12-18 |
+| 125. Live Session Steering P3+P4 | Substrate programme | 0/0 | Done per LSS-P3P4-RECORD (PR #375); one leg deferred (SPE-51380) | 2026-12-18 |
+| 126. Interop foundations | Substrate 40 | 0/0 | Merged (PRs #378-#380) per PHASE2-RECORD; no 5/5 on #379, #380 | 2026-12-19 |
+| 127. Presence and comms | Substrate 40 | 0/0 | Merged (PRs #383-#388); open review-gate debt | 2026-12-19 |
+| 128. Loop fabric | Substrate 40 | 0/0 | Merged per PHASE456, G-WAVE and J-WAVE records; open review-gate debt | 2026-12-21 |
+| 129. XFD event backbone | v1.19 | 0/0 | Merged (PRs #453, #494, #496); human_needed 10/10; partly deployed | - |
+| 130. Iceberg lakehouse | v1.19 | 0/0 | Merged (PR #469); human_needed 9/10; not deployed | - |
+| 131. Cloud placement | v1.19 | 0/0 | Merged (PRs #461, #478); human_needed 9/10; not deployed | - |
+| 132. Consistency | v1.19 | 0/0 | Merged (PR #462); gaps_found 5/10; not deployed | - |
+| 133. Observability | v1.19 | 0/0 | Merged (PR #468); human_needed 8/10; not deployed | - |
+| 134. State machines | v1.19 | 0/0 | Merged (PR #456); human_needed 3/10, 7 parked; deployed | - |
+| 135. Derived planes | v1.19 | 0/0 | Merged (PR #467); gaps_found 8/10; not deployed | - |
+| 136. Memory fabric recall | v1.19 | 0/0 | Merged (PRs #457, #492, #493); gaps_found 7/10; partly deployed | - |
+| 137. Security, governance, cost | v1.19 | 0/0 | Merged (PRs #458, #491); gaps_found 1/10; not deployed | - |
+| 138. Quality gates | v1.19 | 0/0 | Merged (PRs #459, #491); human_needed 8/10; deployed | - |

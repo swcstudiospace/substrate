@@ -1,5 +1,7 @@
 # Milestones
 
+Shipped and closed milestones. Milestones after v1.8, including the open v1.17 to v1.20, are tracked in [ROADMAP.md](ROADMAP.md) and [STATE.md](STATE.md).
+
 ## v1.8 Hardening: Multi-Session, Ledger Integrity, Degradation and Reconciliation (Shipped: 2026-11-22)
 
 **Phases completed:** 41 phases, 15 plans, 0 tasks

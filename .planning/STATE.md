@@ -1,24 +1,33 @@
 ---
 gsd_state_version: "1.0"
-milestone: v1.17 MF closure
-milestone_name: Memory fabric intelligence — MF closure
-current_phase: 114
-current_phase_name: Cognition wiring — MF14 doc-refresh producer
-status: in-progress (MF16 owner-held; v1.17 archive held)
-stopped_at: MF14 closed 2026-12-17 by the MF14 producer PR; MF7 closed #372, MF8 closed #370; MF16 remains open (owner-held: the Nexus port has no exact read)
-last_updated: "2026-12-17T06:30:00.000Z"
-last_activity: 2026-12-17
-last_activity_desc: MF14 doc-refresh producer shipped (service registration under SUBSTRATE_ANDA_DOCS, corpus ingest injected from the CLI, substrate docs doc-refresh operator command); v1.17 condition 3 now rests on MF16 alone
-state_head: 00cba654f18a3ce46d9dfd2584177236b3cf5ae
+milestone: v1.20
+milestone_name: Huddle Continuum and operator programme
+current_phase: 139
+current_phase_name: Live fabric repair and deployment
+status: in-progress
+stopped_at: Planning records refreshed 2026-12-24 at main 6e123372; v1.20 open, v1.17 to v1.19 not closed
+last_updated: "2026-12-24T18:00:00.000Z"
+last_activity: 2026-12-24
+last_activity_desc: Planning records refreshed for v1.17 to v1.20
+state_head: 6e1233725af70887f351273b69d5e7b383a0c7f1
 progress:
-  total_phases: 7
-  completed_phases: 7
-  total_plans: 7
-  completed_plans: 7
-  percent: 100
+  total_phases: 6
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # State
+
+## Current status of v1.17 to v1.20 (2026-12-24, main 6e123372)
+
+| Milestone | Status | Open items | Evidence |
+|---|---|---|---|
+| v1.17 (112–118) | All phases on `main`; not completed, archive held | MF16 (Nexus port has no exact read; owner-held, branch `feat/mf16-exact-read` open with no commit yet); live paths unverified; phase 118 review debt | `milestones/v1.17-MILESTONE-AUDIT.md` (`gaps_found`, condition 3 addendum) |
+| v1.18 (119–123) | All phases on `main` (#361–#365); audit `complete_with_debt`, archive held | NF21 partial (producer #368); live paths unverified at audit time | `milestones/v1.18-MILESTONE-AUDIT.md`; ROADMAP v1.18 entry |
+| v1.19 (129–138) | On `main`; audit `gaps_found`, not completed | 14 gaps (phases 132, 135, 136, 137), 18 parked features; phases 130–133, 135 and 137 not deployed; HITL Q2–Q6 and Q8 | `v1.19-MILESTONE-AUDIT.md`; `phases/129-*` to `138-*` VERIFICATION.md |
+| v1.20 (139–144 and programme) | In progress | See ROADMAP, "v1.20" | ROADMAP; `milestones/v1.20-huddle-continuum.md` |
 
 ## Owner decisions on older phases (2026-12-24)
 
@@ -325,10 +334,10 @@ which is why Greptime worked immediately and Postgres did not.
 
 ## Current Position
 
-Phase: 106
+Phase: 139
 Plan: Not started
-Status: All phases complete
-Last activity: 2026-11-28 — Phase 106 complete
+Status: In progress (v1.20)
+Last activity: 2026-12-24 — planning records refreshed
 
 ## Preflight record (2026-10-23, graph ut-mvlknrx6-2849044e)
 
