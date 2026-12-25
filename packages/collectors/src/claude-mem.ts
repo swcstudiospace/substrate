@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { resolveBearer } from "../../cli/src/token.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
 import type { MemoryWriteRequest, Surface } from "../../mcp-server/src/types.ts";
-import { FEED_PATHS, type FeedName, type FeedRow, mapRow, MAX_FUTURE_MS, parseProjectMap, parseRow, repoFor } from "./claude-mem-map.ts";
+import { FEED_PATHS, type FeedName, type FeedRow, mapRow, parseProjectMap, parseRow, repoFor } from "./claude-mem-map.ts";
 
 const POLL_MS = 30_000;
 const TIMEOUT_MS = 10_000;
@@ -139,7 +139,7 @@ export function loadState(path: string, now: number): CollectorState {
 		const done = Object.entries(value["done"]).filter((entry): entry is [string, number] => typeof entry[1] === "number");
 		// A high-water mark saved far in the future (by an older, unbounded collector) would suppress every
 		// later legitimate row; pull it back to now, where the done ids still prevent reposts.
-		const high = value["high"] > now ? now : value["high"];
+		const high = Math.min(value["high"], now);
 		feeds[key] = { high, done: Object.fromEntries(done) };
 	}
 	return { since: raw["since"], feeds };

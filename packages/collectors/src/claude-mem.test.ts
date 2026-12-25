@@ -219,7 +219,8 @@ describe("a pass", () => {
 		expect(report).toMatchObject({ stored: 3, blocked: [] });
 		expect(posted.map((call) => call.authorization)).toEqual(["Bearer token-claude-code", "Bearer token-claude-code", "Bearer token-codex"]);
 		expect(String(posted[1]?.body["text"])).toContain("second");
-		expect(new Set(read)).toEqual(new Set(["substrate"]));
+		// The one query with no project is the per-session check for sensitive rows; nothing is forwarded from it.
+		expect(new Set(read.filter(Boolean))).toEqual(new Set(["substrate"]));
 		expect((await pass(settings, deps, state)).stored).toBe(0);
 		expect(posted).toHaveLength(3);
 	});
@@ -471,7 +472,10 @@ describe("a pass", () => {
 					return Response.json({ reason: "" }, { status: 200 });
 				}
 				if (target.pathname === "/api/projects") return Response.json({ projects: ["substrate", "substrate/wt"] });
-				if (target.pathname.endsWith("summaries")) return Response.json({ items: [summary()], hasMore: false, nextCursor: null });
+				if (target.pathname.endsWith("summaries")) {
+					const items = target.searchParams.get("project") === "substrate" ? [summary()] : [];
+					return Response.json({ items, hasMore: false, nextCursor: null });
+				}
 				if (target.searchParams.has("contentSessionId")) {
 					const items = target.searchParams.get("project") === "substrate/wt" ? [observation({ type: "sensitive", project: "substrate/wt", content_session_id: "sess-2" })] : [];
 					return Response.json({ items, hasMore: false, nextCursor: null });
