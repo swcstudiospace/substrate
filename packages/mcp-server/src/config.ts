@@ -462,7 +462,7 @@ export function embedCacheFromEnv(env: Record<string, string | undefined> = proc
 /**
  * Which docs plane serves this process: `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`, case-insensitive). Unset is
  * `lightrag` where `LIGHTRAG_URL` names one, else `index`: no LightRAG service ships, so a host without a URL has none to ask.
- * Any other value is rejected and resolves to `lightrag`.
+ * Any other value is rejected, named in a boot warning, and treated as unset.
  */
 export function resolveDocsBackend(env: Record<string, string | undefined> = process.env): { backend: DocsBackend; rejected: string | null } {
 	const raw = env.SUBSTRATE_DOCS_BACKEND?.trim();
@@ -617,16 +617,12 @@ export interface SubstrateConfig {
 	 */
 	notionApiUrl: string;
 	/**
-	 * Which docs plane serves `docs_search` / `docs_ingest`. Always lightrag.
-	 * An explicit other value is rejected and still resolves to lightrag.
-	 */
-	/**
 	 * Which docs plane serves `docs_search` / `docs_ingest` (LightRAG cutover).
 	 *
 	 * From `SUBSTRATE_DOCS_BACKEND` (`lightrag` or `index`); unset follows `LIGHTRAG_URL` (`resolveDocsBackend`).
 	 */
 	docsBackend: DocsBackend;
-	/** `SUBSTRATE_DOCS_BACKEND` is unset or blank, so `docsBackend` was chosen from `LIGHTRAG_URL`. */
+	/** `SUBSTRATE_DOCS_BACKEND` is unset, blank or rejected, so `docsBackend` was chosen from `LIGHTRAG_URL`. */
 	docsBackendDefaulted: boolean;
 	/**
 	 * The rejected `SUBSTRATE_DOCS_BACKEND` value, when one was set. A mode
