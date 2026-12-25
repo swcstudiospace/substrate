@@ -89,18 +89,22 @@ export interface SteeringAuditRow {
 	recordedAt: Date;
 }
 
-/** A row as saved: the payload hash it was written with, and the transition time it carries. */
+/** A row as saved: the payload hash it was written with, the transition time it carries, and its delivery sequence when it has one. */
 export interface SteeringSavedRow {
 	payloadSha256: string;
 	recordedAt: Date;
+	deliverySequence?: number | null;
 }
 
 /**
  * One ordered event hint as the event log stores it (migration 52). Structural fields only: the steering
  * transition's kind, a namespaced surface (see `orderedEventOf`), the target session as the graph, and the
- * directive's delivery sequence, or null when the transition carries none (an acknowledgement). Null is
- * never a real sequence: delivery sequences start at 1. The `seq` column is NOT NULL, so the Bun adapter
- * stores -1 for null, a sentinel no real sequence (or the column default 0) can collide with.
+ * directive's delivery sequence. An acknowledgement carries its queued row's delivery sequence, so it sorts
+ * at its directive's place among the graph's queued events (its `occurredAt` breaks the tie with that queued
+ * event). `seq` is null only when no sequence is known (a sequence-less queued row, or an acknowledgement
+ * whose queued row has none): the storage adapter then allocates the next per-graph sequence at insert time.
+ * Null is never stored as a shared sentinel: the `seq` column is NOT NULL and every stored event carries its
+ * own ordering value, never -1 or 0.
  */
 export interface OrderedEventRow {
 	eventId: string;
@@ -309,10 +313,11 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 		private readonly sql: SteeringAuditSql,
 		private readonly reads: SteeringAuditReadSql | null = null,
 	) {
-		// Only presence is checked at runtime. The two-argument atomic write is the `SteeringAuditSql`
-		// type contract; `Function.length` is not a capability check (wrappers, rest args and default
-		// parameters change it), so arity is deliberately not inspected here.
-		if (typeof sql?.insertAbsent !== "function") throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
+		// Presence and arity are checked at runtime: a legacy one-argument `insertAbsent(row)` is
+		// assignable to the two-argument interface yet would silently drop the event argument, leaving
+		// the audit row eventless with no error. `Function.length` counts parameters before the first
+		// default; a rest/default wrapper that hides its event parameter is refused too, fail-closed.
+		if (typeof sql?.insertAbsent !== "function" || sql.insertAbsent.length < 2) throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
 	}
 
 	/** The port method `SteeringInbox` calls. A failed write throws a {@link SteeringAuditFailure}. */
@@ -454,13 +459,20 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 	/** The audit row and its event in one atomic port call: insert, or the saved row when the key already holds this payload. */
 	private async writeAuditRow(row: SteeringAuditRow): Promise<SteeringAuditResult> {
 		try {
-			if (await this.sql.insertAbsent(row, orderedEventOf(row))) return { ok: true, value: { inserted: true } };
+			if (await this.sql.insertAbsent(row, await this.orderedEventFor(row))) return { ok: true, value: { inserted: true } };
 			const stored = await this.sql.savedRow(row.directiveId, row.transition);
 			if (stored?.payloadSha256 === row.payloadSha256) return { ok: true, value: { inserted: false } };
 			return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
 		} catch (cause) {
 			return this.recoverOrFail(row, cause);
 		}
+	}
+
+	/** The ordered event for a row: an acknowledgement takes its queued row's delivery sequence, read back from the port when it can. */
+	private async orderedEventFor(row: SteeringAuditRow): Promise<OrderedEventRow> {
+		if (row.transition !== "acknowledged") return orderedEventOf(row);
+		const queued = await this.sql.savedRow(row.directiveId, "queued");
+		return orderedEventOf(row, queued?.deliverySequence ?? null);
 	}
 
 	/**
@@ -484,9 +496,16 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 	return {
 		async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
-			// The -1 stored for a null `seq` means "no sequence": a caller-supplied -1, 0 or non-integer here
-			// would be indistinguishable from that sentinel (or the column default 0), so refuse before writing.
+			// Boundary validation, before any statement: a partial event must fail here with a clear
+			// type error, not on a NOT NULL/unique constraint deep inside the transaction.
+			if (event === null || typeof event !== "object") throw new TypeError("ordered event is required");
+			for (const field of ["eventId", "kind", "surface", "graphId"] as const) {
+				if (typeof event[field] !== "string" || event[field] === "") throw new TypeError(`ordered event is required: ${field} must be a non-empty string`);
+			}
+			if (!(event.occurredAt instanceof Date) || Number.isNaN(event.occurredAt.getTime())) throw new TypeError("ordered event is required: occurredAt must be a valid Date");
 			if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
+			// A non-null seq must be a real delivery sequence (never 0, -1 or a fraction). A null seq is
+			// not stored as a shared sentinel: the transaction allocates the next per-graph sequence below.
 			if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			return sql.begin(async (tx: SQL) => {
 				const written = await tx`
@@ -505,30 +524,47 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 					on conflict (directive_id, transition) do nothing
 					returning id`;
 				// Same transaction: a crash or failure here rolls the audit row back too, never a split pair.
-				// Only a row this call wrote gets an event: on a same-key repeat or conflict (written.length !== 1)
-				// the event insert is skipped outright, not left to an event_id collision to suppress — a different
-				// payload must never add an orphan event to a write the caller reports as AUDIT_CONFLICT.
-				// `seq` is NOT NULL with no null meaning; -1 stores "no sequence" without colliding with 0 or any real sequence (>=1).
-				if (written.length === 1) {
+				// A null seq (sequence-less queued row, or an acknowledgement whose queued row has no
+				// sequence) allocates the next per-graph sequence under an advisory lock, so every stored
+				// event carries its own ordering value instead of a shared -1 sentinel.
+				const insertEvent = async (failOnCollision: boolean): Promise<void> => {
+					let seq = event.seq;
+					if (seq === null) {
+						await tx`select pg_advisory_xact_lock(hashtext(${event.graphId}))`;
+						const maxima = (await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`) as Array<Record<string, unknown>>;
+						const raw = maxima[0]?.max_seq;
+						const base = typeof raw === "bigint" ? Number(raw) : typeof raw === "string" ? Number(raw) : raw;
+						seq = Number.isSafeInteger(base) && (base as number) >= 0 ? (base as number) + 1 : 1;
+					}
 					const eventWritten = await tx`
 						insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
-						values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${event.seq ?? -1}, ${event.occurredAt})
+						values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${seq}, ${event.occurredAt})
 						on conflict (event_id) do nothing
 						returning event_id`;
-					// A pre-existing event_id (legacy/manual row) must fail the transaction, not commit the
-					// audit row eventless: throwing here rolls both halves back.
-					if (eventWritten.length !== 1) throw new Error(`ordered event id collision: ${event.eventId}`);
+					// On a fresh audit row a pre-existing event_id (legacy/manual row) must fail the
+					// transaction, not commit the audit row eventless: throwing rolls both halves back.
+					if (failOnCollision && eventWritten.length !== 1) throw new Error(`ordered event id collision: ${event.eventId}`);
+				};
+				if (written.length === 1) {
+					await insertEvent(true);
+				} else {
+					// Same-key repeat: backfill the ordered event when the stored payload is this payload
+					// but its event is missing (a pre-migration row, or one lost before this write existed),
+					// restoring "a durable audit row always has its event". A different payload is a
+					// conflict the caller reports; it must never add an event, so nothing is inserted then.
+					const stored = (await tx`select payload_sha256 from planning_steering_audit where directive_id = ${row.directiveId} and transition = ${row.transition}`) as Array<Record<string, unknown>>;
+					if (stored[0] !== undefined && String(stored[0].payload_sha256) === row.payloadSha256) await insertEvent(false);
 				}
 				return written.length === 1;
 			});
 		},
 		async savedRow(directiveId: string, transition: SteeringAuditTransition): Promise<SteeringSavedRow | null> {
 			const rows = await sql`
-				select payload_sha256, recorded_at from planning_steering_audit
+				select payload_sha256, recorded_at, delivery_sequence from planning_steering_audit
 				where directive_id = ${directiveId} and transition = ${transition}`;
 			const saved = rows[0];
 			if (saved === undefined) return null;
-			return { payloadSha256: String(saved.payload_sha256), recordedAt: new Date(saved.recorded_at) };
+			return { payloadSha256: String(saved.payload_sha256), recordedAt: new Date(saved.recorded_at), deliverySequence: integerOrNull(saved.delivery_sequence) };
 		},
 		async insertSessionOutcome(row: SteeringSessionRow): Promise<void> {
 			await sql`
@@ -920,16 +956,20 @@ export function steeringAuditTableEnabled(env: Readonly<Record<string, string | 
  * sequence, or null when the transition carries none (an acknowledgement) — never a colliding 0. No
  * body or payload text: the event log stores structural fields only.
  */
-function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
+function orderedEventOf(row: SteeringAuditRow, queuedDeliverySequence: number | null = null): OrderedEventRow {
 	// A queued row's sequence is a positive integer when present (null only for a row written before the
-	// column existed): -1/0 would collide with the "no sequence" sentinel the event log stores for null.
+	// column existed, or a direct sequence-less write): -1/0 are never stored. An acknowledgement takes
+	// its queued row's sequence so it orders at its directive's place in the graph; when no sequence is
+	// known the event carries null and the storage adapter allocates the next per-graph sequence (never
+	// a shared sentinel), so sequence-less queued events each get their own ordering value too.
 	if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
+	if (queuedDeliverySequence !== null && (!Number.isSafeInteger(queuedDeliverySequence) || queuedDeliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 	return {
 		eventId: `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}`,
 		kind: `steering.${row.transition}`,
 		surface: row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering",
 		graphId: row.targetSessionId,
-		seq: row.deliverySequence,
+		seq: row.transition === "acknowledged" ? queuedDeliverySequence : row.deliverySequence,
 		occurredAt: row.recordedAt,
 	};
 }
