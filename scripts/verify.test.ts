@@ -39,20 +39,20 @@ const ids = (argv: string[]): string[] => {
 };
 
 describe("parseArgs", () => {
-	test("defaults select the six gate steps and leave the audit out", () => {
+	test("defaults select the seven gate steps and leave the audit out", () => {
 		expect(options([])).toEqual({ audit: false, only: null, skip: [], keepGoing: false, list: false, help: false });
-		expect(ids([])).toEqual(["install", "types", "lint", "tests", "python", "locks"]);
+		expect(ids([])).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks"]);
 	});
 
 	test("--audit appends the audit; --only names exactly the steps asked for, in gate order", () => {
-		expect(ids(["--audit"])).toEqual(["install", "types", "lint", "tests", "python", "locks", "audit"]);
+		expect(ids(["--audit"])).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks", "audit"]);
 		expect(ids(["--only", "locks,types"])).toEqual(["types", "locks"]);
 		expect(ids(["--only=audit"])).toEqual(["audit"]);
 	});
 
 	test("--skip removes steps, repeats accumulate, and --only plus --skip compose", () => {
-		expect(ids(["--skip", "install"])).toEqual(["types", "lint", "tests", "python", "locks"]);
-		expect(ids(["--skip=install", "--skip", "tests"])).toEqual(["types", "lint", "python", "locks"]);
+		expect(ids(["--skip", "install"])).toEqual(["types", "lint", "tests", "spacetime", "python", "locks"]);
+		expect(ids(["--skip=install", "--skip", "tests"])).toEqual(["types", "lint", "spacetime", "python", "locks"]);
 		expect(ids(["--only", "types,tests", "--skip", "tests"])).toEqual(["types"]);
 	});
 
@@ -207,15 +207,15 @@ describe("main", () => {
 		expect(empty.written).toContain("no steps selected");
 	});
 
-	test("an all-pass run runs the six gate steps in order, reports the suite counts and exits 0", async () => {
+	test("an all-pass run runs the seven gate steps in order, reports the suite counts and exits 0", async () => {
 		const { ran, run } = fakeRun();
 		const allGates = Object.fromEntries(SKIP_GATE_ENV_VARS.map((name) => [name, "set"]));
 		const { result, written } = await quietly(() => main([], { run, env: allGates }));
 
 		expect(result).toBe(0);
-		expect(ran).toEqual(["install", "types", "lint", "tests", "python", "locks"]);
+		expect(ran).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks"]);
 		expect(written).toContain("ok   Test suite (0.0s): 12 pass, 3 skip, 0 fail");
-		expect(written).toContain("[verify] pass: install, types, lint, tests, python, locks");
+		expect(written).toContain("[verify] pass: install, types, lint, tests, spacetime, python, locks");
 		expect(written).not.toContain("FAIL");
 		expect(written).not.toContain("note");
 	});
@@ -247,7 +247,7 @@ describe("main", () => {
 		const { result, written } = await quietly(() => main(["--keep-going"], { run }));
 
 		expect(result).toBe(1);
-		expect(ran).toEqual(["install", "types", "lint", "tests", "python", "locks"]);
+		expect(ran).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks"]);
 		expect(written).toContain("[verify] FAIL: Typecheck, Repo locks");
 	});
 
@@ -262,11 +262,11 @@ describe("main", () => {
 	test("--audit adds the audit step and --skip leaves one out", async () => {
 		const audited = fakeRun();
 		await quietly(() => main(["--audit"], { run: audited.run }));
-		expect(audited.ran).toEqual(["install", "types", "lint", "tests", "python", "locks", "audit"]);
+		expect(audited.ran).toEqual(["install", "types", "lint", "tests", "spacetime", "python", "locks", "audit"]);
 
 		const skipped = fakeRun();
 		await quietly(() => main(["--skip", "install,tests"], { run: skipped.run }));
-		expect(skipped.ran).toEqual(["types", "lint", "python", "locks"]);
+		expect(skipped.ran).toEqual(["types", "lint", "spacetime", "python", "locks"]);
 	});
 
 	test("skipped live tests are noted with the unset gates, unless every gate is set (blank counts as unset)", async () => {
