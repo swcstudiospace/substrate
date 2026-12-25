@@ -62,13 +62,13 @@ once to send its history.
 State is one file, `claude-mem-offsets.json` under `SUBSTRATE_STATE_DIR` (or `SUBSTRATE_COLLECTOR_STATE`): for
 each table the highest row id handled, the revisions of summaries claude-mem has edited in place, and the rows still
 waiting for the gate. If it is damaged the collector stops instead of starting over. If claude-mem's database is
-replaced (a reinstall), the collector says so and reads the new one from its beginning.
+replaced (a reinstall), the collector says so and treats it like a first run.
 
 ## What is written
 
 | claude-mem | Substrate |
 | --- | --- |
-| observation (any type but `sensitive`) | `fact` at `repo:<owner/repo>` |
+| observation (any type without `sensitive` in it) | `fact` at `repo:<owner/repo>` |
 | session summary | `fact` at `repo:<owner/repo>` |
 | `sensitive` observation, or any row of a project that is not mapped | its text is not read |
 | user prompts, raw tool output, images | never read |

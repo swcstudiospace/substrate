@@ -113,10 +113,10 @@ function parseTable(value: unknown): TableState | null {
 	if (!isRecord(value)) return null;
 	const { cursor, revs, waiting } = value;
 	if (cursor !== null && cursor !== 0 && !isRowId(cursor)) return null;
-	if (!isRecord(revs) || !Array.isArray(waiting) || !waiting.every(isRowId)) return null;
-	const entries = Object.entries(revs).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+	if (!isRecord(revs) || !Array.isArray(waiting) || waiting.length > MAX_WAITING || !waiting.every(isRowId)) return null;
+	const entries = Object.entries(revs).filter((entry): entry is [string, string] => typeof entry[1] === "string" && /^\d{1,32}$/.test(entry[1]));
 	if (entries.length !== Object.keys(revs).length) return null;
-	return { cursor, revs: Object.fromEntries(entries), waiting: [...waiting] };
+	return { cursor, revs: Object.fromEntries(entries), waiting: [...new Set(waiting)] };
 }
 
 /**
@@ -360,9 +360,10 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 		db = ClaudeMemDb.open(settings.dbPath);
 		const identity = db.identity();
 		if (working.database !== null && working.database !== identity) {
-			working.observations = emptyTable(0);
-			working.summaries = emptyTable(0);
-			report.notes.push("claude-mem's database was replaced; reading the new one from its beginning");
+			// A new database is treated like a first run: what it already holds is sent only by a backfill.
+			working.observations = emptyTable(null);
+			working.summaries = emptyTable(null);
+			report.notes.push("claude-mem's database was replaced; starting after what the new one holds (--backfill sends that too)");
 		}
 		working.database = identity;
 		const run: Run = { settings, deps: dryRun ? { fetch: deps.fetch, bearer: deps.bearer } : deps, db, report, dryRun, turnedAway: new Set() };

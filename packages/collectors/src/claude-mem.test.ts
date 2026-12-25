@@ -102,11 +102,15 @@ describe("mapping a row", () => {
 	});
 
 	test("the key follows the content, not claude-mem's row id", () => {
-		expect(idempotencyKeyFor(row({ id: 99 }), "o/r")).toBe(idempotencyKeyFor(row({ id: 1 }), "o/r"));
-		expect(idempotencyKeyFor(row({ title: "other" }), "o/r")).not.toBe(idempotencyKeyFor(row(), "o/r"));
-		expect(idempotencyKeyFor(row(), "o/s")).not.toBe(idempotencyKeyFor(row(), "o/r"));
+		expect(idempotencyKeyFor(row({ id: 99 }), "o/r", "codex")).toBe(idempotencyKeyFor(row({ id: 1 }), "o/r", "codex"));
+		const key = idempotencyKeyFor(row(), "o/r", "codex");
+		expect(idempotencyKeyFor(row({ title: "other" }), "o/r", "codex")).not.toBe(key);
+		expect(idempotencyKeyFor(row(), "o/s", "codex")).not.toBe(key);
+		expect(idempotencyKeyFor(row(), "o/r", "omp")).not.toBe(key);
+		// Rows that send the same text are one memory, however their stored text differs.
+		expect(idempotencyKeyFor(row({ title: "Lease expiry is now checked on heartbeat\u200b" }), "o/r", "codex")).toBe(key);
 		// claude-mem changes a row's time and branch without it saying anything new.
-		expect(idempotencyKeyFor(row({ branch: "other", created_at_epoch: AT + 5 }), "o/r")).toBe(idempotencyKeyFor(row(), "o/r"));
+		expect(idempotencyKeyFor(row({ branch: "other", created_at_epoch: AT + 5 }), "o/r", "codex")).toBe(key);
 	});
 });
 
@@ -121,7 +125,7 @@ describe("review regressions in mapping", () => {
 	});
 
 	test("withholds sensitive rows whatever case the worker used", () => {
-		for (const type of ["Sensitive", "SENSITIVE", "sEnSiTiVe"]) expect(mapRow(row({ type }), projects)).toEqual({ kind: "skip", reason: "withheld-type" });
+		for (const type of ["Sensitive", "SENSITIVE", "sEnSiTiVe", "sensitive-data", "highly_sensitive"]) expect(mapRow(row({ type }), projects)).toEqual({ kind: "skip", reason: "withheld-type" });
 		expect(mapRow({ ...row(), type: "Sensitive" }, projects)).toEqual({ kind: "skip", reason: "withheld-type" });
 	});
 
@@ -391,6 +395,9 @@ describe("a pass over claude-mem's database", () => {
 		expect(report.waiting).toBe(MAX_WAITING);
 		expect(state.observations.cursor).toBe(MAX_WAITING);
 		expect(report.blocked.join()).toContain("reading stops");
+		// Once the gate accepts them, every row goes through, the ones never queued included.
+		const after = gate();
+		expect(await pass(settingsFor(memory), after.deps, state)).toMatchObject({ stored: MAX_WAITING + 5, waiting: 0 });
 	});
 
 	test("a server that cannot take writes ends the pass where it is", async () => {
@@ -405,17 +412,30 @@ describe("a pass over claude-mem's database", () => {
 		expect(await pass(settingsFor(memory), gate().deps, state)).toMatchObject({ stored: 1, blocked: [] });
 	});
 
-	test("a replaced database is read from its beginning", async () => {
+	test("a replaced database is treated like a first run", async () => {
 		const first = claudeMem("2026-12-01T00:00:00.000Z");
 		first.observation();
 		first.observation({ title: "second" });
 		const state = everything();
 		await pass(settingsFor(first), gate().deps, state);
 		const second = claudeMem("2026-12-20T00:00:00.000Z");
-		second.observation({ title: "after the reinstall" });
+		second.observation({ title: "already there after the reinstall" });
 		const report = await pass(settingsFor(second), gate().deps, state);
-		expect(report).toMatchObject({ stored: 1 });
+		expect(report).toMatchObject({ stored: 0 });
 		expect(report.notes.join()).toContain("replaced");
+		second.observation({ title: "new since" });
+		expect(await pass(settingsFor(second), gate().deps, state)).toMatchObject({ stored: 1 });
+	});
+
+	test("a summary with no session row is never sent", async () => {
+		const memory = claudeMem();
+		memory.summary({ memory_session_id: "unknown-session" });
+		const { deps, posted } = gate();
+		expect(await pass(settingsFor(memory), deps, everything())).toMatchObject({ stored: 0, waiting: 0 });
+		expect(posted).toHaveLength(0);
+		const parsed = parseRow("summaries", { id: 1, created_at_epoch: AT, project: "substrate", platform_source: "claude", content_session_id: null, request: "r" });
+		if (parsed === null) throw new Error("fixture row did not parse");
+		expect(mapRow(parsed, projects, new Set())).toEqual({ kind: "skip", reason: "withheld-type" });
 	});
 
 	test("a dry run reads, counts and changes nothing", async () => {
@@ -446,7 +466,7 @@ describe("a pass over claude-mem's database", () => {
 		const state: CollectorState = { database: "d", observations: { cursor: 7, revs: { "3": "2" }, waiting: [5] }, summaries: { cursor: null, revs: {}, waiting: [] } };
 		saveState(file, state);
 		expect(loadState(file)).toEqual(state);
-		for (const damaged of ["{", "{}", readFileSync(file, "utf8").replace('"cursor":7', '"cursor":-1'), readFileSync(file, "utf8").replace("[5]", "[1e999]")]) {
+		for (const damaged of ["{", "{}", readFileSync(file, "utf8").replace('"3":"2"', '"3":"x"'), readFileSync(file, "utf8").replace('"cursor":7', '"cursor":-1'), readFileSync(file, "utf8").replace("[5]", "[1e999]")]) {
 			writeFileSync(file, damaged);
 			expect(() => loadState(file)).toThrow();
 		}

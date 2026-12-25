@@ -8,7 +8,7 @@
  *
  *   - Every row becomes a `fact`, never a `decision`, `warning`, `handoff` or `todo`. The brief puts decisions and
  *     warnings in front of the next session as things in force, and a machine's reading of a session is not one.
- *   - Its `sensitive` observations are never forwarded, and neither is the summary of a session that has one.
+ *   - An observation with `sensitive` in its type is never forwarded, and neither is the summary of its session.
  *   - A row that reads as an instruction to whoever recalls it is withheld, whatever `SUBSTRATE_WRITE_GUARD` says:
  *     tool output an attacker wrote can reach claude-mem's model and come back as an observation.
  *   - Invisible and control characters are removed from what is sent, and the check also runs with compatibility
@@ -51,8 +51,8 @@ export const PLATFORM_SURFACES: Readonly<Record<string, Surface>> = {
 	pi: "pi",
 };
 
-/** Observation types claude-mem marks as not for sharing. */
-const WITHHELD_TYPES: ReadonlySet<string> = new Set(["sensitive"]);
+/** claude-mem marks what is not for sharing `sensitive`. Any type containing the word counts, as in the summary check. */
+const isSensitiveType = (type: string): boolean => type.toLowerCase().includes("sensitive");
 
 /** Epoch values below this are seconds: claude-mem's older rows stored seconds, newer ones milliseconds. */
 const SECONDS_CEILING = 100_000_000_000;
@@ -216,13 +216,19 @@ export function renderText(row: FeedRow, surface: Surface): string {
 	return [`claude-mem ${row.type} from a ${surface} session${where} at ${when} (machine-distilled, unchecked).`, ...lines].join("\n");
 }
 
+/** The body as it is sent, less its first line, which carries the row's time and branch. */
+function sentBody(row: FeedRow, surface: Surface): string {
+	const rendered = renderText(row, surface);
+	return rendered.slice(rendered.indexOf("\n") + 1).replace(INVISIBLE, "").slice(0, MAX_TEXT_CHARS);
+}
+
 /**
- * Content-derived, so a re-read writes nothing and a reinstalled claude-mem (whose row ids restart at 1) cannot
- * collide with an earlier row. The row's time and branch are left out: claude-mem changes both on a row that says
- * nothing new, and the gate answers `idempotency.reused` for that, which counts as stored.
+ * Derived from what is sent, so a re-read writes nothing and a reinstalled claude-mem (whose row ids restart at
+ * 1) cannot collide with an earlier row. The row's time and branch are left out: claude-mem changes both on a row
+ * that says nothing new, and the gate answers `idempotency.reused` for that, which counts as stored.
  */
-export function idempotencyKeyFor(row: FeedRow, repo: string): string {
-	const body = JSON.stringify([repo, row.platform, row.sessionId, row.type, row.fields, row.lists]);
+export function idempotencyKeyFor(row: FeedRow, repo: string, surface: Surface): string {
+	const body = JSON.stringify([repo, surface, row.sessionId, row.type, sentBody(row, surface)]);
 	return `cmem1:${createHash("sha256").update(body).digest("hex")}`;
 }
 
@@ -230,7 +236,7 @@ export type Route = { kind: "route"; repo: string; surface: Surface } | { kind: 
 
 /** Where a row may go, from its routing columns alone, so a row that goes nowhere is never read further. */
 export function routeFor(row: Pick<FeedRow, "project" | "mergedInto" | "platform" | "type">, projects: ReadonlyMap<string, string>): Route {
-	if (WITHHELD_TYPES.has(row.type.trim().toLowerCase())) return { kind: "skip", reason: "withheld-type" };
+	if (isSensitiveType(row.type)) return { kind: "skip", reason: "withheld-type" };
 	// Only a mapped origin is written, however claude-mem has since labelled it: an unmapped (not merely excluded)
 	// origin merged into a mapped project must not leak its content at the mapped project's repository.
 	if (repoFor(row.project, projects) === null) return { kind: "skip", reason: "unmapped-project" };
@@ -266,7 +272,7 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, with
 			// Said outright: a model's reading of a session has not been confirmed by anyone.
 			trust: "agent-claimed",
 			...(row.sessionId ? { session_id: row.sessionId } : {}),
-			idempotency_key: idempotencyKeyFor(row, repo),
+			idempotency_key: idempotencyKeyFor(row, repo, surface),
 		},
 	};
 }
