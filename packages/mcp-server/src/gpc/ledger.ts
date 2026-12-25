@@ -119,8 +119,9 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		const probe = await probeHasSeq();
 		if (!probe.ok) {
 			if (probe.reason !== "bad-response") return probe;
-			// Unknown defaults to the with-seq shape for this attempt only; the failure-path retry
-			// (probe-confirmed, any reason) still rescues a legacy store.
+			// Unknown defaults to the with-seq shape for this attempt only; the append failure-path
+			// retry still rescues a legacy store (probe-confirmed, or by a settled-guarded seq-less
+			// attempt when the retry probe is itself an inconclusive bad-response).
 			return { ok: true, value: hasSeq !== false };
 		}
 		lastSeqProbeAt = probedAt;
@@ -168,13 +169,22 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				if (plainSuffix === null) return unique;
 				const plainProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${plainSuffix}`;
 				const probePlain = await run(`CREATE TABLE ${plainProbe} (${columns}) ENGINE = Fuse`);
-				if (probePlain.ok) await run(`DROP TABLE IF EXISTS ${plainProbe}`);
+				// A failed DROP of a created probe leaks it (fresh names each ensure would accumulate
+				// orphans) and may itself be the DDL-permission problem behind the UNIQUE failure, so
+				// it fails closed with the original error instead of falling through to downgrade.
+				if (probePlain.ok) {
+					const droppedPlain = await run(`DROP TABLE IF EXISTS ${plainProbe}`);
+					if (!droppedPlain.ok) return unique;
+				}
 				if (!probePlain.ok) return unique;
 				const uniqSuffix = randomHex(8);
 				if (uniqSuffix === null) return unique;
 				const uniqProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${uniqSuffix}`;
 				const probeUnique = await run(`CREATE TABLE ${uniqProbe} (${columns}, UNIQUE KEY (id)) ENGINE = Fuse`);
-				if (probeUnique.ok) await run(`DROP TABLE IF EXISTS ${uniqProbe}`);
+				if (probeUnique.ok) {
+					const droppedUnique = await run(`DROP TABLE IF EXISTS ${uniqProbe}`);
+					if (!droppedUnique.ok) return unique;
+				}
 				if (probeUnique.ok) return unique;
 				if (probeUnique.reason !== "bad-response") return unique;
 			}
@@ -308,15 +318,22 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// Any first failure reason retries seq-less once probe-confirmed: a stale cached `true` can
 			// collapse a missing-column error to a concrete reason on some versions, not only bad-response.
 			if (!written.ok && hasSeq !== false) {
-				// Seq-ness may be stale/unknown (e.g. the column is absent despite ensure): only retry
+				const firstFailure = written;
+				// Seq-ness may be stale/unknown (e.g. the column is absent despite ensure): retry
 				// seq-less after probing information_schema.columns and finding no seq, mirroring heads.
-				// The discovery is re-probed on the next call (currentHasSeq), never cached forever; and
-				// if the seq-less retry itself fails (e.g. seq exists NOT NULL despite a lagging probe
-				// returning empty) seq-ness is reset to unknown so the next call retries with-seq.
+				// A retry probe failing bad-response is inconclusive (the same class that made
+				// currentHasSeq assume with-seq when unknown): a probe-failing legacy store would
+				// otherwise never reach the seq-less INSERT that would succeed, so the settled-guarded
+				// seq-less attempt below also runs then — but caches no shape either way (a failed
+				// attempt resets to unknown, a successful one is re-probed next call), and its failure
+				// is not preferred over the original. The discovery is re-probed on the next call
+				// (currentHasSeq), never cached forever; and if the seq-less retry itself fails (e.g.
+				// seq exists NOT NULL despite a lagging probe returning empty) seq-ness is reset to
+				// unknown so the next call retries with-seq.
 				const probe = await probeHasSeq();
 				if (probe.ok) lastSeqProbeAt = Date.now();
-				if (probe.ok && probe.value.length === 0) {
-					hasSeq = false;
+				if ((probe.ok && probe.value.length === 0) || (!probe.ok && probe.reason === "bad-response")) {
+					if (probe.ok) hasSeq = false;
 					// The with-seq INSERT may have landed despite its collapsed error (a disconnect after
 					// commit): re-SELECT before the seq-less retry settles it instead of duplicating rows
 					// on a plain table (heads dedup would mask, not undo, the second landing).
@@ -332,7 +349,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 					written = await insertWithSeq(false, retried);
 					if (!written.ok) {
 						hasSeq = null;
-						retryFailure = written;
+						// Only a probe-confirmed retry failure is the more specific diagnosis; an
+						// inconclusive probe's seq-less failure is not — restore the original.
+						if (probe.ok) retryFailure = written;
+						else written = firstFailure;
 					}
 				} else if (probe.ok) hasSeq = true;
 			}

@@ -259,6 +259,9 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await client.query('DROP TABLE IF EXISTS "x\\";continuum_transitions"')).ok).toBe(true);
 		expect((await client.query('DROP TABLE IF EXISTS "a"";continuum_transitions"')).ok).toBe(true);
 		expect((await client.query("DROP TABLE IF EXISTS `x``;continuum_transitions`")).ok).toBe(true);
+		// An unterminated quote is malformed (the real server would reject it), so its partial
+		// segment must not be treated as the ledger table either.
+		expect((await client.query('DROP TABLE IF EXISTS "continuum_transitions')).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1");
 		expect(heads.ok && byNode(heads.value)).toEqual([["keep", { node_seq: 1, state: "active" }]]);
 		// The quoted qualified ledger name itself still drops it.
@@ -342,5 +345,42 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		const conflicted = await ledger.heads("ut-g/1");
 		expect(conflicted.ok).toBe(false);
 		if (!conflicted.ok) expect(conflicted.reason).toContain("ut-conf-b#0");
+	});
+
+	test("a failed DROP of a created probe fails ensure closed instead of downgrading to plain", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true, probeDropFails: true });
+		const ledger = createGpcLedger(createDatabendClient(cfg, { fetch: databend.fetch }), "gpc_ut");
+		expect(await ledger.ensure()).toEqual({ ok: false, reason: "bad-response" });
+		expect(databend.statements.some((s) => s.includes("DROP TABLE") && s.includes("_unique_probe_"))).toBe(true);
+		expect(databend.statements.some((s) => s.includes("CREATE TABLE IF NOT EXISTS") && !s.includes("UNIQUE KEY"))).toBe(false);
+	});
+
+	test("a legacy store whose seq probe fails bad-response still appends seq-less via the guarded retry", async () => {
+		const databend = fakeDatabend({ seqProbeBadResponses: 1 });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		const rec: GpcRecord = { ...record("dropseqprobe", 1, "active"), id: "ut-dropseqprobe-1#0", graph_id: "ut-g/1" };
+		expect((await ledger.append([rec])).ok).toBe(true);
+		databend.state.seqDropped = true;
+		const rec2: GpcRecord = { ...record("dropseqprobe", 2, "held"), id: "ut-dropseqprobe-2#0", graph_id: "ut-g/1" };
+		expect((await ledger.append([rec2])).ok).toBe(true);
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && byNode(heads.value)).toEqual([["dropseqprobe", { node_seq: 2, state: "held" }]]);
+	});
+
+	test("an in-place rows mutation supersedes earlier duplicates in the fake's effective view", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		expect((await rawInsert(client, [
+			tuple("ut-inplace-1#0", "ut-g/1", "inplace", "held", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+			tuple("ut-inplace-1#0", "ut-g/1", "inplace", "landed", "2026-12-23T00:00:00.000Z", "ut-a", 0),
+		])).ok).toBe(true);
+		const row = databend.rows.get("ut-inplace-1#0");
+		expect(row).toBeDefined();
+		if (row) row.to_state = "active";
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && byNode(heads.value)).toEqual([["inplace", { node_seq: 1, state: "active" }]]);
 	});
 });

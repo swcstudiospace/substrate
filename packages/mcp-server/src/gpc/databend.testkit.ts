@@ -15,6 +15,10 @@ export interface FakeDatabendOptions {
 	headsBadResponses?: number;
 	/** The information_schema.tables probe answers this HTTP status (e.g. 401), forcing a concrete probe failure. */
 	tablesProbeStatus?: number;
+	/** DROP of a ledger probe table (`*_unique_probe_*`) answers Failed, forcing ensure's probe-DROP failure path. */
+	probeDropFails?: boolean;
+	/** That many information_schema.columns seq probes answer Failed (transient bad-response), then they succeed. */
+	seqProbeBadResponses?: number;
 }
 
 type FakeRow = { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string; seq: number };
@@ -48,6 +52,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	let ledgerDatabase = "substrate_warehouse";
 	let uniqueBadResponses = options.uniqueCreateBadResponses ?? 0;
 	let headsBadResponses = options.headsBadResponses ?? 0;
+	let seqProbeBadResponses = options.seqProbeBadResponses ?? 0;
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
 	const failed = (message: string) => Response.json({ state: "Failed", schema: [], data: [], error: { message } });
 	// The effective rows in global insertion order: every inserted tuple (duplicates included on a plain
@@ -59,18 +64,23 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	// has no position-preserving view of external edits, so do not read live behavior into it.
 	// Heads dedup below is strict (`>`): position never decides a full-key tie, seeded rows included —
 	// on a full tie the key carries identical ordering/to_state/node_id, so either winner reads the same.
+	// Value equality over every FakeRow field: `inserted` keeps a snapshot copy, so an external tamper
+	// is detected whether `rows.set` replaced the object or the existing row was mutated in place
+	// (identity alone misses the latter, showing earlier duplicates beside the mutated last row).
+	const sameRow = (a: FakeRow, b: FakeRow): boolean => a.graph_id === b.graph_id && a.node_id === b.node_id && a.node_seq === b.node_seq && a.to_state === b.to_state && a.at === b.at && a.source_key === b.source_key && a.seq === b.seq;
 	const effective = (): Array<{ id: string; row: FakeRow }> => {
 		const lastIndexById = new Map<string, number>();
 		inserted.forEach((entry, index) => lastIndexById.set(entry.id, index));
 		const out: Array<{ id: string; row: FakeRow }> = [];
 		inserted.forEach((entry, index) => {
 			if (index !== lastIndexById.get(entry.id)) {
-				// If `rows` was externally tampered with (a different object than the last insert), the
-				// tamper replaces the id's view: earlier duplicates are superseded, not shown beside it.
-				// Untouched duplicates keep their own inserted tuples, as a real plain table holds them.
+				// If `rows` was externally tampered with (by value, whether replaced or mutated in
+				// place), the tamper replaces the id's view: earlier duplicates are superseded, not
+				// shown beside it. Untouched duplicates keep their own inserted tuples, as a real
+				// plain table holds them.
 				const lastEntry = inserted[lastIndexById.get(entry.id) as number] as { id: string; row: FakeRow };
 				const currentRow = rows.get(entry.id);
-				if (currentRow !== undefined && currentRow !== lastEntry.row) return;
+				if (currentRow !== undefined && !sameRow(currentRow, lastEntry.row)) return;
 				if (rows.has(entry.id)) out.push(entry);
 				return;
 			}
@@ -94,6 +104,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		const namedDb = /CREATE DATABASE(?: IF NOT EXISTS)?\s+(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))/i.exec(sql) ?? /(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))\.continuum_transitions\b/.exec(sql);
 		if (namedDb) ledgerDatabase = namedDb[1] ?? namedDb[2] ?? namedDb[3] ?? ledgerDatabase;
 		if (sql.startsWith("DROP TABLE") || sql.startsWith("DROP DATABASE")) {
+			if (options.probeDropFails === true && sql.includes("_unique_probe_")) return failed("drop of probe table refused");
 			const isDropDatabase = /^DROP DATABASE\b/i.test(sql);
 			const prefix = /^(?:DROP TABLE|DROP DATABASE)(?:\s+IF EXISTS)?\s+/i.exec(sql)?.[0] ?? "";
 			// Quote-aware qualified-name parsing over the whole remainder: dots, whitespace and
@@ -140,7 +151,10 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 					else i = j - 1;
 				} else seg += ch;
 			}
-			finishName();
+			// An unterminated quote is a malformed DROP the real server would reject outright:
+			// discard every parsed target instead of appending the partial quoted segment.
+			if (quote !== "") names.length = 0;
+			else finishName();
 			const wipesLedger = names.some((parts) => {
 				const target = parts[parts.length - 1] ?? "";
 				const qualifier = parts.length >= 2 ? (parts[parts.length - 2] ?? "") : null;
@@ -175,6 +189,10 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		if (sql.includes("information_schema.columns")) {
 			const all = [...columnList];
 			const only = /column_name = '([^']*)'/.exec(sql)?.[1];
+			if (only === "seq" && seqProbeBadResponses > 0) {
+				seqProbeBadResponses -= 1;
+				return failed("transient bad-response");
+			}
 			return reply(["column_name"], (only === undefined ? all : all.filter((column) => column === only)).map((column) => [column]));
 		}
 		if (sql.includes("information_schema.tables")) {
@@ -223,7 +241,9 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			}
 			for (const { id, row } of staged) {
 				rows.set(id, row);
-				inserted.push({ id, row });
+				// Snapshot copy: an in-place external mutation of the `rows` object must not rewrite
+				// the inserted tuple `effective` compares against to detect that tamper.
+				inserted.push({ id, row: { ...row } });
 			}
 			return reply([], []);
 		}
