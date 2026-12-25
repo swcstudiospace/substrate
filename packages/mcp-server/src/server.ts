@@ -966,9 +966,10 @@ export function createHttpServer(
 		// state is consulted at all.
 		// F-3: known REST operations are checked against the credential;
 		// MCP tool operations are gated downstream via McpCaller.fabric.
+		const fabricPath = normalizeRoute(url.pathname) !== "other" ? normalizeRoute(url.pathname) : url.pathname.replace(/\/+$/, "");
 		const fabricOperation =
-			url.pathname === "/corpus/ingest" || url.pathname === "/corpus/reflect" ? "corpus_ingest"
-			: url.pathname === "/corpus/status" || url.pathname === "/corpus/plan" || url.pathname === "/corpus/neardup" || url.pathname === "/corpus/gaps" || url.pathname === "/corpus/root" || url.pathname === "/corpus/proof" || url.pathname === "/corpus/anchor" ? "corpus_status"
+			fabricPath === "/corpus/ingest" || fabricPath === "/corpus/reflect" ? "corpus_ingest"
+			: fabricPath === "/corpus/status" || fabricPath === "/corpus/plan" || fabricPath === "/corpus/neardup" || fabricPath === "/corpus/gaps" || fabricPath === "/corpus/root" || fabricPath === "/corpus/proof" || fabricPath === "/corpus/anchor" ? "corpus_status"
 			: undefined;
 		const fabric = resolveFabricAuth({
 			config: config.fabric,

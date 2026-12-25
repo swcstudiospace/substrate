@@ -252,6 +252,26 @@ describe("snapshot chain (buildFabricView)", () => {
 		const forged = { principals: [{ principal_id: "did:key:ztest", status: "active", scope_ceiling: { surfaces: ["omp"], operations: ["operator_admin"], limits: {} } }] };
 		expect(() => buildFabricView(snapshot, forged, fp(rootPub), T0 + 60)).toThrow(/registry-unbound/);
 	});
+	test("an unbound registry (current v2 snapshot) still builds a view", () => {
+		const unbound: Record<string, unknown> = { ...snapshot };
+		delete unbound.registry_sha256;
+		delete unbound.signature;
+		unbound.signature = { signer_id: unbound.signer_id, algorithm: "ed25519", signature_b64: cryptoSign(null, Buffer.from(`identity-fabric/snapshot/v2\n${canonicalJson(unbound)}`, "utf8"), op.privateKey).toString("base64"), certified_by_root: fp(rootPub) };
+		expect(buildFabricView(unbound, registry, fp(rootPub), T0 + 60).snapshotVersion).toBe(7);
+	});
+	test("a far-future snapshot refuses snapshot-future", () => {
+		const future: Record<string, unknown> = { ...snapshot, issued_at_unix: T0 + 100_000 };
+		delete future.signature;
+		future.signature = { signer_id: future.signer_id, algorithm: "ed25519", signature_b64: cryptoSign(null, Buffer.from(`identity-fabric/snapshot/v2\n${canonicalJson(future)}`, "utf8"), op.privateKey).toString("base64"), certified_by_root: fp(rootPub) };
+		expect(() => buildFabricView(future, registry, fp(rootPub), T0 + 60)).toThrow(/snapshot-future/);
+	});
+	test("fabricd fetches do not follow redirects", async () => {
+		let seenInit: unknown;
+		const fakeFetch = (async (_url: string, init?: unknown) => { seenInit = init; return { ok: false, status: 302, headers: { get: () => null }, text: async () => "" } as unknown as Response; }) as unknown as typeof fetch;
+		const cache = new FabricViewCache({ modes: { omp: "dual" }, rootFingerprint: fp(rootPub), url: "http://127.0.0.1:7460", operatorOps: [] }, fakeFetch);
+		expect(await cache.refresh(T0 + 60)).toBe(false);
+		expect((seenInit as { redirect?: string } | undefined)?.redirect).toBe("manual");
+	});
 	test("duplicate registry rows refuse the view even when hash-bound", () => {
 		const row = { principal_id: "did:key:ztest", status: "active", scope_ceiling: { surfaces: ["omp"], operations: ["x"], limits: {} } };
 		const dupReg = { principals: [row, { ...row, status: "suspended" }] };
@@ -347,6 +367,18 @@ describe("mode resolution (resolveFabricAuth)", () => {
 		const r = resolveFabricAuth({ config: cfg({ omp: "dual", corpus: "dual" }), authorization: ompAuth, legacySurface: "corpus", legacyIsOperator: false, view: ompView, nowUnix: now });
 		expect(r.refuse).toBeDefined();
 		expect(r.attribution).toBeUndefined();
+	});
+	test("dual + stale view: legacy token admits with audited snapshot-unavailable", () => {
+		const staleView: FabricView = { ...ompView, snapshotIssuedAtUnix: now - 10_000 };
+		const r = resolveFabricAuth({ config: cfg({ omp: "dual" }), authorization: "Bearer [REDACTED]", legacySurface: surface, legacyIsOperator: true, view: staleView, nowUnix: now });
+		expect(r.refuse).toBeUndefined();
+		expect(r.surface).toBe(surface);
+		expect(r.audit?.reason).toBe("snapshot-unavailable");
+	});
+	test("enforce + authentic unknown-surface credential with no legacy surface refuses", () => {
+		const r = resolveFabricAuth({ config: cfg({ omp: "enforce" }), authorization: unknownAuth, legacySurface: null, legacyIsOperator: false, view: unknownView, nowUnix: now });
+		expect(r.refuse).toBeDefined();
+		expect(r.audit?.reason).toBe("unknown-surface");
 	});
 	test("enforce + legacy-token-only with null legacy surface refuses", () => {
 		const r = resolveFabricAuth({ config: cfg({ omp: "enforce" }), authorization: "Bearer legacy-opaque-token", legacySurface: null, legacyIsOperator: false, view: ompView, nowUnix: now });

@@ -50,7 +50,11 @@ fabricd (`SUBSTRATE_FABRIC_URL`, loopback by default) every 60 s:
    must verify, and its window must cover now.
 3. The snapshot's own signature must verify under the operational
    key over the domain-separated canonical form.
-4. Only then do the registry rows become a view.
+4. Only then do the registry rows become a view. When the snapshot
+   binds the registry (an embedded registry or `registry_sha256`),
+   the binding is verified; fabricd's current v2 snapshot carries
+   neither, so the registry read stands on the loopback boundary
+   until v3 binds it — the precondition for the first enforce flip.
 
 A failed refresh keeps the previous view; its own staleness bound
 (300 s from its issue time) decides how long it stays trustworthy,

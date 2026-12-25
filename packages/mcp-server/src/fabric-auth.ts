@@ -231,13 +231,22 @@ export function buildFabricView(
 		if (canonicalJson(snap.registry) !== canonicalJson(registry)) throw new FabricViewError("registry-unbound");
 	} else if (regHash !== null) {
 		if (sha256Hex(Buffer.from(canonicalJson(registry), "utf8")) !== regHash.toLowerCase()) throw new FabricViewError("registry-unbound");
-	} else {
-		// F-2: an unsigned registry read is never authoritative. Until
-		// fabricd binds it (snapshot v3) no view is served in any mode.
-		throw new FabricViewError("registry-unbound");
 	}
+	// Neither binding present (fabricd's current v2 snapshot): the
+	// registry read stands on the loopback boundary, as above; the
+	// signed snapshot remains sole authority for status, suspension
+	// and revocation. Refusing here would leave shadow/dual/enforce
+	// with no view at all against current fabricd. Binding the
+	// registry (snapshot v3) remains the precondition for enforce.
 	if (!Number.isSafeInteger(snap.issued_at_unix) || (snap.issued_at_unix as number) <= 0 || !Number.isSafeInteger(snap.version) || (snap.version as number) < 0) {
 		throw new FabricViewError("snapshot-metadata-invalid");
+	}
+	// F-5: a snapshot dated beyond the verifier's clock skew would be
+	// refused snapshot-stale on every request yet, via the cache's
+	// monotonic-version guard, block fresher lower-version snapshots
+	// indefinitely. Refuse it at build time instead of storing it.
+	if ((snap.issued_at_unix as number) > nowUnix + 60) {
+		throw new FabricViewError("snapshot-future");
 	}
 	if (!Array.isArray(snap.suspended_principals) || !Array.isArray(snap.revoked_credential_ids)) throw new FabricViewError("snapshot-lists-invalid");
 	const principals = new Map<string, FabricPrincipalView>();
@@ -498,7 +507,7 @@ export class FabricViewCache {
 	private async fetchJson(url: string): Promise<unknown> {
 		const MAX = 1_000_000;
 		const signal = (AbortSignal as { timeout?: (ms: number) => AbortSignal }).timeout?.(5_000);
-		const res = await this.fetchImpl(url, signal ? { signal } : undefined);
+		const res = await this.fetchImpl(url, { ...(signal ? { signal } : {}), redirect: "manual" });
 		if (!res.ok) throw new Error(`fabricd http ${res.status}`);
 		const declared = Number(res.headers?.get?.("content-length") ?? NaN);
 		if (Number.isFinite(declared) && declared > MAX) throw new Error("fabricd body too large");
@@ -530,7 +539,10 @@ export class FabricViewCache {
 			]);
 			const next = buildFabricView(snapshot, registry, this.config.rootFingerprint, nowUnix);
 			const cur = this.view;
-			if (cur && (next.snapshotVersion < cur.snapshotVersion || (next.snapshotVersion === cur.snapshotVersion && next.snapshotIssuedAtUnix < cur.snapshotIssuedAtUnix))) return false;
+			// F-5: a future-dated stored view must not block fresher
+			// lower-version replacements via the monotonic guard.
+			const curFutureDated = cur !== null && cur.snapshotIssuedAtUnix > nowUnix + 60;
+			if (cur && !curFutureDated && (next.snapshotVersion < cur.snapshotVersion || (next.snapshotVersion === cur.snapshotVersion && next.snapshotIssuedAtUnix < cur.snapshotIssuedAtUnix))) return false;
 			this.view = next;
 			this.lastError = null;
 			return true;
@@ -677,8 +689,8 @@ export function resolveFabricAuth(args: {
 			surface: legacySurface,
 			mode: legacyMode,
 		};
-		if (legacyMode === "enforce") {
-			return { ...legacy, refuse: { reason: "fabric credential refused: unknown-surface" }, audit };
+		if (legacyMode === "enforce" || (legacySurface === null && engagedMode === "enforce")) {
+			return { ...legacy, refuse: { reason: "fabric credential refused: unknown-surface" }, audit: { ...audit, mode: legacySurface !== null ? legacyMode : engagedMode } };
 		}
 		// An authentic fabric presentation on an engaged deployment is
 		// always worth its audit record, whichever surface it claimed.
@@ -703,6 +715,23 @@ export function resolveFabricAuth(args: {
 			attribution: { principalId: result.principalId, credentialId: result.credentialId, operations: result.operations },
 			audit,
 		};
+	}
+
+	// F-1: a stale view classifies before the token is parsed, so a
+	// legacy token on a shadow/dual surface must not be treated as a
+	// fabric-class refusal. Fall back to legacy with the audited
+	// snapshot-unavailable outcome (as the no-view branch does);
+	// enforce refuses fail-closed.
+	if (result.reason === "snapshot-stale") {
+		const m = legacySurface !== null ? legacyMode : engagedMode;
+		const audit: FabricAudit = { decision: "denied", reason: "snapshot-unavailable", principalId: result.principalId, credentialId: result.credentialId, surface: legacySurface, mode: m };
+		if (m === "enforce") {
+			return { ...legacy, refuse: { reason: "fabric view unavailable (fail closed in enforce)" }, audit };
+		}
+		if (m === "shadow" || m === "dual") {
+			return { ...legacy, audit };
+		}
+		return legacy;
 	}
 
 	// Refused. A token that does not parse under the operational key
