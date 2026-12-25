@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify } from "../../mcp-server/src/memory-classify.ts";
-import { idempotencyKeyFor, mapRow, MAX_TEXT_CHARS, parseProjectMap, parseRow, repoFor, type FeedRow } from "./claude-mem-map.ts";
+import { ClaudeMemDb } from "./claude-mem-db.ts";
+import { idempotencyKeyFor, LIST_COLUMNS, mapRow, MAX_TEXT_CHARS, parseProjectMap, parseRow, repoFor, TEXT_COLUMNS, type FeedRow } from "./claude-mem-map.ts";
 import { type CollectorState, type Deps, loadState, MAX_WAITING, openState, pass, saveState, type Settings, settingsFrom, verdictFor } from "./claude-mem.ts";
 import { type ScratchClaudeMem, scratchClaudeMem } from "./claude-mem.testkit.ts";
 
@@ -267,6 +268,20 @@ describe("a pass over claude-mem's database", () => {
 		const { deps, posted } = gate();
 		expect(await pass(settingsFor(memory), deps, everything())).toMatchObject({ stored: 0, skipped: { "unmapped-project": 2, "withheld-type": 1 } });
 		expect(posted).toHaveLength(0);
+	});
+
+	test("every column the mapping forwards is read from the database", () => {
+		const memory = claudeMem();
+		const observation = memory.observation();
+		const summary = memory.summary();
+		const db = ClaudeMemDb.open(memory.path);
+		try {
+			for (const [feed, id] of [["observations", observation], ["summaries", summary]] as const) {
+				expect(Object.keys(db.content(feed, [id]).get(id) ?? {}).sort()).toEqual(["id", ...TEXT_COLUMNS[feed], ...LIST_COLUMNS[feed]].sort());
+			}
+		} finally {
+			db.close();
+		}
 	});
 
 	test("a summary is withheld when its session has a sensitive observation, however old or wherever filed", async () => {
