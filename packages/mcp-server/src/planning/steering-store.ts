@@ -488,6 +488,19 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 			// would be indistinguishable from that sentinel (or the column default 0), so refuse before writing.
 			if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 			if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
+			// The event must be the one this row derives: a mismatched pair would commit a split pair
+			// (e.g. a sequenced audit row with a null/-1 event seq) inside the transaction below.
+			const expected = orderedEventOf(row);
+			if (
+				event.eventId !== expected.eventId ||
+				event.kind !== expected.kind ||
+				event.surface !== expected.surface ||
+				event.graphId !== expected.graphId ||
+				event.seq !== expected.seq ||
+				!(event.occurredAt instanceof Date) ||
+				event.occurredAt.getTime() !== expected.occurredAt.getTime()
+			)
+				throw new RangeError("ordered event does not match the audit row");
 			return sql.begin(async (tx: SQL) => {
 				const written = await tx`
 					insert into planning_steering_audit (
@@ -943,8 +956,9 @@ function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
  * itself contain `:`) and never by UTF-16 `String.length`/`slice` (an astral character is one code
  * point but two code units, so a UTF-16 parse lands mid-id and attributes the event to the wrong
  * directive and transition). Returns null for anything that is not a well-formed steering event id:
- * wrong namespace, a missing or non-numeric length, fewer code points than the length states, a
- * missing separator, or an empty transition.
+ * wrong namespace, a missing, non-numeric or non-canonical (leading-zero) length, an empty directive
+ * id, fewer code points than the length states, a missing separator, or a transition outside
+ * `{queued, acknowledged}` — i.e. anything `orderedEventOf` never produces.
  */
 export function parseOrderedEventId(eventId: string): { directiveId: string; transition: string } | null {
 	const namespace = "steering:";
@@ -954,13 +968,17 @@ export function parseOrderedEventId(eventId: string): { directiveId: string; tra
 	if (separator < 1) return null;
 	const lengthText = rest.slice(0, separator);
 	if (!/^\d+$/.test(lengthText)) return null;
+	// Canonical digits only: orderedEventOf writes String(length), never a leading-zero form.
+	if (lengthText.length > 1 && lengthText.startsWith("0")) return null;
 	const length = Number(lengthText);
-	if (!Number.isSafeInteger(length)) return null;
+	if (!Number.isSafeInteger(length) || length < 1) return null;
 	const body = [...rest.slice(separator + 1)];
 	// The body must hold the id's `length` code points, the ':' separator and a non-empty transition.
 	if (body.length < length + 2) return null;
 	if (body[length] !== ":") return null;
-	return { directiveId: body.slice(0, length).join(""), transition: body.slice(length + 1).join("") };
+	const transition = body.slice(length + 1).join("");
+	if (transition !== "queued" && transition !== "acknowledged") return null;
+	return { directiveId: body.slice(0, length).join(""), transition };
 }
 
 function toAuditRow(entry: SteeringAuditEntry): SteeringAuditRow {
