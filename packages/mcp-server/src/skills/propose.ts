@@ -773,14 +773,26 @@ type LedgerLine = {
 	pr_number?: number;
 };
 
+const isOptionalString = (value: unknown): boolean => value === undefined || typeof value === "string";
+
+function isLedgerLine(value: unknown): value is LedgerLine {
+	if (typeof value !== "object" || value === null) return false;
+	if (!("ts" in value && "content_sha256" in value && "name" in value && "surface" in value && "branch" in value && "state" in value)) return false;
+	if (![value.ts, value.content_sha256, value.name, value.surface, value.branch].every((field) => typeof field === "string")) return false;
+	if (value.state !== "pushed" && value.state !== "opened" && value.state !== "closed") return false;
+	if ("repo" in value && !isOptionalString(value.repo)) return false;
+	if ("pr_url" in value && !isOptionalString(value.pr_url)) return false;
+	return !("pr_number" in value) || value.pr_number === undefined || typeof value.pr_number === "number";
+}
+
 function ledgerMatches(path: string, sha: string): LedgerLine[] {
 	if (!existsSync(path)) return [];
 	const found: LedgerLine[] = [];
 	for (const line of readFileSync(path, "utf8").split("\n")) {
 		if (!line.includes(sha)) continue;
 		try {
-			const parsed = JSON.parse(line) as LedgerLine;
-			if (parsed.content_sha256 === sha) found.push(parsed);
+			const parsed: unknown = JSON.parse(line);
+			if (isLedgerLine(parsed) && parsed.content_sha256 === sha) found.push(parsed);
 		} catch {
 			// a torn line never decides anything
 		}
@@ -891,7 +903,8 @@ async function fromLedger(
 		const view = await must(run, "gh pr view", prViewArgv(known.pr_url));
 		let state: unknown;
 		try {
-			state = (JSON.parse(view.stdout) as { state?: unknown }).state;
+			const viewed: unknown = JSON.parse(view.stdout);
+			state = typeof viewed === "object" && viewed !== null && "state" in viewed ? viewed.state : undefined;
 		} catch {
 			throw new ProposeFailed("gh pr view printed no JSON");
 		}
@@ -910,13 +923,15 @@ async function fromLedger(
 	}
 	if (known.state !== "pushed") return null;
 	const listed = await must(run, "gh pr list", prListHeadArgv(known.branch, library.repo));
-	let prs: Array<{ url?: unknown; number?: unknown; state?: unknown }>;
+	let prs: unknown;
 	try {
-		prs = JSON.parse(listed.stdout) as Array<{ url?: unknown; number?: unknown; state?: unknown }>;
+		prs = JSON.parse(listed.stdout);
 	} catch {
 		throw new ProposeFailed("gh pr list printed no JSON");
 	}
-	const rows = prs.flatMap((p) => {
+	if (!Array.isArray(prs)) throw new ProposeFailed("gh pr list printed no JSON array");
+	const rows = prs.flatMap((p: unknown) => {
+		if (typeof p !== "object" || p === null || !("url" in p) || !("state" in p)) return [];
 		if (typeof p.url !== "string" || typeof p.state !== "string") return [];
 		const located = prUrlOf(p.url, library.repo);
 		return located ? [{ ...located, state: p.state }] : [];

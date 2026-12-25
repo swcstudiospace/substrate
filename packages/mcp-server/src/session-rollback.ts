@@ -101,8 +101,8 @@ const MAX_KEY_ECHO_CHARS = 64;
 const CKPT_ID = /^ckpt_[0-9a-z]{26}$/;
 const ROLLBACK_ID = /^rb_[0-9a-z]{26}$/;
 const HEX_64 = /^[0-9a-f]{64}$/;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: detects C0/DEL control characters in untrusted ids
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+/** C0/DEL control characters (Cc without C1), refused in untrusted ids. */
+const CONTROL_CHARS = /[^\P{Cc}\u0080-\u009f]/u;
 
 // ---------------------------------------------------------------------------
 // Ports and result shapes
@@ -802,8 +802,8 @@ function parseCommit(input: unknown): CommittedRequest | RefusedRequest {
 			if (typeof rec["detail"] !== "string" || rec["detail"].length === 0) refuse("invalid-request", "detail must be a non-empty string");
 			// Redacted, stripped of anything path-shaped (a token with a slash) and cut BEFORE it becomes a payload: a refusal's
 			// free text is the one place a file path or a secret could ride into the ledger.
-			// biome-ignore lint/suspicious/noControlCharactersInRegex: strips C0/DEL control characters from untrusted refusal text
-			detail = redact(rec["detail"]).replace(/\S*[\\/]\S*/g, "[path]").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300).trim();
+			// The last pass blanks C0/DEL control characters (Cc without C1) in untrusted refusal text.
+			detail = redact(rec["detail"]).replace(/\S*[\\/]\S*/g, "[path]").replace(/[^\P{Cc}\u0080-\u009f]/gu, " ").slice(0, 300).trim();
 			if (detail.length === 0) detail = undefined;
 		}
 		return { outcome: "refused", session_id, rollback_id, target_ckpt_id, reason: reason as RollbackRefusalReason, ...(detail !== undefined ? { detail } : {}) };

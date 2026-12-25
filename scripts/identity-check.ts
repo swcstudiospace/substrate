@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isRecord } from "../packages/corpus/src/guards.ts";
 import { tokenConfig, tokenEnvName } from "../packages/mcp-server/src/config.ts";
 import { SURFACES, type Surface } from "../packages/mcp-server/src/types.ts";
 import { DEFAULT_TOKENS_DIR, firstLine } from "../packages/cli/src/token.ts";
@@ -83,30 +84,6 @@ export class ManifestError extends Error {
 	}
 }
 
-/** The manifest JSON before validation; every field is checked below. */
-interface RawClient {
-	id: unknown;
-	surface: unknown;
-	delivery: unknown;
-	state: unknown;
-	evidence: unknown;
-}
-
-interface RawDelivery {
-	kind: unknown;
-	path: unknown;
-	variable: unknown;
-	note: unknown;
-}
-
-interface RawManifest {
-	version: unknown;
-	server_env: unknown;
-	required_server_names: unknown;
-	clients: unknown;
-	herdr_env_files: unknown;
-}
-
 /**
  * Read and validate the manifest. Anything structural — unreadable file,
  * bad JSON, unknown delivery kind or state — throws ManifestError, which
@@ -119,13 +96,13 @@ export function loadManifest(path: string): Manifest {
 	} catch {
 		throw new ManifestError(`cannot read manifest ${path}`);
 	}
-	let raw: RawManifest;
+	let raw: unknown;
 	try {
-		raw = JSON.parse(text) as RawManifest;
+		raw = JSON.parse(text);
 	} catch {
 		throw new ManifestError(`manifest ${path} is not JSON`);
 	}
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw) || raw.version !== 1) {
+	if (!isRecord(raw) || raw.version !== 1) {
 		throw new ManifestError(`manifest ${path} needs version 1`);
 	}
 	if (typeof raw.server_env !== "string" || raw.server_env === "") {
@@ -135,12 +112,11 @@ export function loadManifest(path: string): Manifest {
 		throw new ManifestError(`manifest ${path} needs required_server_names`);
 	}
 	if (!Array.isArray(raw.clients)) throw new ManifestError(`manifest ${path} needs a clients array`);
-	const clients: ManifestClient[] = raw.clients.map((entry: unknown, index: number) => {
+	const clients: ManifestClient[] = raw.clients.map((item: unknown, index: number) => {
 		const where = `manifest ${path} client ${index}`;
-		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+		if (!isRecord(item)) {
 			throw new ManifestError(`${where} needs an object`);
 		}
-		const item = entry as RawClient;
 		if (typeof item.id !== "string" || item.id === "") {
 			throw new ManifestError(`${where} needs an id`);
 		}
@@ -154,10 +130,10 @@ export function loadManifest(path: string): Manifest {
 		if (typeof state !== "string" || (!isLive(state) && NON_FAILING_STATE[state] !== true && !isDormant(state))) {
 			throw new ManifestError(`${where} (${item.id}) needs a known state`);
 		}
-		if (typeof item.delivery !== "object" || item.delivery === null || Array.isArray(item.delivery)) {
+		const delivery = item.delivery;
+		if (!isRecord(delivery)) {
 			throw new ManifestError(`${where} (${item.id}) needs a delivery`);
 		}
-		const delivery = item.delivery as RawDelivery;
 		switch (delivery.kind) {
 			case "tokens-dir":
 				return { id: item.id, surface: item.surface, delivery: { kind: "tokens-dir" }, state, evidence: item.evidence };

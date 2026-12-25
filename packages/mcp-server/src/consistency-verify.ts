@@ -572,8 +572,13 @@ function bucketOf(writer: string, scope: string, kind: string): string {
 }
 
 function bucketParts(bucket: string): { writer: string; scope: string; kind: string } {
-	const parts = JSON.parse(bucket) as string[];
-	return { writer: parts[0] ?? "", scope: parts[1] ?? "", kind: parts[2] ?? "" };
+	const parsed: unknown = JSON.parse(bucket);
+	const parts: unknown[] = Array.isArray(parsed) ? parsed : [];
+	const part = (index: number): string => {
+		const value = parts[index];
+		return typeof value === "string" ? value : "";
+	};
+	return { writer: part(0), scope: part(1), kind: part(2) };
 }
 
 /** A recorded (entry, legacy event) pair of one bucket. */

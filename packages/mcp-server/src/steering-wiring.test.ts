@@ -20,6 +20,7 @@ import { SteeringInbox } from "./planning/steering.ts";
 import type { SessionStateOutcome, SessionStatePort } from "./planning/steering-delivery.ts";
 import {
 	SteeringAuditSink,
+	type OrderedEventRow,
 	type SteeringAuditReadQuery,
 	type SteeringAuditReadSql,
 	type SteeringAuditRow,
@@ -87,10 +88,15 @@ class FakeAuditSql implements SteeringAuditSql, SteeringAuditReadSql {
 	/** When set, every page read (`readOpen`) waits on this and never answers before it resolves. */
 	pageGate: Promise<void> | null = null;
 
-	async insertAbsent(row: SteeringAuditRow): Promise<boolean> {
+	readonly events: OrderedEventRow[] = [];
+
+	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
 		this.insertAttempts += 1;
+		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
 		if (this.find(row.directiveId, row.transition) !== undefined) return false;
+		if (this.events.some((saved) => saved.eventId === event.eventId)) throw new Error(`ordered event id collision: ${event.eventId}`);
 		this.rows.push({ ...row });
+		this.events.push({ ...event });
 		return true;
 	}
 

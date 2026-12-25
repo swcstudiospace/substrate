@@ -1447,11 +1447,20 @@ describe("queryEvents", () => {
 		);
 	});
 
+	test("narrows by an action name under the key action", async () => {
+		const { sql } = stubFetch();
+		await new GreptimeClient(config).queryEvents({ payloadPair: { key: "action", value: "docs.canary" } });
+		expect(selectStatement(sql)).toContain(`"payload" LIKE '%"action":"docs.canary"%'`);
+	});
+
 	test("refuses a payload pair that is not a lowercase key and a lowercase hex value, before any read", async () => {
 		const { sql } = stubFetch();
 		const client = new GreptimeClient(config);
 		await expect(client.queryEvents({ payloadPair: { key: "head_key'--", value: "ab".repeat(20) } })).rejects.toThrow(/not a lowercase key/);
 		await expect(client.queryEvents({ payloadPair: { key: "head_key", value: "AB".repeat(20) } })).rejects.toThrow(/not a lowercase key/);
+		// An action name is a value only under `action`, and never carries a wildcard.
+		await expect(client.queryEvents({ payloadPair: { key: "head_key", value: "docs.canary" } })).rejects.toThrow(/not a lowercase key/);
+		await expect(client.queryEvents({ payloadPair: { key: "action", value: "docs%" } })).rejects.toThrow(/not a lowercase key/);
 		expect(selectStatement(sql)).toBe("");
 	});
 

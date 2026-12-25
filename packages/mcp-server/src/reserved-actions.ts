@@ -49,7 +49,7 @@ import { EVENT_GATE_ACTION } from "./event-gate.ts";
 import { EVENT_SCHEMA_ACTION } from "./event-schema.ts";
 import { PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EXPIRED_ACTION, PHASE_STAGED_ACTION } from "./steering-phase.ts";
 import { HUDDLE_CLOSED_ACTION, HUDDLE_HELD_ACTION, HUDDLE_OPENED_ACTION, HUDDLE_TURN_ACTION } from "./huddle.ts";
-import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_WAKE_ACTION } from "./room-record.ts";
+import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_WAKE_ACTION, ROOM_WATCH_ACTION, ROOM_WATCHED_ACTION } from "./room-record.ts";
 
 export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	// A huddle's state is read from these notes alone (v1.20 HC-30).
@@ -123,6 +123,8 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ROOM_POST_ACTION,
 	ROOM_POST_FAILED_ACTION,
 	ROOM_WAKE_ACTION,
+	ROOM_WATCH_ACTION,
+	ROOM_WATCHED_ACTION,
 	ROOM_MESSAGE_ACTION,
 ]);
 

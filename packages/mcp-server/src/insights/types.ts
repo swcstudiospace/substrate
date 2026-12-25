@@ -43,3 +43,15 @@ export interface Insight {
 	requires: InsightAuthority;
 	run(ctx: InsightContext, args: InsightArgs): Promise<InsightOutput>;
 }
+
+/** One memory write receipt, without its bank key or hashes. */
+export interface RecentMemoryReceipt {
+	bank: string;
+	recorded_at: string;
+	/** The anchor period covering the write, or null while unanchored. */
+	anchor_period: string | null;
+	/** The entry the ledger write under the receipt's key names; null when none is recorded. */
+	entry_id: string | null;
+	/** Whether that write's hash is the receipt's; null when no write is recorded. */
+	hash_matches: boolean | null;
+}

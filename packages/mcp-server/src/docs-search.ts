@@ -386,9 +386,8 @@ export interface SearchDeps {
 	 */
 	lightrag?: (question: string) => Promise<unknown>;
 	/**
-	 * Which plane serves this search. Unset follows the configured reach: a
-	 * `lightragConfig` present means lightrag, otherwise lightrag — the same
-	 * rule `resolveDocsBackend` applies to the environment.
+	 * Which plane serves this search; unset means lightrag. The server passes
+	 * the backend `resolveDocsBackend` chose.
 	 */
 	backend?: DocsBackend;
 	/** LightRAG reach; presence selects the LightRAG path when `backend` is unset. */

@@ -199,11 +199,17 @@ export const DEFAULT_QUERY_LIMIT = 50;
 export const MAX_RECENT_EVENTS = 200;
 
 /**
- * The JSON pair a read may narrow by in the payload text: a lowercase key and a 40-character lowercase hex
- * value (a git SHA). Both fixed shapes, so neither can carry a quote or a LIKE wildcard other than `_`.
+ * The JSON pair a read may narrow by in the payload text: a lowercase key with a 40-character lowercase hex value (a git
+ * SHA), or the key `action` with an action name. No value shape can carry a quote or a LIKE wildcard, and `_` in a key
+ * matches any character, which only widens the match to a field named like the key with the same exact value.
  */
 export const PAYLOAD_KEY_PATTERN = /^[a-z_]{1,64}$/;
-export const PAYLOAD_VALUE_PATTERN = /^[0-9a-f]{40}$/;
+const PAYLOAD_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const PAYLOAD_ACTION_PATTERN = /^(?=.{1,64}$)[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
+export function isPayloadValue(key: string, value: string): boolean {
+	return PAYLOAD_SHA_PATTERN.test(value) || (key === "action" && PAYLOAD_ACTION_PATTERN.test(value));
+}
 
 /** A ledger read. Values are expected already normalised — see `Substrate.queryEvents`. */
 export interface EventQuery {
@@ -416,12 +422,29 @@ class ChainTipCache {
 interface GreptimeResponse {
 	output?: Array<{
 		records?: {
-			schema?: { column_schemas?: Array<{ name: string }> };
-			rows?: unknown[][];
-		};
-		affectedrows?: number;
-	}>;
-	error?: string;
+			schema?: { column_schemas?: Array<{ name: string }> | null } | null;
+			rows?: unknown[][] | null;
+		} | null;
+	} | null> | null;
+	error?: unknown;
+}
+
+/** Checks what `sql()` reads of an answer: `error`, and the columns and rows of the first output. */
+function isGreptimeResponse(value: unknown): value is GreptimeResponse {
+	if (typeof value !== "object" || value === null) return false;
+	if (!("output" in value) || value.output === undefined || value.output === null) return true;
+	if (!Array.isArray(value.output)) return false;
+	const first: unknown = value.output[0];
+	if (typeof first !== "object" || first === null || !("records" in first)) return true;
+	const records = first.records;
+	if (records === undefined || records === null) return true;
+	if (typeof records !== "object") return false;
+	if ("rows" in records && records.rows !== undefined && records.rows !== null && !(Array.isArray(records.rows) && records.rows.every(Array.isArray))) return false;
+	if (!("schema" in records) || typeof records.schema !== "object" || records.schema === null) return true;
+	if (!("column_schemas" in records.schema)) return true;
+	const columns = records.schema.column_schemas;
+	if (columns === undefined || columns === null) return true;
+	return Array.isArray(columns) && columns.every((column: unknown) => typeof column === "object" && column !== null && "name" in column && typeof column.name === "string");
 }
 
 /**
@@ -1079,11 +1102,14 @@ export class GreptimeClient {
 			throw new GreptimeError(`greptime ${status}: ${this.clippedBody(text, 500)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 500)) });
 		}
 
-		let body: GreptimeResponse;
+		let body: unknown;
 		try {
-			body = JSON.parse(text) as GreptimeResponse;
+			body = JSON.parse(text);
 		} catch {
 			throw new GreptimeError(`greptime returned non-JSON: ${this.clippedBody(text, 200)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 200)) });
+		}
+		if (!isGreptimeResponse(body)) {
+			throw new GreptimeError(`greptime returned an unexpected body: ${this.clippedBody(text, 200)}`, { missingTable: MISSING_TABLE.test(text.slice(0, 200)) });
 		}
 		if (body.error) {
 			const reported = `greptime: ${body.error}`;
@@ -1908,10 +1934,10 @@ export class GreptimeClient {
 		// phase-G9:end
 		if (query.payloadPair !== undefined) {
 			const { key, value } = query.payloadPair;
-			if (!PAYLOAD_KEY_PATTERN.test(key) || !PAYLOAD_VALUE_PATTERN.test(value)) {
-				throw new GreptimeError("refusing a payload filter that is not a lowercase key and a 40-character lowercase hex value");
+			if (!PAYLOAD_KEY_PATTERN.test(key) || !isPayloadValue(key, value)) {
+				throw new GreptimeError("refusing a payload filter that is not a lowercase key with a 40-character hex value or an action name");
 			}
-			// Plain LIKE: `_` in the key matches any character, which can only widen the match to a field named like the key with the same exact 40-character SHA. The value is hex, so it carries no wildcard.
+			// Plain LIKE: see the patterns for why neither part can widen it past the pair asked for.
 			where.push(`"payload" LIKE ${this.q(`%"${key}":"${value}"%`)}`);
 		}
 

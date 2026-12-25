@@ -298,7 +298,7 @@ describe("docs_search wiring", () => {
 		expect(reply.degraded).toBeUndefined();
 		expect(reply.chunks.length).toBeGreaterThan(0);
 
-		const bare = new Substrate(loadConfig({}), { index: null, greptime: null });
+		const bare = new Substrate(loadConfig({ SUBSTRATE_DOCS_BACKEND: "lightrag" }), { index: null, greptime: null });
 		const degraded = await bare.searchDocs({ question: "who reads lightrag?" }, "omp");
 		expect(degraded).toMatchObject({ chunks: [], degraded: true, reason: "lightrag-not-configured" });
 	});
@@ -681,10 +681,10 @@ describe("docs backend selection (LightRAG cutover)", () => {
 		expect(selectRetrievalBackend({ lightrag: false }, "lightrag")).toBeNull();
 	});
 
-	test("resolveDocsBackend: LIGHTRAG_URL presence means lightrag, else lightrag", () => {
-		expect(resolveDocsBackend({})).toEqual({ backend: "lightrag", rejected: null });
+	test("resolveDocsBackend: unset is lightrag where LIGHTRAG_URL names one, else index", () => {
+		expect(resolveDocsBackend({})).toEqual({ backend: "index", rejected: null });
 		expect(resolveDocsBackend({ LIGHTRAG_URL: "http://lightrag.test:8000" })).toEqual({ backend: "lightrag", rejected: null });
-		expect(resolveDocsBackend({ LIGHTRAG_URL: "   " })).toEqual({ backend: "lightrag", rejected: null });
+		expect(resolveDocsBackend({ LIGHTRAG_URL: "   " })).toEqual({ backend: "index", rejected: null });
 	});
 
 	test("resolveDocsBackend: an explicit SUBSTRATE_DOCS_BACKEND wins; a typo is rejected without switching", () => {
@@ -693,7 +693,7 @@ describe("docs backend selection (LightRAG cutover)", () => {
 			rejected: null,
 		});
 		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "LightRAG" })).toEqual({ backend: "lightrag", rejected: null });
-		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "lightragg" })).toEqual({ backend: "lightrag", rejected: "lightragg" });
+		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "lightragg" })).toEqual({ backend: "index", rejected: "lightragg" });
 		expect(resolveDocsBackend({ LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_DOCS_BACKEND: "weaviate" })).toEqual({
 			backend: "lightrag",
 			rejected: "weaviate",

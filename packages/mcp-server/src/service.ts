@@ -79,7 +79,7 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, docIndexEnabled, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
 import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
@@ -171,7 +171,7 @@ import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRI
 import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph, type VerdictNode } from "./verdict-graph.ts";
 // insights:begin
 import type { HtilQuestionRow } from "./loop-htil-bus.ts";
-import type { Loaded as InsightRead } from "./insights/types.ts";
+import type { Loaded as InsightRead, RecentMemoryReceipt } from "./insights/types.ts";
 // insights:end
 // phase-J4:end
 // phase-J5:begin
@@ -237,7 +237,7 @@ import {
 	epochMsAnyUnit,
 	MAX_QUERY_LIMIT,
 	PAYLOAD_KEY_PATTERN,
-	PAYLOAD_VALUE_PATTERN,
+	isPayloadValue,
 	queryLimit,
 	type EventQuery,
 	type LedgerCapacity,
@@ -302,7 +302,7 @@ import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type 
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
 import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
 import { CANARY_INTERVAL_MS, CANARY_PLANE_DEADLINE_MS, andaPlanePort, type GoldenCanaryOutcome, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
-import { loadGoldenSet } from "./canary-golden-set.ts";
+import { type GoldenSet, loadGoldenSet } from "./canary-golden-set.ts";
 import { type CanaryPlane, type CanaryPlanePort, startCanaryTimer } from "./canary-golden.ts";
 import { evaluateGoldenRecall, GOLDEN_PLANES, type GoldenEvalReport, type GoldenPlane, type GoldenRecallFixture } from "./golden-recall-eval.ts";
 import { type LessonDeps, type LessonsMode, writeLaneLesson } from "./lessons.ts";
@@ -403,13 +403,13 @@ import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
 import { parseTailnetTeiConfig, tailnetToTeiConfig } from "./tailnet-tei-config.ts";
-import { createEmbedRouter, EMBED_SPILLOVER_DEFAULTS } from "./embed-router.ts";
+import { createEmbedRouter, EMBED_SPILLOVER_DEFAULTS, type EmbedPlaneSnapshot } from "./embed-router.ts";
 import { planeEconomicsRows } from "./embed-economics.ts";
 import { createLightragBulkPlane, type LightragBulkPlane } from "./planes/lightrag-bulk.ts";
 import { corpusNeardupReply } from "./corpus/neardup.ts";
 import { driftedFiles } from "./corpus/ingest.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
-import { type CrossRepoDeps, type CrossRepoReply, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
+import { type CrossRepoDeps, type CrossRepoOperation, type CrossRepoReply, crossRepoStatus as crossRepoOperationOf, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
 import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
 import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, isGovernedScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
@@ -455,7 +455,8 @@ import { enqueueAgentMessage } from "./planning/steering-tools.ts";
 import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
 import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
 import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
-import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
+import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, ROOM_WATCH_ACTION, ROOM_WATCH_SESSION, ROOM_WATCHED_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
+import { RoomWatcher, type WatchedThread } from "./room-watch.ts";
 // phase-F24:begin
 import { enqueueStagedDirective } from "./planning/steering-tools.ts";
 import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
@@ -475,6 +476,7 @@ import { nextQueuedDirective, SteeringWaiters, type SteeringWaitResult } from ".
 import { listRestDirectives, steeringUnavailable, SteeringReadUnavailableError, STEERING_ACKNOWLEDGED_HISTORY_LIMIT, type DirectivesQuery, type DurableAcknowledged, type RestDirective, type SessionsQuery, type WaitQuery } from "./planning/steering-rest.ts";
 import type { AuditOutcome, McpToolCall } from "./observe.ts";
 import { z } from "zod";
+import { isRecord } from "./corpus/validate.ts";
 import { composeLiveSections, type BriefSteeringInput, type BriefWorktreesInput } from "./brief-sessions.ts";
 import { assembleSessionContext, HANDOFF_READ_LIMIT, OPEN_GRAPHS_READ_LIMIT, planningChangedCount, SESSION_CONTEXT_BUDGET_MS, type SessionContext, type SessionContextRequest } from "./session-context.ts";
 import { assembleSessionSnapshot, gateSnapshotScope, SESSION_SNAPSHOT_MAX_REPOS, snapshotNotAllowed } from "./session-snapshot.ts";
@@ -710,6 +712,7 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 	const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
 	let payload: Record<string, unknown> = {};
 	try {
+		// Kept cast: a caller's scalar or array payload is stored as given and is part of the hashed bytes, so narrowing it here would break verification.
 		payload = row.payload ? (JSON.parse(String(row.payload)) as Record<string, unknown>) : {};
 	} catch {
 		payload = {};
@@ -916,7 +919,7 @@ function payloadPairOf(key: unknown, value: unknown): { key: string; value: stri
 	if (value === undefined || value === null) throw new InvalidEventError("payload_key needs payload_value: give both, or neither");
 	if (typeof value !== "string") throw wrongType("payload_value", "a string");
 	if (!PAYLOAD_KEY_PATTERN.test(key)) throw new InvalidEventError("payload_key must be 1 to 64 lowercase letters or underscores");
-	if (!PAYLOAD_VALUE_PATTERN.test(value)) throw new InvalidEventError("payload_value must be a 40-character lowercase hex string");
+	if (!isPayloadValue(key, value)) throw new InvalidEventError("payload_value must be a 40-character lowercase hex string, or an action name when payload_key is action");
 	return { key, value };
 }
 
@@ -1016,6 +1019,8 @@ export function freshnessAlerterFromConfig(config: Pick<SubstrateConfig, "freshn
 
 /** Keeps the section-shaped brief entry apart from the plain-text entries older processes wrote under the same cache class. */
 const BRIEF_CACHE_SHAPE = "sections-v1";
+/** The hash held for a page whose STATE reflection met a busy pipeline: it matches no page, so the next pass sends it again. */
+const STATE_REFLECT_PENDING = "state-reflect-pending";
 
 /**
  * The brief as `POST /brief` answers it (uplift-2 R1). `text` is what every
@@ -2533,6 +2538,8 @@ export class Substrate {
 	private rooms: DeltaRooms | null = null;
 	/** v1.20 HC-11: what the rooms delivered, noted once. */
 	private readonly roomRecorder = new RoomRecorder(this.roomLedger());
+	/** v1.20 HC-23: the watch bridge; null until started, and always with `SUBSTRATE_DELTA_WATCH` off. */
+	private roomWatcher: RoomWatcher | null = null;
 	/** v1.20 HC-20: one lane per sender and task, so two room wakes never check for an unread notice at once. Only its `serialize` is used. */
 	private readonly roomWakes = new SteeringIdempotency<never>();
 	/** v1.20 HC-30 to HC-33: one move per task at a time. */
@@ -2671,7 +2678,7 @@ export class Substrate {
 								"steering-sessions": config.steeringSessionsTable,
 								"memory-receipts": config.memoryReceipts,
 								// ADR 0029: the document index's tables (and pgvector) exist only when it is the docs backend.
-								"doc-index": config.docsBackend === "index",
+								"doc-index": docIndexEnabled(config),
 							},
 							// uplift-3 N4: the mode is config, the count goes to the observer.
 							memoryExpiry: {
@@ -2976,10 +2983,14 @@ export class Substrate {
 			ttlS: config.embedCache.ttlS,
 		});
 		if (config.docsBackend === "index") {
-			const store = stores?.docIndex !== undefined ? stores.docIndex : (this.index?.docIndexStore?.() ?? null);
+			const store = stores?.docIndex !== undefined ? stores.docIndex : docIndexEnabled(config) ? (this.index?.docIndexStore?.() ?? null) : null;
 			// Passages go to the embedding service directly: a backfill's vectors would push query vectors out of the cache.
 			this.docsIndex = store === null ? null : createDocsIndex({ store, passages: this.teiClient, queries: this.embeddings });
-			if (this.docsIndex === null) process.stderr.write("[substrate] SUBSTRATE_DOCS_BACKEND=index needs SUBSTRATE_PG_URL: docs search and ingest are unavailable\n");
+			// A host that only defaulted to the index, with no database at all, never asked for docs: it is not warned.
+			if (this.docsIndex === null && (!config.docsBackendDefaulted || config.postgresUrl !== undefined)) {
+				const needs = config.docsBackendDefaulted ? "SUBSTRATE_DOCS_BACKEND=index to build it (it is only the default without LIGHTRAG_URL)" : "SUBSTRATE_PG_URL";
+				process.stderr.write(`[substrate] the index docs backend needs ${needs}: docs search and ingest are unavailable\n`);
+			}
 		}
 		this.eventBus = stores?.eventBus !== undefined ? stores.eventBus() : productionEventBus(config);
 		// Phase 52 (SOTA-08): the planning reads and the observer share one filesystem and one presence store. Presence rides the cache endpoint; with none, the sessions read says so.
@@ -5603,6 +5614,69 @@ export class Substrate {
 			if (allowed) open.push(question);
 		}
 		return { ok: true, data: open };
+	}
+
+	/** The newest in-force memory entries `surface` may read: the recent page less forgotten rows, under the grants a memory search applies. */
+	async insightRecentMemory(surface: Surface, limit: number): Promise<InsightRead<MemoryEntry[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const recent = await index.memoryEntriesRecent(limit);
+		const forgotten = await index.forgottenEntryIds(recent.map((entry) => entry.id));
+		const held = recent.filter((entry) => !forgotten.has(entry.id) && this.memoryScopeAllows(surface, entry.scope, "read"));
+		return { ok: true, data: (await this.memoryReplyInGrant({ entries: held }, surface)).entries, ...(recent.length >= limit ? { partial: `newest-${limit}-entries` } : {}) };
+	}
+
+	/** The newest cross-repository operations whose every repository `surface` is granted, as `cross_repo_status` would answer each. */
+	async insightCrossRepo(surface: Surface, limit: number): Promise<InsightRead<CrossRepoOperation[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		const keys = await index.recentCrossRepoKeys(limit);
+		const deps: CrossRepoDeps = { scope: this.config.repoScope, surface, store: index.crossRepoStore() };
+		const operations: CrossRepoOperation[] = [];
+		for (const key of keys) {
+			const operation = await crossRepoOperationOf(key, deps);
+			if (operation !== null) operations.push(operation);
+		}
+		return { ok: true, data: operations, ...(keys.length >= limit ? { partial: `newest-${limit}-operations` } : {}) };
+	}
+
+	/** The fabric outbox backlog. Unlike {@link fabricOutboxLag}, a server with no outbox is an absence, not an empty backlog. */
+	async insightOutboxLag(): Promise<InsightRead<{ pending: number; oldestCreatedAt: string | null; relayDrained: boolean }>> {
+		return this.fabricOutbox === null ? { ok: false, reason: "outbox-not-configured" } : { ok: true, data: await this.fabricOutboxLag() };
+	}
+
+	/** The newest memory write receipts, for an operator: they span every writer's bank. */
+	async insightMemoryReceipts(limit: number): Promise<InsightRead<RecentMemoryReceipt[]>> {
+		const index = this.index;
+		if (index === null) return { ok: false, reason: "index-not-configured" };
+		if (!(await index.memoryReceiptsTablePresent())) return { ok: false, reason: "memory-receipts.disabled" };
+		const data = await index.recentMemoryReceipts(limit);
+		return { ok: true, data, ...(data.length >= limit ? { partial: `newest-${limit}-receipts` } : {}) };
+	}
+
+	/** How many bearer tokens each surface holds, and how many of them are operator tokens. Counts only, never a token. */
+	insightTokenInventory(): Array<{ surface: Surface; tokens: number; operator_tokens: number }> {
+		const held = new Map<Surface, { surface: Surface; tokens: number; operator_tokens: number }>();
+		for (const [token, surface] of this.config.tokens) {
+			const row = held.get(surface) ?? { surface, tokens: 0, operator_tokens: 0 };
+			row.tokens += 1;
+			if (this.config.operatorTokens.has(token)) row.operator_tokens += 1;
+			held.set(surface, row);
+		}
+		return [...held.values()];
+	}
+
+	/** The configured golden recall set the canary runs. */
+	insightGoldenSet(): InsightRead<GoldenSet> {
+		const file = this.config.canaryGoldenFile;
+		if (file === null) return { ok: false, reason: "golden-set-not-configured" };
+		const set = loadGoldenSet(file);
+		return set === null ? { ok: false, reason: "golden-set-unreadable" } : { ok: true, data: set };
+	}
+
+	/** The embed router's per-plane state and accounting since start. */
+	insightEmbeddingPlanes(): EmbedPlaneSnapshot[] {
+		return [...this.embeddings.planes()];
 	}
 	// insights:end
 
@@ -11732,7 +11806,7 @@ export class Substrate {
 	/** The refusal for a room call, or the rooms client and who is calling. */
 	private roomGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
 		const refuse = (status: number, error: string, problem: string) => ({ status, body: { ok: false, error, problem } });
-		const { mode, organization, cli, surfaces } = this.config.deltaRooms;
+		const { mode, surfaces } = this.config.deltaRooms;
 		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
 		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
 		const guest = isGuestSurface(callerSurface);
@@ -11742,15 +11816,22 @@ export class Substrate {
 		// Who may use a task's room is who may use the task's memory scope (F14): an unregistered `graph:<id>` is open, a registered one is its owner's and grantees'.
 		const denied = this.memoryScopeGate(route, callerSurface, `graph:${rawGraphId}`, access);
 		if (denied !== null) return refuse(403, denied, MEMORY_SCOPE_REFUSAL_MESSAGES[denied]);
-		if (this.rooms === null) {
-			if (organization === "" || surfaces.length === 0 || (cli === "" && this.deltaRun === null)) return refuse(503, "delta-rooms-unconfigured", "set SUBSTRATE_DELTA_ORG, SUBSTRATE_DELTA_SURFACES and SUBSTRATE_DELTA_CLI");
-			if (this.deltaRun === null) {
-				const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
-				if ("distrust" in checked) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`);
-			}
-			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, this.config.deltaRooms, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
+		const client = this.roomsClient();
+		if (typeof client === "string") return refuse(503, "delta-rooms-unconfigured", client);
+		return { rooms: client, surface: callerSurface, graphId: rawGraphId };
+	}
+
+	/** The one rooms client, or what is missing to build it. */
+	private roomsClient(): DeltaRooms | string {
+		if (this.rooms !== null) return this.rooms;
+		const { organization, cli, surfaces } = this.config.deltaRooms;
+		if (organization === "" || surfaces.length === 0 || (cli === "" && this.deltaRun === null)) return "set SUBSTRATE_DELTA_ORG, SUBSTRATE_DELTA_SURFACES and SUBSTRATE_DELTA_CLI";
+		if (this.deltaRun === null) {
+			const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
+			if ("distrust" in checked) return `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`;
 		}
-		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
+		this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, this.config.deltaRooms, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
+		return this.rooms;
 	}
 
 	/** The hourly allowance, charged only once a call is otherwise good: a malformed one spends nothing. */
@@ -11774,7 +11855,9 @@ export class Substrate {
 		if (!("rooms" in gate)) return gate;
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
-		return this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
+		const opened = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
+		if (opened.status === 200) this.watchRoom(gate, gate.surface);
+		return opened;
 	}
 
 	/**
@@ -11798,12 +11881,17 @@ export class Substrate {
 		return sent;
 	}
 
-	/**
-	 * Whether a task's words have restricted readers. Resolved as {@link memoryScopeGate} resolves `graph:<id>`: the canonical form,
-	 * looked up exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
-	 */
+	/** Whether a task's words have restricted readers, resolved as {@link restrictedScope} does for `graph:<id>`. */
 	private taskScopeGoverned(graphId: string): boolean {
-		const scope = canonicalMemoryScope(`graph:${graphId}`);
+		return this.restrictedScope(`graph:${graphId}`);
+	}
+
+	/**
+	 * Whether a scope has restricted readers. Resolved as {@link memoryScopeGate} resolves it: the canonical form, looked up
+	 * exactly, with no parent or fallback scope. A form it cannot classify counts as restricted.
+	 */
+	private restrictedScope(raw: string): boolean {
+		const scope = canonicalMemoryScope(raw);
 		return scope === null || isGovernedScope(this.memoryScopeState(), scope);
 	}
 
@@ -11826,6 +11914,7 @@ export class Substrate {
 			await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: ROOM_POST_FAILED_ACTION, to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
 			return reply;
 		}
+		this.watchRoom(gate, to ?? gate.surface);
 		// A guest's plain post notices nobody. Its huddle turns do, on purpose: a huddle on a shared graph is where we meet, and
 		// the notice carries none of its words. The count of our sessions is never told to a guest.
 		const guest = isGuestSurface(gate.surface);
@@ -11887,7 +11976,7 @@ export class Substrate {
 		for (const target of roomWakeTargets(live, recipients)) {
 			if (cutoff.aborted) break;
 			// An unread notice already says what this one would. Only for a sender that could still queue one: any other goes to the inbox and is refused.
-			if (inbox?.isAgentPrincipal(from) && inbox.queuedFor(target.session_id).some(({ record }) => record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body)) {
+			if (inbox?.isAgentPrincipal(from) && (await this.holdsUnread(inbox.queuedFor(target.session_id).flatMap(({ record }) => (record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body ? [record.directive.id] : []))))) {
 				holding += 1;
 				continue;
 			}
@@ -11907,6 +11996,109 @@ export class Substrate {
 		return holding;
 	}
 
+	/** Whether one of these queued notices is still unread: the target's `steering_mark_read` ends its hold on later ones, as an acknowledgement does. */
+	private async holdsUnread(directiveIds: readonly string[]): Promise<boolean> {
+		for (const id of directiveIds) {
+			if (this.messagesRead.has(id)) continue;
+			// The receipt is on the ledger, so a restart does not forget it.
+			// The bound the chain's own reader uses: one message's chain holds only its few lifecycle notes.
+			const chain = await this.queryEvents({ session_id: `steering-msg:${id}`, order: "desc", include_payload: true, limit: 50 });
+			if (!chain.events.some((event) => event.payload?.["action"] === MESSAGE_READ_ACTION)) return true;
+		}
+		return false;
+	}
+
+	/** v1.20 HC-23: resumes the watch on the threads used before. Does nothing unless rooms, the watch and agent messaging are all on. */
+	startRoomWatch(): void {
+		const { mode, watch } = this.config.deltaRooms;
+		if (mode === "off" || !watch || this.roomWatcher !== null) return;
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) {
+			process.stderr.write("[substrate] room watch off: it needs SUBSTRATE_PLANNING_STEERING and SUBSTRATE_STEERING_MESSAGING=on\n");
+			return;
+		}
+		const rooms = this.roomsClient();
+		if (typeof rooms === "string") {
+			process.stderr.write(`[substrate] room watch off: ${rooms}\n`);
+			return;
+		}
+		this.roomWatcher = this.newRoomWatcher(rooms);
+		void this.roomWatcher.resume();
+	}
+
+	async stopRoomWatch(): Promise<void> {
+		await this.roomWatcher?.stop();
+		this.roomWatcher = null;
+	}
+
+	/** Watches the room and `surface`'s inbox of a task just used. Never holds or fails the call that used it. */
+	private watchRoom({ rooms, graphId }: { rooms: DeltaRooms; graphId: string }, surface: string): void {
+		const watcher = this.roomWatcher;
+		if (watcher === null) return;
+		void rooms.open(graphId, surface).then(
+			({ room, inbox }) => {
+				watcher.follow({ graphId, threadId: room, to: null });
+				watcher.follow({ graphId, threadId: inbox, to: surface });
+			},
+			(cause: unknown) => {
+				process.stderr.write(`[substrate] room watch: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			},
+		);
+	}
+
+	private newRoomWatcher(rooms: DeltaRooms): RoomWatcher {
+		const note = async (session: string, graphId: string, summary: string, payload: Record<string, unknown>): Promise<boolean> => {
+			const repo = scopeRepoId((await this.index?.getGraph(graphId).catch(() => null))?.repo ?? null);
+			const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: session, ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
+			return written?.stored === true;
+		};
+		const chainOf = (threadId: string) => `${ROOM_WATCH_SESSION}:${threadId}`;
+		return new RoomWatcher({
+			watch: (thread, sink, signal) =>
+				// A typed message has no sending surface; the service names itself as the notice's sender.
+				rooms.watch(thread.graphId, thread.threadId, { live: () => sink.live(), message: ({ id, from, typed }) => sink.message({ id, from: typed ? "substrate" : from }) }, signal),
+			threads: async () => {
+				const read = await this.queryEvents({ session_id: ROOM_WATCH_SESSION, order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				const threads = new Map<string, WatchedThread>();
+				for (const event of read.events) {
+					const payload: Record<string, unknown> = event.payload ?? {};
+					const { action, graph_id: graphId, thread_id: threadId, to } = payload;
+					if (action !== ROOM_WATCH_ACTION || typeof graphId !== "string" || typeof threadId !== "string" || threads.has(threadId)) continue;
+					threads.set(threadId, { graphId, threadId, to: typeof to === "string" ? to : null });
+				}
+				return [...threads.values()];
+			},
+			remember: (thread) => note(ROOM_WATCH_SESSION, thread.graphId, `room ${thread.graphId}: watching a thread`, { action: ROOM_WATCH_ACTION, graph_id: thread.graphId, thread_id: thread.threadId, to: thread.to }),
+			seen: async (threadId) => {
+				const read = await this.queryEvents({ session_id: chainOf(threadId), order: "desc", include_payload: true, limit: ROOM_RECORD_IDS_MAX });
+				if (read.error !== undefined) return null;
+				const notes = read.events.filter((event) => event.payload?.["action"] === ROOM_WATCHED_ACTION);
+				// The completion marker is the oldest note: on a chain that fills the read it has fallen out of it, so the baseline was made.
+				return { baselined: notes.some((event) => event.payload?.["message_id"] === null) || notes.length === ROOM_RECORD_IDS_MAX, ids: notes.flatMap((event) => {
+					const id = event.payload?.["message_id"];
+					return typeof id === "string" ? [id] : [];
+				}) };
+			},
+			mark: (thread, messageId) => note(chainOf(thread.threadId), thread.graphId, `room ${thread.graphId}: watched`, { action: ROOM_WATCHED_ACTION, thread_id: thread.threadId, message_id: messageId }),
+			notice: async (thread, from) => (await this.wakeRoom(thread.graphId, from as Surface, thread.to as Surface | null)) !== null,
+			delay: (ms, signal) =>
+				new Promise((resolve) => {
+					const done = () => {
+						clearTimeout(timer);
+						signal.removeEventListener("abort", done);
+						resolve();
+					};
+					const timer = setTimeout(done, ms);
+					timer.unref();
+					if (signal.aborted) done();
+					else signal.addEventListener("abort", done, { once: true });
+				}),
+			log: (line) => {
+				process.stderr.write(`[substrate] room watch: ${redact(line).slice(0, 200)}\n`);
+			},
+		});
+	}
+
 	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
 	async roomRead(callerSurface: Surface | null, input: { graph_id?: unknown; source?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		const gate = this.roomGate(callerSurface, input.graph_id, "read", "room_read");
@@ -11917,6 +12109,7 @@ export class Substrate {
 		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
 		return this.roomReply(async () => {
 			const history = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
+			this.watchRoom(gate, gate.surface);
 			const messages = await this.deliverRoomMessages(gate.graphId, history, source === "room" ? "room" : gate.surface, gate.surface);
 			// Guests and ours share a thread by design (docs/guest-tenants.md); the reader is told when some of it comes from outside.
 			const notice = messages.some((message) => "author" in message) ? DELTA_ROOM_PEOPLE_NOTICE : DELTA_ROOM_NOTICE;
@@ -12089,9 +12282,20 @@ export class Substrate {
 				// that closes a huddle a guest spoke in keeps the summary it wrote itself, under its own name: no guest turn is
 				// copied in, and what it read of them came with the outside-operator notice (docs/guest-tenants.md).
 				if (isGuestSurface(surface)) return "skipped-guest";
-				const written = await this.writeMemory({ scope: `graph:${graphId}`, kind: "fact", text: redact(summary), subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, idempotency_key: `huddle:${graphId}:${huddleId}`, writer: surface }, surface);
-				if (written.outcome !== "accepted") return written.outcome;
-				return written.verified_persisted ? "kept" : "unverified";
+				const fact = { kind: "fact" as const, subject: `huddle:${huddleId}`, graph_id: graphId, source_event: sourceEvent, writer: surface };
+				const keep = async (request: MemoryWriteRequest) => {
+					const written = await this.writeMemory(request, surface);
+					if (written.outcome !== "accepted") return written.outcome;
+					return written.verified_persisted ? "kept" : "unverified";
+				};
+				const kept = await keep({ ...fact, scope: `graph:${graphId}`, text: redact(summary), idempotency_key: `huddle:${graphId}:${huddleId}` });
+				// v1.20 HC-40: a graph row is gone from search once its graph is, so a later task needs a copy at the repository. Never where
+				// that would widen who reads it: a task with restricted readers, a guest's graph, or a repository unknown or not the closer's.
+				if (!this.config.huddleRecall || this.taskScopeGoverned(graphId) || guestGraphOwner(graphId) !== null) return kept;
+				const repo = await repoOf(graphId);
+				if (repo === "" || this.restrictedScope(`repo:${repo}`) || !authorizeRepo(this.config.repoScope, surface as Surface, repo).ok) return kept;
+				const durable = await keep({ ...fact, scope: `repo:${repo}`, repo, ttl: "permanent", text: redact(`Graph ${graphId}. ${summary}`), idempotency_key: `huddle-recall:${graphId}:${huddleId}` });
+				return kept === "kept" ? durable : kept;
 			},
 		};
 	}
@@ -15327,6 +15531,12 @@ export class Substrate {
 					},
 				}, this.lightragFetch, stateIngestStore);
 				if (!outcome.ok) process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${outcome.reason}\n`);
+				if (!outcome.ok && outcome.busy === true) {
+					// A busy pipeline only delays: the page is pending again, so the next pass sends and reflects it.
+					const key = planningPageKey(event.lineage.graph_id, event.path);
+					hashes.set(key, STATE_REFLECT_PENDING);
+					await this.savePlanningHashes(new Map([[key, STATE_REFLECT_PENDING]]));
+				}
 			} catch (cause) {
 				process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}\n`);
 			}
@@ -16526,11 +16736,12 @@ export class Substrate {
 				candidates === null
 					? null
 					: candidates.some((row) => {
-							let payload: Record<string, unknown> = {};
+							let payload: Record<string, unknown> | undefined;
 							try {
-								payload = row.payload ? (JSON.parse(String(row.payload)) as Record<string, unknown>) : {};
+								const parsed: unknown = row.payload ? JSON.parse(String(row.payload)) : undefined;
+								if (isRecord(parsed)) payload = parsed;
 							} catch {
-								payload = {};
+								payload = undefined;
 							}
 							const sha = extractCommitSha(String(row.summary ?? ""), payload);
 							return shaMatches(sha, git.sha) || shaMatches(sha, git.short_sha);

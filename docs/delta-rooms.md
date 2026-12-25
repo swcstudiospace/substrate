@@ -12,6 +12,8 @@ the conversation only. Off by default.
 | `SUBSTRATE_DELTA_INVITEES` | none | Emails, separated by commas, invited to every thread the service creates or first opens. See [seeing rooms](#seeing-rooms-in-your-delta-app) |
 | `SUBSTRATE_DELTA_OPERATORS` | none | Delta user ids, separated by commas. Set, `room_read` and `huddle_status` also return messages people type, and these users' are instructions. See [people in a room](#people-in-a-room) |
 | `SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT` | off | `on`: a listed operator that is the server's own Delta account is obeyed. Read [the trust boundary](#people-in-a-room) first |
+| `SUBSTRATE_DELTA_WATCH` | off | `on`: the service watches the room threads in use and notices their new messages. See [the watch bridge](#the-watch-bridge) |
+| `SUBSTRATE_HUDDLE_RECALL` | off | `on`: a closed huddle's summary is also [kept for later tasks](#recall-by-a-later-task) |
 | `SUBSTRATE_HUDDLE` | off | `on`: the four huddle tools work (they also need rooms on). Anything else: they answer `huddle-disabled` |
 
 ## What a room is
@@ -42,9 +44,32 @@ messaging is off, and when queuing took longer than 2 seconds (no more notices a
   records it), and only surfaces that are granted that repository and may read the task's scope. The sender must be granted the repository too. A task
   with no recorded repository wakes nobody.
 - **Limits.** The notice is an agent-authored `annotate`, so the sender must be in the steering agent principals, and the queue's hazard filter, rate
-  limits and audit apply. One post notices at most 8 sessions, the most recently updated first, and a session that has not acknowledged the last
-  notice from the same sender about the same task gets no second one. The notice names both the inbox and the room.
+  limits and audit apply. One post notices at most 8 sessions, the most recently updated first, and a session that has neither acknowledged nor
+  marked read the last notice from the same sender about the same task gets no second one. The notice names both the inbox and the room.
 - **Never blocks the post.** The reply waits at most 2 seconds for the notices. If nobody can be woken the message is still delivered. What was queued or refused is recorded as `room.wake` on the ledger.
+
+### Turning the notice into a read
+
+Wire `substrate session hook room` to the host's boundaries (`substrate session hook-config room` prints it for Claude Code; it installs nothing). The
+hook reads the live session's queued notices with its private binding record, marks each read, and hands the agent an instruction to call `room_read`
+for those Graph IDs. It builds that text from the Graph ID alone, and each notice is delivered once. The host opens the session (`substrate steer open`)
+and keeps it alive (`substrate steer heartbeat`): an expired session is noticed by nobody. See [live steering](live-steering.md#the-hooks).
+
+### The watch bridge
+
+`room_post` notices its recipients itself. A message a person types, or one sent from a thread directly, passes no such step. With
+`SUBSTRATE_DELTA_WATCH=on` (and rooms and agent messaging on), the service holds `delta thread watch` on the room and inbox threads it uses and queues
+the same notice for each new message a `room_read` would return.
+
+- **Which threads.** Those a `room_open`, `room_post` or `room_read` touched, at most 32, the most recently used. Each is one Delta CLI process.
+- **Restarts.** The watched threads and the messages already noticed are on the ledger, so a restart watches them again, notices what arrived while the
+  service was down and repeats nothing. A crash between a notice and its note repeats that notice. A thread watched for the first time notices none
+  of its history.
+- **Failures.** A dropped or refused stream is reconnected after 1 second, doubling to 60, and logged. A notice or note that fails reconnects too, and
+  the replay finds the message again.
+- **Typed messages** have no sending surface: the notice names `substrate`, which must be in `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS` (and be
+  granted the task's repository). Without it they are refused and `room.wake` records the refusal. They are watched only with `SUBSTRATE_DELTA_OPERATORS` set.
+- It runs inside the service, under the service's Delta sign-in, so there is no second unit to install.
 
 ## Huddles
 
@@ -55,7 +80,7 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
 | --- | --- |
 | `huddle_open { graph_id, question, surfaces?, minutes?, turns? }` | Posts the question to the room and notices the others once. `surfaces`: every surface that may use the room, when omitted. `minutes`: 1 to 240 (30). `turns`: 1 to 40 (12) |
 | `huddle_say { graph_id, huddle_id, text }` | One turn, posted to the room; the other participants are noticed |
-| `huddle_close { graph_id, huddle_id, summary }` | Sends the summary and the room's thread id to each other participant's inbox, and keeps it as `graph:<id>` task memory |
+| `huddle_close { graph_id, huddle_id, summary }` | Sends the summary and the room's thread id to each other participant's inbox, and keeps it as `graph:<id>` task memory (and, with `SUBSTRATE_HUDDLE_RECALL=on`, [for later tasks](#recall-by-a-later-task)) |
 | `huddle_status { graph_id }` | The task's newest huddle, or null |
 
 - **States.** A huddle is a Graph Phase Continuum node ([ADR 0028](adr/0028-graph-phase-continuum.md)): `active`, then `held` at its deadline or turn
@@ -73,6 +98,14 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
   write's outcome). The surface that closed it may call `huddle_close` again to send the summary and write the memory once more, so a send that
   was missed or cut short can be made good; a participant may then receive it twice.
 - **One process.** The one-at-a-time order is kept inside the service process that writes the ledger; two processes on one ledger are not ordered.
+
+### Recall by a later task
+
+`graph:<id>` memory leaves search with its task. With `SUBSTRATE_HUDDLE_RECALL=on`, `huddle_close` also writes the summary as a permanent
+`repo:<repository>` fact (subject `huddle:<huddle_id>`), naming the graph, the huddle and the Delta thread, when Delta could say it. It stays
+`graph:<id>` only when the copy could be read by more people than the task: the task's scope is registered, the graph is a guest tenant's, its
+repository is unknown, or repository scoping does not grant it to the closer. A guest closer keeps nothing. A scope registered after the close
+does not withdraw a copy already written.
 
 ## Seeing rooms in your Delta app
 

@@ -6,10 +6,10 @@ and nothing secret, unsourced, out-of-root or oversize reaches a dataset.
 
 The plane is LightRAG. LightRAG is the docs backend; retired (superseded by LightRAG) had no fallback that calls the retired plane.
 
-`resolveDocsBackend` in `packages/mcp-server/src/config.ts` accepts only
-`lightrag`. `SUBSTRATE_DOCS_BACKEND` must be `lightrag` when set. Otherwise
-a set `LIGHTRAG_URL` selects LightRAG, and an unset one leaves the docs
-plane unconfigured: search degrades and ingest refuses. LightRAG is the
+`resolveDocsBackend` in `packages/mcp-server/src/config.ts` accepts
+`lightrag` or `index`. With `SUBSTRATE_DOCS_BACKEND` unset, a set
+`LIGHTRAG_URL` selects LightRAG and an unset one selects the
+[document index](docs-search-ingest.md#document-index). LightRAG is the
 live production backend: it was cut over on 2026-10-28 (Run 11) with
 `SUBSTRATE_DOCS_BACKEND=lightrag`, in naive query mode until the operator
 decides on a real LLM for graph and hybrid retrieval. The dated cutover
