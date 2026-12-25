@@ -668,7 +668,8 @@ export class DeltaRooms {
 	}
 
 	/**
-	 * Invites the invitees to `thread`: once per process when it succeeds, else again at a use {@link INVITE_RETRY_MS} later. Never throws: a room
+	 * Invites the invitees to `thread`: once per process when it succeeds, else again at a use {@link INVITE_RETRY_MS} later. An address Delta reports
+	 * as already a member succeeded: a restarted service invites again, and the server's own account owns every thread. Never throws: a room
 	 * works without its guests. The log names no address. The configured list, not Delta, says who is invited: a restarted service invites them
 	 * again, so access removed only in Delta comes back.
 	 */
@@ -684,7 +685,7 @@ export class DeltaRooms {
 		try {
 			const lines = await this.command(["thread", "invite", thread, ...this.invitees], { timeoutMs: INVITE_TIMEOUT_MS });
 			// The command succeeds when single addresses fail; each has its own result.
-			const failed = lines.flatMap((line): unknown[] => (Array.isArray(line.results) ? line.results : [])).filter((result) => isRecord(result) && result.status !== "invited").length;
+			const failed = lines.flatMap((line): unknown[] => (Array.isArray(line.results) ? line.results : [])).filter((result) => isRecord(result) && result.status !== "invited" && result.reason !== "already_member").length;
 			if (failed > 0) degraded(`${failed} of ${this.invitees.length} addresses`);
 		} catch (cause) {
 			degraded(cause instanceof DeltaError ? cause.code : "error");
