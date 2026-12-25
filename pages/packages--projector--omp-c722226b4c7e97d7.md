@@ -1,0 +1,38 @@
+<!-- openwiki:v1 {"module":"packages/projector/omp","sourcesHash":"e667e9b83fafdcfd39252e6c00cb6b07cab17b337f1e0e3eb03a40b9c778d849","sourceSha":"974b60ddfae85b5e65b36df515cd24bfec36c633","sources":["packages/projector/omp/mcp-entry.ts","packages/projector/omp/substrate-skills.ts","packages/projector/omp/substrate-status.ts"]} -->
+# packages/projector/omp
+
+> Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
+
+This module provides Omp-facing configuration and extensions that connect Omp to the substrate over HTTP without importing the Omp package or the repository module graph.
+
+## Interface
+
+`packages/projector/omp/mcp-entry.ts` exports `OMP_MCP_SERVER_NAME`, `DEFAULT_OMP_MCP_URL`, `OMP_MCP_TOKEN_ENV`, `OMP_MCP_AUTHORIZATION`, the types `OmpMcpServerEntry`, `OmpMcpConfig`, and `GenerateOmpMcpEntryOptions`, plus `generateOmpMcpEntry(opts?)` and `renderOmpMcpEntry(config)`. `generateOmpMcpEntry` builds `{mcpServers: {substrate: {type: "http", url, headers: {Authorization}}}}`; `renderOmpMcpEntry` serializes a config to JSON. No caller is shown in the provided source.
+
+`packages/projector/omp/substrate-skills.ts` exports the structural types `ToolCallEvent`, `ToolCallResult`, `OmpContext`, `OmpPi`, `OmpSkill`, `ProposeBody`, `FetchLike`, and `HandlerOptions`, plus `skillFromToolCall(event)`, `renderSkillMd(skill)`, `resolveBearer(env?, tokensDir?, read?)`, and `createHandler(opts)`. Its default export takes an `OmpPi`, builds a handler with global `fetch`, and registers it via `pi.on("tool_call", handler)`.
+
+`packages/projector/omp/substrate-status.ts` exports types including `ParsedMetrics`, `ParsedHealth`, `Snapshot`, `State`, `Coverage`, `ClientRow`, and `SubstrateBusStatus`; constants `SUBSTRATE_STATUS_CHANNEL`, `SUBSTRATE_STATUS_REQUEST`, `PROBE_TIMEOUT_MS`, `SUBSTRATE_WAIT_MS`, `AUTH_REQUIRED`, and `AUTH_FAILED`; and functions `createState`, `parseMetrics`, `surfaceTotals`, `diffTotals`, `parseHealthz`, `shouldPoll`, `resolveToken`, `probe`, `applySnapshot`, `refresh`, `safeText`, `knownClients`, `readTokenNames`, `coverageRows`, `formatSummary`, and `busStatus`. Its default export registers `session_start`, `agent_end`, and `session_shutdown` handlers, registers the `substrate` command, and publishes on the event-bus channel when `pi.events` is present.
+
+## Contracts
+
+In `packages/projector/omp/mcp-entry.ts`, `generateOmpMcpEntry` uses `opts?.url` or `DEFAULT_OMP_MCP_URL` without validating the URL, and constructs the returned object in a fixed property order. `renderOmpMcpEntry` returns `JSON.stringify(config, null, 2)` plus a trailing newline.
+
+In `packages/projector/omp/substrate-skills.ts`, `skillFromToolCall` returns a skill only for `manage_skill` with action `create` or `update`, or for `learn` whose `input.skill` is a non-array object; other calls return `null` and the handler returns `undefined`. Missing string fields become `""` through `str`. The handler rejects names not matching `/^[a-z0-9][a-z0-9-]{0,63}$/` with `{block: true, reason}`. `renderSkillMd` strips trailing newlines from the body and emits `name`/`description` frontmatter, quoting a scalar with `JSON.stringify` unless it matches the plain-scalar pattern, does not end in a space, and is not YAML-reserved. `resolveBearer` returns the first non-empty value from trimmed `SUBSTRATE_TOKEN`, the first line read from `SUBSTRATE_TOKEN_FILE`, then the file named `omp` under the tokens directory; the file reader returns `null` for non-files, empty files, oversized files, and read errors. The handler adds `session_id` only when `sessionManager.getSessionId()` returns a non-blank string, trimmed and capped at 200 characters, and omits it if the getter throws. `propose` queues the body when no bearer resolves, when `fetchImpl` throws, or on HTTP 401 or status ≥500; HTTP 400 and 413 return a final blocking text without queueing; HTTP 200 returns text derived from the reply `status`; other statuses return a final HTTP-status text. Queuing creates the pending directory with mode `0o700` and writes `<​name>-<​timestamp>.json` with mode `0o600` followed by `chmodSync(path, 0o600)`. For `learn`, the handler returns the input with `skill` removed and the outcome text in `additionalContext`; otherwise it returns `{block: true, reason: text}`. The outer handler catches exceptions and returns a blocking reason truncated to 200 characters for the error message.
+
+In `packages/projector/omp/substrate-status.ts`, `parseMetrics` returns `null` unless the input is a record with string `startedAt` and array `metrics`; it sums recognized metric names per surface, skips points whose `attributes.route` is one of `/healthz`, `/metrics`, `/livez`, `/slo`, or `/slo/history`, and labels missing surfaces `unattributed`. `diffTotals` clamps each delta at zero. `parseHealthz` returns `null` without a record `planes`, keeps only planes with boolean `ok`, and extracts cache, ledger, and anchor counts as finite numbers or `null`. `probe` fetches `/metrics` and `/healthz` in parallel with a per-request `AbortController` timeout of `PROBE_TIMEOUT_MS`, maps 401/403 to `AUTH_REQUIRED` when no token was sent and `AUTH_FAILED` when one was, and returns reason `parse` for unreadable or unparseable payloads. `refresh` returns the existing `state.inFlight` promise if one is set, and on failure records `lastProbe` while retaining the previous snapshot. `applySnapshot` marks a surface active only when `startedAt` matches the previous snapshot and a counter delta is positive. `busStatus` returns `v: 1` and derives `state`, `usage`, `omp`, `coverage`, `planesDown`, `updatedAt`, and a reason truncated to 40 characters from the last probe and snapshot.
+
+## Connections
+
+All three files import only Node builtins shown in the source: `node:fs` and `node:path` in `packages/projector/omp/substrate-skills.ts`; `node:fs`, `node:path`, and `node:timers` in `packages/projector/omp/substrate-status.ts`; no imports in `packages/projector/omp/mcp-entry.ts`. They depend on injected or global `fetch`, `process.env`, and substrate HTTP endpoints: `POST /skills/propose` in `packages/projector/omp/substrate-skills.ts`, and `GET /metrics` plus `GET /healthz` in `packages/projector/omp/substrate-status.ts`. Environment names read in the provided code include `SUBSTRATE_URL`, `SUBSTRATE_TOKEN`, `SUBSTRATE_TOKEN_FILE`, `SUBSTRATE_TOKENS_DIR`, and `SUBSTRATE_OMP_PENDING_DIR`. Omp integration is through the locally defined structural `OmpPi`, `OmpContext`, and optional `OmpEventBus` interfaces.
+
+## Review notes
+
+Check that changes to `packages/projector/omp/mcp-entry.ts` preserve the `mcpServers` wrapper, the `substrate` key, property order, two-space rendering, and trailing newline, and that no token value is introduced into the generated object. Check changes to `skillFromToolCall`, `SKILL_NAME_RE`, `renderSkillMd`, and the status handling in `propose` against the queue-versus-final distinction for 400, 413, 401, 5xx, transport errors, and missing bearers, and confirm queued files contain only the `ProposeBody`. In `packages/projector/omp/substrate-status.ts`, verify monitoring-route exclusion, zero-clamped deltas, restart handling via `startedAt`, the five-minute usage window based on poll times, in-flight poll deduplication, and that `safeText` is still applied to server-derived names in `formatSummary`.
+
+<!-- openwiki:generated -->
+
+## Files
+
+- `packages/projector/omp/mcp-entry.ts`
+- `packages/projector/omp/substrate-skills.ts`
+- `packages/projector/omp/substrate-status.ts`

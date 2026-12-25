@@ -1,50 +1,25 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (46/48)","sourcesHash":"6cf8aa0b5c95dd63da65c3f38948514fd8ac978024c73b4c8c613f90dc207f00","sourceSha":"5ad399a8319c1974d16cc7914802628fdca3cfda","sources":["packages/mcp-server/src/soak.testkit.ts","packages/mcp-server/src/state-freshness.ts","packages/mcp-server/src/state-ingest.ts","packages/mcp-server/src/state-reflect.ts","packages/mcp-server/src/steering-messaging.ts","packages/mcp-server/src/steering-phase.ts","packages/mcp-server/src/subgraph-library.ts","packages/mcp-server/src/superset/alert-bridge.ts","packages/mcp-server/src/superset/fake-superset.test-support.ts","packages/mcp-server/src/superset/roles.ts","packages/mcp-server/src/superset/routes.ts","packages/mcp-server/src/superset/sign-in.ts","packages/mcp-server/src/t0-provenance.ts","packages/mcp-server/src/tailnet-tei-config.ts","packages/mcp-server/src/tandem-recall.ts","packages/mcp-server/src/teachable.fixtures.ts","packages/mcp-server/src/teachable.ts","packages/mcp-server/src/test-support.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (46/48)","sourcesHash":"821f2cc98230abb46d442f5a3a0de65e9ed059548c4a1b4d439ad43f14b34ef5","sourceSha":"974b60ddfae85b5e65b36df515cd24bfec36c633","sources":["packages/mcp-server/src/soak.testkit.ts","packages/mcp-server/src/spacetime-presence-events.ts","packages/mcp-server/src/spacetime-presence-run.ts","packages/mcp-server/src/spacetime-presence-subscribe.ts","packages/mcp-server/src/spacetime-presence.ts","packages/mcp-server/src/state-freshness.ts","packages/mcp-server/src/state-ingest.ts","packages/mcp-server/src/state-reflect.ts","packages/mcp-server/src/steering-messaging.ts","packages/mcp-server/src/steering-phase.ts","packages/mcp-server/src/subgraph-library.ts","packages/mcp-server/src/superset/alert-bridge.ts","packages/mcp-server/src/superset/fake-superset.test-support.ts","packages/mcp-server/src/superset/roles.ts","packages/mcp-server/src/superset/routes.ts","packages/mcp-server/src/superset/sign-in.ts"]} -->
 # packages/mcp-server/src (46/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` provides test-only soak fixtures and mostly pure or dependency-injected helpers for STATE freshness and ingest, steering messages and phase delivery, subgraph templates, Superset integration, T0 provenance, tailnet embeddings, tandem recall, and teachables.
+This part of the codebase provides test fakes for long soak runs, a SpacetimeDB presence mirror with JetStream events, STATE freshness and ingest logic, steering extensions, a subgraph library, and Superset alert and dashboard integration in `packages/mcp-server/src`.
 
 ## Interface
 
-- `packages/mcp-server/src/soak.testkit.ts` exports `SoakClock`, `SoakLedger`, `SoakRpc`, `SoakChain`, `SoakIndex`, `SoakRedis`, `makeFakes`, `boot`, `shutdown`, `consistencyReaders`, `measure`, `violations`, `CAPS`, `HandleTracker`, `ckptRequest`, `soakEntry`, and worktree seed/mutation helpers for tests using its fakes.
-- `packages/mcp-server/src/state-freshness.ts` exports `STATE_FRESHNESS_STALE_AFTER_S` and `computeStateFreshnessLag`.
-- `packages/mcp-server/src/state-ingest.ts` exports `stateReflectDocumentName`, `fileStateIngestStore`, `emptyStateIngestFile`, and `ingestStateReflectDocument`.
-- `packages/mcp-server/src/state-reflect.ts` exports `isStateReflectPath`, `summaryPhaseOf`, and `buildStateReflectEvent`.
-- `packages/mcp-server/src/steering-messaging.ts` exports `MessageIndex`, `buildReceipts`, `receiptBody`, action constants, and `steeringMessagingFromEnv`; `packages/mcp-server/src/steering-phase.ts` exports parsers, `framedBody`, `PhaseBoard`, `evaluatePreconditions`, `nodeStateFromRows`, `foldPhaseNotes`, and `listView`.
-- `packages/mcp-server/src/subgraph-library.ts` exports input parsers, `foldLibrary`, `renameNode`, and `instantiateTemplate`.
-- `packages/mcp-server/src/superset/alert-bridge.ts` exports `supersetAlertPayload` and `SupersetAlertBridge`; `packages/mcp-server/src/superset/roles.ts` exports role tables, `supersetRoleFor`, and `mayReadDataset`; `packages/mcp-server/src/superset/routes.ts` exports `alertRoute`, `viewRoute`, and `renderView`; `packages/mcp-server/src/superset/sign-in.ts` exports webhook and browser-sign-in helpers.
-- `packages/mcp-server/src/t0-provenance.ts` exports `validateT0Provenance`, `authorizeT0Write`, `authorizeT0Read`, and `authorizeT0Supersede`; `packages/mcp-server/src/tailnet-tei-config.ts` exports `parseTailnetTeiConfig`, `isTailnetIpv4`, and `tailnetToTeiConfig`.
-- `packages/mcp-server/src/tandem-recall.ts` exports `parseTandemOptions`, `normalizeTandemContent`, `tandemDigest`, and `mergeTandem`; `packages/mcp-server/src/teachable.ts` exports `isTeachable`, `teachableSlug`, and `teachableEvent`; `packages/mcp-server/src/test-support.ts` exports `defined` and `withoutHindsightEnv`.
+`packages/mcp-server/src/soak.testkit.ts` exports `SoakClock`, `SoakLedger`, `SoakRpc`, `SoakChain`, `SoakIndex`, `SoakRedis`, `makeFakes`, `boot`, `shutdown`, `consistencyReaders`, `CAPS`, `measure`, `violations`, `HandleTracker`, `seedWorktree`, and `mutateWorktree`; `boot` constructs `Substrate` with fakes and an MCP harness, and `shutdown` calls its stop, drain, and close methods. `packages/mcp-server/src/spacetime-presence-events.ts` exports `endpointFromUrl`, `resolveEndpoint`, `infoEntitlesCredential`, and `publishJetStream`, called by `createEventPort` in `packages/mcp-server/src/spacetime-presence-run.ts`. That runner also exports `parseIntervalMs`, `LIST_OPEN_SESSIONS_SQL`, `DISABLED_EVENTS_ACK`, `createEventPort`, and `createCliSpacetimePort`, and its `main` drives `PresenceMirror.cycle` from `packages/mcp-server/src/spacetime-presence.ts`. `packages/mcp-server/src/spacetime-presence-subscribe.ts` exports `parseIntervalMs`, `parseRows`, and `LIST_SESSIONS_SQL` and polls via the `spacetime` CLI when run as main. `packages/mcp-server/src/state-freshness.ts` exports `STATE_FRESHNESS_STALE_AFTER_S` and `computeStateFreshnessLag`. `packages/mcp-server/src/state-ingest.ts` exports `stateReflectDocumentName`, `emptyStateIngestFile`, `fileStateIngestStore`, and `ingestStateReflectDocument`. `packages/mcp-server/src/state-reflect.ts` exports `isStateReflectPath`, `summaryPhaseOf`, and `buildStateReflectEvent`. `packages/mcp-server/src/steering-messaging.ts` exports `MessageIndex`, `buildReceipts`, and `receiptBody`; `packages/mcp-server/src/steering-phase.ts` exports `parseBoundary`, `boundaryMatches`, `parseRequires`, `framedBody`, `PhaseBoard`, `evaluatePreconditions`, `nodeStateFromRows`, `foldPhaseNotes`, and `listView`. `packages/mcp-server/src/subgraph-library.ts` exports the publish, name, and instantiate parsers plus `foldLibrary`, `renameNode`, and `instantiateTemplate`. The Superset files export `SupersetAlertBridge` and `supersetAlertPayload` in `packages/mcp-server/src/superset/alert-bridge.ts`, role tables and checks in `packages/mcp-server/src/superset/roles.ts`, `alertRoute`, `viewRoute`, and `renderView` in `packages/mcp-server/src/superset/routes.ts`, Basic-auth helpers in `packages/mcp-server/src/superset/sign-in.ts`, and `fakeSuperset` in `packages/mcp-server/src/superset/fake-superset.test-support.ts`.
 
 ## Contracts
 
-- `SoakClock.set` rejects backward movement; `SoakLedger`, `SoakRpc`, and `SoakIndex` expose explicit failure switches, while `measure` compares structures against `CAPS` and `HandleTracker` reports production timers still outstanding.
-- `computeStateFreshnessLag` returns a null lag and `stale: false` when no finite reference exists, clamps negative lag to zero, and marks stale only above 300 seconds.
-- `ingestStateReflectDocument` validates provenance before uploading, rejects blank name or content, retries same-name conflicts through lookup and deletion with bounded waits, replaces last-good only after upload, tracking, scan, and parse succeed, and records failed attempts without replacing last-good.
-- `buildStateReflectEvent` accepts only `.planning/STATE.md` or numbered phase `SUMMARY.md` paths, requires non-blank lineage and body, redacts and caps the body, and hashes the original body.
-- `MessageIndex` caps remembered messages at 2000 and records first delivery once; `buildReceipts` uses earliest events per kind and adds acknowledgement only from an acknowledged record.
-- `PhaseBoard` enforces duplicate, per-target, and total caps; expired items are excluded from `due`, and `evaluatePreconditions` blocks paused or refreshing sessions and unavailable node state.
-- `foldLibrary` keeps the newest valid publish per name, rejects empty or oversized node sets, and `instantiateTemplate` resets states while rewriting only source-graph-prefixed node ids.
-- `SupersetAlertBridge` deduplicates identical bodies within five minutes, shares concurrent publishes, retries after failed publishes, and returns outcome codes instead of rejecting.
-- `authorizeT0Read` denies differing scopes unless `sharedScope === true`; `authorizeT0Supersede` requires the superseding hash to equal the current hash.
-- `parseTailnetTeiConfig` returns `disabled` only when URL and key are both absent, refuses partial or invalid configuration, permits HTTP only for IPv4 addresses in `100.64.0.0/10`, and separately refuses loopback port `8080`.
-- `mergeTandem` deduplicates by normalized-content digest and cross-origin source URL, ranks with reciprocal rank fusion, preserves an origin floor when both origins exist, caps output at 50, and caps redacted content at 1200 characters.
+`SoakClock.set` throws on backward movement. `SoakIndex.add` throws on duplicate ids, and `privateMap` and `privateSize` in `packages/mcp-server/src/soak.testkit.ts` throw when reflected fields are not `Map` or `Set`. `endpointFromUrl` returns null for non-NATS schemes, missing hosts, invalid ports, and plaintext non-loopback hosts; `publishJetStream` resolves null on errors, timeouts, oversized or malformed input, and missing PUBACK fields, and resolves an ack only for string `stream` and numeric `seq`. `PresenceMirror.cycle` catches failures, updates file records first, and returns `mirrorOk: false` instead of throwing. `computeStateFreshnessLag`, `isStateReflectPath`, `summaryPhaseOf`, and `buildStateReflectEvent` return structured unknown or failure results rather than throwing. `ingestStateReflectDocument` returns `ok: false` outcomes, preserves last-good on failure, and bounds busy retries by `BUSY_BACKOFF_MS`. `MessageIndex` evicts beyond 2000 entries, and `firstDelivery` returns true only once per known message. `PhaseBoard.stage` rejects duplicates and enforces board and per-target caps; `due` excludes expired items. `foldLibrary` skips malformed, empty, or oversized publishes and keeps the newest entry per name. `SupersetAlertBridge.deliver` returns outcome strings, deduplicates identical bodies within `REPEAT_WINDOW_MS`, and caps remembered deliveries. Superset routes return 404 when `plane` is null and 401 for null, empty, or `anonymous` surfaces.
 
 ## Connections
 
-- The soak kit depends on `bun:test`, Node filesystem APIs, `@​substrate/ledger`, the worktree snapshot testkit, `Substrate` from `packages/mcp-server/src/service.ts`, and fakes from `packages/mcp-server/src/session-rollback.testkit.ts`.
-- STATE ingest calls LightRAG functions from `packages/mcp-server/src/planes/lightrag.ts`, `redact` from `packages/mcp-server/src/redact.ts`, and provenance validation from `packages/mcp-server/src/t0-provenance.ts`.
-- Steering phase code depends on loop types and graph projection/query modules, steering limits, and `redact`; tandem recall depends on `redact` and Node hashing.
-- Superset code depends on the NATS and Superset plane types; routes receive injected `SupersetDoor` implementations rather than constructing planes.
+The soak kit depends on Bun test time control, Node filesystem APIs, `@​substrate/ledger`, and sibling testkits and service modules. Presence code depends on Node `net`, `tls`, `child_process`, and filesystem APIs. STATE ingest depends on the LightRAG plane functions, `redact`, and T0 provenance validation. Steering phase code depends on loop-event, loop-graph, steering, and redaction modules. The Superset bridge depends on `NatsPlane.publish`; routes depend on `SupersetPlane.guestView` and the alert bridge.
 
 ## Review notes
 
-- Check any change to caps, TTL clamps, retry counts, dedupe windows, and board limits against both boundary and overflow cases.
-- Check redaction before persistence or transport in STATE ingest, STATE reflect, phase framing, tandem items, and Superset alert payloads.
-- Check Superset route changes for the off-state 404, unauthenticated 401, dashboard allowlist, HTTP status mapping, CSP generation, and non-HTTP embed URL rejection.
-- Check provenance, scope, hash, tailnet-address, and loopback-overlap changes for fail-closed behavior on malformed or partial input.
-- Check soak fakes for hidden growth: query logs are cleared, but ledger events, anchors, chain hours, Redis values, and plane banks can still accumulate by design of the given code.
+Check timer cleanup in `publishJetStream` and `HandleTracker` when changing async paths. Check safe-id, loopback, credential-entitlement, and CLI-argument handling when changing presence discovery or ports. Check caps, expiry, ordering, and dedupe keys when changing soak, steering, subgraph, or alert code. Check redaction, HTML escaping, embed-origin validation, CSP headers, and Basic-auth comparisons when changing STATE reflection or Superset routes.
 
 <!-- openwiki:generated -->
 
@@ -74,6 +49,10 @@ This part of `packages/mcp-server/src` provides test-only soak fixtures and most
 ## Files
 
 - `packages/mcp-server/src/soak.testkit.ts`
+- `packages/mcp-server/src/spacetime-presence-events.ts`
+- `packages/mcp-server/src/spacetime-presence-run.ts`
+- `packages/mcp-server/src/spacetime-presence-subscribe.ts`
+- `packages/mcp-server/src/spacetime-presence.ts`
 - `packages/mcp-server/src/state-freshness.ts`
 - `packages/mcp-server/src/state-ingest.ts`
 - `packages/mcp-server/src/state-reflect.ts`
@@ -85,9 +64,3 @@ This part of `packages/mcp-server/src` provides test-only soak fixtures and most
 - `packages/mcp-server/src/superset/roles.ts`
 - `packages/mcp-server/src/superset/routes.ts`
 - `packages/mcp-server/src/superset/sign-in.ts`
-- `packages/mcp-server/src/t0-provenance.ts`
-- `packages/mcp-server/src/tailnet-tei-config.ts`
-- `packages/mcp-server/src/tandem-recall.ts`
-- `packages/mcp-server/src/teachable.fixtures.ts`
-- `packages/mcp-server/src/teachable.ts`
-- `packages/mcp-server/src/test-support.ts`

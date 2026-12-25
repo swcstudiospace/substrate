@@ -1,42 +1,50 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (47/48)","sourcesHash":"0a85dc1916a26c243b265ef811b0398a8a90aa267110f639032483bdfaa61fc8","sourceSha":"5ad399a8319c1974d16cc7914802628fdca3cfda","sources":["packages/mcp-server/src/timescale-ledger.ts","packages/mcp-server/src/token-inventory.ts","packages/mcp-server/src/train-run.ts","packages/mcp-server/src/trust-weight.ts","packages/mcp-server/src/types.ts","packages/mcp-server/src/ui-cards.ts","packages/mcp-server/src/untrusted-content.ts","packages/mcp-server/src/vector-collections.ts","packages/mcp-server/src/verdict-graph.ts","packages/mcp-server/src/watchdog.ts","packages/mcp-server/src/worktree-claims.ts","packages/mcp-server/src/worktree-registry-fake.ts","packages/mcp-server/src/worktree-registry.testkit.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (47/48)","sourcesHash":"3a93e9f95b2a82f2c7fd856da9398e23d6f5edaab9cd080e8e456061e3b76024","sourceSha":"974b60ddfae85b5e65b36df515cd24bfec36c633","sources":["packages/mcp-server/src/t0-provenance.ts","packages/mcp-server/src/tailnet-tei-config.ts","packages/mcp-server/src/tandem-recall.ts","packages/mcp-server/src/teachable.fixtures.ts","packages/mcp-server/src/teachable.ts","packages/mcp-server/src/test-support.ts","packages/mcp-server/src/timescale-ledger.ts","packages/mcp-server/src/token-inventory.ts","packages/mcp-server/src/train-run.ts","packages/mcp-server/src/trust-weight.ts","packages/mcp-server/src/types.ts","packages/mcp-server/src/ui-cards.ts","packages/mcp-server/src/untrusted-content.ts","packages/mcp-server/src/vector-collections.ts","packages/mcp-server/src/verdict-graph.ts"]} -->
 # packages/mcp-server/src (47/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` provides shared substrate types, a Timescale event-ledger mirror, token and trust registries, CLI and watchdog utilities, and worktree, vector, verdict, and UI-card helpers.
+This slice of `packages/mcp-server/src` contains shared types, pure validation, ranking, formatting and configuration helpers, test fixtures, a Timescale-backed ledger, and an operator-run release-train CLI.
 
 ## Interface
 
-- `packages/mcp-server/src/timescale-ledger.ts` exports `TimescaleLedger`, `TimescaleLedgerOptions`, `TRACE_ID_MIGRATION`, and types re-exported from `greptime.ts`; its methods create tables, insert and query `agent_events`, track `event_ingest` cursors, compute `hourLeaves`, and read/write `anchors`.
-- `packages/mcp-server/src/token-inventory.ts` exports `TOKEN_INVENTORY`, `TOKEN_INVENTORY_JSON`, `TOKEN_INVENTORY_VERSION`, `TOKEN_CLASSES`, `tokenByName`, `inventoryCompleteness`, `assertInventoryComplete`, `tokenForSurface`, `isAdmittedSurface`, `tokenAgeDays`, `staleTokens`, `planRotation`, `rotationAuditInput`, `rotationNotePayload`, `windowForPlan`, `acceptedRefs`, `isTokenAccepted`, `hasAuthGap`, and the error classes `UnregisteredTokensError`, `UnadmittedSurfaceError`, and `UnknownTokenClassError`.
-- `packages/mcp-server/src/train-run.ts` is an executable script, not a library; it dispatches `intake`, `build`, `cite`, and `dry-run` from `process.argv`.
-- `packages/mcp-server/src/trust-weight.ts` exports `trustWeightFromEnv`, `recordsBySurface`, `trustFactor`, `applyTrust`, `TRUST_FACTOR_MIN`, `TRUST_FACTOR_MAX`, and `TRUST_RECORD_TTL_MS`.
-- `packages/mcp-server/src/types.ts` exports vocabulary constants and types including `SURFACES`, `SWARM_SURFACES`, `GUEST_SURFACES`, `EVENT_KINDS`, `MEMORY_KINDS`, `MEMORY_SCOPE_CLASSES`, `EventInput`, `SubstrateEvent`, `MemoryEntry`, `MemoryWriteResult`, `GraphNode`, `GraphEdge`, and RAG-state helpers `canTransitionRagState` and `ragStateHash`.
-- `packages/mcp-server/src/ui-cards.ts` exports `uiCardsFromEnv`, `loopHealthCard`, and `steeringReceiptCard`; `packages/mcp-server/src/untrusted-content.ts` exports `wrapUntrusted` and `DEFAULT_MAX_CHARS`; `packages/mcp-server/src/vector-collections.ts` exports `sanitizeBank`, `collectionNameForBank`, `ensureBankCollections`, `VECTOR_SCHEMA_VERSION`, and `BANK_PAYLOAD_INDEXES`.
-- `packages/mcp-server/src/verdict-graph.ts` exports `parseRecord`, `integrityProblem`, `foldVerdicts`, `traceFrom`, `refsFor`, `repoOfPr`, and `verdictsFromEnv`; `packages/mcp-server/src/watchdog.ts` exports `LoopLagMonitor`, `livezBody`, `isLocalPeer`, `watchdogSettings`, `createSystemdNotifier`, `createLoopbackProbe`, `Watchdog`, `createWatchdog`, and `livezUrlFor`.
-- `packages/mcp-server/src/worktree-claims.ts` exports `parseClaimsQuery` and `liveClaims`; `packages/mcp-server/src/worktree-registry-fake.ts` exports `MemoryWorktreeRegistry`; `packages/mcp-server/src/worktree-registry.testkit.ts` exports `worktreeStoreContract`, which registers shared store tests.
+- `packages/mcp-server/src/t0-provenance.ts`: `T0_KINDS`, `T0Kind`, `T0Provenance`, `T0Outcome`, `T0WriteRequest`, `isT0Kind`, `validateT0Provenance`, `authorizeT0Write`, `authorizeT0Read`, `authorizeT0Supersede`.
+- `packages/mcp-server/src/tailnet-tei-config.ts`: `TailnetTeiConfig`, `TailnetTeiRefusal`, `TailnetTeiResult`, `TAILNET_EMBED_MODEL`, `TAILNET_EMBED_DIM`, `isTailnetIpv4`, `parseTailnetTeiConfig`, `tailnetToTeiConfig`.
+- `packages/mcp-server/src/tandem-recall.ts`: `TANDEM_RRF_K`, `TANDEM_CONTENT_CAP`, `TANDEM_ORIGIN_FLOOR`, `TANDEM_MAX_CAP`, tandem input/item/count/merge types, `DEFAULT_TANDEM_OPTIONS`, `parseTandemOptions`, `normalizeTandemContent`, `tandemDigest`, `mergeTandem`.
+- `packages/mcp-server/src/teachable.ts`: `TEACHABLE_SUBJECT_PREFIX`, `isTeachable`, `teachableSlug`, `teachableEvent`. `packages/mcp-server/src/teachable.fixtures.ts`: `TeachableFixture`, `ACCEPTED_TEACHABLE`, `REFUSED_TEACHABLE`, `QUARANTINED_TEACHABLE`, `CONFLICT_TEACHABLE`, `FOLD_COLLISION_TEACHABLES`, `TEACHABLE_FIXTURES`.
+- `packages/mcp-server/src/test-support.ts`: `defined`, `withoutHindsightEnv`.
+- `packages/mcp-server/src/timescale-ledger.ts`: re-exports Greptime anchor/cursor/query types, `TRACE_ID_MIGRATION`, `TimescaleLedgerOptions`, `TimescaleLedger` with `migrate`, `expandTraceId`, `reset`, `insertEvent`, `recordIngest`, `queryEvents`, cursor, event, hour-leaf, anchor and capacity methods.
+- `packages/mcp-server/src/token-inventory.ts`: `TOKEN_CLASSES`, `TokenClass`, `TokenInventoryEntry`, `TOKEN_INVENTORY`, `TOKEN_INVENTORY_JSON`, `tokenByName`, `inventoryCompleteness`, `assertInventoryComplete`, `isAdmittedSurface`, `tokenForSurface`, `tokenAgeDays`, `staleTokens`, `ROTATION_STEPS`, `planRotation`, `rotationAuditInput`, `rotationNotePayload`, `windowForPlan`, `acceptedRefs`, `isTokenAccepted`, `hasAuthGap`, and `UnregisteredTokensError`, `UnadmittedSurfaceError`, `UnknownTokenClassError`.
+- `packages/mcp-server/src/trust-weight.ts`: `trustWeightFromEnv`, `TRUST_FACTOR_MIN`, `TRUST_FACTOR_MAX`, `TRUST_RECORD_TTL_MS`, `SurfaceRecord`, `TrustBlock`, `recordsBySurface`, `trustFactor`, `applyTrust`.
+- `packages/mcp-server/src/types.ts`: surface, event, memory, governance, graph, retrieval and RAG-state constants, types and guards, plus `isGuestSurface`, `isSwarmSurface`, `selectRetrievalBackend`, `canTransitionRagState`, `ragStateHash`.
+- `packages/mcp-server/src/ui-cards.ts`: `uiCardsFromEnv`, `loopHealthCard`, `steeringReceiptCard`; `packages/mcp-server/src/untrusted-content.ts`: `DEFAULT_MAX_CHARS`, `WrapUntrustedOptions`, `wrapUntrusted`.
+- `packages/mcp-server/src/vector-collections.ts`: `VECTOR_SCHEMA_VERSION`, `BANK_PAYLOAD_INDEXES`, `sanitizeBank`, `collectionNameForBank`, `ensureBankCollections` and result types.
+- `packages/mcp-server/src/verdict-graph.ts`: severity/outcome/node/status types, `verdictsFromEnv`, `repoOfPr`, `parseRecord`, `integrityProblem`, `foldVerdicts`, `traceFrom`, `refsFor`.
+- `packages/mcp-server/src/train-run.ts`: no exports; executable commands `intake`, `build`, `cite`, `dry-run`.
 
 ## Contracts
 
-- `TimescaleLedger.queryEvents` throws when `payloadPair` fails `PAYLOAD_KEY_PATTERN` or `isPayloadValue`; `hourLeaves` throws on non-finite ingest times, conflicting hashes, a missing event row, or a hash not matching 64 lowercase hex characters. `insertEvent` and `queryEvents` reprobe `trace_id` presence and retry once without that column after a failure when the cached state named it present.
-- `tokenForSurface` throws `UnadmittedSurfaceError` for a surface absent from `SURFACES` or without a derived row; `assertInventoryComplete` throws `UnregisteredTokensError` with sorted unregistered names; `planRotation` throws `UnknownTokenClassError` for a class absent from `TOKEN_CLASSES`.
-- `trustFactor` returns `1` for zero verdicts and otherwise clamps its computed value to `[0.75, 1]`; `applyTrust` keeps every hit, adds a `trust` block only when `authorOf` returns a surface, and reorders only scored hits whose factor differs from `1`.
-- `parseRecord` returns `{ok:false}` for an unknown `node_kind`, malformed `ref`/`graph_id`/`pr_url`, missing finding severity or short summary, a `fixes`/`of` list outside 1–20 valid refs, or an unknown re-review outcome; `foldVerdicts` skips rows whose payload fails parsing or `integrityProblem`.
-- `wrapUntrusted` strips C0/DEL/C1 controls except tab, newline, and carriage return, truncates to `maxChars` without leaving a lone high surrogate, and neutralizes an embedded closing-tag lead-in before wrapping.
-- `ensureBankCollections` de-duplicates banks by collection name and reports each bank as `created`, `present`, `mismatch`, or `unavailable` in its result rather than throwing for a plane outcome shown as not `ok`.
-- `Watchdog.start` returns `false` and creates no timer when settings are disabled or it has already started or stopped; `tick` returns a `busy` outcome while another tick is in flight.
-- `parseClaimsQuery` returns `{ok:false}` for a missing or malformed `graph_id`; `liveClaims` includes only nodes whose lease state at `now` is `held`.
+- `packages/mcp-server/src/t0-provenance.ts` returns `T0Outcome` instead of throwing in its shown paths. Writes require a listed kind, non-blank `worktree`, `project`, `event`, at least one of `agent`/`session`, and a 64-character lowercase hex `content_hash`. Reads require non-blank scopes, exact scope equality unless `sharedScope === true`; supersede requires valid provenance and `supersedes === currentHash`. Failures use `t0.unknown-kind`, `t0.provenance-missing`, `t0.scope-denied`, or `t0.supersede-mismatch`.
+- `packages/mcp-server/src/tailnet-tei-config.ts` returns `disabled` only when URL and key are both absent or blank, `refused` when exactly one is present, the URL is unparsable, the scheme is neither `http` nor `https`, or `http` does not name an IPv4 literal in `100.64.0.0/10`. A loopback host on port `8080` returns `refused-overlap`. Dimension pins outside `1..8192` or non-numeric are omitted rather than causing refusal.
+- `packages/mcp-server/src/tandem-recall.ts` clamps options and caps, deduplicates by normalized-content digest and by cross-origin named source URL, fuses ranks with `k = 60`, orders by fused score then origin then `id`, applies the two-per-origin floor when both origins exist, redacts values, and caps content at 1,200 characters.
+- `packages/mcp-server/src/teachable.ts` treats only kind `fact` with normalized subject prefix `teachable:` and non-empty remainder as a teachable; `teachableEvent` emits kind `note` with `memory_id`, `subject`, and `content_sha256`.
+- `packages/mcp-server/src/token-inventory.ts` throws its typed errors for unregistered tokens, unadmitted surfaces, and unknown token classes; other helpers return values. `acceptedRefs` uses window start inclusive and end exclusive.
+- `packages/mcp-server/src/trust-weight.ts` returns factor `1` for zero verdicts, otherwise clamps the smoothed factor to `[0.75, 1]`; `applyTrust` does not drop hits and only reorders scored positions when some factor differs from `1`.
+- `packages/mcp-server/src/vector-collections.ts` deduplicates by collection name, reports `present`, `mismatch`, or `unavailable`, and creates only when no collection exists.
+- `packages/mcp-server/src/verdict-graph.ts` rejects malformed records via `RecordParse`, requires fix/rereview targets to be recorded findings, and skips unparsable, duplicate-ref, or integrity-breaking rows during folding.
 
 ## Connections
 
-- `timescale-ledger.ts` depends on `bun` `SQL`, constants and types from `greptime.ts`, and `SubstrateEvent` from `types.ts`. `token-inventory.ts` depends on `SURFACES` from `types.ts` and the `AuditRecordInput` type from `@​substrate/audit`. `train-run.ts` calls `loadConfig`, `GreptimeClient`, `LoopTrain`/`InMemoryTrainDriver`, and `Substrate`. `ui-cards.ts` uses types from `loop-health.ts` and `steering-messaging.ts`; `verdict-graph.ts` calls `redact` from `redact.ts`; `vector-collections.ts` uses `QdrantPlane` types from `planes/qdrant.ts`; `watchdog.ts` uses `node:child_process`; `worktree-claims.ts` uses `lease.ts`, `types.ts`, and `worktree-registry.ts`; the testkit uses `bun:test` and `test-support.ts`.
+- Imports shown include `node:crypto` in `packages/mcp-server/src/tandem-recall.ts`, `bun` `SQL` in `packages/mcp-server/src/timescale-ledger.ts`, and `node:fs` in `packages/mcp-server/src/train-run.ts`.
+- Internal dependencies shown include `packages/mcp-server/src/config.ts`, `packages/mcp-server/src/greptime.ts`, `packages/mcp-server/src/types.ts`, `packages/mcp-server/src/redact.ts`, `packages/mcp-server/src/memory-policy.ts`, `packages/mcp-server/src/loop-train.ts`, `packages/mcp-server/src/service.ts`, `packages/mcp-server/src/loop-health.ts`, `packages/mcp-server/src/steering-messaging.ts`, `packages/mcp-server/src/planes/qdrant.ts`, and `packages/mcp-server/src/anda/write-admission.ts`.
+- `packages/mcp-server/src/token-inventory.ts` imports `AuditRecordInput` from `@​substrate/audit` and `SURFACES` from `packages/mcp-server/src/types.ts`.
 
 ## Review notes
 
-- Check column lists, index definitions, and `queryLimit` bounds in `timescale-ledger.ts` together, and confirm the 30-second `ensureMode` cache and single-retry paths still match the column set selected in `insertEvent` and `queryEvents`.
-- Check any change to `SURFACES` in `types.ts` against the derived surface entries and `SUBSTRATE_TOKEN_<​SURFACE>` naming in `token-inventory.ts`, and confirm inventory entries still carry only `name`, `tokenClass`, `scope`, `holder`, `location`, and `issuedAtMs`.
-- Check escaping in `ui-cards.ts` and `untrusted-content.ts` whenever formatting changes, since both transform unvalidated strings before display or model input.
-- Run `worktreeStoreContract` cases against both adapters when `MemoryWorktreeRegistry` or the store filter, ordering, retention, or `files` handling changes.
+- Check exact outcome codes, missing-field arrays, clamp bounds, caps, sort tie-breakers, and inclusive/exclusive boundaries when changing validators or ranking.
+- Check that redaction, truncation, escaping, and attribute handling remain applied to every externally supplied string path shown.
+- For `packages/mcp-server/src/timescale-ledger.ts`, check column-list construction, the cached `trace_id` probe, single-retry paths, payload-filter validation, and hour-leaf hash checks.
+- For `packages/mcp-server/src/train-run.ts`, check argument parsing exits with code `2`, `dry-run` uses only the in-memory driver, and non-dry-run paths require Postgres and Greptime configuration before use.
+- For inventory and provenance changes, check that exports contain names, scopes, holders, locations, hashes, or opaque references only, as represented in the shown code.
 
 <!-- openwiki:generated -->
 
@@ -65,6 +73,12 @@ This part of `packages/mcp-server/src` provides shared substrate types, a Timesc
 
 ## Files
 
+- `packages/mcp-server/src/t0-provenance.ts`
+- `packages/mcp-server/src/tailnet-tei-config.ts`
+- `packages/mcp-server/src/tandem-recall.ts`
+- `packages/mcp-server/src/teachable.fixtures.ts`
+- `packages/mcp-server/src/teachable.ts`
+- `packages/mcp-server/src/test-support.ts`
 - `packages/mcp-server/src/timescale-ledger.ts`
 - `packages/mcp-server/src/token-inventory.ts`
 - `packages/mcp-server/src/train-run.ts`
@@ -74,7 +88,3 @@ This part of `packages/mcp-server/src` provides shared substrate types, a Timesc
 - `packages/mcp-server/src/untrusted-content.ts`
 - `packages/mcp-server/src/vector-collections.ts`
 - `packages/mcp-server/src/verdict-graph.ts`
-- `packages/mcp-server/src/watchdog.ts`
-- `packages/mcp-server/src/worktree-claims.ts`
-- `packages/mcp-server/src/worktree-registry-fake.ts`
-- `packages/mcp-server/src/worktree-registry.testkit.ts`

@@ -1,35 +1,43 @@
-<!-- openwiki:v1 {"module":"packages/collectors/src (1/2)","sourcesHash":"490dfa02f0997f8e68fe1a9cd5026ea8251778e8abba44a8a17b8b2f512e44a6","sourceSha":"cc0434d147a8ff7badc3478a45aa8331e0d129ca","sources":["packages/collectors/src/cursor-stop.ts","packages/collectors/src/emit.ts","packages/collectors/src/git-context.ts","packages/collectors/src/grok-map.ts","packages/collectors/src/grok.ts","packages/collectors/src/herdr-map.ts","packages/collectors/src/herdr-state.ts","packages/collectors/src/herdr.ts","packages/collectors/src/install-git-hook.ts","packages/collectors/src/muse.ts","packages/collectors/src/spool-test-env.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/collectors/src (1/2)","sourcesHash":"a1c527a633fbcaf433149404251e3202d94670d3a487d1559faa221969253b0e","sourceSha":"974b60ddfae85b5e65b36df515cd24bfec36c633","sources":["packages/collectors/src/claude-mem-db.ts","packages/collectors/src/claude-mem-map.ts","packages/collectors/src/claude-mem.testkit.ts","packages/collectors/src/claude-mem.ts","packages/collectors/src/cursor-stop.ts","packages/collectors/src/emit.ts","packages/collectors/src/git-context.ts","packages/collectors/src/grok-map.ts","packages/collectors/src/grok.ts","packages/collectors/src/herdr-map.ts","packages/collectors/src/herdr-state.ts"]} -->
 # packages/collectors/src (1/2)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module collects events and briefs from external agent tools and forwards them to the substrate server.
+`packages/collectors/src` forwards local agent-tool state — claude-mem rows, Cursor stops, Grok logs, and herdr pane snapshots — to Substrate as governed memory writes or events.
 
-## Interface
+## Interface (exported names and what calls them)
 
-Executables guarded by `import.meta.main`: `packages/collectors/src/cursor-stop.ts` reads a Cursor stop envelope from stdin; `packages/collectors/src/grok.ts` runs one pass with `--once`, polls with `--watch`, includes history with `--backfill`; `packages/collectors/src/herdr.ts` runs one pass or `--watch`, selecting a session with `--session`; `packages/collectors/src/muse.ts` runs `--once` or `--watch`; `packages/collectors/src/install-git-hook.ts` takes repositories with optional `--check` and `--corpus`.
+- `packages/collectors/src/claude-mem-db.ts`: `ClaudeMemDb.open/close/snapshot/identity/maxId/headsAfter/headsByIds/editedRevisions/content/hasSensitive` and `RowHead`; called by `packages/collectors/src/claude-mem.ts`.
+- `packages/collectors/src/claude-mem-map.ts`: `FeedName`, `FeedRow`, `Mapping`, `Route`, `TEXT_COLUMNS`, `LIST_COLUMNS`, `PLATFORM_SURFACES`, `EXCLUDED`, `MAX_FIELD_CHARS`, `MAX_LIST_JSON_CHARS`, `MAX_TEXT_CHARS`, `parseRow`, `parseProjectMap`, `repoFor`, `routeFor`, `renderText`, `idempotencyKeyFor`, `mapRow`; called by `packages/collectors/src/claude-mem.ts` and `packages/collectors/src/claude-mem-db.ts`.
+- `packages/collectors/src/claude-mem.ts`: `Settings`, `Deps`, `CollectorState`, `TableState`, `PassReport`, `MAX_WAITING`, `settingsFrom`, `loadState`, `saveState`, `openState`, `verdictFor`, `pass`, `summarise`; executable via `import.meta.main`.
+- `packages/collectors/src/emit.ts`: `COLLECTOR_TIMEOUT_MS`, `HOOK_TIMEOUT_MS`, `SPOOL_DRAIN_MS`, `COUNTERS_KEY`, `EmitOutcome`, `PostEventOptions`, `EmitCounters`, `emptyCounters`, `countOutcome`, `recordRefusal`, `prepareEvent`, `parkEvent`, `openEventSpool`, `eventSpool`, `postEvent`, `drainEventSpool`, `spoolProbeCacheSize`, `resetSpoolReplayState`, `countSpoolDrops`; called by `packages/collectors/src/cursor-stop.ts` and `packages/collectors/src/grok.ts`.
+- `packages/collectors/src/cursor-stop.ts`: `TRANSCRIPTS_DIR`, `CURSOR_ROOT`, `MAX_TRANSCRIPT_BYTES`, `StopInput`, `CopyResult`, `StopDeps`, `sessionLessonText`, `hookPaths`, `parseStopInput`, `safeConversationId`, `transcriptSource`, `copyTranscript`, `runStop`; executable via `import.meta.main`.
+- `packages/collectors/src/git-context.ts`: `GIT_DEADLINE_MS`, `BoundedGitResult`, `boundedGit`, `repoSlug`, `branchFor`; called by `packages/collectors/src/cursor-stop.ts`, `packages/collectors/src/grok.ts`, and internally.
+- `packages/collectors/src/grok-map.ts`: `GrokEvent`, `GrokContext`, `decodeSessionCwd`, `mapGrokEvent`; called by `packages/collectors/src/grok.ts`.
+- `packages/collectors/src/grok.ts`: `REFUSAL_LOG_INTERVAL_MS`, `resetEmitRefusalLog`, `logEmitRefusal`, `grokEventKey`, `pass`; executable via `import.meta.main`.
+- `packages/collectors/src/herdr-map.ts`: `HERDR_AGENT_SURFACES`, `HERDR_UNMAPPED_AGENTS`, `HERDR_UNMAPPED`, `HerdrPane`, `HerdrEvent`, `HerdrTransition`, `normalizeWireName`, `isRelease`, `surfaceForHerdrAgent`, `transitionToEvent`, `mapHerdrEvent`.
+- `packages/collectors/src/herdr-state.ts`: `HERDR_STATE_VERSION`, `HerdrPaneRecord`, `HerdrCounters`, `HerdrStateFile`, `emptyHerdrState`, `paneIdentity`, `defaultHerdrStatePath`, `loadHerdrState`, `saveHerdrState`, `graphOfPane`, `reconcile`, `commitReconcile`; calls `packages/collectors/src/herdr-map.ts`.
+- `packages/collectors/src/claude-mem.testkit.ts`: `scratchClaudeMem`, `SessionFixture`, `ScratchClaudeMem` for tests.
 
-Exported entry points include `runStop`, `copyTranscript`, `transcriptSource`, `parseStopInput`, `safeConversationId`, `hookPaths`, `sessionLessonText` in `packages/collectors/src/cursor-stop.ts`; `postEvent`, `prepareEvent`, `parkEvent`, `drainEventSpool`, `recordRefusal`, `countOutcome`, `openEventSpool`, `eventSpool`, `countSpoolDrops` in `packages/collectors/src/emit.ts`; `boundedGit`, `repoSlug`, `branchFor` in `packages/collectors/src/git-context.ts`; `mapGrokEvent`, `decodeSessionCwd` in `packages/collectors/src/grok-map.ts`; `pass`, `logEmitRefusal`, `grokEventKey` in `packages/collectors/src/grok.ts`; `transitionToEvent`, `mapHerdrEvent`, `surfaceForHerdrAgent`, `normalizeWireName`, `isRelease` in `packages/collectors/src/herdr-map.ts`; `reconcile`, `commitReconcile`, `loadHerdrState`, `saveHerdrState` in `packages/collectors/src/herdr-state.ts`; `HerdrCollector`, `resolveSocketPath`, `makeLineReader`, `attributePane`, `paneSubscription` in `packages/collectors/src/herdr.ts`; `installCorpusHooks`, `uninstallCorpusHooks`, `corpusHookBlock` in `packages/collectors/src/install-git-hook.ts`; `pass`, `fetchBrief`, `ledgerAvailable`, `repoList`, `ensurePointer`, `ensureExclude`, `briefPathFor`, `loadState`, `saveState` in `packages/collectors/src/muse.ts`; and `isolateSpoolEnv`, `isolatedChildEnv` in `packages/collectors/src/spool-test-env.ts`. Within the shown code, `packages/collectors/src/grok.ts` and `packages/collectors/src/herdr.ts` call `postEvent` and `drainEventSpool`; `packages/collectors/src/cursor-stop.ts` passes `postEvent` as its `emit` dependency.
+## Contracts (invariants and failure behaviour the code enforces)
 
-## Contracts
+- `ClaudeMemDb.open` opens with `readonly: true`, sets `busy_timeout = 5000`, verifies every column in `REQUIRED`, closes the handle, and rethrows on any missing column or open failure. `identity()` throws when the first `schema_versions.applied_at` is not a non-empty string. `toHeads` keeps only records with safe-integer `id > 0`; `content`, list parsing, and `parseRow` drop non-records, non-finite or out-of-range epochs, empty projects, oversized list JSON, and non-string list items.
+- `parseProjectMap` returns an error string for malformed or conflicting entries; `settingsFrom` returns an error string when no mapped project resolves via `repoFor`. `routeFor` skips sensitive types, unmapped origins, and unmapped merged-into projects before text is loaded; `mapRow` also skips withheld summary sessions, empty renders, and injection/disguise matches.
+- `loadState` returns fresh state only on `ENOENT`; an unreadable or non-version-2 file throws. `parseTable` rejects cursors that are not `null`, `0`, or a positive safe integer, and waiting lists over `MAX_WAITING` or with non-positive ids. `saveState` writes a pid-suffixed temp file at mode `0600` and renames it.
+- `verdictFor` maps 200 and 409 `idempotency.reused` to stored, 422 and 409 `review.required` to quarantined, 400/413 and permanent 403 denials to refused, 404/429/5xx to stop, and all other statuses to wait. `pass` clones state for dry runs, checkpoints after answers, and caps waiting rows per table.
+- `postEvent` returns `stored`/`refused`/`failed` outcomes instead of throwing on fetch failure; `drainEventSpool` shares one in-flight pass per process. `runStop` catches envelope, copy, lesson, and emit errors and still returns a `CopyResult`; its executable path exits 0. `boundedGit` retries only deadline-shaped timeouts, once at twice the timeout. `commitReconcile` advances a pane only on stored, refused, or spooled outcomes, and blocks later transitions for an identity after a failure or skip.
 
-`packages/collectors/src/emit.ts`: `postEvent` returns `stored` only for HTTP 202, `refused` for 400–499 after `recordRefusal`, otherwise `failed`; exceptions in its fetch path are caught and converted to `failed` with `timeout` or `unreachable`. When `eventSpool()` returns null, `postEvent` sends the unprepared JSON and `parkEvent` returns false. When a spool exists, `prepareEvent` redacts listed fields and the payload, fixes `ts`, derives or accepts a patterned idempotency key, and `failed` retries only when status is absent or ≥500. `drainEventSpool` shares one in-flight pass per process and returns `off` when no spool exists.
+## Connections (what it depends on)
 
-`packages/collectors/src/cursor-stop.ts`: `safeConversationId` requires `/^[A-Za-z0-9-]{8,128}$/`; `resolveTranscript` requires a non-empty string path whose `realpathSync` result starts with the resolved root plus `/`; `openRegularFile` opens with `O_NOFOLLOW` and requires `fstatSync(...).isFile()`. `copyTranscript` rejects sizes above `maxBytes` before and after reading, writes via a pid-suffixed temp file opened `O_EXCL` at `0600`, then renames. `runStop` catches envelope handling errors, always awaits `deps.emit` in a separate try/catch, and returns the `CopyResult`; its lesson flush and emit share the deadline computed from `budgetMs`, with reserve `min(400, budgetMs/2)`.
+`bun:sqlite` in `packages/collectors/src/claude-mem-db.ts` and `packages/collectors/src/claude-mem.testkit.ts`; `node:crypto`, `node:fs`, `node:os`, `node:path`, and `node:child_process` across the collectors. Sibling imports: `../../mcp-server/src/types.ts`, `../../mcp-server/src/redact.ts`, `../../mcp-server/src/write-guard.ts`, `../../cli/src/token.ts`, `../../cli/src/lessons.ts`, `../../cli/src/guards.ts`, plus `./spool.ts` and `./worktree-graph.ts`, whose contents were not shown.
 
-`packages/collectors/src/grok.ts`: a first-seen log is set to its current size and skipped unless `backfill` is set; an offset beyond the current size resets to 0; only newline-terminated lines are consumed, and `offsets[log.path]` advances after processing regardless of emit outcome.
+## Review notes (what to check when it changes)
 
-`packages/collectors/src/herdr-state.ts`: `loadHerdrState` treats a missing, unparseable, or non-version-2 file as `firstRun`. `reconcile` with `seed` returns no transitions. A raw status of `unknown` produces at most a silent raw-status update, not a transition. `commitReconcile` returns the seeded state directly when present; a `failed` or `skipped` outcome blocks later transitions for the same identity, while `stored`, `refused`, and `spooled` apply the pane update or deletion.
-
-`packages/collectors/src/muse.ts`: `repoList` throws on an empty list or any non-absolute entry. `fetchBrief` returns `unchanged` only for 304 when an etag was sent. `briefPathFor` returns null when `.substrate` is a symlink or resolves outside the resolved repo root. `markerSpans` returns null for an unmatched start marker, and `ensurePointer` then leaves `AGENTS.md` unwritten. `packages/collectors/src/install-git-hook.ts`: `readExisting` classifies non-regular files, foreign hooks, and damaged corpus marker pairs as `foreign`, and install/uninstall return `foreign` without writing.
-
-## Connections
-
-Imports use `node:fs`, `node:path`, `node:crypto`, `node:child_process`, and `node:net`. Internal imports shown are `../../cli/src/lessons.ts`, `../../cli/src/token.ts`, `../../cli/src/guards.ts`, `../../mcp-server/src/redact.ts`, `../../mcp-server/src/types.ts`, and within the package `./emit.ts`, `./git-context.ts`, `./grok-map.ts`, `./herdr-map.ts`, `./herdr-state.ts`, `./spool.ts`, `./worktree-graph.ts`. Runtime calls use global `fetch` with `AbortSignal.timeout`, `Bun.stdin.text()` in `packages/collectors/src/cursor-stop.ts`, and `Bun.sleep` in `packages/collectors/src/muse.ts`. `packages/collectors/src/herdr.ts` connects to a Unix socket via `createConnection` and sends newline-delimited JSON.
-
-## Review notes
-
-When `packages/collectors/src/emit.ts` changes, check the 202/4xx/5xx classification, that `prepareEvent` is only constructed when a spool exists, that `retryable` still excludes 4xx, and that `probeReplay` returns `healthz-auth` without caching while other probe results use the 15-second cache. When `packages/collectors/src/cursor-stop.ts` changes, check that the shared deadline reaches both the lesson flush and `emit`, and that file checks still occur on the opened descriptor rather than only on the path. When `packages/collectors/src/grok.ts` or `packages/collectors/src/herdr-state.ts` changes, check offset and pane advancement against each outcome kind, including `spooled`. When `packages/collectors/src/muse.ts` changes, check etag clearing, the requirement that the brief file exist before an etag is sent, and marker handling in `AGENTS.md`.
+- Keep `REQUIRED` in `packages/collectors/src/claude-mem-db.ts` in sync with `TEXT_COLUMNS`/`LIST_COLUMNS` in `packages/collectors/src/claude-mem-map.ts`, and keep SQL strings fixed with bound parameters.
+- Check any change to `PLATFORM_SURFACES`, `HERDR_AGENT_SURFACES`, or `HERDR_UNMAPPED_AGENTS` against the `Surface` type import.
+- Verify cursor, waiting-cap, and revision handling in `packages/collectors/src/claude-mem.ts` together: `advance`, `settle`, and `keep` mutate the same `TableState`.
+- Recheck realpath, `O_NOFOLLOW`, size-cap, and mode handling in `copyTranscript` when touching `packages/collectors/src/cursor-stop.ts`.
+- Confirm probe gating, credential fingerprinting, and the single-flight guard in `packages/collectors/src/emit.ts` change together, since replay depends on all three.
 
 <!-- openwiki:generated -->
 
@@ -49,6 +57,10 @@ When `packages/collectors/src/emit.ts` changes, check the 202/4xx/5xx classifica
 
 ## Files
 
+- `packages/collectors/src/claude-mem-db.ts`
+- `packages/collectors/src/claude-mem-map.ts`
+- `packages/collectors/src/claude-mem.testkit.ts`
+- `packages/collectors/src/claude-mem.ts`
 - `packages/collectors/src/cursor-stop.ts`
 - `packages/collectors/src/emit.ts`
 - `packages/collectors/src/git-context.ts`
@@ -56,7 +68,3 @@ When `packages/collectors/src/emit.ts` changes, check the 202/4xx/5xx classifica
 - `packages/collectors/src/grok.ts`
 - `packages/collectors/src/herdr-map.ts`
 - `packages/collectors/src/herdr-state.ts`
-- `packages/collectors/src/herdr.ts`
-- `packages/collectors/src/install-git-hook.ts`
-- `packages/collectors/src/muse.ts`
-- `packages/collectors/src/spool-test-env.ts`

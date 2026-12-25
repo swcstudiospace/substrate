@@ -1,45 +1,44 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (48/48)","sourcesHash":"2a1aa579e1d01d05b2b3963d9c96967a3239926309f5a853bfcffe06fafe66b7","sourceSha":"80e308c5185f960b8129f3933853b4ef4b187409","sources":["packages/mcp-server/src/worktree-registry.ts","packages/mcp-server/src/write-guard.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (48/48)","sourcesHash":"2c1e7fd87a3d280174ab16006a83d81053c0415237b280b71389a56ff1545156","sourceSha":"974b60ddfae85b5e65b36df515cd24bfec36c633","sources":["packages/mcp-server/src/watchdog.ts","packages/mcp-server/src/worktree-claims.ts","packages/mcp-server/src/worktree-registry-fake.ts","packages/mcp-server/src/worktree-registry.testkit.ts","packages/mcp-server/src/worktree-registry.ts","packages/mcp-server/src/write-guard.ts"]} -->
 # packages/mcp-server/src (48/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase validates and stores host-reported git worktree records and scores memory text for instruction-like patterns.
+This part of `packages/mcp-server/src` provides systemd liveness monitoring, worktree-registry validation and storage, live worktree-claim queries, and a rule-based memory write guard.
 
 ## Interface
 
-In `packages/mcp-server/src/worktree-registry.ts`:
-
-- Constants bound the protocol and inputs: `WORKTREE_REPORT_PROTOCOL`, `WORKTREE_REPORT_MAX_ITEMS`, `WORKTREE_REPORT_MAX_BYTES`, `WORKTREE_PATH_MAX_CHARS`, `WORKTREE_TEXT_MAX_CHARS`, `WORKTREE_FILES_MAX`, `WORKTREE_FILE_MAX_CHARS`, `WORKTREE_BRIEF_CANDIDATES_MAX`, list limits `WORKTREE_LIST_DEFAULT_LIMIT`/`WORKTREE_LIST_MAX_LIMIT`, defaults `DEFAULT_WORKTREE_REGISTRY_TTL_S`/`DEFAULT_WORKTREE_IDLE_DAYS`, and enums `WORKTREE_REGISTRY_MODES`, `WORKTREE_PR_STATES`, `WORKTREE_LIST_STATES`.
-- Types define the data flow: `WorktreeRecord`, `ReportedWorktree`, `WorktreeReport`, `StoredWorktree`, `WorktreeCandidate`, `WorktreeCandidateQuery`, `WorktreeListQuery`, `WorktreeStoreReport`, `WorktreeStoreFilter`, `Parsed<​T>`, `RawWorktreeListQuery`, `WorktreeRefusal`, `WorktreeReportOutcome`, `WorktreeListOutcome`.
-- `WorktreeRegistryStore` is the store interface with `report`, `list`, and `candidates`; `PgWorktreeRegistry` implements it. Its constructor takes a `SQL` handle and a `RunUnderGate` callback.
-- `validateWorktreeReport` and `checkWorktreeRow` validate report bodies and single rows. `parseWorktreeListQuery` validates listing filters. `normalizeWorktreeFiles`, `isWorktreeLabel`, and `staleCutoff` are shared helpers. Within the provided source, `validateWorktreeReport` and `checkWorktreeRow` call the internal `validateWorktree`; no external callers are shown.
-
-In `packages/mcp-server/src/write-guard.ts`:
-
-- `detectInjection(text)` returns a `GuardVerdict`. `GUARD_THRESHOLD` is the flagging cutoff.
-- `WriteGuardMode` is `PlaneMode` from the plane kit; `parseWriteGuardMode` delegates to `parsePlaneMode`. `WriteGuardDeps` carries a non-`off` mode and an optional `onVerdict` callback. `GUARD_REFUSAL_REMEDY` is an exported string constant. No caller of `detectInjection` is shown in the provided source.
+- `packages/mcp-server/src/watchdog.ts` exports `LoopLagMonitor`, `livezBody`, `isLocalPeer`, `watchdogSettings`, `createSystemdNotifier`, `createLoopbackProbe`, `Watchdog`, `createWatchdog`, and `livezUrlFor`, plus lag, timing, and threshold constants and the `Notifier`, `Probe`, `Scheduler`, `LagSource`, `WatchdogSettings`, and `TickOutcome` types. `createWatchdog` internally composes the settings parser, notifier, probe, and lag monitor; no external caller is shown in the given sources.
+- `packages/mcp-server/src/worktree-claims.ts` exports `parseClaimsQuery`, `liveClaims`, `WorktreeClaim`, and `WorktreeClaimsOutcome`.
+- `packages/mcp-server/src/worktree-registry.ts` exports report/list validation (`validateWorktreeReport`, `checkWorktreeRow`, `parseWorktreeListQuery`, `normalizeWorktreeFiles`, `isWorktreeLabel`, `staleCutoff`), the `WorktreeRegistryStore` port, `PgWorktreeRegistry`, related record/query/outcome types, and size, protocol, TTL, and limit constants.
+- `packages/mcp-server/src/worktree-registry-fake.ts` exports `MemoryWorktreeRegistry`, an in-memory `WorktreeRegistryStore` with public `reports` and `candidateReads` counters.
+- `packages/mcp-server/src/worktree-registry.testkit.ts` exports `worktreeStoreContract(harness)` and `ContractHarness`; calling it registers `bun:test` cases against the supplied store.
+- `packages/mcp-server/src/write-guard.ts` exports `detectInjection`, `parseWriteGuardMode`, `GUARD_THRESHOLD`, `GUARD_REFUSAL_REMEDY`, and the `GuardVerdict`, `WriteGuardMode`, and `WriteGuardDeps` types.
 
 ## Contracts
 
-`validateWorktreeReport` returns `{ok:false, problem}` on the first failure instead of throwing. It requires `protocol` to equal `WORKTREE_REPORT_PROTOCOL`, `host` to match a 1–128 character alphanumeric/dot/underscore/hyphen pattern, `reported_at` to be an ISO 8601 timestamp with offset (normalised via `Date.parse`), and `worktrees` to be an array of at most `WORKTREE_REPORT_MAX_ITEMS` with no repeated `path`.
-
-Each worktree entry requires an absolute `path` with no NUL and at most `WORKTREE_PATH_MAX_CHARS`, a `repo` matching `WORKTREE_REPO_PATTERN` (`owner/name`), `head` as 40 or 64 hex characters (lowercased in output), booleans for `dirty`/`locked`/`primary`, `pr_state` in `WORKTREE_PR_STATES`, and `branch`/`base` either null or labels accepted by `isWorktreeLabel` (non-empty, at most `WORKTREE_TEXT_MAX_CHARS`, no control characters). `ahead`/`behind` must be null or safe integers up to 2,147,483,647; `size_bytes` null or a non-negative safe integer; `last_commit_at` null or a valid ISO timestamp. Optional `session_id`/`graph_id` must be valid labels when present and are omitted from output when absent.
-
-For `files`: absent stays absent, `null` stays `null`, an array over `WORKTREE_FILES_MAX` is refused, and otherwise entries are filtered by `isReportableFilePath` (non-empty, repository-relative, at most `WORKTREE_FILE_MAX_CHARS`, no C0/DEL/C1 controls), deduplicated, and sorted by code unit. `files_truncated` is true only when `files` is an array and the raw value is exactly `true`.
-
-`parseWorktreeListQuery` defaults absent fields (`state: "all"`, `limit: WORKTREE_LIST_DEFAULT_LIMIT`) and refuses present-but-invalid values. A string `limit` must be 1–6 digits before conversion; the final limit must be 1 to `WORKTREE_LIST_MAX_LIMIT`.
-
-`PgWorktreeRegistry.report` runs all upserts and the retention delete inside one `sql.begin` transaction. Upserts conflict on `(host, path)` and update all listed columns except `first_seen_at`. The sweep deletes only rows for the reporting host whose `last_seen_at` precedes `seenAt - ttlS`; it returns `{stored: input.worktrees.length, removed: swept count}`. `list` filters by exact `repo`, optional case-insensitive `repos` membership (an empty list matches nothing), exact `host`, and `state` (`dirty`, or `stale` when `last_commit_at` is non-null and before `staleBefore`), ordered by `last_seen_at` descending then host and path in `"C"` collation, limited by `filter.limit`. `candidates` matches one repository case-insensitively, reparses `changed_files` text through `normalizeWorktreeFiles`, and reports `files_truncated` only when parsed files are non-null and the stored flag is true.
-
-`detectInjection` sums weights of all matching rules and flags when the score reaches `GUARD_THRESHOLD` (1). Rules weighted 1 (`override-instructions`, `role-marker-token`, `exfiltration-directive`) flag alone; the 0.6, 0.5, and 0.4 rules require combination. `reasons` contains rule ids in rule order and no input text.
+- `LoopLagMonitor` clamps `intervalMs` to at least 1, makes `windowMs` at least the interval, caps its ring at 4096 samples, and returns the maximum recorded lag; while running, `lagMs()` also includes the in-progress stall computed from the last sample time. `livezBody` always returns `ok: true`, floors uptime, and rounds lag. `isLocalPeer` returns false for a missing/empty remote address, true for `::1`, `127.*`, and `::ffff:127.*`, otherwise only exact equality with the local address.
+- `watchdogSettings` enables only for literal `SUBSTRATE_WATCHDOG=1` with non-empty `NOTIFY_SOCKET`; tunables outside integer 100–60000 fall back to defaults. `pingIntervalMs` is null unless `WATCHDOG_USEC > 0` and `WATCHDOG_PID` is empty or equals the current pid, and is otherwise `max(1000, floor(usec/3000))`.
+- `Watchdog.start()` returns false and starts nothing when disabled, already started, or stopped. `tick()` is single-flight (`busy`), returns `stopped` after stop, sends `READY=1` before any `WATCHDOG=1`, and withholds the ping when local or probed lag is not `<​= lagThresholdMs` (so NaN withholds), when the probe fails, or when stopped during the probe. `stop()` cancels the timer, aborts in-flight work, stops the lag source if started, and awaits the pending tick.
+- `createSystemdNotifier` resolves false on pre-aborted signal, spawn failure, non-zero exit, timeout, or abort, killing the child on timeout/abort. `createLoopbackProbe` reads at most 1024 body bytes, then cancels the stream; it returns `ok: false, loopLagMs: null` on non-200, non-object/invalid body, missing finite `loop_lag_ms`, or any thrown error.
+- Worktree reports require protocol 1, a patterned host, ISO `reported_at`, at most 500 entries, and no repeated path. Each row requires an absolute path, `owner/name` repo, 40/64-hex head (lowercased on output), boolean flags, bounded non-negative integer counts, valid `pr_state`, and bounded labels. `files` is dropped-entry-tolerant via `normalizeWorktreeFiles`: invalid paths are removed, duplicates collapse, output is code-unit sorted, and `files_truncated` is kept only for an array with literal true. List queries default to `state: "all"` and limit 100, refusing invalid repo/host/state or limit outside 1–500.
+- Store behaviour in both adapters: `report` upserts reported rows, then sweeps only the reporting host's rows with `last_seen_at` before `seenAt - ttlS`; `first_seen_at` is preserved on update and `last_seen_at` moves. `list` and `candidates` order by newest `last_seen_at`, then host, then path in code-unit order, and honour `limit`. `candidates` matches repo case-insensitively and returns `files`/`files_truncated`, while `list` omits them. Absent `files`, `files: null`, and `files: []` remain distinct in candidate results.
+- `parseClaimsQuery` refuses a missing or non-`GRAPH_ID` graph id. `liveClaims` builds a lease snapshot with `lease_id: null`, keeps only nodes with a surface and a `leaseState(...) === "held"` expiry, emits `node_id`, holder surface/session (empty string when absent), and ISO `expires_at`, sorted by `node_id`; no lease id is emitted.
+- `detectInjection` sums weights of all matching rules and flags at `score >= 1`; `reasons` contains rule ids in rule order, not input text.
 
 ## Connections
 
-`packages/mcp-server/src/worktree-registry.ts` imports only the `SQL` type from `bun`; `PgWorktreeRegistry` depends on tagged-template queries against a `worktrees` table and on the injected `RunUnderGate` for `worktrees.report`, `worktrees.list`, and `worktrees.candidates`. `packages/mcp-server/src/write-guard.ts` depends on `PlaneMode` and `parsePlaneMode` from `packages/mcp-server/src/planes/plane-kit.ts`. Other adapters, routes, and callers are not in the provided source.
+- `packages/mcp-server/src/watchdog.ts` depends only on `node:child_process` (`spawn`) plus platform `performance.now`, timers, `fetch`, and `AbortController`; notifier, probe, lag, scheduler, and logger are injected through `WatchdogDeps`.
+- `packages/mcp-server/src/worktree-claims.ts` depends on `leaseExpiry`/`leaseState` from `packages/mcp-server/src/lease.ts`, `GraphNode` from `packages/mcp-server/src/types.ts`, and `Parsed`/`WorktreeRefusal` from `packages/mcp-server/src/worktree-registry.ts`.
+- `packages/mcp-server/src/worktree-registry.ts` depends on Bun's `SQL` type for `PgWorktreeRegistry` and gates database work through the injected `RunUnderGate`. The fake and testkit depend on the same registry types; the testkit also uses `bun:test` and `defined` from `packages/mcp-server/src/test-support.ts`.
+- `packages/mcp-server/src/write-guard.ts` depends on `parsePlaneMode`/`PlaneMode` from `packages/mcp-server/src/planes/plane-kit.ts`.
 
 ## Review notes
 
-Check that any change to caps, patterns, or enums stays consistent across `validateWorktreeReport`, `parseWorktreeListQuery`, and the `PgWorktreeRegistry` queries, since validation and SQL enforce overlapping constraints independently. Verify the transaction still wraps both upserts and the host-scoped sweep together, that the sweep remains scoped to `input.host`, and that ordering and limits are unchanged. For row mapping, confirm `is_primary` still maps to `primary`, optional `session_id`/`graph_id` are omitted when null, and `candidates` still distinguishes absent, null, and empty `files`. For the write guard, test rule changes against the threshold arithmetic (single 1-weight rules versus combinations) and confirm `reasons` never carries input text.
+- Check timer and abort cleanup in the watchdog: intervals and timeout timers are unref'd where coded, abort listeners are removed, and a stopped watchdog cannot ping after an awaited probe.
+- Check that any new notify message stays within the closed `NotifyMessage` union and that probe/notifier failures still resolve to withholding or false rather than throwing into `Watchdog`.
+- When changing registry validation or SQL, keep `MemoryWorktreeRegistry` and `PgWorktreeRegistry` aligned through `worktreeStoreContract`, especially ordering, TTL sweep scope per host, `first_seen_at` preservation, and absent/null/empty `files`.
+- When changing claims, verify malformed graph ids are refused rather than widened, held-lease judgement still goes through `lease.ts`, and no lease identifier reaches `WorktreeClaim`.
+- When changing guard rules, check weights against `GUARD_THRESHOLD`, rule-order stability of `reasons`, and that verdicts never include the judged text.
 
 <!-- openwiki:generated -->
 
@@ -68,5 +67,9 @@ Check that any change to caps, patterns, or enums stays consistent across `valid
 
 ## Files
 
+- `packages/mcp-server/src/watchdog.ts`
+- `packages/mcp-server/src/worktree-claims.ts`
+- `packages/mcp-server/src/worktree-registry-fake.ts`
+- `packages/mcp-server/src/worktree-registry.testkit.ts`
 - `packages/mcp-server/src/worktree-registry.ts`
 - `packages/mcp-server/src/write-guard.ts`

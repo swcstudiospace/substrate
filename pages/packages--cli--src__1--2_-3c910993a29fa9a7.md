@@ -45,6 +45,7 @@ This part of the codebase is the `substrate` CLI: argument parsing, top-level di
 
 - `packages/cli/src/session/testkit.ts`
 - `packages/cli/src/worktree/deps.ts`
+- `packages/collectors/src/claude-mem.ts`
 - `packages/collectors/src/cursor-stop.ts`
 - `packages/collectors/src/emit.ts`
 - `packages/collectors/src/grok.ts`

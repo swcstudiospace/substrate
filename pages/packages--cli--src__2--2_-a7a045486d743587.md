@@ -48,6 +48,7 @@ This part of `packages/cli/src` implements the `lessons`, `index migrate-health`
 
 - `packages/cli/src/session/testkit.ts`
 - `packages/cli/src/worktree/deps.ts`
+- `packages/collectors/src/claude-mem.ts`
 - `packages/collectors/src/cursor-stop.ts`
 - `packages/collectors/src/emit.ts`
 - `packages/collectors/src/grok.ts`
