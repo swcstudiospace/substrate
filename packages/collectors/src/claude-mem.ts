@@ -1,63 +1,57 @@
 #!/usr/bin/env bun
 /**
- * claude-mem collector: forwards a local claude-mem worker's observations and session summaries into governed
- * memory, through `POST /memory` and nothing else. Mapping rules are in `claude-mem-map.ts`; operator notes in
- * `docs/claude-mem.md`.
+ * claude-mem collector: forwards the observations and session summaries in claude-mem's database into governed
+ * memory, through `POST /memory` and nothing else. The database is read in `claude-mem-db.ts`, mapping rules are
+ * in `claude-mem-map.ts`, operator notes in `docs/claude-mem.md`.
  *
  *   bun packages/collectors/src/claude-mem.ts --once       one pass
  *   bun packages/collectors/src/claude-mem.ts --watch      poll every 30s
  *   ... --once --backfill     include everything claude-mem already holds
  *   ... --once --dry-run      count what would be written; writes nothing, saves nothing
  *
- * claude-mem's database is the durable queue, so this keeps no spool: a row is marked done only when the gate has
- * answered for it, and a failed write is retried on a later pass. A first run starts at now, like the grok
- * collector; `--backfill` overrides that.
+ * claude-mem's database is the durable queue, so this keeps no spool. Per table it remembers the highest row id
+ * handled, the revisions of summaries claude-mem has edited in place, and the rows the gate has not yet accepted. A
+ * first run starts after the rows already there; `--backfill` starts at the beginning.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveBearer } from "../../cli/src/token.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
 import type { MemoryWriteRequest, Surface } from "../../mcp-server/src/types.ts";
-import { FEED_PATHS, type FeedName, type FeedRow, mapRow, parseProjectMap, parseRow, repoFor } from "./claude-mem-map.ts";
+import { ClaudeMemDb, type RowHead } from "./claude-mem-db.ts";
+import { type FeedName, mapRow, parseProjectMap, parseRow, repoFor, routeFor } from "./claude-mem-map.ts";
 
 const POLL_MS = 30_000;
 const TIMEOUT_MS = 10_000;
-const PAGE_SIZE = 100;
-/** Pagination budgets per feed query: a worker serving fresh cursors forever must not stall or grow this process. */
-const MAX_PAGES = 100;
-const MAX_ROWS_PER_FEED = 10_000;
-const MAX_PAGE_ITEMS = 1_000;
-const MAX_FEED_MS = 60_000;
-/** Largest worker response body read into memory; a bigger page is refused before it is parsed. */
-export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-/**
- * How far behind the newest row already handled a pass still looks. claude-mem can commit a row a little after a
- * newer one, so the newest time alone would skip it. Rows inside the window are remembered by id.
- */
-export const OVERLAP_MS = 10 * 60_000;
+/** Rows read, sent and saved at a time. */
+const BATCH = 200;
+/** Rows per table that may wait for the gate at once; past it the table stops advancing until some are accepted. */
+export const MAX_WAITING = 1_000;
 const DEFAULT_SUBSTRATE_URL = "http://127.0.0.1:7410";
 const DEFAULT_STATE_DIR = "/var/lib/substrate";
 const STATE_FILE = "claude-mem-offsets.json";
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const STATE_VERSION = 2;
+const FEEDS: readonly FeedName[] = ["observations", "summaries"];
 
-export interface FeedState {
-	/** Time of the newest row handled. */
-	high: number;
-	/** Ids handled inside the overlap window, with their times. */
-	done: Record<string, number>;
+export interface TableState {
+	/** Highest row id handled; null until the first read sets it. */
+	cursor: number | null;
+	/** Revisions already handled of summaries claude-mem edited in place, by row id. Empty for observations. */
+	revs: Record<string, string>;
+	/** Rows at or below the cursor that are still waiting for the gate to accept them. */
+	waiting: number[];
 }
 
 export interface CollectorState {
-	/** Rows older than this are history the operator did not ask for. */
-	since: number;
-	feeds: Record<string, FeedState>;
+	/** Which claude-mem database the cursors belong to; null before the first read. */
+	database: string | null;
+	observations: TableState;
+	summaries: TableState;
 }
 
 export interface Settings {
-	workerUrl: string;
-	workerToken: string | null;
-	/** Probe the worker unauthenticated first and refuse to send it the token unless it refuses the probe. */
-	verifyWorker?: boolean;
+	dbPath: string;
 	substrateUrl: string;
 	projects: ReadonlyMap<string, string>;
 	stateFile: string;
@@ -67,6 +61,8 @@ export interface Deps {
 	fetch: (url: string, init: RequestInit) => Promise<Response>;
 	/** The bearer a surface writes with, or null. */
 	bearer: (surface: Surface) => string | null;
+	/** Called after each batch, so progress survives the process. */
+	checkpoint?: () => void;
 }
 
 export interface PassReport {
@@ -74,16 +70,25 @@ export interface PassReport {
 	stored: number;
 	/** Rows the gate parked for a reviewer. */
 	quarantined: number;
-	/** Rows the gate or the server refused for good. */
+	/** Rows the gate refused for good. */
 	refused: number;
 	skipped: Record<string, number>;
 	/** Rows a dry run would have sent. */
 	planned: number;
-	/** Why a feed stopped early. Its rows are retried on the next pass. */
+	/** Rows waiting for the gate to accept them after this pass. */
+	waiting: number;
+	/** What an operator has to fix. Nothing named here has been dropped. */
 	blocked: string[];
+	notes: string[];
+	/** Whether claude-mem's database could not be read. */
+	unreadable: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isRowId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+const describeError = (cause: unknown): string => redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200);
 
 /** The collector's settings from the environment, or a sentence saying what is missing or wrong. */
 export function settingsFrom(env: Record<string, string | undefined>): Settings | string {
@@ -92,266 +97,84 @@ export function settingsFrom(env: Record<string, string | undefined>): Settings 
 	if (![...projects.keys()].some((project) => repoFor(project, projects) !== null)) {
 		return "SUBSTRATE_CLAUDE_MEM_PROJECTS names no project to forward: nothing is inferred";
 	}
-	const raw = env["SUBSTRATE_CLAUDE_MEM_URL"]?.trim();
-	if (!raw) return "SUBSTRATE_CLAUDE_MEM_URL is unset: give the claude-mem worker's address (`npx claude-mem status` prints its port)";
-	let url: URL;
-	try {
-		url = new URL(raw);
-	} catch {
-		return "SUBSTRATE_CLAUDE_MEM_URL is not a URL";
-	}
-	// The worker serves a person's whole session history to anyone on loopback, and its token is for loopback only.
-	if (url.protocol !== "http:" || !LOOPBACK_HOSTS.has(url.hostname)) return "SUBSTRATE_CLAUDE_MEM_URL must be an http loopback address";
-	const workerToken = env["SUBSTRATE_CLAUDE_MEM_TOKEN"]?.trim();
-	if (!workerToken) return "SUBSTRATE_CLAUDE_MEM_TOKEN is unset: give the claude-mem worker's local API token; the worker is never called unauthenticated";
-	// Plain http on loopback cannot authenticate the worker to the collector: whoever binds the port receives
-	// the token. Require the operator to acknowledge that residual risk, and probe-verify the worker per pass.
-	if (env["SUBSTRATE_CLAUDE_MEM_LOOPBACK_TOKEN_OK"]?.trim() !== "1") {
-		return "SUBSTRATE_CLAUDE_MEM_LOOPBACK_TOKEN_OK is not 1: the worker token is sent over plain http to an unauthenticated loopback port, so any local process bound there receives it; set it to 1 only to accept that risk";
-	}
 	return {
-		workerUrl: url.origin,
-		workerToken,
-		verifyWorker: true,
+		dbPath: env["SUBSTRATE_CLAUDE_MEM_DB"]?.trim() || join(homedir(), ".claude-mem", "claude-mem.db"),
 		substrateUrl: (env["SUBSTRATE_URL"]?.trim() || DEFAULT_SUBSTRATE_URL).replace(/\/+$/, ""),
 		projects,
 		stateFile: env["SUBSTRATE_COLLECTOR_STATE"]?.trim() || join(env["SUBSTRATE_STATE_DIR"]?.trim() || DEFAULT_STATE_DIR, STATE_FILE),
 	};
 }
 
+const emptyTable = (cursor: number | null): TableState => ({ cursor, revs: {}, waiting: [] });
+
+const freshState = (cursor: number | null): CollectorState => ({ database: null, observations: emptyTable(cursor), summaries: emptyTable(cursor) });
+
+function parseTable(value: unknown): TableState | null {
+	if (!isRecord(value)) return null;
+	const { cursor, revs, waiting } = value;
+	if (cursor !== null && cursor !== 0 && !isRowId(cursor)) return null;
+	if (!isRecord(revs) || !Array.isArray(waiting) || !waiting.every(isRowId)) return null;
+	const entries = Object.entries(revs).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+	if (entries.length !== Object.keys(revs).length) return null;
+	return { cursor, revs: Object.fromEntries(entries), waiting: [...waiting] };
+}
+
 /**
  * The saved state, or a fresh one when there is no file. A file that is there and cannot be read is an error:
- * starting over at now would silently drop every row since the last good pass.
+ * starting over would silently drop every row since the last good pass.
  */
-export function loadState(path: string, now: number): CollectorState {
+export function loadState(path: string): CollectorState {
 	let text: string;
 	try {
 		text = readFileSync(path, "utf8");
 	} catch (cause) {
-		if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return { since: now, feeds: {} };
+		if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return freshState(null);
 		throw cause;
 	}
 	const raw: unknown = JSON.parse(text);
-	if (!isRecord(raw) || typeof raw["since"] !== "number" || !isRecord(raw["feeds"])) throw new Error(`${path} is not a claude-mem collector state file`);
-	const feeds: Record<string, FeedState> = {};
-	for (const [key, value] of Object.entries(raw["feeds"])) {
-		if (!isRecord(value) || typeof value["high"] !== "number" || !isRecord(value["done"])) throw new Error(`${path} has a malformed feed entry`);
-		const done = Object.entries(value["done"]).filter((entry): entry is [string, number] => typeof entry[1] === "number");
-		// A high-water mark saved far in the future (by an older, unbounded collector) would suppress every
-		// later legitimate row; pull it back to now, where the done ids still prevent reposts.
-		const high = Math.min(value["high"], now);
-		feeds[key] = { high, done: Object.fromEntries(done) };
+	if (isRecord(raw) && raw["version"] === STATE_VERSION && (raw["database"] === null || typeof raw["database"] === "string")) {
+		const observations = parseTable(raw["observations"]);
+		const summaries = parseTable(raw["summaries"]);
+		if (observations && summaries) return { database: raw["database"], observations, summaries };
 	}
-	return { since: raw["since"], feeds };
-}
-
-/**
- * The state a run starts from. It is saved before the first pass (never by a dry run), so a process that dies in
- * that pass keeps what it was asked for: a first run's starting time, or a backfill's reach back to the beginning.
- */
-export function openState(path: string, now: number, options: { backfill: boolean; dryRun: boolean }): CollectorState {
-	const state = options.backfill ? { since: 0, feeds: {} } : loadState(path, now);
-	if (!options.dryRun) saveState(path, state);
-	return state;
+	throw new Error(`${path} is not a claude-mem collector state file`);
 }
 
 export function saveState(path: string, state: CollectorState): void {
 	mkdirSync(dirname(path), { recursive: true });
 	const temp = `${path}.${process.pid}.tmp`;
-	writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
+	writeFileSync(temp, JSON.stringify({ version: STATE_VERSION, ...state }), { mode: 0o600 });
 	renameSync(temp, path);
 }
 
-/** Read a response body under a byte budget, so a spoofed worker cannot commit unbounded memory before any cap. */
-async function boundedJson(response: Response): Promise<unknown> {
-	const declared = Number(response.headers.get("content-length") ?? "");
-	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) throw new Error("claude-mem worker response exceeded its byte budget");
-	if (!response.body) throw new Error("claude-mem worker response has no body");
-	const reader = response.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		total += value.byteLength;
-		if (total > MAX_RESPONSE_BYTES) {
-			await reader.cancel().catch(() => undefined);
-			throw new Error("claude-mem worker response exceeded its byte budget");
-		}
-		chunks.push(value);
-	}
-	const text = Buffer.concat(chunks, total).toString("utf8");
-	return JSON.parse(text) as unknown;
-}
-
-async function workerJson(settings: Settings, deps: Deps, path: string): Promise<unknown> {
-	if (!settings.workerToken) throw new Error("claude-mem worker token is not configured");
-	const response = await deps.fetch(`${settings.workerUrl}${path}`, {
-		headers: { "x-claude-mem-token": settings.workerToken },
-		redirect: "error",
-		signal: AbortSignal.timeout(TIMEOUT_MS),
-	});
-	if (!response.ok) throw new Error(`claude-mem worker answered ${response.status} to ${path.split("?")[0]}`);
-	return await boundedJson(response);
-}
-
 /**
- * The token authenticates this collector to the worker, not the worker to it. Before the token is ever sent,
- * probe unauthenticated: the real token-enabled worker refuses (401/403), while a stand-in bound to the port
- * that serves anyone freely is refused here instead of receiving the credential. This cannot prove identity
- * against a stand-in that mimics the refusal; it removes the harvest-from-an-open-port case.
+ * The state a run starts from. A backfill is saved before the first pass (never by a dry run), so a process that
+ * dies in that pass still reaches back to the beginning when it is run again.
  */
-async function verifyWorker(settings: Settings, deps: Deps): Promise<void> {
-	if (!settings.verifyWorker) return;
-	const response = await deps.fetch(`${settings.workerUrl}/api/projects`, {
-		redirect: "error",
-		signal: AbortSignal.timeout(TIMEOUT_MS),
-	});
-	if (response.status !== 401 && response.status !== 403) {
-		throw new Error(`claude-mem worker answered ${response.status} unauthenticated; refusing to send it the worker token`);
-	}
+export function openState(path: string, options: { backfill: boolean; dryRun: boolean }): CollectorState {
+	if (!options.backfill) return loadState(path);
+	const state = freshState(0);
+	if (!options.dryRun) saveState(path, state);
+	return state;
 }
 
-/** The claude-mem projects the operator mapped, as the worker spells them. Nothing else is ever read. */
-async function mappedProjects(settings: Settings, deps: Deps): Promise<string[]> {
-	const body = await workerJson(settings, deps, "/api/projects");
-	if (!isRecord(body) || !Array.isArray(body["projects"])) throw new Error("claude-mem worker's project list is not the expected shape");
-	return body["projects"].filter((name): name is string => typeof name === "string" && repoFor(name, settings.projects) !== null).sort();
-}
-
-interface FeedPage {
-	items: unknown[];
-	hasMore: boolean;
-	nextCursor: unknown;
-}
-
-/** One validated feed page. The byte budget in `workerJson` bounds the body before this shape check runs. */
-async function fetchPage(settings: Settings, deps: Deps, feed: FeedName, filter: Record<string, string>, cursor: string): Promise<FeedPage> {
-	const query = new URLSearchParams({ ...filter, limit: String(PAGE_SIZE), cursor });
-	const body = await workerJson(settings, deps, `${FEED_PATHS[feed]}?${query}`);
-	if (!isRecord(body) || !Array.isArray(body["items"])) throw new Error(`claude-mem worker's ${feed} feed is not the expected shape`);
-	if (body["items"].length > MAX_PAGE_ITEMS) throw new Error(`claude-mem worker's ${feed} feed exceeded its page, row or time budget`);
-	return { items: body["items"], hasMore: body["hasMore"] === true, nextCursor: body["nextCursor"] };
-}
-
-/** The next cursor, or a throw: hasMore without a usable cursor would silently skip unfetched rows; a repeated one loops. */
-function nextCursor(feed: FeedName, page: FeedPage, seen: ReadonlySet<string>): string {
-	const next = page.nextCursor;
-	if (typeof next !== "string" || next === "" || seen.has(next)) throw new Error(`claude-mem worker's ${feed} feed says hasMore without a usable nextCursor`);
-	return next;
-}
-
-/** The items of one feed query, a page at a time, newest first. Budget overrun throws (fail closed; used for lookups). */
-async function* pages(settings: Settings, deps: Deps, feed: FeedName, filter: Record<string, string>): AsyncGenerator<unknown[]> {
-	let cursor = "";
-	const seenCursors = new Set<string>([cursor]);
-	let pageCount = 0;
-	let rowCount = 0;
-	const started = Date.now();
-	for (;;) {
-		if (pageCount >= MAX_PAGES || rowCount > MAX_ROWS_PER_FEED || Date.now() - started > MAX_FEED_MS) {
-			throw new Error(`claude-mem worker's ${feed} feed exceeded its page, row or time budget`);
-		}
-		pageCount += 1;
-		const page = await fetchPage(settings, deps, feed, filter, cursor);
-		rowCount += page.items.length;
-		yield page.items;
-		if (!page.hasMore) return;
-		cursor = nextCursor(feed, page, seenCursors);
-		seenCursors.add(cursor);
-	}
-}
-
-/**
- * Rows of one project's feed newer than `floor` and not yet handled, oldest first. The budget counts only
- * not-yet-handled rows (pages holding at least one, and the rows collected): already-done pages are scanned
- * past without spending it, so a backlog larger than one budget is forwarded chunk by chunk across passes
- * instead of starving on the identical newest-first fetch. `truncated` says more may remain; the caller then
- * keeps its floor put so the next pass rescans past the done rows to the rest.
- */
-async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: string, floor: number, done: Record<string, number>): Promise<{ rows: FeedRow[]; truncated: boolean }> {
-	const byKey = new Map<string, FeedRow>();
-	let cursor = "";
-	const seenCursors = new Set<string>([cursor]);
-	let candidatePages = 0;
-	let truncated = false;
-	const started = Date.now();
-	for (;;) {
-		if (Date.now() - started > MAX_FEED_MS) {
-			truncated = true;
-			break;
-		}
-		const page = await fetchPage(settings, deps, feed, { project }, cursor);
-		let reachedFloor = false;
-		let pageHasCandidate = false;
-		for (const item of page.items) {
-			const row = parseRow(feed, item);
-			if (row === null) continue;
-			if (row.at < floor) reachedFloor = true;
-			else if (done[String(row.id)] !== row.at) {
-				pageHasCandidate = true;
-				byKey.set(`${row.id}:${row.at}`, row);
-			}
-		}
-		if (pageHasCandidate) candidatePages += 1;
-		if (reachedFloor || !page.hasMore) break;
-		if (byKey.size >= MAX_ROWS_PER_FEED || candidatePages >= MAX_PAGES) {
-			truncated = true;
-			break;
-		}
-		cursor = nextCursor(feed, page, seenCursors);
-		seenCursors.add(cursor);
-	}
-	return { rows: [...byKey.values()].sort((a, b) => a.at - b.at || a.id - b.id), truncated };
-}
-
-/**
- * Whether claude-mem holds a `sensitive` observation for the session, however long ago this collector handled it:
- * a summary usually arrives passes after the observations it distils.
- */
-/**
- * Fail closed on the raw item: a `sensitive` row `parseRow` rejects (bad id, epoch or project) still counts
- * whenever its session matches or is absent, so an unparseable sensitive observation cannot slip a summary past.
- */
-function rawSensitive(item: unknown, sessionId: string): boolean {
-	if (!isRecord(item) || typeof item["type"] !== "string" || item["type"].trim().toLowerCase() !== "sensitive") return false;
-	const rawSession = typeof item["content_session_id"] === "string" ? item["content_session_id"].trim() : "";
-	return rawSession === "" || rawSession === sessionId;
-}
-
-async function sessionHasSensitive(settings: Settings, deps: Deps, projects: readonly string[], sessionId: string): Promise<boolean> {
-	// Only mapped spellings are asked (plus one session-only query, which reaches a spelling no mapped project
-	// names); row-supplied project names are never used as queries. Any failure throws and holds the summary.
-	const filters: Array<Record<string, string>> = [{ contentSessionId: sessionId }, ...projects.map((project) => ({ project, contentSessionId: sessionId }))];
-	for (const filter of filters) {
-		for await (const items of pages(settings, deps, "observations", filter)) {
-			const sensitive = items.some((item) => {
-				if (rawSensitive(item, sessionId)) return true;
-				const parsed = parseRow("observations", item);
-				return parsed?.type === "sensitive" && (parsed.sessionId === sessionId || parsed.sessionId === null);
-			});
-			if (sensitive) return true;
-		}
-	}
-	return false;
-}
-
-type Verdict = { kind: "stored" | "quarantined" | "refused" } | { kind: "retry"; reason: string };
+type Verdict = { kind: "stored" | "quarantined" | "refused" } | { kind: "wait"; reason: string; denied: boolean } | { kind: "stop"; reason: string };
 
 /** Denials that are about the row's own text: no retry or configuration change would store it. */
 const PERMANENT_DENIALS: ReadonlySet<string> = new Set(["guard.injection", "text.empty", "lesson.empty"]);
 
 /**
- * What the gate's answer means for the row. `retry` covers everything that may succeed later, a bad token or a
- * missing grant included: those are the operator's to fix, and dropping rows would hide them.
+ * What the gate's answer means for the row. `stop` is the server's trouble, so the whole pass ends where it is.
+ * `wait` is about this write (a bad token or a missing grant included), which is the operator's to fix: the row is
+ * kept and tried again while later rows carry on. Dropping it would hide the problem.
  */
 export function verdictFor(status: number, reason: string): Verdict {
-	if (status === 200) return { kind: "stored" };
+	// `idempotency.reused`: the key covers what the row says, so it is already stored.
+	if (status === 200 || (status === 409 && reason === "idempotency.reused")) return { kind: "stored" };
 	if (status === 422 || (status === 409 && reason === "review.required")) return { kind: "quarantined" };
-	// `idempotency.reused` settles too: the key covers all the text sent, so the row is already stored, under another writer.
-	if (status === 409) return reason === "write.in-flight" ? { kind: "retry", reason } : { kind: "refused" };
 	if (status === 400 || status === 413 || (status === 403 && PERMANENT_DENIALS.has(reason))) return { kind: "refused" };
-	return { kind: "retry", reason: reason || `status ${status}` };
+	const why = reason || `status ${status}`;
+	return status === 404 || status === 429 || status >= 500 ? { kind: "stop", reason: why } : { kind: "wait", reason: why, denied: status === 401 || status === 403 };
 }
 
 async function write(settings: Settings, deps: Deps, token: string, request: MemoryWriteRequest): Promise<Verdict> {
@@ -367,102 +190,180 @@ async function write(settings: Settings, deps: Deps, token: string, request: Mem
 		const reason = isRecord(body) && typeof body["reason"] === "string" ? body["reason"] : "";
 		return verdictFor(response.status, reason);
 	} catch (cause) {
-		return { kind: "retry", reason: cause instanceof Error ? cause.message : "substrate unreachable" };
+		return { kind: "stop", reason: cause instanceof Error ? cause.message : "substrate unreachable" };
+	}
+}
+
+/** The server cannot take writes now; the pass ends and the cursors stay where they are. */
+class StopPass extends Error {}
+
+interface Run {
+	settings: Settings;
+	deps: Deps;
+	db: ClaudeMemDb;
+	report: PassReport;
+	dryRun: boolean;
+	/** Surface and repository pairs the gate has turned away in this pass; their later rows wait without a call. */
+	turnedAway: Set<string>;
+}
+
+const hold = (run: Run, line: string): void => {
+	if (!run.report.blocked.includes(line)) run.report.blocked.push(line);
+};
+
+function advance(table: TableState, head: RowHead): void {
+	table.cursor = Math.max(table.cursor ?? 0, head.id);
+	if (head.rev === "1") delete table.revs[String(head.id)];
+	else table.revs[String(head.id)] = head.rev;
+}
+
+/** The row is answered for good. */
+function settle(table: TableState, head: RowHead): void {
+	table.waiting = table.waiting.filter((id) => id !== head.id);
+	advance(table, head);
+}
+
+/** Keep the row for a later pass and move on. False when too many rows are waiting to take another. */
+function keep(run: Run, feed: FeedName, table: TableState, head: RowHead): boolean {
+	if (!table.waiting.includes(head.id)) {
+		if (table.waiting.length >= MAX_WAITING) {
+			hold(run, `${feed}: ${MAX_WAITING} rows are waiting for the gate; reading stops until some are accepted`);
+			return false;
+		}
+		table.waiting.push(head.id);
+	}
+	advance(table, head);
+	return true;
+}
+
+const textOf = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/** Send one batch of rows, lowest id first. False when the table must not advance further. */
+async function forward(run: Run, feed: FeedName, table: TableState, heads: readonly RowHead[]): Promise<boolean> {
+	const { settings, deps, db, report, dryRun } = run;
+	const skip = (head: RowHead, reason: string): void => {
+		report.skipped[reason] = (report.skipped[reason] ?? 0) + 1;
+		settle(table, head);
+	};
+	// Text is read only for rows the routing columns allow: nothing from an unmapped or excluded project, and no
+	// sensitive observation, is loaded.
+	const routed = heads.map((head) => ({
+		head,
+		route: routeFor(
+			{ project: textOf(head.record["project"]), mergedInto: textOf(head.record["merged_into_project"]) || null, platform: textOf(head.record["platform_source"]), type: textOf(head.record["type"]) },
+			settings.projects,
+		),
+	}));
+	const content = db.content(
+		feed,
+		routed.filter(({ route }) => route.kind === "route").map(({ head }) => head.id),
+	);
+	for (const { head, route } of routed) {
+		if (route.kind === "skip") {
+			skip(head, route.reason);
+			continue;
+		}
+		const row = parseRow(feed, { ...head.record, ...content.get(head.id) });
+		if (row === null) {
+			skip(head, "invalid-row");
+			continue;
+		}
+		let withheld: Set<string> | undefined;
+		if (feed === "summaries") {
+			withheld = new Set();
+			if (row.sessionId !== null && db.hasSensitive(row.sessionId, textOf(head.record["memory_session_id"]))) withheld.add(row.sessionId);
+		}
+		const mapped = mapRow(row, settings.projects, withheld);
+		if (mapped.kind === "skip") {
+			skip(head, mapped.reason);
+			continue;
+		}
+		const token = deps.bearer(mapped.surface);
+		const missing = `no token for surface ${mapped.surface}`;
+		if (dryRun) {
+			report.planned += 1;
+			if (token === null && !report.notes.includes(missing)) report.notes.push(missing);
+			settle(table, head);
+			continue;
+		}
+		const target = `${mapped.surface} at ${route.repo}`;
+		if (token === null || run.turnedAway.has(target)) {
+			if (token === null) hold(run, `${feed}: ${missing}`);
+			if (!keep(run, feed, table, head)) return false;
+			continue;
+		}
+		const verdict = await write(settings, deps, token, mapped.request);
+		if (verdict.kind === "stop") throw new StopPass(`substrate: ${redact(verdict.reason).slice(0, 200)}`);
+		if (verdict.kind === "wait") {
+			hold(run, `${feed} as ${target}: ${redact(verdict.reason).slice(0, 200)}`);
+			// A bad token or a missing grant turns away every row for this pair; anything else is about this row.
+			if (verdict.denied) run.turnedAway.add(target);
+			if (!keep(run, feed, table, head)) return false;
+			continue;
+		}
+		report[verdict.kind] += 1;
+		settle(table, head);
+	}
+	deps.checkpoint?.();
+	return true;
+}
+
+/** Waiting rows first, then rows edited since they were handled, then new ones. */
+async function forwardTable(run: Run, feed: FeedName, table: TableState): Promise<void> {
+	const { db } = run;
+	if (table.cursor === null) {
+		// First run: everything already there is history the operator did not ask for.
+		table.cursor = db.maxId(feed);
+		table.revs = feed === "summaries" ? Object.fromEntries(db.editedRevisions(table.cursor)) : {};
+		run.deps.checkpoint?.();
+		return;
+	}
+	const retried = new Set(table.waiting);
+	const heads = db.headsByIds(feed, table.waiting);
+	const present = new Set(heads.map((head) => head.id));
+	table.waiting = table.waiting.filter((id) => present.has(id));
+	for (let from = 0; from < heads.length; from += BATCH) {
+		if (!(await forward(run, feed, table, heads.slice(from, from + BATCH)))) return;
+	}
+	const revisions = feed === "summaries" ? db.editedRevisions(table.cursor) : new Map<number, string>();
+	for (const id of Object.keys(table.revs)) if (!revisions.has(Number(id))) delete table.revs[id];
+	const edited = [...revisions].filter(([id, rev]) => (table.revs[String(id)] ?? "1") !== rev && !retried.has(id)).map(([id]) => id);
+	for (let from = 0; from < edited.length; from += BATCH) {
+		if (!(await forward(run, feed, table, db.headsByIds(feed, edited.slice(from, from + BATCH))))) return;
+	}
+	for (;;) {
+		const fresh = db.headsAfter(feed, table.cursor, BATCH);
+		if (fresh.length === 0 || !(await forward(run, feed, table, fresh))) return;
 	}
 }
 
 /**
- * One pass over every mapped project's feeds. Updates `state` in place as rows are answered for; a feed stops at
- * the first row that must be retried, so nothing after it is marked done. Other feeds carry on.
+ * One pass over both tables. Updates `state` in place as rows are answered for (a dry run works on a copy). A row
+ * the gate turns away waits without holding up the rows after it; a server that cannot take writes ends the pass.
  */
 export async function pass(settings: Settings, deps: Deps, state: CollectorState, options: { dryRun?: boolean } = {}): Promise<PassReport> {
-	const report: PassReport = { stored: 0, quarantined: 0, refused: 0, skipped: {}, planned: 0, blocked: [] };
-	const skip = (reason: string): void => {
-		report.skipped[reason] = (report.skipped[reason] ?? 0) + 1;
-	};
-	const fail = (where: string, cause: unknown): void => {
-		report.blocked.push(`${where}: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}`);
-	};
-	let projects: string[];
+	const report: PassReport = { stored: 0, quarantined: 0, refused: 0, skipped: {}, planned: 0, waiting: 0, blocked: [], notes: [], unreadable: false };
+	const dryRun = options.dryRun === true;
+	const working = dryRun ? structuredClone(state) : state;
+	let db: ClaudeMemDb | undefined;
 	try {
-		await verifyWorker(settings, deps);
-		projects = await mappedProjects(settings, deps);
-	} catch (cause) {
-		fail("projects", cause);
-		return report;
-	}
-	/** Sessions already looked up, and whether their summaries are withheld, across every project spelling. */
-	const sensitiveBySession = new Map<string, boolean>();
-	const now = Date.now();
-	for (const project of projects) {
-		for (const feed of ["observations", "summaries"] as const) {
-			const key = `${feed}:${project}`;
-			try {
-				const held = state.feeds[key] ?? { high: 0, done: {} };
-				// A far-future high-water mark (seeded state or a spoofed row) must not suppress later rows.
-				if (held.high > now) held.high = now;
-				// A project first seen now (a new worktree) still starts at `since`: a later floor would drop the
-				// rows it gained between two passes.
-				const floor = Math.max(state.since, held.high - OVERLAP_MS);
-				const fetched = await newRows(settings, deps, feed, project, floor, held.done);
-				for (const row of fetched.rows) {
-					// Cheap skip checks first: a row that will not be written (wrong repository, unmapped,
-					// unknown platform, empty, instruction-like) never triggers a sensitive-session lookup.
-					const preliminary =
-						repoFor(row.project, settings.projects) !== repoFor(project, settings.projects)
-							? ({ kind: "skip", reason: "unmapped-project" } as const)
-							: mapRow(row, settings.projects);
-					let mapped = preliminary;
-					if (preliminary.kind === "write" && feed === "summaries") {
-						const withheld = new Set<string>();
-						if (row.sessionId === null) {
-							// No session linkage means no sensitive check is possible: withhold (fail closed).
-							withheld.add("");
-						} else {
-							const sensitive = sensitiveBySession.get(row.sessionId) ?? (await sessionHasSensitive(settings, deps, projects, row.sessionId));
-							sensitiveBySession.set(row.sessionId, sensitive);
-							if (sensitive) withheld.add(row.sessionId);
-						}
-						mapped = mapRow(row, settings.projects, withheld);
-					}
-					if (mapped.kind === "skip") {
-						skip(mapped.reason);
-					} else {
-						const token = deps.bearer(mapped.surface);
-						const missing = `${key}: no token for surface ${mapped.surface}`;
-						if (options.dryRun) {
-							report.planned += 1;
-							if (token === null && !report.blocked.includes(missing)) report.blocked.push(missing);
-							continue;
-						}
-						if (token === null) {
-							// The row stays unhandled and holds the feed: skipping it would lose it once newer rows arrive.
-							report.blocked.push(missing);
-							break;
-						}
-						const verdict = await write(settings, deps, token, mapped.request);
-						if (verdict.kind === "retry") {
-							report.blocked.push(`${key} as ${mapped.surface}: ${redact(verdict.reason).slice(0, 200)}`);
-							break;
-						}
-						report[verdict.kind] += 1;
-					}
-					if (options.dryRun) continue;
-					held.done[String(row.id)] = row.at;
-					// Clamp to now, never a future row time: same-host skew must not poison the floor. When the
-					// fetch was truncated, keep the high-water put so older unhandled rows stay above the floor
-					// and the next pass scans past these done rows to them.
-					if (!fetched.truncated) held.high = Math.max(held.high, Math.min(row.at, now));
-					state.feeds[key] = held;
-				}
-				if (fetched.truncated) report.blocked.push(`${key}: pagination budget reached; handled rows are done and the rest resumes on the next pass`);
-				for (const [id, at] of Object.entries(held.done)) if (at < held.high - OVERLAP_MS) delete held.done[id];
-			} catch (cause) {
-				// One feed's failure holds only that feed; every later project and feed still gets its pass.
-				fail(key, cause);
-			}
+		db = ClaudeMemDb.open(settings.dbPath);
+		const identity = db.identity();
+		if (working.database !== null && working.database !== identity) {
+			working.observations = emptyTable(0);
+			working.summaries = emptyTable(0);
+			report.notes.push("claude-mem's database was replaced; reading the new one from its beginning");
 		}
+		working.database = identity;
+		const run: Run = { settings, deps: dryRun ? { fetch: deps.fetch, bearer: deps.bearer } : deps, db, report, dryRun, turnedAway: new Set() };
+		for (const feed of FEEDS) await forwardTable(run, feed, working[feed]);
+	} catch (cause) {
+		if (!(cause instanceof StopPass)) report.unreadable = true;
+		report.blocked.push(cause instanceof StopPass ? cause.message : `claude-mem database ${settings.dbPath}: ${describeError(cause)}`);
+	} finally {
+		db?.close();
 	}
+	report.waiting = working.observations.waiting.length + working.summaries.waiting.length;
 	return report;
 }
 
@@ -471,8 +372,8 @@ export function summarise(report: PassReport, dryRun: boolean): string {
 		.map(([reason, count]) => `${reason} ${count}`)
 		.join(", ");
 	const head = dryRun ? `would write ${report.planned}` : `stored ${report.stored}, quarantined ${report.quarantined}, refused ${report.refused}`;
-	const held = report.blocked.length > 0 ? `, ${dryRun ? "would hold" : "held"} ${report.blocked.length} feed(s)` : "";
-	return `[claude-mem-collector] ${head}${held}${skipped ? `, skipped ${skipped}` : ""}`;
+	const waiting = report.waiting > 0 ? `, ${report.waiting} waiting` : "";
+	return `[claude-mem-collector] ${head}${waiting}${skipped ? `, skipped ${skipped}` : ""}`;
 }
 
 async function main(): Promise<number> {
@@ -489,22 +390,29 @@ async function main(): Promise<number> {
 		process.stderr.write(`[claude-mem-collector] ${settings}\n`);
 		return 2;
 	}
+	const state = openState(settings.stateFile, { backfill: args.includes("--backfill"), dryRun });
 	const deps: Deps = {
 		fetch: (url, init) => fetch(url, init),
 		bearer: (surface) => resolveBearer(surface),
+		checkpoint: () => saveState(settings.stateFile, state),
 	};
-	const state = openState(settings.stateFile, Date.now(), { backfill: args.includes("--backfill"), dryRun });
+	/** What was last printed, so a standing problem is said once rather than every poll. */
+	let said = "";
 	for (;;) {
 		let failed = true;
 		try {
 			const report = await pass(settings, deps, state, { dryRun });
 			// A dry run naming only a missing token still succeeds; one that could not read exits 1.
-			failed = dryRun ? report.blocked.some((line) => !line.includes(": no token for surface ")) : report.blocked.length > 0;
+			failed = dryRun ? report.unreadable : report.blocked.length > 0;
 			const moved = report.stored + report.quarantined + report.refused + report.planned;
-			if (!watch || moved > 0 || report.blocked.length > 0) process.stdout.write(`${summarise(report, dryRun)}\n`);
-			for (const line of report.blocked) process.stderr.write(`[claude-mem-collector] held ${line}\n`);
+			const standing = [...report.blocked.map((line) => `held ${line}`), ...report.notes].join("\n");
+			if (!watch || moved > 0 || standing !== said) {
+				process.stdout.write(`${summarise(report, dryRun)}\n`);
+				for (const line of standing.split("\n").filter(Boolean)) process.stderr.write(`[claude-mem-collector] ${line}\n`);
+			}
+			said = standing;
 		} catch (cause) {
-			process.stderr.write(`[claude-mem-collector] ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			process.stderr.write(`[claude-mem-collector] ${describeError(cause)}\n`);
 		} finally {
 			// Saved after a failed pass too: rows the gate already answered for stay done.
 			if (!dryRun) saveState(settings.stateFile, state);

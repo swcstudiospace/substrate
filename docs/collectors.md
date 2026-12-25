@@ -202,8 +202,8 @@ live in `grok-offsets.json`. `GROK_SESSIONS_DIR` overrides the log root.
 
 ## claude-mem
 
-`packages/collectors/src/claude-mem.ts` forwards a local claude-mem worker's observations and session
-summaries into governed memory through `POST /memory`. It writes no events. Setup, mapping rules and limits
+`packages/collectors/src/claude-mem.ts` forwards the observations and session summaries in a local
+claude-mem database into governed memory through `POST /memory`. It writes no events. Setup, mapping rules and limits
 are in [`docs/claude-mem.md`](claude-mem.md).
 
 ## Git hook

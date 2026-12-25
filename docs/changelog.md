@@ -6,8 +6,8 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ### claude-mem collector (`packages/collectors/src/claude-mem.ts`)
 
-- Forwards a local [claude-mem](https://github.com/thedotmack/claude-mem) worker's observations and session summaries into governed memory as `fact` entries at the mapped repository's scope. Run it with `--once`, `--watch`, `--backfill` or `--dry-run`.
-- Off until `SUBSTRATE_CLAUDE_MEM_PROJECTS` and `SUBSTRATE_CLAUDE_MEM_URL` are set. It installs nothing and changes no agent's settings. Details in [`docs/claude-mem.md`](claude-mem.md).
+- Reads a local [claude-mem](https://github.com/thedotmack/claude-mem) database (read-only) and forwards its observations and session summaries into governed memory as `fact` entries at the mapped repository's scope. Run it with `--once`, `--watch`, `--backfill` or `--dry-run`.
+- Off until `SUBSTRATE_CLAUDE_MEM_PROJECTS` is set. It installs nothing and changes no agent's settings. Details in [`docs/claude-mem.md`](claude-mem.md).
 
 ### Stricter hosted endpoints (SWC-673, breaking for some configurations)
 
