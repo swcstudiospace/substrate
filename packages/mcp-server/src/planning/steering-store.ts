@@ -918,7 +918,9 @@ export function steeringAuditTableEnabled(env: Readonly<Record<string, string | 
  * `keyed:<surface>`, never bare; an unkeyed queued row's authenticated author kind is `author:<kind>`;
  * an unkeyed acknowledgement carries neither and is `steering`. `seq` is the queued row's delivery
  * sequence, or null when the transition carries none (an acknowledgement) — never a colliding 0. No
- * body or payload text: the event log stores structural fields only.
+ * body or payload text: the event log stores structural fields only. Consumers recover the
+ * (directiveId, transition) pair with `parseOrderedEventId` — the one supported parse; splitting on
+ * `:` or slicing by UTF-16 length mis-segments exactly the ids the prefix exists to protect.
  */
 function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
 	// A queued row's sequence is a positive integer when present (null only for a row written before the
@@ -932,6 +934,33 @@ function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
 		seq: row.deliverySequence,
 		occurredAt: row.recordedAt,
 	};
+}
+
+/**
+ * The consumer parse of an ordered event id written by `orderedEventOf`: the one supported way to
+ * recover the (directiveId, transition) pair from an `ordered_event_log` event_id. The length prefix
+ * counts code points, so the id is taken by code-point iteration — never by `split(":")` (an id may
+ * itself contain `:`) and never by UTF-16 `String.length`/`slice` (an astral character is one code
+ * point but two code units, so a UTF-16 parse lands mid-id and attributes the event to the wrong
+ * directive and transition). Returns null for anything that is not a well-formed steering event id:
+ * wrong namespace, a missing or non-numeric length, fewer code points than the length states, a
+ * missing separator, or an empty transition.
+ */
+export function parseOrderedEventId(eventId: string): { directiveId: string; transition: string } | null {
+	const namespace = "steering:";
+	if (!eventId.startsWith(namespace)) return null;
+	const rest = eventId.slice(namespace.length);
+	const separator = rest.indexOf(":");
+	if (separator < 1) return null;
+	const lengthText = rest.slice(0, separator);
+	if (!/^\d+$/.test(lengthText)) return null;
+	const length = Number(lengthText);
+	if (!Number.isSafeInteger(length)) return null;
+	const body = [...rest.slice(separator + 1)];
+	// The body must hold the id's `length` code points, the ':' separator and a non-empty transition.
+	if (body.length < length + 2) return null;
+	if (body[length] !== ":") return null;
+	return { directiveId: body.slice(0, length).join(""), transition: body.slice(length + 1).join("") };
 }
 
 function toAuditRow(entry: SteeringAuditEntry): SteeringAuditRow {

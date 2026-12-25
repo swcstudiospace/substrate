@@ -11,6 +11,7 @@ import {
 	SteeringAuditError,
 	SteeringAuditSink,
 	bunSteeringAuditSql,
+	parseOrderedEventId,
 	type OrderedEventRow,
 	type SteeringAuditRow,
 	type SteeringAuditSql,
@@ -357,6 +358,33 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		await sink.append(queuedEntry({ id: "a😀" }));
 		expect(sql.events.at(-1)?.eventId).toBe("steering:2:a😀:queued");
 		expect(new Set(sql.events.map((e) => e.eventId)).size).toBe(sql.events.length);
+	});
+
+	test("parseOrderedEventId recovers the (directiveId, transition) pair by code points and refuses malformed ids", async () => {
+		const sql = new FakeAuditSql();
+		const sink = new SteeringAuditSink(sql);
+		await sink.append(queuedEntry({ id: "a:queued" }));
+		await sink.append(queuedEntry({ id: "a😀" }));
+		await sink.append(queuedEntry());
+		// Round-trip: every id the sink writes parses back to the pair that produced it, including the
+		// colon-bearing and astral ids a split(':') or UTF-16-length parse would mis-segment.
+		expect(sql.events.map((e) => parseOrderedEventId(e.eventId))).toEqual([
+			{ directiveId: "a:queued", transition: "queued" },
+			{ directiveId: "a😀", transition: "queued" },
+			{ directiveId: "d-1", transition: "queued" },
+		]);
+		// The naive split parse really does diverge on the colon-bearing id: it invents the pair
+		// (a, queued) where the true pair is (a:queued, queued).
+		const naive = "steering:8:a:queued:queued".split(":");
+		expect({ directiveId: naive[2], transition: naive[3] }).not.toEqual(parseOrderedEventId("steering:8:a:queued:queued"));
+		// Malformed ids are refused, never mis-segmented into a forged pair.
+		expect(parseOrderedEventId("")).toBeNull();
+		expect(parseOrderedEventId("other:1:a:queued")).toBeNull();
+		expect(parseOrderedEventId("steering::a:queued")).toBeNull();
+		expect(parseOrderedEventId("steering:x:a:queued")).toBeNull();
+		expect(parseOrderedEventId("steering:3:ab:queued")).toBeNull();
+		expect(parseOrderedEventId("steering:2:ab")).toBeNull();
+		expect(parseOrderedEventId("steering:2:ab:")).toBeNull();
 	});
 
 	test("the fake refuses an eventId collision carrying a different payload instead of silently dropping the second event", async () => {
