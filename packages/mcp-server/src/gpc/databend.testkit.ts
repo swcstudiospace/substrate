@@ -56,35 +56,20 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
 	const failed = (message: string) => Response.json({ state: "Failed", schema: [], data: [], error: { message } });
 	// The effective rows in global insertion order: every inserted tuple (duplicates included on a plain
-	// table), with the *last* insert of an id shown in its original position as the current `rows` value
-	// — so an existing test's external `rows.set` tamper on that id is what reads see at that slot. An
+	// table) is retained as its snapshot, with the *last* insert of an id shown in its original position
+	// as the current `rows` value — so an existing test's external `rows.set`/in-place tamper on that id
+	// is visible at that slot, while earlier duplicates stay beside it exactly as a real plain Fuse table
+	// holds them (heads dedup then picks the max key over all of them, tampered slot included). An
 	// external delete hides every insert of that id in this view (no resurrection of earlier duplicates).
 	// An externally seeded id (never inserted) appends at the end, in `rows` order.
-	// This is a fake-only tamper view for tests that mutate `rows` directly — a real plain Fuse table
-	// has no position-preserving view of external edits, so do not read live behavior into it.
-	// Limitation: tamper supersession applies whatever field changed (seq/to_state/at/node_id), while
-	// a live plain table retains earlier duplicates and heads dedup picks the max key among them, so
-	// a tamper+duplicate test here can mask a dedup-winner bug live would show; assert dedup winners
-	// only on untouched duplicates, and treat tamper tests as fake-view-only (see in-place test).
 	// Heads dedup below is strict (`>`): position never decides a full-key tie, seeded rows included —
 	// on a full tie the key carries identical ordering/to_state/node_id, so either winner reads the same.
-	// Value equality over every FakeRow field: `inserted` keeps a snapshot copy, so an external tamper
-	// is detected whether `rows.set` replaced the object or the existing row was mutated in place
-	// (identity alone misses the latter, showing earlier duplicates beside the mutated last row).
-	const sameRow = (a: FakeRow, b: FakeRow): boolean => a.graph_id === b.graph_id && a.node_id === b.node_id && a.node_seq === b.node_seq && a.to_state === b.to_state && a.at === b.at && a.source_key === b.source_key && a.seq === b.seq;
 	const effective = (): Array<{ id: string; row: FakeRow }> => {
 		const lastIndexById = new Map<string, number>();
 		inserted.forEach((entry, index) => lastIndexById.set(entry.id, index));
 		const out: Array<{ id: string; row: FakeRow }> = [];
 		inserted.forEach((entry, index) => {
 			if (index !== lastIndexById.get(entry.id)) {
-				// If `rows` was externally tampered with (by value, whether replaced or mutated in
-				// place), the tamper replaces the id's view: earlier duplicates are superseded, not
-				// shown beside it. Untouched duplicates keep their own inserted tuples, as a real
-				// plain table holds them.
-				const lastEntry = inserted[lastIndexById.get(entry.id) as number] as { id: string; row: FakeRow };
-				const currentRow = rows.get(entry.id);
-				if (currentRow !== undefined && !sameRow(currentRow, lastEntry.row)) return;
 				if (rows.has(entry.id)) out.push(entry);
 				return;
 			}

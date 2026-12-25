@@ -53,15 +53,26 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	let hasSeq: boolean | null = null;
 	let lastSeqProbeAt = 0;
 	// CSPRNG hex, or null when no usable source exists. getRandomValues is the primary source; randomUUID
-	// hex is sliced only as a fallback when getRandomValues is unavailable, and a repeated UUID (a
-	// stubbed/broken constant CSPRNG) poisons this instance permanently (`uuidPoisoned`) so no further
-	// names are minted beside an already-predictable owner. An all-zero/repeated result is rejected.
+	// is the fallback when getRandomValues is unavailable: all 16 UUID bytes are XOR-folded into the
+	// requested length (never sliced, so entropy in any UUID position reaches a short suffix), and a
+	// repeated UUID (a stubbed/broken constant CSPRNG) poisons this instance permanently
+	// (`uuidPoisoned`) so no further names are minted beside an already-predictable owner. Predictable
+	// patterns are rejected: all-zero, repeated, constant-byte, arithmetic-progression bytes, and
+	// sparse candidates (at least half zero bytes — an incrementing-integer stub's shape).
 	const seenRandomHex = new Set<string>();
 	const seenUuids = new Set<string>();
 	let uuidPoisoned = false;
 	const acceptRandomHex = (candidate: string, byteLength: number): string | null => {
 		if (candidate.length !== byteLength * 2 || !/^[0-9a-f]+$/.test(candidate)) return null;
 		if (/^0+$/.test(candidate) || seenRandomHex.has(candidate)) return null;
+		const bytes = [...candidate.matchAll(/../g)].map((match) => Number.parseInt(match[0] as string, 16));
+		if (bytes.every((byte) => byte === bytes[0])) return null;
+		if (bytes.filter((byte) => byte === 0).length * 2 >= bytes.length) return null;
+		const step = (((bytes[1] as number) - (bytes[0] as number)) % 256 + 256) % 256;
+		if (bytes.every((byte, index) => {
+			const prev = bytes[index - 1];
+			return prev === undefined || (((byte - prev) % 256) + 256) % 256 === step;
+		})) return null;
 		seenRandomHex.add(candidate);
 		return candidate;
 	};
@@ -85,9 +96,15 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 					return null;
 				}
 				seenUuids.add(uuid);
-				const stripped = uuid.replace(/-/g, "");
-				if (!/^[0-9a-f]{32}$/i.test(stripped)) return null;
-				return acceptRandomHex(stripped.toLowerCase().slice(0, byteLength * 2), byteLength);
+				const stripped = uuid.replace(/-/g, "").toLowerCase();
+				if (!/^[0-9a-f]{32}$/.test(stripped)) return null;
+				const uuidBytes = [...stripped.matchAll(/../g)].map((match) => Number.parseInt(match[0] as string, 16));
+				const folded = Array.from({ length: byteLength }, (_, index) => {
+					let byte = 0;
+					for (let j = index; j < uuidBytes.length; j += byteLength) byte ^= uuidBytes[j] as number;
+					return byte.toString(16).padStart(2, "0");
+				}).join("");
+				return acceptRandomHex(folded, byteLength);
 			}
 		} catch {
 			return null;
@@ -379,8 +396,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 					// The with-seq INSERT may have landed despite its collapsed error (a disconnect after
 					// commit): re-SELECT before the seq-less retry settles it instead of duplicating rows
 					// on a plain table (heads dedup would mask, not undo, the second landing).
-					// hasSeq=false is cached only after a successful seq-less INSERT below; any failure
-					// return in this block clears the cache instead of leaving a stale false for 30s.
+					// hasSeq=false is recorded only after a successful seq-less INSERT below, and never
+					// TTL-cached (lastSeqProbeAt stays 0, as in currentHasSeq): a peer re-adding seq is
+					// picked up on the next call instead of diverging behind a 30s-cached false. Any
+					// failure return in this block clears the cache instead of leaving a stale false.
 					const settled = await selectKnown();
 					if (!settled.ok) {
 						hasSeq = null;
@@ -408,7 +427,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 						else written = firstFailure;
 					} else {
 						hasSeq = false;
-						lastSeqProbeAt = Date.now();
+						lastSeqProbeAt = 0;
 					}
 				} else if (probe.ok) {
 					hasSeq = true;
@@ -476,12 +495,13 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 					lastSeqProbeAt = Date.now();
 				}
 				if (probe.ok && probe.value.length === 0) {
-					// Cache hasSeq=false only after the seq-less retry succeeds; a failed retry
-					// resets to unknown rather than caching the wrong shape (next heads re-probes).
+					// Record hasSeq=false only after the seq-less retry succeeds, never TTL-cached
+					// (lastSeqProbeAt stays 0, as in currentHasSeq) so a peer re-adding seq is picked
+					// up next call; a failed retry resets to unknown (next heads re-probes).
 					rows = await run(headSql(false));
 					if (rows.ok) {
 						hasSeq = false;
-						lastSeqProbeAt = Date.now();
+						lastSeqProbeAt = 0;
 					} else {
 						hasSeq = null;
 						lastSeqProbeAt = 0;

@@ -320,9 +320,11 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await ledger.append([rec2])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1");
 		expect(heads.ok && byNode(heads.value)).toEqual([["dropseq", { node_seq: 2, state: "held" }]]);
-		// Peer re-adds seq (generic column list mutated back); with-seq append/heads recover.
+		// Peer re-adds seq (generic column list mutated back); with-seq append/heads recover. A cached
+		// `false` TTL'd at the seq-less retry would insert rec3 seq-less (seq 0) and order heads by
+		// (at, source_key): rec2's later `at` would win. rec3's earlier `at` with seq 3 must win instead.
 		databend.state.seqDropped = false;
-		const rec3 = record("dropseq", 3, "landed");
+		const rec3: GpcRecord = { ...record("dropseq", 3, "landed"), id: "ut-dropseq-3#0", graph_id: "ut-g/1", at: "2026-12-22T00:00:00.000Z" };
 		expect((await ledger.append([rec3])).ok).toBe(true);
 		const restored = await ledger.heads("ut-g/1");
 		expect(restored.ok && byNode(restored.value)).toEqual([["dropseq", { node_seq: 3, state: "landed" }]]);
@@ -378,7 +380,7 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect(heads.ok && byNode(heads.value)).toEqual([["dropseqprobe", { node_seq: 2, state: "held" }]]);
 	});
 
-	test("an in-place rows mutation supersedes earlier duplicates in the fake's effective view", async () => {
+	test("an in-place rows mutation shows at the last duplicate slot while earlier duplicates are retained (live-faithful)", async () => {
 		const databend = fakeDatabend({ rejectUniqueKey: true });
 		const client = createDatabendClient(cfg, { fetch: databend.fetch });
 		const ledger = createGpcLedger(client, "gpc_ut");
@@ -389,11 +391,60 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		])).ok).toBe(true);
 		const row = databend.rows.get("ut-inplace-1#0");
 		expect(row).toBeDefined();
-		// Fake-only tamper supersession: a live plain table would retain the earlier duplicate and
-		// dedup to max to_state; this asserts the tamper view, not a live dedup winner.
+		// As on a live plain table, the earlier duplicate ("held") is retained beside the tampered last
+		// slot ("active"); dedup picks the max key, so the head is "held", not the tampered value.
 		if (row) row.to_state = "active";
 		const heads = await ledger.heads("ut-g/1");
-		expect(heads.ok && byNode(heads.value)).toEqual([["inplace", { node_seq: 1, state: "active" }]]);
+		expect(heads.ok && byNode(heads.value)).toEqual([["inplace", { node_seq: 1, state: "held" }]]);
+	});
+
+	test("an incrementing getRandomValues stub is rejected as predictable and ensure fails closed", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const original = globalThis.crypto;
+		let counter = 0;
+		try {
+			Object.defineProperty(globalThis, "crypto", {
+				value: {
+					getRandomValues: (bytes: Uint8Array) => {
+						counter += 1;
+						bytes.fill(0);
+						bytes[bytes.length - 1] = counter;
+						return bytes;
+					},
+				},
+				configurable: true,
+			});
+			const ledger = createGpcLedger(createDatabendClient(cfg, { fetch: databend.fetch }), "gpc_ut");
+			expect(await ledger.ensure()).toEqual({ ok: false, reason: "bad-response" });
+			expect(databend.statements.some((s) => s.includes("CREATE TABLE IF NOT EXISTS") && !s.includes("UNIQUE KEY"))).toBe(false);
+		} finally {
+			Object.defineProperty(globalThis, "crypto", { value: original, configurable: true });
+		}
+	});
+
+	test("randomUUID-only stubs differing only in the final digit still mint distinct probe suffixes (full-UUID fold)", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const original = globalThis.crypto;
+		let counter = 0;
+		try {
+			Object.defineProperty(globalThis, "crypto", {
+				value: {
+					getRandomValues: undefined,
+					randomUUID: () => {
+						counter += 1;
+						return `12345678-9abc-4def-8abc-12345678000${counter}`;
+					},
+				},
+				configurable: true,
+			});
+			const ledger = createGpcLedger(createDatabendClient(cfg, { fetch: databend.fetch }), "gpc_ut");
+			expect((await ledger.ensure()).ok).toBe(true);
+			const probes = databend.statements.filter((s) => s.includes("_unique_probe_"));
+			expect(probes.length).toBeGreaterThan(0);
+			expect(new Set(probes.map((s) => /_unique_probe_\S+/.exec(s)?.[0])).size).toBe(probes.length);
+		} finally {
+			Object.defineProperty(globalThis, "crypto", { value: original, configurable: true });
+		}
 	});
 
 	test("fake heads rows carry arg_max _conflict_id even for nodes==1 groups (live parity)", async () => {
