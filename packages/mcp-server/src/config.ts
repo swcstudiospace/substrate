@@ -1683,11 +1683,21 @@ export function parseFabricConfig(env: Record<string, string | undefined>): Fabr
 			"a SUBSTRATE_FABRIC_MODE_* is engaged but SUBSTRATE_FABRIC_ROOT_FINGERPRINT is not set: a fabric mode without the pinned root cannot verify anything; set the fingerprint or unset the modes (fail closed)",
 		);
 	}
-	const url = env.SUBSTRATE_FABRIC_URL?.trim() || "http://127.0.0.1:7460";
+	const rawUrl = env.SUBSTRATE_FABRIC_URL?.trim() || "http://127.0.0.1:7460";
+	let parsedUrl: URL;
 	try {
-		new URL(url);
+		parsedUrl = new URL(rawUrl);
 	} catch {
 		throw new ConfigError("SUBSTRATE_FABRIC_URL must be a URL (the fabricd base; loopback by default)");
+	}
+	if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "" || parsedUrl.search !== "" || parsedUrl.hash !== "") {
+		throw new ConfigError("SUBSTRATE_FABRIC_URL must be an http(s) base URL with no credentials, query, or fragment");
+	}
+	const url = rawUrl.replace(/\/+$/, "");
+	if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(parsedUrl.host) && parsedUrl.protocol === "http:") {
+		// Non-loopback plaintext fabricd: the registry is bound to the
+		// signed snapshot (F-5), but warn rather than silently trust.
+		console.error("[substrate] warning: SUBSTRATE_FABRIC_URL is non-loopback http; use https or loopback");
 	}
 	const operatorOps = (env.SUBSTRATE_FABRIC_OPERATOR_OPS ?? "")
 		.split(",")

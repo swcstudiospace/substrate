@@ -70,7 +70,7 @@ import {
 	unmappedBearer,
 	type SubstrateConfig,
 } from "./config.ts";
-import { fabricViewCache, resolveFabricAuth } from "./fabric-auth.ts";
+import { startedFabricViewCache, resolveFabricAuth } from "./fabric-auth.ts";
 import { Admission, admitBatch, budgetBody, budgetRefusal, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSlots, routeClass, type AdmissionVerdict } from "./admission.ts";
 import type { SteeringAcknowledgeReply } from "./planning/steering-delivery.ts";
 import { LeaseExpirySweeper, loadLeaseReapSettings } from "./lease-sweeper.ts";
@@ -969,30 +969,30 @@ export function createHttpServer(
 			authorization,
 			legacySurface,
 			legacyIsOperator: legacyOperator,
-			view: fabricViewCache(config.fabric)?.current() ?? null,
+			view: startedFabricViewCache(config.fabric)?.current() ?? null,
 			nowUnix: Math.floor(Date.now() / 1000),
 		});
 		if (fabric.audit) {
-			// The fabric paper trail (§8.4): ids and reason codes only — the
-			// audit chain digests args and stores key names, never values,
-			// and the credential itself is not an arg. A failed append is
-			// logged by the chain's own accounting and never blocks auth:
-			// the tool-call gate below keeps its own fail-closed list.
-			await observability.audit
-				.append({
-					surface: fabric.audit.surface ?? legacySurface ?? "unknown",
-					tool: "fabric_present",
-					decision: fabric.audit.decision,
-					mode: "fail-open",
-					reason: fabric.audit.reason,
-					actor: fabric.audit.principalId,
-					args: {
-						principal_id: fabric.audit.principalId,
-						credential_id: fabric.audit.credentialId,
-						fabric_mode: fabric.audit.mode,
-					},
-				})
-				.catch(() => undefined);
+			const auditMode: "fail-open" | "fail-closed" = fabric.audit.decision === "denied" || fabric.audit.mode === "enforce" || fabric.audit.mode === "dual" ? "fail-closed" : "fail-open";
+			let auditFailed = false;
+			try {
+				await Promise.race([
+					observability.audit.append({
+						surface: fabric.audit.surface ?? legacySurface ?? "unknown",
+						tool: "fabric_present",
+						decision: fabric.audit.decision,
+						mode: auditMode,
+						reason: fabric.audit.reason,
+						actor: fabric.audit.principalId,
+						args: { principal_id: fabric.audit.principalId, credential_id: fabric.audit.credentialId, fabric_mode: fabric.audit.mode },
+					}),
+					new Promise<never>((_, rej) => setTimeout(() => rej(new Error("fabric audit timeout")), 2_000)),
+				]);
+			} catch { auditFailed = true; }
+			if (auditFailed && (auditMode === "fail-closed" || fabric.refuse)) {
+				sendJson(res, 503, { error: "fabric audit unavailable" });
+				return;
+			}
 		}
 		if (fabric.refuse) {
 			sendJson(res, 401, { error: fabric.refuse.reason });
@@ -1012,7 +1012,7 @@ export function createHttpServer(
 			isOperator: fabric.isOperator,
 			...(fabric.attribution ? { fabric: fabric.attribution } : {}),
 			// Only while the bridge is on. A bare local run keeps the MCP defaults.
-			...(anonymousBridge(config) ? { tokenedSurfaces: tokenedSurfaces(config) } : {}),
+			...(anonymousBridge(config) ? { tokenedSurfaces: new Set([...tokenedSurfaces(config), ...(surface !== null ? [surface] : [])]) } : {}),
 		};
 		const route = normalizeRoute(url.pathname);
 

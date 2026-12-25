@@ -16,6 +16,7 @@ import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto
 import { readFileSync } from "node:fs";
 import {
 	buildFabricView,
+	sha256Hex,
 	type FabricPrincipalView,
 	canonicalJson,
 	loadBiscuitModule,
@@ -28,6 +29,8 @@ import {
 	type FabricView,
 } from "./fabric-auth.ts";
 import { SURFACES, type Surface } from "./types.ts";
+import { parseFabricConfig } from "./config.ts";
+import { FabricViewCache } from "./fabric-auth.ts";
 
 interface VectorView {
 	principals: Array<{
@@ -196,7 +199,13 @@ describe("snapshot chain (buildFabricView)", () => {
 		expires_at: new Date((T0 + 7 * 86400) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"),
 	};
 	const certSig = cryptoSign(null, Buffer.from(canonicalJson(payload), "utf8"), root.privateKey);
+	const registry = {
+		principals: [
+			{ principal_id: "did:key:ztest", status: "active", scope_ceiling: { surfaces: ["omp"], operations: ["x"], limits: {} } },
+		],
+	};
 	const snapshot: Record<string, unknown> = {
+		registry_sha256: sha256Hex(Buffer.from(canonicalJson(registry), "utf8")),
 		v: 2,
 		version: 7,
 		issued_at_unix: T0 + 30,
@@ -221,16 +230,6 @@ describe("snapshot chain (buildFabricView)", () => {
 		).toString("base64"),
 		certified_by_root: fp(rootPub),
 	};
-	const registry = {
-		principals: [
-			{
-				principal_id: "did:key:ztest",
-				status: "active",
-				scope_ceiling: { surfaces: ["omp"], operations: ["x"], limits: {} },
-			},
-		],
-	};
-
 	test("a fully chained snapshot builds a view", () => {
 		const view = buildFabricView(snapshot, registry, fp(rootPub), T0 + 60);
 		expect(view.snapshotVersion).toBe(7);
@@ -247,6 +246,39 @@ describe("snapshot chain (buildFabricView)", () => {
 	test("an unsigned snapshot refuses the view", () => {
 		const unsigned = { ...snapshot, signature: null };
 		expect(() => buildFabricView(unsigned, registry, fp(rootPub), T0 + 60)).toThrow(/snapshot-unsigned/);
+	});
+	test("unsigned-registry elevation refuses the view", () => {
+		const forged = { principals: [{ principal_id: "did:key:ztest", status: "active", scope_ceiling: { surfaces: ["omp"], operations: ["operator_admin"], limits: {} } }] };
+		expect(() => buildFabricView(snapshot, forged, fp(rootPub), T0 + 60)).toThrow(/registry-unbound/);
+	});
+	test("duplicate registry rows refuse the view even when hash-bound", () => {
+		const row = { principal_id: "did:key:ztest", status: "active", scope_ceiling: { surfaces: ["omp"], operations: ["x"], limits: {} } };
+		const dupReg = { principals: [row, { ...row, status: "suspended" }] };
+		const dupSnap: Record<string, unknown> = { ...snapshot, registry_sha256: sha256Hex(Buffer.from(canonicalJson(dupReg), "utf8")) };
+		delete dupSnap.signature;
+		dupSnap.signature = { signer_id: dupSnap.signer_id, algorithm: "ed25519", signature_b64: cryptoSign(null, Buffer.from(`identity-fabric/snapshot/v2\n${canonicalJson(dupSnap)}`, "utf8"), op.privateKey).toString("base64"), certified_by_root: fp(rootPub) };
+		expect(() => buildFabricView(dupSnap, dupReg, fp(rootPub), T0 + 60)).toThrow(/registry-duplicate-principal/);
+	});
+	test("stale-snapshot race: an older snapshot does not overwrite a newer view", async () => {
+		const older: Record<string, unknown> = { ...snapshot, version: 6, issued_at_unix: T0 + 10 };
+		delete older.signature;
+		older.signature = { signer_id: older.signer_id, algorithm: "ed25519", signature_b64: cryptoSign(null, Buffer.from(`identity-fabric/snapshot/v2\n${canonicalJson(older)}`, "utf8"), op.privateKey).toString("base64"), certified_by_root: fp(rootPub) };
+		const bodies = [snapshot, older];
+		let call = 0;
+		const fakeFetch = (async () => {
+			const snap = bodies[Math.min(call++, bodies.length - 1)];
+			return { ok: true, status: 200, text: async () => JSON.stringify(snap && call % 2 === 1 ? registry : snap), json: async () => (call % 2 === 1 ? registry : snap) } as unknown as Response;
+		}) as unknown as typeof fetch;
+		// Simpler deterministic sequence via text(): registry, snapshot7, registry, snapshot6.
+		const seq = [registry, snapshot, registry, older];
+		let i = 0;
+		const seqFetch = (async () => { const body = seq[Math.min(i++, seq.length - 1)]; return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body } as unknown as Response; }) as unknown as typeof fetch;
+		void fakeFetch;
+		const cache = new FabricViewCache({ modes: { omp: "dual" }, rootFingerprint: fp(rootPub), url: "http://127.0.0.1:7460", operatorOps: [] }, seqFetch);
+		expect(await cache.refresh(T0 + 60)).toBe(true);
+		expect(cache.current()?.snapshotVersion).toBe(7);
+		expect(await cache.refresh(T0 + 60)).toBe(false);
+		expect(cache.current()?.snapshotVersion).toBe(7);
 	});
 });
 
@@ -305,6 +337,34 @@ describe("mode resolution (resolveFabricAuth)", () => {
 		expect(r.refuse).toBeUndefined();
 		expect(r.surface).toBe(surface);
 		expect(r.audit?.reason).toBe("snapshot-unavailable");
+	});
+	test("enforce + no credential refuses regardless of legacy surface", () => {
+		const r = resolveFabricAuth({ config: cfg({ omp: "enforce" }), authorization: null, legacySurface: null, legacyIsOperator: false, view: ompView, nowUnix: now });
+		expect(r.refuse).toBeDefined();
+	});
+	test("dual fabric credential for a different surface than the legacy token refuses", () => {
+		const r = resolveFabricAuth({ config: cfg({ omp: "dual", corpus: "dual" }), authorization: ompAuth, legacySurface: "corpus", legacyIsOperator: false, view: ompView, nowUnix: now });
+		expect(r.refuse).toBeDefined();
+		expect(r.attribution).toBeUndefined();
+	});
+	test("enforce + legacy-token-only with null legacy surface refuses", () => {
+		const r = resolveFabricAuth({ config: cfg({ omp: "enforce" }), authorization: "Bearer legacy-opaque-token", legacySurface: null, legacyIsOperator: false, view: ompView, nowUnix: now });
+		expect(r.refuse).toBeDefined();
+	});
+	test("parseFabricConfig refuses engaged mode without fingerprint and credentialed URL", () => {
+		expect(() => parseFabricConfig({ SUBSTRATE_FABRIC_MODE_OMP: "enforce" })).toThrow();
+		expect(() => parseFabricConfig({ SUBSTRATE_FABRIC_URL: "http://user:pass@127.0.0.1:7460" })).toThrow();
+		expect(() => parseFabricConfig({ SUBSTRATE_FABRIC_URL: "http://127.0.0.1:7460/x?y=1" })).toThrow();
+	});
+	test("empty-ops token refuses missing-facts", () => {
+		const seed = Buffer.from("fabric-test-op-key-seed-v1......", "utf8");
+		const priv = bg.PrivateKey.fromBytes(new Uint8Array(seed), bg.SignatureAlgorithm.Ed25519);
+		const b = new bg.BiscuitBuilder();
+		b.addCode(`principal("${ompPrincipal}"); surface("omp"); exp(1767226500); check if time($t), $t < 2026-01-01T00:15:00Z;`);
+		const tok = b.build(priv).toBase64();
+		const r = verifyFabricCredential(tok, ompView, { surface: "omp", nowUnix: now, maxSnapshotAgeS: 300 });
+		expect(r.kind).toBe("refused");
+		if (r.kind === "refused") expect(r.reason).toBe("missing-facts");
 	});
 	test("a legacy (non-biscuit) token is not a fabric refusal", () => {
 		const r = resolveFabricAuth({ config: cfg({ corpus: "dual" }), authorization: "Bearer legacy-token-value-1234", legacySurface: surface, legacyIsOperator: false, view, nowUnix: now });

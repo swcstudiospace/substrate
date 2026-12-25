@@ -63,6 +63,10 @@ export function anyFabricModeOn(config: FabricConfig): boolean {
 // ---------------------------------------------------------------------------
 
 export function canonicalJson(value: unknown): string {
+	if (typeof value === "number" && !Number.isFinite(value)) throw new TypeError("canonicalJson: non-finite number");
+	if (value !== null && typeof value !== "object" && typeof value !== "string" && typeof value !== "boolean") {
+		throw new TypeError(`canonicalJson: non-JSON value ${typeof value}`);
+	}
 	if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
 	if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(",")}]`;
 	const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -130,13 +134,15 @@ export function verifyCertification(
 	payload: Record<string, unknown>,
 	signatureB64: string,
 ): boolean {
-	if (payload.domain !== CERT_DOMAIN) return false;
+	if (payload.v !== 1 || payload.domain !== CERT_DOMAIN) return false;
+	if (typeof payload.not_before !== "string" || typeof payload.expires_at !== "string") return false;
+	if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(payload.not_before) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(payload.expires_at)) return false;
 	const opPub = typeof payload.op_pubkey === "string" ? b64(payload.op_pubkey) : Buffer.alloc(0);
 	if (opPub.length !== 32) return false;
 	if (payload.op_fingerprint !== sha256Hex(opPub)) return false;
 	if (payload.root_fingerprint !== sha256Hex(rootPublicKey)) return false;
 	const purposes = payload.purposes;
-	if (!Array.isArray(purposes) || purposes.join(",") !== "snapshot-signing,biscuit-root") return false;
+	if (!Array.isArray(purposes) || purposes.length !== 2 || purposes.some((p) => typeof p !== "string") || purposes[0] !== "snapshot-signing" || purposes[1] !== "biscuit-root") return false;
 	const sig = b64(signatureB64);
 	if (sig.length !== 64) return false;
 	return ed25519Verify(rootPublicKey, Buffer.from(canonicalJson(payload), "utf8"), sig);
@@ -197,35 +203,51 @@ export function buildFabricView(
 	if (!ed25519Verify(opPub, signedBytes, b64(sig.signature_b64))) {
 		throw new FabricViewError("snapshot-signature-invalid");
 	}
+	// F-5: the unsigned registry read must be bound to the signed
+	// snapshot — by an embedded signed `registry` or a signed
+	// `registry_sha256`/`registry_hash` of its canonical JSON.
+	const regHash = typeof snap.registry_sha256 === "string" ? snap.registry_sha256 : typeof snap.registry_hash === "string" ? snap.registry_hash : null;
+	if (snap.registry !== undefined) {
+		if (canonicalJson(snap.registry) !== canonicalJson(registry)) throw new FabricViewError("registry-unbound");
+	} else if (regHash !== null) {
+		if (sha256Hex(Buffer.from(canonicalJson(registry), "utf8")) !== regHash.toLowerCase()) throw new FabricViewError("registry-unbound");
+	} else {
+		throw new FabricViewError("registry-unbound");
+	}
+	if (!Number.isSafeInteger(snap.issued_at_unix) || (snap.issued_at_unix as number) <= 0 || !Number.isSafeInteger(snap.version) || (snap.version as number) < 0) {
+		throw new FabricViewError("snapshot-metadata-invalid");
+	}
+	if (!Array.isArray(snap.suspended_principals) || !Array.isArray(snap.revoked_credential_ids)) throw new FabricViewError("snapshot-lists-invalid");
 	const principals = new Map<string, FabricPrincipalView>();
 	const reg = asRecord(registry);
-	const rows: unknown[] = Array.isArray(reg?.principals) ? reg.principals : [];
-	for (const item of rows) {
+	if (reg === null || !Array.isArray(reg.principals)) throw new FabricViewError("registry-malformed");
+	for (const item of reg.principals) {
 		const row = asRecord(item);
-		if (row === null || typeof row.principal_id !== "string") continue;
-		const ceiling = asRecord(row.scope_ceiling);
+		const ceiling = row ? asRecord(row.scope_ceiling) : null;
+		if (row === null || typeof row.principal_id !== "string" || row.principal_id === "" || typeof row.status !== "string" || row.status === "" || ceiling === null || !Array.isArray(ceiling.surfaces) || !Array.isArray(ceiling.operations) || ceiling.surfaces.some((s) => typeof s !== "string") || ceiling.operations.some((s) => typeof s !== "string")) {
+			throw new FabricViewError("registry-malformed");
+		}
+		if (principals.has(row.principal_id)) throw new FabricViewError("registry-duplicate-principal");
 		principals.set(row.principal_id, {
-			status: String(row.status ?? ""),
+			status: row.status,
 			scopeCeiling: {
-				surfaces: Array.isArray(ceiling?.surfaces) ? ceiling.surfaces.map(String) : [],
-				operations: Array.isArray(ceiling?.operations) ? ceiling.operations.map(String) : [],
-				limits: asRecord(ceiling?.limits) ?? {},
+				surfaces: ceiling.surfaces as string[],
+				operations: ceiling.operations as string[],
+				limits: asRecord(ceiling.limits) ?? {},
 			},
 		});
 	}
-	// The snapshot's suspension list wins over the registry read: it
-	// is the signed, fresher statement.
-	for (const id of Array.isArray(snap.suspended_principals) ? snap.suspended_principals : []) {
-		const existing = principals.get(String(id));
+	for (const id of snap.suspended_principals) {
+		if (typeof id !== "string") throw new FabricViewError("snapshot-lists-invalid");
+		const existing = principals.get(id);
 		if (existing) existing.status = "suspended";
 	}
+	for (const id of snap.revoked_credential_ids) if (typeof id !== "string") throw new FabricViewError("snapshot-lists-invalid");
 	return {
 		principals,
-		revokedCredentialIds: new Set(
-			(Array.isArray(snap.revoked_credential_ids) ? snap.revoked_credential_ids : []).map(String),
-		),
-		snapshotIssuedAtUnix: Number(snap.issued_at_unix ?? 0),
-		snapshotVersion: Number(snap.version ?? 0),
+		revokedCredentialIds: new Set(snap.revoked_credential_ids as string[]),
+		snapshotIssuedAtUnix: snap.issued_at_unix as number,
+		snapshotVersion: snap.version as number,
 		operationalPublicKey: opPub,
 	};
 }
@@ -280,8 +302,14 @@ export async function loadBiscuitModule(): Promise<BiscuitModule> {
 		const mod = new WebAssembly.Module(bytes as unknown as ArrayBuffer);
 		const imports: Record<string, unknown> = {};
 		for (const imp of WebAssembly.Module.imports(mod)) {
+			const bare = imp.module.replace(/^\.\//, "");
+			if (imp.module.includes("\\") || imp.module.includes(":") || bare.includes("/") || bare === ".." || bare.startsWith(".") && bare !== "." || !/^[A-Za-z0-9_-]+(\.js)?$/.test(bare)) {
+				throw new Error(`biscuit wasm import not whitelisted: ${imp.module}`);
+			}
+			const target = resolve(moduleDir, bare);
+			if (target !== moduleDir && !target.startsWith(`${moduleDir}/`)) throw new Error(`biscuit wasm import escapes module dir: ${imp.module}`);
 			if (!(imp.module in imports)) {
-				imports[imp.module] = await import(pathToFileURL(resolve(moduleDir, imp.module)).href);
+				imports[imp.module] = await import(pathToFileURL(target).href);
 			}
 		}
 		const instance = new WebAssembly.Instance(mod, imports as never);
@@ -357,7 +385,7 @@ export function verifyFabricCredential(
 		return refused("token-signature-invalid");
 	}
 	const revocationIds: string[] = token.getRevocationIdentifiers().map(String);
-	const credentialId = revocationIds[0] ?? null;
+	const credentialId = revocationIds.length > 0 ? revocationIds.join(",") : null;
 	if (credentialId === null) return refused("missing-facts");
 	let auth: BiscuitAuthorizerLike;
 	try {
@@ -379,7 +407,7 @@ export function verifyFabricCredential(
 	const surfaces = query("surface").map(String);
 	const operations = query("op").map(String);
 	const expTerms = query("exp");
-	if (principals.length !== 1 || surfaces.length !== 1 || expTerms.length !== 1) {
+	if (principals.length !== 1 || surfaces.length !== 1 || expTerms.length !== 1 || operations.length === 0) {
 		return refused("missing-facts", { credentialId });
 	}
 	const principalId = principals[0];
@@ -387,7 +415,9 @@ export function verifyFabricCredential(
 	if (principalId === undefined || surface === undefined) {
 		return refused("missing-facts", { credentialId });
 	}
-	const expiresAtUnix = Number(expTerms[0]);
+	const expRaw = expTerms[0];
+	const expiresAtUnix = typeof expRaw === "number" ? expRaw : typeof expRaw === "string" && /^-?\d+$/.test(expRaw) ? Number(expRaw) : Number.NaN;
+	if (!Number.isSafeInteger(expiresAtUnix)) return refused("missing-facts", { principalId, surface, credentialId });
 	if (req.nowUnix >= expiresAtUnix) return refused("expired", { principalId, surface, credentialId });
 	try {
 		auth.authorize();
@@ -408,7 +438,6 @@ export function verifyFabricCredential(
 	if (req.operation !== undefined && !operations.includes(req.operation)) {
 		return refused("operation-not-granted", { principalId, surface, credentialId });
 	}
-	if (operations.length === 0) return refused("missing-facts", { principalId, surface, credentialId });
 	const ceiling = principal.scopeCeiling;
 	if (!ceiling.surfaces.includes(surface) || !operations.every((op) => ceiling.operations.includes(op))) {
 		return refused("scope-widens-ceiling", { principalId, surface, credentialId });
@@ -436,23 +465,37 @@ export function verifyFabricCredential(
 export class FabricViewCache {
 	private view: FabricView | null = null;
 	private timer: ReturnType<typeof setInterval> | null = null;
+	private inFlight: Promise<boolean> | null = null;
 	lastError: string | null = null;
 
 	constructor(
 		private readonly config: FabricConfig,
 		private readonly fetchImpl: typeof fetch = fetch,
 	) {}
-
-	async refresh(nowUnix: number = Math.floor(Date.now() / 1000)): Promise<boolean> {
+	private get baseUrl(): string { return this.config.url.replace(/\/+$/, ""); }
+	private async fetchJson(url: string): Promise<unknown> {
+		const signal = (AbortSignal as { timeout?: (ms: number) => AbortSignal }).timeout?.(5_000);
+		const res = await this.fetchImpl(url, signal ? { signal } : undefined);
+		if (!res.ok) throw new Error(`fabricd http ${res.status}`);
+		if (typeof res.text === "function") { const t = await res.text(); if (t.length > 1_000_000) throw new Error("fabricd body too large"); return JSON.parse(t); }
+		return res.json();
+	}
+	refresh(nowUnix: number = Math.floor(Date.now() / 1000)): Promise<boolean> {
+		if (this.inFlight) return this.inFlight;
+		this.inFlight = this.doRefresh(nowUnix).finally(() => { this.inFlight = null; });
+		return this.inFlight;
+	}
+	private async doRefresh(nowUnix: number): Promise<boolean> {
 		if (!this.config.rootFingerprint) return false;
 		try {
-			const [registryRes, snapshotRes] = await Promise.all([
-				this.fetchImpl(`${this.config.url}/v1/registry`),
-				this.fetchImpl(`${this.config.url}/v1/revocation-snapshot`),
+			const [registry, snapshot] = await Promise.all([
+				this.fetchJson(`${this.baseUrl}/v1/registry`),
+				this.fetchJson(`${this.baseUrl}/v1/revocation-snapshot`),
 			]);
-			if (!registryRes.ok || !snapshotRes.ok) throw new Error(`fabricd http ${registryRes.status}/${snapshotRes.status}`);
-			const [registry, snapshot] = await Promise.all([registryRes.json(), snapshotRes.json()]);
-			this.view = buildFabricView(snapshot, registry, this.config.rootFingerprint, nowUnix);
+			const next = buildFabricView(snapshot, registry, this.config.rootFingerprint, nowUnix);
+			const cur = this.view;
+			if (cur && (next.snapshotVersion < cur.snapshotVersion || (next.snapshotVersion === cur.snapshotVersion && next.snapshotIssuedAtUnix < cur.snapshotIssuedAtUnix))) return false;
+			this.view = next;
 			this.lastError = null;
 			return true;
 		} catch (cause) {
@@ -477,12 +520,19 @@ export class FabricViewCache {
 	}
 }
 
-let sharedCache: FabricViewCache | null = null;
-
+const sharedCaches = new Map<string, FabricViewCache>();
+function cacheKey(config: FabricConfig): string { return JSON.stringify([config.url.replace(/\/+$/, ""), config.rootFingerprint]); }
 export function fabricViewCache(config: FabricConfig): FabricViewCache | null {
 	if (!anyFabricModeOn(config) || !config.rootFingerprint) return null;
-	if (!sharedCache) sharedCache = new FabricViewCache(config);
-	return sharedCache;
+	const k = cacheKey(config);
+	let c = sharedCaches.get(k);
+	if (!c) { c = new FabricViewCache(config); sharedCaches.set(k, c); }
+	return c;
+}
+/** Existing (started) cache only; never lazily creates an unstarted one (F-17). */
+export function startedFabricViewCache(config: FabricConfig): FabricViewCache | null {
+	if (!anyFabricModeOn(config) || !config.rootFingerprint) return null;
+	return sharedCaches.get(cacheKey(config)) ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -532,10 +582,14 @@ export function resolveFabricAuth(args: {
 	const legacy: FabricResolution = { surface: legacySurface, isOperator: legacyIsOperator };
 	if (!anyFabricModeOn(config)) return legacy;
 	const token = bearerToken(args.authorization);
+	const engagedMode: FabricMode = legacySurface !== null ? fabricModeFor(config, legacySurface)
+		: Object.values(config.modes).includes("enforce") ? "enforce"
+		: Object.values(config.modes).includes("dual") ? "dual"
+		: Object.values(config.modes).includes("shadow") ? "shadow" : "off";
 	if (token === null) {
-		// No credential at all: only enforce on the legacy surface has
-		// anything to say, and the ordinary door already refuses
-		// untokened callers on a tokened deployment.
+		if (engagedMode === "enforce") {
+			return { ...legacy, refuse: { reason: "fabric credential required (enforce)" }, audit: { decision: "denied", reason: "fabric-credential-required", principalId: null, credentialId: null, surface: legacySurface, mode: "enforce" } };
+		}
 		return legacy;
 	}
 	const legacyMode = fabricModeFor(config, legacySurface);
@@ -543,39 +597,30 @@ export function resolveFabricAuth(args: {
 	// The fabric attempt. Without a view nothing can be verified —
 	// not even classification (the operational key lives in the view).
 	if (args.view === null) {
-		if (legacyMode === "enforce") {
-			return {
-				...legacy,
-				refuse: { reason: "fabric view unavailable (fail closed in enforce)" },
-				audit: { decision: "denied", reason: "snapshot-unavailable", principalId: null, credentialId: null, surface: legacySurface, mode: legacyMode },
-			};
+		const m = legacySurface !== null ? legacyMode : engagedMode;
+		if (m === "enforce") {
+			return { ...legacy, refuse: { reason: "fabric view unavailable (fail closed in enforce)" }, audit: { decision: "denied", reason: "snapshot-unavailable", principalId: null, credentialId: null, surface: legacySurface, mode: m } };
 		}
-		if (legacyMode === "shadow" || legacyMode === "dual") {
-			return {
-				...legacy,
-				audit: { decision: "denied", reason: "snapshot-unavailable", principalId: null, credentialId: null, surface: legacySurface, mode: legacyMode },
-			};
+		if (m === "shadow" || m === "dual") {
+			return { ...legacy, audit: { decision: "denied", reason: "snapshot-unavailable", principalId: null, credentialId: null, surface: legacySurface, mode: m } };
 		}
-		// Some other surface may be in shadow/dual/enforce, but this
-		// request's legacy surface is off: nothing to audit against.
 		return legacy;
 	}
 
 	let result: FabricVerifyResult;
 	try {
 		result = verifyFabricCredential(token, args.view, {
-			surface: null,
+			surface: legacySurface,
 			nowUnix: args.nowUnix,
 			maxSnapshotAgeS: 300,
 		});
 	} catch {
-		// Verifier unavailable (WASM not loaded): treat as no view.
-		if (legacyMode === "enforce") {
-			return {
-				...legacy,
-				refuse: { reason: "fabric verifier unavailable (fail closed in enforce)" },
-				audit: { decision: "denied", reason: "snapshot-unavailable", principalId: null, credentialId: null, surface: legacySurface, mode: legacyMode },
-			};
+		const m = legacySurface !== null ? legacyMode : engagedMode;
+		if (m === "enforce") {
+			return { ...legacy, refuse: { reason: "fabric verifier unavailable (fail closed in enforce)" }, audit: { decision: "denied", reason: "snapshot-unavailable", principalId: null, credentialId: null, surface: legacySurface, mode: m } };
+		}
+		if (m === "shadow" || m === "dual") {
+			return { ...legacy, audit: { decision: "denied", reason: "snapshot-unavailable", principalId: null, credentialId: null, surface: legacySurface, mode: m } };
 		}
 		return legacy;
 	}
@@ -625,7 +670,7 @@ export function resolveFabricAuth(args: {
 	// fabric branch has nothing to say about them — except on an
 	// enforce surface, where only a fabric accept admits.
 	if (result.reason === "token-signature-invalid") {
-		if (legacyMode === "enforce") {
+		if (legacyMode === "enforce" || (legacySurface === null && engagedMode === "enforce")) {
 			return {
 				...legacy,
 				refuse: { reason: "surface is fabric-enforced; presented credential is not a fabric credential" },
@@ -650,10 +695,16 @@ export function resolveFabricAuth(args: {
 		surface: tokenSurface ?? legacySurface,
 		mode: tokenMode !== "off" ? tokenMode : legacyMode,
 	};
-	if (tokenMode === "enforce" || legacyMode === "enforce") {
-		return { ...legacy, refuse: { reason: `fabric credential refused: ${result.reason}` }, audit };
+	const effectiveMode = tokenMode !== "off" ? tokenMode : legacyMode !== "off" ? legacyMode : engagedMode;
+	if (effectiveMode === "enforce" || effectiveMode === "dual") {
+		// A presented fabric-class credential that refuses must not
+		// silently fall back to legacy in dual/enforce (F-3). Legacy
+		// tokens never reach here (token-signature-invalid above).
+		if (tokenSurface !== null || legacySurface !== null || effectiveMode === "enforce") {
+			return { ...legacy, refuse: { reason: `fabric credential refused: ${result.reason}` }, audit: { ...audit, mode: effectiveMode } };
+		}
 	}
-	if (tokenMode === "shadow" || tokenMode === "dual" || legacyMode === "shadow" || legacyMode === "dual") {
+	if (tokenMode === "shadow" || tokenMode === "dual" || legacyMode === "shadow" || legacyMode === "dual" || engagedMode === "shadow") {
 		return { ...legacy, audit };
 	}
 	return legacy;
