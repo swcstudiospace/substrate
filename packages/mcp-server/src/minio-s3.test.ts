@@ -147,6 +147,16 @@ describe("MinioS3Client over a fake fetch", () => {
 		expect(await found.headBucket("wave-evidence")).toBe(true);
 	});
 
+	test("bucket config uploads carry a Content-MD5 header", async () => {
+		const seen: { url?: string; headers?: Record<string, string> } = {};
+		const client = new MinioS3Client(SETTINGS, capturingFetch(fakeResponse(200, "", {}), seen));
+		await client.putBucketLifecycle("build-artefacts", buildArtefactLifecycleXml(30, 7));
+		expect(seen.headers?.["content-md5"]).toBeDefined();
+		expect(seen.headers?.["content-md5"]?.length).toBeGreaterThan(0);
+		await client.putBucketVersioning("wave-evidence");
+		expect(seen.headers?.["content-md5"]).toBeDefined();
+	});
+
 	test("versioning status parses from the subresource response", async () => {
 		const seen: { url?: string; headers?: Record<string, string> } = {};
 		const client = new MinioS3Client(
