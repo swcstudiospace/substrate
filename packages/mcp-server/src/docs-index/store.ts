@@ -3,7 +3,10 @@
  *
  * A search runs two rankings over the chunks of the named datasets, lexical (Postgres full text) and semantic (pgvector cosine
  * distance), and fuses them by reciprocal rank, so neither score scale has to be calibrated against the other. With no query
- * vector (the embedding service is down) the lexical ranking serves alone.
+ * vector (the embedding service is down) the lexical ranking serves alone. The lexical ranking does not wait for the vector.
+ *
+ * The lexical ranking is strict first: chunks holding all of the question's terms, and only when those do not fill the limit,
+ * chunks holding any of them behind.
  *
  * A page is replaced whole, in one transaction: a reader sees the old chunks or the new ones, never a mix, and no superseded
  * copy is left behind to be retrieved. The Postgres adapter works over migration step 70; the in-memory adapter serves tests
@@ -17,6 +20,8 @@ export const DOC_INDEX_DIMENSIONS = 384;
 export const RANK_DEPTH = 60;
 /** The reciprocal-rank constant. */
 export const RRF_K = 60;
+/** How long the any-term ranking may run before the search keeps the all-terms matches alone: a common word matches much of the index. */
+export const ANY_TERM_TIMEOUT_MS = 1200;
 /** The best a chunk can sum to (first in both rankings): scores are reported as a share of it, 0..1. */
 const RRF_BEST = 2 / (RRF_K + 1);
 
@@ -49,12 +54,19 @@ export interface DocIndexHeader {
 	model: string;
 }
 
+export interface DocIndexQueryVector {
+	vector: Float32Array;
+	/** The model of `vector`. */
+	model: string;
+}
+
 export interface DocIndexQuery {
 	question: string;
-	/** Null serves the lexical ranking alone. */
-	vector: Float32Array | null;
-	/** The model of `vector`. */
-	model: string | null;
+	/**
+	 * The question's vector, which may still be on its way: the store starts the lexical ranking without waiting for it. Null
+	 * serves the lexical ranking alone. A promise given here must not reject.
+	 */
+	embedding: DocIndexQueryVector | null | Promise<DocIndexQueryVector | null>;
 	datasets: readonly string[];
 	limit: number;
 }
@@ -155,6 +167,7 @@ export function memoryDocIndexStore(): DocIndexStore {
 			documents.set(keyOf(document.dataset, document.sourceUrl), document);
 		},
 		async search(query) {
+			const embedding = await query.embedding;
 			const wanted = new Set(query.datasets);
 			const asked = words(query.question);
 			const lexical: { hit: Unscored; rank: number }[] = [];
@@ -176,11 +189,13 @@ export function memoryDocIndexStore(): DocIndexStore {
 					let shared = 0;
 					for (const word of asked) if (held.has(word)) shared += 1;
 					if (shared > 0) lexical.push({ hit, rank: shared });
-					if (query.vector !== null && document.model === query.model) semantic.push({ hit, rank: cosine(query.vector, chunk.embedding) });
+					if (embedding !== null && document.model === embedding.model) semantic.push({ hit, rank: cosine(embedding.vector, chunk.embedding) });
 				});
 			}
 			const top = (list: { hit: Unscored; rank: number }[]): Unscored[] => list.sort((left, right) => right.rank - left.rank).slice(0, RANK_DEPTH).map((entry) => entry.hit);
-			return fuseRanks([top(lexical), top(semantic)], query.limit);
+			// A chunk's rank is the number of terms it holds, so the all-terms matches already sort first.
+			const strict = lexical.filter((entry) => entry.rank === asked.size);
+			return fuseRanks([top(strict.length < query.limit ? lexical : strict), top(semantic)], query.limit);
 		},
 		async stats() {
 			let chunks = 0;
@@ -234,6 +249,11 @@ export function hasIterativeScan(version: string): boolean {
 	return major > 0 || minor >= 8;
 }
 
+/** Postgres `query_canceled`, what an expired `statement_timeout` raises. */
+function isStatementTimeout(cause: unknown): boolean {
+	return cause instanceof Error && "errno" in cause && cause.errno === "57014";
+}
+
 /** The Postgres adapter over `doc_index_documents` and `doc_index_chunks` (migration step 70). */
 export function bunDocIndexStore(sql: SQL): DocIndexStore {
 	let iterative: boolean | undefined;
@@ -243,6 +263,58 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 			iterative = hasIterativeScan(rows[0]?.extversion ?? "0");
 		}
 		return iterative;
+	};
+	/** The chunks matching the question's terms joined by `operator`: all of them (`&`) or any of them (`|`). */
+	const matching = async (db: SQL, query: DocIndexQuery, operator: "&" | "|"): Promise<HitRow[]> =>
+		(await db`
+			with asked as (select nullif(replace(plainto_tsquery('english', ${query.question})::text, '&', ${operator}), '')::tsquery as q)
+			select c.dataset, c.document_id, c.ordinal, c.title, d.source_url, c.heading_path, d.commit_sha, c.content
+			from doc_index_chunks c
+			join doc_index_documents d on d.document_id = c.document_id
+			cross join asked
+			where c.dataset in ${db([...query.datasets])} and c.tsv @@ asked.q
+			order by ts_rank_cd(c.tsv, asked.q, 32) desc, d.source_url, c.ordinal
+			limit ${RANK_DEPTH}`) as HitRow[];
+	const lexicalRanking = async (query: DocIndexQuery): Promise<Unscored[]> => {
+		const strict = (await matching(sql, query, "&")).map(hitOf);
+		if (strict.length >= query.limit) return strict;
+		let loose: HitRow[];
+		try {
+			loose = (await sql.begin(async (tx: SQL) => {
+				await tx`select set_config('statement_timeout', ${String(ANY_TERM_TIMEOUT_MS)}, true)`;
+				return await matching(tx, query, "|");
+			})) as HitRow[];
+		} catch (cause) {
+			if (!isStatementTimeout(cause)) throw cause;
+			return strict;
+		}
+		const held = new Set(strict.map((hit) => `${hit.documentId}#${hit.ordinal}`));
+		return [...strict, ...loose.map(hitOf).filter((hit) => !held.has(`${hit.documentId}#${hit.ordinal}`))].slice(0, RANK_DEPTH);
+	};
+	const semanticRanking = async (query: DocIndexQuery): Promise<Unscored[]> => {
+		const embedding = await query.embedding;
+		if (embedding === null) return [];
+		const literal = vectorLiteral(embedding.vector);
+		const datasets = [...query.datasets];
+		const keepScanning = await iterativeScan();
+		const rows = (await sql.begin(async (tx: SQL) => {
+			// The dataset filter is applied after the HNSW scan. A wider candidate list, and from pgvector 0.8 a scan that
+			// goes on until the limit is filled, keep a small dataset from coming back short.
+			if (keepScanning) await tx`set local hnsw.iterative_scan = relaxed_order`;
+			await tx`set local hnsw.ef_search = 400`;
+			return await tx`
+				with nearest as materialized (
+					select c.dataset, c.document_id, c.ordinal, c.title, d.source_url, c.heading_path, d.commit_sha, c.content,
+						c.embedding <=> ${literal}::vector as distance
+					from doc_index_chunks c
+					join doc_index_documents d on d.document_id = c.document_id
+					where c.dataset in ${tx(datasets)} and d.model = ${embedding.model}
+					order by c.embedding <=> ${literal}::vector
+					limit ${RANK_DEPTH}
+				)
+				select * from nearest order by distance, source_url, ordinal`;
+		})) as HitRow[];
+		return rows.map(hitOf);
 	};
 	return {
 		async header(dataset, sourceUrl) {
@@ -271,43 +343,8 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 
 		async search(query) {
 			if (query.datasets.length === 0) return [];
-			const datasets = [...query.datasets];
-			const depth = RANK_DEPTH;
-			// Any of the question's words may match (`|`): a whole sentence rarely has every word in one chunk, and the rank
-			// still puts the chunks that hold most of them first.
-			const lexical = (await sql`
-				with asked as (select nullif(replace(plainto_tsquery('english', ${query.question})::text, '&', '|'), '')::tsquery as q)
-				select c.dataset, c.document_id, c.ordinal, c.title, d.source_url, c.heading_path, d.commit_sha, c.content
-				from doc_index_chunks c
-				join doc_index_documents d on d.document_id = c.document_id
-				cross join asked
-				where c.dataset in ${sql(datasets)} and c.tsv @@ asked.q
-				order by ts_rank_cd(c.tsv, asked.q, 32) desc, d.source_url, c.ordinal
-				limit ${depth}`) as HitRow[];
-			let semantic: HitRow[] = [];
-			if (query.vector !== null && query.model !== null) {
-				const literal = vectorLiteral(query.vector);
-				const model = query.model;
-				const keepScanning = await iterativeScan();
-				semantic = (await sql.begin(async (tx: SQL) => {
-					// The dataset filter is applied after the HNSW scan. A wider candidate list, and from pgvector 0.8 a scan that
-					// goes on until the limit is filled, keep a small dataset from coming back short.
-					if (keepScanning) await tx`set local hnsw.iterative_scan = relaxed_order`;
-					await tx`set local hnsw.ef_search = 400`;
-					return await tx`
-						with nearest as materialized (
-							select c.dataset, c.document_id, c.ordinal, c.title, d.source_url, c.heading_path, d.commit_sha, c.content,
-								c.embedding <=> ${literal}::vector as distance
-							from doc_index_chunks c
-							join doc_index_documents d on d.document_id = c.document_id
-							where c.dataset in ${tx(datasets)} and d.model = ${model}
-							order by c.embedding <=> ${literal}::vector
-							limit ${depth}
-						)
-						select * from nearest order by distance, source_url, ordinal`;
-				})) as HitRow[];
-			}
-			return fuseRanks([lexical.map(hitOf), semantic.map(hitOf)], query.limit);
+			const [lexical, semantic] = await Promise.all([lexicalRanking(query), semanticRanking(query)]);
+			return fuseRanks([lexical, semantic], query.limit);
 		},
 
 		async stats() {
