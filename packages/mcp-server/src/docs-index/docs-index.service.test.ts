@@ -61,7 +61,7 @@ function server(docIndex: DocIndexStore, planningHashes: PlanningHashStore) {
 describe("the index backend", () => {
 	test("is selected by name, and its migration runs only then", () => {
 		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "INDEX" })).toEqual({ backend: "index", rejected: null });
-		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "ragflow" })).toEqual({ backend: "lightrag", rejected: "ragflow" });
+		expect(resolveDocsBackend({ SUBSTRATE_DOCS_BACKEND: "ragflow" })).toEqual({ backend: "index", rejected: "ragflow" });
 		expect(applicableMigrationSteps({}).some((step) => step.name === "doc_index")).toBe(false);
 		expect(applicableMigrationSteps({ "doc-index": true }).some((step) => step.name === "doc_index")).toBe(true);
 	});
