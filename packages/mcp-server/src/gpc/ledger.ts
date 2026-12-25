@@ -1,9 +1,11 @@
 /**
  * The continuum ledger in Databend (ADR 0028: a required record, not a derived copy). One row per kernel edge, appended
  * once: a row's id is its transition's key and step. The deployed Databend (v1.2.881) has no UNIQUE KEY table
- * option — its parser rejects the clause — so known-ness is enforced by the SELECT in `append` below: a replay
- * or a second publisher racing it adds nothing it cannot settle through that SELECT on a retry. Rows are never
- * updated or deleted, and the warehouse pruner does not know this table.
+ * option — its parser rejects the clause — so `append` dedups in one statement instead: its INSERT...SELECT
+ * anti-join stores no candidate whose id is already present, the same guarantee on every table shape. Tables
+ * an older build created with UNIQUE KEY (where a store accepted it) keep it — CREATE TABLE IF NOT EXISTS leaves
+ * them alone — and there a refused INSERT settles through the re-SELECT below instead. Rows are never updated
+ * or deleted, and the warehouse pruner does not know this table.
  */
 import type { DatabendClient } from "../planes/databend.ts";
 import { escapeDatabendString } from "../planes/databend.ts";
@@ -37,6 +39,17 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	const db = database !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(database) ? database : "substrate_warehouse";
 	const table = `${db}.${GPC_LEDGER_TABLE}`;
 	let ready = false;
+	// Appends run one at a time in this process, so the SELECT-then-INSERT window cannot race itself; the
+	// INSERT's anti-join below is what closes the same window against publishers in other processes.
+	let appendTail: Promise<void> = Promise.resolve();
+	const serialized = <T>(task: () => Promise<T>): Promise<T> => {
+		const outcome = appendTail.then(task, task);
+		appendTail = outcome.then(
+			() => undefined,
+			() => undefined,
+		);
+		return outcome;
+	};
 	const run = async (sql: string): Promise<GpcStoreAnswer<Array<Record<string, unknown>>>> => {
 		const answer = await client.query(sql);
 		return answer.ok ? { ok: true, value: answer.rows as Array<Record<string, unknown>> } : { ok: false, reason: answer.reason };
@@ -57,7 +70,8 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	};
 	return {
 		ensure,
-		async append(records) {
+		append: (records) =>
+			serialized(async () => {
 			if (records.length === 0) return { ok: true, value: [] };
 			const prepared = await ensure();
 			if (!prepared.ok) return prepared;
@@ -82,14 +96,41 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			if (fresh.length === 0) return { ok: true, value: [] };
 			const at = now().toISOString();
 			const tuples = fresh.map((r) => `(${[r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at, r.seq ?? 0].map(literal).join(", ")})`);
-			const written = await run(`INSERT INTO ${table} (${COLUMNS.join(", ")}) VALUES ${tuples.join(", ")}`);
-			if (written.ok) return { ok: true, value: fresh.map((record) => record.id) };
-			// A peer publisher won the race and this INSERT was refused: settled only if every fresh id is now
-			// stored under this record's own graph.
+			const projection = COLUMNS.map((column) => `CAST(candidate.${column} AS ${column === "recorded_at" ? "TIMESTAMP" : column === "node_seq" || column === "seq" ? "BIGINT" : "STRING"})`).join(", ");
+			// One statement: a candidate whose id is already stored — a replay, or a racing publisher between the
+			// SELECT above and this INSERT — is excluded by the anti-join itself, on a table with or without
+			// UNIQUE KEY, so the window above cannot write a second row for an id.
+			const written = await run(
+				`INSERT INTO ${table} (${COLUMNS.join(", ")}) SELECT ${projection} FROM (VALUES ${tuples.join(", ")}) AS candidate (${COLUMNS.join(", ")}) WHERE NOT EXISTS (SELECT 1 FROM ${table} AS existing WHERE existing.id = candidate.id)`,
+			);
+			if (!written.ok) {
+				// A peer publisher won the race and this INSERT was refused (a UNIQUE KEY table): settled only if every fresh id is now
+				// stored under this record's own graph.
+				const raced = await selectKnown();
+				if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: true, value: [] };
+				return written;
+			}
+			// Verify what landed: a successful INSERT no longer proves each fresh id is stored once, so a duplicate
+			// or a cross-graph collision that raced the anti-join answers as a failure here (a retry then settles
+			// through the SELECT above) instead of being claimed as newly appended.
 			const raced = await selectKnown();
-			if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: true, value: [] };
-			return written;
-		},
+			if (!raced.ok) return { ok: true, value: fresh.map((record) => record.id) };
+			const storedCount = new Map<string, number>();
+			const storedGraph = new Map<string, string>();
+			for (const row of raced.value) {
+				const id = String(row["id"]);
+				storedCount.set(id, (storedCount.get(id) ?? 0) + 1);
+				storedGraph.set(id, String(row["graph_id"]));
+			}
+			for (const record of fresh) {
+				const owner = storedGraph.get(record.id);
+				if (owner !== undefined && owner !== record.graph_id) return { ok: false, reason: `ledger id ${record.id} is already stored under graph ${owner}` };
+			}
+			const duplicated = fresh.find((record) => (storedCount.get(record.id) ?? 0) > 1);
+			if (duplicated !== undefined) return { ok: false, reason: `ledger id ${duplicated.id} was stored more than once` };
+			if (fresh.some((record) => !storedCount.has(record.id))) return { ok: false, reason: "ledger insert did not store every fresh record" };
+			return { ok: true, value: fresh.map((record) => record.id) };
+			}),
 		async heads(graphId, options) {
 			if (options?.ensure !== false) {
 				const prepared = await ensure();
@@ -98,8 +139,9 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// Head by writer time, not the stored node_seq: an inserted transition renumbers the fold, so a shifted
 			// tail row keeps its old node_seq while inserted records carry fresh ones — (at, node_seq, id) then favours
 			// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
-			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
-			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(seq, at, source_key, id)) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
+			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(DISTINCT id) is
+			// the true sequence length even where a raced duplicate row survives in the store.
+			const rows = await run(`SELECT node_id, count(DISTINCT id) AS node_seq, arg_max(to_state, tuple(seq, at, source_key, id)) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			if (!rows.ok) return rows;
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},

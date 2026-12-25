@@ -14,7 +14,8 @@ export function fakeDatabend() {
 		if (sql.startsWith("INSERT INTO")) {
 			for (const match of sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)', '(?:[^']*)', (\d+)/g)) {
 				const [, id = "", graph_id = "", node_id = "", seq = "0", to_state = "", at = "", source_key = "", writer_seq = "0"] = match;
-				rows.set(id, { graph_id, node_id, node_seq: Number(seq), to_state, at, source_key, seq: Number(writer_seq) });
+				// The ledger's INSERT...SELECT anti-join excludes a candidate whose id is already stored.
+				if (!(sql.includes("NOT EXISTS") && rows.has(id))) rows.set(id, { graph_id, node_id, node_seq: Number(seq), to_state, at, source_key, seq: Number(writer_seq) });
 			}
 			return reply([], []);
 		}
