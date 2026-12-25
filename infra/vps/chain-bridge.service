@@ -12,9 +12,14 @@ ConditionPathExists=/opt/agent-substrate/current/packages/mcp-server/src/chain-b
 Type=simple
 # The bridge reads the substrate-anchor journal and the SOON RPC front on
 # loopback, and publishes to the JetStream plane at 127.0.0.1:4422. Its
-# plane credential is SUBSTRATE_NATS_URL, read in-process from
-# /etc/substrate/substrate.env via `sudo -n cat` (see
-# chain-bridge-publisher.ts); nothing secret lives in this unit or the repo.
+# plane credential is SUBSTRATE_NATS_URL. On this host it is delivered
+# through the EnvironmentFile below (/etc/substrate/chain-bridge.env, a
+# root-owned 0600 file holding only that one line, extracted by the
+# operator from /etc/substrate/substrate.env) because NoNewPrivileges=true
+# blocks the publisher sudo-cat fallback read of the substrate env file
+# (see chain-bridge-publisher.ts). Nothing secret lives in this unit
+# or the repo.
+EnvironmentFile=-/etc/substrate/chain-bridge.env
 WorkingDirectory=/opt/agent-substrate/current
 # Machine-specific: `command -v bun`. The binary on this host is under
 # /root/.local, which is why the unit still runs as root (no User=) and why
