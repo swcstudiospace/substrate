@@ -224,12 +224,18 @@ plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 | `down` | the breaker is open (or half-open with no succeeding observation since it tripped), or the last observation failed |
 | `up` | the last observation succeeded |
 
-The roster adds no probe or network call. The first five planes read the same
+The roster adds no probe or network call, and computing it mutates nothing: `health()` is read-only over roster state, so the answer depends on observations alone, never on how often health was polled. The first five planes read the same
 result as `planes` (the cache, never pinged, reads `up` once recorded traffic
-left a closed, failure-free breaker); the rest report what earlier traffic left behind, so a plane
+left a closed, failure-free breaker — that traffic is itself the succeeding observation, so it overrides an earlier stale `ok: false`); the rest report what earlier traffic left behind, so a plane
 nothing has called yet reads `unknown`, and a gated plane (`tei`, `anda`,
 `databend`) reads `down` after a breaker error until a new success is recorded
-on its client snapshot — an ever-set version or latency alone does not resurrect it. The server never opens the Iceberg
+on its client snapshot — a success counts when any field that plane's successes
+write moves (TEI: observed model or latency; Databend: version or latency;
+Anda: version, latency or a settled operation), against the signature frozen
+when the gate observer first saw that error, so an ever-set version or latency
+alone, or a breaker-only reset, does not resurrect it. An own-breaker plane in
+`half-open` reads `down`: a trial success closes its breaker, so a stale
+pre-trip `ok` never resurrects it. The server never opens the Iceberg
 catalog, so `iceberg` is only ever `off` or `unknown`. A row carries no URL, host
 or error text.
 

@@ -1262,9 +1262,10 @@ describe("append-mode enforcement", () => {
 		const { greptime } = ledger(false);
 		const { QdrantPlane } = await import("./planes/qdrant.ts");
 		let now = 1_000_000;
+		let failing = true;
 		const plane = new QdrantPlane({
 			mode: "shadow",
-			port: { probe: async () => { throw new Error("qdrant down"); }, close: async () => {} } as never,
+			port: { probe: async () => { if (failing) throw new Error("qdrant down"); }, close: async () => {} } as never,
 			breaker: { failureThreshold: 1, openMs: 1000 },
 			now: () => now,
 		});
@@ -1274,6 +1275,12 @@ describe("append-mode enforcement", () => {
 		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "qdrant");
 		expect(await row()).toEqual({ name: "qdrant", state: "down", breaker: "open" });
 		now += 1001;
+		expect(await row()).toEqual({ name: "qdrant", state: "down", breaker: "half-open" });
+		// A succeeding trial closes the breaker and reads up; forcing the breaker back to half-open afterwards leaves a stale pre-trip `lastCall: "ok"`, which must not resurrect the row.
+		failing = false;
+		await plane.probe();
+		expect(await row()).toEqual({ name: "qdrant", state: "up", breaker: "closed" });
+		(plane as unknown as { breaker: { openedAt: number | null } }).breaker.openedAt = now - 2000;
 		expect(await row()).toEqual({ name: "qdrant", state: "down", breaker: "half-open" });
 	});
 
@@ -1303,6 +1310,8 @@ describe("append-mode enforcement", () => {
 		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "tei");
 		expect(await row()).toMatchObject({ name: "tei", state: "up" });
 		breaker?.onFailure("tei unreachable");
+		// The gate observer freezes the baseline at this observation in production; drive that site directly here, since `health()` itself must stay read-only.
+		(substrate as unknown as { noteGatedError(name: "tei"): void }).noteGatedError("tei");
 		expect(await row()).toMatchObject({ name: "tei", state: "down" });
 		// Breaker-only reset leaves the ever-set snapshot untouched: still down, not resurrected to up.
 		breaker?.onSuccess();
