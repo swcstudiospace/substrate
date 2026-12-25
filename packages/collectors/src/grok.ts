@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isRecord } from "../../cli/src/guards.ts";
 import { decodeSessionCwd, mapGrokEvent, type GrokEvent } from "./grok-map.ts";
 import { COUNTERS_KEY, countOutcome, drainEventSpool, emptyCounters, postEvent, type EmitCounters } from "./emit.ts";
 import { branchFor, repoSlug } from "./git-context.ts";
@@ -173,6 +174,37 @@ export function grokEventKey(path: string, sessionId: string, offset: number, li
 	return `gk1:${createHash("sha256").update(JSON.stringify([path, sessionId, offset, line])).digest("hex")}`;
 }
 
+/** The types of the GrokEvent fields mapGrokEvent reads; a field of another type is treated as absent. */
+const GROK_FIELD_TYPES: Record<string, "string" | "number"> = {
+	ts: "string",
+	type: "string",
+	tool_name: "string",
+	outcome: "string",
+	duration_ms: "number",
+	tool_call_id: "string",
+	decision: "string",
+	wait_ms: "number",
+	session_id: "string",
+	turn_number: "number",
+	model_id: "string",
+	server_name: "string",
+	error_message: "string",
+};
+
+/** One events.jsonl line as an event, or null when it is not a JSON object. */
+function parseGrokEvent(line: string): GrokEvent | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line);
+	} catch {
+		return null;
+	}
+	if (!isRecord(parsed)) return null;
+	return Object.fromEntries(
+		Object.entries(parsed).filter(([key, value]) => !Object.hasOwn(GROK_FIELD_TYPES, key) || typeof value === GROK_FIELD_TYPES[key]),
+	);
+}
+
 export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read: number; emitted: number }> {
 	let read = 0;
 	let emitted = 0;
@@ -223,12 +255,8 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 			lineAt += Buffer.byteLength(line) + 1;
 			if (!line.trim()) continue;
 			read++;
-			let parsed: GrokEvent;
-			try {
-				parsed = JSON.parse(line) as GrokEvent;
-			} catch {
-				continue;
-			}
+			const parsed = parseGrokEvent(line);
+			if (!parsed) continue;
 			const event = mapGrokEvent(parsed, context);
 			if (!event) continue;
 			// The shared emit never throws and records refusals itself; the

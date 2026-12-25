@@ -994,6 +994,8 @@ export interface SubstrateConfig {
 	deltaRooms: DeltaRoomsConfig;
 	/** Huddles in Delta rooms. Off by default (`SUBSTRATE_HUDDLE`). */
 	huddle: HuddleMode;
+	/** A closed huddle's summary is also kept at the task's repository, so a later task finds it. Off by default (`SUBSTRATE_HUDDLE_RECALL`). */
+	huddleRecall: boolean;
 	/** Guest tenants and the graphs shared with them. Empty by default, which refuses every guest surface. */
 	guests: GuestTenants;
 	// phase-F2:end
@@ -2033,6 +2035,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		deltaRooms: parseDeltaRoomsConfig(env),
 		guests: guestTenantsOrRefuse(env),
 		huddle: parseHuddleMode(env.SUBSTRATE_HUDDLE),
+		huddleRecall: parseHuddleMode(env.SUBSTRATE_HUDDLE_RECALL) === "on",
 		// phase-F2:end
 		// phase-F6:begin
 		capabilityRouting: capabilityRoutingOrRefuse(env),

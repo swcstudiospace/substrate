@@ -1525,10 +1525,10 @@ function embeddingEntryOk(dim: unknown, b64: unknown): boolean {
 
 function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok: true; value: T } | { ok: false; expired?: true } {
 	try {
-		const parsed = JSON.parse(raw) as { v?: unknown; exp?: unknown };
+		const parsed: unknown = JSON.parse(raw);
 		if (!parsed || typeof parsed !== "object" || !("v" in parsed)) return { ok: false };
 		// MF22: an envelope with its own expiry is never served at or past it, whatever TTL the store still holds.
-		if (nowMs !== undefined && typeof parsed.exp === "number" && nowMs >= parsed.exp) return { ok: false, expired: true };
+		if (nowMs !== undefined && "exp" in parsed && typeof parsed.exp === "number" && nowMs >= parsed.exp) return { ok: false, expired: true };
 		if (!shapeOk(klass, parsed.v)) return { ok: false };
 		return { ok: true, value: parsed.v as T };
 	} catch {
