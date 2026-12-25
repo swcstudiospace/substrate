@@ -402,6 +402,7 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 		const refusals = refusalCount;
 		const size = Math.max(1, Math.min(config.batch, batchLimit ?? config.batch));
 		const vectors: Float32Array[] = [];
+		let lastChunkLatencyMs: number | null = null;
 		for (let from = 0; from < texts.length; from += size) {
 			const inputs = texts.slice(from, from + size).map(clampText);
 			const sent = await send("POST", "/embed", { inputs, normalize: true, truncate: true }, true, timeoutMs);
@@ -412,11 +413,13 @@ export function createTeiClient(config: TeiConfig | null, deps: TeiDeps = {}): T
 			const pinned = expectedDim();
 			if (pinned !== null && width !== pinned) return { ok: false, reason: "dim-mismatch" };
 			if (refusalCount !== refusals) return { ok: false, reason: "model-mismatch" };
-			lastLatencyMs = sent.latencyMs;
-			successes += 1;
 			learnedDim ??= width;
+			lastChunkLatencyMs = sent.latencyMs;
 			vectors.push(...parsed.vectors);
 		}
+		// Count the embed only once every chunk validated: an early chunk of a call that later fails must not move the successes signature (or latency) and resurrect the roster row.
+		lastLatencyMs = lastChunkLatencyMs;
+		successes += 1;
 		return { ok: true, vectors, model, dim: expectedDim() ?? vectors[0]?.length ?? 0 };
 	}
 

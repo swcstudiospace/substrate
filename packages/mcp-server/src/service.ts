@@ -2335,6 +2335,8 @@ export class Substrate {
 	private natsUnreachable = false;
 	/** Per gated plane: the breaker error at whose observation the baseline froze, and the client-snapshot signature then. Written only by {@link Substrate.noteGatedError} from the gate observer (an observation site), never by `health()`: a post-error success counts only when the live signature moves from this baseline. */
 	private readonly gatedWatermark = new Map<AuxPlaneName, { errorAt: number; baseline: string | null }>();
+	/** Last gated signature seen while no breaker error stood (or on an ok gate sample): the pre-error baseline a lazily frozen watermark (F-4) compares against when the error never passed through the observer. */
+	private readonly gatedPrevSignature = new Map<AuxPlaneName, string | null>();
 	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
 	private subjectRegistry: SubjectRegistryCache | null = null;
 	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
@@ -2669,7 +2671,7 @@ export class Substrate {
 		// the per-plane series.
 		this.planes = new PlaneRegistry(config.breaker, (sample) => {
 			// Observation site for the gated roster watermark: freeze the baseline when a new breaker error is first observed here, not in `health()`.
-			if (sample.plane === "tei" || sample.plane === "anda" || sample.plane === "databend") this.noteGatedError(sample.plane);
+			if (sample.plane === "tei" || sample.plane === "anda" || sample.plane === "databend") this.noteGatedError(sample.plane, sample.outcome);
 			this.observer.plane?.(sample);
 		});
 		this.index =
@@ -17914,7 +17916,12 @@ export class Substrate {
 	 * observation site — so the baseline is the signature the error was observed against even when the next success
 	 * (and any `health()` call) comes later. Idempotent per error: a sample that carries no new error changes nothing.
 	 */
-	private noteGatedError(name: AuxPlaneName): void {
+	private noteGatedError(name: AuxPlaneName, outcome?: string): void {
+		// An ok sample must not freeze a baseline from its own post-success signature: it only refreshes the pre-error signature a later lazy freeze needs (F-4).
+		if (outcome === "ok") {
+			this.gatedPrevSignature.set(name, this.gatedSignature(name));
+			return;
+		}
 		const errorAt = this.planes.gate(name).breaker?.snapshot().lastErrorAt ?? null;
 		if (errorAt === null || this.gatedWatermark.get(name)?.errorAt === errorAt) return;
 		this.gatedWatermark.set(name, { errorAt, baseline: this.gatedSignature(name) });
@@ -17935,7 +17942,7 @@ export class Substrate {
 			const cacheHealth = name === "cache" ? this.cache.health() : null;
 			const cacheTraffic = cacheHealth === null ? 0 : cacheHealth.hits + cacheHealth.misses + cacheHealth.coalesced + cacheHealth.stale + cacheHealth.refreshes;
 			// Recorded traffic with a closed, failure-free breaker is a success observation in its own right: it overrides a stale `ok.cache === false` from an earlier probe, so `cacheUp` is checked before `ok[name] === false` (it already requires the breaker closed, so an open breaker still reads down).
-			const cacheUp = name === "cache" && ok[name] !== false && breaker === "closed" && (breakerSnap?.failures ?? 0) === 0 && cacheHealth !== null && cacheHealth.mode !== "degraded" && cacheHealth.cooldownUntil === null && cacheTraffic > 0;
+			const cacheUp = name === "cache" && breaker === "closed" && (breakerSnap?.failures ?? 0) === 0 && cacheHealth !== null && cacheHealth.mode !== "degraded" && cacheHealth.cooldownUntil === null && cacheTraffic > 0;
 			const state = cacheUp ? "up" : breaker === "open" || (breaker === "half-open" && ok[name] !== true) || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
@@ -17949,11 +17956,18 @@ export class Substrate {
 			if (!isConfigured) return { name, state: "off" };
 			const breaker = this.planes.gate(name).breaker?.snapshot();
 			const errorAt = breaker?.lastErrorAt ?? null;
-			const seen = this.gatedWatermark.get(name);
-			// Only a signature moved from the watermark baseline counts as a post-error success. Without a watermark for this error the stale pre-error signature must never count: an unchanged signature with a reset breaker (`failures === 0` via an unrelated cached-path success) is not evidence the last observation succeeded, so the row reads down until a success moves the signature after a watermark is frozen.
+			// Lazily freeze a missing/stale watermark for this error (F-4: a direct breaker failure, or a success sample arriving before any failure sample, never froze one): the baseline is the last signature seen while no error stood, else the current one — either way a later genuine success moves the signature and resurrects the row instead of spinning down forever.
+			let seen = this.gatedWatermark.get(name);
+			if (errorAt === null) {
+				this.gatedPrevSignature.set(name, signature);
+			} else if (seen === undefined || seen.errorAt !== errorAt) {
+				seen = { errorAt, baseline: this.gatedPrevSignature.has(name) ? (this.gatedPrevSignature.get(name) ?? null) : signature };
+				this.gatedWatermark.set(name, seen);
+			}
+			// Only a signature moved from the watermark baseline counts as a post-error success: an unchanged signature with a reset breaker is not evidence the last observation succeeded.
 			const succeededSinceError =
 				signature !== null &&
-				(errorAt === null || (seen !== undefined && seen.errorAt === errorAt && signature !== seen.baseline));
+				(errorAt === null || (seen?.errorAt === errorAt && signature !== seen.baseline));
 			const failed = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0 || (errorAt !== null && !succeededSinceError));
 			const state = failed ? "down" : signature !== null ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };

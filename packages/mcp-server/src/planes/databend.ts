@@ -568,29 +568,26 @@ async function coverageWorker(state: DatabendState, signal?: AbortSignal) {
 		newestIngestedAt: timestampOf(row.newest_ingested_at),
 	}));
 	// Counted into `state.successes` only when the whole coverage reading returns ok: an abort mid-way must not resurrect the row.
-	let validatedSuccesses = 1;
 	// Views fail soft one by one: a view that cannot be counted reads 0 rows and never
 	// fails the tables' reading. Views carry no ingested_at, so newest stays null.
 	const views: WarehouseTableCoverage[] = [];
 	for (const view of WH_VIEWS) {
 		if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
 		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), state.config.timeoutMs, signal);
-		if (viewSent.ok) validatedSuccesses += 1;
 		const viewRow = viewSent.ok ? viewSent.rows[0] : undefined;
 		views.push({ table: view, rows: viewRow === undefined ? 0 : countOf(viewRow.rows), newestIngestedAt: null });
 	}
 	// The stale-docs and provenance-gap counts fail soft like the views: unreadable reads 0 and never fails coverage.
 	if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
 	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs, signal);
-	if (staleSent.ok) validatedSuccesses += 1;
 	const staleRow = staleSent.ok ? staleSent.rows[0] : undefined;
 	const docsStale = staleRow === undefined ? 0 : countOf(staleRow.rows);
 	const provenanceSent: Sent = await sendQuery(state, buildDocsProvenanceGapSql(state.database), state.config.timeoutMs, signal);
-	if (provenanceSent.ok) validatedSuccesses += 1;
 	const provenanceRow = provenanceSent.ok ? provenanceSent.rows[0] : undefined;
 	const docsProvenanceMissing = provenanceRow === undefined ? 0 : countOf(provenanceRow.rows);
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
-	state.successes += validatedSuccesses;
+	// One success per coverage() call that returns ok, like every other worker counts its validated request once: the fail-soft sub-queries must not inflate the counter per sub-query.
+	state.successes += 1;
 	return { ok: true as const, coverage: { database: state.database, tables, views, docsStale, docsProvenanceMissing, totalRows } };
 }
 

@@ -110,7 +110,7 @@ const READABLE_ID_PATTERN = /^([CE])-[0-9]+$/;
 const SPACE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 
 type Sent = { ok: true; body: unknown; latencyMs: number } | { ok: false; reason: NexusReason };
-type KipSent = { ok: true; response: KipResponse } | { ok: false; reason: NexusReason };
+type KipSent = { ok: true; response: KipResponse; latencyMs: number } | { ok: false; reason: NexusReason };
 
 function errorName(cause: unknown): string {
 	return cause instanceof Error ? cause.name : "";
@@ -374,8 +374,8 @@ export function createAndaClient(
 			if (isTimeout(cause)) return { ok: false, reason: "timeout" };
 			return { ok: false, reason: response.status === 429 || response.status >= 500 ? "unavailable" : "bad-response" };
 		}
-		lastLatencyMs = Math.max(0, Math.round(performance.now() - started));
-		if (isKipResponse(parsed)) return { ok: true, response: parsed };
+		const latencyMs = Math.max(0, Math.round(performance.now() - started));
+		if (isKipResponse(parsed)) return { ok: true, response: parsed, latencyMs };
 		if (response.status === 413) return { ok: false, reason: "input-refused" };
 		if (response.status === 429 || response.status >= 500) return { ok: false, reason: "unavailable" };
 		return { ok: false, reason: "bad-response" };
@@ -431,7 +431,12 @@ export function createAndaClient(
 			recordOperationFailure("fail", operations.length);
 			return { ok: false, reason: "bad-response" };
 		}
-		for (const op of response.results) recordOperation(operationEventFor(op, response.status));
+		for (const op of response.results) {
+			const event = operationEventFor(op, response.status);
+			recordOperation(event);
+			// Successful non-health traffic updates latency alongside `successes` (health() sets it for its own read): a settled success/empty is the genuine success, failed/degraded settlements alone must not move it.
+			if (event === "succeed" || event === "no_results") lastLatencyMs = sent.latencyMs;
+		}
 		return { ok: true, value: response.results };
 	}
 
