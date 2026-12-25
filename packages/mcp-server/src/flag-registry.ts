@@ -184,6 +184,7 @@ export interface FlagFamily {
 const spelled = (surface: string): string => surface.toUpperCase().replace(/-/g, "_");
 
 const TOKEN_NAMES: readonly string[] = SURFACES.map((surface) => `SUBSTRATE_TOKEN_${spelled(surface)}`);
+const FABRIC_MODE_NAMES: readonly string[] = SURFACES.map((surface) => `SUBSTRATE_FABRIC_MODE_${spelled(surface)}`);
 const CLASS_BUDGET_NAMES: readonly string[] = ADMISSION_CLASSES.flatMap((klass) => [`SUBSTRATE_BUDGET_${klass.toUpperCase()}_RPS`, `SUBSTRATE_BUDGET_${klass.toUpperCase()}_BURST`]);
 const SURFACE_BUDGET_NAMES: readonly string[] = SURFACES.flatMap((surface) =>
 	ADMISSION_CLASSES.flatMap((klass) => [`SUBSTRATE_BUDGET_${spelled(surface)}_${klass.toUpperCase()}_RPS`, `SUBSTRATE_BUDGET_${spelled(surface)}_${klass.toUpperCase()}_BURST`]),
@@ -203,6 +204,19 @@ export const FLAG_FAMILIES: readonly FlagFamily[] = [
 		members: TOKEN_NAMES,
 		documentedMembers: TOKEN_NAMES,
 		doc: "docs/swarm-workspace.md",
+	},
+	{
+		pattern: "SUBSTRATE_FABRIC_MODE_<SURFACE>",
+		prefix: "SUBSTRATE_FABRIC_MODE_",
+		kind: "mode",
+		plane: "identity",
+		default: "off",
+		allowed: "off | shadow | dual | enforce",
+		unset: "off: the surface authenticates by its legacy token only and the fabric branch does not engage for it; any engaged mode requires SUBSTRATE_FABRIC_ROOT_FINGERPRINT and refuses the boot without it",
+		readBy: "mcp-server/config.ts, mcp-server/fabric-auth.ts",
+		members: FABRIC_MODE_NAMES,
+		documentedMembers: [],
+		doc: "docs/identity-fabric.md",
 	},
 	{
 		pattern: "SUBSTRATE_BUDGET_<CLASS>_RPS | _BURST",
@@ -281,6 +295,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// ── identity ──────────────────────────────────────────────────────────────
 	{ name: "SUBSTRATE_ALLOW_ANONYMOUS", kind: "toggle", plane: "identity", default: "none", allowed: "1 | true | yes | 0 | false | no (case-insensitive; anything else is unset)", unset: "untokened callers are accepted only while no surface token is configured; 1 keeps them alongside tokens, 0 requires a bearer", readBy: "mcp-server/config.ts", documented: true, doc: "docs/observability.md" },
 	{ name: "SUBSTRATE_OPERATOR_TOKENS", kind: "secret-ref", plane: "identity", default: "none", allowed: "comma separated tokens", unset: "no operator authority; each must also be a surface token", readBy: "mcp-server/config.ts", documented: true, doc: "docs/memory-governance.md" },
+	{ name: "SUBSTRATE_FABRIC_ROOT_FINGERPRINT", kind: "string", plane: "identity", default: "none", allowed: "64 hex characters (the SHA-256 fingerprint of the fabric root public key)", unset: "no fabric mode may engage; engaging one without the pin refuses the boot (fail closed)", readBy: "mcp-server/config.ts", documented: true, doc: "docs/identity-fabric.md" },
+	{ name: "SUBSTRATE_FABRIC_URL", kind: "string", plane: "identity", default: "http://127.0.0.1:7460", allowed: "a URL (the fabricd base)", unset: "the loopback default: fabricd on this host", readBy: "mcp-server/config.ts", documented: true, doc: "docs/identity-fabric.md" },
+	{ name: "SUBSTRATE_FABRIC_OPERATOR_OPS", kind: "string", plane: "identity", default: "none", allowed: "comma separated operation names", unset: "no fabric caller is an operator, whatever its credential grants", readBy: "mcp-server/config.ts, mcp-server/fabric-auth.ts", documented: true, doc: "docs/identity-fabric.md" },
 	{ name: "SUBSTRATE_MEMORY_REVIEW_TOKENS", kind: "secret-ref", plane: "identity", default: "none", allowed: "comma or space separated, 16+ characters", unset: "global memories, human-confirmed trust and quarantine release stay closed", readBy: "mcp-server/config.ts", documented: true, doc: "docs/memory-governance.md" },
 	{ name: "SUBSTRATE_MEMORY_GRANTS", kind: "string", plane: "identity", default: "none", allowed: "JSON array of grants", unset: "only the default-deny RBAC policy; malformed entries are dropped with a warning", readBy: "mcp-server/config.ts", documented: true, doc: "docs/memory-governance.md" },
 	{ name: "SUBSTRATE_MEMORY_SCOPE_REGISTRY", kind: "string", plane: "identity", default: "none", allowed: "JSON object mapping each canonical memory scope to {kind: programme|repo|agent, owner: surface, bank?: sub-* bank}", unset: "no memory scope is registered, so memory tenancy governs nothing and every scope keeps today's behaviour; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/memory-scope.ts", documented: false, doc: "docs/memory-governance.md" },
