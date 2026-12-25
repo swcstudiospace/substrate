@@ -1,0 +1,29 @@
+# Standalone on purpose (its own workspace): nothing in Substrate builds or links it. AGPL-3.0, like Substrate and
+# Expander. Cargo.lock pins the Expander commit this was built and tested with.
+[package]
+name = "ledger-root-proof"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+expander_compiler = { git = "https://github.com/PolyhedraZK/ExpanderCompilerCollection", rev = "14c605bbd1897006b8a9c3c6d4b40b1da8d47bb3" }
+circuit-std-rs = { git = "https://github.com/PolyhedraZK/ExpanderCompilerCollection", rev = "14c605bbd1897006b8a9c3c6d4b40b1da8d47bb3" }
+# Expander is named by branch because the compiler collection depends on it that way; naming a rev here would make
+# Cargo build a second copy of each crate. Cargo.lock pins the commit (01a35d89) and the Dockerfile builds --locked.
+arith = { git = "https://github.com/PolyhedraZK/Expander", branch = "main" }
+expander_binary = { git = "https://github.com/PolyhedraZK/Expander", branch = "main", package = "bin" }
+gkr = { git = "https://github.com/PolyhedraZK/Expander", branch = "main" }
+gkr_engine = { git = "https://github.com/PolyhedraZK/Expander", branch = "main" }
+serdes = { git = "https://github.com/PolyhedraZK/Expander", branch = "main" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.8"
+hex = "0.4"
+
+[workspace]
+
+[profile.release]
+codegen-units = 16
+lto = false
