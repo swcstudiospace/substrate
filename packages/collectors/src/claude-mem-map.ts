@@ -49,6 +49,9 @@ const SECONDS_CEILING = 100_000_000_000;
 /** The largest epoch `Date` can hold; beyond it `toISOString()` throws, so such a row is unusable. */
 const MAX_EPOCH_MS = 8_640_000_000_000_000;
 
+/** How far past now a row's time may lie (clock skew on the worker's host), mirroring `REPLAY_MAX_FUTURE_MS`. */
+export const MAX_FUTURE_MS = 24 * 60 * 60 * 1000;
+
 const REPO_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export interface FeedRow {
@@ -92,7 +95,9 @@ export function parseRow(feed: FeedName, value: unknown): FeedRow | null {
 	const project = textOf(value["project"]);
 	if (typeof id !== "number" || !Number.isSafeInteger(id) || typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0 || !project) return null;
 	const at = Math.round(epoch < SECONDS_CEILING ? epoch * 1000 : epoch);
-	if (at > MAX_EPOCH_MS) return null;
+	// A far-future time is a spoofed or broken stamp, not a row from ahead of the clock: accepting it would
+	// poison the collector's high-water mark and suppress every legitimate row after it.
+	if (at > MAX_EPOCH_MS || at > Date.now() + MAX_FUTURE_MS) return null;
 	const names = feed === "observations" ? ["title", "subtitle", "narrative", "text"] : ["request", "investigated", "learned", "completed", "next_steps", "notes"];
 	const lists = feed === "observations" ? ["facts", "concepts", "files_modified", "files_read"] : [];
 	return {
@@ -199,8 +204,9 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, with
 	if (WITHHELD_TYPES.has(row.type.toLowerCase())) return { kind: "skip", reason: "withheld-type" };
 	// A summary of a session that produced a sensitive observation distils that content, so it is withheld too.
 	if (withheldSessions !== undefined && "request" in row.fields && row.sessionId !== null && withheldSessions.has(row.sessionId)) return { kind: "skip", reason: "withheld-type" };
-	// An exclusion of the row's own project holds even when claude-mem has since merged it into a mapped one.
-	if (projectValueFor(row.project, projects) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
+	// Only a mapped origin is written, however claude-mem has since labelled it: an unmapped (not merely excluded)
+	// origin merged into a mapped project must not leak its content at the mapped project's repository.
+	if (repoFor(row.project, projects) === null) return { kind: "skip", reason: "unmapped-project" };
 	// The symmetric case: a merge into an excluded project is excluded, not written at the origin's repo.
 	if (row.mergedInto !== null && projectValueFor(row.mergedInto, projects) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
 	const repo = (row.mergedInto ? repoFor(row.mergedInto, projects) : null) ?? repoFor(row.project, projects);

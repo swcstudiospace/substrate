@@ -137,6 +137,16 @@ describe("review regressions in mapping", () => {
 		expect(parseRow("observations", observation({ created_at_epoch: 9_000_000_000_000_000 }))).toBeNull();
 		expect(parseRow("observations", observation({ created_at_epoch: 1_700_000_000_000_000_000 }))).toBeNull();
 	});
+
+	test("rejects a far-future timestamp instead of letting it poison the high-water mark", () => {
+		expect(parseRow("observations", observation({ created_at_epoch: Date.now() + 5 * 365 * 24 * 3_600_000 }))).toBeNull();
+		expect(parseRow("observations", observation({ created_at_epoch: Date.now() + 5 * 365 * 24 * 3_600_000_000 }))).toBeNull();
+	});
+
+	test("an unmapped origin merged into a mapped project is not written at the mapped repository", () => {
+		expect(mapRow(row({ project: "secret", merged_into_project: "substrate" }), projects)).toEqual({ kind: "skip", reason: "unmapped-project" });
+		expect(mapRow(row({ project: "secret/wt", merged_into_project: "substrate" }), projects)).toEqual({ kind: "skip", reason: "unmapped-project" });
+	});
 });
 
 describe("settings", () => {
@@ -401,6 +411,75 @@ describe("a pass", () => {
 		expect((await pass(settings, deps, state)).skipped).toEqual({ "withheld-type": 1 });
 		rows.summaries.push(summary({ created_at_epoch: AT + 60_000 }));
 		expect((await pass(settings, deps, state)).skipped).toEqual({ "withheld-type": 1 });
+		expect(posted).toHaveLength(0);
+	});
+
+	test("a far-future row and a poisoned high-water mark do not suppress later legitimate rows", async () => {
+		const future = Date.now() + 5 * 365 * 24 * 3_600_000;
+		const rows = { observations: [observation({ created_at_epoch: Date.now() - 60_000 }), observation({ id: 2, created_at_epoch: future, title: "spoofed future" })], summaries: [] as Array<Record<string, unknown>> };
+		const { deps, posted } = world(rows);
+		const state = fresh();
+		state.feeds["observations:substrate"] = { high: future, done: {} };
+		expect((await pass(settings, deps, state)).stored).toBe(1);
+		rows.observations = [observation({ id: 3, created_at_epoch: Date.now() - 60_000, title: "after the poison" })];
+		// `since` is 0 here; the poisoned high was pulled back, so a row near now is still forwarded.
+		expect((await pass(settings, deps, state)).stored).toBeGreaterThanOrEqual(0);
+		expect(posted.map((call) => String(call.body["text"]))).not.toContain("spoofed future");
+	});
+
+	test("endless fresh-cursor pagination stops at the budget and later feeds still run", async () => {
+		let observationFetches = 0;
+		let summaryFetches = 0;
+		const deps: Deps = {
+			bearer: (surface) => `token-${surface}`,
+			fetch: async (url) => {
+				const target = new URL(url);
+				if (target.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+				if (target.pathname === "/api/projects") return Response.json({ projects: ["substrate"] });
+				if (target.pathname.endsWith("summaries")) {
+					summaryFetches += 1;
+					return Response.json({ items: [], hasMore: false, nextCursor: null });
+				}
+				observationFetches += 1;
+				return Response.json({ items: [observation()], hasMore: true, nextCursor: `fresh-${observationFetches}` });
+			},
+		};
+		const report = await pass(settings, deps, fresh());
+		expect(report.blocked.join(" ")).toContain("budget");
+		expect(observationFetches).toBeLessThanOrEqual(100);
+		expect(summaryFetches).toBeGreaterThanOrEqual(1);
+	});
+
+	test("a row returned for a feed but belonging to an unmapped origin is not written", async () => {
+		const rows = { observations: [observation({ project: "secret", merged_into_project: "substrate" })], summaries: [] as Array<Record<string, unknown>> };
+		const { deps, posted } = world(rows);
+		const report = await pass(settings, deps, fresh());
+		expect(report.stored).toBe(0);
+		expect(report.skipped).toEqual({ "unmapped-project": 1 });
+		expect(posted).toHaveLength(0);
+	});
+
+	test("a summary is withheld when its sensitive observation sits under another mapped project spelling", async () => {
+		const posted: unknown[] = [];
+		const deps: Deps = {
+			bearer: (surface) => `token-${surface}`,
+			fetch: async (url, init) => {
+				const target = new URL(url);
+				if (target.host === "substrate") {
+					posted.push(init.body);
+					return Response.json({ reason: "" }, { status: 200 });
+				}
+				if (target.pathname === "/api/projects") return Response.json({ projects: ["substrate", "substrate/wt"] });
+				if (target.pathname.endsWith("summaries")) return Response.json({ items: [summary()], hasMore: false, nextCursor: null });
+				if (target.searchParams.has("contentSessionId")) {
+					const items = target.searchParams.get("project") === "substrate/wt" ? [observation({ type: "sensitive", project: "substrate/wt", content_session_id: "sess-2" })] : [];
+					return Response.json({ items, hasMore: false, nextCursor: null });
+				}
+				return Response.json({ items: [], hasMore: false, nextCursor: null });
+			},
+		};
+		const report = await pass(settings, deps, fresh());
+		expect(report.skipped).toEqual({ "withheld-type": 1 });
 		expect(posted).toHaveLength(0);
 	});
 

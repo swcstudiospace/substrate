@@ -18,11 +18,16 @@ import { dirname, join } from "node:path";
 import { resolveBearer } from "../../cli/src/token.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
 import type { MemoryWriteRequest, Surface } from "../../mcp-server/src/types.ts";
-import { FEED_PATHS, type FeedName, type FeedRow, mapRow, parseProjectMap, parseRow, repoFor } from "./claude-mem-map.ts";
+import { FEED_PATHS, type FeedName, type FeedRow, mapRow, MAX_FUTURE_MS, parseProjectMap, parseRow, repoFor } from "./claude-mem-map.ts";
 
 const POLL_MS = 30_000;
 const TIMEOUT_MS = 10_000;
 const PAGE_SIZE = 100;
+/** Pagination budgets per feed query: a worker serving fresh cursors forever must not stall or grow this process. */
+const MAX_PAGES = 100;
+const MAX_ROWS_PER_FEED = 10_000;
+const MAX_PAGE_ITEMS = 1_000;
+const MAX_FEED_MS = 60_000;
 /**
  * How far behind the newest row already handled a pass still looks. claude-mem can commit a row a little after a
  * newer one, so the newest time alone would skip it. Rows inside the window are remembered by id.
@@ -122,7 +127,10 @@ export function loadState(path: string, now: number): CollectorState {
 	for (const [key, value] of Object.entries(raw["feeds"])) {
 		if (!isRecord(value) || typeof value["high"] !== "number" || !isRecord(value["done"])) throw new Error(`${path} has a malformed feed entry`);
 		const done = Object.entries(value["done"]).filter((entry): entry is [string, number] => typeof entry[1] === "number");
-		feeds[key] = { high: value["high"], done: Object.fromEntries(done) };
+		// A high-water mark saved far in the future (by an older, unbounded collector) would suppress every
+		// later legitimate row; pull it back to now, where the done ids still prevent reposts.
+		const high = value["high"] > now + MAX_FUTURE_MS ? now : value["high"];
+		feeds[key] = { high, done: Object.fromEntries(done) };
 	}
 	return { since: raw["since"], feeds };
 }
@@ -166,10 +174,19 @@ async function mappedProjects(settings: Settings, deps: Deps): Promise<string[]>
 async function* pages(settings: Settings, deps: Deps, feed: FeedName, filter: Record<string, string>): AsyncGenerator<unknown[]> {
 	let cursor = "";
 	const seenCursors = new Set<string>([cursor]);
+	let pageCount = 0;
+	let rowCount = 0;
+	const started = Date.now();
 	for (;;) {
+		if (pageCount >= MAX_PAGES || rowCount > MAX_ROWS_PER_FEED || Date.now() - started > MAX_FEED_MS) {
+			throw new Error(`claude-mem worker's ${feed} feed exceeded its page, row or time budget`);
+		}
+		pageCount += 1;
 		const query = new URLSearchParams({ ...filter, limit: String(PAGE_SIZE), cursor });
 		const body = await workerJson(settings, deps, `${FEED_PATHS[feed]}?${query}`);
 		if (!isRecord(body) || !Array.isArray(body["items"])) throw new Error(`claude-mem worker's ${feed} feed is not the expected shape`);
+		if (body["items"].length > MAX_PAGE_ITEMS) throw new Error(`claude-mem worker's ${feed} feed exceeded its page, row or time budget`);
+		rowCount += body["items"].length;
 		yield body["items"];
 		if (body["hasMore"] !== true) return;
 		const next = body["nextCursor"];
@@ -200,9 +217,17 @@ async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: 
  * Whether claude-mem holds a `sensitive` observation for the session, however long ago this collector handled it:
  * a summary usually arrives passes after the observations it distils.
  */
-async function sessionHasSensitive(settings: Settings, deps: Deps, project: string, sessionId: string): Promise<boolean> {
-	for await (const items of pages(settings, deps, "observations", { project, contentSessionId: sessionId })) {
-		if (items.some((item) => parseRow("observations", item)?.type === "sensitive")) return true;
+async function sessionHasSensitive(settings: Settings, deps: Deps, projects: readonly string[], sessionId: string): Promise<boolean> {
+	// A session's sensitive observation may be filed under another mapped project or worktree spelling than the
+	// summary's, so every candidate spelling is asked; any failure throws and holds the summary (fail closed).
+	for (const project of projects) {
+		for await (const items of pages(settings, deps, "observations", { project, contentSessionId: sessionId })) {
+			const sensitive = items.some((item) => {
+				const parsed = parseRow("observations", item);
+				return parsed?.type === "sensitive" && (parsed.sessionId === sessionId || parsed.sessionId === null);
+			});
+			if (sensitive) return true;
+		}
 	}
 	return false;
 }
@@ -261,24 +286,33 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 		fail("projects", cause);
 		return report;
 	}
+	/** Sessions already looked up, and whether their summaries are withheld, across every project spelling. */
+	const sensitiveBySession = new Map<string, boolean>();
+	const now = Date.now();
 	for (const project of projects) {
-		/** Sessions of this project already looked up, and whether their summaries are withheld. */
-		const sensitiveBySession = new Map<string, boolean>();
 		for (const feed of ["observations", "summaries"] as const) {
 			const key = `${feed}:${project}`;
 			try {
 				const held = state.feeds[key] ?? { high: 0, done: {} };
+				// A far-future high-water mark (seeded state or a spoofed row) must not suppress later rows.
+				if (held.high > now + MAX_FUTURE_MS) held.high = now;
 				// A project first seen now (a new worktree) still starts at `since`: a later floor would drop the
 				// rows it gained between two passes.
 				const floor = Math.max(state.since, held.high - OVERLAP_MS);
 				for (const row of await newRows(settings, deps, feed, project, floor, held.done)) {
 					const withheld = new Set<string>();
 					if (feed === "summaries" && row.sessionId !== null) {
-						const sensitive = sensitiveBySession.get(row.sessionId) ?? (await sessionHasSensitive(settings, deps, project, row.sessionId));
+						const candidates = [...new Set([project, row.project, ...(row.mergedInto !== null ? [row.mergedInto] : []), ...projects])];
+						const sensitive = sensitiveBySession.get(row.sessionId) ?? (await sessionHasSensitive(settings, deps, candidates, row.sessionId));
 						sensitiveBySession.set(row.sessionId, sensitive);
 						if (sensitive) withheld.add(row.sessionId);
 					}
-					const mapped = mapRow(row, settings.projects, withheld);
+					// A row the worker returned for this feed must belong to the queried project (same mapped
+					// repository, worktree spellings included); another project's row is never written here.
+					const mapped =
+						repoFor(row.project, settings.projects) !== repoFor(project, settings.projects)
+							? ({ kind: "skip", reason: "unmapped-project" } as const)
+							: mapRow(row, settings.projects, withheld);
 					if (mapped.kind === "skip") {
 						skip(mapped.reason);
 					} else {
@@ -303,7 +337,7 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 					}
 					if (options.dryRun) continue;
 					held.done[String(row.id)] = row.at;
-					held.high = Math.max(held.high, row.at);
+					held.high = Math.max(held.high, Math.min(row.at, now + MAX_FUTURE_MS));
 					state.feeds[key] = held;
 				}
 				for (const [id, at] of Object.entries(held.done)) if (at < held.high - OVERLAP_MS) delete held.done[id];
