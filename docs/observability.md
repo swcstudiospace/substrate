@@ -204,6 +204,32 @@ pinged with the same bound and asked for its size (`capacity.index`, `null` when
 it does not answer in time); the cache is never pinged. `/healthz` therefore costs
 at most one round trip per configured plane.
 
+`planeRoster` lists all 14 data planes, always in this order: `greptime`, `index`,
+`cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `qdrant`,
+`redpanda`, `clickhouse`, `superset`, `iceberg`. A row is `{ "name", "state" }`
+plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
+
+```json
+"planeRoster": [
+  { "name": "greptime", "state": "up", "breaker": "closed" },
+  { "name": "lightrag", "state": "down", "breaker": "open" },
+  { "name": "qdrant", "state": "off" }
+]
+```
+
+| `state` | Meaning |
+|---|---|
+| `off` | not configured, or disabled |
+| `unknown` | configured, but nothing has been observed since boot |
+| `down` | the breaker is open, or the last observation failed |
+| `up` | the last observation succeeded |
+
+The roster adds no probe or network call. The first five planes read the same
+result as `planes`; the rest report what earlier traffic left behind, so a plane
+nothing has called yet reads `unknown`. The server never opens the Iceberg
+catalog, so `iceberg` is only ever `off` or `unknown`. A row carries no URL, host
+or error text.
+
 ## Brief headers and the memoised `/healthz` (uplift-2 R1)
 
 `POST /brief` composes its four source reads — index graph, ledger recent actions,
