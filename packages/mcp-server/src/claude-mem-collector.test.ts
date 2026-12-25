@@ -45,7 +45,7 @@ describeLive("claude-mem rows through the real gate", () => {
 		closeServer = () => server.close();
 		settings = {
 			workerUrl: "http://claude-mem.invalid",
-			workerToken: null,
+			workerToken: "w-token",
 			substrateUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
 			projects: parseProjectMap(`demo=${REPO}`) as ReadonlyMap<string, string>,
 			stateFile: "",

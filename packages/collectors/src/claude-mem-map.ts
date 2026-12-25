@@ -8,7 +8,7 @@
  *
  *   - Every row becomes a `fact`, never a `decision`, `warning`, `handoff` or `todo`. The brief puts decisions and
  *     warnings in front of the next session as things in force, and a machine's reading of a session is not one.
- *   - Its `sensitive` observations are never forwarded.
+ *   - Its `sensitive` observations are never forwarded, and neither is the summary of a session that has one.
  *   - A row that reads as an instruction to whoever recalls it is withheld, whatever `SUBSTRATE_WRITE_GUARD` says:
  *     tool output an attacker wrote can reach claude-mem's model and come back as an observation.
  *   - Only a project the operator mapped to a repository is written, at that repository's scope.
@@ -101,7 +101,7 @@ export function parseRow(feed: FeedName, value: unknown): FeedRow | null {
 		project,
 		mergedInto: textOf(value["merged_into_project"]) || null,
 		platform: textOf(value["platform_source"]) || "claude",
-		type: feed === "observations" ? textOf(value["type"]).toLowerCase() || "discovery" : "summary",
+		type: textOf(value["type"]).toLowerCase() || (feed === "observations" ? "discovery" : "summary"),
 		sessionId: textOf(value[feed === "observations" ? "content_session_id" : "session_id"]) || null,
 		branch: textOf(value["branch"]) || null,
 		fields: Object.fromEntries(names.map((name) => [name, textOf(value[name])])),
@@ -195,10 +195,14 @@ export function idempotencyKeyFor(row: FeedRow, repo: string): string {
 	return `cmem1:${createHash("sha256").update(body).digest("hex")}`;
 }
 
-export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>): Mapping {
+export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, withheldSessions?: ReadonlySet<string>): Mapping {
 	if (WITHHELD_TYPES.has(row.type.toLowerCase())) return { kind: "skip", reason: "withheld-type" };
+	// A summary of a session that produced a sensitive observation distils that content, so it is withheld too.
+	if (withheldSessions !== undefined && "request" in row.fields && row.sessionId !== null && withheldSessions.has(row.sessionId)) return { kind: "skip", reason: "withheld-type" };
 	// An exclusion of the row's own project holds even when claude-mem has since merged it into a mapped one.
 	if (projectValueFor(row.project, projects) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
+	// The symmetric case: a merge into an excluded project is excluded, not written at the origin's repo.
+	if (row.mergedInto !== null && projectValueFor(row.mergedInto, projects) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
 	const repo = (row.mergedInto ? repoFor(row.mergedInto, projects) : null) ?? repoFor(row.project, projects);
 	if (repo === null) return { kind: "skip", reason: "unmapped-project" };
 	const surface = Object.hasOwn(PLATFORM_SURFACES, row.platform) ? PLATFORM_SURFACES[row.platform] : undefined;

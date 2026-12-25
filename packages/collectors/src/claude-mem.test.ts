@@ -140,10 +140,11 @@ describe("review regressions in mapping", () => {
 });
 
 describe("settings", () => {
-	const env = { SUBSTRATE_CLAUDE_MEM_PROJECTS: "substrate=acme/substrate", SUBSTRATE_CLAUDE_MEM_URL: "http://127.0.0.1:37777/" };
+	const env = { SUBSTRATE_CLAUDE_MEM_PROJECTS: "substrate=acme/substrate", SUBSTRATE_CLAUDE_MEM_URL: "http://127.0.0.1:37777/", SUBSTRATE_CLAUDE_MEM_TOKEN: "w-token" };
 
 	test("needs a project map and a loopback worker", () => {
-		expect(settingsFrom(env)).toMatchObject({ workerUrl: "http://127.0.0.1:37777", substrateUrl: "http://127.0.0.1:7410", workerToken: null });
+		expect(settingsFrom(env)).toMatchObject({ workerUrl: "http://127.0.0.1:37777", substrateUrl: "http://127.0.0.1:7410", workerToken: "w-token" });
+		expect(settingsFrom({ ...env, SUBSTRATE_CLAUDE_MEM_TOKEN: undefined })).toContain("SUBSTRATE_CLAUDE_MEM_TOKEN is unset");
 		expect(settingsFrom({ ...env, SUBSTRATE_CLAUDE_MEM_PROJECTS: "" })).toContain("names no project");
 		expect(settingsFrom({ ...env, SUBSTRATE_CLAUDE_MEM_URL: undefined })).toContain("unset");
 		for (const url of ["http://10.0.0.5:37777", "https://127.0.0.1:37777", "http://127.0.0.1.example.com"]) {

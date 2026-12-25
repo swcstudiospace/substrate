@@ -93,9 +93,11 @@ export function settingsFrom(env: Record<string, string | undefined>): Settings 
 	}
 	// The worker serves a person's whole session history to anyone on loopback, and its token is for loopback only.
 	if (url.protocol !== "http:" || !LOOPBACK_HOSTS.has(url.hostname)) return "SUBSTRATE_CLAUDE_MEM_URL must be an http loopback address";
+	const workerToken = env["SUBSTRATE_CLAUDE_MEM_TOKEN"]?.trim();
+	if (!workerToken) return "SUBSTRATE_CLAUDE_MEM_TOKEN is unset: give the claude-mem worker's local API token; the worker is never called unauthenticated";
 	return {
 		workerUrl: url.origin,
-		workerToken: env["SUBSTRATE_CLAUDE_MEM_TOKEN"]?.trim() || null,
+		workerToken,
 		substrateUrl: (env["SUBSTRATE_URL"]?.trim() || DEFAULT_SUBSTRATE_URL).replace(/\/+$/, ""),
 		projects,
 		stateFile: env["SUBSTRATE_COLLECTOR_STATE"]?.trim() || join(env["SUBSTRATE_STATE_DIR"]?.trim() || DEFAULT_STATE_DIR, STATE_FILE),
@@ -143,8 +145,9 @@ export function saveState(path: string, state: CollectorState): void {
 }
 
 async function workerJson(settings: Settings, deps: Deps, path: string): Promise<unknown> {
+	if (!settings.workerToken) throw new Error("claude-mem worker token is not configured");
 	const response = await deps.fetch(`${settings.workerUrl}${path}`, {
-		headers: settings.workerToken ? { "x-claude-mem-token": settings.workerToken } : {},
+		headers: { "x-claude-mem-token": settings.workerToken },
 		redirect: "error",
 		signal: AbortSignal.timeout(TIMEOUT_MS),
 	});
@@ -240,6 +243,7 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 		return report;
 	}
 	for (const project of projects) {
+		const sensitiveSessions = new Set<string>();
 		for (const feed of ["observations", "summaries"] as const) {
 			const key = `${feed}:${project}`;
 			try {
@@ -248,7 +252,8 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 				// rows it gained between two passes.
 				const floor = Math.max(state.since, held.high - OVERLAP_MS);
 				for (const row of await newRows(settings, deps, feed, project, floor, held.done)) {
-					const mapped = mapRow(row, settings.projects);
+					if (row.type.toLowerCase() === "sensitive" && row.sessionId !== null) sensitiveSessions.add(row.sessionId);
+					const mapped = mapRow(row, settings.projects, feed === "summaries" ? sensitiveSessions : undefined);
 					if (mapped.kind === "skip") {
 						skip(mapped.reason);
 					} else {

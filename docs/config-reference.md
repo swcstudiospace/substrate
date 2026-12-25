@@ -695,7 +695,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `HERDR_SESSION` | string | none | session name | the default socket under HOME. See `docs/collectors.md` | collectors/herdr.ts | yes |
 | `SUBSTRATE_CLAUDE_MEM_PROJECTS` | list | none | comma separated project=owner/repo or project=- | the claude-mem collector refuses: no project is forwarded unless named. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
 | `SUBSTRATE_CLAUDE_MEM_URL` | path | none | http loopback URL of the claude-mem worker | the claude-mem collector refuses: there is no inferred default. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
-| `SUBSTRATE_CLAUDE_MEM_TOKEN` | secret-ref | none | the worker local API token | no token header is sent. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
+| `SUBSTRATE_CLAUDE_MEM_TOKEN` | secret-ref | none | the worker local API token | the claude-mem collector refuses: the worker is never called unauthenticated. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
 
 ## Smoke, rehearsal and test harness
 

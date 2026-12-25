@@ -27,6 +27,7 @@ No claude-mem code is copied or bundled here; the collector reads the JSON its w
 
    ```sh
    export SUBSTRATE_CLAUDE_MEM_URL=http://127.0.0.1:<port>
+   export SUBSTRATE_CLAUDE_MEM_TOKEN=<the worker's local API token>
    export SUBSTRATE_CLAUDE_MEM_PROJECTS='agent-substrate=owner/repo,agent-substrate/private=-'
    ```
 

@@ -1607,7 +1607,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "HERDR_SESSION", kind: "string", plane: "clients", default: "none", allowed: "session name", unset: "the default socket under HOME", readBy: "collectors/herdr.ts", documented: true, doc: "docs/collectors.md" },
 	{ name: "SUBSTRATE_CLAUDE_MEM_PROJECTS", kind: "list", plane: "clients", default: "none", allowed: "comma separated project=owner/repo or project=-", unset: "the claude-mem collector refuses: no project is forwarded unless named", readBy: "collectors/claude-mem.ts", documented: true, doc: "docs/claude-mem.md" },
 	{ name: "SUBSTRATE_CLAUDE_MEM_URL", kind: "path", plane: "clients", default: "none", allowed: "http loopback URL of the claude-mem worker", unset: "the claude-mem collector refuses: there is no inferred default", readBy: "collectors/claude-mem.ts", documented: true, doc: "docs/claude-mem.md" },
-	{ name: "SUBSTRATE_CLAUDE_MEM_TOKEN", kind: "secret-ref", plane: "clients", default: "none", allowed: "the worker local API token", unset: "no token header is sent", readBy: "collectors/claude-mem.ts", documented: true, doc: "docs/claude-mem.md" },
+	{ name: "SUBSTRATE_CLAUDE_MEM_TOKEN", kind: "secret-ref", plane: "clients", default: "none", allowed: "the worker local API token", unset: "the claude-mem collector refuses: the worker is never called unauthenticated", readBy: "collectors/claude-mem.ts", documented: true, doc: "docs/claude-mem.md" },
 
 	// ── harness ───────────────────────────────────────────────────────────────
 	{ name: "SUBSTRATE_TEST_PG_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "scratch postgres URL", unset: "the live index tests are skipped", readBy: "scripts/verify.ts, mirror-smoke.ts", documented: true, doc: "docs/ci.md" },
