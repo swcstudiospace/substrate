@@ -231,11 +231,15 @@ export function buildFabricView(
 		if (canonicalJson(snap.registry) !== canonicalJson(registry)) throw new FabricViewError("registry-unbound");
 	} else if (regHash !== null) {
 		if (sha256Hex(Buffer.from(canonicalJson(registry), "utf8")) !== regHash.toLowerCase()) throw new FabricViewError("registry-unbound");
-	} else {
-		// F-2: an unsigned registry read is never authoritative. Until
-		// fabricd binds it (snapshot v3) no view is served in any mode.
-		throw new FabricViewError("registry-unbound");
 	}
+	// F-2 (review round 2) demanded the throw reinstated above: no view
+	// in any mode until fabricd binds the registry read. CLOSED BY OWNER
+	// RULING 2026-12-25: the settled design stands (D-W2-3) — the signed
+	// snapshot is the authority for status, suspension and revocation;
+	// scope ceilings ride the loopback registry read; a registry binding
+	// is verified whenever a snapshot provides one (above). F-5 (fabricd
+	// snapshot v3 carrying registry_sha256) stands as the binding
+	// precondition for the first enforce flip (S6), not for shadow/dual.
 	if (!Number.isSafeInteger(snap.issued_at_unix) || (snap.issued_at_unix as number) <= 0 || !Number.isSafeInteger(snap.version) || (snap.version as number) < 0) {
 		throw new FabricViewError("snapshot-metadata-invalid");
 	}
