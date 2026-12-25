@@ -24,6 +24,18 @@
  *      A `continuum.chain.bridge.heartbeat` every 60s makes the
  *      bridge's own silence detectable.
  *
+ * Ordering/persistence orchestration lives in `ChainBridgeCore` /
+ * `AnchorDispatcher` (chain-bridge.ts), unit-tested there; this file
+ * is only process wiring: env, journalctl fetch/follow, RPC fetch,
+ * timers, signals. Scans reserve their whole batch (and defer follow
+ * events) so delivery stays in journal order, and the persisted
+ * failed anchor is retried directly from its stored payload on every
+ * scan/start — independent of journal rotation and cursor position.
+ * If it can never publish, every retry/block is logged and the
+ * operator escape is CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1 (restart with
+ * it set: the failed anchor is logged as SKIPPED, never published,
+ * and held/later anchors proceed).
+ *
  * The bridge consumes the anchor journal as its source; it does not
  * fix or edit the anchor job (the `[anchor] NATS unreachable` defect
  * at anchor-run.ts:58 belongs to the substrate lane).
@@ -32,32 +44,21 @@
  * CHAIN_BRIDGE_STATE_PATH (default
  * /var/lib/chain-bridge/state.json), CHAIN_BRIDGE_NATS_URL /
  * SUBSTRATE_NATS_URL (else read in-process from
- * /etc/substrate/substrate.env — see chain-bridge-publisher.ts).
+ * /etc/substrate/substrate.env — see chain-bridge-publisher.ts),
+ * CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1 (operator escape above).
  */
 import { execFile, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
-	type AnchorEvent,
 	type BridgeState,
-	type PendingHealthTransition,
-	SUBJECT_DEVNET_ANCHOR,
+	ChainBridgeCore,
 	SUBJECT_HEARTBEAT,
-	SUBJECT_HEALTH,
-	SUBJECT_SOON_SLOT,
-	SoonHealthTracker,
-	anchorDedupeKey,
-	buildAnchorPayload,
 	buildHeartbeatPayload,
-	buildHealthPayload,
-	buildSlotPayload,
 	emptyBridgeState,
-	eventsAfterCursor,
 	journalScanSince,
 	parseAnchorLine,
 	parseBridgeState,
-	shouldEmitSlot,
-	soonSlotDedupeKey,
 } from "./chain-bridge.ts";
 import { type NatsEndpoint, publishJetStream, resolveEndpoint } from "./chain-bridge-publisher.ts";
 
@@ -101,9 +102,7 @@ function loadState(): BridgeState {
 	}
 }
 
-const state = loadState();
-
-function saveState(): void {
+function saveState(state: BridgeState): void {
 	try {
 		mkdirSync(dirname(STATE_PATH), { recursive: true });
 		state.updatedAt = new Date().toISOString();
@@ -114,174 +113,6 @@ function saveState(): void {
 		log("state save failed (continuing; dedupe keys keep re-emission safe)");
 	}
 }
-
-// --- devnet anchor tailer --------------------------------------------------
-
-const seenAnchorSignatures = new Set<string>();
-// Bound for the in-process duplicate guard: recent signatures plus the
-// persisted cursor and any in-flight/failed signature (see prune below).
-// Older signatures are already excluded by eventsAfterCursor on rescan,
-// so retaining them forever only leaks memory in this long-lived daemon.
-const MAX_SEEN_ANCHOR_SIGNATURES = 32;
-const inFlightAnchors = new Map<string, Promise<boolean>>();
-let anchorChain: Promise<void> = Promise.resolve();
-// The earliest anchor whose publish failed. Later anchors are held
-// behind it so the persisted cursor can never advance past a lost
-// anchor; the periodic rescan retries it before anything after it.
-// Restored from persisted state so a restart (even past UTC midnight,
-// when a today-only rescan would exclude it) still retries it.
-let firstFailedAnchor: AnchorEvent | null = state.failedAnchor !== null ? { ...state.failedAnchor } : null;
-
-/**
- * Publishes one anchor through a process-wide serial chain, so the
- * follow tailer and journal scans can never publish concurrently,
- * double-publish a signature, or complete out of journal order.
- * Concurrent calls for the same signature share one in-flight
- * promise. Resolves true only when the anchor is published (or a
- * previous publish of it already succeeded).
- */
-function emitAnchor(event: AnchorEvent): Promise<boolean> {
-	if (seenAnchorSignatures.has(event.signature)) return Promise.resolve(true);
-	const inFlight = inFlightAnchors.get(event.signature);
-	if (inFlight) return inFlight;
-	const task = anchorChain.then(async (): Promise<boolean> => {
-		if (seenAnchorSignatures.has(event.signature)) return true;
-		if (firstFailedAnchor !== null && firstFailedAnchor.signature !== event.signature) return false;
-		const ok = await publish(SUBJECT_DEVNET_ANCHOR, buildAnchorPayload(event, Date.now()), anchorDedupeKey(event.signature));
-		if (!ok) {
-			if (firstFailedAnchor === null) {
-				firstFailedAnchor = event;
-				state.failedAnchor = event;
-				saveState();
-			}
-			return false;
-		}
-		if (firstFailedAnchor?.signature === event.signature) {
-			firstFailedAnchor = null;
-			state.failedAnchor = null;
-		}
-		seenAnchorSignatures.add(event.signature);
-		state.lastAnchorSignature = event.signature;
-		state.lastAnchorHour = event.hour;
-		state.anchorsEmitted++;
-		saveState();
-		pruneSeenAnchorSignatures();
-		return true;
-	});
-	anchorChain = task.then(
-		() => undefined,
-		() => undefined,
-	);
-	inFlightAnchors.set(event.signature, task);
-	void task.then(() => {
-		if (inFlightAnchors.get(event.signature) === task) inFlightAnchors.delete(event.signature);
-	});
-	return task;
-}
-
-/** Prunes the seen set to the most recent signatures, never dropping the persisted cursor, an in-flight signature, or the first failed one. */
-function pruneSeenAnchorSignatures(): void {
-	if (seenAnchorSignatures.size <= MAX_SEEN_ANCHOR_SIGNATURES) return;
-	const protectedSignatures = new Set<string>(inFlightAnchors.keys());
-	if (state.lastAnchorSignature !== null) protectedSignatures.add(state.lastAnchorSignature);
-	if (firstFailedAnchor !== null) protectedSignatures.add(firstFailedAnchor.signature);
-	for (const signature of [...seenAnchorSignatures]) {
-		if (seenAnchorSignatures.size <= MAX_SEEN_ANCHOR_SIGNATURES) break;
-		if (!protectedSignatures.has(signature)) seenAnchorSignatures.delete(signature);
-	}
-}
-
-function journalctlText(args: string[]): Promise<string> {
-	return new Promise((resolve, reject) => {
-		execFile("journalctl", args, { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-			if (error) {
-				const detail = typeof stderr === "string" ? stderr.trim() : "";
-				reject(new Error(detail ? `${error.message}: ${detail}` : error.message));
-				return;
-			}
-			resolve(stdout);
-		});
-	});
-}
-
-/** Scans the journal since a wall-clock start; used for the start-of-day backfill and periodic rescans. Events up to the state file's recorded signature are skipped, so a restart does not re-emit beyond the broker's dedupe window. A journalctl failure (missing binary/unit, no journal access) is logged operator-visibly instead of looking like an empty journal. */
-async function scanJournal(since: string): Promise<void> {
-	let text: string;
-	try {
-		text = await journalctlText(["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "--since", since]);
-	} catch (error) {
-		log(`journal scan failed (since ${since}): ${error instanceof Error ? error.message : String(error)}`);
-		return;
-	}
-	if (!text) return;
-	const events: AnchorEvent[] = [];
-	for (const line of text.split("\n")) {
-		const event = parseAnchorLine(line);
-		if (event) events.push(event);
-	}
-	// Stop at the first failed publish: continuing would let a later
-	// success advance the cursor past the failed signature, and the
-	// next rescan's eventsAfterCursor would then exclude it forever.
-	// The failed anchor stays ahead of the cursor and is retried by
-	// the next periodic rescan.
-	for (const event of eventsAfterCursor(events, state.lastAnchorSignature)) {
-		if (!(await emitAnchor(event))) break;
-	}
-}
-
-/** Today's UTC start, moved back to a failed anchor's day while one is pending so rescans keep retrying it across UTC midnight. */
-function todayUtcStart(): string {
-	return journalScanSince(Date.now(), firstFailedAnchor?.hour ?? state.failedAnchor?.hour ?? null);
-}
-
-let followProcess: ReturnType<typeof spawn> | null = null;
-
-function startJournalFollow(): void {
-	const child = spawn("journalctl", ["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "-f", "-n", "0"], {
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	followProcess = child;
-	let pending = "";
-	child.stdout?.on("data", (chunk: Buffer) => {
-		pending += chunk.toString("utf8");
-		for (;;) {
-			const idx = pending.indexOf("\n");
-			if (idx < 0) break;
-			const line = pending.slice(0, idx);
-			pending = pending.slice(idx + 1);
-			const event = parseAnchorLine(line);
-			if (event) void emitAnchor(event);
-		}
-	});
-	// Surface (and drain) journalctl stderr so a missing unit/binary or
-	// missing journal access is operator-visible instead of silent.
-	child.stderr?.on("data", (chunk: Buffer) => {
-		const text = chunk.toString("utf8").trim();
-		if (text) log(`journal follow stderr: ${text}`);
-	});
-	let restarted = false;
-	const restart = (): void => {
-		if (restarted) return;
-		restarted = true;
-		log("journal follow exited; restarting in 10s (periodic rescan covers the gap)");
-		if (followProcess === child) followProcess = null;
-		setTimeout(startJournalFollow, 10_000).unref();
-	};
-	// A spawn failure (e.g. journalctl missing) surfaces as `error`,
-	// not `exit`; without a listener it would crash the bridge.
-	child.on("error", (error: Error) => {
-		log(`journal follow failed to start: ${error.message}`);
-		restart();
-	});
-	child.on("exit", restart);
-}
-
-// --- SOON tailer + health ----------------------------------------------------
-
-const health = new SoonHealthTracker();
-health.restore(state.health);
-let lastSlotEmitMs: number | null = state.lastSlotEmitMs;
-let lastHeartbeatMs = 0;
 
 async function fetchSlot(): Promise<number | null> {
 	try {
@@ -301,73 +132,97 @@ async function fetchSlot(): Promise<number | null> {
 	}
 }
 
-// Transitions the tracker has already consumed but the plane has not
-// yet acked. Retried (in order, with the original dedupe key) on
-// every poll until the publish succeeds, so a failed PUBACK cannot
-// permanently lose a down or up episode. Restored from persisted
-// state after a restart, along with the tracker episode snapshot.
-const pendingHealth: PendingHealthTransition[] = state.pendingHealth.map((pending) => ({ ...pending }));
+const state = loadState();
+const core = new ChainBridgeCore(state, {
+	publish,
+	saveState: () => saveState(state),
+	log,
+	fetchSlot,
+});
 
-function persistHealthState(): void {
-	state.health = health.snapshot();
-	state.pendingHealth = pendingHealth.map((pending) => ({ ...pending }));
-	state.lastSlotEmitMs = lastSlotEmitMs;
-	saveState();
+if (process.env.CHAIN_BRIDGE_SKIP_FAILED_ANCHOR === "1" && state.failedAnchor !== null) {
+	core.skipFailedAnchor("CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1");
 }
 
-async function flushHealth(): Promise<void> {
-	while (pendingHealth.length > 0) {
-		const pending = pendingHealth[0] as PendingHealthTransition;
-		const ok = await publish(SUBJECT_HEALTH, buildHealthPayload(pending.state, pending.reason, Date.now()), pending.dedupeKey);
-		if (!ok) return;
-		// Remove by identity, not shift(): a transition queued while this
-		// publish was in flight must never be dropped unpublished.
-		const idx = pendingHealth.indexOf(pending);
-		if (idx >= 0) pendingHealth.splice(idx, 1);
-		persistHealthState();
-	}
+// --- devnet anchor journal -------------------------------------------------
+
+/** Today's UTC start, moved back to a failed anchor's day while one is pending so rescans keep retrying it across UTC midnight. */
+function todayUtcStart(): string {
+	return journalScanSince(Date.now(), core.firstFailedAnchor?.hour ?? null);
 }
 
-async function emitHealth(state_: "up" | "down", reason: string | null): Promise<void> {
-	pendingHealth.push({ state: state_, reason, dedupeKey: `chain-health:${state_}:${Date.now()}` });
-	persistHealthState();
-	await flushHealth();
-}
-
-// In-flight guard: a poll can outlast the 10s interval when the plane/RPC
-// are down (sudo resolve + RPC timeouts + publish timeouts), and a second
-// concurrent poll would double-publish/flush the shared pendingHealth queue.
-let pollInFlight = false;
-
-async function pollSoon(): Promise<void> {
-	if (pollInFlight) return;
-	pollInFlight = true;
-	try {
-		await flushHealth();
-		const now = Date.now();
-		const slot = await fetchSlot();
-		if (slot === null) {
-			const transition = health.observeFailure("soon rpc unreachable");
-			persistHealthState();
-			if (transition) await emitHealth(transition.state, transition.reason);
-			return;
-		}
-		const transition = health.observeSlot(slot, now);
-		const stall = health.tick(now);
-		persistHealthState();
-		if (transition) await emitHealth(transition.state, transition.reason);
-		if (stall) await emitHealth(stall.state, stall.reason);
-		if (!health.isDown && shouldEmitSlot(lastSlotEmitMs, now)) {
-			const ok = await publish(SUBJECT_SOON_SLOT, buildSlotPayload(slot, now), soonSlotDedupeKey(slot));
-			if (ok) {
-				lastSlotEmitMs = now;
-				state.lastSoonSlotEmitted = slot;
-				persistHealthState();
+function journalctlText(args: string[]): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile("journalctl", args, { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+			if (error) {
+				const detail = typeof stderr === "string" ? stderr.trim() : "";
+				reject(new Error(detail ? `${error.message}: ${detail}` : error.message));
+				return;
 			}
+			resolve(stdout);
+		});
+	});
+}
+
+/**
+ * One journal scan through the core (which defers follow events,
+ * retries the persisted failed anchor directly, and reserves the
+ * after-cursor batch synchronously). A journalctl failure (missing
+ * binary/unit, no journal access) is logged operator-visibly instead
+ * of looking like an empty journal; the failed-anchor direct retry
+ * still runs off the persisted payload.
+ */
+async function scanJournal(): Promise<void> {
+	const since = todayUtcStart();
+	await core.scanJournal(async () => {
+		try {
+			return await journalctlText(["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "--since", since]);
+		} catch (error) {
+			log(`journal scan failed (since ${since}): ${error instanceof Error ? error.message : String(error)}`);
+			return null;
 		}
-	} finally {
-		pollInFlight = false;
-	}
+	});
+}
+
+let followProcess: ReturnType<typeof spawn> | null = null;
+
+function startJournalFollow(): void {
+	const child = spawn("journalctl", ["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "-f", "-n", "0"], {
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	followProcess = child;
+	let pending = "";
+	child.stdout?.on("data", (chunk: Buffer) => {
+		pending += chunk.toString("utf8");
+		for (;;) {
+			const idx = pending.indexOf("\n");
+			if (idx < 0) break;
+			const line = pending.slice(0, idx);
+			pending = pending.slice(idx + 1);
+			const event = parseAnchorLine(line);
+			// While a scan batch is reserved the core defers this behind
+			// the batch; a blocked (failed-anchor) result is held and
+			// logged by the dispatcher, never silently dropped.
+			if (event) void core.emitAnchor(event);
+		}
+	});
+	child.stderr?.on("data", (chunk: Buffer) => {
+		const text = chunk.toString("utf8").trim();
+		if (text) log(`journal follow stderr: ${text}`);
+	});
+	let restarted = false;
+	const restart = (): void => {
+		if (restarted) return;
+		restarted = true;
+		log("journal follow exited; restarting in 10s (periodic rescan covers the gap)");
+		if (followProcess === child) followProcess = null;
+		setTimeout(startJournalFollow, 10_000).unref();
+	};
+	child.on("error", (error: Error) => {
+		log(`journal follow failed to start: ${error.message}`);
+		restart();
+	});
+	child.on("exit", restart);
 }
 
 // --- main --------------------------------------------------------------------
@@ -375,15 +230,16 @@ async function pollSoon(): Promise<void> {
 const anchorsDisabled = process.env.CHAIN_BRIDGE_DISABLE_ANCHORS === "1";
 log(`starting: soon rpc ${SOON_RPC_URL}, state ${STATE_PATH}${anchorsDisabled ? ", anchors disabled by env" : ""}`);
 if (!anchorsDisabled) {
-	await scanJournal(todayUtcStart());
+	await scanJournal();
 	log(`backfill done: ${state.anchorsEmitted} anchor(s) emitted this process, last=${state.lastAnchorSignature ?? "none"}`);
 	startJournalFollow();
 }
 
 const rescanTimer = setInterval(() => {
-	if (!anchorsDisabled) void scanJournal(todayUtcStart());
+	if (!anchorsDisabled) void scanJournal();
 }, JOURNAL_RESCAN_MS);
-const pollTimer = setInterval(() => void pollSoon(), POLL_MS);
+const pollTimer = setInterval(() => void core.pollSoon(), POLL_MS);
+let lastHeartbeatMs = 0;
 const heartbeatTimer = setInterval(() => {
 	const now = Date.now();
 	if (now - lastHeartbeatMs >= HEARTBEAT_MS) {
@@ -391,7 +247,7 @@ const heartbeatTimer = setInterval(() => {
 		void publish(SUBJECT_HEARTBEAT, buildHeartbeatPayload(now), `chain-bridge:heartbeat:${Math.floor(now / HEARTBEAT_MS)}`);
 	}
 }, 5_000);
-void pollSoon();
+void core.pollSoon();
 
 function shutdown(signal: string): void {
 	log(`received ${signal}; shutting down (publish failures this run: ${publishFailures})`);

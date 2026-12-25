@@ -305,3 +305,388 @@ export function eventsAfterCursor(events: AnchorEvent[], cursorSignature: string
 	const idx = events.findIndex((event) => event.signature === cursorSignature);
 	return idx < 0 ? events : events.slice(idx + 1);
 }
+
+// --- orchestration (extracted from chain-bridge-run.ts so it is testable) ---
+
+export interface AnchorDispatcherDeps {
+	publishAnchor: (event: AnchorEvent) => Promise<boolean>;
+	saveState: () => void;
+	log?: (message: string) => void;
+	maxSeenSignatures?: number;
+}
+
+interface DeferredAnchor {
+	event: AnchorEvent;
+	resolve: (ok: boolean) => void;
+}
+
+const DEFAULT_MAX_SEEN_ANCHOR_SIGNATURES = 32;
+
+/**
+ * Serial anchor publisher. All publishes go through one promise chain,
+ * so concurrent emitters can never publish out of enqueue order or
+ * double-publish a signature. While a journal scan batch is being
+ * reserved (`beginBatch`/`endBatch`), follow-tailer events are deferred
+ * and only enqueued after the whole scan batch, so a newer follow
+ * event can never leapfrog older scan events (F-1). The earliest
+ * failed publish is persisted and blocks later anchors; blocked
+ * events are held (and logged, not silently dropped) and flushed in
+ * order once the failed anchor succeeds or is explicitly skipped.
+ * `retryFailed` republishes the failed anchor directly from its
+ * persisted payload, independent of journal contents and the cursor
+ * (F-2); `skipFailed` is the operator-visible escape hatch.
+ */
+export class AnchorDispatcher {
+	readonly state: BridgeState;
+	private readonly deps: AnchorDispatcherDeps;
+	private readonly maxSeen: number;
+	private readonly seen = new Set<string>();
+	private readonly inFlight = new Map<string, Promise<boolean>>();
+	private chain: Promise<void> = Promise.resolve();
+	private deferred: DeferredAnchor[] | null = null;
+	private batchDepth = 0;
+	private held: AnchorEvent[] = [];
+	private failed: AnchorEvent | null;
+
+	constructor(state: BridgeState, deps: AnchorDispatcherDeps) {
+		this.state = state;
+		this.deps = deps;
+		this.maxSeen = deps.maxSeenSignatures ?? DEFAULT_MAX_SEEN_ANCHOR_SIGNATURES;
+		this.failed = state.failedAnchor !== null ? { ...state.failedAnchor } : null;
+	}
+
+	get firstFailedAnchor(): AnchorEvent | null {
+		return this.failed !== null ? { ...this.failed } : null;
+	}
+
+	private log(message: string): void {
+		this.deps.log?.(message);
+	}
+
+	/** Opens a scan-batch reservation: subsequent `emit` calls are deferred until `endBatch`. */
+	beginBatch(): void {
+		if (this.batchDepth === 0) this.deferred = [];
+		this.batchDepth++;
+	}
+
+	/** Closes the reservation and enqueues deferred events in arrival order, behind the reserved batch. */
+	endBatch(): void {
+		if (this.batchDepth === 0) return;
+		this.batchDepth--;
+		if (this.batchDepth > 0) return;
+		const pending = this.deferred ?? [];
+		this.deferred = null;
+		for (const entry of pending) {
+			void this.enqueue(entry.event).then(entry.resolve);
+		}
+	}
+
+	/** Emits one anchor, deferring while a scan batch is being reserved. */
+	emit(event: AnchorEvent): Promise<boolean> {
+		if (this.seen.has(event.signature)) return Promise.resolve(true);
+		const inFlight = this.inFlight.get(event.signature);
+		if (inFlight) return inFlight;
+		if (this.deferred !== null) {
+			const deferred = this.deferred;
+			return new Promise<boolean>((resolve) => {
+				deferred.push({ event: { ...event }, resolve });
+			});
+		}
+		return this.enqueue(event);
+	}
+
+	/** Enqueues synchronously (bypassing scan deferral); used to reserve a whole scan batch atomically. */
+	enqueue(event: AnchorEvent): Promise<boolean> {
+		const ev: AnchorEvent = { ...event };
+		if (this.seen.has(ev.signature)) return Promise.resolve(true);
+		const inFlight = this.inFlight.get(ev.signature);
+		if (inFlight) return inFlight;
+		const task = this.chain.then(async (): Promise<boolean> => {
+			if (this.seen.has(ev.signature)) return true;
+			if (this.failed !== null && this.failed.signature !== ev.signature) {
+				if (!this.held.some((held) => held.signature === ev.signature)) this.held.push(ev);
+				this.log(
+					`anchor ${ev.signature} blocked behind failed anchor ${this.failed.signature}; held for publish after it succeeds or is skipped (CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1 to skip it)`,
+				);
+				return false;
+			}
+			let ok = false;
+			try {
+				ok = await this.deps.publishAnchor(ev);
+			} catch {
+				ok = false;
+			}
+			if (!ok) {
+				if (this.failed === null) {
+					this.failed = ev;
+					this.state.failedAnchor = { ...ev };
+					this.deps.saveState();
+				}
+				this.log(
+					`anchor publish failed: ${ev.signature} (hour ${ev.hour}); persisted as first failed anchor, retried directly independent of journal/cursor. Set CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1 and restart the bridge to skip it.`,
+				);
+				return false;
+			}
+			if (this.failed?.signature === ev.signature) {
+				this.failed = null;
+				this.state.failedAnchor = null;
+			}
+			this.seen.add(ev.signature);
+			this.state.lastAnchorSignature = ev.signature;
+			this.state.lastAnchorHour = ev.hour;
+			this.state.anchorsEmitted++;
+			this.deps.saveState();
+			this.pruneSeen();
+			this.flushHeld();
+			return true;
+		});
+		this.chain = task.then(
+			() => undefined,
+			() => undefined,
+		);
+		this.inFlight.set(ev.signature, task);
+		void task.then(() => {
+			if (this.inFlight.get(ev.signature) === task) this.inFlight.delete(ev.signature);
+		});
+		return task;
+	}
+
+	/**
+	 * Enqueues the whole batch synchronously first (preserving journal
+	 * order against any follow event), then awaits in order, stopping
+	 * at the first failure. Later events enqueued behind a failed one
+	 * are held, never published ahead of it.
+	 */
+	async emitBatch(events: AnchorEvent[]): Promise<boolean> {
+		const promises = events.map((event) => this.enqueue(event));
+		for (const promise of promises) {
+			if (!(await promise)) return false;
+		}
+		return true;
+	}
+
+	/** Directly retries the persisted failed anchor from its stored payload, regardless of journal presence or cursor position. */
+	async retryFailed(): Promise<boolean> {
+		if (this.failed === null) {
+			this.flushHeld();
+			return true;
+		}
+		const failed = { ...this.failed };
+		const ok = await this.enqueue(failed);
+		if (!ok) {
+			this.log(
+				`failed anchor retry did not publish: ${failed.signature} (hour ${failed.hour}); later anchors remain blocked behind it. Set CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1 and restart the bridge to skip it.`,
+			);
+		}
+		return ok;
+	}
+
+	/** Operator escape: drops the failed anchor (it will never be published), clears the block, and flushes held anchors. */
+	skipFailed(reason: string): boolean {
+		if (this.failed === null) return false;
+		const skipped = this.failed;
+		this.log(
+			`SKIPPING failed anchor ${skipped.signature} (hour ${skipped.hour}): ${reason}. It will NOT be published; held/later anchors proceed and the cursor advances past it.`,
+		);
+		this.failed = null;
+		this.state.failedAnchor = null;
+		this.deps.saveState();
+		this.flushHeld();
+		return true;
+	}
+
+	private flushHeld(): void {
+		if (this.failed !== null || this.held.length === 0) return;
+		const held = this.held;
+		this.held = [];
+		for (const event of held) void this.enqueue(event);
+	}
+
+	private pruneSeen(): void {
+		if (this.seen.size <= this.maxSeen) return;
+		const protectedSignatures = new Set<string>(this.inFlight.keys());
+		if (this.state.lastAnchorSignature !== null) protectedSignatures.add(this.state.lastAnchorSignature);
+		if (this.failed !== null) protectedSignatures.add(this.failed.signature);
+		for (const signature of [...this.seen]) {
+			if (this.seen.size <= this.maxSeen) break;
+			if (!protectedSignatures.has(signature)) this.seen.delete(signature);
+		}
+	}
+}
+
+export interface ChainBridgeCoreDeps {
+	publish: (subject: string, payload: Record<string, unknown>, dedupeKey: string) => Promise<boolean>;
+	saveState: () => void;
+	log?: (message: string) => void;
+	fetchSlot?: () => Promise<number | null>;
+	now?: () => number;
+}
+
+/**
+ * Orchestration formerly top-level in chain-bridge-run.ts: anchor
+ * dispatch/scan, pending health transitions, and the SOON poll cycle.
+ * All I/O is injected (`publish`, `fetchSlot`, journal text fetch), so
+ * ordering/persistence behavior is unit-testable without a process.
+ */
+export class ChainBridgeCore {
+	readonly state: BridgeState;
+	readonly dispatcher: AnchorDispatcher;
+	readonly health: SoonHealthTracker;
+	readonly pendingHealth: PendingHealthTransition[];
+	lastSlotEmitMs: number | null;
+	private readonly deps: ChainBridgeCoreDeps;
+	private readonly nowFn: () => number;
+	private pollInFlight = false;
+	private scanInFlight = false;
+
+	constructor(state: BridgeState, deps: ChainBridgeCoreDeps) {
+		this.state = state;
+		this.deps = deps;
+		this.nowFn = deps.now ?? Date.now;
+		this.dispatcher = new AnchorDispatcher(state, {
+			publishAnchor: (event) => this.deps.publish(SUBJECT_DEVNET_ANCHOR, buildAnchorPayload(event, this.nowFn()), anchorDedupeKey(event.signature)),
+			saveState: deps.saveState,
+			log: deps.log,
+		});
+		this.health = new SoonHealthTracker();
+		this.health.restore(state.health);
+		this.pendingHealth = state.pendingHealth.map((pending) => ({ ...pending }));
+		this.lastSlotEmitMs = state.lastSlotEmitMs;
+	}
+
+	get firstFailedAnchor(): AnchorEvent | null {
+		return this.dispatcher.firstFailedAnchor;
+	}
+
+	emitAnchor(event: AnchorEvent): Promise<boolean> {
+		return this.dispatcher.emit(event);
+	}
+
+	/** Direct retry of the persisted failed anchor (F-2), independent of journal/cursor. */
+	retryFailedAnchor(): Promise<boolean> {
+		return this.dispatcher.retryFailed();
+	}
+
+	/** Operator escape via CHAIN_BRIDGE_SKIP_FAILED_ANCHOR=1 (see chain-bridge-run.ts). */
+	skipFailedAnchor(reason: string): boolean {
+		return this.dispatcher.skipFailed(reason);
+	}
+
+	/**
+	 * Scans journal text from `fetchText`: defers follow events for the
+	 * whole scan, retries the persisted failed anchor directly (even
+	 * when `fetchText` yields nothing — aged/rotated journal lines and
+	 * a cursor at/past the failed signature no longer strand it),
+	 * enqueues the after-cursor batch synchronously in journal order,
+	 * then releases deferred follow events behind it. Stops awaiting
+	 * at the first failed publish; later events are held by the
+	 * dispatcher, never published ahead of the failed one.
+	 */
+	async scanJournal(fetchText: () => Promise<string | null>): Promise<void> {
+		if (this.scanInFlight) return;
+		this.scanInFlight = true;
+		let enqueued: Promise<boolean>[] = [];
+		this.dispatcher.beginBatch();
+		try {
+			let text: string | null = null;
+			try {
+				text = await fetchText();
+			} catch {
+				text = null;
+			}
+			const events: AnchorEvent[] = [];
+			if (text) {
+				for (const line of text.split("\n")) {
+					const event = parseAnchorLine(line);
+					if (event) events.push(event);
+				}
+			}
+			const batch = eventsAfterCursor(events, this.state.lastAnchorSignature);
+			const ordered: AnchorEvent[] = [];
+			const reserved = new Set<string>();
+			const reserve = (event: AnchorEvent): void => {
+				if (reserved.has(event.signature)) return;
+				reserved.add(event.signature);
+				ordered.push({ ...event });
+			};
+			// A failed anchor absent from the after-cursor batch (at/past
+			// the cursor, or rotated out of the journal) goes first,
+			// directly from its persisted payload.
+			const failed = this.dispatcher.firstFailedAnchor;
+			if (failed !== null && !batch.some((event) => event.signature === failed.signature)) reserve(failed);
+			for (const event of batch) reserve(event);
+			// Synchronous reservation of the whole batch: no follow event
+			// can interleave between its entries.
+			enqueued = ordered.map((event) => this.dispatcher.enqueue(event));
+		} finally {
+			this.dispatcher.endBatch();
+		}
+		try {
+			for (const promise of enqueued) {
+				if (!(await promise)) break;
+			}
+		} finally {
+			this.scanInFlight = false;
+		}
+	}
+
+	private persistHealthState(): void {
+		this.state.health = this.health.snapshot();
+		this.state.pendingHealth = this.pendingHealth.map((pending) => ({ ...pending }));
+		this.state.lastSlotEmitMs = this.lastSlotEmitMs;
+		this.deps.saveState();
+	}
+
+	/** Publishes queued health transitions in order; a failed PUBACK keeps the transition (original dedupe key) for the next flush. */
+	async flushHealth(): Promise<void> {
+		while (this.pendingHealth.length > 0) {
+			const pending = this.pendingHealth[0] as PendingHealthTransition;
+			const ok = await this.deps.publish(SUBJECT_HEALTH, buildHealthPayload(pending.state, pending.reason, this.nowFn()), pending.dedupeKey);
+			if (!ok) return;
+			// Remove by identity, not shift(): a transition queued while this
+			// publish was in flight must never be dropped unpublished.
+			const idx = this.pendingHealth.indexOf(pending);
+			if (idx >= 0) this.pendingHealth.splice(idx, 1);
+			this.persistHealthState();
+		}
+	}
+
+	async emitHealth(state_: "up" | "down", reason: string | null): Promise<void> {
+		this.pendingHealth.push({ state: state_, reason, dedupeKey: `chain-health:${state_}:${this.nowFn()}` });
+		this.persistHealthState();
+		await this.flushHealth();
+	}
+
+	/** One SOON poll: flush pending health, observe RPC/slot transitions, emit health then (throttled) slot. */
+	async pollSoon(): Promise<void> {
+		if (this.pollInFlight) return;
+		this.pollInFlight = true;
+		try {
+			await this.flushHealth();
+			const now = this.nowFn();
+			const fetchSlot = this.deps.fetchSlot ?? (async () => null);
+			const slot = await fetchSlot();
+			if (slot === null) {
+				const transition = this.health.observeFailure("soon rpc unreachable");
+				this.persistHealthState();
+				if (transition) await this.emitHealth(transition.state, transition.reason);
+				return;
+			}
+			const transition = this.health.observeSlot(slot, now);
+			const stall = this.health.tick(now);
+			this.persistHealthState();
+			if (transition) await this.emitHealth(transition.state, transition.reason);
+			if (stall) await this.emitHealth(stall.state, stall.reason);
+			if (!this.health.isDown && shouldEmitSlot(this.lastSlotEmitMs, now)) {
+				const ok = await this.deps.publish(SUBJECT_SOON_SLOT, buildSlotPayload(slot, now), soonSlotDedupeKey(slot));
+				if (ok) {
+					this.lastSlotEmitMs = now;
+					this.state.lastSoonSlotEmitted = slot;
+					this.persistHealthState();
+				}
+			}
+		} finally {
+			this.pollInFlight = false;
+		}
+	}
+}

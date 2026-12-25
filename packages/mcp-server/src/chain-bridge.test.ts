@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+	type AnchorEvent,
+	type BridgeState,
+	ChainBridgeCore,
 	SUBJECT_DEVNET_ANCHOR,
 	SUBJECT_HEARTBEAT,
 	SUBJECT_HEALTH,
@@ -217,15 +220,35 @@ describe("eventsAfterCursor (restart guard beyond the dedupe window)", () => {
 
 type FakeMode = "ack" | "hmsg" | "err" | "never";
 
+interface ParsedHpub {
+	subject: string;
+	inbox: string;
+	headerBytes: number;
+	totalBytes: number;
+	headers: string;
+	payload: string;
+}
+
 interface FakeNats {
 	endpoint: NatsEndpoint;
 	lines: string[];
+	hpubs: ParsedHpub[];
+	framingErrors: string[];
 	close(): Promise<void>;
 }
 
-/** A minimal scripted NATS server: INFO, then PONG (or -ERR), then a PUBACK per mode. */
+/**
+ * A minimal scripted NATS server: INFO, then PONG (or -ERR), then a
+ * PUBACK per mode. HPUB framing is parsed for real (F-4): the
+ * declared header/total byte counts delimit the header block and
+ * payload that follow, the trailing CRLF and the `NATS/1.0` header
+ * block are validated, and a PUBACK is sent only for a valid frame —
+ * a framing bug desyncs or times out here exactly as on a broker.
+ */
 async function startFakeNats(mode: FakeMode): Promise<FakeNats> {
 	const lines: string[] = [];
+	const hpubs: ParsedHpub[] = [];
+	const framingErrors: string[] = [];
 	const sockets = new Set<Socket>();
 	let inbox = "";
 	let sid = "1";
@@ -233,14 +256,48 @@ async function startFakeNats(mode: FakeMode): Promise<FakeNats> {
 		sockets.add(socket);
 		socket.on("close", () => sockets.delete(socket));
 		socket.write(`INFO {"server_id":"fake","version":"2.10.0","host":"127.0.0.1","port":4222,"auth_required":true,"headers":true,"max_payload":1048576}\r\n`);
-		let buffer = "";
+		let buffer: Buffer = Buffer.alloc(0);
+		let pending: { subject: string; replyTo: string; headerBytes: number; totalBytes: number } | null = null;
+		const ackNow = (toInbox: string, toSid: string): void => {
+			const json = JSON.stringify({ stream: "CONTINUUM_MACHINES", seq: 42 });
+			if (mode === "ack") {
+				socket.write(`MSG ${toInbox} ${toSid} ${Buffer.byteLength(json)}\r\n${json}\r\n`);
+			} else if (mode === "hmsg") {
+				const header = "NATS/1.0\r\nStatus: 200 OK\r\n\r\n";
+				const body = `${header}${json}`;
+				socket.write(`HMSG ${toInbox} ${toSid} ${Buffer.byteLength(header)} ${Buffer.byteLength(body)}\r\n${body}\r\n`);
+			}
+			// mode "never": stay silent so the client's ack timer fires.
+		};
 		socket.on("data", (chunk: Buffer) => {
-			buffer += chunk.toString("utf8");
+			buffer = Buffer.concat([buffer, chunk]);
 			for (;;) {
+				if (pending !== null) {
+					if (buffer.length < pending.totalBytes + 2) return;
+					const body = buffer.subarray(0, pending.totalBytes);
+					const trailer = buffer.subarray(pending.totalBytes, pending.totalBytes + 2).toString("utf8");
+					const headers = body.subarray(0, pending.headerBytes).toString("utf8");
+					const payload = body.subarray(pending.headerBytes, pending.totalBytes).toString("utf8");
+					buffer = buffer.subarray(pending.totalBytes + 2);
+					const frame = pending;
+					pending = null;
+					hpubs.push({ subject: frame.subject, inbox: frame.replyTo, headerBytes: frame.headerBytes, totalBytes: frame.totalBytes, headers, payload });
+					let valid = true;
+					if (trailer !== "\r\n") {
+						framingErrors.push(`HPUB ${frame.subject}: bad trailing bytes ${JSON.stringify(trailer)} after ${frame.totalBytes} declared bytes`);
+						valid = false;
+					}
+					if (!headers.startsWith("NATS/1.0\r\n") || !headers.endsWith("\r\n\r\n")) {
+						framingErrors.push(`HPUB ${frame.subject}: header block is not a NATS/1.0 block: ${JSON.stringify(headers)}`);
+						valid = false;
+					}
+					if (valid) ackNow(frame.replyTo, sid);
+					continue;
+				}
 				const idx = buffer.indexOf("\r\n");
 				if (idx < 0) return;
-				const line = buffer.slice(0, idx);
-				buffer = buffer.slice(idx + 2);
+				const line = buffer.subarray(0, idx).toString("utf8");
+				buffer = buffer.subarray(idx + 2);
 				lines.push(line);
 				if (line.startsWith("CONNECT")) {
 					if (mode === "err") {
@@ -254,15 +311,14 @@ async function startFakeNats(mode: FakeMode): Promise<FakeNats> {
 					inbox = parts[1] ?? inbox;
 					sid = parts[2] ?? sid;
 				} else if (line.startsWith("HPUB ")) {
-					const json = JSON.stringify({ stream: "CONTINUUM_MACHINES", seq: 42 });
-					if (mode === "ack") {
-						socket.write(`MSG ${inbox} ${sid} ${Buffer.byteLength(json)}\r\n${json}\r\n`);
-					} else if (mode === "hmsg") {
-						const header = "NATS/1.0\r\nStatus: 200 OK\r\n\r\n";
-						const body = `${header}${json}`;
-						socket.write(`HMSG ${inbox} ${sid} ${Buffer.byteLength(header)} ${Buffer.byteLength(body)}\r\n${body}\r\n`);
+					const parts = line.split(" ");
+					const headerBytes = Number(parts[3]);
+					const totalBytes = Number(parts[4]);
+					if (parts.length !== 5 || !Number.isInteger(headerBytes) || !Number.isInteger(totalBytes) || headerBytes < 0 || totalBytes < headerBytes) {
+						framingErrors.push(`malformed HPUB line: ${line}`);
+						continue;
 					}
-					// mode "never": stay silent so the client's ack timer fires.
+					pending = { subject: parts[1] ?? "", replyTo: parts[2] ?? inbox, headerBytes, totalBytes };
 				}
 			}
 		});
@@ -273,6 +329,8 @@ async function startFakeNats(mode: FakeMode): Promise<FakeNats> {
 	return {
 		endpoint: { host: "127.0.0.1", port, token: "tok123", secure: false },
 		lines,
+		hpubs,
+		framingErrors,
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const socket of sockets) socket.destroy();
@@ -293,6 +351,16 @@ describe("publishJetStream over a scripted socket", () => {
 			const hpub = fake.lines.find((line) => line.startsWith("HPUB "));
 			expect(hpub).toContain("continuum.chain.soon.slot ");
 			expect(hpub).toContain(`_INBOX.chainbridge.`);
+			// Declared counts must delimit exactly the header block and payload.
+			expect(fake.framingErrors).toEqual([]);
+			expect(fake.hpubs).toHaveLength(1);
+			const parsed = fake.hpubs[0] as ParsedHpub;
+			const expectedHeader = buildHeaderBlock("soon:slot:1");
+			expect(parsed.subject).toBe("continuum.chain.soon.slot");
+			expect(parsed.headers).toBe(expectedHeader);
+			expect(parsed.payload).toBe('{"slot":1}');
+			expect(parsed.headerBytes).toBe(Buffer.byteLength(expectedHeader));
+			expect(parsed.totalBytes).toBe(Buffer.byteLength(expectedHeader) + Buffer.byteLength('{"slot":1}'));
 		} finally {
 			await fake.close();
 		}
@@ -303,6 +371,10 @@ describe("publishJetStream over a scripted socket", () => {
 		try {
 			const ack = await publishJetStream("continuum.chain.soon.slot", '{"slot":2}', "soon:slot:2", fake.endpoint);
 			expect(ack).toEqual({ stream: "CONTINUUM_MACHINES", seq: 42 });
+			expect(fake.framingErrors).toEqual([]);
+			expect(fake.hpubs).toHaveLength(1);
+			expect((fake.hpubs[0] as ParsedHpub).headers).toBe(buildHeaderBlock("soon:slot:2"));
+			expect((fake.hpubs[0] as ParsedHpub).payload).toBe('{"slot":2}');
 		} finally {
 			await fake.close();
 		}
@@ -345,5 +417,149 @@ describe("resolveEndpoint caching", () => {
 		} finally {
 			resetCachedEndpoint();
 		}
+	});
+});
+
+// --- ChainBridgeCore orchestration (formerly untested run.ts top level) ---
+
+interface PublishedRow {
+	subject: string;
+	payload: Record<string, unknown>;
+	dedupeKey: string;
+}
+
+const sigOf = (ch: string): string => ch.repeat(44);
+const anchorEvent = (ch: string): AnchorEvent => ({ hour: "2026-12-25T03:00:00.000Z", signature: sigOf(ch) });
+const journalLine = (ch: string): string => `[anchor] 2026-12-25T03:00:00.000Z anchored ${sigOf(ch)}`;
+const settle = async (): Promise<void> => {
+	await new Promise((resolve) => setTimeout(resolve, 10));
+};
+
+function makeCore(opts: {
+	state?: BridgeState;
+	shouldPublish?: (subject: string, payload: Record<string, unknown>) => boolean;
+	fetchSlot?: () => Promise<number | null>;
+	now?: () => number;
+}): { core: ChainBridgeCore; published: PublishedRow[]; logs: string[] } {
+	const published: PublishedRow[] = [];
+	const logs: string[] = [];
+	const core = new ChainBridgeCore(opts.state ?? emptyBridgeState(), {
+		publish: async (subject, payload, dedupeKey) => {
+			published.push({ subject, payload, dedupeKey });
+			return opts.shouldPublish ? opts.shouldPublish(subject, payload) : true;
+		},
+		saveState: () => undefined,
+		log: (message) => logs.push(message),
+		fetchSlot: opts.fetchSlot,
+		now: opts.now,
+	});
+	return { core, published, logs };
+}
+
+const anchorAttempts = (published: PublishedRow[]): string[] =>
+	published.filter((row) => row.subject === SUBJECT_DEVNET_ANCHOR).map((row) => String(row.payload.signature));
+
+describe("ChainBridgeCore anchor ordering (F-1)", () => {
+	test("a follow event during an in-flight scan publishes after the whole scan batch, in journal order", async () => {
+		const { core, published } = makeCore({});
+		const scanPromise = core.scanJournal(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			return `${journalLine("B")}\n${journalLine("C")}\n`;
+		});
+		const followPromise = core.emitAnchor(anchorEvent("D"));
+		await scanPromise;
+		expect(await followPromise).toBe(true);
+		await settle();
+		expect(anchorAttempts(published)).toEqual([sigOf("B"), sigOf("C"), sigOf("D")]);
+		expect(core.state.lastAnchorSignature).toBe(sigOf("D"));
+	});
+
+	test("concurrent emits of one signature publish once", async () => {
+		const { core, published } = makeCore({});
+		const [first, second] = await Promise.all([core.emitAnchor(anchorEvent("E")), core.emitAnchor(anchorEvent("E"))]);
+		expect(first).toBe(true);
+		expect(second).toBe(true);
+		expect(anchorAttempts(published)).toEqual([sigOf("E")]);
+	});
+});
+
+describe("ChainBridgeCore scan cursor, break and held anchors", () => {
+	test("scan skips up to the cursor, stops publishing at the first failure, holds later anchors, then flushes them on direct retry", async () => {
+		const state = emptyBridgeState();
+		state.lastAnchorSignature = sigOf("A");
+		let failB = true;
+		const { core, published, logs } = makeCore({
+			state,
+			shouldPublish: (_subject, payload) => !(failB && payload.signature === sigOf("B")),
+		});
+		await core.scanJournal(async () => `${journalLine("A")}\n${journalLine("B")}\n${journalLine("C")}\n`);
+		await settle();
+		expect(anchorAttempts(published)).toEqual([sigOf("B")]);
+		expect(core.state.failedAnchor?.signature).toBe(sigOf("B"));
+		expect(core.state.lastAnchorSignature).toBe(sigOf("A"));
+		expect(logs.some((line) => line.includes("blocked behind failed anchor"))).toBe(true);
+		failB = false;
+		expect(await core.retryFailedAnchor()).toBe(true);
+		await settle();
+		expect(anchorAttempts(published)).toEqual([sigOf("B"), sigOf("B"), sigOf("C")]);
+		expect(core.state.failedAnchor).toBeNull();
+		expect(core.state.lastAnchorSignature).toBe(sigOf("C"));
+	});
+});
+
+describe("ChainBridgeCore failed-anchor direct retry and escape (F-2)", () => {
+	test("a scan with an empty/rotated journal still retries the persisted failed anchor at the cursor", async () => {
+		const state = emptyBridgeState();
+		state.failedAnchor = anchorEvent("X");
+		state.lastAnchorSignature = sigOf("X");
+		const { core, published } = makeCore({ state });
+		await core.scanJournal(async () => "");
+		await settle();
+		expect(anchorAttempts(published)).toEqual([sigOf("X")]);
+		expect(core.state.failedAnchor).toBeNull();
+	});
+
+	test("skipFailedAnchor is the logged escape: held anchors proceed and the block clears", async () => {
+		const { core, published, logs } = makeCore({
+			shouldPublish: (_subject, payload) => payload.signature !== sigOf("X"),
+		});
+		expect(await core.emitAnchor(anchorEvent("X"))).toBe(false);
+		expect(await core.emitAnchor(anchorEvent("Y"))).toBe(false);
+		expect(logs.some((line) => line.includes("blocked behind failed anchor"))).toBe(true);
+		expect(core.skipFailedAnchor("test escape")).toBe(true);
+		await settle();
+		expect(anchorAttempts(published)).toContain(sigOf("Y"));
+		expect(core.state.failedAnchor).toBeNull();
+		expect(core.state.lastAnchorSignature).toBe(sigOf("Y"));
+		expect(logs.some((line) => line.includes("SKIPPING failed anchor"))).toBe(true);
+	});
+});
+
+describe("ChainBridgeCore pollSoon/health integration", () => {
+	test("a failed health PUBACK stays pending (persisted, original dedupe key) and flushes on the next poll before the recovery up", async () => {
+		let nowMs = 1_000_000;
+		let slotValue: number | null = null;
+		let healthOk = false;
+		const { core, published } = makeCore({
+			shouldPublish: (subject) => subject !== SUBJECT_HEALTH || healthOk,
+			fetchSlot: async () => slotValue,
+			now: () => nowMs,
+		});
+		await core.pollSoon();
+		expect(core.pendingHealth).toHaveLength(1);
+		expect(core.pendingHealth[0]?.state).toBe("down");
+		expect(core.state.pendingHealth).toEqual(core.pendingHealth);
+		const downDedupeKey = core.pendingHealth[0]?.dedupeKey;
+		await core.flushHealth();
+		expect(core.pendingHealth).toHaveLength(1);
+		healthOk = true;
+		slotValue = 100;
+		nowMs += 10_000;
+		await core.pollSoon();
+		expect(core.pendingHealth).toEqual([]);
+		const healthRows = published.filter((row) => row.subject === SUBJECT_HEALTH);
+		expect(healthRows.map((row) => row.payload.state)).toEqual(["down", "down", "down", "up"]);
+		expect(healthRows[2]?.dedupeKey).toBe(downDedupeKey);
+		expect(published.some((row) => row.subject === SUBJECT_SOON_SLOT)).toBe(true);
 	});
 });
