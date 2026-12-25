@@ -39,9 +39,15 @@
  * Discovery is a trust boundary (the daemon registers what it finds
  * in the mirror and emits events for it), so a candidate path is
  * accepted only when the file exists, is owned by the referencing
- * process's uid, and its header line names the same session id; the
- * number of discovered sessions is capped. A path that fails any
- * check is ignored (fail closed).
+ * process's uid AND by this daemon's own uid (a session another local
+ * user fabricates in their own home is never mirrored — presence is
+ * this service user's agents, nobody else's), and its header line
+ * names the same session id; the number of discovered sessions is
+ * capped. A path that fails any check is ignored (fail closed).
+ * A deleted-but-open file (an fd target reading "<path> (deleted)")
+ * is stat'd and read through the /proc/<pid>/fd/<n> link itself: the
+ * stripped path no longer exists, but the link still reaches the
+ * inode the live process holds.
  *
  * This module is pure apart from the injected ports and the file
  * record; the daemon entry (`spacetime-presence-run.ts`) wires the
@@ -146,26 +152,31 @@ function sessionFileHeaderMatches(path: string, session_id: string): boolean {
 	}
 }
 
-export function discoverLiveSessions(procRoot = "/proc"): LiveSession[] {
+export function discoverLiveSessions(procRoot = "/proc", ownUid: number | null = typeof process.getuid === "function" ? process.getuid() : null): LiveSession[] {
 	const byId = new Map<string, LiveSession>();
-	const consider = (rawPath: string, ownerUid: number | null) => {
+	const consider = (rawPath: string, ownerUid: number | null, viaPath?: string) => {
 		// An fd symlink to a deleted-but-open file reads back "<path> (deleted)".
-		const path = rawPath.endsWith(" (deleted)") ? rawPath.slice(0, -" (deleted)".length) : rawPath;
+		const deleted = rawPath.endsWith(" (deleted)");
+		const path = deleted ? rawPath.slice(0, -" (deleted)".length) : rawPath;
 		if (!path.includes("/.omp/agent/") || !path.includes("/sessions/") || !path.endsWith(".jsonl")) return;
 		const session_id = sessionIdFromFileName(path);
 		if (!session_id || byId.has(session_id) || byId.size >= MAX_DISCOVERED_SESSIONS) return;
 		// Trust checks (see the module doc): the file must exist, belong
-		// to the referencing process's uid, and carry the header line
-		// naming this id. A cmdline string alone proves nothing.
+		// to the referencing process's uid and to this daemon's own uid,
+		// and carry the header line naming this id. A cmdline string
+		// alone proves nothing. A deleted-but-open file is reached
+		// through the fd link (`viaPath`), never the stripped path.
+		const accessPath = deleted && viaPath ? viaPath : path;
 		let stat: ReturnType<typeof statSync>;
 		try {
-			stat = statSync(path);
+			stat = statSync(accessPath);
 		} catch {
 			return;
 		}
 		if (!stat.isFile()) return;
 		if (ownerUid === null || stat.uid !== ownerUid) return;
-		if (!sessionFileHeaderMatches(path, session_id)) return;
+		if (ownUid !== null && stat.uid !== ownUid) return;
+		if (!sessionFileHeaderMatches(accessPath, session_id)) return;
 		byId.set(session_id, { session_id, principal: "omp", surface: "omp", source: path });
 	};
 	let pids: string[];
@@ -203,7 +214,7 @@ export function discoverLiveSessions(procRoot = "/proc"): LiveSession[] {
 			const fdDir = join(procRoot, pid, "fd");
 			for (const fd of readdirSync(fdDir)) {
 				try {
-					consider(readlinkSync(join(fdDir, fd)), ownerUid);
+					consider(readlinkSync(join(fdDir, fd)), ownerUid, join(fdDir, fd));
 				} catch {
 					// Not a symlink we can read (socket/pipe/other user); skip.
 				}
@@ -282,6 +293,16 @@ export function listFileRecords(stateDir: string): FileRecord[] {
 
 interface MirrorState {
 	known: Record<string, { misses: number; open: boolean; lastSeen?: string; closeStamp?: string }>;
+	/**
+	 * DB-row session ids that fail the safe-id shape. The CLI port
+	 * refuses them (they could be consumed as CLI flags), so attempting
+	 * their close throws on every cycle and one such row would wedge
+	 * resync forever, ahead of every legitimate stale row. They are
+	 * quarantined once — logged, persisted, never retried — and the
+	 * mirror moves on; removing one takes a DB-side fix plus a state
+	 * edit, which is the operator's call, not the mirror's.
+	 */
+	quarantined?: string[];
 	outage: boolean;
 	episodeStartedAt: string | null;
 	/** True once the FALLBACK event for the current episode was PUBACKed. */
@@ -342,6 +363,15 @@ export class PresenceMirror {
 		writeFileSync(tmp, `${JSON.stringify(this.state, null, 2)}\n`, { mode: 0o600 });
 		chmodSync(tmp, 0o600);
 		renameSync(tmp, path);
+	}
+
+	/** Quarantine an unsafe DB-row id once: log it and remember it across restarts. */
+	private quarantine(session_id: string): void {
+		if (!this.state.quarantined) this.state.quarantined = [];
+		const list = this.state.quarantined;
+		if (list.includes(session_id)) return;
+		if (list.length < 1024) list.push(session_id);
+		this.ports.log(`quarantining unsafe session_id from a DB row (never passed to the CLI): ${JSON.stringify(session_id)}`);
 	}
 
 	private async emit(subject: string, session_id: string | null, dedupeKey: string, extra: Record<string, string | number | boolean | null> = {}): Promise<void> {
@@ -485,6 +515,14 @@ export class PresenceMirror {
 				const rows = await this.ports.spacetime.listSessions();
 				for (const row of rows) {
 					if (row.state === "open" && !liveIds.has(row.session_id)) {
+						if (!isSafeSessionId(row.session_id)) {
+							// The CLI port refuses unsafe ids: attempting
+							// this close would throw and wedge the resync
+							// on this row every cycle. Quarantine it and
+							// keep closing the legitimate stale rows.
+							this.quarantine(row.session_id);
+							continue;
+						}
 						// Emit before closing/deleting state: a failed publish
 						// leaves the row open and `known` intact for retry.
 						const stamp = this.closeStamp(row.session_id, this.state.known[row.session_id]?.lastSeen, nowIso);
@@ -545,6 +583,10 @@ export class PresenceMirror {
 				const rows = await this.ports.spacetime.listSessions();
 				for (const row of rows) {
 					if (row.state === "open" && !liveIds.has(row.session_id) && !this.state.known[row.session_id]) {
+						if (!isSafeSessionId(row.session_id)) {
+							this.quarantine(row.session_id);
+							continue;
+						}
 						const stamp = this.closeStamp(row.session_id, undefined, nowIso);
 						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${stamp}`, { resync: true });
 						this.markCloseEmitted(row.session_id, stamp, nowIso);
@@ -570,9 +612,11 @@ export class PresenceMirror {
 				const rows = await this.ports.spacetime.listSessions();
 				const openIds = new Set(rows.filter((r) => r.state === "open").map((r) => r.session_id));
 				for (const id of zombieIds) {
-					if (openIds.has(id)) {
+					if (openIds.has(id) && isSafeSessionId(id)) {
 						await this.ports.spacetime.close(id);
 						closed++;
+					} else if (openIds.has(id)) {
+						this.quarantine(id);
 					}
 					delete this.state.known[id];
 				}

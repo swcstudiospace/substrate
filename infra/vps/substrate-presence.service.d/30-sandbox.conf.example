@@ -19,8 +19,9 @@
 #   home — reads, never writes. bun is /usr/local/bin/bun on this host, not under home.
 #
 # Writes: /var/lib/substrate-presence only (the StateDirectory).
-# Reads: /proc, ~/.local/bin/spacetime and its identity, /etc/substrate/substrate.env (fallback, below),
-#   the network (SpacetimeDB over HTTPS/WSS, the plane on loopback).
+# Reads: /proc, ~/.local/bin/spacetime and its identity, the network (SpacetimeDB over HTTPS/WSS,
+#   the plane on loopback). The publisher's credential arrives via the base unit's EnvironmentFile
+#   (systemd reads it as root before the sandbox applies); the daemon itself opens no env file.
 #
 # Directive reasons (the shared rationale and every REJECTED directive are in the runbook):
 #  - ProtectKernelModules/ProtectKernelLogs/ProtectClock/ProtectHostname: the daemon loads no modules,
@@ -30,13 +31,12 @@
 #  - RestrictNamespaces=true: nothing here unshares a namespace.
 #  - CapabilityBoundingSet=~...: a DENY list that keeps CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH,
 #    CAP_FOWNER, CAP_CHOWN, CAP_SETUID/GID and CAP_KILL (an empty or allow-list set was rejected, see
-#    the runbook). CAP_SETUID/GID stay because of the sudo fallback below.
-#  - RestrictSUIDSGID is DELIBERATELY ABSENT, unlike the shared set: the event publisher's fallback
-#    resolves the plane endpoint by executing the setuid `sudo` binary (`sudo -n cat
-#    /etc/substrate/substrate.env`, in-process only — spacetime-presence-events.ts), and
-#    RestrictSUIDSGID would strip that binary's privilege. With the unit's own env file installed
-#    (PRESENCE_NATS_URL) the fallback is unused, but this drop-in must not break it for an install
-#    without the file. The base unit leaves NoNewPrivileges off for the same reason.
+#    the runbook; the kept set is the estate-wide convention the sandbox checks enforce for every
+#    unit). The presence daemon itself execs no setuid binary and reads no shared env file — its
+#    publisher takes PRESENCE_NATS_URL from the unit's own env file — and the base unit sets
+#    NoNewPrivileges=true.
+#  - RestrictSUIDSGID is absent, as in the shared set: the kept-capability convention above is
+#    estate-wide, and no presence code path needs a setuid exec for this to matter either way.
 #
 # Test first, as a transient unit (changes no unit file; the properties are the drop-in's below):
 #
@@ -59,11 +59,7 @@
 # rm -rf /var/lib/u5-sandbox-test. Failure looks like: `Read-only file system` or `Permission denied`
 # naming a path (add it to ReadWritePaths= only if the daemon really writes there), exit status
 # 226/NAMESPACE (a ReadWritePaths= path without a `-` prefix is missing), 218/CAPABILITIES (a denied
-# capability is needed) or the process killed by SIGSYS (a non-native syscall architecture). One
-# presence-specific check after the transient test, before installing: as the service user, prove the
-# publisher fallback still works under the drop-in's properties by repeating the transient run with
-# `sudo -n cat /etc/substrate/substrate.env > /dev/null` in the probe — if sudo is refused, do not
-# install this drop-in on a host that has no substrate-presence.env.
+# capability is needed) or the process killed by SIGSYS (a non-native syscall architecture).
 #
 # Install (nothing below runs unless the operator runs it):
 #

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	discoverLiveSessions,
+	isSafeSessionId,
 	listFileRecords,
 	parseSessionRows,
 	PresenceMirror,
@@ -112,10 +113,31 @@ describe("discoverLiveSessions", () => {
 	test("finds a deleted-but-open session file via fd scan", () => {
 		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
 		const session = makeSessionFile(root, SESSION_A.session_id);
+		// Genuinely deleted: the original path no longer exists; the file
+		// survives only under its " (deleted)" name, as an unlinked inode
+		// survives behind a /proc fd link. Stat-ing the stripped path
+		// ENOENTs (the pre-F-7 behaviour dropped the session); stat-ing
+		// through the fd link reaches it.
+		renameSync(session.source, `${session.source} (deleted)`);
+		expect(() => statSync(session.source)).toThrow();
 		const ompDir = join(root, "4245");
 		mkdirSync(join(ompDir, "fd"), { recursive: true });
 		writeFileSync(join(ompDir, "cmdline"), "omp\0--yolo\0");
 		symlinkSync(`${session.source} (deleted)`, join(ompDir, "fd", "3"));
+		expect(discoverLiveSessions(root)).toEqual([session]);
+	});
+
+	test("ignores sessions not owned by the daemon's own uid (F-9)", () => {
+		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const session = makeSessionFile(root, SESSION_A.session_id);
+		const pidDir = join(root, "4242");
+		mkdirSync(pidDir, { recursive: true });
+		writeFileSync(join(pidDir, "cmdline"), `omp\0--resume=${session.source}\0`);
+		mkdirSync(join(pidDir, "fd"));
+		// The file and the referencing process both belong to the test
+		// user; a daemon running as any OTHER uid must not mirror it.
+		const otherUid = (process.getuid ? process.getuid() : 0) + 999;
+		expect(discoverLiveSessions(root, otherUid)).toEqual([]);
 		expect(discoverLiveSessions(root)).toEqual([session]);
 	});
 
@@ -184,6 +206,44 @@ describe("PresenceMirror", () => {
 		const closedCycle = await mirror.cycle([]);
 		expect(closedCycle.closed).toBe(1);
 		expect(fakes.events.map((e) => e.subject)).toContain("continuum.presence.session.close");
+	});
+
+	test("an unsafe DB-row id is quarantined, never wedging the reconcile (F-11)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		// The real CLI port refuses unsafe ids (F-4): mimic that throw.
+		const cliPort: SpacetimePort = {
+			register: fakes.spacetime.register,
+			listSessions: fakes.spacetime.listSessions,
+			async close(id) {
+				if (!isSafeSessionId(id)) throw new Error(`refusing unsafe session_id: ${id}`);
+				return fakes.spacetime.close(id);
+			},
+		};
+		fakes.seedRows([
+			{ session_id: "--help", state: "open" },
+			{ session_id: "stale-session-1", state: "open" },
+		]);
+		let tick = 0;
+		const mirror = new PresenceMirror(dir, {
+			spacetime: cliPort,
+			events: fakes.eventPort,
+			now: () => new Date(Date.UTC(2026, 11, 25, 0, 0, tick++ * 60)),
+			log: () => undefined,
+		});
+		const first = await mirror.cycle([]);
+		// The poisoned row did not wedge the cycle: the legitimate stale
+		// row closed, the mirror stayed healthy, and the unsafe id was
+		// never passed to close.
+		expect(first.mirrorOk).toBe(true);
+		expect(first.closed).toBe(1);
+		expect(fakes.spacetimeCalls).toContain("close:stale-session-1");
+		expect(fakes.spacetimeCalls).not.toContain("close:--help");
+		// And it stays quarantined on later cycles (persisted in state).
+		const state = JSON.parse(readFileSync(join(dir, "_mirror.json"), "utf8")) as { quarantined?: string[] };
+		expect(state.quarantined).toEqual(["--help"]);
+		const second = await mirror.cycle([]);
+		expect(second.mirrorOk).toBe(true);
 	});
 
 	test("spacetime failure: files keep updating, fallback once per episode, resync closes stale rows", async () => {
@@ -412,8 +472,14 @@ describe("PresenceMirror", () => {
 		const mirror = makeMirror(dir, fakes);
 		await mirror.cycle([]);
 		const close = fakes.events.find((e) => e.subject === "continuum.presence.session.close");
-		expect(close?.dedupeKey).not.toContain("PLANTED");
-		expect(fakes.spacetimeCalls).toContain("close:../outside-evil");
+		// F-11: the core quarantines an unsafe DB-row id itself — no
+		// CLOSE event is emitted for it (so no planted stamp can be
+		// reflected), it is never passed to close, and it cannot wedge
+		// the reconcile ahead of legitimate rows.
+		expect(close).toBeUndefined();
+		expect(fakes.spacetimeCalls).not.toContain("close:../outside-evil");
+		const state = JSON.parse(readFileSync(join(dir, "_mirror.json"), "utf8")) as { quarantined?: string[] };
+		expect(state.quarantined).toEqual(["../outside-evil"]);
 		// Write path: an unsafe live id fails closed into the outage path.
 		const unsafe = await mirror.cycle([{ ...SESSION_A, session_id: "../outside-evil" }]);
 		expect(unsafe.mirrorOk).toBe(false);

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createServer, type Server, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
-import { MAX_INBOUND_BYTES, endpointFromUrl, publishJetStream } from "./spacetime-presence-events.ts";
+import { MAX_INBOUND_BYTES, endpointFromUrl, publishJetStream, resolveEndpoint } from "./spacetime-presence-events.ts";
 
 /** net.Server has no closeAllConnections in these types: track accepted sockets and destroy them so close() finishes. */
 function trackConnections(server: Server): Set<Socket> {
@@ -51,6 +51,16 @@ describe("endpointFromUrl", () => {
 		expect(endpointFromUrl("nats://tok123@localhost:4422")).toEqual({ host: "localhost", port: 4422, token: "tok123" });
 	});
 
+	test("strips IPv6 brackets so the endpoint host is a connectable literal (F-8)", () => {
+		expect(endpointFromUrl("nats://tok123@[::1]:4422")).toEqual({ host: "::1", port: 4422, token: "tok123" });
+		expect(endpointFromUrl("tls://tok123@[::1]:4422")).toEqual({ host: "::1", port: 4422, token: "tok123", tls: true });
+	});
+
+	test("resolveEndpoint has no shared-env-file fallback (F-12)", () => {
+		expect(resolveEndpoint({})).toBeNull();
+		expect(resolveEndpoint({ PRESENCE_NATS_URL: "nats://tok123@127.0.0.1:4422" })).toEqual({ host: "127.0.0.1", port: 4422, token: "tok123" });
+	});
+
 	test("rejects non-nats schemes and bad ports", () => {
 		expect(endpointFromUrl("http://127.0.0.1:4422")).toBeNull();
 		expect(endpointFromUrl("nats://127.0.0.1:99999")).toBeNull();
@@ -66,7 +76,7 @@ describe("publishJetStream happy path", () => {
 		let pubPayload = "";
 		const server: Server = createServer((sock: Socket) => {
 			sock.on("error", () => undefined);
-			sock.write('INFO {"server_id":"fake","max_payload":1048576}\r\n');
+			sock.write('INFO {"server_id":"fake","server_name":"fake-nats","auth_required":true,"max_payload":1048576}\r\n');
 			let buffer = "";
 			let expectPayload = false;
 			sock.on("data", (chunk: Buffer) => {
@@ -120,7 +130,7 @@ describe("publishJetStream happy path", () => {
 		let connectLine = "";
 		const server: Server = createServer((sock: Socket) => {
 			sock.on("error", () => undefined);
-			sock.write("INFO {}\r\n");
+			sock.write('INFO {"server_id":"fake","server_name":"fake-nats","auth_required":true}\r\n');
 			let buffer = "";
 			let inbox = "";
 			let expectPayload = false;
@@ -150,6 +160,30 @@ describe("publishJetStream happy path", () => {
 			const connect = JSON.parse(connectLine.slice("CONNECT ".length)) as Record<string, unknown>;
 			expect(connect.user).toBe("alice");
 			expect(connect.pass).toBe("secret");
+		} finally {
+			await closeServer(server, sockets);
+		}
+	});
+});
+
+describe("publishJetStream server entitlement (F-10)", () => {
+	test("never sends CONNECT to a plaintext server whose INFO does not declare auth_required", async () => {
+		const frames: string[] = [];
+		const server: Server = createServer((sock: Socket) => {
+			sock.on("error", () => undefined);
+			sock.write('INFO {"server_id":"fake","server_name":"fake-nats","max_payload":1048576}\r\n');
+			sock.on("data", (chunk: Buffer) => {
+				frames.push(chunk.toString("utf8"));
+			});
+		});
+		const sockets = trackConnections(server);
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		const port = (server.address() as AddressInfo).port;
+		try {
+			const ack = await publishJetStream({ host: "127.0.0.1", port, token: "tok123" }, "continuum.presence.session.open", "{}");
+			expect(ack).toBeNull();
+			expect(frames.join("")).not.toContain("CONNECT");
+			expect(frames.join("")).not.toContain("tok123");
 		} finally {
 			await closeServer(server, sockets);
 		}

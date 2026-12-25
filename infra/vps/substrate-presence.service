@@ -20,10 +20,11 @@ Restart=always
 RestartSec=5
 
 # Its own env file carries only PRESENCE_NATS_URL, the event publisher's
-# primary source (spacetime-presence-events.ts). The `-` keeps the unit
-# startable without it: the publisher then falls back to reading
-# SUBSTRATE_NATS_URL out of the estate env file via `sudo -n cat`, in-process
-# only, so the shared file's other values never enter this daemon.
+# ONLY credential source (spacetime-presence-events.ts): there is no
+# fallback that reads the shared estate env file, so no other estate
+# value ever enters this daemon. The `-` keeps the unit startable
+# without the file: the mirror then runs with event emission failing
+# (fallback episodes) until the file is installed.
 EnvironmentFile=-/etc/substrate/substrate-presence.env
 
 # The file record (store of record for the presence tranche).
@@ -40,9 +41,10 @@ Slice=substrate.slice
 MemoryMax=512M
 TasksMax=256
 
-# No NoNewPrivileges: the event publisher reads SUBSTRATE_NATS_URL via
-# `sudo -n cat /etc/substrate/substrate.env` (in-process only), and sudo's
-# setuid bit is inert under NoNewPrivileges.
+# NoNewPrivileges is safe here: nothing this daemon execs is setuid
+# (the spacetime CLI is a plain binary; the publisher takes its
+# credential from the env file above, never through sudo).
+NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=false

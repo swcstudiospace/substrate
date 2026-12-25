@@ -16,12 +16,29 @@
  * by the caller) so consumers can dedupe on it; when the plane learns
  * HPUB this module is the one place that changes.
  *
- * Credential discipline: the NATS URL comes from `PRESENCE_NATS_URL` or
- * from `SUBSTRATE_NATS_URL` in /etc/substrate/substrate.env, read via
- * `sudo -n cat` and parsed in-process only. The value is never printed,
- * logged, or written anywhere.
+ * Credential discipline: the NATS URL comes from `PRESENCE_NATS_URL`
+ * only — the unit supplies it through its own env file
+ * (/etc/substrate/substrate-presence.env, carrying that one value).
+ * There is deliberately NO fallback that reads the shared estate env
+ * file: an earlier version catted the whole of
+ * /etc/substrate/substrate.env through setuid `sudo` into this
+ * process, which put every estate secret within this daemon's reach
+ * (review F-12). The value is never printed, logged, or written
+ * anywhere.
+ *
+ * Server authentication before credentials (F-10): the NATS handshake
+ * sends the credential in CONNECT as soon as INFO arrives, before the
+ * server authenticates itself — a fake broker squatting on the
+ * loopback port during a broker outage could harvest it. Over TLS the
+ * handshake authenticates the server; on a plaintext endpoint this
+ * publisher therefore refuses to send any credential unless the
+ * server's INFO declares `auth_required: true` and carries a server
+ * identity (`server_id` + `server_name`): a harvester that does not demand auth
+ * receives nothing. (A mimic that does declare auth_required remains
+ * a protocol-level residual — the full fix is TLS, and the estate
+ * endpoint is plaintext loopback by design; the residual is recorded
+ * in the W3 record.)
  */
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { connect, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
@@ -43,7 +60,12 @@ export const MAX_INBOUND_BYTES = 1024 * 1024;
 
 /** Hosts a plaintext endpoint may target: the credential is sent in CONNECT on INFO, before any server authentication. */
 function isLoopbackHost(host: string): boolean {
-	return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+	return host === "localhost" || host === "127.0.0.1" || host === "::1";
+}
+
+/** WHATWG URL keeps the brackets on an IPv6-literal hostname ("[::1]"); net/tls want the bare literal. */
+function unbracket(host: string): string {
+	return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
 }
 
 export function endpointFromUrl(raw: string): NatsEndpoint | null {
@@ -52,15 +74,16 @@ export function endpointFromUrl(raw: string): NatsEndpoint | null {
 		const isTls = url.protocol === "tls:" || url.protocol === "nats+tls:";
 		if (url.protocol !== "nats:" && !isTls) return null;
 		if (!url.hostname) return null;
+		const host = unbracket(url.hostname);
 		// The NATS handshake sends the credential in CONNECT as soon as
 		// INFO arrives, with no server authentication first; over TLS
 		// the server is authenticated by the handshake, but a plaintext
 		// endpoint must stay on this host, where the estate broker
 		// listens — credentials never cross a network in plaintext.
-		if (!isTls && !isLoopbackHost(url.hostname)) return null;
+		if (!isTls && !isLoopbackHost(host)) return null;
 		const port = url.port ? Number(url.port) : 4222;
 		if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-		const endpoint: NatsEndpoint = { host: url.hostname, port, ...(isTls ? { tls: true } : {}) };
+		const endpoint: NatsEndpoint = { host, port, ...(isTls ? { tls: true } : {}) };
 		if (url.password) {
 			endpoint.user = decodeURIComponent(url.username);
 			endpoint.password = decodeURIComponent(url.password);
@@ -73,35 +96,36 @@ export function endpointFromUrl(raw: string): NatsEndpoint | null {
 	}
 }
 
-/** Read SUBSTRATE_NATS_URL from the estate env file; null when unreadable. Never logs the value. */
-export function substrateNatsUrl(): string | null {
-	let text: string;
-	try {
-		text = execFileSync("sudo", ["-n", "cat", "/etc/substrate/substrate.env"], { encoding: "utf8", timeout: 5_000 });
-	} catch {
-		return null;
-	}
-	for (const rawLine of text.split("\n")) {
-		const line = rawLine.trim().replace(/^export\s+/, "");
-		const match = /^SUBSTRATE_NATS_URL=(.+)$/.exec(line);
-		const value = match?.[1];
-		if (value) {
-			const trimmed = value.trim();
-			const quote = trimmed[0];
-			if (quote && (quote === '"' || quote === "'")) {
-				const end = trimmed.indexOf(quote, 1);
-				return end > 0 ? trimmed.slice(1, end) : trimmed;
-			}
-			return trimmed.split(/\s+#/)[0] ?? trimmed;
-		}
-	}
+export function resolveEndpoint(env: Record<string, string | undefined>): NatsEndpoint | null {
+	// PRESENCE_NATS_URL is the only source (see the module doc): the
+	// unit's own env file carries it. No shared-file fallback exists.
+	if (env.PRESENCE_NATS_URL !== undefined) return endpointFromUrl(env.PRESENCE_NATS_URL);
 	return null;
 }
 
-export function resolveEndpoint(env: Record<string, string | undefined>): NatsEndpoint | null {
-	if (env.PRESENCE_NATS_URL !== undefined) return endpointFromUrl(env.PRESENCE_NATS_URL);
-	const substrate = substrateNatsUrl();
-	return substrate ? endpointFromUrl(substrate) : null;
+/**
+ * Whether an INFO line entitles this publisher to send its credential
+ * in CONNECT (see the module doc, F-10): TLS authenticates the server
+ * in the handshake, so any well-formed INFO passes; a plaintext
+ * endpoint carrying a credential requires the server to declare
+ * `auth_required: true` and identify itself (`id` + `name`). A
+ * credential-free plaintext endpoint has nothing to harvest.
+ */
+export function infoEntitlesCredential(infoLine: string, endpoint: NatsEndpoint): boolean {
+	if (endpoint.tls) return true;
+	const hasCredential = Boolean(endpoint.token || endpoint.password || endpoint.user);
+	if (!hasCredential) return true;
+	try {
+		const parsed: unknown = JSON.parse(infoLine.slice("INFO".length).trim());
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+		const info = parsed as Record<string, unknown>;
+		// nats-server names these server_id/server_name (id/name on old builds).
+		const id = info.server_id ?? info.id;
+		const name = info.server_name ?? info.name;
+		return info.auth_required === true && typeof id === "string" && id.length > 0 && typeof name === "string" && name.length > 0;
+	} catch {
+		return false;
+	}
 }
 
 export interface PublishAck {
@@ -180,6 +204,12 @@ export function publishJetStream(
 				buffer = buffer.subarray(end + 2);
 				if (line.startsWith("INFO")) {
 					if (phase !== "info") continue;
+					// Never send the credential to a server that has not
+					// entitled itself to it (F-10): fail the publish.
+					if (!infoEntitlesCredential(line, endpoint)) {
+						done(null);
+						return;
+					}
 					phase = "pong";
 					const authParts: string[] = [];
 					if (endpoint.token) authParts.push(`"auth_token": ${JSON.stringify(endpoint.token)}`);

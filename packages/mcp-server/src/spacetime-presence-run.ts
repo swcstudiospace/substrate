@@ -62,8 +62,8 @@ export function createEventPort(env: Record<string, string | undefined>): EventP
 		async publish(subject, payload, dedupeKey) {
 			if (env.PRESENCE_EVENTS === "0") return { ...DISABLED_EVENTS_ACK };
 			// Resolve per publish (publishes happen only on transitions):
-			// a transient startup read failure or credential rotation in
-			// substrate.env must not disable emission for the daemon's life.
+			// a rotated PRESENCE_NATS_URL in the unit's env file takes
+			// effect without a daemon restart decision here.
 			const endpoint = resolveEndpoint(env);
 			if (endpoint === null) return null;
 			return publishJetStream(endpoint, subject, JSON.stringify({ ...payload, dedupe_key: dedupeKey }));
