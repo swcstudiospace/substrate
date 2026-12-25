@@ -1690,7 +1690,8 @@ export function parseFabricConfig(env: Record<string, string | undefined>): Fabr
 	} catch {
 		throw new ConfigError("SUBSTRATE_FABRIC_URL must be a URL (the fabricd base; loopback by default)");
 	}
-	if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "" || parsedUrl.search !== "" || parsedUrl.hash !== "" || parsedUrl.pathname !== "/" || /[\s\\ -]/.test(rawUrl)) {
+	const hasControlChar = [...rawUrl].some((c) => { const n = c.codePointAt(0) ?? 0; return n <= 0x1f || n === 0x7f; });
+	if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "" || parsedUrl.search !== "" || parsedUrl.hash !== "" || parsedUrl.pathname !== "/" || /[\s\\]/.test(rawUrl) || hasControlChar) {
 		throw new ConfigError("SUBSTRATE_FABRIC_URL must be an origin-only http(s) base URL with no credentials, path, query, or fragment");
 	}
 	// F-8: use the normalized href fetch will parse, never the raw text.

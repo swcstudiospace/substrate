@@ -981,19 +981,20 @@ export function createHttpServer(
 			...(fabricOperation !== undefined ? { operation: fabricOperation } : {}),
 		});
 		if (fabric.audit) {
+			const audit = fabric.audit;
 			// F-6: shadow is legacy-decides, so its audit is fail-open even
 			// on a fabric denial; only dual/enforce admissions fail closed.
 			// Await fail-closed appends to completion (no race, so no late
 			// append after a 503); shadow appends are fire-and-forget.
-			const auditMode: "fail-open" | "fail-closed" = fabric.audit.mode === "shadow" || fabric.audit.mode === "off" ? "fail-open" : "fail-closed";
+			const auditMode: "fail-open" | "fail-closed" = audit.mode === "shadow" || audit.mode === "off" ? "fail-open" : "fail-closed";
 			const appendFabricAudit = () => observability.audit.append({
-				surface: fabric.audit!.surface ?? legacySurface ?? "unknown",
+				surface: audit.surface ?? legacySurface ?? "unknown",
 				tool: "fabric_present",
-				decision: fabric.audit!.decision,
+				decision: audit.decision,
 				mode: auditMode,
-				reason: fabric.audit!.reason,
-				actor: fabric.audit!.principalId,
-				args: { principal_id: fabric.audit!.principalId, credential_id: fabric.audit!.credentialId, fabric_mode: fabric.audit!.mode },
+				reason: audit.reason,
+				actor: audit.principalId,
+				args: { principal_id: audit.principalId, credential_id: audit.credentialId, fabric_mode: audit.mode },
 			});
 			if (auditMode === "fail-open" && !fabric.refuse) {
 				void appendFabricAudit().catch(() => {});

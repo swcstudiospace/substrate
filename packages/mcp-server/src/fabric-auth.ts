@@ -238,6 +238,8 @@ export function buildFabricView(
 	// and revocation. Refusing here would leave shadow/dual/enforce
 	// with no view at all against current fabricd. Binding the
 	// registry (snapshot v3) remains the precondition for enforce.
+	// F-2 closed by owner ruling 2026-12-25 (settled design D-W2-3
+	// stands; F-5 binding is the pre-enforce precondition, S6).
 	if (!Number.isSafeInteger(snap.issued_at_unix) || (snap.issued_at_unix as number) <= 0 || !Number.isSafeInteger(snap.version) || (snap.version as number) < 0) {
 		throw new FabricViewError("snapshot-metadata-invalid");
 	}
