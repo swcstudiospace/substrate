@@ -40,6 +40,7 @@ import { dirname } from "node:path";
 import {
 	type AnchorEvent,
 	type BridgeState,
+	type PendingHealthTransition,
 	SUBJECT_DEVNET_ANCHOR,
 	SUBJECT_HEARTBEAT,
 	SUBJECT_HEALTH,
@@ -52,6 +53,7 @@ import {
 	buildSlotPayload,
 	emptyBridgeState,
 	eventsAfterCursor,
+	journalScanSince,
 	parseAnchorLine,
 	parseBridgeState,
 	shouldEmitSlot,
@@ -123,10 +125,12 @@ const seenAnchorSignatures = new Set<string>();
 const MAX_SEEN_ANCHOR_SIGNATURES = 32;
 const inFlightAnchors = new Map<string, Promise<boolean>>();
 let anchorChain: Promise<void> = Promise.resolve();
-// The earliest signature whose publish failed. Later anchors are held
+// The earliest anchor whose publish failed. Later anchors are held
 // behind it so the persisted cursor can never advance past a lost
 // anchor; the periodic rescan retries it before anything after it.
-let firstFailedAnchorSignature: string | null = null;
+// Restored from persisted state so a restart (even past UTC midnight,
+// when a today-only rescan would exclude it) still retries it.
+let firstFailedAnchor: AnchorEvent | null = state.failedAnchor !== null ? { ...state.failedAnchor } : null;
 
 /**
  * Publishes one anchor through a process-wide serial chain, so the
@@ -142,13 +146,20 @@ function emitAnchor(event: AnchorEvent): Promise<boolean> {
 	if (inFlight) return inFlight;
 	const task = anchorChain.then(async (): Promise<boolean> => {
 		if (seenAnchorSignatures.has(event.signature)) return true;
-		if (firstFailedAnchorSignature !== null && firstFailedAnchorSignature !== event.signature) return false;
+		if (firstFailedAnchor !== null && firstFailedAnchor.signature !== event.signature) return false;
 		const ok = await publish(SUBJECT_DEVNET_ANCHOR, buildAnchorPayload(event, Date.now()), anchorDedupeKey(event.signature));
 		if (!ok) {
-			if (firstFailedAnchorSignature === null) firstFailedAnchorSignature = event.signature;
+			if (firstFailedAnchor === null) {
+				firstFailedAnchor = event;
+				state.failedAnchor = event;
+				saveState();
+			}
 			return false;
 		}
-		if (firstFailedAnchorSignature === event.signature) firstFailedAnchorSignature = null;
+		if (firstFailedAnchor?.signature === event.signature) {
+			firstFailedAnchor = null;
+			state.failedAnchor = null;
+		}
 		seenAnchorSignatures.add(event.signature);
 		state.lastAnchorSignature = event.signature;
 		state.lastAnchorHour = event.hour;
@@ -173,7 +184,7 @@ function pruneSeenAnchorSignatures(): void {
 	if (seenAnchorSignatures.size <= MAX_SEEN_ANCHOR_SIGNATURES) return;
 	const protectedSignatures = new Set<string>(inFlightAnchors.keys());
 	if (state.lastAnchorSignature !== null) protectedSignatures.add(state.lastAnchorSignature);
-	if (firstFailedAnchorSignature !== null) protectedSignatures.add(firstFailedAnchorSignature);
+	if (firstFailedAnchor !== null) protectedSignatures.add(firstFailedAnchor.signature);
 	for (const signature of [...seenAnchorSignatures]) {
 		if (seenAnchorSignatures.size <= MAX_SEEN_ANCHOR_SIGNATURES) break;
 		if (!protectedSignatures.has(signature)) seenAnchorSignatures.delete(signature);
@@ -181,16 +192,27 @@ function pruneSeenAnchorSignatures(): void {
 }
 
 function journalctlText(args: string[]): Promise<string> {
-	return new Promise((resolve) => {
-		execFile("journalctl", args, { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
-			resolve(error ? "" : stdout);
+	return new Promise((resolve, reject) => {
+		execFile("journalctl", args, { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+			if (error) {
+				const detail = typeof stderr === "string" ? stderr.trim() : "";
+				reject(new Error(detail ? `${error.message}: ${detail}` : error.message));
+				return;
+			}
+			resolve(stdout);
 		});
 	});
 }
 
-/** Scans the journal since a wall-clock start; used for the start-of-day backfill and periodic rescans. Events up to the state file's recorded signature are skipped, so a restart does not re-emit beyond the broker's dedupe window. */
+/** Scans the journal since a wall-clock start; used for the start-of-day backfill and periodic rescans. Events up to the state file's recorded signature are skipped, so a restart does not re-emit beyond the broker's dedupe window. A journalctl failure (missing binary/unit, no journal access) is logged operator-visibly instead of looking like an empty journal. */
 async function scanJournal(since: string): Promise<void> {
-	const text = await journalctlText(["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "--since", since]);
+	let text: string;
+	try {
+		text = await journalctlText(["-u", "substrate-anchor.service", "-o", "cat", "--no-pager", "--since", since]);
+	} catch (error) {
+		log(`journal scan failed (since ${since}): ${error instanceof Error ? error.message : String(error)}`);
+		return;
+	}
 	if (!text) return;
 	const events: AnchorEvent[] = [];
 	for (const line of text.split("\n")) {
@@ -207,9 +229,9 @@ async function scanJournal(since: string): Promise<void> {
 	}
 }
 
+/** Today's UTC start, moved back to a failed anchor's day while one is pending so rescans keep retrying it across UTC midnight. */
 function todayUtcStart(): string {
-	const now = new Date();
-	return `${now.toISOString().slice(0, 10)} 00:00:00 UTC`;
+	return journalScanSince(Date.now(), firstFailedAnchor?.hour ?? state.failedAnchor?.hour ?? null);
 }
 
 let followProcess: ReturnType<typeof spawn> | null = null;
@@ -231,8 +253,12 @@ function startJournalFollow(): void {
 			if (event) void emitAnchor(event);
 		}
 	});
-	// Drain stderr so a chatty journalctl cannot stall on a full pipe.
-	child.stderr?.resume();
+	// Surface (and drain) journalctl stderr so a missing unit/binary or
+	// missing journal access is operator-visible instead of silent.
+	child.stderr?.on("data", (chunk: Buffer) => {
+		const text = chunk.toString("utf8").trim();
+		if (text) log(`journal follow stderr: ${text}`);
+	});
 	let restarted = false;
 	const restart = (): void => {
 		if (restarted) return;
@@ -253,7 +279,8 @@ function startJournalFollow(): void {
 // --- SOON tailer + health ----------------------------------------------------
 
 const health = new SoonHealthTracker();
-let lastSlotEmitMs: number | null = null;
+health.restore(state.health);
+let lastSlotEmitMs: number | null = state.lastSlotEmitMs;
 let lastHeartbeatMs = 0;
 
 async function fetchSlot(): Promise<number | null> {
@@ -274,32 +301,36 @@ async function fetchSlot(): Promise<number | null> {
 	}
 }
 
-interface PendingHealth {
-	state: "up" | "down";
-	reason: string | null;
-	dedupeKey: string;
-}
-
 // Transitions the tracker has already consumed but the plane has not
 // yet acked. Retried (in order, with the original dedupe key) on
 // every poll until the publish succeeds, so a failed PUBACK cannot
-// permanently lose a down or up episode.
-const pendingHealth: PendingHealth[] = [];
+// permanently lose a down or up episode. Restored from persisted
+// state after a restart, along with the tracker episode snapshot.
+const pendingHealth: PendingHealthTransition[] = state.pendingHealth.map((pending) => ({ ...pending }));
+
+function persistHealthState(): void {
+	state.health = health.snapshot();
+	state.pendingHealth = pendingHealth.map((pending) => ({ ...pending }));
+	state.lastSlotEmitMs = lastSlotEmitMs;
+	saveState();
+}
 
 async function flushHealth(): Promise<void> {
 	while (pendingHealth.length > 0) {
-		const pending = pendingHealth[0] as PendingHealth;
+		const pending = pendingHealth[0] as PendingHealthTransition;
 		const ok = await publish(SUBJECT_HEALTH, buildHealthPayload(pending.state, pending.reason, Date.now()), pending.dedupeKey);
 		if (!ok) return;
 		// Remove by identity, not shift(): a transition queued while this
 		// publish was in flight must never be dropped unpublished.
 		const idx = pendingHealth.indexOf(pending);
 		if (idx >= 0) pendingHealth.splice(idx, 1);
+		persistHealthState();
 	}
 }
 
 async function emitHealth(state_: "up" | "down", reason: string | null): Promise<void> {
 	pendingHealth.push({ state: state_, reason, dedupeKey: `chain-health:${state_}:${Date.now()}` });
+	persistHealthState();
 	await flushHealth();
 }
 
@@ -317,19 +348,21 @@ async function pollSoon(): Promise<void> {
 		const slot = await fetchSlot();
 		if (slot === null) {
 			const transition = health.observeFailure("soon rpc unreachable");
+			persistHealthState();
 			if (transition) await emitHealth(transition.state, transition.reason);
 			return;
 		}
 		const transition = health.observeSlot(slot, now);
-		if (transition) await emitHealth(transition.state, transition.reason);
 		const stall = health.tick(now);
+		persistHealthState();
+		if (transition) await emitHealth(transition.state, transition.reason);
 		if (stall) await emitHealth(stall.state, stall.reason);
 		if (!health.isDown && shouldEmitSlot(lastSlotEmitMs, now)) {
 			const ok = await publish(SUBJECT_SOON_SLOT, buildSlotPayload(slot, now), soonSlotDedupeKey(slot));
 			if (ok) {
 				lastSlotEmitMs = now;
 				state.lastSoonSlotEmitted = slot;
-				saveState();
+				persistHealthState();
 			}
 		}
 	} finally {

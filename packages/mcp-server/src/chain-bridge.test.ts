@@ -12,6 +12,7 @@ import {
 	buildSlotPayload,
 	eventsAfterCursor,
 	emptyBridgeState,
+	journalScanSince,
 	parseAnchorLine,
 	parseBridgeState,
 	shouldEmitSlot,
@@ -129,6 +130,50 @@ describe("bridge state", () => {
 		expect(parseBridgeState(JSON.stringify(state))).toEqual(state);
 		expect(parseBridgeState("not json")).toEqual(emptyBridgeState());
 		expect(parseBridgeState("{}")).toEqual(emptyBridgeState());
+	});
+
+	test("persisted health, pending health and failed anchor round-trip; garbage entries drop", () => {
+		const state = emptyBridgeState();
+		state.failedAnchor = { hour: "2026-12-25T23:00:00.000Z", signature: SIG };
+		state.health = { state: "down", downKind: "failure", lastSlot: 100, lastAdvanceMs: 0 };
+		state.pendingHealth = [{ state: "up", reason: null, dedupeKey: "chain-health:up:1" }];
+		state.lastSlotEmitMs = 123;
+		expect(parseBridgeState(JSON.stringify(state))).toEqual(state);
+		const parsed = parseBridgeState(
+			JSON.stringify({ pendingHealth: [{ state: "sideways", dedupeKey: "x" }, { state: "down", reason: "r", dedupeKey: "k" }] }),
+		);
+		expect(parsed.pendingHealth).toEqual([{ state: "down", reason: "r", dedupeKey: "k" }]);
+		expect(parsed.failedAnchor).toBeNull();
+	});
+});
+
+describe("persisted health tracker restore (restart under Restart=always)", () => {
+	test("a restored down episode emits no duplicate down and recovers up on the first good slot", () => {
+		const before = new SoonHealthTracker(120_000);
+		before.observeSlot(100, 0);
+		before.observeFailure("soon rpc unreachable");
+		const after = new SoonHealthTracker(120_000);
+		after.restore(before.snapshot());
+		expect(after.isDown).toBe(true);
+		expect(after.observeFailure("soon rpc unreachable")).toBeNull();
+		expect(after.observeSlot(100, 10_000)).toEqual({ state: "up", reason: null });
+	});
+
+	test("restored last-advance tracking still trips the stall transition", () => {
+		const before = new SoonHealthTracker(120_000);
+		before.observeSlot(100, 0);
+		const after = new SoonHealthTracker(120_000);
+		after.restore(before.snapshot());
+		expect(after.tick(120_001)?.state).toBe("down");
+	});
+});
+
+describe("journalScanSince (failed-anchor retry across UTC midnight)", () => {
+	test("a pre-midnight failed anchor keeps its day as the scan bound after midnight", () => {
+		const afterMidnight = Date.parse("2026-12-26T01:00:00.000Z");
+		expect(journalScanSince(afterMidnight, "2026-12-25T23:00:00.000Z")).toBe("2026-12-25 00:00:00 UTC");
+		expect(journalScanSince(afterMidnight, null)).toBe("2026-12-26 00:00:00 UTC");
+		expect(journalScanSince(afterMidnight, "not-a-timestamp")).toBe("2026-12-26 00:00:00 UTC");
 	});
 });
 

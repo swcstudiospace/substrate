@@ -94,6 +94,25 @@ export interface HealthTransition {
 	reason: string | null;
 }
 
+/** A health transition consumed by the tracker but not yet acked by the plane. Persisted so a restart retries it with the original dedupe key. */
+export interface PendingHealthTransition {
+	state: "up" | "down";
+	reason: string | null;
+	dedupeKey: string;
+}
+
+/** Persistable snapshot of SoonHealthTracker episode/advance state. */
+export interface SoonHealthSnapshot {
+	state: "up" | "down";
+	downKind: "failure" | "stall" | null;
+	lastSlot: number | null;
+	lastAdvanceMs: number | null;
+}
+
+export function emptySoonHealthSnapshot(): SoonHealthSnapshot {
+	return { state: "up", downKind: null, lastSlot: null, lastAdvanceMs: null };
+}
+
 /**
  * Dead-man health tracker for the SOON RPC path. Emits a `down`
  * transition once per episode (RPC failure, or a slot that has not
@@ -114,6 +133,20 @@ export class SoonHealthTracker {
 
 	get isDown(): boolean {
 		return this.state === "down";
+	}
+
+	snapshot(): SoonHealthSnapshot {
+		return { state: this.state, downKind: this.downKind, lastSlot: this.lastSlot, lastAdvanceMs: this.lastAdvanceMs };
+	}
+
+	/** Restores a persisted snapshot after a restart, tolerantly. A restored down episode suppresses a duplicate down and lets the first good slot emit the recovery up. */
+	restore(snapshot: Partial<SoonHealthSnapshot> | null | undefined): void {
+		if (!snapshot) return;
+		this.state = snapshot.state === "down" ? "down" : "up";
+		this.downKind =
+			this.state === "down" ? (snapshot.downKind === "stall" ? "stall" : "failure") : null;
+		this.lastSlot = typeof snapshot.lastSlot === "number" ? snapshot.lastSlot : null;
+		this.lastAdvanceMs = typeof snapshot.lastAdvanceMs === "number" ? snapshot.lastAdvanceMs : null;
 	}
 
 	/** A slot was read successfully. Returns the recovery transition, if any. */
@@ -162,6 +195,19 @@ export class SoonHealthTracker {
 	}
 }
 
+/**
+ * Journal `--since` bound for a scan. Normally today's UTC start, but
+ * when an anchor publish has failed, its (possibly pre-midnight) day is
+ * used instead so every rescan still includes the failed signature and
+ * retries it rather than excluding it forever past UTC midnight.
+ */
+export function journalScanSince(nowMs: number, failedHour: string | null): string {
+	const today = new Date(nowMs).toISOString().slice(0, 10);
+	const failedDay = failedHour !== null ? failedHour.slice(0, 10) : null;
+	const day = failedDay !== null && /^\d{4}-\d{2}-\d{2}$/.test(failedDay) && failedDay <= today ? failedDay : today;
+	return `${day} 00:00:00 UTC`;
+}
+
 /** The bridge's persisted cursor: enough for a restart to resume without re-emitting knowingly. */
 export interface BridgeState {
 	lastAnchorSignature: string | null;
@@ -169,10 +215,27 @@ export interface BridgeState {
 	anchorsEmitted: number;
 	lastSoonSlotEmitted: number | null;
 	updatedAt: string | null;
+	/** Earliest anchor whose publish failed; retried until it succeeds. Persisted so a restart past midnight still retries it. */
+	failedAnchor: AnchorEvent | null;
+	/** SOON health episode + last-slot/advance tracking. */
+	health: SoonHealthSnapshot;
+	/** Health transitions not yet acked by the plane. */
+	pendingHealth: PendingHealthTransition[];
+	lastSlotEmitMs: number | null;
 }
 
 export function emptyBridgeState(): BridgeState {
-	return { lastAnchorSignature: null, lastAnchorHour: null, anchorsEmitted: 0, lastSoonSlotEmitted: null, updatedAt: null };
+	return {
+		lastAnchorSignature: null,
+		lastAnchorHour: null,
+		anchorsEmitted: 0,
+		lastSoonSlotEmitted: null,
+		updatedAt: null,
+		failedAnchor: null,
+		health: emptySoonHealthSnapshot(),
+		pendingHealth: [],
+		lastSlotEmitMs: null,
+	};
 }
 
 /** Tolerant state parse: a corrupt or partial state file degrades to the empty state (dedupe keys keep re-emission safe). */
@@ -181,12 +244,47 @@ export function parseBridgeState(raw: string): BridgeState {
 		const parsed: unknown = JSON.parse(raw);
 		if (typeof parsed !== "object" || parsed === null) return emptyBridgeState();
 		const row = parsed as Record<string, unknown>;
+		const state = emptyBridgeState();
+		const failed = row.failedAnchor as Record<string, unknown> | null;
+		if (
+			failed !== null &&
+			typeof failed === "object" &&
+			typeof failed.hour === "string" &&
+			typeof failed.signature === "string" &&
+			failed.signature.length > 0
+		) {
+			state.failedAnchor = { hour: failed.hour, signature: failed.signature };
+		}
+		if (typeof row.health === "object" && row.health !== null) {
+			const health = new SoonHealthTracker();
+			health.restore(row.health as Partial<SoonHealthSnapshot>);
+			state.health = health.snapshot();
+		}
+		if (Array.isArray(row.pendingHealth)) {
+			for (const entry of row.pendingHealth as Array<Record<string, unknown>>) {
+				if (
+					typeof entry === "object" &&
+					entry !== null &&
+					(entry.state === "up" || entry.state === "down") &&
+					typeof entry.dedupeKey === "string" &&
+					entry.dedupeKey.length > 0
+				) {
+					state.pendingHealth.push({
+						state: entry.state,
+						reason: typeof entry.reason === "string" ? entry.reason : null,
+						dedupeKey: entry.dedupeKey,
+					});
+				}
+			}
+		}
 		return {
+			...state,
 			lastAnchorSignature: typeof row.lastAnchorSignature === "string" ? row.lastAnchorSignature : null,
 			lastAnchorHour: typeof row.lastAnchorHour === "string" ? row.lastAnchorHour : null,
 			anchorsEmitted: typeof row.anchorsEmitted === "number" ? row.anchorsEmitted : 0,
 			lastSoonSlotEmitted: typeof row.lastSoonSlotEmitted === "number" ? row.lastSoonSlotEmitted : null,
 			updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : null,
+			lastSlotEmitMs: typeof row.lastSlotEmitMs === "number" ? row.lastSlotEmitMs : null,
 		};
 	} catch {
 		return emptyBridgeState();
