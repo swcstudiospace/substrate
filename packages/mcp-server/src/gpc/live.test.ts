@@ -16,7 +16,7 @@ let scratchCounter = 0;
 const scratchDatabase = (suffix: string): string => {
 	const bytes = new Uint8Array(6);
 	globalThis.crypto?.getRandomValues?.(bytes);
-	const random = bytes.length > 0 && [...bytes].some((byte) => byte !== 0) ? [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("") : `${Date.now().toString(36)}x${(scratchCounter++).toString(36)}`;
+	const random = bytes.length > 0 && [...bytes].some((byte) => byte !== 0) ? [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("") : `${Date.now().toString(36)}x${process.pid}x${(scratchCounter++).toString(36)}`;
 	return `gpc_ut_${Date.now().toString(36)}${random}${suffix}`;
 };
 
@@ -265,8 +265,10 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await rawInsert(client, [tuple("ut-keep-1#0", "ut-g/1", "keep", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])).ok).toBe(true);
 		expect((await client.query('DROP TABLE IF EXISTS "my table"')).ok).toBe(true);
 		expect((await client.query("DROP DATABASE IF EXISTS unrelated_db")).ok).toBe(true);
-		// Escaped/doubled quotes keep `;continuum_transitions` inside the quoted identifier: not the ledger table.
-		expect((await client.query('DROP TABLE IF EXISTS "x\\";continuum_transitions"')).ok).toBe(true);
+		// Doubled quotes keep `;continuum_transitions` inside the quoted identifier: not the ledger table.
+		// Backslash is literal in a quoted identifier, so `\"` ends it at the `;`: the batch splits
+		// there and is refused whole — either way the ledger table stays intact.
+		expect((await client.query('DROP TABLE IF EXISTS "x\\";continuum_transitions"')).ok).toBe(false);
 		expect((await client.query('DROP TABLE IF EXISTS "a"";continuum_transitions"')).ok).toBe(true);
 		expect((await client.query("DROP TABLE IF EXISTS `x``;continuum_transitions`")).ok).toBe(true);
 		// An unterminated quote is malformed: the fake now answers Failed (as live would), and
@@ -320,14 +322,21 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		expect((await ledger.append([rec2])).ok).toBe(true);
 		const heads = await ledger.heads("ut-g/1");
 		expect(heads.ok && byNode(heads.value)).toEqual([["dropseq", { node_seq: 2, state: "held" }]]);
-		// Peer re-adds seq (generic column list mutated back); with-seq append/heads recover. A cached
-		// `false` TTL'd at the seq-less retry would insert rec3 seq-less (seq 0) and order heads by
-		// (at, source_key): rec2's later `at` would win. rec3's earlier `at` with seq 3 must win instead.
+		// Peer re-adds seq (generic column list mutated back); with-seq append/heads recover once
+		// the TTL-cached `false` expires (advance Date.now past the 30s TTL so the re-probe sees
+		// the re-added column). rec3's earlier `at` with seq 3 must win instead of rec2's later `at`.
 		databend.state.seqDropped = false;
 		const rec3: GpcRecord = { ...record("dropseq", 3, "landed"), id: "ut-dropseq-3#0", graph_id: "ut-g/1", at: "2026-12-22T00:00:00.000Z" };
-		expect((await ledger.append([rec3])).ok).toBe(true);
-		const restored = await ledger.heads("ut-g/1");
-		expect(restored.ok && byNode(restored.value)).toEqual([["dropseq", { node_seq: 3, state: "landed" }]]);
+		const realDateNow = Date.now;
+		const baseNow = realDateNow();
+		Date.now = () => baseNow + 31_000;
+		try {
+			expect((await ledger.append([rec3])).ok).toBe(true);
+			const restored = await ledger.heads("ut-g/1");
+			expect(restored.ok && byNode(restored.value)).toEqual([["dropseq", { node_seq: 3, state: "landed" }]]);
+		} finally {
+			Date.now = realDateNow;
+		}
 	});
 
 	test("a seq at or above 10^12 outranks a smaller seq regardless of at (numeric, not padded-string, order)", async () => {
@@ -456,7 +465,7 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 			tuple("ut-cid-a#0", "ut-g/1", "cid", "held", "2026-12-23T00:00:00.000Z", "ut-a", 0),
 			tuple("ut-cid-b#0", "ut-g/1", "cid", "landed", "2026-12-23T00:00:00.000Z", "ut-b", 0),
 		])).ok).toBe(true);
-		const raw = await client.query(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(at, source_key, id, to_state)) AS state, max(_nodes) AS _conflict_nodes, arg_max(id, tuple(_nodes, id)) AS _conflict_id FROM (SELECT id, arg_max(node_id, tuple(at, source_key, id, to_state, node_id)) AS node_id, arg_max(to_state, tuple(at, source_key, id, to_state, node_id)) AS to_state, count(DISTINCT node_id) AS _nodes FROM gpc_ut.continuum_transitions WHERE graph_id = 'ut-g/1' GROUP BY id) AS deduped GROUP BY node_id`);
+		const raw = await client.query(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(at, source_key, id, to_state)) AS state, max(_nodes) AS _conflict_nodes, arg_max(id, tuple(_nodes, id)) AS _conflict_id FROM (SELECT id, arg_max(node_id, tuple(at, source_key, id, node_id, to_state)) AS node_id, arg_max(to_state, tuple(at, source_key, id, node_id, to_state)) AS to_state, count(DISTINCT node_id) AS _nodes FROM gpc_ut.continuum_transitions WHERE graph_id = 'ut-g/1' GROUP BY id) AS deduped GROUP BY node_id`);
 		expect(raw.ok).toBe(true);
 		if (raw.ok) {
 			const row = raw.value[0] as Record<string, unknown>;

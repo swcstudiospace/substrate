@@ -29,6 +29,9 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 	// second row, not an overwrite, so heads dedup is exercised against both. `rows` stays the last-writer
 	// view existing tests read and mutate.
 	const inserted: Array<{ id: string; row: FakeRow }> = [];
+	// Successfully created `*_unique_probe_*` tables (short names), so a later instance's
+	// LIKE sweep can rediscover probes leaked by an earlier process/instance.
+	const probeTables = new Set<string>();
 	const statements: string[] = [];
 	let columnList = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", "seq"].filter((column) => !(options.missingColumns ?? []).includes(column) && !(options.alterFails === true && column === "seq"));
 	let seqDroppedValue = false;
@@ -79,8 +82,9 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		for (const [id, row] of rows) if (!lastIndexById.has(id)) out.push({ id, row });
 		return out;
 	};
-	// Top-level `;` split, quote-aware ('...' and "..." escape with backslash and doubling, `...`
-	// with doubling only), so a semicolon inside a quoted identifier/literal stays in its statement.
+	// Top-level `;` split, quote-aware (''/"" /`` doubling only; backslash is a literal
+	// character in Databend strings/identifiers), so a semicolon inside a quoted
+	// identifier/literal stays in its statement.
 	const splitStatements = (sql: string): string[] | null => {
 		const parts: string[] = [];
 		let part = "";
@@ -89,8 +93,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			const ch = sql[i] as string;
 			if (quote !== "") {
 				part += ch;
-				if (ch === "\\" && quote !== "`" && i + 1 < sql.length) part += sql[++i];
-				else if (ch === quote) {
+				if (ch === quote) {
 					if (sql[i + 1] === quote) part += sql[++i];
 					else quote = "";
 				}
@@ -203,7 +206,9 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 				ledgerDropped = true;
 				rows.clear();
 				inserted.length = 0;
+				if (isDropDatabase) probeTables.clear();
 			}
+			for (const probeName of [...probeTables]) if (sql.includes(probeName)) probeTables.delete(probeName);
 			return reply([], []);
 		}
 		if (sql.includes("CREATE TABLE") && sql.includes("UNIQUE KEY (id)")) {
@@ -223,6 +228,11 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			tableExists = true;
 			ledgerDropped = false;
 		}
+		if (isProbe && sql.includes("CREATE TABLE")) {
+			const createdName = /CREATE TABLE\s+(?:IF NOT EXISTS\s+)?(?:"([^"]+)"|`([^`]+)`|([A-Za-z0-9_.]+))/.exec(sql);
+			const fullName = createdName?.[1] ?? createdName?.[2] ?? createdName?.[3] ?? "";
+			if (fullName !== "") probeTables.add(fullName.split(".").pop() as string);
+		}
 		if (sql.includes("information_schema.columns")) {
 			const all = [...columnList];
 			const only = /column_name = '([^']*)'/.exec(sql)?.[1];
@@ -233,6 +243,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			return reply(["column_name"], (only === undefined ? all : all.filter((column) => column === only)).map((column) => [column]));
 		}
 		if (sql.includes("information_schema.tables")) {
+			if (sql.includes("LIKE")) return reply(["table_name"], [...probeTables].map((name) => [name]));
 			if (options.tablesProbeStatus !== undefined) return new Response("", { status: options.tablesProbeStatus });
 			return reply(["table_name"], tableExists ? [["continuum_transitions"]] : []);
 		}
@@ -251,7 +262,12 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			}
 			return reply(["id"], [...nodesById].filter(([, nodes]) => nodes.size > 1).map(([id]) => [id]));
 		}
-		if (sql.startsWith("SELECT id")) return reply(["id", "graph_id"], effective().filter(({ id }) => sql.includes(`'${id}'`)).map(({ id, row }) => [id, row.graph_id]));
+		if (sql.startsWith("SELECT id")) {
+			// Exact literal membership (doubling-unescaped), never substring: querying `x`
+			// must not match a stored `x#0`.
+			const wanted = new Set([...sql.matchAll(/'((?:[^']|'')*)'/g)].map((match) => (match[1] as string).replaceAll("''", "'")));
+			return reply(["id", "graph_id"], effective().filter(({ id }) => wanted.has(id)).map(({ id, row }) => [id, row.graph_id]));
+		}
 		if (sql.startsWith("INSERT INTO")) {
 			// After an explicit DROP of the ledger table/database, inserts fail until a CREATE
 			// recreates it (the pre-create peer-seed path above never sets `ledgerDropped`).
@@ -297,7 +313,7 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			// full tie deterministically carries the max to_state's row.
 			// Numeric seq as a number, not a zero-padded string: padding ordered seq >= 10^12 (and any
 			// negative) wrongly against smaller seqs, where Databend's BIGINT tuple comparison is numeric.
-			const keyOf = (id: string, row: FakeRow): Array<number | string> => (withSeq ? [row.seq, row.at, row.source_key, id, row.to_state, row.node_id] : [row.at, row.source_key, id, row.to_state, row.node_id]);
+			const keyOf = (id: string, row: FakeRow): Array<number | string> => (withSeq ? [row.seq, row.at, row.source_key, id, row.node_id, row.to_state] : [row.at, row.source_key, id, row.node_id, row.to_state]);
 			const compareKeys = (a: Array<number | string>, b: Array<number | string>): number => {
 				for (let i = 0; i < a.length; i++) {
 					const av = a[i] as number | string;
