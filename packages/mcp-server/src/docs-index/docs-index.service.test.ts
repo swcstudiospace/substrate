@@ -66,11 +66,11 @@ describe("the index backend", () => {
 		expect(applicableMigrationSteps({ "doc-index": true }).some((step) => step.name === "doc_index")).toBe(true);
 	});
 
-	test("chosen by default it needs TEI_URL before the database is set up for it; named, it does not", () => {
+	test("the database is set up for it only when it is named, never by default", () => {
 		expect(docIndexEnabled(loadConfig({}))).toBe(false);
-		expect(docIndexEnabled(loadConfig({ TEI_URL: "http://tei.invalid" }))).toBe(true);
+		expect(docIndexEnabled(loadConfig({ TEI_URL: "http://tei.invalid" }))).toBe(false);
+		expect(docIndexEnabled(loadConfig({ SUBSTRATE_DOCS_BACKEND: "lightragg", TEI_URL: "http://tei.invalid" }))).toBe(false);
 		expect(docIndexEnabled(loadConfig({ SUBSTRATE_DOCS_BACKEND: "index" }))).toBe(true);
-		expect(docIndexEnabled(loadConfig({ LIGHTRAG_URL: "http://lightrag.invalid", TEI_URL: "http://tei.invalid" }))).toBe(false);
 	});
 
 	test("the planning refresh fills the index and search answers from it, with no LightRAG", async () => {

@@ -2985,7 +2985,7 @@ export class Substrate {
 			this.docsIndex = store === null ? null : createDocsIndex({ store, passages: this.teiClient, queries: this.embeddings });
 			// A host that only defaulted to the index, with no database at all, never asked for docs: it is not warned.
 			if (this.docsIndex === null && (!config.docsBackendDefaulted || config.postgresUrl !== undefined)) {
-				const needs = config.docsBackendDefaulted ? "SUBSTRATE_PG_URL and an embedding endpoint (it is the default without LIGHTRAG_URL)" : "SUBSTRATE_PG_URL";
+				const needs = config.docsBackendDefaulted ? "SUBSTRATE_DOCS_BACKEND=index to build it (it is only the default without LIGHTRAG_URL)" : "SUBSTRATE_PG_URL";
 				process.stderr.write(`[substrate] the index docs backend needs ${needs}: docs search and ingest are unavailable\n`);
 			}
 		}

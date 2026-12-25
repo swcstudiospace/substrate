@@ -474,11 +474,12 @@ export function resolveDocsBackend(env: Record<string, string | undefined> = pro
 }
 
 /**
- * Whether the document index is set up in this database. Named explicitly, it always is. Chosen by default, it also needs
- * `TEI_URL`, which it cannot ingest without: a host that asked for no docs plane must not be made to have `pgvector`.
+ * Whether the document index is set up in this database: only when `SUBSTRATE_DOCS_BACKEND=index` names it. Its
+ * migration needs `pgvector` and would hold back every later step where the extension is missing, so a default asks
+ * the database for nothing.
  */
-export function docIndexEnabled(config: Pick<SubstrateConfig, "docsBackend" | "docsBackendDefaulted" | "tei">): boolean {
-	return config.docsBackend === "index" && (!config.docsBackendDefaulted || config.tei !== null);
+export function docIndexEnabled(config: Pick<SubstrateConfig, "docsBackend" | "docsBackendDefaulted">): boolean {
+	return config.docsBackend === "index" && !config.docsBackendDefaulted;
 }
 
 /** Default ms between LightRAG planning polls (SPE-19385). */
