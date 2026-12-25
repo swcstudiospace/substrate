@@ -189,6 +189,12 @@ export function buildFabricView(
 	if (!verifyCertification(rootPub, payload, op.cert_signature_b64)) {
 		throw new FabricViewError("certification-invalid");
 	}
+	// F-1/F-5: the certification must bind the snapshot's operational
+	// key and the pinned root — a valid cert for another key is a replay.
+	const payloadOpPub = typeof payload.op_pubkey === "string" ? b64(payload.op_pubkey) : Buffer.alloc(0);
+	if (!payloadOpPub.equals(opPub) || payload.op_fingerprint !== op.fingerprint || payload.root_fingerprint !== pinnedRootFingerprint) {
+		throw new FabricViewError("certification-key-mismatch");
+	}
 	const notBefore = Date.parse(String(payload.not_before)) / 1000;
 	const expiresAt = Date.parse(String(payload.expires_at)) / 1000;
 	if (!Number.isFinite(notBefore) || !Number.isFinite(expiresAt) || nowUnix < notBefore || nowUnix >= expiresAt) {
@@ -198,6 +204,14 @@ export function buildFabricView(
 	if (sig === null || typeof sig.signature_b64 !== "string") {
 		throw new FabricViewError("snapshot-unsigned");
 	}
+	// F-4/F-5: the signature block's trust-chain fields must name the
+	// certified operational key and the pinned root, when present.
+	const opFp = op.fingerprint as string;
+	const signerOk = (v: unknown) => v === undefined || ((typeof v === "string") && (v === opFp || v === `op-key:${opFp}`));
+	if (!signerOk(sig.signer_id) || !signerOk(snap.signer_id)) throw new FabricViewError("snapshot-signer-mismatch");
+	if (sig.algorithm !== undefined && sig.algorithm !== "ed25519") throw new FabricViewError("snapshot-signer-mismatch");
+	if (sig.certified_by_root !== undefined && sig.certified_by_root !== pinnedRootFingerprint) throw new FabricViewError("snapshot-signer-mismatch");
+	if (b64(sig.signature_b64).length !== 64) throw new FabricViewError("snapshot-signature-invalid");
 	const { signature: _signature, ...unsigned } = snap;
 	const signedBytes = Buffer.from(`${SNAPSHOT_DOMAIN}\n${canonicalJson(unsigned)}`, "utf8");
 	if (!ed25519Verify(opPub, signedBytes, b64(sig.signature_b64))) {
@@ -217,6 +231,10 @@ export function buildFabricView(
 		if (canonicalJson(snap.registry) !== canonicalJson(registry)) throw new FabricViewError("registry-unbound");
 	} else if (regHash !== null) {
 		if (sha256Hex(Buffer.from(canonicalJson(registry), "utf8")) !== regHash.toLowerCase()) throw new FabricViewError("registry-unbound");
+	} else {
+		// F-2: an unsigned registry read is never authoritative. Until
+		// fabricd binds it (snapshot v3) no view is served in any mode.
+		throw new FabricViewError("registry-unbound");
 	}
 	if (!Number.isSafeInteger(snap.issued_at_unix) || (snap.issued_at_unix as number) <= 0 || !Number.isSafeInteger(snap.version) || (snap.version as number) < 0) {
 		throw new FabricViewError("snapshot-metadata-invalid");
@@ -478,11 +496,25 @@ export class FabricViewCache {
 	) {}
 	private get baseUrl(): string { return this.config.url.replace(/\/+$/, ""); }
 	private async fetchJson(url: string): Promise<unknown> {
+		const MAX = 1_000_000;
 		const signal = (AbortSignal as { timeout?: (ms: number) => AbortSignal }).timeout?.(5_000);
 		const res = await this.fetchImpl(url, signal ? { signal } : undefined);
 		if (!res.ok) throw new Error(`fabricd http ${res.status}`);
-		if (typeof res.text === "function") { const t = await res.text(); if (t.length > 1_000_000) throw new Error("fabricd body too large"); return JSON.parse(t); }
-		return res.json();
+		const declared = Number(res.headers?.get?.("content-length") ?? NaN);
+		if (Number.isFinite(declared) && declared > MAX) throw new Error("fabricd body too large");
+		// F-7: stream with a hard bound so a hostile body never buffers whole.
+		const body = (res as { body?: ReadableStream<Uint8Array> | null }).body;
+		if (body && typeof body.getReader === "function") {
+			const reader = body.getReader();
+			const chunks: Uint8Array[] = []; let total = 0;
+			for (;;) { const { done, value } = await reader.read(); if (done) break; total += value.length; if (total > MAX) { await reader.cancel().catch(() => {}); throw new Error("fabricd body too large"); } chunks.push(value); }
+			const buf = Buffer.concat(chunks.map((c) => Buffer.from(c)), total);
+			return JSON.parse(buf.toString("utf8"));
+		}
+		if (typeof res.text === "function") { const t = await res.text(); if (t.length > MAX) throw new Error("fabricd body too large"); return JSON.parse(t); }
+		const parsed = await res.json();
+		if (JSON.stringify(parsed).length > MAX) throw new Error("fabricd body too large");
+		return parsed;
 	}
 	refresh(nowUnix: number = Math.floor(Date.now() / 1000)): Promise<boolean> {
 		if (this.inFlight) return this.inFlight;
@@ -581,6 +613,9 @@ export function resolveFabricAuth(args: {
 	legacyIsOperator: boolean;
 	view: FabricView | null;
 	nowUnix: number;
+	/** F-3: the operation this request needs, when known at the seam; a
+	 * credential not granting it is refused in dual/enforce. */
+	operation?: string;
 }): FabricResolution {
 	const { config, legacySurface, legacyIsOperator } = args;
 	const legacy: FabricResolution = { surface: legacySurface, isOperator: legacyIsOperator };
@@ -615,6 +650,7 @@ export function resolveFabricAuth(args: {
 	try {
 		result = verifyFabricCredential(token, args.view, {
 			surface: legacySurface,
+			...(args.operation !== undefined ? { operation: args.operation } : {}),
 			nowUnix: args.nowUnix,
 			maxSnapshotAgeS: 300,
 		});
@@ -701,12 +737,10 @@ export function resolveFabricAuth(args: {
 	};
 	const effectiveMode = tokenMode !== "off" ? tokenMode : legacyMode !== "off" ? legacyMode : engagedMode;
 	if (effectiveMode === "enforce" || effectiveMode === "dual") {
-		// A presented fabric-class credential that refuses must not
-		// silently fall back to legacy in dual/enforce (F-3). Legacy
-		// tokens never reach here (token-signature-invalid above).
-		if (tokenSurface !== null || legacySurface !== null || effectiveMode === "enforce") {
-			return { ...legacy, refuse: { reason: `fabric credential refused: ${result.reason}` }, audit: { ...audit, mode: effectiveMode } };
-		}
+		// F-9: a presented fabric-class credential that refuses must
+		// fail closed at the seam in dual/enforce, even when neither
+		// surface resolved. Legacy tokens never reach here.
+		return { ...legacy, refuse: { reason: `fabric credential refused: ${result.reason}` }, audit: { ...audit, mode: effectiveMode } };
 	}
 	if (tokenMode === "shadow" || tokenMode === "dual" || legacyMode === "shadow" || legacyMode === "dual" || engagedMode === "shadow") {
 		return { ...legacy, audit };

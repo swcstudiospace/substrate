@@ -1690,10 +1690,11 @@ export function parseFabricConfig(env: Record<string, string | undefined>): Fabr
 	} catch {
 		throw new ConfigError("SUBSTRATE_FABRIC_URL must be a URL (the fabricd base; loopback by default)");
 	}
-	if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "" || parsedUrl.search !== "" || parsedUrl.hash !== "") {
-		throw new ConfigError("SUBSTRATE_FABRIC_URL must be an http(s) base URL with no credentials, query, or fragment");
+	if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "" || parsedUrl.search !== "" || parsedUrl.hash !== "" || parsedUrl.pathname !== "/" || /[\s\\ -]/.test(rawUrl)) {
+		throw new ConfigError("SUBSTRATE_FABRIC_URL must be an origin-only http(s) base URL with no credentials, path, query, or fragment");
 	}
-	const url = rawUrl.replace(/\/+$/, "");
+	// F-8: use the normalized href fetch will parse, never the raw text.
+	const url = parsedUrl.href.replace(/\/+$/, "");
 	if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(parsedUrl.host) && parsedUrl.protocol === "http:") {
 		// Non-loopback plaintext fabricd: the registry is bound to the
 		// signed snapshot (F-5), but warn rather than silently trust.

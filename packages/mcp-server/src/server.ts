@@ -964,6 +964,12 @@ export function createHttpServer(
 		// SUBSTRATE_FABRIC_MODE_<SURFACE>. With every mode off — the shipped
 		// state — this returns the legacy outcome untouched, and no fabric
 		// state is consulted at all.
+		// F-3: known REST operations are checked against the credential;
+		// MCP tool operations are gated downstream via McpCaller.fabric.
+		const fabricOperation =
+			url.pathname === "/corpus/ingest" || url.pathname === "/corpus/reflect" ? "corpus_ingest"
+			: url.pathname === "/corpus/status" || url.pathname === "/corpus/plan" || url.pathname === "/corpus/neardup" || url.pathname === "/corpus/gaps" || url.pathname === "/corpus/root" || url.pathname === "/corpus/proof" || url.pathname === "/corpus/anchor" ? "corpus_status"
+			: undefined;
 		const fabric = resolveFabricAuth({
 			config: config.fabric,
 			authorization,
@@ -971,27 +977,30 @@ export function createHttpServer(
 			legacyIsOperator: legacyOperator,
 			view: startedFabricViewCache(config.fabric)?.current() ?? null,
 			nowUnix: Math.floor(Date.now() / 1000),
+			...(fabricOperation !== undefined ? { operation: fabricOperation } : {}),
 		});
 		if (fabric.audit) {
-			const auditMode: "fail-open" | "fail-closed" = fabric.audit.decision === "denied" || fabric.audit.mode === "enforce" || fabric.audit.mode === "dual" ? "fail-closed" : "fail-open";
-			let auditFailed = false;
-			try {
-				await Promise.race([
-					observability.audit.append({
-						surface: fabric.audit.surface ?? legacySurface ?? "unknown",
-						tool: "fabric_present",
-						decision: fabric.audit.decision,
-						mode: auditMode,
-						reason: fabric.audit.reason,
-						actor: fabric.audit.principalId,
-						args: { principal_id: fabric.audit.principalId, credential_id: fabric.audit.credentialId, fabric_mode: fabric.audit.mode },
-					}),
-					new Promise<never>((_, rej) => setTimeout(() => rej(new Error("fabric audit timeout")), 2_000)),
-				]);
-			} catch { auditFailed = true; }
-			if (auditFailed && (auditMode === "fail-closed" || fabric.refuse)) {
-				sendJson(res, 503, { error: "fabric audit unavailable" });
-				return;
+			// F-6: shadow is legacy-decides, so its audit is fail-open even
+			// on a fabric denial; only dual/enforce admissions fail closed.
+			// Await fail-closed appends to completion (no race, so no late
+			// append after a 503); shadow appends are fire-and-forget.
+			const auditMode: "fail-open" | "fail-closed" = fabric.audit.mode === "shadow" || fabric.audit.mode === "off" ? "fail-open" : "fail-closed";
+			const appendFabricAudit = () => observability.audit.append({
+				surface: fabric.audit!.surface ?? legacySurface ?? "unknown",
+				tool: "fabric_present",
+				decision: fabric.audit!.decision,
+				mode: auditMode,
+				reason: fabric.audit!.reason,
+				actor: fabric.audit!.principalId,
+				args: { principal_id: fabric.audit!.principalId, credential_id: fabric.audit!.credentialId, fabric_mode: fabric.audit!.mode },
+			});
+			if (auditMode === "fail-open" && !fabric.refuse) {
+				void appendFabricAudit().catch(() => {});
+			} else {
+				try { await appendFabricAudit(); } catch {
+					sendJson(res, 503, { error: "fabric audit unavailable" });
+					return;
+				}
 			}
 		}
 		if (fabric.refuse) {

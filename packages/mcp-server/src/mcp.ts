@@ -671,6 +671,22 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		return null;
 	}
 	const server = new McpServer({ name: "substrate", version: "0.1.0" });
+	// F-3 (MCP path): a fabric-attributed caller (dual/enforce accept)
+	// may invoke only tools whose name — its operation — the credential
+	// grants. Legacy/shadow callers carry no attribution and are unaffected.
+	if (fabricAttribution !== undefined) {
+		const granted = new Set(fabricAttribution.operations);
+		const originalRegisterTool = server.registerTool.bind(server) as (...a: never[]) => unknown;
+		(server as { registerTool: (...a: never[]) => unknown }).registerTool = ((name: string, config: unknown, handler: (...a: unknown[]) => Promise<unknown>) => {
+			const gated = async (...a: unknown[]) => {
+				if (!granted.has(name)) {
+					return { content: [{ type: "text" as const, text: JSON.stringify({ error: "operation-not-granted", operation: name, reason: "operation-not-granted" }) }], isError: true };
+				}
+				return handler(...a);
+			};
+			return (originalRegisterTool as (n: string, c: unknown, h: typeof gated) => unknown)(name, config, gated);
+		}) as never;
+	}
 	const liveCaller = { surface: callerSurface, isOperator, fabric: fabricAttribution };
 	const liveOptions = (args: unknown, sessionBinding?: string) => ({ caller: liveCaller, sessionBinding, preparedLiveDispatch: context?.preparedLiveDispatch, invocationArgs: args });
 	const liveReply = async (run: () => Promise<unknown>) => {
