@@ -29,10 +29,17 @@ export interface GpcLedger {
 
 const COLUMNS = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", "seq"] as const;
 
-export function literal(value: string | number | null): string {
+// Private: a non-integer number is a caller bug, never silently truncated or emitted as NaN/Infinity SQL.
+function literal(value: string | number | null): string {
 	if (value === null) return "NULL";
-	return typeof value === "number" ? String(Math.trunc(value)) : `'${escapeDatabendString(value)}'`;
+	if (typeof value === "number") {
+		if (!Number.isSafeInteger(value)) throw new TypeError(`ledger numeric literal must be a safe integer, got ${value}`);
+		return String(value);
+	}
+	return `'${escapeDatabendString(value)}'`;
 }
+
+const SEQ_PROBE_TTL_MS = 30_000;
 
 export function createGpcLedger(client: Pick<DatabendClient, "query">, database: string | undefined, now: () => Date = () => new Date()): GpcLedger {
 	const db = database !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(database) ? database : "substrate_warehouse";
@@ -44,15 +51,31 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	// trusted forever: a peer may ALTER the column in later, so append/heads re-probe before using seq-less
 	// shapes (see `currentHasSeq`), keeping instances converged instead of diverged on ordering.
 	let hasSeq: boolean | null = null;
+	let lastSeqProbeAt = 0;
 	// CSPRNG hex, or null when no usable source exists. A throwing/non-string randomUUID falls through to
 	// getRandomValues instead of giving up, and an all-zero getRandomValues result (a broken CSPRNG) is
 	// rejected rather than minting a predictable name.
+	const seenRandomHex = new Set<string>();
+	const seenUuids = new Set<string>();
+	const acceptRandomHex = (candidate: string, byteLength: number): string | null => {
+		if (candidate.length !== byteLength * 2 || !/^[0-9a-f]+$/.test(candidate)) return null;
+		if (/^0+$/.test(candidate) || seenRandomHex.has(candidate)) return null;
+		seenRandomHex.add(candidate);
+		return candidate;
+	};
 	const randomHex = (byteLength: number): string | null => {
 		try {
 			const uuid = globalThis.crypto?.randomUUID?.();
-			if (typeof uuid === "string") {
-				const hex = uuid.replace(/-/g, "");
-				if (/^[0-9a-f]{32}$/i.test(hex)) return hex.toLowerCase();
+			if (typeof uuid === "string" && byteLength <= 16) {
+				// A repeated UUID is a broken/constant CSPRNG: fail closed outright, rather than
+				// minting further probe names from other sources beside an already-predictable owner.
+				if (seenUuids.has(uuid)) return null;
+				seenUuids.add(uuid);
+				const hex = uuid.replace(/-/g, "").toLowerCase().slice(0, byteLength * 2);
+				if (/^[0-9a-f]{32}$/.test(uuid.replace(/-/g, ""))) {
+					const accepted = acceptRandomHex(hex, byteLength);
+					if (accepted !== null) return accepted;
+				}
 			}
 		} catch {
 			// Fall through to getRandomValues below.
@@ -62,7 +85,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			if (cryptoObj?.getRandomValues) {
 				const bytes = new Uint8Array(byteLength);
 				cryptoObj.getRandomValues(bytes);
-				if (bytes.some((byte) => byte !== 0)) return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+				return acceptRandomHex([...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join(""), byteLength);
 			}
 		} catch {
 			return null;
@@ -83,18 +106,26 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		return answer.ok ? { ok: true, value: answer.rows as Array<Record<string, unknown>> } : { ok: false, reason: answer.reason };
 	};
 	const probeHasSeq = () => run(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)} AND column_name = ${literal("seq")}`);
-	// Seq-ness for one append/heads: re-probed on every call, so neither a cached `false` (a peer may have
-	// added seq since) nor a cached `true` (a peer may have dropped/recreated the table without seq since)
-	// is trusted as the current shape. A failed re-probe keeps the last known shape for this call only, and leaves
-	// `null` (unknown) unknown. A probe-confirmed `true` is only downgraded by the probe-guarded seq-less
-	// retry below (a fresh probe after the with-seq failure, finding no seq) — never on the transient failure alone.
-	const currentHasSeq = async (): Promise<boolean> => {
+	// Seq-ness for one append/heads: probed when unknown or the cached shape is older than
+	// SEQ_PROBE_TTL_MS, so the hot path pays no information_schema round-trip per call while a peer's
+	// shape change is still picked up within the TTL. A cached shape gone stale inside the TTL is
+	// corrected by the probe-guarded seq-less retry on the failure path below (any failure reason), and
+	// a cached `false` ages out via this TTL. A transient (`bad-response`) probe failure keeps the last
+	// known shape for this call; a concrete (auth/unavailable) probe failure propagates rather than
+	// being swallowed behind a stale shape.
+	const currentHasSeq = async (): Promise<GpcStoreAnswer<boolean>> => {
+		const probedAt = Date.now();
+		if (hasSeq !== null && probedAt - lastSeqProbeAt < SEQ_PROBE_TTL_MS) return { ok: true, value: hasSeq };
 		const probe = await probeHasSeq();
-		if (probe.ok) hasSeq = probe.value.length > 0;
-		// Unknown (probe failed, hasSeq still null) defaults to the with-seq shape for this attempt only;
-		// append/heads then allow a probe-confirmed seq-less retry even on a non-`bad-response` first
-		// failure (see below), so a legacy store is not stranded by one transient probe/failure pairing.
-		return hasSeq !== false;
+		if (!probe.ok) {
+			if (probe.reason !== "bad-response") return probe;
+			// Unknown defaults to the with-seq shape for this attempt only; the failure-path retry
+			// (probe-confirmed, any reason) still rescues a legacy store.
+			return { ok: true, value: hasSeq !== false };
+		}
+		lastSeqProbeAt = probedAt;
+		hasSeq = probe.value.length > 0;
+		return { ok: true, value: hasSeq };
 	};
 	const ensureOnce = async (): Promise<GpcStoreAnswer<void>> => {
 		const columns = "id STRING NOT NULL, graph_id STRING NOT NULL, node_id STRING NOT NULL, node_seq BIGINT NOT NULL, event STRING NOT NULL, from_state STRING NOT NULL, to_state STRING NOT NULL, origin STRING NULL, evidence_ref STRING NULL, at STRING NOT NULL, source_key STRING NOT NULL, recorded_at TIMESTAMP NOT NULL, seq BIGINT NOT NULL";
@@ -108,8 +139,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		// rejection is *proven* on throwaway probe tables before any downgrade: the UNIQUE create is retried
 		// once (a transient failure then succeeds as UNIQUE); probes then use the *full* column list, so a
 		// parser rejection that only bites at that scale/type is reproduced by the probe itself, and the
-		// rejection must hold for two independent probe names while the plain probe succeeds on both (a
-		// single transient blip collapsing to `bad-response` on one probe cannot prove it). If a UNIQUE
+		// rejection must hold across four rounds, each round running a plain probe (must succeed)
+		// immediately before its UNIQUE probe (must fail `bad-response`), so a transient blip
+		// collapsing to `bad-response` cannot prove it: four independent UNIQUE failures each paired
+		// with an immediately preceding plain success are not a plausible transient pattern. If a UNIQUE
 		// probe succeeds the failures were transient: the original error is returned and no plain table
 		// (and no peer table accepted as-is) is substituted, so the next `ensure` retries fresh. A shared
 		// failure — columns, engine, DDL permission — fails the plain probe too and the original error is
@@ -130,7 +163,13 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// No CSPRNG owner prefix: the probes cannot run safely, so fail closed with the original
 			// UNIQUE error (next ensure retries fresh) instead of downgrading on guessable names.
 			if (probeOwner === null) return unique;
-			for (let round = 0; round < 2; round++) {
+			for (let round = 0; round < 4; round++) {
+				const plainSuffix = randomHex(8);
+				if (plainSuffix === null) return unique;
+				const plainProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${plainSuffix}`;
+				const probePlain = await run(`CREATE TABLE ${plainProbe} (${columns}) ENGINE = Fuse`);
+				if (probePlain.ok) await run(`DROP TABLE IF EXISTS ${plainProbe}`);
+				if (!probePlain.ok) return unique;
 				const uniqSuffix = randomHex(8);
 				if (uniqSuffix === null) return unique;
 				const uniqProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${uniqSuffix}`;
@@ -138,12 +177,6 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				if (probeUnique.ok) await run(`DROP TABLE IF EXISTS ${uniqProbe}`);
 				if (probeUnique.ok) return unique;
 				if (probeUnique.reason !== "bad-response") return unique;
-				const plainSuffix = randomHex(8);
-				if (plainSuffix === null) return unique;
-				const plainProbe = `${db}.${GPC_LEDGER_TABLE}_unique_probe_${probeOwner}_${plainSuffix}`;
-				const probePlain = await run(`CREATE TABLE ${plainProbe} (${columns}) ENGINE = Fuse`);
-				if (probePlain.ok) await run(`DROP TABLE IF EXISTS ${plainProbe}`);
-				if (!probePlain.ok) return unique;
 			}
 			const existing = await run(`SELECT table_name FROM information_schema.tables WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
 			// A concrete (auth/unavailable) tables-probe failure propagates like the ALTER path below
@@ -179,7 +212,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		// the store ready seq-less (`hasSeq === false`): `append` then omits seq from its INSERT and `heads`
 		// uses the seq-less ordering, instead of every read/write failing on a store that worked before.
 		const altered = await run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS seq BIGINT DEFAULT 0`);
-		if (altered.ok) hasSeq = true;
+		if (altered.ok) {
+			hasSeq = true;
+			lastSeqProbeAt = Date.now();
+		}
 		else {
 			// An auth/unavailable ALTER failure is a persistent DDL problem, not legacy shape: propagate it
 			// instead of marking ready seq-less/from-probe and hiding it until the next deploy. A
@@ -200,7 +236,8 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 	// CREATE/probe DDL above and could overwrite hasSeq with conflicting values.
 	const ensure = (): Promise<GpcStoreAnswer<void>> => {
 		if (ready) return Promise.resolve({ ok: true, value: undefined });
-		if (ensurePromise !== null) return ensurePromise;
+		// Each concurrent caller gets its own copy, so one caller's mutation cannot smudge another's answer.
+		if (ensurePromise !== null) return ensurePromise.then((answer) => ({ ...answer }));
 		ensurePromise = (async () => {
 			try {
 				return await ensureOnce();
@@ -209,6 +246,16 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			}
 		})();
 		return ensurePromise;
+	};
+	// Self-heal for an externally dropped table: only a tables probe *confirming* absence resets
+	// `ready` and re-ensures, so a transient/auth failure is never masked by a recreate attempt.
+	const recreateIfDropped = async (): Promise<boolean> => {
+		const existing = await run(`SELECT table_name FROM information_schema.tables WHERE table_schema = ${literal(db)} AND table_name = ${literal(GPC_LEDGER_TABLE)}`);
+		if (!existing.ok || existing.value.length > 0) return false;
+		ready = false;
+		hasSeq = null;
+		lastSeqProbeAt = 0;
+		return (await ensure()).ok;
 	};
 	return {
 		ensure,
@@ -219,8 +266,12 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// Known-ness is by id alone, across graphs, never filtered by this
 			// call's graphs — an id stored under another graph is a collision for this graph, not a settled replay.
 			const selectKnown = () => run(`SELECT id, graph_id FROM ${table} WHERE id IN (${records.map((record) => literal(record.id)).join(", ")})`);
-			const stored = await selectKnown();
-			if (!stored.ok) return stored;
+			let stored = await selectKnown();
+			if (!stored.ok) {
+				if (!(await recreateIfDropped())) return stored;
+				stored = await selectKnown();
+				if (!stored.ok) return stored;
+			}
 			const knownGraph = new Map(stored.value.map((row) => [String(row["id"]), String(row["graph_id"])]));
 			const seen = new Set<string>();
 			const fresh: GpcRecord[] = [];
@@ -234,6 +285,9 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				if (owner === undefined) fresh.push(record);
 				else if (owner !== record.graph_id) return { ok: false, reason: `ledger id ${record.id} is already stored under graph ${owner}` };
 			}
+			for (const record of fresh) {
+				if (!Number.isSafeInteger(record.node_seq) || !Number.isSafeInteger(record.seq ?? 0)) return { ok: false, reason: `ledger record ${record.id} has a non-integer node_seq/seq` };
+			}
 			if (fresh.length === 0) return { ok: true, value: [] };
 			const at = now().toISOString();
 			// A legacy seq-less store (ALTER refused in ensure) has no seq column to name: omit it, as pre-seq appends did.
@@ -246,15 +300,21 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				});
 				return run(`INSERT INTO ${table} (${insertColumns.join(", ")}) VALUES ${tuples.join(", ")}`);
 			};
-			let written = await insertWithSeq(await currentHasSeq());
+			const seqShape = await currentHasSeq();
+			if (!seqShape.ok) return seqShape;
+			let written = await insertWithSeq(seqShape.value);
 			let retried: readonly GpcRecord[] | null = null;
-			if (!written.ok && hasSeq !== false && (written.reason === "bad-response" || hasSeq === null)) {
+			let retryFailure: GpcStoreAnswer<unknown> | null = null;
+			// Any first failure reason retries seq-less once probe-confirmed: a stale cached `true` can
+			// collapse a missing-column error to a concrete reason on some versions, not only bad-response.
+			if (!written.ok && hasSeq !== false) {
 				// Seq-ness may be stale/unknown (e.g. the column is absent despite ensure): only retry
 				// seq-less after probing information_schema.columns and finding no seq, mirroring heads.
 				// The discovery is re-probed on the next call (currentHasSeq), never cached forever; and
 				// if the seq-less retry itself fails (e.g. seq exists NOT NULL despite a lagging probe
 				// returning empty) seq-ness is reset to unknown so the next call retries with-seq.
 				const probe = await probeHasSeq();
+				if (probe.ok) lastSeqProbeAt = Date.now();
 				if (probe.ok && probe.value.length === 0) {
 					hasSeq = false;
 					// The with-seq INSERT may have landed despite its collapsed error (a disconnect after
@@ -270,7 +330,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 					if (fresh.every((record) => settledGraph.has(record.id))) return { ok: true, value: [] };
 					retried = fresh.filter((record) => !settledGraph.has(record.id));
 					written = await insertWithSeq(false, retried);
-					if (!written.ok) hasSeq = null;
+					if (!written.ok) {
+						hasSeq = null;
+						retryFailure = written;
+					}
 				} else if (probe.ok) hasSeq = true;
 			}
 			if (written.ok) return { ok: true, value: (retried ?? fresh).map((record) => record.id) };
@@ -278,7 +341,8 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// stored under this record's own graph.
 			const raced = await selectKnown();
 			if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: true, value: [] };
-			return written;
+			// Prefer the seq-less retry's failure over the original with-seq one: it is the more specific diagnosis.
+			return retryFailure ?? written;
 		},
 		async heads(graphId, options) {
 			if (options?.ensure !== false) {
@@ -307,6 +371,9 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// reason. So a `bad-response` is only retried seq-less after probing information_schema.columns
 			// and finding no seq column; if seq exists (or the probe fails) the original failure propagates
 			// instead of silently reordering by (at, source_key).
+			// Cost note: the dedup GROUP BY id (with count(DISTINCT node_id) per id) scans this graph's
+			// rows on every heads call — unavoidable for exact dedup/conflict detection on a plain
+			// table with no usable index here; accepted for correctness over the previous single arg_max.
 			const headSql = (withSeq: boolean): string => {
 				const orderKeys = withSeq ? "seq, at, source_key, id" : "at, source_key, id";
 				const carried = withSeq ? ["node_id", "to_state", "seq", "at", "source_key"] : ["node_id", "to_state", "at", "source_key"];
@@ -320,9 +387,12 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				// Tie-break on id so the reported conflict id is deterministic when `_nodes` ties across ids.
 				return `SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(${orderKeys}, to_state)) AS state, max(_nodes) AS _conflict_nodes, arg_max(id, tuple(_nodes, id)) AS _conflict_id FROM (${deduped}) AS deduped GROUP BY node_id`;
 			};
-			let rows = await run(headSql(await currentHasSeq()));
-			if (!rows.ok && hasSeq !== false && (rows.reason === "bad-response" || hasSeq === null)) {
+			const headsShape = await currentHasSeq();
+			if (!headsShape.ok) return headsShape;
+			let rows = await run(headSql(headsShape.value));
+			if (!rows.ok && hasSeq !== false) {
 				const probe = await probeHasSeq();
+				if (probe.ok) lastSeqProbeAt = Date.now();
 				if (probe.ok && probe.value.length > 0) hasSeq = true;
 				if (probe.ok && probe.value.length === 0) {
 					// Record the discovery for this call; the next heads re-probes (currentHasSeq), so a
@@ -332,6 +402,11 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 					rows = await run(headSql(false));
 					if (!rows.ok) hasSeq = null;
 				}
+			}
+			if (!rows.ok && options?.ensure !== false && (await recreateIfDropped())) {
+				const shape = await currentHasSeq();
+				if (!shape.ok) return shape;
+				rows = await run(headSql(shape.value));
 			}
 			if (!rows.ok) return rows;
 			// Report the globally greatest conflict (max _conflict_nodes, then max _conflict_id), not

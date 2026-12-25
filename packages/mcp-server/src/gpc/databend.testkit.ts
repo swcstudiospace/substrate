@@ -65,6 +65,12 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		const out: Array<{ id: string; row: FakeRow }> = [];
 		inserted.forEach((entry, index) => {
 			if (index !== lastIndexById.get(entry.id)) {
+				// If `rows` was externally tampered with (a different object than the last insert), the
+				// tamper replaces the id's view: earlier duplicates are superseded, not shown beside it.
+				// Untouched duplicates keep their own inserted tuples, as a real plain table holds them.
+				const lastEntry = inserted[lastIndexById.get(entry.id) as number] as { id: string; row: FakeRow };
+				const currentRow = rows.get(entry.id);
+				if (currentRow !== undefined && currentRow !== lastEntry.row) return;
 				if (rows.has(entry.id)) out.push(entry);
 				return;
 			}
@@ -93,14 +99,22 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 			// Quote-aware qualified-name parsing over the whole remainder: dots, whitespace and
 			// semicolons inside "..."/`...` stay in their segment (a quoted "my table"/"a;b" is one
 			// identifier); unquoted whitespace/semicolon ends the name.
-			const segments: string[] = [];
+			// Collect every comma-separated target (`DROP TABLE IF EXISTS a, b`), each a qualified name.
+			const names: string[][] = [];
+			let segments: string[] = [];
 			let seg = "";
 			let quote = "";
 			const rest = sql.slice(prefix.length);
+			const finishName = () => {
+				if (seg !== "" || segments.length > 0) names.push([...segments, seg]);
+				segments = [];
+				seg = "";
+			};
 			for (let i = 0; i < rest.length; i++) {
 				const ch = rest[i] as string;
 				if (quote !== "") {
-					if (ch === "\\" && i + 1 < rest.length) seg += rest[++i];
+					// Backslash escapes only inside double quotes; in backticks it is a literal character.
+					if (ch === "\\" && quote === '"' && i + 1 < rest.length) seg += rest[++i];
 					else if (ch === quote) {
 						if (rest[i + 1] === quote) {
 							seg += quote;
@@ -111,13 +125,27 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 				else if (ch === ".") {
 					segments.push(seg);
 					seg = "";
-				} else if (/\s|;/.test(ch)) break;
-				else seg += ch;
+				} else if (ch === ",") finishName();
+				else if (ch === ";") {
+					finishName();
+					break;
+				} else if (/\s/.test(ch)) {
+					if (seg === "" && segments.length === 0) continue;
+					// Whitespace ends this name; a following comma (after spaces) separates more targets.
+					let j = i + 1;
+					while (j < rest.length && /\s/.test(rest[j] as string)) j++;
+					finishName();
+					if (rest[j] === ",") i = j - 1;
+					else if (rest[j] === ";") break;
+					else i = j - 1;
+				} else seg += ch;
 			}
-			segments.push(seg);
-			const target = segments[segments.length - 1] ?? "";
-			const qualifier = segments.length >= 2 ? (segments[segments.length - 2] ?? "") : null;
-			const wipesLedger = isDropDatabase ? target === ledgerDatabase : target === "continuum_transitions" && (qualifier === null || qualifier === ledgerDatabase);
+			finishName();
+			const wipesLedger = names.some((parts) => {
+				const target = parts[parts.length - 1] ?? "";
+				const qualifier = parts.length >= 2 ? (parts[parts.length - 2] ?? "") : null;
+				return isDropDatabase ? target === ledgerDatabase : target === "continuum_transitions" && (qualifier === null || qualifier === ledgerDatabase);
+			});
 			if (wipesLedger) {
 				tableExists = false;
 				uniqueId = false;

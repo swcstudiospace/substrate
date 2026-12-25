@@ -4,12 +4,20 @@ import { createDatabendClient, escapeDatabendString } from "../planes/databend.t
 import { connectNatsPort, NatsPlane } from "../planes/nats.ts";
 import { fakeDatabend } from "./databend.testkit.ts";
 import { createGpcFlow } from "./flow.ts";
-import { createGpcLedger, literal } from "./ledger.ts";
+import { createGpcLedger } from "./ledger.ts";
 import type { GpcRecord } from "./machine.ts";
 
 const NATS = process.env.SUBSTRATE_TEST_NATS_URL?.trim();
 const DATABEND = process.env.SUBSTRATE_TEST_DATABEND_URL?.trim();
 const RUN = `ut-gpc-${Date.now().toString(36)}`;
+
+/** Scratch database name with a random suffix, so parallel tests/workers cannot collide in the same millisecond. */
+const scratchDatabase = (suffix: string): string => {
+	const bytes = new Uint8Array(6);
+	globalThis.crypto?.getRandomValues?.(bytes);
+	const random = bytes.length > 0 && [...bytes].some((byte) => byte !== 0) ? [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("") : Math.random().toString(36).slice(2);
+	return `gpc_ut_${Date.now().toString(36)}${random}${suffix}`;
+};
 
 /** Heads entries sorted explicitly by node_id (never by coercing [key, object] entries to strings). */
 const byNode = (heads: ReadonlyMap<string, unknown>) => [...heads.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -35,7 +43,7 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 
 (DATABEND ? describe : describe.skip)("continuum ledger on a live Databend", () => {
 	test("appends each record once and reads the heads, then drops its own database", async () => {
-		const database = `gpc_ut_${Date.now().toString(36)}`;
+		const database = scratchDatabase("a");
 		const client = createDatabendClient({ url: DATABEND as string, user: process.env.SUBSTRATE_TEST_DATABEND_USER ?? "", password: process.env.SUBSTRATE_TEST_DATABEND_PASSWORD ?? "", database, timeoutMs: 30_000 });
 		const ledger = createGpcLedger(client, database);
 		try {
@@ -51,10 +59,10 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 	}, 120_000);
 
 	test("a raced duplicate append adds nothing to the heads; seq 0 rows order by at/source_key, and seq 1 outranks an earlier at", async () => {
-		const database = `gpc_ut_${Date.now().toString(36)}r`;
+		const database = scratchDatabase("r");
 		// Validate before any use: `database` is interpolated as an identifier below, so the
 		// identifier check must pass before SHOW/INSERT/DROP run, not only in `finally`.
-		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)) return;
+		expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
 		const client = createDatabendClient({ url: DATABEND as string, user: process.env.SUBSTRATE_TEST_DATABEND_USER ?? "", password: process.env.SUBSTRATE_TEST_DATABEND_PASSWORD ?? "", database, timeoutMs: 30_000 });
 		const ledger = createGpcLedger(client, database);
 		try {
@@ -86,13 +94,16 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			const lit = (value: string) => `'${escapeDatabendString(value)}'`;
 			// A legacy seq-less live table has no seq column to name: build the dup INSERT to match the table.
 			const seqCols = await client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = ${lit(database)} AND table_name = ${lit("continuum_transitions")} AND column_name = ${lit("seq")}`, 30_000);
-			if (!seqCols.ok) return;
-			const liveHasSeq = seqCols.value.some((row) => String(row["column_name"] ?? Object.values(row)[0] ?? "") === "seq");
+			expect(seqCols.ok).toBe(true);
+			const liveHasSeq = (seqCols.ok ? seqCols.value : []).some((row) => String(row["column_name"] ?? Object.values(row)[0] ?? "") === "seq");
 			// Build the dup tuple exactly as ledger.append does (every string escaped via lit,
 			// numerics via ledger literal() after integer validation, recorded_at from now()).
 			const dupSeq = raced.seq ?? 0;
-			if (!Number.isInteger(raced.node_seq) || !Number.isInteger(dupSeq)) return;
-			const dup = await client.query(`INSERT INTO "${database}".continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at${liveHasSeq ? ", seq" : ""}) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, ${lit(raced.node_id)}, ${literal(raced.node_seq)}, ${lit(raced.event)}, ${lit(raced.from_state)}, ${lit("landed")}, ${raced.origin === null ? "NULL" : lit(raced.origin)}, ${raced.evidence_ref === null ? "NULL" : lit(raced.evidence_ref)}, ${lit(raced.at)}, ${lit(raced.source_key)}, ${lit(new Date().toISOString())}${liveHasSeq ? `, ${literal(dupSeq)}` : ""})`, 30_000);
+			expect(Number.isInteger(raced.node_seq)).toBe(true);
+			expect(Number.isSafeInteger(raced.node_seq)).toBe(true);
+			expect(Number.isInteger(dupSeq)).toBe(true);
+			expect(Number.isSafeInteger(dupSeq)).toBe(true);
+			const dup = await client.query(`INSERT INTO "${database}".continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at${liveHasSeq ? ", seq" : ""}) VALUES (${lit(raced.id)}, ${lit(raced.graph_id)}, ${lit(raced.node_id)}, ${String(raced.node_seq)}, ${lit(raced.event)}, ${lit(raced.from_state)}, ${lit("landed")}, ${raced.origin === null ? "NULL" : lit(raced.origin)}, ${raced.evidence_ref === null ? "NULL" : lit(raced.evidence_ref)}, ${lit(raced.at)}, ${lit(raced.source_key)}, ${lit(new Date().toISOString())}${liveHasSeq ? `, ${String(dupSeq)}` : ""})`, 30_000);
 			expect(dup.ok).toBe(!hasUnique);
 			if (!dup.ok) expect(dup.reason).toBeTruthy();
 			const afterDup = await ledger.heads(`${RUN}.g/1`);
