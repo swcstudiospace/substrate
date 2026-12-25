@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Receipts archive pipeline: Databend continuum_receipts -> Iceberg REST catalog.
+
+Resource Uplift programme (goal_83403328b137), Wave 5 (goal_bbb7c8cec18d).
+Design record: the programme's .planning/phases/w5-iceberg/W5-RECORD.md.
+
+What this does, per run:
+  1. Loads archive.ledger_receipts through the spike REST catalog and reads
+     the set of receipt_ids already archived.
+  2. Extracts every row of Databend kanbanos_bridge.continuum_receipts
+     (the source of truth) ordered by receipt_id.
+  3. Appends exactly the rows whose receipt_id is not yet archived, as ONE
+     new snapshot, through the REST catalog (never around it).
+  4. Verifies parity: catalog total == archived-before + appended ==
+     source count at extract time.
+  5. Emits continuum.iceberg.commit (or continuum.iceberg.health on a
+     no-delta run) onto CONTINUUM_MACHINES via a raw-socket JetStream
+     publish (HPUB + Nats-Msg-Id dedupe, PUBACK required) — the estate's
+     hand-rolled publisher pattern.
+
+Modes: run | verify | health. Every mode prints one JSON result object to
+stdout and exits 0 on success, 1 on failure. Failures change nothing
+upstream: the job is a leaf, and the next run re-derives the full delta,
+so the pipeline is idempotent and crash-safe with no watermark file.
+
+Credentials come from the process environment only (the systemd unit
+delivers them via EnvironmentFile) and are never printed, logged, or put
+in event payloads.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import socket
+import sys
+import urllib.request
+from datetime import datetime, timezone
+from urllib.parse import unquote, urlparse
+
+COLUMNS = ["receipt_id", "ts", "correlation_id", "caller", "tool", "outcome", "detail"]
+COMMIT_SUBJECT = "continuum.iceberg.commit"
+HEALTH_SUBJECT = "continuum.iceberg.health"
+SNAPSHOT_PROPERTIES = {
+    "archive.pipeline": "substrate-iceberg-archive",
+    "archive.source": "kanbanos_bridge.continuum_receipts",
+}
+CONNECT_TIMEOUT_S = 3.0
+ACK_TIMEOUT_S = 5.0
+
+
+def utc_now_z() -> str:
+    """Z-form UTC timestamp, the estate's event convention."""
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+
+
+# --------------------------------------------------------------------------
+# Settings (environment only; errors name the variable, never the value)
+# --------------------------------------------------------------------------
+
+REQUIRED_ENV = [
+    "S3_ACCESS_KEY_ID",
+    "S3_SECRET_ACCESS_KEY",
+    "DATABEND_USER",
+    "DATABEND_PASSWORD",
+    "NATS_URL",
+]
+
+DEFAULTS = {
+    "ICEBERG_REST_URI": "http://127.0.0.1:18184",
+    "ICEBERG_WAREHOUSE": "s3://warehouse/",
+    "ICEBERG_TABLE": "archive.ledger_receipts",
+    "S3_ENDPOINT": "http://127.0.0.1:19000",
+    "S3_REGION": "us-east-1",
+    "DATABEND_URL": "http://127.0.0.1:18000",
+    "DATABEND_SOURCE": "kanbanos_bridge.continuum_receipts",
+    "DATABEND_CATALOG_TABLE": "spike_cat.archive.ledger_receipts",
+}
+
+
+def parse_settings(env: dict) -> tuple[dict | None, str | None]:
+    settings = dict(DEFAULTS)
+    for key in DEFAULTS:
+        if env.get(key):
+            settings[key] = env[key]
+    for key in REQUIRED_ENV:
+        if not env.get(key):
+            return None, f"missing required env var: {key}"
+        settings[key] = env[key]
+    return settings, None
+
+
+# --------------------------------------------------------------------------
+# Databend (HTTP query API, basic auth, paged)
+# --------------------------------------------------------------------------
+
+def databend_query(settings: dict, sql: str) -> list[list]:
+    auth = base64.b64encode(
+        f"{settings['DATABEND_USER']}:{settings['DATABEND_PASSWORD']}".encode()
+    ).decode()
+    url = settings["DATABEND_URL"].rstrip("/") + "/v1/query/"
+    rows: list[list] = []
+    payload: dict | None = {"sql": sql}
+    while True:
+        if payload is not None:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Basic {auth}"},
+                method="POST",
+            )
+        else:
+            req = urllib.request.Request(
+                url, headers={"Authorization": f"Basic {auth}"}, method="GET"
+            )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = json.loads(resp.read())
+        if body.get("error"):
+            raise RuntimeError(f"databend query failed: {body['error']}")
+        rows.extend(body.get("data") or [])
+        next_uri = body.get("next_uri")
+        if not next_uri:
+            return rows
+        url = settings["DATABEND_URL"].rstrip("/") + next_uri
+        payload = None
+
+
+def databend_count(settings: dict, table: str) -> int:
+    rows = databend_query(settings, f"SELECT count(*) FROM {table}")
+    return int(rows[0][0])
+
+
+# --------------------------------------------------------------------------
+# Delta (pure)
+# --------------------------------------------------------------------------
+
+def compute_delta(source_rows: list[list], archived_ids: set) -> list[list]:
+    """Rows whose receipt_id is not archived, in receipt_id order.
+
+    A receipt_id repeated inside the source itself is appended once
+    (the first occurrence wins); the source table's receipt_id is unique
+    on record, so this is defence, not expectation.
+    """
+    seen: set = set()
+    delta: list[list] = []
+    for row in sorted(source_rows, key=lambda r: r[0]):
+        rid = row[0]
+        if rid in archived_ids or rid in seen:
+            continue
+        seen.add(rid)
+        delta.append(row)
+    return delta
+
+
+# --------------------------------------------------------------------------
+# Iceberg via the REST catalog (pyiceberg imports are lazy so the pure
+# parts of this module — and its tests — need only the stdlib)
+# --------------------------------------------------------------------------
+
+def load_table(settings: dict):
+    from pyiceberg.catalog import load_catalog
+
+    catalog = load_catalog(
+        "rest_backend",
+        **{
+            "type": "rest",
+            "uri": settings["ICEBERG_REST_URI"],
+            "warehouse": settings["ICEBERG_WAREHOUSE"],
+            "s3.endpoint": settings["S3_ENDPOINT"],
+            "s3.access-key-id": settings["S3_ACCESS_KEY_ID"],
+            "s3.secret-access-key": settings["S3_SECRET_ACCESS_KEY"],
+            "s3.region": settings["S3_REGION"],
+            "s3.path-style-access": "true",
+        },
+    )
+    return catalog.load_table(settings["ICEBERG_TABLE"])
+
+
+def archived_receipt_ids(table) -> set:
+    arrow = table.scan(selected_fields=("receipt_id",)).to_arrow()
+    return set(arrow.column("receipt_id").to_pylist())
+
+
+def table_row_count(table) -> int:
+    return table.scan().count()
+
+
+def build_arrow_table(rows: list[list]):
+    import pyarrow as pa
+
+    return pa.table(
+        {col: [row[i] for row in rows] for i, col in enumerate(COLUMNS)},
+        schema=pa.schema(
+            [pa.field("receipt_id", pa.string(), nullable=False)]
+            + [pa.field(col, pa.string()) for col in COLUMNS[1:]]
+        ),
+    )
+
+
+# --------------------------------------------------------------------------
+# Events: raw-socket JetStream publish (HPUB + dedupe, PUBACK required)
+# --------------------------------------------------------------------------
+
+def nats_endpoint_from_url(raw: str) -> dict | None:
+    try:
+        url = urlparse(raw)
+    except ValueError:
+        return None
+    if url.scheme not in ("nats", "tls", "nats+tls"):
+        return None
+    if not url.hostname:
+        return None
+    host = url.hostname  # urlparse strips IPv6 brackets
+    port = url.port or 4222
+    endpoint: dict = {"host": host, "port": port, "secure": url.scheme != "nats"}
+    if url.password:
+        if url.username:
+            endpoint["user"] = unquote(url.username)
+        endpoint["password"] = unquote(url.password)
+    elif url.username:
+        endpoint["token"] = unquote(url.username)
+    return endpoint
+
+
+def build_header_block(dedupe_key: str) -> bytes:
+    return f"NATS/1.0\r\nNats-Msg-Id: {dedupe_key}\r\n\r\n".encode()
+
+
+def build_hpub_frame(subject: str, reply: str, dedupe_key: str, payload: bytes) -> bytes:
+    header_block = build_header_block(dedupe_key)
+    total = len(header_block) + len(payload)
+    return (
+        f"HPUB {subject} {reply} {len(header_block)} {total}\r\n".encode()
+        + header_block
+        + payload
+        + b"\r\n"
+    )
+
+
+def _read_line(sock_file) -> bytes:
+    line = sock_file.readline()
+    if not line:
+        raise RuntimeError("nats connection closed by broker")
+    return line.rstrip(b"\r\n")
+
+
+def publish_jetstream(settings: dict, subject: str, dedupe_key: str, payload_obj: dict) -> dict:
+    endpoint = nats_endpoint_from_url(settings["NATS_URL"])
+    if endpoint is None:
+        raise RuntimeError("NATS_URL does not parse as a nats endpoint")
+    if endpoint["secure"]:
+        raise RuntimeError("TLS nats endpoints are not supported by this publisher")
+    payload = json.dumps(payload_obj).encode()
+    inbox = f"_INBOX.w5.{os.getpid()}"
+    with socket.create_connection(
+        (endpoint["host"], endpoint["port"]), timeout=CONNECT_TIMEOUT_S
+    ) as sock:
+        sock.settimeout(ACK_TIMEOUT_S)
+        f = sock.makefile("rb")
+        info_line = _read_line(f)
+        if not info_line.startswith(b"INFO "):
+            raise RuntimeError("nats broker did not open with INFO")
+        connect_opts: dict = {
+            "verbose": False,
+            "pedantic": False,
+            "lang": "python-stdlib",
+            "version": "w5-1",
+            "name": "substrate-iceberg-archive",
+            "headers": True,
+            "no_responders": False,
+        }
+        if "token" in endpoint:
+            connect_opts["auth_token"] = endpoint["token"]
+        if "user" in endpoint:
+            connect_opts["user"] = endpoint["user"]
+        if "password" in endpoint:
+            connect_opts["pass"] = endpoint["password"]
+        sock.sendall(b"CONNECT " + json.dumps(connect_opts).encode() + b"\r\n")
+        sock.sendall(b"PING\r\n")
+        if _read_line(f) != b"PONG":
+            raise RuntimeError("nats broker did not answer PING with PONG")
+        sock.sendall(f"SUB {inbox} 1\r\n".encode())
+        sock.sendall(build_hpub_frame(subject, inbox, dedupe_key, payload))
+        # Read protocol lines until the PUBACK lands on our inbox.
+        while True:
+            line = _read_line(f)
+            if line == b"PING":
+                sock.sendall(b"PONG\r\n")
+                continue
+            if line.startswith(b"MSG "):
+                parts = line.split(b" ")
+                size = int(parts[-1])
+                body = f.read(size)
+                f.read(2)  # trailing CRLF
+                ack = json.loads(body)
+                if ack.get("error"):
+                    raise RuntimeError(f"jetstream publish rejected: {ack['error']}")
+                if "stream" in ack and "seq" in ack:
+                    return {"stream": ack["stream"], "seq": ack["seq"], "duplicate": bool(ack.get("duplicate"))}
+                raise RuntimeError("jetstream PUBACK carried no stream/seq")
+            if line.startswith(b"-ERR"):
+                raise RuntimeError(f"nats broker error: {line.decode(errors='replace')}")
+
+
+def commit_event_payload(settings: dict, snapshot_id: int, parent_id, added: int, total: int, source_count: int) -> dict:
+    return {
+        "event": "iceberg.commit",
+        "table": settings["ICEBERG_TABLE"],
+        "snapshot_id": snapshot_id,
+        "parent_snapshot_id": parent_id,
+        "added_records": added,
+        "total_records": total,
+        "source_count": source_count,
+        "source": settings["DATABEND_SOURCE"],
+        "ts": utc_now_z(),
+        "dedupeKey": f"iceberg-commit-{snapshot_id}",
+    }
+
+
+def health_event_payload(settings: dict, snapshot_id, total: int) -> dict:
+    return {
+        "event": "iceberg.health",
+        "state": "up",
+        "table": settings["ICEBERG_TABLE"],
+        "current_snapshot_id": snapshot_id,
+        "total_records": total,
+        "delta": 0,
+        "ts": utc_now_z(),
+        "dedupeKey": f"iceberg-health-{snapshot_id}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M')}",
+    }
+
+
+# --------------------------------------------------------------------------
+# Modes
+# --------------------------------------------------------------------------
+
+def extract_source(settings: dict) -> list[list]:
+    cols = ", ".join(COLUMNS)
+    return databend_query(
+        settings, f"SELECT {cols} FROM {settings['DATABEND_SOURCE']} ORDER BY receipt_id"
+    )
+
+
+def run(settings: dict) -> dict:
+    table = load_table(settings)
+    before_snapshot = table.current_snapshot()
+    before_id = before_snapshot.snapshot_id if before_snapshot else None
+    archived = archived_receipt_ids(table)
+    source_rows = extract_source(settings)
+    delta = compute_delta(source_rows, archived)
+
+    if not delta:
+        total = table_row_count(table)
+        payload = health_event_payload(settings, before_id, total)
+        ack = publish_jetstream(settings, HEALTH_SUBJECT, payload["dedupeKey"], payload)
+        return {
+            "ok": True,
+            "mode": "run",
+            "table": settings["ICEBERG_TABLE"],
+            "delta": 0,
+            "total_records": total,
+            "current_snapshot_id": before_id,
+            "event": {"subject": HEALTH_SUBJECT, **ack},
+        }
+
+    table.append(build_arrow_table(delta), snapshot_properties=dict(SNAPSHOT_PROPERTIES))
+    table.refresh()
+    after_snapshot = table.current_snapshot()
+    after_id = after_snapshot.snapshot_id if after_snapshot else None
+    total = table_row_count(table)
+    expected = len(archived) + len(delta)
+    if total != expected or total != len(source_rows):
+        return {
+            "ok": False,
+            "mode": "run",
+            "error": "parity check failed after append",
+            "catalog_total": total,
+            "expected_from_delta": expected,
+            "source_count_at_extract": len(source_rows),
+            "snapshot_id": after_id,
+        }
+    payload = commit_event_payload(settings, after_id, before_id, len(delta), total, len(source_rows))
+    ack = publish_jetstream(settings, COMMIT_SUBJECT, payload["dedupeKey"], payload)
+    return {
+        "ok": True,
+        "mode": "run",
+        "table": settings["ICEBERG_TABLE"],
+        "delta": len(delta),
+        "parent_snapshot_id": before_id,
+        "snapshot_id": after_id,
+        "total_records": total,
+        "source_count_at_extract": len(source_rows),
+        "event": {"subject": COMMIT_SUBJECT, **ack},
+    }
+
+
+def verify(settings: dict) -> dict:
+    table = load_table(settings)
+    snapshot = table.current_snapshot()
+    catalog_count = table_row_count(table)
+    source_count = databend_count(settings, settings["DATABEND_SOURCE"])
+    databend_readback = databend_count(settings, settings["DATABEND_CATALOG_TABLE"])
+    return {
+        "ok": databend_readback == catalog_count,
+        "mode": "verify",
+        "table": settings["ICEBERG_TABLE"],
+        "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
+        "source_count_now": source_count,
+        "databend_spike_cat_count": databend_readback,
+        "pyiceberg_scan_count": catalog_count,
+        "catalog_consistent": databend_readback == catalog_count,
+        "source_ahead_by": source_count - catalog_count,
+    }
+
+
+def health(settings: dict) -> dict:
+    table = load_table(settings)
+    snapshot = table.current_snapshot()
+    total = table_row_count(table)
+    payload = health_event_payload(settings, snapshot.snapshot_id if snapshot else None, total)
+    ack = publish_jetstream(settings, HEALTH_SUBJECT, payload["dedupeKey"], payload)
+    return {
+        "ok": True,
+        "mode": "health",
+        "state": "up",
+        "table": settings["ICEBERG_TABLE"],
+        "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
+        "total_records": total,
+        "event": {"subject": HEALTH_SUBJECT, **ack},
+    }
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="iceberg_archive")
+    parser.add_argument("mode", choices=["run", "verify", "health"])
+    args = parser.parse_args(argv)
+    settings, error = parse_settings(os.environ)
+    if settings is None:
+        print(json.dumps({"ok": False, "mode": args.mode, "error": error}))
+        return 1
+    try:
+        result = {"run": run, "verify": verify, "health": health}[args.mode](settings)
+    except Exception as exc:  # leaf job: structured failure, nothing upstream changes
+        print(json.dumps({"ok": False, "mode": args.mode, "error": f"{type(exc).__name__}: {exc}"}))
+        return 1
+    print(json.dumps(result))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

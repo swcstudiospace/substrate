@@ -1,0 +1,136 @@
+"""Unit tests for the pure parts of iceberg_archive (stdlib only).
+
+Live behaviour (Databend extract, REST-catalog append, JetStream publish)
+is proven by the wave's live runs, not here; these tests pin the parts
+that must not drift silently: delta computation, event payload shape,
+HPUB framing, endpoint parsing, and settings validation.
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import iceberg_archive as ia
+
+
+def row(rid, ts="2026-12-25T00:00:00.000Z"):
+    return [rid, ts, "corr", "caller", "tool", "ok", "detail"]
+
+
+# ---------------- delta ----------------
+
+def test_delta_excludes_archived_and_orders_by_receipt_id():
+    source = [row("r3"), row("r1"), row("r2")]
+    delta = ia.compute_delta(source, {"r2"})
+    assert [r[0] for r in delta] == ["r1", "r3"]
+
+
+def test_delta_empty_when_all_archived():
+    assert ia.compute_delta([row("r1")], {"r1"}) == []
+
+
+def test_delta_dedupes_source_repeats():
+    delta = ia.compute_delta([row("r1"), row("r1")], set())
+    assert len(delta) == 1
+
+
+def test_delta_full_when_nothing_archived():
+    delta = ia.compute_delta([row("r2"), row("r1")], set())
+    assert [r[0] for r in delta] == ["r1", "r2"]
+
+
+# ---------------- settings ----------------
+
+FULL_ENV = {
+    "S3_ACCESS_KEY_ID": "ak",
+    "S3_SECRET_ACCESS_KEY": "sk",
+    "DATABEND_USER": "u",
+    "DATABEND_PASSWORD": "p",
+    "NATS_URL": "nats://127.0.0.1:4222",
+}
+
+
+def test_parse_settings_defaults():
+    settings, error = ia.parse_settings(FULL_ENV)
+    assert error is None
+    assert settings["ICEBERG_TABLE"] == "archive.ledger_receipts"
+    assert settings["DATABEND_SOURCE"] == "kanbanos_bridge.continuum_receipts"
+    assert settings["DATABEND_CATALOG_TABLE"] == "spike_cat.archive.ledger_receipts"
+
+
+def test_parse_settings_missing_names_var_not_value():
+    env = dict(FULL_ENV)
+    del env["NATS_URL"]
+    settings, error = ia.parse_settings(env)
+    assert settings is None
+    assert error == "missing required env var: NATS_URL"
+
+
+def test_parse_settings_override():
+    env = dict(FULL_ENV, ICEBERG_TABLE="archive.other")
+    settings, _ = ia.parse_settings(env)
+    assert settings["ICEBERG_TABLE"] == "archive.other"
+
+
+# ---------------- nats endpoint ----------------
+
+def test_endpoint_token_form():
+    ep = ia.nats_endpoint_from_url("nats://tok123@127.0.0.1:4222")
+    assert ep == {"host": "127.0.0.1", "port": 4222, "secure": False, "token": "tok123"}
+
+
+def test_endpoint_user_pass_form():
+    ep = ia.nats_endpoint_from_url("nats://user:pass@10.0.0.1")
+    assert ep["user"] == "user" and ep["password"] == "pass" and ep["port"] == 4222
+
+
+def test_endpoint_password_only_form_has_no_empty_user():
+    ep = ia.nats_endpoint_from_url("nats://:pass@127.0.0.1:4222")
+    assert "user" not in ep and ep["password"] == "pass"
+
+
+def test_endpoint_rejects_non_nats():
+    assert ia.nats_endpoint_from_url("http://127.0.0.1:4222") is None
+    assert ia.nats_endpoint_from_url("not a url") is None
+
+
+# ---------------- hpub framing ----------------
+
+def test_header_block():
+    assert ia.build_header_block("k1") == b"NATS/1.0\r\nNats-Msg-Id: k1\r\n\r\n"
+
+
+def test_hpub_frame_layout():
+    payload = b'{"a":1}'
+    frame = ia.build_hpub_frame("continuum.iceberg.commit", "_INBOX.x", "dedupe-1", payload)
+    header = ia.build_header_block("dedupe-1")
+    head, rest = frame.split(b"\r\n", 1)
+    assert head == f"HPUB continuum.iceberg.commit _INBOX.x {len(header)} {len(header) + len(payload)}".encode()
+    assert rest == header + payload + b"\r\n"
+
+
+# ---------------- event payloads ----------------
+
+def settings():
+    s, _ = ia.parse_settings(FULL_ENV)
+    return s
+
+
+def test_commit_payload_shape_and_dedupe():
+    p = ia.commit_event_payload(settings(), 999, 111, 295, 1885, 1885)
+    assert p["snapshot_id"] == 999 and p["parent_snapshot_id"] == 111
+    assert p["added_records"] == 295 and p["total_records"] == 1885
+    assert p["dedupeKey"] == "iceberg-commit-999"
+    assert p["ts"].endswith("Z")
+    # payloads are JSON-serialisable and carry no credential material
+    json.dumps(p)
+    assert "pass" not in json.dumps(p).lower()
+
+
+def test_health_payload_shape():
+    p = ia.health_event_payload(settings(), 999, 1885)
+    assert p["state"] == "up" and p["delta"] == 0
+    assert p["current_snapshot_id"] == 999
+    assert p["dedupeKey"].startswith("iceberg-health-999-")
