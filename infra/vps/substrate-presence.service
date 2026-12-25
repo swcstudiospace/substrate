@@ -1,0 +1,47 @@
+[Unit]
+Description=Agent Substrate — SpacetimeDB presence mirror (live omp sessions -> file record + substrate-control-plane cp_session)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+# The entry point is in the pinned release, not the checkout:
+# ConditionPathExists follows the current symlink.
+ConditionPathExists=/opt/agent-substrate/current/packages/mcp-server/src/spacetime-presence-run.ts
+
+[Service]
+Type=simple
+User=administrator
+WorkingDirectory=/opt/agent-substrate/current
+# Machine-specific: `command -v bun` on this host is /usr/local/bin/bun.
+# Runs as administrator: the omp session files and /proc entries it reads
+# belong to that user, and the spacetime CLI identity is configured for it.
+ExecStart=/usr/local/bin/bun packages/mcp-server/src/spacetime-presence-run.ts
+Restart=always
+RestartSec=5
+
+# The file record (store of record for the presence tranche).
+StateDirectory=substrate-presence
+StateDirectoryMode=0700
+Environment=PRESENCE_STATE_DIR=/var/lib/substrate-presence
+Environment=PRESENCE_INTERVAL_MS=60000
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-presence
+
+Slice=substrate.slice
+MemoryMax=512M
+TasksMax=256
+
+# No NoNewPrivileges: the event publisher reads SUBSTRATE_NATS_URL via
+# `sudo -n cat /etc/substrate/substrate.env` (in-process only), and sudo's
+# setuid bit is inert under NoNewPrivileges.
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

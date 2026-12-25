@@ -1,0 +1,100 @@
+#!/usr/bin/env bun
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/**
+ * Presence mirror daemon entry point (W3, resource-uplift programme).
+ *
+ *   bun packages/mcp-server/src/spacetime-presence-run.ts [--once]
+ *
+ * Every cycle (default 60s — the census free-tier budget: 20 sessions
+ * at 1 heartbeat/min ≈ 29% of the ~3M reducer-call monthly budget):
+ * discover live omp sessions from /proc, update the file record in
+ * PRESENCE_STATE_DIR (default /var/lib/substrate-presence), mirror to
+ * the SpacetimeDB module `substrate-control-plane` via the spacetime
+ * CLI (the configured identity owns the module), and emit
+ * `continuum.presence.*` events. Fallback-first: spacetime failures
+ * never stop the file record; see `spacetime-presence.ts`.
+ *
+ * Env:
+ *   PRESENCE_STATE_DIR        file-record dir (default /var/lib/substrate-presence)
+ *   PRESENCE_INTERVAL_MS      cycle cadence (default 60000)
+ *   PRESENCE_SPACETIME_BIN    spacetime CLI (default ~/.local/bin/spacetime)
+ *   PRESENCE_SPACETIME_DB     database (default substrate-control-plane)
+ *   PRESENCE_SPACETIME_SERVER optional -s server override (the
+ *                             forced-unavailability gate points this
+ *                             at a dead endpoint; the real module is
+ *                             never paused or republished)
+ *   PRESENCE_NATS_URL         optional JetStream URL override
+ *   PRESENCE_EVENTS=0         disable event emission
+ */
+import { execFile } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { publishJetStream, resolveEndpoint } from "./spacetime-presence-events.ts";
+import { discoverLiveSessions, parseSessionRows, PresenceMirror, type SpacetimePort } from "./spacetime-presence.ts";
+
+const CLI_TIMEOUT_MS = 25_000;
+
+function runCli(bin: string, args: string[]): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile(bin, args, { timeout: CLI_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+			if (error) reject(error);
+			else resolve(stdout);
+		});
+	});
+}
+
+export function createCliSpacetimePort(env: Record<string, string | undefined>): SpacetimePort {
+	const bin = env.PRESENCE_SPACETIME_BIN ?? join(homedir(), ".local/bin/spacetime");
+	const db = env.PRESENCE_SPACETIME_DB ?? "substrate-control-plane";
+	const serverArgs = env.PRESENCE_SPACETIME_SERVER ? ["-s", env.PRESENCE_SPACETIME_SERVER] : [];
+	return {
+		async register(session_id, principal, surface) {
+			await runCli(bin, ["call", db, "register_session", session_id, principal, surface, "-y", ...serverArgs]);
+		},
+		async close(session_id) {
+			await runCli(bin, ["call", db, "close_session", session_id, "-y", ...serverArgs]);
+		},
+		async listSessions() {
+			const out = await runCli(bin, ["sql", db, "SELECT session_id, state FROM cp_session", ...serverArgs]);
+			return parseSessionRows(out);
+		},
+	};
+}
+
+async function main(): Promise<void> {
+	const env = process.env;
+	const stateDir = env.PRESENCE_STATE_DIR ?? "/var/lib/substrate-presence";
+	mkdirSync(stateDir, { recursive: true });
+	const intervalMs = Number(env.PRESENCE_INTERVAL_MS ?? "60000") || 60_000;
+	const once = process.argv.includes("--once");
+	const endpoint = env.PRESENCE_EVENTS === "0" ? null : resolveEndpoint(env);
+	const mirror = new PresenceMirror(stateDir, {
+		spacetime: createCliSpacetimePort(env),
+		events: {
+			async publish(subject, payload, dedupeKey) {
+				if (endpoint === null) return null;
+				return publishJetStream(endpoint, subject, JSON.stringify({ ...payload, dedupe_key: dedupeKey }));
+			},
+		},
+		now: () => new Date(),
+		log: (message) => process.stderr.write(`[presence] ${message}\n`),
+	});
+	const cycle = async () => {
+		const live = discoverLiveSessions();
+		const report = await mirror.cycle(live);
+		process.stdout.write(
+			`[presence] ${new Date().toISOString()} live=${report.live} registered=${report.registered} closed=${report.closed} mirror=${report.mirrorOk ? "ok" : "fallback"}${report.resynced ? " resync" : ""}\n`,
+		);
+	};
+	await cycle();
+	if (once) return;
+	for (;;) {
+		await new Promise((resolve) => setTimeout(resolve, intervalMs));
+		await cycle();
+	}
+}
+
+if (import.meta.main) {
+	await main();
+}

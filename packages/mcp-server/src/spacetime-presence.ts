@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/**
+ * SpacetimeDB presence mirror — core (W3, resource-uplift programme).
+ *
+ * Live omp sessions are the estate's agent presence. This module keeps
+ * three views of them, in strict authority order:
+ *
+ *   1. The FILE RECORD is the store of record for the whole tranche:
+ *      one JSON file per session in the state dir
+ *      (`<session_id>.json` with session_id, principal, surface,
+ *      first_seen, last_seen, source). It is written every cycle,
+ *      whether or not SpacetimeDB is reachable.
+ *   2. The SpacetimeDB module `substrate-control-plane` (maincloud) is
+ *      the MIRROR: `register_session` on appear and every cycle (the
+ *      reducer is an upsert that refreshes `last_seen_at` — that is the
+ *      60s heartbeat), `close_session` after a session has been absent
+ *      for 2 consecutive cycles. Presence needs no schema change:
+ *      `cp_session` already expresses it.
+ *   3. JetStream events on CONTINUUM_MACHINES (`continuum.presence.*`)
+ *      announce transitions; they are notifications, never the record.
+ *
+ * Fallback-first: any spacetime failure starts an outage episode — the
+ * file record keeps updating, one `mirror.fallback` event is emitted
+ * per episode, and the first successful cycle afterwards RESYNCS the
+ * mirror from the file record (register every live session; close
+ * every open cp_session row with no live file record — stale proof
+ * rows closing is correct behaviour, not data loss).
+ *
+ * Live-session discovery: a session is live iff a running process
+ * holds it — an omp process whose cmdline names the session file
+ * (`--resume=<path>`) or which has the file open (fd scan; covers
+ * `omp --yolo`, which names no file on its cmdline). Session files
+ * live under `~/.omp/agent/sessions/` and per-agent subdirs
+ * (`~/.omp/agent/<agent>/sessions/`); both are found through /proc,
+ * so no directory walk is needed. The session id is the suffix of the
+ * file name (`<ISO timestamp>_<id>.jsonl`); the file's own
+ * `{"type":"session","id":…}` line carries the same id.
+ *
+ * This module is pure apart from the injected ports and the file
+ * record; the daemon entry (`spacetime-presence-run.ts`) wires the
+ * real CLI/NATS ports.
+ */
+import { existsSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+
+export interface LiveSession {
+	session_id: string;
+	principal: string;
+	surface: string;
+	/** Absolute path of the omp session file this session was observed in. */
+	source: string;
+}
+
+export interface FileRecord {
+	session_id: string;
+	principal: string;
+	surface: string;
+	first_seen: string;
+	last_seen: string;
+	source: string;
+}
+
+export interface SpacetimePort {
+	register(session_id: string, principal: string, surface: string): Promise<void>;
+	close(session_id: string): Promise<void>;
+	listSessions(): Promise<Array<{ session_id: string; state: string }>>;
+}
+
+export interface EventPort {
+	publish(subject: string, payload: Record<string, string | number | boolean | null>, dedupeKey: string): Promise<{ stream: string; seq: number } | null>;
+}
+
+export interface PresencePorts {
+	spacetime: SpacetimePort;
+	events: EventPort;
+	now: () => Date;
+	log: (message: string) => void;
+}
+
+export const SUBJECT_OPEN = "continuum.presence.session.open";
+export const SUBJECT_CLOSE = "continuum.presence.session.close";
+export const SUBJECT_FALLBACK = "continuum.presence.mirror.fallback";
+export const SUBJECT_RESYNC = "continuum.presence.mirror.resync";
+
+/** Session id from an omp session file name: `<timestamp>_<id>.jsonl`. */
+export function sessionIdFromFileName(name: string): string | null {
+	const match = /_([A-Za-z0-9][A-Za-z0-9-]{7,})\.jsonl$/.exec(basename(name));
+	return match?.[1] ?? null;
+}
+
+/**
+ * Discover live sessions from /proc: every process cmdline argument or
+ * open fd that names a `sessions/*.jsonl` file under an omp agent dir
+ * marks that session live. `procRoot` is injectable for tests.
+ */
+export function discoverLiveSessions(procRoot = "/proc"): LiveSession[] {
+	const byId = new Map<string, LiveSession>();
+	const consider = (path: string) => {
+		if (!path.includes("/.omp/agent/") || !path.includes("/sessions/") || !path.endsWith(".jsonl")) return;
+		const session_id = sessionIdFromFileName(path);
+		if (!session_id || byId.has(session_id)) return;
+		byId.set(session_id, { session_id, principal: "omp", surface: "omp", source: path });
+	};
+	let pids: string[];
+	try {
+		pids = readdirSync(procRoot).filter((entry) => /^\d+$/.test(entry));
+	} catch {
+		return [];
+	}
+	for (const pid of pids) {
+		try {
+			const cmdline = readFileSync(join(procRoot, pid, "cmdline"), "utf8");
+			for (const arg of cmdline.split("\0")) {
+				if (arg.startsWith("--resume=")) consider(arg.slice("--resume=".length));
+				else if (arg.endsWith(".jsonl")) consider(arg);
+			}
+		} catch {
+			// Process exited or not ours to read; the fd scan below is best-effort too.
+		}
+		try {
+			const fdDir = join(procRoot, pid, "fd");
+			for (const fd of readdirSync(fdDir)) {
+				try {
+					consider(readlinkSync(join(fdDir, fd)));
+				} catch {
+					// Not a symlink we can read (socket/pipe/other user); skip.
+				}
+			}
+		} catch {
+			// No fd access for this pid (other user / exited).
+		}
+	}
+	return [...byId.values()].sort((a, b) => a.session_id.localeCompare(b.session_id));
+}
+
+/** Parse `spacetime sql` output rows of `"session_id" | "state"`. */
+export function parseSessionRows(output: string): Array<{ session_id: string; state: string }> {
+	const rows: Array<{ session_id: string; state: string }> = [];
+	for (const line of output.split("\n")) {
+		const match = /"([^"]+)"\s*\|\s*"([^"]+)"/.exec(line);
+		if (match?.[1] && match[2]) rows.push({ session_id: match[1], state: match[2] });
+	}
+	return rows;
+}
+
+export function readFileRecord(stateDir: string, session_id: string): FileRecord | null {
+	const path = join(stateDir, `${session_id}.json`);
+	if (!existsSync(path)) return null;
+	try {
+		return JSON.parse(readFileSync(path, "utf8")) as FileRecord;
+	} catch {
+		return null;
+	}
+}
+
+export function writeFileRecord(stateDir: string, record: FileRecord): void {
+	const path = join(stateDir, `${record.session_id}.json`);
+	const tmp = `${path}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+	renameSync(tmp, path);
+}
+
+export function listFileRecords(stateDir: string): FileRecord[] {
+	let names: string[];
+	try {
+		names = readdirSync(stateDir);
+	} catch {
+		return [];
+	}
+	const records: FileRecord[] = [];
+	for (const name of names) {
+		if (!name.endsWith(".json") || name.startsWith("_")) continue;
+		const record = readFileRecord(stateDir, name.slice(0, -".json".length));
+		if (record) records.push(record);
+	}
+	return records.sort((a, b) => a.session_id.localeCompare(b.session_id));
+}
+
+interface MirrorState {
+	known: Record<string, { misses: number; open: boolean }>;
+	outage: boolean;
+	episodeStartedAt: string | null;
+}
+
+export interface CycleReport {
+	live: number;
+	registered: number;
+	closed: number;
+	mirrorOk: boolean;
+	resynced: boolean;
+}
+
+const MIRROR_STATE_FILE = "_mirror.json";
+
+export class PresenceMirror {
+	private state: MirrorState;
+
+	constructor(
+		private readonly stateDir: string,
+		private readonly ports: PresencePorts,
+		private readonly closeAfterMisses = 2,
+	) {
+		this.state = this.loadState();
+	}
+
+	private loadState(): MirrorState {
+		try {
+			const parsed = JSON.parse(readFileSync(join(this.stateDir, MIRROR_STATE_FILE), "utf8")) as MirrorState;
+			if (parsed && typeof parsed === "object" && parsed.known) return parsed;
+		} catch {
+			// First run: empty state.
+		}
+		return { known: {}, outage: false, episodeStartedAt: null };
+	}
+
+	private saveState(): void {
+		const path = join(this.stateDir, MIRROR_STATE_FILE);
+		const tmp = `${path}.tmp`;
+		writeFileSync(tmp, `${JSON.stringify(this.state, null, 2)}\n`);
+		renameSync(tmp, path);
+	}
+
+	private async emit(subject: string, session_id: string | null, dedupeKey: string, extra: Record<string, string | number | boolean | null> = {}): Promise<void> {
+		const ack = await this.ports.events.publish(
+			subject,
+			{
+				type: subject.replace("continuum.", ""),
+				ts: this.ports.now().toISOString(),
+				surface: "substrate-presence",
+				...(session_id ? { session_id } : {}),
+				...extra,
+			},
+			dedupeKey,
+		);
+		if (ack === null) this.ports.log(`event publish not acked: ${subject} (${dedupeKey})`);
+	}
+
+	/** One mirror cycle: update the file record, then mirror + emit. Never throws. */
+	async cycle(live: LiveSession[]): Promise<CycleReport> {
+		const nowIso = this.ports.now().toISOString();
+		// 1. File record first — it is authoritative and never blocked by the mirror.
+		for (const session of live) {
+			const existing = readFileRecord(this.stateDir, session.session_id);
+			writeFileRecord(this.stateDir, {
+				session_id: session.session_id,
+				principal: session.principal,
+				surface: session.surface,
+				first_seen: existing?.first_seen ?? nowIso,
+				last_seen: nowIso,
+				source: session.source,
+			});
+		}
+		const liveIds = new Set(live.map((s) => s.session_id));
+		let registered = 0;
+		let closed = 0;
+		try {
+			if (this.state.outage) {
+				// Resync: register every live session, close every open mirror
+				// row that has no live file record.
+				for (const session of live) {
+					await this.ports.spacetime.register(session.session_id, session.principal, session.surface);
+					registered++;
+					if (!this.state.known[session.session_id]?.open) {
+						await this.emit(SUBJECT_OPEN, session.session_id, `presence-open:${session.session_id}:${nowIso}`, { resync: true });
+					}
+					this.state.known[session.session_id] = { misses: 0, open: true };
+				}
+				const rows = await this.ports.spacetime.listSessions();
+				for (const row of rows) {
+					if (row.state === "open" && !liveIds.has(row.session_id)) {
+						await this.ports.spacetime.close(row.session_id);
+						closed++;
+						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${nowIso}`, { resync: true });
+						delete this.state.known[row.session_id];
+					}
+				}
+				// Known sessions that vanished during the outage close too.
+				for (const id of Object.keys(this.state.known)) {
+					if (!liveIds.has(id)) delete this.state.known[id];
+				}
+				const episode = this.state.episodeStartedAt ?? nowIso;
+				this.state.outage = false;
+				this.state.episodeStartedAt = null;
+				this.saveState();
+				await this.emit(SUBJECT_RESYNC, null, `presence-resync:${nowIso}`, { episode_started_at: episode, live: live.length, closed_stale: closed });
+				return { live: live.length, registered, closed, mirrorOk: true, resynced: true };
+			}
+			// Normal cycle: heartbeat every live session; open events for new ones.
+			for (const session of live) {
+				const isNew = !this.state.known[session.session_id]?.open;
+				await this.ports.spacetime.register(session.session_id, session.principal, session.surface);
+				registered++;
+				this.state.known[session.session_id] = { misses: 0, open: true };
+				if (isNew) {
+					const record = readFileRecord(this.stateDir, session.session_id);
+					await this.emit(SUBJECT_OPEN, session.session_id, `presence-open:${session.session_id}:${record?.first_seen ?? nowIso}`);
+				}
+			}
+			// Absent sessions: close after N consecutive missed cycles.
+			for (const [id, entry] of Object.entries(this.state.known)) {
+				if (liveIds.has(id)) continue;
+				entry.misses++;
+				if (entry.misses >= this.closeAfterMisses && entry.open) {
+					await this.ports.spacetime.close(id);
+					closed++;
+					entry.open = false;
+					await this.emit(SUBJECT_CLOSE, id, `presence-close:${id}:${nowIso}`);
+					delete this.state.known[id];
+				}
+			}
+			this.saveState();
+			return { live: live.length, registered, closed, mirrorOk: true, resynced: false };
+		} catch (cause) {
+			// Fallback-first: files already updated above; emit fallback once
+			// per outage episode and keep cycling.
+			const wasOutage = this.state.outage;
+			if (!wasOutage) {
+				this.state.outage = true;
+				this.state.episodeStartedAt = nowIso;
+				this.saveState();
+				await this.emit(SUBJECT_FALLBACK, null, `presence-fallback:${nowIso}`, { reason: cause instanceof Error ? cause.message.slice(0, 200) : String(cause).slice(0, 200) });
+			}
+			this.ports.log(`mirror cycle failed (outage episode ${this.state.episodeStartedAt ?? nowIso}): ${cause instanceof Error ? cause.message : String(cause)}`);
+			return { live: live.length, registered, closed, mirrorOk: false, resynced: false };
+		}
+	}
+}
