@@ -311,7 +311,7 @@ export function eventsAfterCursor(events: AnchorEvent[], cursorSignature: string
 export interface AnchorDispatcherDeps {
 	publishAnchor: (event: AnchorEvent) => Promise<boolean>;
 	saveState: () => void;
-	log?: (message: string) => void;
+	log?: ((message: string) => void) | undefined;
 	maxSeenSignatures?: number;
 }
 
@@ -517,9 +517,9 @@ export class AnchorDispatcher {
 export interface ChainBridgeCoreDeps {
 	publish: (subject: string, payload: Record<string, unknown>, dedupeKey: string) => Promise<boolean>;
 	saveState: () => void;
-	log?: (message: string) => void;
-	fetchSlot?: () => Promise<number | null>;
-	now?: () => number;
+	log?: ((message: string) => void) | undefined;
+	fetchSlot?: (() => Promise<number | null>) | undefined;
+	now?: (() => number) | undefined;
 }
 
 /**

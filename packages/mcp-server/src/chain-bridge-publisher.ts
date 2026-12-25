@@ -186,7 +186,9 @@ export function publishJetStream(subject: string, payload: string, dedupeKey: st
 					// as a header block; strip it before parsing the JSON.
 					const jsonText = body.startsWith("NATS/1.0") ? (body.split("\r\n\r\n")[1] ?? "") : body;
 					try {
-						const ack = JSON.parse(jsonText) as { stream?: string; seq?: number; duplicate?: boolean; error?: unknown };
+						const parsed: unknown = JSON.parse(jsonText);
+						const ack: Record<string, unknown> =
+							typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
 						if (ack.error !== undefined) {
 							done(null);
 							return;

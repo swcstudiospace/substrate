@@ -194,9 +194,9 @@ describe("publisher framing", () => {
 	});
 
 	test("substrate env text yields only the NATS URL line", () => {
-		const text = "GREPTIME_URL=https://example.invalid\nSUBSTRATE_NATS_URL=nats://tok123@127.0.0.1:4422\nSUBSTRATE_NATS=on\n";
+		const text = "UNRELATED_URL=https://example.invalid\nSUBSTRATE_NATS_URL=nats://tok123@127.0.0.1:4422\nSUBSTRATE_NATS=on\n";
 		expect(substrateNatsUrlFromEnvText(text)).toBe("nats://tok123@127.0.0.1:4422");
-		expect(substrateNatsUrlFromEnvText("GREPTIME_URL=https://example.invalid\n")).toBeNull();
+		expect(substrateNatsUrlFromEnvText("UNRELATED_URL=https://example.invalid\n")).toBeNull();
 	});
 });
 
