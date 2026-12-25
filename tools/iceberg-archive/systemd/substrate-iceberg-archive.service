@@ -1,0 +1,16 @@
+[Unit]
+Description=Iceberg receipts archive — Databend continuum_receipts to archive.ledger_receipts via the REST catalog (Resource Uplift W5)
+After=network.target docker.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/substrate/substrate-iceberg.env
+ExecStart=/data/opt/substrate-iceberg-archive/venv/bin/python /data/opt/substrate-iceberg-archive/current/tools/iceberg-archive/iceberg_archive.py run
+TimeoutStartSec=600
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
