@@ -205,7 +205,8 @@ def emit_transition(
     """Record a hold (``PHASE_BLOCKED``) or its resume (``PHASE_QUEUED``) on the node, fail-open.
 
     ``from_state`` and ``seq`` continue the graph's stored transitions; a ledger that cannot be
-    read gets no transition, never a guessed ``seq``. A node the ledger does not show as held is
+    read, or a truncated read without the node's last transition, gets no transition, never a
+    guessed ``seq``. A node the ledger does not show as held is
     not resumed, and a held or audited one is not held again.
     """
     call = getattr(mcp, "call", None)
@@ -233,6 +234,9 @@ def emit_transition(
         last_seq = max(last_seq, seq)
         if payload.get("node_id") == node_id and seq > node_seq:
             node_seq, from_state = seq, payload.get("to_state")
+    if node_seq < 0 and reply.get("truncated"):
+        log(f"{identifier}: no transition recorded; node {node_id} is older than the events read")
+        return
     if held:
         if from_state in ("PHASE_BLOCKED", "PHASE_AUDITED"):
             return

@@ -350,6 +350,10 @@ class SessionRegistry:
         if self._state_dir is None:
             return
         for request in sorted((self._state_dir / RESUME_DIR).glob("*")):
+            if request.is_dir():
+                # Not a request, and unlink would raise and stop every later one.
+                self._log(f"resume {request.name}: is a directory; ignored")
+                continue
             issue_id = find_held(self.held, request.name)
             if issue_id in self._sessions:
                 continue

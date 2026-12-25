@@ -605,6 +605,28 @@ def test_a_hold_and_its_resume_continue_the_graphs_stored_transitions(tmp_path):
     ]
 
 
+def test_a_truncated_read_without_the_node_records_no_transition():
+    class Truncated(LedgerGraph):
+        def call(self, tool: str, arguments: dict):
+            reply = super().call(tool, arguments)
+            return {**reply, "truncated": True} if tool == "events_query" else reply
+
+    mcp = Truncated(moved("n2", "PHASE_PLANNED", 4))
+    SessionRegistry().hold("i-9", identifier="SWC-9", graph_id=GID, node_id="n1", reason="host-restart", mcp=mcp)
+    assert len(mcp.payloads) == 1
+
+
+def test_a_directory_among_the_resume_requests_does_not_stop_the_others(tmp_path):
+    state_dir = tmp_path / "dispatcher"
+    registry = SessionRegistry(state_dir=state_dir)
+    hold_one(registry)
+    (state_dir / "resume" / "A-1").mkdir(parents=True)
+    request_resume(state_dir, "SWC-9")
+
+    registry.apply_resumes(mcp=FakeMcp())
+    assert registry.held == {}
+
+
 def test_an_audited_node_gets_no_hold_transition():
     mcp = LedgerGraph(moved("n1", "PHASE_AUDITED", 7))
     SessionRegistry().hold("i-9", identifier="SWC-9", graph_id=GID, node_id="n1", reason="host-restart", mcp=mcp)
