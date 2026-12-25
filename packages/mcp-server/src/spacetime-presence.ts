@@ -41,8 +41,8 @@
  * accepted only when the file exists, is owned by the referencing
  * process's uid AND by this daemon's own uid (a session another local
  * user fabricates in their own home is never mirrored — presence is
- * this service user's agents, nobody else's), and its header line
- * names the same session id; the number of discovered sessions is
+ * this service user's agents, nobody else's), and its header block
+ * carries the session record naming the same id; the number of discovered sessions is
  * capped. A path that fails any check is ignored (fail closed).
  * A deleted-but-open file (an fd target reading "<path> (deleted)")
  * is stat'd and read through the /proc/<pid>/fd/<n> link itself: the
@@ -128,7 +128,22 @@ function isOmpProcess(args: string[], exe: string | null): boolean {
 /** Discovery cap: bounds what one cycle can register/emit, however many candidate paths /proc carries. */
 export const MAX_DISCOVERED_SESSIONS = 512;
 
-/** First line of a session file must be its `{"type":"session","id":…}` header naming the same id. */
+/** Leading lines scanned as a session file's header block. */
+const HEADER_BLOCK_LINES = 8;
+/** Bytes read for the header-block scan (the real header records are a few hundred bytes each). */
+const HEADER_READ_BYTES = 8192;
+
+/**
+ * The file's header block must carry its `{"type":"session","id":…}`
+ * record naming the same id. Real omp files open with a
+ * `{"type":"title",…}` record on line 1 and the session record on
+ * line 2, so the scan covers the first HEADER_BLOCK_LINES lines
+ * rather than line 1 alone — requiring line 1 discovered zero real
+ * sessions on this estate (W3 record, round 3). The first session
+ * record in the block is decisive: its id must match. A header line
+ * that does not parse, or a block with no session record, fails
+ * closed.
+ */
 function sessionFileHeaderMatches(path: string, session_id: string): boolean {
 	let fd: number;
 	try {
@@ -137,14 +152,22 @@ function sessionFileHeaderMatches(path: string, session_id: string): boolean {
 		return false;
 	}
 	try {
-		const buffer = Buffer.alloc(4096);
+		const buffer = Buffer.alloc(HEADER_READ_BYTES);
 		const read = readSync(fd, buffer, 0, buffer.length, 0);
-		const firstLine = buffer.toString("utf8", 0, read).split("\n")[0];
-		if (!firstLine) return false;
-		const parsed: unknown = JSON.parse(firstLine);
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-		const header = parsed as Record<string, unknown>;
-		return header.type === "session" && header.id === session_id;
+		const lines = buffer.toString("utf8", 0, read).split("\n");
+		for (const line of lines.slice(0, HEADER_BLOCK_LINES)) {
+			if (!line) continue;
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(line);
+			} catch {
+				return false;
+			}
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+			const record = parsed as Record<string, unknown>;
+			if (record.type === "session") return record.id === session_id;
+		}
+		return false;
 	} catch {
 		return false;
 	} finally {
@@ -163,7 +186,7 @@ export function discoverLiveSessions(procRoot = "/proc", ownUid: number | null =
 		if (!session_id || byId.has(session_id) || byId.size >= MAX_DISCOVERED_SESSIONS) return;
 		// Trust checks (see the module doc): the file must exist, belong
 		// to the referencing process's uid and to this daemon's own uid,
-		// and carry the header line naming this id. A cmdline string
+		// and carry the session record in its header block naming this id. A cmdline string
 		// alone proves nothing. A deleted-but-open file is reached
 		// through the fd link (`viaPath`), never the stripped path.
 		const accessPath = deleted && viaPath ? viaPath : path;
