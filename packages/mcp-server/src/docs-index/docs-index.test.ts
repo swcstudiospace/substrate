@@ -131,50 +131,6 @@ describe("createDocsIndex", () => {
 		expect(found.ok && found.chunks.length).toBe(1);
 	});
 
-	test("ranks chunks holding every term first, and adds chunks holding any only while the limit is not filled", async () => {
-		const docs = index();
-		await docs.write({ ...page, sourceUrl: URL_B, title: "leases.md", body: "# Leases\n\nA lease expires." });
-		await docs.write(page);
-		const down: DocEmbedder = { embed: async () => ({ ok: false, reason: "timeout" }) };
-		const lexical = createDocsIndex({ store: docs.store, passages: down, queries: down });
-		const ranked = async (limit: number) => {
-			const found = await lexical.retrieve("lease outbox", ["agent-substrate"], limit);
-			return found.ok ? found.chunks.map((chunk) => chunk.source_url) : found.reason;
-		};
-		expect(await ranked(5)).toEqual([URL_A, URL_B]);
-		expect(await ranked(1)).toEqual([URL_A]);
-	});
-
-	test("serves the lexical ranking alone when the vector's promise rejects", async () => {
-		const store = memoryDocIndexStore();
-		await createDocsIndex({ store, passages: fakeEmbedder(), queries: fakeEmbedder() }).write(page);
-		const hits = await store.search({ question: "outbox", embedding: Promise.reject(new Error("down")), datasets: ["agent-substrate"], limit: 5 });
-		expect(hits.map((hit) => hit.sourceUrl)).toEqual([URL_A]);
-	});
-
-	test("queries the store while the question is still being embedded", async () => {
-		const stalled = Promise.withResolvers<{ ok: false; reason: string }>();
-		const queried = Promise.withResolvers<void>();
-		const store = memoryDocIndexStore();
-		const docs = createDocsIndex({
-			store: {
-				...store,
-				search: (query) => {
-					queried.resolve();
-					return store.search(query);
-				},
-			},
-			passages: fakeEmbedder(),
-			queries: { embed: () => stalled.promise },
-		});
-		await docs.write(page);
-		const answer = docs.retrieve("outbox", ["agent-substrate"]);
-		// Times the test out if the search waits for the embedder first.
-		await queried.promise;
-		stalled.resolve({ ok: false, reason: "timeout" });
-		expect(await answer).toMatchObject({ ok: true, lexicalOnly: "embedding timeout", chunks: [{ source_url: URL_A }] });
-	});
-
 	test("serves the lexical ranking when the query vector is not finite", async () => {
 		const store = memoryDocIndexStore();
 		await createDocsIndex({ store, passages: fakeEmbedder(), queries: fakeEmbedder() }).write(page);

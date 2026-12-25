@@ -56,39 +56,24 @@ describe.skipIf(!url)("bunDocIndexStore", () => {
 	test("ranks by words and by vector, inside the named datasets only", async () => {
 		await store.put(document("b.md", ["the lease outbox announces changes"]));
 		const question = "when does the outbox announce a lease";
-		const both = await store.search({ question, embedding: { vector: fakeVector(question), model: "fake-bow" }, datasets: [run], limit: 5 });
+		const both = await store.search({ question, vector: fakeVector(question), model: "fake-bow", datasets: [run], limit: 5 });
 		expect(both[0]).toMatchObject({ sourceUrl: "b.md", headingPath: "Plan", commit: "c1", dataset: run });
 		expect(both.map((hit) => hit.sourceUrl)).toContain("a.md");
-		const lexical = await store.search({ question, embedding: null, datasets: [run], limit: 5 });
+		const lexical = await store.search({ question, vector: null, model: null, datasets: [run], limit: 5 });
 		expect(lexical.map((hit) => hit.sourceUrl)).toEqual(["b.md"]);
-		expect(await store.search({ question, embedding: null, datasets: ["no-such-dataset"], limit: 5 })).toEqual([]);
+		expect(await store.search({ question, vector: null, model: null, datasets: ["no-such-dataset"], limit: 5 })).toEqual([]);
 		// A question of stop words alone matches nothing lexically and does not error.
-		expect(await store.search({ question: "the of and", embedding: null, datasets: [run], limit: 5 })).toEqual([]);
+		expect(await store.search({ question: "the of and", vector: null, model: null, datasets: [run], limit: 5 })).toEqual([]);
 	});
 
-	test("ranks chunks holding every term first, and fills the rest with chunks holding any", async () => {
-		// The partial match repeats its one term, so only the strict ordering can put it behind.
+	test("ranks chunks holding every term ahead of chunks holding some", async () => {
+		// The partial match repeats its one term, so only the all-terms ordering can put it behind.
 		await store.put(document("partial.md", ["quasar quasar quasar quasar"]));
 		await store.put(document("full.md", ["a quasar seen through the nebula"]));
 		const ranked = async (limit: number) =>
-			(await store.search({ question: "quasar nebula", embedding: null, datasets: [run], limit })).map((hit) => hit.sourceUrl);
+			(await store.search({ question: "quasar nebula", vector: null, model: null, datasets: [run], limit })).map((hit) => hit.sourceUrl);
 		expect(await ranked(5)).toEqual(["full.md", "partial.md"]);
 		expect(await ranked(1)).toEqual(["full.md"]);
-	});
-
-	test("serves both rankings over a one-connection client, and the words alone when the vector's promise rejects", async () => {
-		const one = new SQL(url as string, { max: 1 });
-		try {
-			await store.put(document("solo.md", ["a solitary pulsar"]));
-			// No chunk holds both words, so the two full-text queries run beside the vector one.
-			const single = bunDocIndexStore(one);
-			const both = await single.search({ question: "pulsar beacon", embedding: { vector: fakeVector("a solitary pulsar"), model: "fake-bow" }, datasets: [run], limit: 5 });
-			expect(both[0]?.sourceUrl).toBe("solo.md");
-			const words = await single.search({ question: "pulsar beacon", embedding: Promise.reject(new Error("down")), datasets: [run], limit: 5 });
-			expect(words.map((hit) => hit.sourceUrl)).toEqual(["solo.md"]);
-		} finally {
-			await one.close();
-		}
 	});
 
 	test("removes the named pages in one statement, however many ids it is given", async () => {
@@ -102,7 +87,7 @@ describe.skipIf(!url)("bunDocIndexStore", () => {
 	});
 
 	test("compares vectors of its own model only", async () => {
-		const hits = await store.search({ question: "zzzz", embedding: { vector: fakeVector("lease"), model: "another-model" }, datasets: [run], limit: 5 });
+		const hits = await store.search({ question: "zzzz", vector: fakeVector("lease"), model: "another-model", datasets: [run], limit: 5 });
 		expect(hits).toEqual([]);
 	});
 });
