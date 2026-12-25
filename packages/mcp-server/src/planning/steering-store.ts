@@ -17,6 +17,13 @@
  * - Tamper-evident. `payload_sha256` is the SHA-256 of the canonical JSON of the stored fields.
  * - Never swallowed. A failed write returns a typed error carrying the driver's code (or `AUDIT_CONFLICT`).
  *   `append` throws that same error, so `SteeringInbox` reports `audit-unavailable` with the code.
+ * - Ordered. A transition's audit row and its ordered-event hint in `ordered_event_log` (migration 52, F5)
+ *   are one atomic write ({@link SteeringAuditSql.insertAbsent}, a single transaction in the Bun adapter):
+ *   either both land or neither does, so a crash or a lost reply can never leave a durable audit row with
+ *   no event. The event id is a length-prefixed derivation of `(directive_id, transition)`, so a directive
+ *   id containing `:` cannot forge another directive's event id. The prefix counts Unicode code points
+ *   (not UTF-16 code units or UTF-8 bytes), so consumers must parse it by code point. Structural fields only — no body, no
+ *   payload text (the F5 rule for that table).
  * - No environment reads by the sink. The SQL port is injected. The one env reader here,
  *   {@link steeringAuditTableEnabled}, is called by configuration, never by the sink.
  * - The log is also the durable directive store. {@link SteeringAuditSink.readOpenDirectives} and
@@ -88,6 +95,22 @@ export interface SteeringSavedRow {
 	recordedAt: Date;
 }
 
+/**
+ * One ordered event hint as the event log stores it (migration 52). Structural fields only: the steering
+ * transition's kind, a namespaced surface (see `orderedEventOf`), the target session as the graph, and the
+ * directive's delivery sequence, or null when the transition carries none (an acknowledgement). Null is
+ * never a real sequence: delivery sequences start at 1. The `seq` column is NOT NULL, so the Bun adapter
+ * stores -1 for null, a sentinel no real sequence (or the column default 0) can collide with.
+ */
+export interface OrderedEventRow {
+	eventId: string;
+	kind: string;
+	surface: string;
+	graphId: string;
+	seq: number | null;
+	occurredAt: Date;
+}
+
 /** A session-state result as the movement table stores it (migration 45). `sessionState` is null for `unchanged`. */
 export interface SteeringSessionRow {
 	directiveId: string;
@@ -131,10 +154,13 @@ const SESSION_REFUSAL_REASONS: readonly SessionTransitionRefusalReason[] = ["not
 /** The injected SQL port. The Bun-backed adapter is {@link bunSteeringAuditSql}; tests inject a fake. */
 export interface SteeringAuditSql {
 	/**
-	 * Inserts the row unless `(directive_id, transition)` already holds one. Resolves `true` when this call wrote
-	 * the row and `false` when the key was already present. Rejects with the driver's error.
+	 * Inserts the row and its ordered-event hint atomically (one transaction in the Bun adapter) unless
+	 * `(directive_id, transition)` already holds one. Resolves `true` when this call wrote the row and
+	 * `false` when the key was already present. Rejects with the driver's error; on rejection neither
+	 * half is durable, so a retry converges instead of diverging. The event argument is required, not
+	 * optional: a port that cannot write both halves in one unit must not be wired up.
 	 */
-	insertAbsent(row: SteeringAuditRow): Promise<boolean>;
+	insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean>;
 	/** The row saved under `(directive_id, transition)`, or null when no row holds that key. */
 	savedRow(directiveId: string, transition: SteeringAuditTransition): Promise<SteeringSavedRow | null>;
 	/** Inserts the session-state result of an acknowledgement (migration 45). A repeat for one directive is a no-op. Rejects with the driver's error. */
@@ -282,7 +308,12 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 	constructor(
 		private readonly sql: SteeringAuditSql,
 		private readonly reads: SteeringAuditReadSql | null = null,
-	) {}
+	) {
+		// Only presence is checked at runtime. The two-argument atomic write is the `SteeringAuditSql`
+		// type contract; `Function.length` is not a capability check (wrappers, rest args and default
+		// parameters change it), so arity is deliberately not inspected here.
+		if (typeof sql?.insertAbsent !== "function") throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
+	}
 
 	/** The port method `SteeringInbox` calls. A failed write throws a {@link SteeringAuditFailure}. */
 	async append(entry: SteeringAuditEntry): Promise<void> {
@@ -417,8 +448,13 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 		} catch (cause) {
 			return { ok: false, error: new SteeringAuditError(errnoCode(cause), cause) };
 		}
+		return this.writeAuditRow(row);
+	}
+
+	/** The audit row and its event in one atomic port call: insert, or the saved row when the key already holds this payload. */
+	private async writeAuditRow(row: SteeringAuditRow): Promise<SteeringAuditResult> {
 		try {
-			if (await this.sql.insertAbsent(row)) return { ok: true, value: { inserted: true } };
+			if (await this.sql.insertAbsent(row, orderedEventOf(row))) return { ok: true, value: { inserted: true } };
 			const stored = await this.sql.savedRow(row.directiveId, row.transition);
 			if (stored?.payloadSha256 === row.payloadSha256) return { ok: true, value: { inserted: false } };
 			return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
@@ -447,23 +483,57 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 /** The Bun SQL adapter. The insert leaves an existing key untouched; the read-back returns its stored hash. */
 export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 	return {
-		async insertAbsent(row: SteeringAuditRow): Promise<boolean> {
-			const written = await sql`
-				insert into planning_steering_audit (
-					directive_id, transition, outcome, confirmed, reason, author_principal, author_kind,
-					target_session_id, body_redacted, action, priority, plan_phase, plan_plan,
-					conflicts_with_active_plan, directive_created_at_ms, delivery_sequence,
-					idempotency_surface, idempotency_key, idempotency_fingerprint, payload_sha256, recorded_at
-				)
-				values (
-					${row.directiveId}, ${row.transition}, ${row.outcome}, ${row.confirmed}, ${row.reason}, ${row.authorPrincipal}, ${row.authorKind},
-					${row.targetSessionId}, ${row.bodyRedacted}, ${row.action}, ${row.priority}, ${row.planPhase}, ${row.planPlan},
-					${row.conflictsWithActivePlan}, ${row.directiveCreatedAtMs}, ${row.deliverySequence},
-					${row.idempotencySurface}, ${row.idempotencyKey}, ${row.idempotencyFingerprint}, ${row.payloadSha256}, ${row.recordedAt}
-				)
-				on conflict (directive_id, transition) do nothing
-				returning id`;
-			return written.length === 1;
+		async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
+			// The -1 stored for a null `seq` means "no sequence": a caller-supplied -1, 0 or non-integer here
+			// would be indistinguishable from that sentinel (or the column default 0), so refuse before writing.
+			if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
+			if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
+			// The event must be the one this row derives: a mismatched pair would commit a split pair
+			// (e.g. a sequenced audit row with a null/-1 event seq) inside the transaction below.
+			const expected = orderedEventOf(row);
+			if (
+				event.eventId !== expected.eventId ||
+				event.kind !== expected.kind ||
+				event.surface !== expected.surface ||
+				event.graphId !== expected.graphId ||
+				event.seq !== expected.seq ||
+				!(event.occurredAt instanceof Date) ||
+				event.occurredAt.getTime() !== expected.occurredAt.getTime()
+			)
+				throw new RangeError("ordered event does not match the audit row");
+			return sql.begin(async (tx: SQL) => {
+				const written = await tx`
+					insert into planning_steering_audit (
+						directive_id, transition, outcome, confirmed, reason, author_principal, author_kind,
+						target_session_id, body_redacted, action, priority, plan_phase, plan_plan,
+						conflicts_with_active_plan, directive_created_at_ms, delivery_sequence,
+						idempotency_surface, idempotency_key, idempotency_fingerprint, payload_sha256, recorded_at
+					)
+					values (
+						${row.directiveId}, ${row.transition}, ${row.outcome}, ${row.confirmed}, ${row.reason}, ${row.authorPrincipal}, ${row.authorKind},
+						${row.targetSessionId}, ${row.bodyRedacted}, ${row.action}, ${row.priority}, ${row.planPhase}, ${row.planPlan},
+						${row.conflictsWithActivePlan}, ${row.directiveCreatedAtMs}, ${row.deliverySequence},
+						${row.idempotencySurface}, ${row.idempotencyKey}, ${row.idempotencyFingerprint}, ${row.payloadSha256}, ${row.recordedAt}
+					)
+					on conflict (directive_id, transition) do nothing
+					returning id`;
+				// Same transaction: a crash or failure here rolls the audit row back too, never a split pair.
+				// Only a row this call wrote gets an event: on a same-key repeat or conflict (written.length !== 1)
+				// the event insert is skipped outright, not left to an event_id collision to suppress — a different
+				// payload must never add an orphan event to a write the caller reports as AUDIT_CONFLICT.
+				// `seq` is NOT NULL with no null meaning; -1 stores "no sequence" without colliding with 0 or any real sequence (>=1).
+				if (written.length === 1) {
+					const eventWritten = await tx`
+						insert into ordered_event_log (event_id, kind, surface, graph_id, seq, occurred_at)
+						values (${event.eventId}, ${event.kind}, ${event.surface}, ${event.graphId}, ${event.seq ?? -1}, ${event.occurredAt})
+						on conflict (event_id) do nothing
+						returning event_id`;
+					// A pre-existing event_id (legacy/manual row) must fail the transaction, not commit the
+					// audit row eventless: throwing here rolls both halves back.
+					if (eventWritten.length !== 1) throw new Error(`ordered event id collision: ${event.eventId}`);
+				}
+				return written.length === 1;
+			});
 		},
 		async savedRow(directiveId: string, transition: SteeringAuditTransition): Promise<SteeringSavedRow | null> {
 			const rows = await sql`
@@ -849,6 +919,66 @@ function sessionOutcomeOf(status: string | null, state: string | null, reason: s
 /** `SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE`: on or 1/true/yes creates the audit table at `migrate()`. Anything else is off. */
 export function steeringAuditTableEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
 	return /^(1|true|yes|on)$/i.test(env[STEERING_AUDIT_TABLE_ENV]?.trim() ?? "");
+}
+
+/**
+ * The ordered event a saved audit row names. The id length-prefixes the directive id
+ * (`steering:<len>:<directiveId>:<transition>`), so an id containing `:` can never collide with another
+ * (id, transition) pair the way plain concatenation could. `<len>` counts Unicode code points
+ * (`[...directiveId].length`), not UTF-16 code units (`String.length`, which counts astral characters
+ * twice) or UTF-8 bytes, so a consumer must parse the prefix by code point. `surface` keeps its two sources in distinct
+ * namespaces: a caller-supplied idempotency surface is claimed, not authenticated, so it is stored as
+ * `keyed:<surface>`, never bare; an unkeyed queued row's authenticated author kind is `author:<kind>`;
+ * an unkeyed acknowledgement carries neither and is `steering`. `seq` is the queued row's delivery
+ * sequence, or null when the transition carries none (an acknowledgement) — never a colliding 0. No
+ * body or payload text: the event log stores structural fields only. Consumers recover the
+ * (directiveId, transition) pair with `parseOrderedEventId` — the one supported parse; splitting on
+ * `:` or slicing by UTF-16 length mis-segments exactly the ids the prefix exists to protect.
+ */
+function orderedEventOf(row: SteeringAuditRow): OrderedEventRow {
+	// A queued row's sequence is a positive integer when present (null only for a row written before the
+	// column existed): -1/0 would collide with the "no sequence" sentinel the event log stores for null.
+	if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
+	return {
+		eventId: `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}`,
+		kind: `steering.${row.transition}`,
+		surface: row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering",
+		graphId: row.targetSessionId,
+		seq: row.deliverySequence,
+		occurredAt: row.recordedAt,
+	};
+}
+
+/**
+ * The consumer parse of an ordered event id written by `orderedEventOf`: the one supported way to
+ * recover the (directiveId, transition) pair from an `ordered_event_log` event_id. The length prefix
+ * counts code points, so the id is taken by code-point iteration — never by `split(":")` (an id may
+ * itself contain `:`) and never by UTF-16 `String.length`/`slice` (an astral character is one code
+ * point but two code units, so a UTF-16 parse lands mid-id and attributes the event to the wrong
+ * directive and transition). Returns null for anything that is not a well-formed steering event id:
+ * wrong namespace, a missing, non-numeric or non-canonical (leading-zero) length, an empty directive
+ * id, fewer code points than the length states, a missing separator, or a transition outside
+ * `{queued, acknowledged}` — i.e. anything `orderedEventOf` never produces.
+ */
+export function parseOrderedEventId(eventId: string): { directiveId: string; transition: string } | null {
+	const namespace = "steering:";
+	if (!eventId.startsWith(namespace)) return null;
+	const rest = eventId.slice(namespace.length);
+	const separator = rest.indexOf(":");
+	if (separator < 1) return null;
+	const lengthText = rest.slice(0, separator);
+	if (!/^\d+$/.test(lengthText)) return null;
+	// Canonical digits only: orderedEventOf writes String(length), never a leading-zero form.
+	if (lengthText.length > 1 && lengthText.startsWith("0")) return null;
+	const length = Number(lengthText);
+	if (!Number.isSafeInteger(length) || length < 1) return null;
+	const body = [...rest.slice(separator + 1)];
+	// The body must hold the id's `length` code points, the ':' separator and a non-empty transition.
+	if (body.length < length + 2) return null;
+	if (body[length] !== ":") return null;
+	const transition = body.slice(length + 1).join("");
+	if (transition !== "queued" && transition !== "acknowledged") return null;
+	return { directiveId: body.slice(0, length).join(""), transition };
 }
 
 function toAuditRow(entry: SteeringAuditEntry): SteeringAuditRow {
