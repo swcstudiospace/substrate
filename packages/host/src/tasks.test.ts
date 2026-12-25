@@ -765,6 +765,20 @@ describe("TaskService.resumeInterrupted", () => {
 		expect(holdReason(store.get(GID, NID) as TaskRecord)).not.toBeNull();
 	});
 
+	test("a resume overlapping an unfinished kill sends no continuation", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ resumes: MAX_BOOT_RESUMES }));
+		const h = harness({ store });
+		await h.service.resumeInterrupted();
+
+		const killed = h.service.kill(GID, NID);
+		const resumed = h.service.resume(GID, NID);
+		expect((await resumed).status).toBe(409);
+		await killed;
+		expect(h.prompts).toHaveLength(0);
+		expect(store.get(GID, NID)?.last_stop_reason).toBe("killed");
+	});
+
 	test("released, finished and not-in-flight records get no prompt", async () => {
 		const store = new MemoryTaskStore();
 		store.save(taskRecord({ graph_id: "ut-rel-22222222", released: true, pending_approvals: [{ request_id: "r", tool: "Read", at: "t" }] }));

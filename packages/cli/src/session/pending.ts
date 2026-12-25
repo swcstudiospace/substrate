@@ -437,7 +437,7 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 				outcome.held.push({ id: item.id, reason: item.held });
 				continue;
 			}
-			// Every path below that keeps the record rewrites it from `item`, so the hold ends once it is sent.
+			// The hold ends only when the server answers success: a failed send keeps the record as `queued`, still held.
 			const { held: _held, ...resumed } = item;
 			item = { ...resumed, plane_retries: 0 };
 		}
@@ -535,7 +535,7 @@ export async function replayPending(params: ReplayParams): Promise<ReplayOutcome
 			outcome.delivered.push({ kind: item.kind, id: item.id, event_id: eventId });
 			continue;
 		}
-		noteAttempt(dir, item, failure);
+		noteAttempt(dir, queued, failure);
 		outcome.failed.push({ kind: item.kind, id: item.id, code: failure.code, message: failure.message, retryable: failure.retryable });
 		if (isUnreachable(failure)) stopped = true;
 	}

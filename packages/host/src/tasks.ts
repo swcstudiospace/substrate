@@ -624,6 +624,8 @@ export class TaskService {
 	stopping: boolean;
 	/** Keys with an explicit resume in progress, so two requests never send two continuations. */
 	resuming = new Set<string>();
+	/** Keys with a kill still in progress: its `killed` marker is written last, so a resume must not start under it. */
+	killing = new Set<string>();
 
 	constructor(deps: TaskServiceDeps) {
 		this.deps = deps;
@@ -1090,7 +1092,7 @@ export class TaskService {
 			const claim = await this.deps.substrate.claimAndPersist(this.deps.leases, graphId, nodeId, HOST_SURFACE, record.session_id, this.now().getTime());
 			if (!claim.claimed) return { status: 409, body: { error: claim.reason ?? "claim refused" } };
 			// A grant without a readable lease, or a kill that arrived meanwhile: give the claim back.
-			if (!this.deps.leases.load(graphId, nodeId) || this.deps.store.get(graphId, nodeId)?.last_stop_reason === "killed") {
+			if (!this.deps.leases.load(graphId, nodeId) || this.killing.has(key) || this.deps.store.get(graphId, nodeId)?.last_stop_reason === "killed") {
 				await this.deps.substrate
 					.graphRelease(graphId, nodeId, HOST_SURFACE, record.session_id)
 					.catch((cause: unknown) => this.log(`[substrate-host] release ${key} failed: ${String(cause)}`));
@@ -1284,19 +1286,24 @@ export class TaskService {
 		const record = this.deps.store.get(graphId, nodeId);
 		if (!record) return false;
 		const handle = this.deps.vmFor(graphId);
-		this.clearHeartbeat(graphId, nodeId);
-		await handle.sessions
-			.cancelPrompt({ sessionId: record.session_id })
-			.catch((cause: unknown) => this.log(`[substrate-host] kill cancel ${graphId}/${nodeId}: ${String(cause)}`));
-		await handle.sessions
-			.unload({ sessionId: record.session_id })
-			.catch((cause: unknown) => this.log(`[substrate-host] kill unload ${graphId}/${nodeId}: ${String(cause)}`));
-		await this.releaseOnce(graphId, nodeId);
-		this.update(graphId, nodeId, (r) => {
-			r.turn_in_flight = false;
-			if (r.last_stop_reason === null) r.last_stop_reason = "killed";
-			r.exit_code = pollCode(r);
-		});
+		this.killing.add(`${graphId}/${nodeId}`);
+		try {
+			this.clearHeartbeat(graphId, nodeId);
+			await handle.sessions
+				.cancelPrompt({ sessionId: record.session_id })
+				.catch((cause: unknown) => this.log(`[substrate-host] kill cancel ${graphId}/${nodeId}: ${String(cause)}`));
+			await handle.sessions
+				.unload({ sessionId: record.session_id })
+				.catch((cause: unknown) => this.log(`[substrate-host] kill unload ${graphId}/${nodeId}: ${String(cause)}`));
+			await this.releaseOnce(graphId, nodeId);
+			this.update(graphId, nodeId, (r) => {
+				r.turn_in_flight = false;
+				if (r.last_stop_reason === null) r.last_stop_reason = "killed";
+				r.exit_code = pollCode(r);
+			});
+		} finally {
+			this.killing.delete(`${graphId}/${nodeId}`);
+		}
 		this.log(`[substrate-host] task killed ${graphId}/${nodeId}`);
 		return true;
 	}

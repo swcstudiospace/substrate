@@ -357,6 +357,13 @@ describe("replayPending", () => {
 		expect(idle).toMatchObject({ remaining: 1, warnings: [], held: [{ id: rbId(1) }] });
 		expect(fake.calls.length).toBe(before);
 
+		// A resume that never reaches the server does not end the hold.
+		fake.down = true;
+		const unreachable = await replayPending({ dir, resumeHeld: true, clientFor: () => fake });
+		expect(unreachable.failed).toHaveLength(1);
+		expect(listPending(dir).items[0]).toMatchObject({ held: expect.stringContaining("plane-pending-exhausted"), plane_retries: MAX_PLANE_RETRIES });
+		fake.down = false;
+
 		fake.planePendingReplies = 0;
 		const resumed = await replayPending({ dir, resumeHeld: true, clientFor: () => fake });
 		expect(resumed).toMatchObject({ remaining: 0, held: [], failed: [], delivered: [{ id: rbId(1) }] });
