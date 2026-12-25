@@ -1248,6 +1248,24 @@ describe("append-mode enforcement", () => {
 		expect((await substrate.health()).planeRoster?.find((row) => row.name === "iceberg")).toEqual({ name: "iceberg", state: "unknown" });
 	});
 
+	test("healthz.planeRoster: a gated plane whose last observation failed reads down even after its consecutive failures reset, until a client success is recorded", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({ TEI_URL: "http://tei.test" }), { index: null, greptime: greptime as never });
+		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("tei").breaker;
+		expect(breaker).toBeDefined();
+		breaker?.onFailure("tei unreachable");
+		// The failure counter resets (as a success that cached no version/latency would leave it), but the error is still the last observation: down, not unknown.
+		breaker?.onSuccess();
+		expect((await substrate.health()).planeRoster?.find((row) => row.name === "tei")).toMatchObject({ name: "tei", state: "down" });
+	});
+
+	test("healthz.planeRoster: a shadow NATS plane that never connected reads unknown, not down (only the dialling enforce mode reads down)", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "shadow" }), { index: null, greptime: greptime as never });
+		(substrate as unknown as { natsUnreachable: boolean }).natsUnreachable = true;
+		expect((await substrate.health()).planeRoster?.find((row) => row.name === "nats")).toEqual({ name: "nats", state: "unknown" });
+	});
+
 	test("healthz anda operations is a copy of the client snapshot counts, zero-filled while unconfigured", async () => {
 		const { greptime } = ledger(false);
 		const substrate = substrateWith(greptime);

@@ -336,7 +336,7 @@ import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSigne
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
-import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
+import { PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
 import type { TimerApi } from "./metrics-history.ts";
 import { TimescaleLedger } from "./timescale-ledger.ts";
 // phase-115m:end
@@ -2333,11 +2333,10 @@ export class Substrate {
 	private natsPlane: NatsPlane | null = null;
 	/** True once `startFabricDataplane` dialled NATS and got no connection: the roster's "down" as against "never tried". */
 	private natsUnreachable = false;
-	/** `SUBSTRATE_ICEBERG` is not off, as parsed into `config.extraPlanes.icebergMode` at boot (never re-read from the env here, so a hand-built config cannot diverge and an invalid value refuses boot in loadConfig, not construction). The server never opens the catalog, so this is all it knows about that plane. */
-	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
 	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
 	private subjectRegistry: SubjectRegistryCache | null = null;
 	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
+	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
 	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
@@ -17884,13 +17883,15 @@ export class Substrate {
 			const state = breaker === "open" || (breaker === "half-open" && ok[name] !== true) || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
-		// The planes `/healthz` never probes: a failure since the last success is on the breaker, a success on the client's snapshot.
-		// `failures` is consecutive-since-last-success (CircuitBreaker.onSuccess resets it to 0, and every client success here goes
-		// through the gate), so failures > 0 means the last gated observation failed and a later success flips the row back to up.
+		// The planes `/healthz` never probes: the last observation's outcome is on the breaker, a success on the client's snapshot.
+		// `failures` alone is consecutive-since-last-success (CircuitBreaker.onSuccess resets it to 0, and a success that left no
+		// cached version/latency on the client snapshot must not resurrect the row), so an error stamped on the breaker with no
+		// client-side success since reads down just as failures > 0 does; a later success recorded on the snapshot flips it to up.
 		const gated = (name: AuxPlaneName, isConfigured: boolean, succeeded: boolean): PlaneRosterEntry => {
 			if (!isConfigured) return { name, state: "off" };
 			const breaker = this.planes.gate(name).breaker?.snapshot();
-			const state = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0) ? "down" : succeeded ? "up" : "unknown";
+			const failed = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0 || (breaker.lastErrorAt !== null && !succeeded));
+			const state = failed ? "down" : succeeded ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };
 		};
 		// The planes with their own breaker. No snapshot means never started: off by configuration, or nothing observed yet.
@@ -17911,7 +17912,7 @@ export class Substrate {
 			gated("tei", this.teiClient.configured, this.teiClient.snapshot().lastLatencyMs !== null),
 			gated("anda", this.andaClient.configured, anda.version !== null || (anda.operations.success ?? 0) + (anda.operations.empty ?? 0) > 0),
 			gated("databend", this.databendClient.configured, this.databendClient.snapshot().version !== null),
-			this.natsMode !== "off" && this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
+			this.natsMode === "enforce" && this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
 			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
 			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
 			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
