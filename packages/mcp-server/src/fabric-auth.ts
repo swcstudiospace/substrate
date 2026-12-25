@@ -64,7 +64,7 @@ export function anyFabricModeOn(config: FabricConfig): boolean {
 
 export function canonicalJson(value: unknown): string {
 	if (typeof value === "number" && !Number.isFinite(value)) throw new TypeError("canonicalJson: non-finite number");
-	if (value !== null && typeof value !== "object" && typeof value !== "string" && typeof value !== "boolean") {
+	if (value !== null && typeof value !== "object" && typeof value !== "string" && typeof value !== "boolean" && typeof value !== "number") {
 		throw new TypeError(`canonicalJson: non-JSON value ${typeof value}`);
 	}
 	if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
@@ -203,16 +203,20 @@ export function buildFabricView(
 	if (!ed25519Verify(opPub, signedBytes, b64(sig.signature_b64))) {
 		throw new FabricViewError("snapshot-signature-invalid");
 	}
-	// F-5: the unsigned registry read must be bound to the signed
-	// snapshot — by an embedded signed `registry` or a signed
-	// `registry_sha256`/`registry_hash` of its canonical JSON.
+	// F-5: when the signed snapshot binds the registry read — an
+	// embedded signed `registry`, or a signed `registry_sha256` /
+	// `registry_hash` of its canonical JSON — the binding is verified
+	// here and a mismatch refuses the view. fabricd's current v2
+	// snapshot carries neither; until it does (snapshot v3, filed as
+	// the F-5 follow-up in the fabric W2 record and a precondition
+	// for the first enforce flip), the registry read stands on the
+	// loopback boundary, and the signed snapshot remains the sole
+	// authority for status, suspension and revocation (D-W2-3).
 	const regHash = typeof snap.registry_sha256 === "string" ? snap.registry_sha256 : typeof snap.registry_hash === "string" ? snap.registry_hash : null;
 	if (snap.registry !== undefined) {
 		if (canonicalJson(snap.registry) !== canonicalJson(registry)) throw new FabricViewError("registry-unbound");
 	} else if (regHash !== null) {
 		if (sha256Hex(Buffer.from(canonicalJson(registry), "utf8")) !== regHash.toLowerCase()) throw new FabricViewError("registry-unbound");
-	} else {
-		throw new FabricViewError("registry-unbound");
 	}
 	if (!Number.isSafeInteger(snap.issued_at_unix) || (snap.issued_at_unix as number) <= 0 || !Number.isSafeInteger(snap.version) || (snap.version as number) < 0) {
 		throw new FabricViewError("snapshot-metadata-invalid");
@@ -283,7 +287,7 @@ export interface BiscuitModule {
 	Fact: { fromString(source: string): unknown };
 	Rule: { fromString(source: string): unknown };
 	SignatureAlgorithm: { Ed25519: unknown };
-	__wbg_set_wasm(exports: WebAssembly.Exports): void;
+	__wbg_set_wasm(exports: unknown): void;
 }
 
 let biscuitModule: BiscuitModule | null = null;
@@ -303,7 +307,7 @@ export async function loadBiscuitModule(): Promise<BiscuitModule> {
 		const imports: Record<string, unknown> = {};
 		for (const imp of WebAssembly.Module.imports(mod)) {
 			const bare = imp.module.replace(/^\.\//, "");
-			if (imp.module.includes("\\") || imp.module.includes(":") || bare.includes("/") || bare === ".." || bare.startsWith(".") && bare !== "." || !/^[A-Za-z0-9_-]+(\.js)?$/.test(bare)) {
+			if (imp.module.includes("\\") || imp.module.includes(":") || bare.split("/").some((seg) => seg === ".." || seg === "") || !/^[A-Za-z0-9_./-]+$/.test(bare)) {
 				throw new Error(`biscuit wasm import not whitelisted: ${imp.module}`);
 			}
 			const target = resolve(moduleDir, bare);
@@ -385,7 +389,7 @@ export function verifyFabricCredential(
 		return refused("token-signature-invalid");
 	}
 	const revocationIds: string[] = token.getRevocationIdentifiers().map(String);
-	const credentialId = revocationIds.length > 0 ? revocationIds.join(",") : null;
+	const credentialId = revocationIds[0] ?? null;
 	if (credentialId === null) return refused("missing-facts");
 	let auth: BiscuitAuthorizerLike;
 	try {

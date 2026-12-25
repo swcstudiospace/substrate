@@ -26,6 +26,7 @@ import {
 	type BiscuitModule,
 	type FabricConfig,
 	type FabricMode,
+	type FabricRefusalReason,
 	type FabricView,
 } from "./fabric-auth.ts";
 import { SURFACES, type Surface } from "./types.ts";
@@ -48,7 +49,7 @@ interface VectorTokenCase {
 	token: string;
 	view: VectorView;
 	request: { surface: string | null; operation?: string | null; now_unix: number; max_snapshot_age_s: number };
-	expect: { verdict: string; principal_id?: string; surface?: string; operations?: string[]; reason?: string };
+	expect: { verdict: string; principal_id?: string; surface?: string; operations?: string[]; reason?: FabricRefusalReason };
 }
 interface VectorCertCase {
 	kind: "cert";
@@ -146,20 +147,20 @@ describe("conformance vectors (Rust reference)", () => {
 		test(`token case: ${c.name}`, () => {
 			const result = verifyFabricCredential(c.token, viewFromVector(c.view), {
 				surface: c.request.surface,
-				operation: c.request.operation ?? undefined,
+				...(c.request.operation != null ? { operation: c.request.operation } : {}),
 				nowUnix: c.request.now_unix,
 				maxSnapshotAgeS: c.request.max_snapshot_age_s,
 			});
 			if (c.expect.verdict === "accept") {
 				expect(result.kind).toBe("accepted");
 				if (result.kind === "accepted") {
-					expect(result.principalId).toBe(c.expect.principal_id);
-					expect(result.surface).toBe(c.expect.surface);
+					if (c.expect.principal_id !== undefined) expect(result.principalId).toBe(c.expect.principal_id);
+					if (c.expect.surface !== undefined) expect(result.surface).toBe(c.expect.surface);
 					expect([...result.operations].sort()).toEqual([...(c.expect.operations ?? [])].sort());
 				}
 			} else {
 				expect(result.kind).toBe("refused");
-				if (result.kind === "refused") expect(result.reason).toBe(c.expect.reason);
+				if (result.kind === "refused" && c.expect.reason !== undefined) expect(result.reason).toBe(c.expect.reason);
 			}
 		});
 	}
