@@ -1,8 +1,11 @@
 /**
  * The continuum ledger in Databend (ADR 0028: a required record, not a derived copy). One row per kernel edge, appended
  * once: a row's id is its transition's key and step. The deployed Databend (v1.2.881) has no UNIQUE KEY table
- * option — its parser rejects the clause — so known-ness is enforced by the SELECT in `append` below: a replay
- * or a second publisher racing it adds nothing it cannot settle through that SELECT on a retry. Rows are never
+ * option — its parser rejects the clause — so append-once is enforced here instead of by the store: appends
+ * through one ledger instance are serialized (see `append` below), so the SELECT that checks known-ness and
+ * the INSERT that follows it cannot interleave with another append from the same instance, and a failed
+ * INSERT is settled by re-running that SELECT. The service builds exactly one ledger instance, so in the
+ * deployed shape no two publishers can both pass the SELECT for the same id. Rows are never
  * updated or deleted, and the warehouse pruner does not know this table.
  */
 import type { DatabendClient } from "../planes/databend.ts";
@@ -55,9 +58,11 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		ready = true;
 		return { ok: true, value: undefined };
 	};
-	return {
-		ensure,
-		async append(records) {
+	// Appends are serialized per ledger instance: without a store-enforced unique key, the
+	// SELECT-then-INSERT in appendNow is append-once only if no second append can run its SELECT
+	// between this append's SELECT and INSERT. Chaining the appends closes that window.
+	let appendChain: Promise<unknown> = Promise.resolve();
+	const appendNow = async (records: readonly GpcRecord[]): Promise<GpcStoreAnswer<string[]>> => {
 			if (records.length === 0) return { ok: true, value: [] };
 			const prepared = await ensure();
 			if (!prepared.ok) return prepared;
@@ -89,6 +94,16 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			const raced = await selectKnown();
 			if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: true, value: [] };
 			return written;
+	};
+	return {
+		ensure,
+		append(records) {
+			const result = appendChain.then(() => appendNow(records));
+			appendChain = result.then(
+				() => undefined,
+				() => undefined,
+			);
+			return result;
 		},
 		async heads(graphId, options) {
 			if (options?.ensure !== false) {
