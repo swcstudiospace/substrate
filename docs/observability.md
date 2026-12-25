@@ -225,8 +225,11 @@ plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 | `up` | the last observation succeeded |
 
 The roster adds no probe or network call. The first five planes read the same
-result as `planes`; the rest report what earlier traffic left behind, so a plane
-nothing has called yet reads `unknown`. The server never opens the Iceberg
+result as `planes` (the cache, never pinged, reads `up` once recorded traffic
+left a closed, failure-free breaker); the rest report what earlier traffic left behind, so a plane
+nothing has called yet reads `unknown`, and a gated plane (`tei`, `anda`,
+`databend`) reads `down` after a breaker error until a new success is recorded
+on its client snapshot — an ever-set version or latency alone does not resurrect it. The server never opens the Iceberg
 catalog, so `iceberg` is only ever `off` or `unknown`. A row carries no URL, host
 or error text.
 

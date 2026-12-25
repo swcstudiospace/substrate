@@ -1294,6 +1294,33 @@ describe("append-mode enforcement", () => {
 		expect((await substrate.health()).planeRoster?.find((row) => row.name === "tei")).toMatchObject({ name: "tei", state: "down" });
 	});
 
+	test("healthz.planeRoster: a gated plane that succeeded, failed, then only reset its breaker stays down until a new client success is recorded", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({ TEI_URL: "http://tei.test" }), { index: null, greptime: greptime as never });
+		let latencyMs: number | null = 10;
+		(substrate as unknown as { teiClient: unknown }).teiClient = { configured: true, snapshot: () => ({ model: null, observedModel: null, modelSource: "none", dim: null, lastLatencyMs: latencyMs }) };
+		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("tei").breaker;
+		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "tei");
+		expect(await row()).toMatchObject({ name: "tei", state: "up" });
+		breaker?.onFailure("tei unreachable");
+		expect(await row()).toMatchObject({ name: "tei", state: "down" });
+		// Breaker-only reset leaves the ever-set snapshot untouched: still down, not resurrected to up.
+		breaker?.onSuccess();
+		expect(await row()).toMatchObject({ name: "tei", state: "down" });
+		latencyMs = 20;
+		expect(await row()).toMatchObject({ name: "tei", state: "up" });
+	});
+
+	test("healthz.planeRoster: a configured cache with successful traffic and a closed breaker reads up though never probed", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({ DRAGONFLY_URL: "redis://127.0.0.1:6379" }), { index: null, greptime: greptime as never });
+		(substrate as unknown as { cache: unknown }).cache = { health: () => ({ enabled: true, connected: false, mode: "on", hits: 3, misses: 1, coalesced: 0, stale: 0, refreshes: 0, errors: 0, bypasses: 0, wouldServeStale: 0, cooldownUntil: null }) };
+		const breaker = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void; onSuccess(): void } | undefined } } }).planes.gate("cache").breaker;
+		breaker?.onFailure("cache unreachable");
+		breaker?.onSuccess();
+		expect((await substrate.health()).planeRoster?.find((entry) => entry.name === "cache")).toEqual({ name: "cache", state: "up", breaker: "closed" });
+	});
+
 	test("healthz.planeRoster: a shadow NATS plane whose dial failed reads down, as in enforce mode", async () => {
 		const { greptime } = ledger(false);
 		// Nothing listens on port 1, so the dial is refused.
