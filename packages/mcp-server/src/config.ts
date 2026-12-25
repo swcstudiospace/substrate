@@ -1701,7 +1701,7 @@ export function parseFabricConfig(env: Record<string, string | undefined>): Fabr
 		if (Object.values(modes).includes("enforce")) {
 			throw new ConfigError("SUBSTRATE_FABRIC_URL is non-loopback http while a fabric surface is enforce; use https or loopback");
 		}
-		console.error("[substrate] warning: SUBSTRATE_FABRIC_URL is non-loopback http; use https or loopback");
+		process.stderr.write("[substrate] warning: SUBSTRATE_FABRIC_URL is non-loopback http; use https or loopback\n");
 	}
 	const operatorOps = (env.SUBSTRATE_FABRIC_OPERATOR_OPS ?? "")
 		.split(",")

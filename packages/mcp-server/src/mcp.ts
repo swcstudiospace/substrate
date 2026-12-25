@@ -687,24 +687,22 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			return (originalRegisterTool as (n: string, c: unknown, h: typeof gated) => unknown)(name, config, gated);
 		}) as never;
 		// F-5: the SDK `tool()` alias must not bypass the gate.
-		const aliasHolder = server as unknown as { tool?: (...a: unknown[]) => unknown };
-		if (typeof aliasHolder.tool === "function") {
-			const originalTool = aliasHolder.tool.bind(server) as (...a: unknown[]) => unknown;
-			aliasHolder.tool = ((...args: unknown[]) => {
-				const name = String(args[0]);
-				const idx = args.findLastIndex((a) => typeof a === "function");
-				if (idx < 0) return originalTool(...args);
-				const handler = args[idx] as (...a: unknown[]) => Promise<unknown>;
-				const gated = async (...a: unknown[]) => {
-					if (!granted.has(name)) {
-						return { content: [{ type: "text" as const, text: JSON.stringify({ error: "operation-not-granted", operation: name, reason: "operation-not-granted" }) }], isError: true };
-					}
-					return handler(...a);
-				};
-				const next = [...args]; next[idx] = gated;
-				return originalTool(...next);
-			}) as never;
-		}
+		interface ToolAlias { tool(name: string, ...rest: unknown[]): unknown }
+		const aliasHolder: ToolAlias = server;
+		const originalTool = aliasHolder.tool;
+		aliasHolder.tool = (name: string, ...rest: unknown[]) => {
+			const idx = rest.findLastIndex((a) => typeof a === "function");
+			if (idx < 0) return originalTool.call(server, name, ...rest);
+			const handler = rest[idx] as (...a: unknown[]) => Promise<unknown>;
+			const gated = async (...a: unknown[]) => {
+				if (!granted.has(name)) {
+					return { content: [{ type: "text" as const, text: JSON.stringify({ error: "operation-not-granted", operation: name, reason: "operation-not-granted" }) }], isError: true };
+				}
+				return handler(...a);
+			};
+			const next = [...rest]; next[idx] = gated;
+			return originalTool.call(server, name, ...next);
+		};
 	}
 	const liveCaller = { surface: callerSurface, isOperator, fabric: fabricAttribution };
 	const liveOptions = (args: unknown, sessionBinding?: string) => ({ caller: liveCaller, sessionBinding, preparedLiveDispatch: context?.preparedLiveDispatch, invocationArgs: args });

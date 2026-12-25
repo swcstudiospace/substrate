@@ -344,7 +344,7 @@ export async function loadBiscuitModule(): Promise<BiscuitModule> {
 		const bgPath = resolve(moduleDir, "biscuit_bg.js");
 		const bg = await import(pathToFileURL(bgPath).href);
 		const bytes = readFileSync(resolve(moduleDir, "biscuit_bg.wasm"));
-		const mod = new WebAssembly.Module(bytes as unknown as ArrayBuffer);
+		const mod = new WebAssembly.Module(new Uint8Array(bytes));
 		const imports: Record<string, unknown> = {};
 		for (const imp of WebAssembly.Module.imports(mod)) {
 			const bare = imp.module.replace(/^\.\//, "");
@@ -358,10 +358,11 @@ export async function loadBiscuitModule(): Promise<BiscuitModule> {
 			}
 		}
 		const instance = new WebAssembly.Instance(mod, imports as never);
-		const loaded = bg as unknown as BiscuitModule;
+		const loaded: BiscuitModule = bg;
 		loaded.__wbg_set_wasm(instance.exports);
-		const wasmExports = instance.exports as unknown as { __wbindgen_start(): void };
-		wasmExports.__wbindgen_start();
+		const wasmStart = instance.exports.__wbindgen_start;
+		if (typeof wasmStart !== "function") throw new Error("biscuit wasm exports missing __wbindgen_start");
+		wasmStart();
 		biscuitModule = loaded;
 		return loaded;
 	} catch (cause) {
