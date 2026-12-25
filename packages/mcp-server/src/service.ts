@@ -237,7 +237,7 @@ import {
 	epochMsAnyUnit,
 	MAX_QUERY_LIMIT,
 	PAYLOAD_KEY_PATTERN,
-	PAYLOAD_VALUE_PATTERN,
+	isPayloadValue,
 	queryLimit,
 	type EventQuery,
 	type LedgerCapacity,
@@ -918,7 +918,7 @@ function payloadPairOf(key: unknown, value: unknown): { key: string; value: stri
 	if (value === undefined || value === null) throw new InvalidEventError("payload_key needs payload_value: give both, or neither");
 	if (typeof value !== "string") throw wrongType("payload_value", "a string");
 	if (!PAYLOAD_KEY_PATTERN.test(key)) throw new InvalidEventError("payload_key must be 1 to 64 lowercase letters or underscores");
-	if (!PAYLOAD_VALUE_PATTERN.test(value)) throw new InvalidEventError("payload_value must be a 40-character lowercase hex string");
+	if (!isPayloadValue(key, value)) throw new InvalidEventError("payload_value must be a 40-character lowercase hex string, or an action name when payload_key is action");
 	return { key, value };
 }
 
