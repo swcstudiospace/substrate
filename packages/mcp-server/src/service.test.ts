@@ -1213,20 +1213,20 @@ describe("append-mode enforcement", () => {
 
 	test("healthz.planeRoster lists all 14 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
 		const { greptime } = ledger(false);
-		let lightragDown = true;
+		// One failure opens the breaker (threshold 1), so the down row carries breaker "open", not merely a failed probe.
 		const lightragFetch = async (): Promise<Response> => {
-			if (lightragDown) throw new Error("connect ECONNREFUSED lightrag.test");
-			return Response.json({ status: "healthy", core_version: "1.5.7", pipeline_busy: false });
+			throw new Error("connect ECONNREFUSED lightrag.test");
 		};
-		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", }), { index: null, greptime: greptime as never, lightragFetch });
-		const { planeRoster } = await substrate.health();
+		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never, lightragFetch });
+		const health = await substrate.health();
+		const { planeRoster } = health;
 		// Every plane asserted, not just names: gated (tei/anda/databend), own-breaker (nats/qdrant/redpanda/clickhouse/superset) and iceberg all read off while unconfigured — in particular NATS deliberately off is off, never down.
 		expect(planeRoster).toEqual([
 			{ name: "greptime", state: "up", breaker: "closed" },
 			{ name: "index", state: "off" },
 			{ name: "cache", state: "off" },
 			{ name: "hindsight", state: "off" },
-			{ name: "lightrag", state: "down", breaker: "closed" },
+			{ name: "lightrag", state: "down", breaker: "open" },
 			{ name: "tei", state: "off" },
 			{ name: "anda", state: "off" },
 			{ name: "databend", state: "off" },
@@ -1237,9 +1237,44 @@ describe("append-mode enforcement", () => {
 			{ name: "superset", state: "off" },
 			{ name: "iceberg", state: "off" },
 		]);
-		// Recovery: a succeeding probe closes the breaker and flips the row back to up (no sticky down).
-		lightragDown = false;
-		expect((await substrate.health()).planeRoster?.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "up", breaker: "closed" });
+		expect(health.planes.lightrag.breaker).toMatchObject({ state: "open", failures: 1 });
+	});
+
+	test("healthz.planeRoster: a reported plane and a gated plane with an open breaker read down/open, and half-open once the open window has elapsed", async () => {
+		const { greptime } = ledger(false);
+		// The cache is the reported plane health never probes, so its breaker can be observed half-open; tei is gated the same way.
+		const substrate = new Substrate(loadConfig({ DRAGONFLY_URL: "redis://127.0.0.1:6379", TEI_URL: "http://tei.test", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never });
+		const gates = (substrate as unknown as { planes: { gate(name: string): { breaker: { onFailure(reason: string): void } | undefined } } }).planes;
+		gates.gate("cache").breaker?.onFailure("cache unreachable");
+		gates.gate("tei").breaker?.onFailure("tei unreachable");
+		const row = async (name: string) => (await substrate.health()).planeRoster?.find((entry) => entry.name === name);
+		expect(await row("cache")).toEqual({ name: "cache", state: "down", breaker: "open" });
+		expect(await row("tei")).toEqual({ name: "tei", state: "down", breaker: "open" });
+		// Age both breakers past the default 30 s open window: half-open with no succeeding observation since they tripped still reads down.
+		for (const entry of [gates.gate("cache").breaker, gates.gate("tei").breaker]) {
+			(entry as unknown as { openedAt: number | null }).openedAt = Date.now() - 60_000;
+		}
+		expect(await row("cache")).toEqual({ name: "cache", state: "down", breaker: "half-open" });
+		expect(await row("tei")).toEqual({ name: "tei", state: "down", breaker: "half-open" });
+	});
+
+	test("healthz.planeRoster: an own-breaker plane with an open breaker reads down/open, and half-open once its open window has elapsed", async () => {
+		const { greptime } = ledger(false);
+		const { QdrantPlane } = await import("./planes/qdrant.ts");
+		let now = 1_000_000;
+		const plane = new QdrantPlane({
+			mode: "shadow",
+			port: { probe: async () => { throw new Error("qdrant down"); }, close: async () => {} } as never,
+			breaker: { failureThreshold: 1, openMs: 1000 },
+			now: () => now,
+		});
+		await plane.probe();
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_QDRANT: "shadow", SUBSTRATE_QDRANT_URL: "https://qdrant.test" }), { index: null, greptime: greptime as never });
+		(substrate as unknown as { extraPlanes: unknown }).extraPlanes = { qdrant: plane };
+		const row = async () => (await substrate.health()).planeRoster?.find((entry) => entry.name === "qdrant");
+		expect(await row()).toEqual({ name: "qdrant", state: "down", breaker: "open" });
+		now += 1001;
+		expect(await row()).toEqual({ name: "qdrant", state: "down", breaker: "half-open" });
 	});
 
 	test("healthz.planeRoster reads iceberg from config, not the process env", async () => {
