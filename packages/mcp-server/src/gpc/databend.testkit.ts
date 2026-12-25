@@ -18,7 +18,7 @@ export function fakeDatabend() {
 			}
 			return reply([], []);
 		}
-		if (sql.includes("arg_max(to_state, seq, at, source_key, id)")) {
+		if (sql.includes("arg_max(to_state, tuple(seq, at, source_key, id))")) {
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
 			const heads = new Map<string, { count: number; key: string; to_state: string }>();
 			const keyOf = (id: string, row: { at: string; source_key: string; seq: number }) => `${String(row.seq).padStart(12, "0")}\0${row.at}\0${row.source_key}\0${id}`;
