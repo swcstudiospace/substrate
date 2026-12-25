@@ -90,11 +90,54 @@ export function fakeDatabend(options: FakeDatabendOptions = {}) {
 		for (const [id, row] of rows) if (!lastIndexById.has(id)) out.push({ id, row });
 		return out;
 	};
+	// Top-level `;` split, quote-aware ('...' and "..." escape with backslash and doubling, `...`
+	// with doubling only), so a semicolon inside a quoted identifier/literal stays in its statement.
+	const splitStatements = (sql: string): string[] => {
+		const parts: string[] = [];
+		let part = "";
+		let quote = "";
+		for (let i = 0; i < sql.length; i++) {
+			const ch = sql[i] as string;
+			if (quote !== "") {
+				part += ch;
+				if (ch === "\\" && quote !== "`" && i + 1 < sql.length) part += sql[++i];
+				else if (ch === quote) {
+					if (sql[i + 1] === quote) part += sql[++i];
+					else quote = "";
+				}
+				continue;
+			}
+			if (ch === "'" || ch === '"' || ch === "`") {
+				quote = ch;
+				part += ch;
+				continue;
+			}
+			if (ch === ";") {
+				const trimmed = part.trim();
+				if (trimmed !== "") parts.push(trimmed);
+				part = "";
+				continue;
+			}
+			part += ch;
+		}
+		const trimmed = part.trim();
+		if (trimmed !== "") parts.push(trimmed);
+		return parts;
+	};
 	const fetchImpl = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		if (state.down) throw new Error("connection refused");
 		const body: unknown = JSON.parse(String(init?.body));
 		const sql = body !== null && typeof body === "object" && "sql" in body ? String(body.sql) : "";
-		statements.push(sql);
+		// Multi-statement fidelity: real Databend runs several statements in one HTTP query only when
+		// explicitly permitted, and then a later Failed can leave rows from earlier statements landed,
+		// ambiguous to the caller (a partially executed batch). The client sends only {sql} (no permit)
+		// and the ledger sends one statement per query, so this fake records a batch as its constituent
+		// statements in `statements` and refuses it whole, landing nothing, instead of matching the blob
+		// as a single statement. A single multi-row INSERT likewise stays atomic here (see its branch);
+		// the ledger's re-SELECT after a refusal is what settles either outcome live.
+		const parts = splitStatements(sql);
+		statements.push(...(parts.length > 0 ? parts : [sql]));
+		if (parts.length > 1) return failed("multiple statements in one query are not permitted");
 		// The ledger's throwaway parser probe (`*_unique_probe_*`): judged by the same UNIQUE rules as the
 		// ledger create (transient count, parser rejection, HTTP status) but landing nothing — it sets
 		// neither `uniqueId` nor `tableExists`, so a probe never masquerades as the ledger table.

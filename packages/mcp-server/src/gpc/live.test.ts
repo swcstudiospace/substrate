@@ -383,4 +383,24 @@ describe("continuum ledger against a fake Databend (fallback paths)", () => {
 		const heads = await ledger.heads("ut-g/1");
 		expect(heads.ok && byNode(heads.value)).toEqual([["inplace", { node_seq: 1, state: "active" }]]);
 	});
+
+	test("a multi-statement batch is refused whole and recorded per statement, while a quoted semicolon stays one statement", async () => {
+		const databend = fakeDatabend({ rejectUniqueKey: true });
+		const client = createDatabendClient(cfg, { fetch: databend.fetch });
+		const ledger = createGpcLedger(client, "gpc_ut");
+		expect((await ledger.ensure()).ok).toBe(true);
+		const before = databend.statements.length;
+		const insertSql = (tuples: string[]) => `INSERT INTO gpc_ut.continuum_transitions (id, graph_id, node_id, node_seq, event, from_state, to_state, origin, evidence_ref, at, source_key, recorded_at, seq) VALUES ${tuples.join(", ")}`;
+		const batch = `${insertSql([tuple("ut-multi-1#0", "ut-g/1", "multi", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])}; ${insertSql([tuple("ut-multi-2#0", "ut-g/1", "multi", "held", "2026-12-23T00:00:00.000Z", "ut-b", 1)])}`;
+		expect((await client.query(batch)).ok).toBe(false);
+		expect(databend.rows.size).toBe(0);
+		const recorded = databend.statements.slice(before);
+		expect(recorded).toHaveLength(2);
+		expect(recorded[0]).toContain("ut-multi-1#0");
+		expect(recorded[1]).toContain("ut-multi-2#0");
+		// A semicolon inside a quoted literal does not split: the single INSERT lands.
+		expect((await rawInsert(client, [tuple("ut-semi;1#0", "ut-g/1", "semi", "active", "2026-12-23T00:00:00.000Z", "ut-a", 0)])).ok).toBe(true);
+		const heads = await ledger.heads("ut-g/1");
+		expect(heads.ok && byNode(heads.value)).toEqual([["semi", { node_seq: 1, state: "active" }]]);
+	});
 });
