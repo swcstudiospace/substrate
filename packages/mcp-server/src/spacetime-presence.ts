@@ -328,6 +328,26 @@ export class PresenceMirror {
 		return fallback;
 	}
 
+	/**
+	 * Record that a CLOSE was PUBACKed before the DB close is attempted:
+	 * clearing `open` (keeping the close stamp for dedupe on DB-close
+	 * retry) means a revival before that retry re-emits OPEN instead of
+	 * being suppressed as already-open, and resetting `first_seen`
+	 * gives that OPEN a fresh dedupe key.
+	 */
+	private markCloseEmitted(session_id: string, stamp: string, nowIso: string): void {
+		const entry = this.state.known[session_id];
+		this.state.known[session_id] = {
+			...entry,
+			misses: entry?.misses ?? 0,
+			open: false,
+			lastSeen: entry?.lastSeen ?? stamp,
+			closeStamp: stamp,
+		};
+		this.resetFirstSeenOnClose(session_id, nowIso);
+		this.saveState();
+	}
+
 	/** One mirror cycle: update the file record, then mirror + emit. Never throws. */
 	async cycle(live: LiveSession[]): Promise<CycleReport> {
 		const nowIso = this.ports.now().toISOString();
@@ -365,7 +385,9 @@ export class PresenceMirror {
 					if (row.state === "open" && !liveIds.has(row.session_id)) {
 						// Emit before closing/deleting state: a failed publish
 						// leaves the row open and `known` intact for retry.
-						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${this.closeStamp(row.session_id, this.state.known[row.session_id]?.lastSeen, nowIso)}`, { resync: true });
+						const stamp = this.closeStamp(row.session_id, this.state.known[row.session_id]?.lastSeen, nowIso);
+						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${stamp}`, { resync: true });
+						this.markCloseEmitted(row.session_id, stamp, nowIso);
 						await this.ports.spacetime.close(row.session_id);
 						closed++;
 						this.resetFirstSeenOnClose(row.session_id, nowIso);
@@ -418,7 +440,9 @@ export class PresenceMirror {
 				const rows = await this.ports.spacetime.listSessions();
 				for (const row of rows) {
 					if (row.state === "open" && !liveIds.has(row.session_id) && !this.state.known[row.session_id]) {
-						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${this.closeStamp(row.session_id, undefined, nowIso)}`, { resync: true });
+						const stamp = this.closeStamp(row.session_id, undefined, nowIso);
+						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${stamp}`, { resync: true });
+						this.markCloseEmitted(row.session_id, stamp, nowIso);
 						await this.ports.spacetime.close(row.session_id);
 						closed++;
 						this.resetFirstSeenOnClose(row.session_id, nowIso);
@@ -440,7 +464,9 @@ export class PresenceMirror {
 				if (entry.misses >= this.closeAfterMisses && entry.open) {
 					// Emit before closing/deleting: a null PUBACK throws with
 					// the entry still open, so the retry re-emits CLOSE.
-					await this.emit(SUBJECT_CLOSE, id, `presence-close:${id}:${this.closeStamp(id, entry.lastSeen, nowIso)}`);
+					const stamp = this.closeStamp(id, entry.lastSeen, nowIso);
+					await this.emit(SUBJECT_CLOSE, id, `presence-close:${id}:${stamp}`);
+					this.markCloseEmitted(id, stamp, nowIso);
 					await this.ports.spacetime.close(id);
 					closed++;
 					this.resetFirstSeenOnClose(id, nowIso);

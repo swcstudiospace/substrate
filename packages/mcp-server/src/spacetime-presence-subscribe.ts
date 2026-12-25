@@ -56,11 +56,22 @@ export function parseRows(output: string): Row[] {
 	return rows;
 }
 
+/**
+ * Bounded poll: newest rows first, so open sessions (heartbeating
+ * every mirror cycle) and the recent-closed window are observed
+ * without fetching the full, never-deleted history — the result
+ * (and therefore `seen`, which evicts ids absent from it) stays
+ * well under the CLI maxBuffer no matter how many closed rows
+ * accumulate in the module.
+ */
+export const LIST_SESSIONS_SQL =
+	"SELECT session_id, principal, surface, state, last_seen_at FROM cp_session WHERE state = 'open' OR state = 'closed' ORDER BY last_seen_at DESC LIMIT 1000";
+
 function query(bin: string, db: string, serverArgs: string[]): Promise<Row[]> {
 	return new Promise((resolve, reject) => {
 		execFile(
 			bin,
-			["sql", db, "SELECT session_id, principal, surface, state, last_seen_at FROM cp_session", ...serverArgs],
+			["sql", db, LIST_SESSIONS_SQL, ...serverArgs],
 			{ timeout: CLI_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
 			(error, stdout) => (error ? reject(error) : resolve(parseRows(stdout))),
 		);

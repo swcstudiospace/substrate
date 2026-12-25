@@ -315,6 +315,44 @@ describe("PresenceMirror", () => {
 		expect(closes[0]?.dedupeKey).toBe(closes[1]?.dedupeKey);
 	});
 
+	test("revival after acked CLOSE but failed DB close re-emits OPEN with a fresh dedupe key", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		await mirror.cycle([SESSION_A]);
+		await mirror.cycle([SESSION_A]);
+		await mirror.cycle([]);
+		fakes.setFailClose(true);
+		const failed = await mirror.cycle([]);
+		expect(failed.mirrorOk).toBe(false);
+		fakes.setFailClose(false);
+		const revived = await mirror.cycle([SESSION_A]);
+		expect(revived.mirrorOk).toBe(true);
+		expect(revived.resynced).toBe(true);
+		const opens = fakes.events.filter((e) => e.subject === "continuum.presence.session.open");
+		expect(opens).toHaveLength(2);
+		expect(opens[1]?.dedupeKey).not.toBe(opens[0]?.dedupeKey);
+	});
+
+	test("acked CLOSE stamp is reused when the DB close retries without revival", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		await mirror.cycle([SESSION_A]);
+		await mirror.cycle([SESSION_A]);
+		await mirror.cycle([]);
+		fakes.setFailClose(true);
+		const failed = await mirror.cycle([]);
+		expect(failed.mirrorOk).toBe(false);
+		fakes.setFailClose(false);
+		const retried = await mirror.cycle([]);
+		expect(retried.mirrorOk).toBe(true);
+		expect(retried.closed).toBe(1);
+		const closes = fakes.events.filter((e) => e.subject === "continuum.presence.session.close");
+		expect(closes).toHaveLength(2);
+		expect(closes[1]?.dedupeKey).toBe(closes[0]?.dedupeKey);
+	});
+
 	test("readFileRecord rejects corrupt, mismatched, and non-string records as absent", () => {
 		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
 		writeFileSync(join(dir, `${SESSION_A.session_id}.json`), "{}");
