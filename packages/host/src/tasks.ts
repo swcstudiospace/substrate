@@ -55,6 +55,26 @@ export function parseApprovalTimeoutMs(raw: string | undefined, log?: (line: str
 
 export type SeededFile = { path: string; sha256: string; bytes: number };
 
+/**
+ * The task's node on the Graph Phase Continuum. `held` waits for an explicit repropose; `landed` is terminal
+ * and needs evidence that the graph node was completed.
+ */
+export type TaskPhase = "proposed" | "active" | "gated" | "held" | "landed";
+
+/** A phase edge not yet accepted by the event ledger; `receipt` is a landing's stored evidence event, kept so a retry cites it again. */
+export type PendingTransition = { seq: number; from: TaskPhase; to: TaskPhase; at: string; reason: string; receipt?: string };
+
+/** An earlier attempt of the same node, kept when a held task is reproposed. */
+export type ArchivedAttempt = Pick<
+	TaskRecord,
+	"attempt" | "hold_reason" | "exit_code" | "last_error" | "last_stop_reason" | "opened_at" | "prompt_count" | "resumes"
+>;
+
+/** Continuation prompts one attempt may get across host restarts before it is held. */
+export const MAX_RESUMES = 3;
+/** Transitions kept while the ledger refuses or cannot be reached; the oldest is dropped (and logged) beyond this. */
+const OUTBOX_MAX = 32;
+
 export type TaskRecord = {
 	graph_id: string;
 	node_id: string;
@@ -84,7 +104,23 @@ export type TaskRecord = {
 	approvals_allowed: number;
 	/** D-13: taps that answered reject_once. Old records read as 0. */
 	approvals_denied: number;
+	/** Written only by TaskService's persist, from `phaseOf`. */
+	phase?: TaskPhase;
+	hold_reason?: string | null;
+	/** What shows the node was completed; non-null means `landed`. */
+	landed_evidence?: string | null;
+	/** 1 for the first launch, +1 per repropose. */
+	attempt?: number;
+	history?: ArchivedAttempt[];
+	transition_seq?: number;
+	outbox?: PendingTransition[];
 };
+
+export function phaseOf(record: TaskRecord): TaskPhase {
+	if (record.landed_evidence) return "landed";
+	if (record.hold_reason || !record.turn_in_flight) return "held";
+	return record.pending_approvals.length > 0 ? "gated" : "active";
+}
 
 /** model: the sync host function; model_mcp: in-VM ultrathink-sync verified read-only; host: the turn-settle backstop. */
 export type SyncBy = "model" | "model_mcp" | "host";
@@ -102,6 +138,17 @@ export function withRecordDefaults(record: TaskRecord): TaskRecord {
 	record.sync_by = record.sync_by === "model" || record.sync_by === "model_mcp" || record.sync_by === "host" ? record.sync_by : null;
 	record.approvals_allowed = Number.isInteger(record.approvals_allowed) ? record.approvals_allowed : 0;
 	record.approvals_denied = Number.isInteger(record.approvals_denied) ? record.approvals_denied : 0;
+	record.attempt ??= 1;
+	record.history ??= [];
+	record.transition_seq ??= 0;
+	record.outbox ??= [];
+	record.landed_evidence ??= null;
+	record.hold_reason ??= null;
+	if (record.phase === undefined) {
+		// A finished record from before phases carries no completion evidence, so it is held, not landed.
+		if (!record.turn_in_flight) record.hold_reason = record.last_error ?? "finished without recorded completion evidence";
+		record.phase = phaseOf(record);
+	}
 	return record;
 }
 
@@ -522,6 +569,8 @@ export type SubstrateLike = {
 	graphComplete(graphId: string, nodeId: string, leaseId: string | null, dod: Dod): Promise<CompleteReply>;
 	graphRelease(graphId: string, nodeId: string, surface: string, sessionId: string): Promise<unknown>;
 	brief(graphId: string, repo: string): Promise<string>;
+	/** Raw tool call, used to record phase transitions on the event ledger; absent means they stay queued. */
+	call?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 	/** Host-job bearer for the seeded substrate MCP entry; absent on September-era fakes. */
 	readonly bearer?: string | null;
 };
@@ -582,10 +631,31 @@ export type TaskStatus = TaskRecord & {
 	history_events: number | null;
 };
 
-export type OpenResult = { status: 200 | 202 | 400 | 409 | 502; body: TaskStatus | { error: string } };
+export type OpenResult = { status: 200 | 202 | 400 | 404 | 409 | 502; body: TaskStatus | { error: string } };
 
 function sha256(content: string | Uint8Array): string {
 	return createHash("sha256").update(content).digest("hex");
+}
+
+/** Each phase as a loop state the continuum maps back to it (gpc/machine.ts GPC_STATE_MAP). */
+const LOOP_STATE: Record<TaskPhase, string> = {
+	proposed: "PHASE_QUEUED",
+	active: "executing",
+	gated: "human_needed",
+	held: "held",
+	landed: "passed",
+};
+
+/** Prompt idempotency keys must differ per attempt, or a new attempt would replay the old turn. */
+function keyPrefix(record: TaskRecord): string {
+	const attempt = record.attempt ?? 1;
+	return `${record.graph_id}:${record.node_id}${attempt > 1 ? `:a${attempt}` : ""}`;
+}
+
+function archive(r: TaskRecord): ArchivedAttempt {
+	const { attempt, hold_reason, exit_code, last_error, last_stop_reason, opened_at, prompt_count, resumes } = r;
+	// Records from before these fields read as withRecordDefaults reads them.
+	return { attempt: attempt ?? 1, hold_reason: hold_reason ?? null, exit_code, last_error, last_stop_reason, opened_at, prompt_count, resumes };
 }
 
 export class TaskService {
@@ -600,6 +670,10 @@ export class TaskService {
 	resumedThisBoot: boolean;
 	/** Set by beginShutdown: prompt rejections after this point are the shutdown's, not the turn's. */
 	stopping: boolean;
+	/** Keys being reproposed right now, so two requests never launch one node twice. */
+	private reproposing = new Set<string>();
+	/** Per-task tail of the outbox drain, so transitions reach the ledger in order. */
+	private flushes = new Map<string, Promise<void>>();
 
 	constructor(deps: TaskServiceDeps) {
 		this.deps = deps;
@@ -724,6 +798,7 @@ export class TaskService {
 			r.turn_in_flight = false;
 			r.last_error = "lease lost";
 			r.exit_code = 1;
+			r.hold_reason ??= "lease lost";
 		});
 		this.log(`[substrate-host] turn failed ${key}: lease lost`);
 		return "failed-closed";
@@ -759,6 +834,7 @@ export class TaskService {
 		this.update(graphId, nodeId, (r) => {
 			r.turn_in_flight = false;
 			r.released = true;
+			r.landed_evidence = "graph_complete";
 			if (r.last_stop_reason === null) r.last_stop_reason = "end_turn";
 			r.exit_code = r.last_error ? 1 : 0;
 		});
@@ -776,22 +852,63 @@ export class TaskService {
 
 		const existing = this.deps.store.get(gid, nid);
 		if (existing) return { status: 200, body: await this.statusOf(existing) };
+		return this.launch(req, null);
+	}
 
+	/**
+	 * Run a held task again as a new attempt: re-claim, re-seed, re-open and prompt. The held record is replaced
+	 * only once the new attempt is ready to prompt, so a failure before that leaves the task held as it was.
+	 */
+	async repropose(graphId: string, nodeId: string): Promise<OpenResult> {
+		const key = `${graphId}/${nodeId}`;
+		const record = this.deps.store.get(graphId, nodeId);
+		if (!record) return { status: 404, body: { error: `no task ${key}` } };
+		if (record.phase !== "held") return { status: 409, body: { error: `task is ${record.phase}; only a held task can be reproposed` } };
+		if (this.reproposing.has(key)) return { status: 409, body: { error: "a repropose of this task is already running" } };
+		this.reproposing.add(key);
+		try {
+			const req = { graph_id: graphId, node_id: nodeId, identifier: record.identifier, repo: record.repo, worktree: worktreeFor(graphId) };
+			return await this.launch(req, record);
+		} finally {
+			this.reproposing.delete(key);
+		}
+	}
+
+	/** graph_get → graph_claim → brief → seed → open → prompt (not awaited); `previous` is the held attempt, if any. */
+	private async launch(req: OpenRequest, previous: TaskRecord | null): Promise<OpenResult> {
+		const { graph_id: gid, node_id: nid } = req;
+		const attempt = (previous?.attempt ?? 0) + 1;
 		const graph = await this.deps.substrate.graphGet(gid);
 		if (!graph) return { status: 400, body: { error: `graph ${gid} is not registered` } };
 		const node = graph.nodes?.find((n) => n.node_id === nid);
 		if (!node) return { status: 400, body: { error: `graph ${gid} has no node ${nid}` } };
+		// The same read answers for completion: a graph that cannot be read throws above, so finished work is never run again.
+		if (previous && node.state === "completed") {
+			this.update(gid, nid, (r) => {
+				r.landed_evidence = "graph_complete";
+			});
+			return { status: 409, body: { error: "the graph node is already completed; the task has landed" } };
+		}
 		if (node.claimed_by && node.claimed_by !== HOST_SURFACE) {
 			return { status: 409, body: { error: `node is claimed by ${node.claimed_by} session ${node.claim_session}` } };
 		}
 
 		const claim = await this.deps.substrate.claimAndPersist(this.deps.leases, gid, nid, HOST_SURFACE, nid, this.now().getTime());
 		if (!claim.claimed) return { status: 409, body: { error: claim.reason ?? "claim refused" } };
+		// A held record already reads as released, so a claim taken for a repropose that fails before the new
+		// record is saved is released directly.
+		let saved = false;
+		const abandonClaim = async (): Promise<void> => {
+			if (!previous || saved) return this.releaseOnce(gid, nid);
+			await this.deps.substrate
+				.graphRelease(gid, nid, HOST_SURFACE, nid)
+				.catch((cause: unknown) => this.log(`[substrate-host] release ${gid}/${nid} failed: ${String(cause)}`));
+		};
 		// Persist-then-verify (D32-04): a grant without a readable lease file releases the
 		// claim and answers 502 through the same release path as any failed open — a restart
 		// must never face a held claim it cannot fence.
 		if (!this.deps.leases.load(gid, nid)) {
-			await this.releaseOnce(gid, nid);
+			await abandonClaim();
 			this.log(`[substrate-host] open ${gid}/${nid} failed after claim: lease persist verification failed`);
 			return { status: 502, body: { error: "lease persist verification failed" } };
 		}
@@ -831,6 +948,11 @@ export class TaskService {
 				seeded.push({ path: file.path, sha256: digest, bytes: back.byteLength });
 			}
 
+			if (previous) {
+				// The held attempt's session may still be loaded or prompting; both calls are best effort.
+				await handle.sessions.cancelPrompt({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} cancel: ${String(cause)}`));
+				await handle.sessions.unload({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} unload: ${String(cause)}`));
+			}
 			await handle.sessions.open({
 				sessionId: nid,
 				agent: "claude",
@@ -859,21 +981,41 @@ export class TaskService {
 				seeded,
 				resumes: 0,
 				stale_approvals: 0,
-				pr_url: null,
-				pr_number: null,
-				synced_at: null,
-				sync_by: null,
+				// The branch and its pull request outlive an attempt.
+				pr_url: previous?.pr_url ?? null,
+				pr_number: previous?.pr_number ?? null,
+				synced_at: previous?.synced_at ?? null,
+				sync_by: previous?.sync_by ?? null,
 				approvals_allowed: 0,
 				approvals_denied: 0,
+				phase: "proposed",
+				hold_reason: null,
+				landed_evidence: null,
+				attempt,
+				history: previous ? [...(previous.history ?? []), archive(previous)] : [],
+				transition_seq: previous?.transition_seq ?? 0,
+				outbox: [...(previous?.outbox ?? [])],
 			};
-			this.deps.store.save(record);
+			if (previous) this.queueTransition(record, "held", "proposed", "reproposed");
+			this.persist(record);
+			saved = true;
 
 			await this.deps.ensureModelRoute(handle, gid);
-			this.startPrompt(handle, record, prompt, `${gid}:${nid}:1`);
+			this.startPrompt(handle, record, prompt, `${keyPrefix(record)}:1`);
 			this.log(`[substrate-host] task opened ${gid}/${nid} (${req.identifier})`);
 			return { status: 202, body: await this.statusOf(record) };
 		} catch (cause) {
-			await this.releaseOnce(gid, nid);
+			if (saved) {
+				// The task exists but was never prompted: record the outcome, or it would read as running forever.
+				this.clearHeartbeat(gid, nid);
+				this.update(gid, nid, (r) => {
+					r.turn_in_flight = false;
+					r.last_error = String(cause);
+					r.exit_code = 1;
+					r.hold_reason ??= `launch failed: ${String(cause)}`;
+				});
+			}
+			await abandonClaim();
 			this.log(`[substrate-host] open ${gid}/${nid} failed after claim: ${String(cause)}`);
 			return { status: 502, body: { error: String(cause) } };
 		}
@@ -888,32 +1030,50 @@ export class TaskService {
 	startPrompt(handle: VmHandle, record: TaskRecord, text: string, idempotencyKey: string): void {
 		const key = `${record.graph_id}/${record.node_id}`;
 		this.startHeartbeat(record.graph_id, record.node_id);
+		const { graph_id: gid, node_id: nid } = record;
+		const attempt = record.attempt ?? 1;
+		// A turn of an attempt that was since reproposed must not touch the new one.
+		const superseded = () => (this.deps.store.get(gid, nid)?.attempt ?? 1) !== attempt;
 		const settled = handle.sessions
 			.prompt({ sessionId: record.session_id, idempotencyKey, content: [{ type: "text", text }] })
-			.then((result) => {
-				this.clearHeartbeat(record.graph_id, record.node_id);
-				this.update(record.graph_id, record.node_id, (r) => {
+			.then(async (result) => {
+				if (superseded()) return;
+				const evidence = await this.completionEvidence(gid, nid);
+				if (superseded()) return;
+				this.clearHeartbeat(gid, nid);
+				this.update(gid, nid, (r) => {
 					r.turn_in_flight = false;
 					r.last_stop_reason = result.stopReason;
 					r.exit_code = pollCode(r);
+					if (evidence) r.landed_evidence ??= evidence;
+					if (!r.landed_evidence) {
+						r.hold_reason ??= result.stopReason === "end_turn" ? "turn ended without completion evidence" : `turn stopped: ${result.stopReason}`;
+					}
 				});
 				this.log(`[substrate-host] turn ended ${key} stop=${result.stopReason}`);
-				return this.releaseOnce(record.graph_id, record.node_id).then(() => this.backstopSync(record.graph_id, record.node_id));
+				await this.releaseOnce(gid, nid);
+				await this.backstopSync(gid, nid);
 			})
-			.catch((cause: unknown) => {
-				this.clearHeartbeat(record.graph_id, record.node_id);
+			.catch(async (cause: unknown) => {
+				if (superseded()) return;
+				this.clearHeartbeat(gid, nid);
 				if (this.stopping) {
 					// D-07: the host is going down; the turn is interrupted, not failed, so the next boot resumes it.
 					this.log(`[substrate-host] prompt interrupted by shutdown ${key}: ${String(cause)}`);
 					return;
 				}
-				this.update(record.graph_id, record.node_id, (r) => {
+				const evidence = await this.completionEvidence(gid, nid);
+				if (superseded()) return;
+				this.update(gid, nid, (r) => {
 					r.turn_in_flight = false;
 					r.last_error = String(cause);
 					r.exit_code = 1;
+					if (evidence) r.landed_evidence ??= evidence;
+					r.hold_reason ??= `prompt failed: ${String(cause)}`;
 				});
 				this.log(`[substrate-host] prompt failed ${key}: ${String(cause)}`);
-				return this.releaseOnce(record.graph_id, record.node_id).then(() => this.backstopSync(record.graph_id, record.node_id));
+				await this.releaseOnce(gid, nid);
+				await this.backstopSync(gid, nid);
 			})
 			.finally(() => {
 				if (this.turns.get(key) === settled) this.turns.delete(key);
@@ -980,19 +1140,30 @@ export class TaskService {
 		if (this.resumedThisBoot) return 0;
 		this.resumedThisBoot = true;
 		let sent = 0;
+		for (const record of this.deps.store.list()) {
+			const { graph_id: gid, node_id: nid } = record;
+			if (record.outbox?.length) void this.flushTransitions(gid, nid);
+			// Released mid-turn (terminate, then a restart before the turn settled): no prompt will ever report it.
+			if (record.turn_in_flight && record.released && record.exit_code === null) {
+				this.holdFailed(gid, nid, "released while the turn was in flight");
+			}
+		}
 		for (const interrupted of interruptedTasks(this.deps.store.list())) {
 			const { graph_id: gid, node_id: nid } = interrupted;
 			const key = `${gid}/${nid}`;
+			if (interrupted.resumes >= MAX_RESUMES) {
+				this.holdFailed(gid, nid, `resume limit reached (${MAX_RESUMES})`);
+				await this.releaseOnce(gid, nid);
+				this.log(`[substrate-host] resume ${key} held: resume limit reached`);
+				continue;
+			}
 			let handle: VmHandle;
 			try {
 				handle = this.deps.vmFor(gid);
 				await this.deps.ensureModelRoute(handle, gid);
 			} catch (cause) {
-				this.update(gid, nid, (r) => {
-					r.turn_in_flight = false;
-					r.last_error = String(cause);
-					r.exit_code = 1;
-				});
+				this.holdFailed(gid, nid, String(cause));
+				await this.releaseOnce(gid, nid);
 				this.log(`[substrate-host] resume ${key} failed before the prompt: ${String(cause)}`);
 				continue;
 			}
@@ -1001,16 +1172,14 @@ export class TaskService {
 			// no resume bump) and the loop continues over the remaining tasks.
 			const leaseCheck = await this.heartbeatOrReclaim(gid, nid, interrupted.session_id);
 			if (leaseCheck === "failed") {
-				this.update(gid, nid, (r) => {
-					r.turn_in_flight = false;
-					r.last_error = "lease lost";
-					r.exit_code = 1;
-				});
+				this.holdFailed(gid, nid, "lease lost");
 				await this.releaseOnce(gid, nid);
 				this.log(`[substrate-host] resume ${key} failed on the lease: re-claim refused`);
 				continue;
 			}
 			const record = this.update(gid, nid, (r) => {
+				// The dead turn's approvals were never answered, so the gate is left through a hold, not approved.
+				if (r.phase === "gated") this.leaveGate(r, "host restarted before the approval was answered");
 				r.resumes += 1;
 				r.prompt_count += 1;
 				r.stale_approvals += r.pending_approvals.length;
@@ -1018,7 +1187,7 @@ export class TaskService {
 				r.turn_in_flight = true;
 			});
 			if (!record) continue;
-			const idempotencyKey = `${gid}:${nid}:resume:${record.resumes}`;
+			const idempotencyKey = `${keyPrefix(record)}:resume:${record.resumes}`;
 			this.startPrompt(handle, record, RESUME_TEXT, idempotencyKey);
 			this.log(`[substrate-host] resumed ${key} key ${idempotencyKey}`);
 			sent += 1;
@@ -1026,11 +1195,140 @@ export class TaskService {
 		return sent;
 	}
 
+	/** End a turn that cannot continue: failed for the dispatcher, held for a later repropose. */
+	private holdFailed(graphId: string, nodeId: string, reason: string): void {
+		this.update(graphId, nodeId, (r) => {
+			r.turn_in_flight = false;
+			r.last_error = reason;
+			r.exit_code = 1;
+			r.stale_approvals += r.pending_approvals.length;
+			r.pending_approvals = [];
+			r.hold_reason ??= reason;
+		});
+	}
+
+	/** Completion evidence from the graph itself; unreadable reads as none, and repropose checks again. */
+	private async completionEvidence(graphId: string, nodeId: string): Promise<string | null> {
+		try {
+			const graph = await this.deps.substrate.graphGet(graphId);
+			return graph?.nodes?.find((n) => n.node_id === nodeId)?.state === "completed" ? "graph_complete" : null;
+		} catch (cause) {
+			this.log(`[substrate-host] completion check ${graphId}/${nodeId} failed: ${String(cause)}`);
+			return null;
+		}
+	}
+
+	private queueTransition(record: TaskRecord, from: TaskPhase, to: TaskPhase, reason: string): void {
+		record.outbox ??= [];
+		const outbox = record.outbox;
+		record.transition_seq = (record.transition_seq ?? 0) + 1;
+		outbox.push({ seq: record.transition_seq, from, to, at: this.now().toISOString(), reason });
+		if (outbox.length > OUTBOX_MAX) {
+			const dropped = outbox.shift();
+			this.log(`[substrate-host] transition outbox full ${record.graph_id}/${record.node_id}: dropped seq ${dropped?.seq}`);
+		}
+	}
+
+	/** A gate never approves by default (ADR 0028): unanswered, it is left through a hold and back to `proposed`. */
+	private leaveGate(record: TaskRecord, reason: string): void {
+		this.queueTransition(record, "gated", "held", reason);
+		this.queueTransition(record, "held", "proposed", reason);
+		record.phase = "proposed";
+	}
+
+	/** The one writer of `phase`: queue the edge, save both in one write, then send. */
+	private persist(record: TaskRecord): void {
+		const to = phaseOf(record);
+		// A landed task carries no hold, so the landing cites its completion evidence and not an earlier hold.
+		if (to === "landed") record.hold_reason = null;
+		if (to === "landed" && record.phase === "gated") this.leaveGate(record, "completed");
+		const from = record.phase ?? "proposed";
+		if (from !== to) {
+			// Only an active node can land. A hold taken at a gate cannot resume into active work (ADR 0028), so a held
+			// task leaves its hold through `proposed`.
+			if (to === "landed" && from !== "active") {
+				if (from === "held") this.queueTransition(record, from, "proposed", "completed");
+				this.queueTransition(record, "proposed", "active", "completed");
+			}
+			this.queueTransition(record, to === "landed" ? "active" : from, to, record.hold_reason ?? record.landed_evidence ?? to);
+			record.phase = to;
+		}
+		this.deps.store.save(record);
+		if (record.outbox?.length) void this.flushTransitions(record.graph_id, record.node_id);
+	}
+
+	/** Send the task's queued transitions as `loop.transition` events; what is not accepted stays queued. */
+	flushTransitions(graphId: string, nodeId: string): Promise<void> {
+		const key = `${graphId}/${nodeId}`;
+		const tail: Promise<void> = (this.flushes.get(key) ?? Promise.resolve())
+			.then(() => this.drainOutbox(graphId, nodeId))
+			.catch((cause: unknown) => this.log(`[substrate-host] transition emit ${key} failed: ${String(cause)}`))
+			.finally(() => {
+				if (this.flushes.get(key) === tail) this.flushes.delete(key);
+			});
+		this.flushes.set(key, tail);
+		return tail;
+	}
+
+	private async drainOutbox(graphId: string, nodeId: string): Promise<void> {
+		if (!this.deps.substrate.call) return;
+		for (const item of [...(this.deps.store.get(graphId, nodeId)?.outbox ?? [])]) {
+			const base = { kind: "note", graph_id: graphId, node_id: nodeId, session_id: nodeId };
+			const evidence: string[] = [];
+			if (item.to === "landed") {
+				// A landing cites a stored event of this graph.
+				let receipt = item.receipt;
+				if (!receipt) {
+					receipt = await this.emit({ ...base, summary: `host task ${nodeId} completed`, payload: { action: "host.task.landed", evidence: item.reason } });
+					const stored = this.deps.store.get(graphId, nodeId);
+					const pending = stored?.outbox?.find((entry) => entry.seq === item.seq);
+					if (stored && pending) {
+						pending.receipt = receipt;
+						this.deps.store.save(stored);
+					}
+				}
+				evidence.push(`event:${receipt}`);
+			}
+			await this.emit({
+				...base,
+				summary: `host task ${nodeId}: ${item.from} -> ${item.to} (${item.reason})`.slice(0, 500),
+				payload: {
+					action: "loop.transition",
+					graph_id: graphId,
+					node_id: nodeId,
+					phase: "execute",
+					from_state: LOOP_STATE[item.from],
+					to_state: LOOP_STATE[item.to],
+					correlation_id: `${graphId}:${nodeId}`,
+					actor: "substrate-host",
+					evidence_refs: evidence,
+					idempotency_key: `host:${sha256(`${graphId}/${nodeId}`).slice(0, 32)}:${item.seq}`,
+					wall_ts: item.at,
+					seq: item.seq,
+					schema_version: "1",
+				},
+			});
+			const current = this.deps.store.get(graphId, nodeId);
+			if (!current) return;
+			current.outbox = (current.outbox ?? []).filter((pending) => pending.seq !== item.seq);
+			this.deps.store.save(current);
+		}
+	}
+
+	/** events_emit; returns the event id, and throws unless the ledger stored or buffered it. */
+	private async emit(event: Record<string, unknown>): Promise<string> {
+		const reply = (await this.deps.substrate.call?.("events_emit", event)) as { id?: unknown; stored?: unknown; buffered?: unknown; error?: unknown } | undefined;
+		if (typeof reply?.id !== "string" || (reply.stored !== true && reply.buffered !== true)) {
+			throw new Error(`events_emit not stored: ${String(reply?.error ?? "no reply")}`);
+		}
+		return reply.id;
+	}
+
 	update(graphId: string, nodeId: string, change: (record: TaskRecord) => void): TaskRecord | null {
 		const record = this.deps.store.get(graphId, nodeId);
 		if (!record) return null;
 		change(record);
-		this.deps.store.save(record);
+		this.persist(record);
 		return record;
 	}
 
@@ -1201,6 +1499,7 @@ export class TaskService {
 			r.turn_in_flight = false;
 			if (r.last_stop_reason === null) r.last_stop_reason = "killed";
 			r.exit_code = pollCode(r);
+			if (!r.landed_evidence) r.hold_reason ??= "killed";
 		});
 		this.log(`[substrate-host] task killed ${graphId}/${nodeId}`);
 		return true;

@@ -6,6 +6,7 @@
  *   GET  /tasks/<gid>/<nid>              status (404 unknown)
  *   POST /tasks/<gid>/<nid>/terminate    cancel the running turn (202)
  *   POST /tasks/<gid>/<nid>/kill         cancel, unload the session, release the claim (202)
+ *   POST /tasks/<gid>/<nid>/repropose    run a held task again (202 | 404 | 409 | 502)
  *   GET  /healthz                        { engine, api }
  *
  * Transport copied from packages/mcp-server/src/server.ts: one createServer handler, bounded body,
@@ -30,6 +31,7 @@ export type ApiService = {
 	list(): Promise<TaskStatus[]>;
 	terminate(graphId: string, nodeId: string): Promise<boolean>;
 	kill(graphId: string, nodeId: string): Promise<boolean>;
+	repropose(graphId: string, nodeId: string): Promise<OpenResult>;
 };
 
 export type ApiOptions = {
@@ -55,7 +57,7 @@ function sendJson(res: ServerResponse, status: number, value: unknown): void {
 	res.end(JSON.stringify(value));
 }
 
-const TASK_PATH_RE = /^\/tasks\/([^/]+)\/([^/]+)(?:\/(terminate|kill))?$/;
+const TASK_PATH_RE = /^\/tasks\/([^/]+)\/([^/]+)(?:\/(terminate|kill|repropose))?$/;
 
 const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true };
 
@@ -137,6 +139,11 @@ export function createApiServer(service: ApiService, options: ApiOptions): Serve
 					const status = await service.status(gid, nid);
 					if (!status) sendJson(res, 404, { error: `no task ${gid}/${nid}` });
 					else sendJson(res, 200, status);
+					return;
+				}
+				if (verb === "repropose" && req.method === "POST") {
+					const result = await service.repropose(gid, nid);
+					sendJson(res, result.status, result.body);
 					return;
 				}
 				if (verb && req.method === "POST") {
