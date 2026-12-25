@@ -271,10 +271,14 @@ export class SteeringAuditConflictError extends Error {
  * this write's. The Bun adapter throws this (rolling the audit row back with it) rather than silently
  * keeping a pre-inserted, forged row: the deterministic id is guessable, so a mismatch is a detection,
  * never a quiet split-brain where the audit row lands `inserted: true` beside forged event fields. A held
- * row with identical fields is the only idempotent no-op.
+ * row with identical fields is the only idempotent no-op. The code is distinct from `AUDIT_CONFLICT`
+ * (a different payload under a saved audit key, which expiry adopts): a retry regenerates `occurredAt`
+ * (and, for a null seq, the frontier-derived seq), so a mismatched held row can never become identical
+ * and every retry fails with this code until an operator deletes the conflicting `ordered_event_log`
+ * row for `eventId` — that deletion is the recovery path, and the distinct code names it in reports.
  */
 export class SteeringEventCollisionError extends Error {
-	readonly code = "AUDIT_CONFLICT";
+	readonly code = "EVENT_COLLISION";
 	readonly eventId: string;
 
 	constructor(eventId: string) {
@@ -284,7 +288,7 @@ export class SteeringEventCollisionError extends Error {
 	}
 }
 
-export type SteeringAuditFailure = SteeringAuditError | SteeringAuditConflictError;
+export type SteeringAuditFailure = SteeringAuditError | SteeringAuditConflictError | SteeringEventCollisionError;
 
 export type SteeringAuditResult = { ok: true; value: { inserted: boolean } } | { ok: false; error: SteeringAuditFailure };
 
@@ -515,6 +519,9 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 		} catch {
 			// Nothing is known to be saved, so the original write failure is the one reported below.
 		}
+		// A forged-event collision keeps its class and eventId (and distinct EVENT_COLLISION code) rather
+		// than being flattened into a generic audit error, so callers can name the operator recovery.
+		if (cause instanceof SteeringEventCollisionError) return { ok: false, error: cause };
 		return { ok: false, error: new SteeringAuditError(errnoCode(cause), cause) };
 	}
 }
@@ -565,6 +572,9 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 						const queuedRaw = queued[0]?.delivery_sequence;
 						const queuedSeq = integerOrNull(queuedRaw);
 						if (queuedRaw !== undefined && queuedRaw !== null && queuedSeq === null) throw new RangeError("delivery sequence must be a positive integer");
+						// A numeric negative/zero parses through integerOrNull (unlike a negative bigint/text,
+						// which parses to null above): it is a corrupt audit row, never silently treated as 0.
+						if (queuedSeq !== null && queuedSeq < 1) throw new RangeError("delivery sequence must be a positive integer");
 						const frontier = await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`;
 						const frontierRaw = frontier[0]?.max_seq;
 						const frontierParsed = integerOrNull(frontierRaw);
@@ -589,9 +599,12 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 						const frontierSeq = frontierParsed ?? 0;
 						if (frontierSeq < 0) throw new RangeError("delivery sequence must be a positive integer");
 						if (seq <= frontierSeq) {
-							const heldBySeqRows = await tx`select event_id from ordered_event_log where graph_id = ${event.graphId} and seq = ${seq}`;
-							const heldBySeq = heldBySeqRows[0] as Record<string, unknown> | undefined;
-							if (heldBySeq !== undefined && String(heldBySeq.event_id) !== event.eventId) throw new SteeringEventCollisionError(event.eventId);
+							// Every holder of (graph_id, seq), deterministically ordered: checking only an
+							// unordered first row could miss a different event behind a same-id duplicate.
+							const heldBySeqRows = await tx`select event_id from ordered_event_log where graph_id = ${event.graphId} and seq = ${seq} order by event_id`;
+							for (const heldBySeq of heldBySeqRows as Array<Record<string, unknown>>) {
+								if (String(heldBySeq.event_id) !== event.eventId) throw new SteeringEventCollisionError(event.eventId);
+							}
 						}
 					}
 					const insertedEvent = await tx`
@@ -738,7 +751,14 @@ export function bunSteeringAuditReadSql(sql: SQL): SteeringAuditReadSql {
 		},
 		async maxDeliverySequence(): Promise<number> {
 			const rows = await sql`select coalesce(max(delivery_sequence), 0) as max_sequence from planning_steering_audit`;
-			return integerOrNull(rows[0]?.max_sequence) ?? 0;
+			const raw = rows[0]?.max_sequence;
+			const parsed = integerOrNull(raw);
+			if (raw !== undefined && raw !== null && parsed === null) throw new RangeError("delivery sequence must be a positive integer");
+			const floor = parsed ?? 0;
+			// A floor at the safe-integer ceiling leaves no headroom for the next allocation (+1): refuse
+			// loudly (operator deletes the poisoned row) instead of seeding a counter that stalls/overflows.
+			if (floor >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
+			return floor;
 		},
 		async maxDeliverySequences(): Promise<ReadonlyMap<string, number>> {
 			// Union with the ordered-event frontier: a null-seq acknowledgement consumed frontier + 1 there
@@ -753,7 +773,12 @@ export function bunSteeringAuditReadSql(sql: SQL): SteeringAuditReadSql {
 			const floors = new Map<string, number>();
 			for (const row of rows as Array<Record<string, unknown>>) {
 				const sessionId = textOrNull(row.session_id);
-				const maxSequence = integerOrNull(row.max_sequence);
+				const raw = row.max_sequence;
+				const maxSequence = integerOrNull(raw);
+				// A present-but-unparseable frontier (negative, non-integer, or beyond MAX_SAFE_INTEGER) is
+				// corrupt, not absent: silently dropping it would reseed below a seq already consumed.
+				if (raw !== undefined && raw !== null && maxSequence === null) throw new RangeError("delivery sequence must be a positive integer");
+				if (maxSequence !== null && maxSequence >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
 				if (sessionId !== null && maxSequence !== null && maxSequence >= 0) floors.set(sessionId, maxSequence);
 			}
 			return floors;

@@ -54,21 +54,29 @@ class FakeAuditSql implements SteeringAuditSql {
 		const stagedEvent = { ...event };
 		// Mid-transaction failure after the first insert: the staged row is discarded, never committed.
 		if (this.failEvent !== null) throw this.failEvent;
-		// Mirrors the Bun adapter: a pre-existing (guessable) eventId with identical fields is an
-		// idempotent no-op; differing fields are a collision thrown before commit, so neither half lands.
-		const held = this.events.find((saved) => saved.eventId === stagedEvent.eventId);
+		// Mirrors the Bun adapter: a null seq is resolved here as max(queued seq, graph frontier) + 1
+		// (never stored null), and an explicit seq already held by a different event collides.
+		const queuedRow = stagedRow.transition === "queued" ? stagedRow : this.rows.find((saved) => saved.directiveId === stagedRow.directiveId && saved.transition === "queued");
+		const queuedSeq = queuedRow?.deliverySequence ?? null;
+		if (queuedSeq !== null && queuedSeq < 1) throw new RangeError("delivery sequence must be a positive integer");
+		const frontier = this.events.reduce((max, saved) => (saved.graphId === stagedEvent.graphId && saved.seq !== null ? Math.max(max, saved.seq) : max), 0);
+		const resolvedSeq = stagedEvent.seq ?? Math.max(queuedSeq ?? 0, frontier) + 1;
+		if (!Number.isSafeInteger(resolvedSeq) || resolvedSeq >= Number.MAX_SAFE_INTEGER) throw new RangeError("delivery sequence must be a positive integer");
+		if (stagedEvent.seq !== null && this.events.some((saved) => saved.graphId === stagedEvent.graphId && saved.seq === stagedEvent.seq && saved.eventId !== stagedEvent.eventId)) throw new SteeringEventCollisionError(stagedEvent.eventId);
+		const resolvedEvent = { ...stagedEvent, seq: resolvedSeq };
+		const held = this.events.find((saved) => saved.eventId === resolvedEvent.eventId);
 		const identical =
 			held === undefined ||
-			(held.kind === stagedEvent.kind &&
-				held.surface === stagedEvent.surface &&
-				held.graphId === stagedEvent.graphId &&
-				held.seq === stagedEvent.seq &&
-				held.occurredAt.getTime() === stagedEvent.occurredAt.getTime());
-		if (!identical) throw new SteeringEventCollisionError(stagedEvent.eventId);
+			(held.kind === resolvedEvent.kind &&
+				held.surface === resolvedEvent.surface &&
+				held.graphId === resolvedEvent.graphId &&
+				held.seq === resolvedEvent.seq &&
+				held.occurredAt.getTime() === resolvedEvent.occurredAt.getTime());
+		if (!identical) throw new SteeringEventCollisionError(resolvedEvent.eventId);
 		// Commit both halves together.
 		this.saved.set(key, stagedSaved);
 		this.rows.push(stagedRow);
-		if (held === undefined) this.events.push(stagedEvent);
+		if (held === undefined) this.events.push(resolvedEvent);
 		if (this.loseReplyAfterCommit) {
 			if (this.readBackDownAfterCommit) this.failReadBack = Object.assign(new Error("read-back reset"), { code: "ECONNRESET" });
 			throw Object.assign(new Error("reply lost after commit"), { code: "ECONNRESET" });
@@ -223,8 +231,9 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		await sink.append(acknowledgedEntry("applied", true));
 
 		expect(sql.events.map((event) => event.eventId)).toEqual(["steering:3:d-1:queued", "steering:3:d-1:acknowledged"]);
-		// An acknowledgement carries no delivery sequence: null, never a colliding seq 0.
-		expect(sql.events[1]).toMatchObject({ kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: null });
+		// An acknowledgement carries no delivery sequence of its own: the fake resolves it like the Bun
+		// adapter, to max(queued seq, graph frontier) + 1 — here the queued event took seq 1, so 2.
+		expect(sql.events[1]).toMatchObject({ kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: 2 });
 		expect(sql.events[1]?.occurredAt.getTime()).toBe(3_000);
 	});
 
@@ -405,7 +414,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		const sql = new FakeAuditSql();
 		// Another writer of the shared log pre-inserted the deterministic id this write derives, with
 		// exactly this event's fields (queuedEntry carries no delivery sequence, so its event seq is null).
-		sql.events.push({ eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: null, occurredAt: new Date(2_000) });
+		sql.events.push({ eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) });
 		const result = await new SteeringAuditSink(sql).record(queuedEntry());
 		// Forged fields under the same id: a loud collision, and no audit row lands beside the forged event.
 		const forged = new FakeAuditSql();
@@ -483,6 +492,13 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			expect(overflow.eventValues).toEqual([]);
 		}
 
+		// A corrupt queued sequence (negative/zero, numeric or text) is refused, never treated as 0.
+		for (const corruptQueued of [-1, 0] as const) {
+			const corrupt = adapterWithQueuedSeq(corruptQueued);
+			await expect(corrupt.port.insertAbsent(ackRow, ackEvent)).rejects.toThrow(RangeError);
+			expect(corrupt.eventValues).toEqual([]);
+		}
+
 		// Explicit-seq path: the advisory lock is taken and the frontier re-read under it, so a seq
 		// already held by another event for this graph (e.g. an ack resolved to frontier + 1 after
 		// this seq was allocated) collides instead of duplicating (graph_id, seq).
@@ -493,7 +509,8 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			explicitStatements.push(text);
 			if (text.includes("insert into ordered_event_log")) { explicitEventValues.push(values); return [{ event_id: 1 }]; }
 			if (text.includes("max(seq)")) return [{ max_seq: 42 }];
-			if (text.includes("and seq =")) return [{ event_id: "steering:3:d-1:acknowledged" }];
+			// Same-id holder first, a different event second: every holder is checked, not just the first.
+			if (text.includes("and seq =")) return [{ event_id: "steering:3:d-1:queued" }, { event_id: "steering:3:other:queued" }];
 			return [{ id: 1 }];
 		}) as unknown as SQL;
 		const sqlExplicit = Object.assign(txExplicit, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(txExplicit) }) as unknown as SQL;
@@ -511,6 +528,14 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		// A seq above the re-read frontier still inserts, under the same lock.
 		await expect(portExplicit.insertAbsent({ ...queuedRow, deliverySequence: 43 }, { ...ackEvent, eventId: "steering:3:d-1:queued", kind: "steering.queued", seq: 43 })).resolves.toBe(true);
 		expect(explicitEventValues).toHaveLength(1);
+	});
+
+	test("the Bun read adapter refuses a poisoned frontier at the safe-integer ceiling instead of seeding it", async () => {
+		const readSql = (rows: Array<Record<string, unknown>>) => Object.assign((async () => rows) as unknown as SQL, {}) as SQL;
+		const { bunSteeringAuditReadSql } = await import("./steering-store.ts");
+		await expect(bunSteeringAuditReadSql(readSql([{ session_id: WORKER, max_sequence: Number.MAX_SAFE_INTEGER }])).maxDeliverySequences()).rejects.toThrow(RangeError);
+		await expect(bunSteeringAuditReadSql(readSql([{ session_id: WORKER, max_sequence: "9223372036854775807" }])).maxDeliverySequences()).rejects.toThrow(RangeError);
+		await expect(bunSteeringAuditReadSql(readSql([{ max_sequence: Number.MAX_SAFE_INTEGER }])).maxDeliverySequence()).rejects.toThrow(RangeError);
 	});
 
 	test("the Bun adapter refuses a sentinel-colliding event sequence (-1/0) before opening a transaction", async () => {

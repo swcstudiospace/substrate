@@ -1,10 +1,10 @@
 {
-  "briefHash": "9f0bc8d458c5f9864d7fdc0308b50f80d1892c20846ed9ca2dd9b74f6a5dd70c",
+  "briefHash": "8509e6af825a5cc6a3c3cd77e6289176e57ed786663c8170adc8225cb45eb805",
   "verdict": {
-    "briefHash": "9f0bc8d458c5f9864d7fdc0308b50f80d1892c20846ed9ca2dd9b74f6a5dd70c",
+    "briefHash": "8509e6af825a5cc6a3c3cd77e6289176e57ed786663c8170adc8225cb45eb805",
     "repo": "swcstudiospace/substrate",
     "pr": 532,
-    "headSha": "eed03b5c0ae39b8bdbaefe17d347e41db3787ef0",
+    "headSha": "80b535636c0fac86e9e8d341a2ba7e9b3b7572ad",
     "round": 2,
     "score": {
       "score": 4,
@@ -25,16 +25,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 532,
-        "headSha": "eed03b5c0ae39b8bdbaefe17d347e41db3787ef0",
+        "headSha": "80b535636c0fac86e9e8d341a2ba7e9b3b7572ad",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/planning/steering-store.ts"
         },
-        "title": "The Bun adapter validates caller-supplied sequences as positive safe integers but applies no upper-bound or safe-integer check to the resolved sequence for null-seq events, and maxDeliverySequences() ",
-        "body": "The Bun adapter validates caller-supplied sequences as positive safe integers but applies no upper-bound or safe-integer check to the resolved sequence for null-seq events, and maxDeliverySequences() now also seeds future allocations from the same unvalidated shared-log frontier. One attacker row in ordered_event_log therefore poisons both paths.\n\nChain: 1) An attacker with write access to the shared ordered_event_log (the threat model the diff assumes for its deterministic ids) inserts one row with graph_id equal to the victim targetSessionId and seq at or near the column maximum (e.g. int4 max, or a very large bigint). 2) A victim acknowledgement or legacy queued row has event.seq=null, so bunSteeringAuditSql.insertAbsent takes the fallback under pg_advisory_xact_lock: seq = max(queuedSeq, coalesce(max(seq),0) for the graph)+1, with no Integer.MAX_VALUE / Number.isSafeInteger re-check on the resolved value (the pre-transaction checks cover only row.deliverySequence and event.seq as supplied). 3) If seq exceeds the column type the event insert throws inside sql.begin, rolling back the audit row in the same transaction; every retry re-reads the same poisoned committed frontier, so the acknowledgement permanently fails with AUDIT failure (the original rollback DoS via the fallback path, and the advisory lock does not help against a pre-committed row). 4) If the column is bigint and the insert commits, maxDeliverySequences unions max(seq) from ordered_event_log per graph_id unchecked, so all future delivery-sequence allocation for the victim session is floored at the poisoned value: subsequent queued directives are handed astronomically large sequences, overflow on allocation/insert, and ordered-log consumers advancing a contiguous/watermark cursor stall before ever reaching them.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the diff validates caller seqs (Number.isSafeInteger and >=1 in orderedEventOf and at the top of bunSteeringAuditSql.insertAbsent) but the fallback assignment seq = Math.max(queuedSeq, frontierSeq)+1 and the maxDeliverySequences union over ordered_event_log apply no bound to values read from the shared log\" is not driver-verifiable and does not lift the ceiling",
+        "title": "A single committed row in the shared ordered_event_log with a seq beyond Number.MAX_SAFE_INTEGER (e.g. bigint max, as a string) permanently livelocks all steering writes for its graph_id: the allocato",
+        "body": "A single committed row in the shared ordered_event_log with a seq beyond Number.MAX_SAFE_INTEGER (e.g. bigint max, as a string) permanently livelocks all steering writes for its graph_id: the allocator is blind to the poison while the writer fail-closes on it, so retries always re-derive the same failing state and never converge.\n\nChain: 1) Attacker with write access to the shared ordered_event_log (the threat model the diff assumes for its deterministic ids) inserts one row with graph_id equal to the victim targetSessionId and seq = 9223372036854775807. 2) maxDeliverySequences() unions max(seq) per graph_id from ordered_event_log, but integerOrNull(beyond-MAX_SAFE_INTEGER) returns null and the floor is silently skipped (sessionId/maxSequence !== null && >= 0 filter), so the allocator falls back to the audit-table maximum and keeps handing out low sequences. 3) On every insertAbsent for that graph, both the null-seq and explicit-seq branches re-read the frontier under the advisory lock, see frontierRaw !== null with frontierParsed === null, and throw RangeError before inserting the event, rolling the audit row back inside sql.begin. 4) Retry re-reads the same committed poisoned frontier and the allocator still cannot see it (step 2), so the same low sequence is re-allocated and fails identically forever; neither half ever lands until an operator deletes the forged row. One row therefore blocks not just one transition but all future queued/acknowledged transitions for the victim session.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the diff's own test shows a frontier of \"9223372036854775807\" makes insertAbsent reject with RangeError (integerOrNull parses it to null), while maxDeliverySequences in the same diff drops any row whose parsed max is null instead of flooring or failing, so the two guards conspire rather than compose\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -46,16 +46,16 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 532,
-        "headSha": "eed03b5c0ae39b8bdbaefe17d347e41db3787ef0",
+        "headSha": "80b535636c0fac86e9e8d341a2ba7e9b3b7572ad",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/planning/steering-store.ts"
         },
-        "title": "The field-by-field collision check converts a forged pre-insert from silent suppression into a permanent, non-converging rollback: a single mismatched row under the guessable deterministic event_id bl",
-        "body": "The field-by-field collision check converts a forged pre-insert from silent suppression into a permanent, non-converging rollback: a single mismatched row under the guessable deterministic event_id blocks that directive transition forever, because retries regenerate occurredAt (and, for null-seq acks, the resolved seq) so the held row can never become identical.\n\nChain: 1) Event ids are deterministic and documented in the diff as guessable to anyone who knows a directiveId: steering:<codepoint-len>:<directiveId>:<transition>. 2) An attacker able to write any row into the shared ordered_event_log pre-inserts that id for a victim directive/transition with any one field differing from the legitimate event (e.g. seq 999, a different surface/graph_id, or simply occurred_at set to the pre-insert time). 3) The victim flow inserts the audit row inside sql.begin, then the event insert hits ON CONFLICT (event_id) DO NOTHING, returns no row, the adapter reads the held row back, identical is false, and it throws SteeringEventCollisionError, rolling the audit row back with it and surfacing AUDIT_CONFLICT/audit-unavailable to SteeringInbox. 4) The attacker needs only this one pre-write: fields are correct on retry only if occurredAt exactly equals the attacker's chosen timestamp, but each retry is a new attempt at a later recordedAt (and for null-seq acks the frontier-derived seq can also have moved), so no retry can ever match the held row. 5) The (directive_id, transition) audit row therefore never lands until an operator manually deletes the forged log row, permanently blocking that steering transition despite the legitimate writer being healthy; a forged row inserted for the queued transition also leaves ordered-log consumers with a poisoned/absent queued event while the directive itself is stuck unrecorded.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the diff itself states the id is guessable to any writer of the shared log, and the adapter throws SteeringEventCollisionError inside the same sql.begin transaction after ON CONFLICT DO NOTHING returns zero rows, with identical requiring exact equality of kind, surface, graph_id, seq and occurredAt\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The explicit-sequence path converts a benign allocation race with a legitimate null-seq acknowledgement into a rolled-back, unrecorded queued directive: delivery sequences are allocated from an unlock",
+        "body": "The explicit-sequence path converts a benign allocation race with a legitimate null-seq acknowledgement into a rolled-back, unrecorded queued directive: delivery sequences are allocated from an unlocked read outside the transaction, but the duplicate (graph_id, seq) is only detected inside the transaction after the audit row has been inserted and staged, so detection destroys the queued write instead of re-allocating.\n\nChain: 1) The service allocates the next delivery sequence for a queued directive from maxDeliverySequences(), a plain unlocked select with no advisory lock. 2) Before the queued insertAbsent acquires pg_advisory_xact_lock(hashtext(graphId)) (taken only after the audit insert, inside sql.begin), the target worker acknowledges an earlier directive; a null-seq ack under the same lock resolves to max(queuedSeq, frontier)+1, which is exactly the sequence just allocated for the queued directive, and commits. 3) The queued writer then takes the lock, re-reads the frontier on the explicit path, finds seq <= frontierSeq, queries (graph_id, seq), sees the ack's different event_id, and throws SteeringEventCollisionError. 4) The throw rolls back the queued audit row staged earlier in the same transaction; writeAuditRow/recoverOrFail only read back a saved row (absent after rollback) and return the AUDIT_CONFLICT failure with no re-allocation or retry inside insertAbsent. 5) A malicious or compromised target worker can therefore deliberately time acknowledgements into this window to selectively suppress queued steering directives to its own session, each attempt leaving no audit row, while the advisory lock that was meant to serialize allocation only guarantees the collision is detected destructively rather than prevented.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the diff comment states the lock serializes allocations on both paths, yet the explicit path's seq is chosen before the transaction (maxDeliverySequences is an unlocked select outside insertAbsent) and the in-transaction seq <= frontierSeq recheck throws SteeringEventCollisionError instead of resolving a fresh sequence, with the audit insert already staged in the same sql.begin\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -202,8 +202,8 @@
         }
       ]
     },
-    "synthesisAt": 1798156658428,
-    "signature": "e03ae3719b0943941708095430e5df01b2bbe5de37f8490fc9bee5d9852aa78e"
+    "synthesisAt": 1798157318190,
+    "signature": "33e59bb83970321b811d4a1dbfcbef151a9de500f871c3849c82c3da87f5cc1b"
   },
   "panelScore": {
     "score": 4,
@@ -220,11 +220,11 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 7,
+    "openMajors": 2,
+    "openMinors": 6,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -249,23 +249,24 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/planning/steering-store.ts|security|The Bun adapter validates caller-supplied sequences as positive safe integers but applies no upper-bound or safe-integer",
-      "packages/mcp-server/src/planning/steering-store.ts|security|The field-by-field collision check converts a forged pre-insert from silent suppression into a permanent, non-converging"
+      "packages/mcp-server/src/planning/steering-store.ts|security|A single committed row in the shared ordered_event_log with a seq beyond Number.MAX_SAFE_INTEGER (e.g. bigint max, as a ",
+      "packages/mcp-server/src/planning/steering-store.ts|security|The explicit-sequence path converts a benign allocation race with a legitimate null-seq acknowledgement into a rolled-ba"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|The advisory lock meant to serialize frontier allocation is taken only inside the seq === null branch. The explicit-seq ",
-      "packages/mcp-server/src/planning/steering-store.ts|security|Caller-supplied sequences are validated as positive safe integers before the transaction, but the null-seq fallback's de",
-      "packages/mcp-server/src/planning/steering-store.ts|security|For a null-seq acknowledgement (or legacy null-seq queued row), any pre-inserted guessable event makes the collision che",
-      "packages/mcp-server/src/planning/steering-store.ts|security|Frontier poisoning of the shared log spreads beyond the ack fallback: maxDeliverySequences now unions ordered_event_log ",
-      "packages/mcp-server/src/planning/steering-store.ts|security|The advisory lock serializes only null-seq resolution; non-null queued inserts and the unlocked maxDeliverySequences rea",
-      "packages/mcp-server/src/planning/steering-store.ts|security|The fail-closed collision check converts the earlier silent-spoof risk into a permanent liveness failure for any transit",
-      "packages/mcp-server/src/planning/steering-wiring.test.ts|test-quality|This fake (like DurableSql in steering-durable.test.ts) treats any pre-held eventId as an idempotent no-op by id alone, "
+      "packages/mcp-server/src/planning/steering-store.test.ts|test-quality|Test fakes in anda-steering, memory-push, steering-durable, steering-wiring verify event by recomputing expected event f",
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|Explicit-seq path: frontier check seq <= frontierSeq triggers heldBySeq lookup, but if seq <= frontierSeq and held row i",
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|Null-seq resolution reads queued delivery_sequence without validating other values safely? Actually integerOrNull handli",
+      "packages/mcp-server/src/planning/steering-store.ts|security|Delivery-sequence allocation reads maxDeliverySequences() outside any transaction or advisory lock, while the under-lock",
+      "packages/mcp-server/src/planning/steering-store.ts|security|Field-by-field collision check makes forged pre-inserted guessable event_id a permanent liveness failure: retries regene",
+      "packages/mcp-server/src/planning/steering-store.ts|security|One forged ordered_event_log row is consumed by three independent steering readers that filter only by graph_id/event_id",
+      "packages/mcp-server/src/planning/steering-store.ts|security|Pre-squatting both deterministic transition ids bricks a directive at both ends of its lifecycle, and for the acknowledg",
+      "packages/mcp-server/src/planning/steering-store.ts|security|maxDeliverySequences now unions ordered_event_log max(seq) unchecked beyond integerOrNull and >=0 filter. A poisoned fro"
     ]
   },
   "perLens": [
@@ -306,7 +307,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-532-eed03b5c0ae3",
+    "runId": "ci-swcstudiospace/substrate-532-80b535636c0f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
