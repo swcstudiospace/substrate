@@ -38,6 +38,8 @@ export interface NatsEndpoint {
 
 const CONNECT_TIMEOUT_MS = 3_000;
 const ACK_TIMEOUT_MS = 3_000;
+/** Hard cap on buffered inbound bytes / advertised MSG payload (PUBACKs are tiny). */
+export const MAX_INBOUND_BYTES = 1024 * 1024;
 
 export function endpointFromUrl(raw: string): NatsEndpoint | null {
 	try {
@@ -132,6 +134,10 @@ export function publishJetStream(
 		let phase: "info" | "pong" | "ack" = "info";
 		socket.on("data", (chunk: Buffer) => {
 			buffer = Buffer.concat([buffer, chunk]);
+			if (buffer.length > MAX_INBOUND_BYTES) {
+				done(null);
+				return;
+			}
 			for (;;) {
 				const end = buffer.indexOf("\r\n");
 				if (end < 0) return;
@@ -139,7 +145,7 @@ export function publishJetStream(
 				if (line.startsWith("MSG ")) {
 					const parts = line.split(" ");
 					const size = Number(parts[parts.length - 1]);
-					if ((parts.length !== 4 && parts.length !== 5) || !Number.isInteger(size) || size < 0) {
+					if ((parts.length !== 4 && parts.length !== 5) || !Number.isInteger(size) || size < 0 || size > MAX_INBOUND_BYTES) {
 						done(null);
 						return;
 					}

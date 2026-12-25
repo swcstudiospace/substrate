@@ -7,6 +7,7 @@ import {
 	listFileRecords,
 	parseSessionRows,
 	PresenceMirror,
+	readFileRecord,
 	sessionIdFromFileName,
 	type EventPort,
 	type LiveSession,
@@ -25,6 +26,7 @@ function fakePorts() {
 	const events: Array<{ subject: string; dedupeKey: string }> = [];
 	let failRegister = false;
 	let failEvents = false;
+	let failClose = false;
 	let rows: Array<{ session_id: string; state: string }> = [];
 	const spacetime: SpacetimePort = {
 		async register(id) {
@@ -33,6 +35,7 @@ function fakePorts() {
 			rows = [...rows.filter((r) => r.session_id !== id), { session_id: id, state: "open" }];
 		},
 		async close(id) {
+			if (failClose) throw new Error("close failed");
 			spacetimeCalls.push(`close:${id}`);
 			rows = rows.map((r) => (r.session_id === id ? { ...r, state: "closed" } : r));
 		},
@@ -56,6 +59,9 @@ function fakePorts() {
 		},
 		setFailEvents: (v: boolean) => {
 			failEvents = v;
+		},
+		setFailClose: (v: boolean) => {
+			failClose = v;
 		},
 		seedRows: (r: Array<{ session_id: string; state: string }>) => {
 			rows = r;
@@ -291,6 +297,39 @@ describe("PresenceMirror", () => {
 		// Write path: an unsafe live id fails closed into the outage path.
 		const unsafe = await mirror.cycle([{ ...SESSION_A, session_id: "../outside-evil" }]);
 		expect(unsafe.mirrorOk).toBe(false);
+	});
+
+	test("record-less stale row close stamp is stable across a failed close retry", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		fakes.seedRows([{ session_id: "w3-proof-session", state: "open" }]);
+		const mirror = makeMirror(dir, fakes);
+		fakes.setFailClose(true);
+		const failed = await mirror.cycle([]);
+		expect(failed.mirrorOk).toBe(false);
+		fakes.setFailClose(false);
+		const retried = await mirror.cycle([]);
+		expect(retried.mirrorOk).toBe(true);
+		const closes = fakes.events.filter((e) => e.subject === "continuum.presence.session.close");
+		expect(closes.length).toBeGreaterThanOrEqual(2);
+		expect(closes[0]?.dedupeKey).toBe(closes[1]?.dedupeKey);
+	});
+
+	test("readFileRecord rejects corrupt, mismatched, and non-string records as absent", () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		writeFileSync(join(dir, `${SESSION_A.session_id}.json`), "{}");
+		expect(readFileRecord(dir, SESSION_A.session_id)).toBeNull();
+		writeFileSync(
+			join(dir, `${SESSION_A.session_id}.json`),
+			JSON.stringify({ session_id: "other-session-1", principal: "omp", surface: "omp", first_seen: "t", last_seen: "t", source: "/x" }),
+		);
+		expect(readFileRecord(dir, SESSION_A.session_id)).toBeNull();
+		writeFileSync(
+			join(dir, `${SESSION_A.session_id}.json`),
+			JSON.stringify({ session_id: SESSION_A.session_id, principal: "omp", surface: "omp", first_seen: 42, last_seen: "t", source: "/x" }),
+		);
+		expect(readFileRecord(dir, SESSION_A.session_id)).toBeNull();
+		expect(listFileRecords(dir)).toEqual([]);
 	});
 
 	test("file records and mirror state are written 0o600", async () => {

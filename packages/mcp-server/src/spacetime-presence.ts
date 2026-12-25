@@ -180,7 +180,22 @@ export function readFileRecord(stateDir: string, session_id: string): FileRecord
 	const path = join(stateDir, `${session_id}.json`);
 	if (!existsSync(path)) return null;
 	try {
-		return JSON.parse(readFileSync(path, "utf8")) as FileRecord;
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		const r = parsed as Record<string, unknown>;
+		// Validate shape and identity: a corrupt/mismatched record is absent,
+		// never spread into a write for another (or `undefined`) session.
+		if (r.session_id !== session_id) return null;
+		if (typeof r.principal !== "string" || typeof r.surface !== "string" || typeof r.source !== "string") return null;
+		if (typeof r.first_seen !== "string" || !r.first_seen || typeof r.last_seen !== "string" || !r.last_seen) return null;
+		return {
+			session_id,
+			principal: r.principal,
+			surface: r.surface,
+			first_seen: r.first_seen,
+			last_seen: r.last_seen,
+			source: r.source,
+		};
 	} catch {
 		return null;
 	}
@@ -214,7 +229,7 @@ export function listFileRecords(stateDir: string): FileRecord[] {
 }
 
 interface MirrorState {
-	known: Record<string, { misses: number; open: boolean; lastSeen?: string }>;
+	known: Record<string, { misses: number; open: boolean; lastSeen?: string; closeStamp?: string }>;
 	outage: boolean;
 	episodeStartedAt: string | null;
 	/** True once open DB rows unknown to `known` have been reconciled at startup. */
@@ -293,9 +308,24 @@ export class PresenceMirror {
 
 	/** Stable per-episode stamp for a close dedupe key: survives a crash-before-save retry. */
 	private closeStamp(session_id: string, knownStamp: string | undefined, fallback: string): string {
+		const entry = this.state.known[session_id];
+		if (entry?.closeStamp) return entry.closeStamp;
 		if (knownStamp) return knownStamp;
 		const record = readFileRecord(this.stateDir, session_id);
-		return record?.last_seen ?? record?.first_seen ?? fallback;
+		const recorded = record?.last_seen ?? record?.first_seen;
+		if (recorded) return recorded;
+		// Record-less stale row: persist the fallback stamp BEFORE the caller
+		// emits, so a retry after emit-but-failed-close (or a crash) reuses it
+		// and consumer dedupe collapses the duplicate CLOSE.
+		this.state.known[session_id] = {
+			...entry,
+			misses: entry?.misses ?? 0,
+			open: entry?.open ?? true,
+			lastSeen: entry?.lastSeen ?? fallback,
+			closeStamp: fallback,
+		};
+		this.saveState();
+		return fallback;
 	}
 
 	/** One mirror cycle: update the file record, then mirror + emit. Never throws. */
@@ -392,6 +422,7 @@ export class PresenceMirror {
 						await this.ports.spacetime.close(row.session_id);
 						closed++;
 						this.resetFirstSeenOnClose(row.session_id, nowIso);
+						delete this.state.known[row.session_id];
 					}
 				}
 				this.state.bootstrapped = true;

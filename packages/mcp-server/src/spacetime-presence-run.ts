@@ -31,7 +31,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { publishJetStream, resolveEndpoint } from "./spacetime-presence-events.ts";
-import { discoverLiveSessions, parseSessionRows, PresenceMirror, type SpacetimePort } from "./spacetime-presence.ts";
+import { discoverLiveSessions, parseSessionRows, PresenceMirror, type EventPort, type SpacetimePort } from "./spacetime-presence.ts";
 
 const CLI_TIMEOUT_MS = 25_000;
 const MIN_INTERVAL_MS = 1_000;
@@ -51,6 +51,26 @@ function runCli(bin: string, args: string[]): Promise<string> {
 	});
 }
 
+/** Mirror callers only ever use open rows; closed rows accumulate unboundedly. */
+export const LIST_OPEN_SESSIONS_SQL = "SELECT session_id, state FROM cp_session WHERE state = 'open'";
+
+/** Synthetic PUBACK for PRESENCE_EVENTS=0: mirroring continues, emission is off. */
+export const DISABLED_EVENTS_ACK = { stream: "disabled", seq: 0 };
+
+export function createEventPort(env: Record<string, string | undefined>): EventPort {
+	return {
+		async publish(subject, payload, dedupeKey) {
+			if (env.PRESENCE_EVENTS === "0") return { ...DISABLED_EVENTS_ACK };
+			// Resolve per publish (publishes happen only on transitions):
+			// a transient startup read failure or credential rotation in
+			// substrate.env must not disable emission for the daemon's life.
+			const endpoint = resolveEndpoint(env);
+			if (endpoint === null) return null;
+			return publishJetStream(endpoint, subject, JSON.stringify({ ...payload, dedupe_key: dedupeKey }));
+		},
+	};
+}
+
 export function createCliSpacetimePort(env: Record<string, string | undefined>): SpacetimePort {
 	const bin = env.PRESENCE_SPACETIME_BIN ?? join(homedir(), ".local/bin/spacetime");
 	const db = env.PRESENCE_SPACETIME_DB ?? "substrate-control-plane";
@@ -63,7 +83,7 @@ export function createCliSpacetimePort(env: Record<string, string | undefined>):
 			await runCli(bin, ["call", db, "close_session", session_id, "-y", ...serverArgs]);
 		},
 		async listSessions() {
-			const out = await runCli(bin, ["sql", db, "SELECT session_id, state FROM cp_session", ...serverArgs]);
+			const out = await runCli(bin, ["sql", db, LIST_OPEN_SESSIONS_SQL, ...serverArgs]);
 			return parseSessionRows(out);
 		},
 	};
@@ -87,17 +107,7 @@ async function main(): Promise<void> {
 	const once = process.argv.includes("--once");
 	const mirror = new PresenceMirror(stateDir, {
 		spacetime: createCliSpacetimePort(env),
-		events: {
-			async publish(subject, payload, dedupeKey) {
-				if (env.PRESENCE_EVENTS === "0") return null;
-				// Resolve per publish (publishes happen only on transitions):
-				// a transient startup read failure or credential rotation in
-				// substrate.env must not disable emission for the daemon's life.
-				const endpoint = resolveEndpoint(env);
-				if (endpoint === null) return null;
-				return publishJetStream(endpoint, subject, JSON.stringify({ ...payload, dedupe_key: dedupeKey }));
-			},
-		},
+		events: createEventPort(env),
 		now: () => new Date(),
 		log: (message) => process.stderr.write(`[presence] ${message}\n`),
 	});
