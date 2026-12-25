@@ -67,15 +67,20 @@ async function main(): Promise<void> {
 	const once = process.argv.includes("--once");
 	const seen = new Map<string, string>();
 	const poll = async () => {
-		const rows = await query(bin, db, serverArgs);
-		for (const row of rows) {
-			const fingerprint = `${row.state}|${row.last_seen_at}`;
-			if (seen.get(row.session_id) !== fingerprint) {
-				seen.set(row.session_id, fingerprint);
-				process.stdout.write(
-					`[presence-subscribe] ${new Date().toISOString()} ${row.session_id} ${row.state} principal=${row.principal} surface=${row.surface} last_seen_at=${row.last_seen_at}\n`,
-				);
+		try {
+			const rows = await query(bin, db, serverArgs);
+			for (const row of rows) {
+				const fingerprint = `${row.state}|${row.last_seen_at}`;
+				if (seen.get(row.session_id) !== fingerprint) {
+					seen.set(row.session_id, fingerprint);
+					process.stdout.write(
+						`[presence-subscribe] ${new Date().toISOString()} ${row.session_id} ${row.state} principal=${row.principal} surface=${row.surface} last_seen_at=${row.last_seen_at}\n`,
+					);
+				}
 			}
+		} catch (cause) {
+			// Transient CLI timeout / dead endpoint: log and retry next interval.
+			process.stderr.write(`[presence-subscribe] poll failed: ${cause instanceof Error ? cause.message : String(cause)}\n`);
 		}
 	};
 	await poll();

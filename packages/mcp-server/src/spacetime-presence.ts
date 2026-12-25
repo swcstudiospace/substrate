@@ -93,6 +93,18 @@ export function sessionIdFromFileName(name: string): string | null {
  * open fd that names a `sessions/*.jsonl` file under an omp agent dir
  * marks that session live. `procRoot` is injectable for tests.
  */
+function isOmpProcess(args: string[], exe: string | null): boolean {
+	const base = (p: string) => p.split("/").pop() ?? p;
+	if (exe && base(exe) === "omp") return true;
+	const argv0 = args[0] ?? "";
+	if (base(argv0) === "omp") return true;
+	// `bun|node omp ...` wrappers: a later non-session argument naming omp.
+	if (["bun", "node", "bunx", "deno"].includes(base(argv0))) {
+		return args.slice(1).some((arg) => !arg.endsWith(".jsonl") && !arg.startsWith("--resume=") && (base(arg) === "omp" || /(^|\/)omp(\.[tj]s)?$/.test(arg)));
+	}
+	return false;
+}
+
 export function discoverLiveSessions(procRoot = "/proc"): LiveSession[] {
 	const byId = new Map<string, LiveSession>();
 	const consider = (path: string) => {
@@ -108,14 +120,23 @@ export function discoverLiveSessions(procRoot = "/proc"): LiveSession[] {
 		return [];
 	}
 	for (const pid of pids) {
+		let args: string[];
 		try {
-			const cmdline = readFileSync(join(procRoot, pid, "cmdline"), "utf8");
-			for (const arg of cmdline.split("\0")) {
-				if (arg.startsWith("--resume=")) consider(arg.slice("--resume=".length));
-				else if (arg.endsWith(".jsonl")) consider(arg);
-			}
+			args = readFileSync(join(procRoot, pid, "cmdline"), "utf8").split("\0");
 		} catch {
-			// Process exited or not ours to read; the fd scan below is best-effort too.
+			// Process exited or cmdline unreadable: cannot verify it is omp, so skip (fail closed).
+			continue;
+		}
+		let exe: string | null = null;
+		try {
+			exe = readlinkSync(join(procRoot, pid, "exe"));
+		} catch {
+			// No exe link (fake proc roots, other user); fall back to cmdline only.
+		}
+		if (!isOmpProcess(args, exe)) continue;
+		for (const arg of args) {
+			if (arg.startsWith("--resume=")) consider(arg.slice("--resume=".length));
+			else if (arg.endsWith(".jsonl")) consider(arg);
 		}
 		try {
 			const fdDir = join(procRoot, pid, "fd");
@@ -177,9 +198,11 @@ export function listFileRecords(stateDir: string): FileRecord[] {
 }
 
 interface MirrorState {
-	known: Record<string, { misses: number; open: boolean }>;
+	known: Record<string, { misses: number; open: boolean; lastSeen?: string }>;
 	outage: boolean;
 	episodeStartedAt: string | null;
+	/** True once open DB rows unknown to `known` have been reconciled at startup. */
+	bootstrapped?: boolean;
 }
 
 export interface CycleReport {
@@ -210,7 +233,7 @@ export class PresenceMirror {
 		} catch {
 			// First run: empty state.
 		}
-		return { known: {}, outage: false, episodeStartedAt: null };
+		return { known: {}, outage: false, episodeStartedAt: null, bootstrapped: false };
 	}
 
 	private saveState(): void {
@@ -235,25 +258,33 @@ export class PresenceMirror {
 		if (ack === null) this.ports.log(`event publish not acked: ${subject} (${dedupeKey})`);
 	}
 
+	/** Stable per-episode stamp for a close dedupe key: survives a crash-before-save retry. */
+	private closeStamp(session_id: string, knownStamp: string | undefined, fallback: string): string {
+		if (knownStamp) return knownStamp;
+		const record = readFileRecord(this.stateDir, session_id);
+		return record?.last_seen ?? record?.first_seen ?? fallback;
+	}
+
 	/** One mirror cycle: update the file record, then mirror + emit. Never throws. */
 	async cycle(live: LiveSession[]): Promise<CycleReport> {
 		const nowIso = this.ports.now().toISOString();
-		// 1. File record first — it is authoritative and never blocked by the mirror.
-		for (const session of live) {
-			const existing = readFileRecord(this.stateDir, session.session_id);
-			writeFileRecord(this.stateDir, {
-				session_id: session.session_id,
-				principal: session.principal,
-				surface: session.surface,
-				first_seen: existing?.first_seen ?? nowIso,
-				last_seen: nowIso,
-				source: session.source,
-			});
-		}
 		const liveIds = new Set(live.map((s) => s.session_id));
 		let registered = 0;
 		let closed = 0;
 		try {
+			// 1. File record first — it is authoritative and never blocked by the mirror.
+			// Inside the try so a write failure (ENOSPC/EACCES/ENOENT) enters the outage path instead of escaping.
+			for (const session of live) {
+				const existing = readFileRecord(this.stateDir, session.session_id);
+				writeFileRecord(this.stateDir, {
+					session_id: session.session_id,
+					principal: session.principal,
+					surface: session.surface,
+					first_seen: existing?.first_seen ?? nowIso,
+					last_seen: nowIso,
+					source: session.source,
+				});
+			}
 			if (this.state.outage) {
 				// Resync: register every live session, close every open mirror
 				// row that has no live file record.
@@ -261,16 +292,17 @@ export class PresenceMirror {
 					await this.ports.spacetime.register(session.session_id, session.principal, session.surface);
 					registered++;
 					if (!this.state.known[session.session_id]?.open) {
-						await this.emit(SUBJECT_OPEN, session.session_id, `presence-open:${session.session_id}:${nowIso}`, { resync: true });
+						const record = readFileRecord(this.stateDir, session.session_id);
+						await this.emit(SUBJECT_OPEN, session.session_id, `presence-open:${session.session_id}:${record?.first_seen ?? nowIso}`, { resync: true });
 					}
-					this.state.known[session.session_id] = { misses: 0, open: true };
+					this.state.known[session.session_id] = { misses: 0, open: true, lastSeen: nowIso };
 				}
 				const rows = await this.ports.spacetime.listSessions();
 				for (const row of rows) {
 					if (row.state === "open" && !liveIds.has(row.session_id)) {
 						await this.ports.spacetime.close(row.session_id);
 						closed++;
-						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${nowIso}`, { resync: true });
+						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${this.closeStamp(row.session_id, this.state.known[row.session_id]?.lastSeen, nowIso)}`, { resync: true });
 						delete this.state.known[row.session_id];
 					}
 				}
@@ -281,8 +313,9 @@ export class PresenceMirror {
 				const episode = this.state.episodeStartedAt ?? nowIso;
 				this.state.outage = false;
 				this.state.episodeStartedAt = null;
+				this.state.bootstrapped = true;
 				this.saveState();
-				await this.emit(SUBJECT_RESYNC, null, `presence-resync:${nowIso}`, { episode_started_at: episode, live: live.length, closed_stale: closed });
+				await this.emit(SUBJECT_RESYNC, null, `presence-resync:${episode}`, { episode_started_at: episode, live: live.length, closed_stale: closed });
 				return { live: live.length, registered, closed, mirrorOk: true, resynced: true };
 			}
 			// Normal cycle: heartbeat every live session; open events for new ones.
@@ -290,11 +323,26 @@ export class PresenceMirror {
 				const isNew = !this.state.known[session.session_id]?.open;
 				await this.ports.spacetime.register(session.session_id, session.principal, session.surface);
 				registered++;
-				this.state.known[session.session_id] = { misses: 0, open: true };
+				this.state.known[session.session_id] = { misses: 0, open: true, lastSeen: nowIso };
 				if (isNew) {
 					const record = readFileRecord(this.stateDir, session.session_id);
 					await this.emit(SUBJECT_OPEN, session.session_id, `presence-open:${session.session_id}:${record?.first_seen ?? nowIso}`);
 				}
+			}
+			// Startup reconcile (fresh/lost mirror state): close open DB rows that
+			// are neither live nor known — the absent loop below only iterates
+			// `known`, so probe/stale rows would otherwise stay open forever.
+			// Known-but-absent sessions keep their miss-count grace below.
+			if (!this.state.bootstrapped) {
+				const rows = await this.ports.spacetime.listSessions();
+				for (const row of rows) {
+					if (row.state === "open" && !liveIds.has(row.session_id) && !this.state.known[row.session_id]) {
+						await this.ports.spacetime.close(row.session_id);
+						closed++;
+						await this.emit(SUBJECT_CLOSE, row.session_id, `presence-close:${row.session_id}:${this.closeStamp(row.session_id, undefined, nowIso)}`, { resync: true });
+					}
+				}
+				this.state.bootstrapped = true;
 			}
 			// Absent sessions: close after N consecutive missed cycles.
 			for (const [id, entry] of Object.entries(this.state.known)) {
@@ -304,23 +352,39 @@ export class PresenceMirror {
 					await this.ports.spacetime.close(id);
 					closed++;
 					entry.open = false;
-					await this.emit(SUBJECT_CLOSE, id, `presence-close:${id}:${nowIso}`);
+					await this.emit(SUBJECT_CLOSE, id, `presence-close:${id}:${this.closeStamp(id, entry.lastSeen, nowIso)}`);
 					delete this.state.known[id];
 				}
 			}
 			this.saveState();
 			return { live: live.length, registered, closed, mirrorOk: true, resynced: false };
 		} catch (cause) {
-			// Fallback-first: files already updated above; emit fallback once
-			// per outage episode and keep cycling.
-			const wasOutage = this.state.outage;
-			if (!wasOutage) {
-				this.state.outage = true;
-				this.state.episodeStartedAt = nowIso;
-				this.saveState();
-				await this.emit(SUBJECT_FALLBACK, null, `presence-fallback:${nowIso}`, { reason: cause instanceof Error ? cause.message.slice(0, 200) : String(cause).slice(0, 200) });
+			// Fallback-first: emit fallback once per outage episode and keep
+			// cycling. Nothing in here may throw out of cycle().
+			const reason = cause instanceof Error ? cause.message : String(cause);
+			try {
+				if (!this.state.outage) {
+					this.state.outage = true;
+					this.state.episodeStartedAt = nowIso;
+					try {
+						this.saveState();
+					} catch (saveCause) {
+						this.ports.log(`mirror state save failed: ${saveCause instanceof Error ? saveCause.message : String(saveCause)}`);
+					}
+					await this.emit(SUBJECT_FALLBACK, null, `presence-fallback:${nowIso}`, { reason: reason.slice(0, 200) });
+				}
+			} catch (inner) {
+				try {
+					this.ports.log(`mirror fallback emit failed: ${inner instanceof Error ? inner.message : String(inner)}`);
+				} catch {
+					// Log port itself failed; cycle() still must not throw.
+				}
 			}
-			this.ports.log(`mirror cycle failed (outage episode ${this.state.episodeStartedAt ?? nowIso}): ${cause instanceof Error ? cause.message : String(cause)}`);
+			try {
+				this.ports.log(`mirror cycle failed (outage episode ${this.state.episodeStartedAt ?? nowIso}): ${reason}`);
+			} catch {
+				// See above.
+			}
 			return { live: live.length, registered, closed, mirrorOk: false, resynced: false };
 		}
 	}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -89,6 +89,20 @@ describe("discoverLiveSessions", () => {
 		const found = discoverLiveSessions(root);
 		expect(found).toEqual([SESSION_A]);
 	});
+
+	test("ignores non-omp holders and finds omp sessions only via fd scan", () => {
+		const root = mkdtempSync(join(tmpdir(), "presence-proc-"));
+		const tailDir = join(root, "4243");
+		mkdirSync(join(tailDir, "fd"), { recursive: true });
+		writeFileSync(join(tailDir, "cmdline"), `tail\0-f\0${SESSION_A.source}\0`);
+		symlinkSync(SESSION_A.source, join(tailDir, "fd", "3"));
+		expect(discoverLiveSessions(root)).toEqual([]);
+		const ompDir = join(root, "4244");
+		mkdirSync(join(ompDir, "fd"), { recursive: true });
+		writeFileSync(join(ompDir, "cmdline"), "omp\0--yolo\0");
+		symlinkSync(SESSION_A.source, join(ompDir, "fd", "3"));
+		expect(discoverLiveSessions(root)).toEqual([SESSION_A]);
+	});
 });
 
 describe("parseSessionRows", () => {
@@ -140,5 +154,38 @@ describe("PresenceMirror", () => {
 		expect(recovered.resynced).toBe(true);
 		expect(fakes.spacetimeCalls).toContain("close:w3-proof-session");
 		expect(fakes.events.map((e) => e.subject)).toContain("continuum.presence.mirror.resync");
+	});
+
+	test("fresh mirror state closes pre-existing open rows on first cycle", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		fakes.seedRows([{ session_id: "w3-proof-session", state: "open" }]);
+		const mirror = makeMirror(dir, fakes);
+		const report = await mirror.cycle([]);
+		expect(report.closed).toBe(1);
+		expect(fakes.spacetimeCalls).toContain("close:w3-proof-session");
+	});
+
+	test("cycle never throws when the file-record write fails", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const stateDir = join(dir, "not-a-dir");
+		writeFileSync(stateDir, "x");
+		const fakes = fakePorts();
+		const mirror = makeMirror(stateDir, fakes);
+		const report = await mirror.cycle([SESSION_A]);
+		expect(report.mirrorOk).toBe(false);
+	});
+
+	test("close dedupe key is stable (keyed by last live sighting, not close time)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const mirror = makeMirror(dir, fakes);
+		await mirror.cycle([SESSION_A]);
+		await mirror.cycle([SESSION_A]);
+		const lastSeen = listFileRecords(dir)[0]?.last_seen;
+		await mirror.cycle([]);
+		await mirror.cycle([]);
+		const close = fakes.events.find((e) => e.subject === "continuum.presence.session.close");
+		expect(close?.dedupeKey).toBe(`presence-close:${SESSION_A.session_id}:${lastSeen}`);
 	});
 });

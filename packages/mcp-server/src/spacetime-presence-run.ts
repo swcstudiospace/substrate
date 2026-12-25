@@ -68,11 +68,15 @@ async function main(): Promise<void> {
 	mkdirSync(stateDir, { recursive: true });
 	const intervalMs = Number(env.PRESENCE_INTERVAL_MS ?? "60000") || 60_000;
 	const once = process.argv.includes("--once");
-	const endpoint = env.PRESENCE_EVENTS === "0" ? null : resolveEndpoint(env);
 	const mirror = new PresenceMirror(stateDir, {
 		spacetime: createCliSpacetimePort(env),
 		events: {
 			async publish(subject, payload, dedupeKey) {
+				if (env.PRESENCE_EVENTS === "0") return null;
+				// Resolve per publish (publishes happen only on transitions):
+				// a transient startup read failure or credential rotation in
+				// substrate.env must not disable emission for the daemon's life.
+				const endpoint = resolveEndpoint(env);
 				if (endpoint === null) return null;
 				return publishJetStream(endpoint, subject, JSON.stringify({ ...payload, dedupe_key: dedupeKey }));
 			},
@@ -81,11 +85,15 @@ async function main(): Promise<void> {
 		log: (message) => process.stderr.write(`[presence] ${message}\n`),
 	});
 	const cycle = async () => {
-		const live = discoverLiveSessions();
-		const report = await mirror.cycle(live);
-		process.stdout.write(
-			`[presence] ${new Date().toISOString()} live=${report.live} registered=${report.registered} closed=${report.closed} mirror=${report.mirrorOk ? "ok" : "fallback"}${report.resynced ? " resync" : ""}\n`,
-		);
+		try {
+			const live = discoverLiveSessions();
+			const report = await mirror.cycle(live);
+			process.stdout.write(
+				`[presence] ${new Date().toISOString()} live=${report.live} registered=${report.registered} closed=${report.closed} mirror=${report.mirrorOk ? "ok" : "fallback"}${report.resynced ? " resync" : ""}\n`,
+			);
+		} catch (cause) {
+			process.stderr.write(`[presence] cycle failed (continuing): ${cause instanceof Error ? cause.message : String(cause)}\n`);
+		}
 	};
 	await cycle();
 	if (once) return;
