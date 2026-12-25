@@ -73,6 +73,7 @@
       "name": "@substrate/mcp-server",
       "version": "0.1.0",
       "dependencies": {
+        "@biscuit-auth/biscuit-wasm": "0.7.0",
         "@continuum/kernel": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.32.1",
         "@nats-io/jetstream": "^3.5.0",
@@ -212,6 +213,8 @@
     "@biomejs/cli-win32-arm64": ["@biomejs/cli-win32-arm64@2.6.3", "", { "os": "win32", "cpu": "arm64" }, "sha512-00SthDxBPwNiT7IL/mOneif6fiEU1PXK875zhr+InpeZjovY1mF5tCuDhXo1Hh0GYyiKHKzLbItzn58SAyLhJQ=="],
 
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.6.3", "", { "os": "win32", "cpu": "x64" }, "sha512-GhtOPphBWlnCepqpNk/w5eGN5oGRCzL20EbAkL1XCIpyboeVC9R642noyT43l8LSenGS4qz9IL8sKPfwY37V/Q=="],
+
+    "@biscuit-auth/biscuit-wasm": ["@biscuit-auth/biscuit-wasm@0.7.0", "", {}, "sha512-9ZalnYGOBSi2dQm86/cmcLj5BfmYJ6i/olLhcIwfB67qGueT36z4PX7P1xYFaD7ywQfITB7BBJ8yaavFblfc6w=="],
 
     "@borewit/text-codec": ["@borewit/text-codec@0.2.2", "", {}, "sha512-DDaRehssg1aNrH4+2hnj1B7vnUGEjU6OIlyRdkMd0aUdIUvKXrJfXsy8LVtXAy7DRvYVluWbMspsRhz2lcW0mQ=="],
 

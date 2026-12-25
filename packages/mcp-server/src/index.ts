@@ -41,6 +41,7 @@ import { briefRecallConfigWarnings } from "./recall-snapshot.ts";
 import { bufferRunner, createDesktopDriver } from "./desktop/driver.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
+import { anyFabricModeOn, fabricViewCache, loadBiscuitModule } from "./fabric-auth.ts";
 import { Substrate } from "./service.ts";
 import { SloNotifier } from "./slo-notify.ts";
 import { DROPPED_METRIC, MetricsHistorySampler } from "./metrics-history.ts";
@@ -208,6 +209,28 @@ if (substrate.startLedgerDivergenceSweep()) {
 // staged unit+timer (op gate: cp + enable --now). memory.forget pair complete. Repair via CLI noted
 // with op gate. (In-process like this one for frequent; daily external as designed.)
 process.stdout.write(`[substrate] cross-layer reconcile: daily via external run (infra staged, op gate)\n`);
+// Identity Fabric middleware (fabric-auth.ts): engaged only when a
+// SUBSTRATE_FABRIC_MODE_<SURFACE> is set. The Biscuit verifier loads
+// here — a load failure refuses the boot, because an engaged fabric
+// branch that cannot verify must not half-exist. The view cache then
+// refreshes against fabricd in the background; a failed first refresh
+// is not fatal (shadow/dual degrade to legacy, enforce fails closed
+// per request) but it is said out loud.
+if (anyFabricModeOn(config.fabric)) {
+	await loadBiscuitModule();
+	const cache = fabricViewCache(config.fabric);
+	if (cache) {
+		const loaded = await cache.refresh();
+		cache.start();
+		process.stdout.write(
+			`[substrate] identity fabric: modes engaged (${Object.entries(config.fabric.modes)
+				.filter(([, m]) => m && m !== "off")
+				.map(([surface, m]) => `${surface}=${m}`)
+				.join(", ")}), view ${loaded ? "loaded" : "UNAVAILABLE — refreshing in background"}\n`,
+		);
+	}
+}
+
 const server = createHttpServer(substrate, config, observability);
 // uplift-4 S3: the systemd watchdog. A no-op unless SUBSTRATE_WATCHDOG=1 and
 // systemd gave this process a NOTIFY_SOCKET (Type=notify); `start()` below is

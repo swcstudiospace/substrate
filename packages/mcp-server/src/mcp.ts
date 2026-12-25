@@ -637,14 +637,23 @@ export interface McpCaller {
 	 * rather than signed as `claude-code`.
 	 */
 	tokenedSurfaces?: ReadonlySet<Surface>;
+	/**
+	 * Set when the caller authenticated with an Identity Fabric
+	 * credential (fabric-auth.ts, mode dual/enforce): the fabric
+	 * principal, the credential's id, and the operations the
+	 * credential grants. The surface and operator authority are
+	 * already folded into the fields above; this is the attribution
+	 * record handlers and audits cite. Never the credential itself.
+	 */
+	fabric?: { principalId: string; credentialId: string; operations: readonly string[] };
 }
 
 export function createMcpServer(substrate: Substrate, caller: McpCaller | Surface | null, context?: { preparedLiveDispatch?: PreparedLiveDispatch | undefined }): McpServer {
 	// A bare surface is still accepted so existing callers and tests keep working;
 	// it means "authenticated as this surface, not an operator".
-	const { surface: callerSurface, isOperator: claimsOperator, tokenedSurfaces: bridgeSurfaces } =
+	const { surface: callerSurface, isOperator: claimsOperator, tokenedSurfaces: bridgeSurfaces, fabric: fabricAttribution } =
 		caller === null || typeof caller === "string"
-			? { surface: caller, isOperator: false, tokenedSurfaces: undefined }
+			? { surface: caller, isOperator: false, tokenedSurfaces: undefined, fabric: undefined }
 			: caller;
 	const isOperator = claimsOperator && !isGuestSurface(callerSurface);
 
@@ -662,7 +671,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		return null;
 	}
 	const server = new McpServer({ name: "substrate", version: "0.1.0" });
-	const liveCaller = { surface: callerSurface, isOperator };
+	const liveCaller = { surface: callerSurface, isOperator, fabric: fabricAttribution };
 	const liveOptions = (args: unknown, sessionBinding?: string) => ({ caller: liveCaller, sessionBinding, preparedLiveDispatch: context?.preparedLiveDispatch, invocationArgs: args });
 	const liveReply = async (run: () => Promise<unknown>) => {
 		try { const result = await run(); return result !== null && typeof result === "object" && "status" in result && result.status === "refused" ? { ...json(result), isError: true } : json(result); }
