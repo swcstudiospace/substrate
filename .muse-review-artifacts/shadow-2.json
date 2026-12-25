@@ -1,19 +1,19 @@
 {
-  "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+  "briefHash": "ee9ef05319777ee98153817376f6ec103ca634b107150a79a80d9e15f7920cd8",
   "verdict": {
-    "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+    "briefHash": "ee9ef05319777ee98153817376f6ec103ca634b107150a79a80d9e15f7920cd8",
     "repo": "swcstudiospace/substrate",
-    "pr": 467,
-    "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+    "pr": 535,
+    "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
     "round": 2,
     "score": {
-      "score": 4,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
-      "openMinors": 0,
+      "openMajors": 0,
+      "openMinors": 4,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 2,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -24,19 +24,88 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 467,
-        "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+        "pr": 535,
+        "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
         "kind": "security",
-        "severity": "major",
+        "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/clickhouse-twin.test.ts",
-          "lineStart": 87,
+          "path": "packages/collectors/src/claude-mem-map.ts",
+          "lineStart": 188,
           "side": "RIGHT"
         },
-        "title": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become",
-        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `expect(await plane.query(`SELECT count() AS n FROM ${RECALL_EVENTS_TABLE}`)).toMatchObject({ ok: true });`",
-        "evidence": "Opengrep 2.1.0, rule corpus v1; CWE-89: Improper Neutralization of Special Elements used in an SQL Command",
+        "title": "Collector trusts structured fields from the same untrusted claude-mem/model pipeline as the free text: mapRow routes a row by merged_into_project before falling back to project, and only an explicit '",
+        "body": "Collector trusts structured fields from the same untrusted claude-mem/model pipeline as the free text: mapRow routes a row by merged_into_project before falling back to project, and only an explicit '-' exclusion blocks it. Tool-output influenced rows from an unmapped (not excluded) private project whose merged_into_project points at a mapped project are written at the mapped repo scope, leaking cross-repo content to readers/grantees of that repo.\n\nChain: 1) Attacker-controlled tool output/file in a private/unmapped project session shapes claude-mem's distilled row (or a project merge/sync sets merged_into_project to a mapped project). 2) Collector fetches only mapped projects via /api/projects, but mapRow prefers repoFor(mergedInto) and skips only when the origin project is explicitly '-'; an merely-unmapped origin passes. 3) Row is POSTed as fact at repo:<mapped repo> with the surface token, passing RBAC for that repo, redaction/quarantine for credentials only. 4) Later brief/search for the mapped repo (agents/users without access to the origin project) recalls the private narrative, breaking the operator's project=repo allowlist isolation.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: docs/claude-mem.md states only mapped projects are forwarded and '-' excludes one, but code only enforces '-' for the origin project while preferring mergedInto for unmapped origins\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 535,
+        "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/collectors/src/claude-mem-map.ts",
+          "lineStart": 53,
+          "side": "RIGHT"
+        },
+        "title": "Surface attribution and credential selection are taken verbatim from the worker row's platform_source. A row claiming a different known platform causes the collector to write with that surface's beare",
+        "body": "Surface attribution and credential selection are taken verbatim from the worker row's platform_source. A row claiming a different known platform causes the collector to write with that surface's bearer (resolveBearer(surface)) and writer attribution, bypassing the originating surface's grant/quota posture if the claimed surface has a token and repo grant available to the collector.\n\nChain: 1) Untrusted session/tool output influences claude-mem row creation/import/sync so platform_source is a known but false value (e.g. muse while the session was claude-code). 2) mapRow maps that string via PLATFORM_SURFACES with no binding to the actual session surface, and pass() calls bearer(mapped.surface). 3) POST /memory is authenticated as the claimed surface; if that surface's token file/env is provisioned for the collector and granted the repo, the gate accepts row the real surface could not write. 4) Memory is stored/quarantined under false writer attribution, poisoning the claimed surface's repo memory and evading per-surface RBAC/quota expectations.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: PLATFORM_SURFACES is a static allowlist lookup on row.platform with unknown-platform skip, while bearer selection in pass() is keyed solely on that mapped surface\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 535,
+        "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/collectors/src/claude-mem-map.ts",
+          "lineStart": 38,
+          "side": "RIGHT"
+        },
+        "title": "Sensitive-type withholding is an exact case-sensitive match on attacker/model-influenced type text, while cleaning only trims. Variants such as Sensitive/SENSITIVE (or any non-lowercase sensitive mark",
+        "body": "Sensitive-type withholding is an exact case-sensitive match on attacker/model-influenced type text, while cleaning only trims. Variants such as Sensitive/SENSITIVE (or any non-lowercase sensitive marker from observer/import) fall through to fact forwarding; only credential-shaped secrets are then caught by the downstream gate.\n\nChain: 1) claude-mem observer/import produces a sensitive observation with type casing differing from lowercase 'sensitive'. 2) parseRow preserves case and WITHHELD_TYPES.has(row.type) misses, so mapRow renders and detectInjection-checks it as a normal fact. 3) Collector writes it with a provisioned surface token to the mapped repo. 4) Non-credential sensitive content (internal names, private context, health/financial/family details distilled from tool output) that contains no secret pattern bypasses quarantine and becomes recallable memory, contrary to the never-forward-sensitive rule.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: docs and map comment promise sensitive observations are never forwarded, but the only guard is exact Set membership against un-normalized textOf(type)\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/substrate",
+        "pr": 535,
+        "headSha": "384248e109d2e51e7fd5ad00b983e43ceb8a37fc",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/collectors/src/claude-mem-map.ts",
+          "lineStart": 196,
+          "side": "RIGHT"
+        },
+        "title": "Instruction-like screening is a single rule-based detectInjection pass over the rendered text, expressly unable to catch plausible false statements. Attacker tool output can be distilled by claude-mem",
+        "body": "Instruction-like screening is a single rule-based detectInjection pass over the rendered text, expressly unable to catch plausible false statements. Attacker tool output can be distilled by claude-mem into a benign-looking false fact (no imperative/injection phrasing) that the collector forwards as agent-claimed fact; later agents recall it as governed memory despite the machine-distilled header.\n\nChain: 1) Attacker plants misleading claims in a file/tool output the victim agent reads. 2) claude-mem's observer paraphrases it into an observation narrative/fact list without instruction-like wording (e.g. a false statement about a release, lease, credential location, or safe command side-effect), so detectInjection passes. 3) Collector writes it via POST /memory as a fact at the mapped repo; gate redaction/RBAC/quarantine do not judge truth. 4) Next agent brief/search surfaces the fact (decisions/warnings are protected, but facts are the normal recall path) and acts on the planted claim, achieving indirect prompt/memory poisoning the header disclaimer does not prevent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: docs/claude-mem.md itself states the rule-based check catches blunt cases, not a plausible false statement, and every write claims only agent-claimed trust\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -49,7 +118,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 36 files"
+        "detail": "4 parts across 11 files"
       },
       {
         "stage": "ember",
@@ -64,7 +133,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "4 trio findings"
       },
       {
         "stage": "sca",
@@ -74,12 +143,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "3 finding(s) from 3 match(es) on added lines (53 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -183,17 +252,17 @@
         }
       ]
     },
-    "synthesisAt": 1798034202910,
-    "signature": "6bbf454fb415d55fb534164841f1781d1ecd08cf525e8c4e47fbeca6ab25aa3a"
+    "synthesisAt": 1798156638589,
+    "signature": "f3d923bb700d95122a70b386586e50c8256d49d94321f74740cf65c1ad368582"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 0,
+    "openMajors": 0,
+    "openMinors": 4,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -201,12 +270,12 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 6,
-    "openNits": 1,
+    "openMajors": 1,
+    "openMinors": 8,
+    "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
@@ -225,31 +294,32 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "3 finding(s) from 3 match(es) on added lines (54 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
-    "agreed": [
-      "packages/mcp-server/src/clickhouse-twin.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
+    "agreed": [],
+    "panelOnly": [
+      "packages/collectors/src/claude-mem-map.ts|security|Collector trusts structured fields from the same untrusted claude-mem/model pipeline as the free text: mapRow routes a r",
+      "packages/collectors/src/claude-mem-map.ts|security|Instruction-like screening is a single rule-based detectInjection pass over the rendered text, expressly unable to catch",
+      "packages/collectors/src/claude-mem-map.ts|security|Sensitive-type withholding is an exact case-sensitive match on attacker/model-influenced type text, while cleaning only ",
+      "packages/collectors/src/claude-mem-map.ts|security|Surface attribution and credential selection are taken verbatim from the worker row's platform_source. A row claiming a "
     ],
-    "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda/decision-events.ts|security|Decision read-back treats a transaction with err===null, payerSigned true, and memo match as ledgered even when readBack",
-      "packages/mcp-server/src/anda/recall-compose.ts|correctness|In composeRecall, a skipped anda store sets nexusStatus to unavailable/not-configured and pushes both source_skipped and",
-      "packages/mcp-server/src/clickhouse-migrations.ts|correctness|migrationProblem expand check: EXPANDS allows 'CREATE TABLE ' and 'ALTER TABLE \\S+ ADD COLUMN|INDEX', but the one-clause",
-      "packages/mcp-server/src/greptime.ts|optimisation|anchorCoverage wholeGap with nothing ever anchored sets windowStart to min(lookback, wholeGapStart) where wholeGapStart ",
-      "packages/mcp-server/src/mcp.ts|runtime|`void substrate.announceAnchorGap(status).catch(...)` in the fabric_status MCP handler is fire-and-forget: status is ret",
-      "packages/mcp-server/src/planes/iceberg-ledger-periods.ts|correctness|ledgerPeriodRows validates period only for rows in periods, but anchors map is keyed by row.period_start string exactly;",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|The adapter's poll() brands any broker or parse failure whose cause lacks a status as transient (non-404), so a forgotte",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|poll() appends fetched rows to instance.held before the caller handles them, and take() slices max from the front and ma",
-      "packages/mcp-server/src/reanchor-plan.ts|correctness|planAnchorGap computes gap_hours with Math.round((hourStart(now)-newest)/HOUR) but newest is parseHour result; if newest",
-      "packages/mcp-server/src/service.ts|correctness|announceAnchorGap re-evaluates alert from the stale status passed in, but inside the while loop after awaiting an in-fli",
-      "packages/mcp-server/src/service.ts|runtime|skippedRecallStores filters skipped stores by mix, but recallRoute() already skipped qdrant when extraPlanes is null as "
+      "packages/collectors/src/claude-mem-map.ts|correctness|repoFor checks only the exact project name and then its first segment, ignoring intermediate map entries: with a=o/r and",
+      "packages/collectors/src/claude-mem-map.ts|runtime|parseRow accepts any finite positive epoch; values at or above ~8.64e15 ms (including ns-scale timestamps) make new Date",
+      "packages/collectors/src/claude-mem-map.ts|security|Attacker-controlled tool output can persist into governed memory and be recalled by later agents: claude-mem's model dis",
+      "packages/collectors/src/claude-mem-map.ts|security|Exclusion and attribution trust worker-supplied fields: mapRow checks exact exclusion only for row.project, then prefers",
+      "packages/collectors/src/claude-mem-map.ts|security|WITHHELD_TYPES.has(row.type) is an exact lowercase match while parseRow preserves the worker type's case, so a row typed",
+      "packages/collectors/src/claude-mem.ts|correctness|newRows() silently breaks when hasMore is true but nextCursor is missing, non-string, or repeats the current cursor. The",
+      "packages/collectors/src/claude-mem.ts|correctness|since is a single global floor (the first-run time, or 0 forever after any --backfill) applied to every feed. A project ",
+      "packages/collectors/src/claude-mem.ts|runtime|pass() awaits mappedProjects() and newRows() with no per-feed guard: a worker 500, a feed shape error, or a throw while ",
+      "packages/collectors/src/claude-mem.ts|security|The collector trusts whatever serves the configured loopback worker port, with the worker token optional: settingsFrom a"
     ]
   },
   "perLens": [
@@ -276,10 +346,10 @@
     },
     {
       "lens": "security",
-      "raised": 1,
-      "matched": 1,
-      "precision": 1,
-      "recall": 0.08333333333333333
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
     },
     {
       "lens": "adversary",
@@ -290,7 +360,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-467-86c4773fb440",
+    "runId": "ci-swcstudiospace/substrate-535-384248e109d2",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

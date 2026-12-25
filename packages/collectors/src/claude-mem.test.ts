@@ -118,6 +118,27 @@ describe("mapping a row", () => {
 	});
 });
 
+describe("review regressions in mapping", () => {
+	test("repoFor resolves by longest prefix, exclusion included", () => {
+		const excluded = parseProjectMap("a=o/r,a/b=-") as ReadonlyMap<string, string>;
+		expect(repoFor("a/b/c", excluded)).toBeNull();
+		const nested = parseProjectMap("a=o/r,a/b=o2/r2") as ReadonlyMap<string, string>;
+		expect(repoFor("a/b/c", nested)).toBe("o2/r2");
+		expect(repoFor("a/b", nested)).toBe("o2/r2");
+		expect(repoFor("a/x/y", nested)).toBe("o/r");
+	});
+
+	test("withholds sensitive rows whatever case the worker used", () => {
+		for (const type of ["Sensitive", "SENSITIVE", "sEnSiTiVe"]) expect(mapRow(row({ type }), projects)).toEqual({ kind: "skip", reason: "withheld-type" });
+		expect(mapRow({ ...row(), type: "Sensitive" }, projects)).toEqual({ kind: "skip", reason: "withheld-type" });
+	});
+
+	test("rejects epochs no Date can hold, nanosecond-scale included", () => {
+		expect(parseRow("observations", observation({ created_at_epoch: 9_000_000_000_000_000 }))).toBeNull();
+		expect(parseRow("observations", observation({ created_at_epoch: 1_700_000_000_000_000_000 }))).toBeNull();
+	});
+});
+
 describe("settings", () => {
 	const env = { SUBSTRATE_CLAUDE_MEM_PROJECTS: "substrate=acme/substrate", SUBSTRATE_CLAUDE_MEM_URL: "http://127.0.0.1:37777/" };
 
@@ -258,5 +279,72 @@ describe("a pass", () => {
 		expect(loadState(path, 5)).toEqual(state);
 		writeFileSync(path, "{");
 		expect(() => loadState(path, 5)).toThrow();
+	});
+
+	test("a feed that errors holds only itself; other feeds carry on", async () => {
+		const deps: Deps = {
+			bearer: (surface) => `token-${surface}`,
+			fetch: async (url, init) => {
+				const target = new URL(url);
+				if (target.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+				expect(new Headers(init.headers).get("x-claude-mem-token")).toBe("w-token");
+				if (target.pathname === "/api/projects") return Response.json({ projects: ["substrate"] });
+				if (target.pathname.endsWith("observations")) return Response.json({}, { status: 500 });
+				return Response.json({ items: [summary()], hasMore: false, nextCursor: null });
+			},
+		};
+		const report = await pass(settings, deps, fresh());
+		expect(report.stored).toBe(1);
+		expect(report.blocked[0]).toContain("observations:substrate");
+	});
+
+	test("hasMore without a usable cursor is a feed error, not a silent truncation", async () => {
+		const deps: Deps = {
+			bearer: (surface) => `token-${surface}`,
+			fetch: async (url) => {
+				const target = new URL(url);
+				if (target.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+				if (target.pathname === "/api/projects") return Response.json({ projects: ["substrate"] });
+				if (target.pathname.endsWith("observations")) return Response.json({ items: [observation()], hasMore: true, nextCursor: null });
+				return Response.json({ items: [], hasMore: false, nextCursor: null });
+			},
+		};
+		const state = fresh();
+		const report = await pass(settings, deps, state);
+		expect(report.stored).toBe(0);
+		expect(report.blocked.join(" ")).toContain("nextCursor");
+		expect(state.feeds["observations:substrate"]?.high).toBe(0);
+	});
+
+	test("a project appearing after the first pass starts from then, not from the starting floor", async () => {
+		const oldAt = Date.now() - 60_000;
+		const newAt = Date.now() + 60_000;
+		let listed = ["substrate"];
+		const postedTexts: string[] = [];
+		const deps: Deps = {
+			bearer: (surface) => `token-${surface}`,
+			fetch: async (url, init) => {
+				const target = new URL(url);
+				if (target.host === "substrate") {
+					postedTexts.push(String((JSON.parse(String(init.body)) as Record<string, unknown>)["text"]));
+					return Response.json({ reason: "" }, { status: 200 });
+				}
+				if (target.pathname === "/api/projects") return Response.json({ projects: listed });
+				if (target.pathname.endsWith("summaries")) return Response.json({ items: [], hasMore: false, nextCursor: null });
+				const project = target.searchParams.get("project");
+				const items =
+					project === "other"
+						? [observation({ id: 12, project: "other", created_at_epoch: newAt, title: "new other" }), observation({ id: 11, project: "other", created_at_epoch: oldAt, title: "old other" })]
+						: [observation({ created_at_epoch: oldAt })];
+				return Response.json({ items, hasMore: false, nextCursor: null });
+			},
+		};
+		const state = fresh();
+		expect((await pass(settings, deps, state)).stored).toBe(1);
+		expect(state.since).toBeGreaterThan(0);
+		listed = ["substrate", "other"];
+		expect((await pass(settings, deps, state)).stored).toBe(1);
+		expect(postedTexts.join("\n")).toContain("new other");
+		expect(postedTexts.join("\n")).not.toContain("old other");
 	});
 });

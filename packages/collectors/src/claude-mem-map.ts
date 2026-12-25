@@ -46,6 +46,9 @@ const WITHHELD_TYPES: ReadonlySet<string> = new Set(["sensitive"]);
 /** Epoch values below this are seconds: claude-mem's older rows stored seconds, newer ones milliseconds. */
 const SECONDS_CEILING = 100_000_000_000;
 
+/** The largest epoch `Date` can hold; beyond it `toISOString()` throws, so such a row is unusable. */
+const MAX_EPOCH_MS = 8_640_000_000_000_000;
+
 const REPO_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export interface FeedRow {
@@ -88,15 +91,17 @@ export function parseRow(feed: FeedName, value: unknown): FeedRow | null {
 	const epoch = value["created_at_epoch"];
 	const project = textOf(value["project"]);
 	if (typeof id !== "number" || !Number.isSafeInteger(id) || typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0 || !project) return null;
+	const at = Math.round(epoch < SECONDS_CEILING ? epoch * 1000 : epoch);
+	if (at > MAX_EPOCH_MS) return null;
 	const names = feed === "observations" ? ["title", "subtitle", "narrative", "text"] : ["request", "investigated", "learned", "completed", "next_steps", "notes"];
 	const lists = feed === "observations" ? ["facts", "concepts", "files_modified", "files_read"] : [];
 	return {
 		id,
-		at: Math.round(epoch < SECONDS_CEILING ? epoch * 1000 : epoch),
+		at,
 		project,
 		mergedInto: textOf(value["merged_into_project"]) || null,
 		platform: textOf(value["platform_source"]) || "claude",
-		type: feed === "observations" ? textOf(value["type"]) || "discovery" : "summary",
+		type: feed === "observations" ? textOf(value["type"]).toLowerCase() || "discovery" : "summary",
 		sessionId: textOf(value[feed === "observations" ? "content_session_id" : "session_id"]) || null,
 		branch: textOf(value["branch"]) || null,
 		fields: Object.fromEntries(names.map((name) => [name, textOf(value[name])])),
@@ -125,11 +130,20 @@ export function parseProjectMap(raw: string | undefined): ReadonlyMap<string, st
 
 /**
  * The repository a claude-mem project belongs to, or null. claude-mem names a worktree `<repo>/<worktree>`, so a
- * name with no entry of its own takes its first segment's. Its project names compare case-insensitively.
+ * name with no entry of its own takes the longest mapped prefix of its name: an intermediate entry, exclusion
+ * included, wins over a shorter one. Its project names compare case-insensitively.
  */
 export function repoFor(project: string, map: ReadonlyMap<string, string>): string | null {
 	const key = project.toLowerCase();
-	const found = map.get(key) ?? (key.includes("/") ? map.get(key.slice(0, key.indexOf("/"))) : undefined);
+	let found: string | undefined;
+	let longest = -1;
+	for (const [name, repo] of map) {
+		const prefix = name.toLowerCase();
+		if ((key === prefix || key.startsWith(`${prefix}/`)) && prefix.length > longest) {
+			found = repo;
+			longest = prefix.length;
+		}
+	}
 	return found === undefined || found === EXCLUDED ? null : found;
 }
 
@@ -176,7 +190,7 @@ export function idempotencyKeyFor(row: FeedRow, repo: string): string {
 }
 
 export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>): Mapping {
-	if (WITHHELD_TYPES.has(row.type)) return { kind: "skip", reason: "withheld-type" };
+	if (WITHHELD_TYPES.has(row.type.toLowerCase())) return { kind: "skip", reason: "withheld-type" };
 	// An exclusion of the row's own project holds even when claude-mem has since merged it into a mapped one.
 	if (projects.get(row.project.toLowerCase()) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
 	const repo = (row.mergedInto ? repoFor(row.mergedInto, projects) : null) ?? repoFor(row.project, projects);

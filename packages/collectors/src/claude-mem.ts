@@ -38,6 +38,12 @@ export interface FeedState {
 	high: number;
 	/** Ids handled inside the overlap window, with their times. */
 	done: Record<string, number>;
+	/**
+	 * Earliest time this feed forwards from, set when the feed is first seen: the collector's starting floor for
+	 * feeds present then, or the time a later-appearing feed first appears. Absent in state files predating it;
+	 * pass() fills it from `since` for feeds that already existed.
+	 */
+	floor?: number;
 }
 
 export interface CollectorState {
@@ -120,7 +126,8 @@ export function loadState(path: string, now: number): CollectorState {
 	for (const [key, value] of Object.entries(raw["feeds"])) {
 		if (!isRecord(value) || typeof value["high"] !== "number" || !isRecord(value["done"])) throw new Error(`${path} has a malformed feed entry`);
 		const done = Object.entries(value["done"]).filter((entry): entry is [string, number] => typeof entry[1] === "number");
-		feeds[key] = { high: value["high"], done: Object.fromEntries(done) };
+		const floor = value["floor"];
+		feeds[key] = { high: value["high"], done: Object.fromEntries(done), ...(typeof floor === "number" && Number.isFinite(floor) ? { floor } : {}) };
 	}
 	return { since: raw["since"], feeds };
 }
@@ -174,8 +181,10 @@ async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: 
 			if (row.at < floor) reachedFloor = true;
 			else if (done[String(row.id)] === undefined) rows.push(row);
 		}
+		if (reachedFloor || body["hasMore"] !== true) break;
 		const next = body["nextCursor"];
-		if (reachedFloor || body["hasMore"] !== true || typeof next !== "string" || next === cursor) break;
+		// hasMore without a usable cursor would silently skip the older rows still unfetched.
+		if (typeof next !== "string" || next === cursor) throw new Error(`claude-mem worker's ${feed} feed says hasMore without a usable nextCursor`);
 		cursor = next;
 	}
 	return rows.sort((a, b) => a.at - b.at || a.id - b.id);
@@ -225,43 +234,72 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 	const skip = (reason: string): void => {
 		report.skipped[reason] = (report.skipped[reason] ?? 0) + 1;
 	};
-	for (const project of await mappedProjects(settings, deps)) {
+	const fail = (where: string, cause: unknown): void => {
+		report.blocked.push(`${where}: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}`);
+	};
+	// Feeds already in state were present at the collector's starting floor; a feed first seen by a later pass
+	// starts from then (see FeedState.floor), so it does not inherit that floor's full history without --backfill.
+	const hadFeeds = Object.keys(state.feeds).length > 0;
+	let projects: string[];
+	try {
+		projects = await mappedProjects(settings, deps);
+	} catch (cause) {
+		fail("projects", cause);
+		return report;
+	}
+	let sawFeed = false;
+	for (const project of projects) {
 		for (const feed of ["observations", "summaries"] as const) {
+			sawFeed = true;
 			const key = `${feed}:${project}`;
-			const held = state.feeds[key] ?? { high: 0, done: {} };
-			const floor = Math.max(state.since, held.high - OVERLAP_MS);
-			for (const row of await newRows(settings, deps, feed, project, floor, held.done)) {
-				const mapped = mapRow(row, settings.projects);
-				if (mapped.kind === "skip") {
-					skip(mapped.reason);
-				} else {
-					const token = deps.bearer(mapped.surface);
-					const missing = `${key}: no token for surface ${mapped.surface}`;
-					if (options.dryRun) {
-						report.planned += 1;
-						if (token === null && !report.blocked.includes(missing)) report.blocked.push(missing);
-						continue;
-					}
-					if (token === null) {
-						// The row stays unhandled and holds the feed: skipping it would lose it once newer rows arrive.
-						report.blocked.push(missing);
-						break;
-					}
-					const verdict = await write(settings, deps, token, mapped.request);
-					if (verdict.kind === "retry") {
-						report.blocked.push(`${key} as ${mapped.surface}: ${redact(verdict.reason).slice(0, 200)}`);
-						break;
-					}
-					report[verdict.kind] += 1;
+			try {
+				let held = state.feeds[key];
+				if (held === undefined) {
+					held = { high: 0, done: {}, floor: hadFeeds ? Math.max(state.since, Date.now()) : state.since };
+					if (!options.dryRun) state.feeds[key] = held;
+				} else if (held.floor === undefined) {
+					held.floor = state.since;
 				}
-				if (options.dryRun) continue;
-				held.done[String(row.id)] = row.at;
-				held.high = Math.max(held.high, row.at);
-				state.feeds[key] = held;
+				const floor = Math.max(held.floor, held.high - OVERLAP_MS);
+				for (const row of await newRows(settings, deps, feed, project, floor, held.done)) {
+					const mapped = mapRow(row, settings.projects);
+					if (mapped.kind === "skip") {
+						skip(mapped.reason);
+					} else {
+						const token = deps.bearer(mapped.surface);
+						const missing = `${key}: no token for surface ${mapped.surface}`;
+						if (options.dryRun) {
+							report.planned += 1;
+							if (token === null && !report.blocked.includes(missing)) report.blocked.push(missing);
+							continue;
+						}
+						if (token === null) {
+							// The row stays unhandled and holds the feed: skipping it would lose it once newer rows arrive.
+							report.blocked.push(missing);
+							break;
+						}
+						const verdict = await write(settings, deps, token, mapped.request);
+						if (verdict.kind === "retry") {
+							report.blocked.push(`${key} as ${mapped.surface}: ${redact(verdict.reason).slice(0, 200)}`);
+							break;
+						}
+						report[verdict.kind] += 1;
+					}
+					if (options.dryRun) continue;
+					held.done[String(row.id)] = row.at;
+					held.high = Math.max(held.high, row.at);
+					state.feeds[key] = held;
+				}
+				for (const [id, at] of Object.entries(held.done)) if (at < held.high - OVERLAP_MS) delete held.done[id];
+			} catch (cause) {
+				// One feed's failure holds only that feed; every later project and feed still gets its pass.
+				fail(key, cause);
 			}
-			for (const [id, at] of Object.entries(held.done)) if (at < held.high - OVERLAP_MS) delete held.done[id];
 		}
 	}
+	// A completed backfill (or first) pass consumes the zero floor; feeds present then keep floor 0 in their own
+	// entries, and feeds appearing later start from now instead of reaching back to the beginning.
+	if (!options.dryRun && sawFeed && state.since === 0) state.since = Date.now();
 	return report;
 }
 
