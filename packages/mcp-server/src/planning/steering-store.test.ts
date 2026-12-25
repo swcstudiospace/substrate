@@ -11,6 +11,7 @@ import {
 	SteeringAuditError,
 	SteeringAuditSink,
 	bunSteeringAuditSql,
+	parseSteeringOrderedEventId,
 	type OrderedEventRow,
 	type SteeringAuditRow,
 	type SteeringAuditSql,
@@ -44,11 +45,27 @@ class FakeAuditSql implements SteeringAuditSql {
 	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
 		if (this.failWith !== null) throw this.failWith;
 		if (this.failInsert !== null) throw this.failInsert;
+		// Mirrors the Bun adapter's event guard, all fields: a malformed event fails the same way here.
+		if (event === null || typeof event !== "object") throw new TypeError("ordered event is required");
+		for (const field of ["eventId", "kind", "surface", "graphId"] as const) {
+			if (typeof event[field] !== "string" || event[field] === "") throw new TypeError(`ordered event is required: ${field} must be a non-empty string`);
+		}
+		if (!(event.occurredAt instanceof Date) || Number.isNaN(event.occurredAt.getTime())) throw new TypeError("ordered event is required: occurredAt must be a valid Date");
+		if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
 		const key = keyOf(row.directiveId, row.transition);
-		// Mirrors the Bun adapter guard: a key already held writes no event, same or different payload.
-		if (this.saved.has(key)) return false;
+		const existing = this.saved.get(key);
+		if (existing !== undefined) {
+			// Mirrors the Bun adapter: a different payload is the typed conflict; a same-payload
+			// repeat backfills a missing event and is a no-op when the event is already there.
+			if (existing.payloadSha256 !== row.payloadSha256) throw new SteeringAuditConflictError(row.directiveId, row.transition);
+			if (!this.events.some((saved) => saved.eventId === event.eventId)) {
+				if (this.failEvent !== null) throw this.failEvent;
+				this.events.push({ ...event });
+			}
+			return false;
+		}
 		// Stage both halves as the open Bun transaction does; nothing is durable until the commit below.
-		const stagedSaved: SteeringSavedRow = { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt };
+		const stagedSaved: SteeringSavedRow = { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt, deliverySequence: row.deliverySequence };
 		const stagedRow = { ...row };
 		const stagedEvent = { ...event };
 		// Mid-transaction failure after the first insert: the staged row is discarded, never committed.
@@ -208,17 +225,24 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		expect(sql.events[0]).toMatchObject({ eventId: "steering:3:d-1:queued", surface: "keyed:mcp", seq: 1 });
 	});
 
-	test("an acknowledged transition lands its own event, with no sequence and the steering surface", async () => {
+	test("an acknowledged transition lands its own event, carrying its queued row's delivery sequence", async () => {
 		const sql = new FakeAuditSql();
 		const sink = new SteeringAuditSink(sql);
 
-		await sink.append(queuedEntry());
+		await sink.record({ event: "queued", atMs: 2_000, directive: directive(), deliverySequence: 3 });
 		await sink.append(acknowledgedEntry("applied", true));
 
 		expect(sql.events.map((event) => event.eventId)).toEqual(["steering:3:d-1:queued", "steering:3:d-1:acknowledged"]);
-		// An acknowledgement carries no delivery sequence: null, never a colliding seq 0.
-		expect(sql.events[1]).toMatchObject({ kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: null });
+		// The acknowledgement inherits its queued row's sequence (3), so it sorts at its directive's place.
+		expect(sql.events[1]).toMatchObject({ kind: "steering.acknowledged", surface: "steering", graphId: WORKER, seq: 3 });
 		expect(sql.events[1]?.occurredAt.getTime()).toBe(3_000);
+
+		// A sequence-less queued row leaves the acknowledgement sequence-less too: null, never a colliding 0.
+		const sequenceless = new FakeAuditSql();
+		const sequencelessSink = new SteeringAuditSink(sequenceless);
+		await sequencelessSink.append(queuedEntry());
+		await sequencelessSink.append(acknowledgedEntry("applied", true));
+		expect(sequenceless.events[1]).toMatchObject({ kind: "steering.acknowledged", seq: null });
 	});
 
 	test("a repeated write of the same payload lands no second event", async () => {
@@ -230,6 +254,42 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		expect(second).toEqual({ ok: true, value: { inserted: false } });
 		expect(sql.rows).toHaveLength(1);
 		expect(sql.events).toHaveLength(1);
+	});
+
+	test("a same-payload repeat backfills a missing event (pre-migration row), and adds none when present", async () => {
+		const sql = new FakeAuditSql();
+		await new SteeringAuditSink(sql).record(queuedEntry());
+		sql.events.length = 0;
+
+		const second = await new SteeringAuditSink(sql).record(queuedEntry());
+
+		expect(second).toEqual({ ok: true, value: { inserted: false } });
+		expect(sql.rows).toHaveLength(1);
+		expect(sql.events).toEqual([{ eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: null, occurredAt: new Date(2_000) }]);
+
+		const third = await new SteeringAuditSink(sql).record(queuedEntry());
+		expect(third).toEqual({ ok: true, value: { inserted: false } });
+		expect(sql.events).toHaveLength(1);
+	});
+
+	test("an empty target session or directive id is refused by the sink before any port write", async () => {
+		for (const entry of [queuedEntry({ targetSessionId: "" }), queuedEntry({ id: "" }), { event: "acknowledged", atMs: 3_000, directiveId: "d-1", targetSessionId: "", outcome: "applied", confirmed: false } as SteeringAuditEntry]) {
+			const sql = new FakeAuditSql();
+			const result = await new SteeringAuditSink(sql).record(entry);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error).toBeInstanceOf(SteeringAuditError);
+			expect(sql.rows).toHaveLength(0);
+			expect(sql.events).toHaveLength(0);
+		}
+	});
+
+	test("parseSteeringOrderedEventId round-trips ':' and astral directive ids by code point", () => {
+		expect(parseSteeringOrderedEventId("steering:8:a:queued:queued")).toEqual({ directiveId: "a:queued", transition: "queued" });
+		expect(parseSteeringOrderedEventId("steering:2:a😀:acknowledged")).toEqual({ directiveId: "a😀", transition: "acknowledged" });
+		expect(parseSteeringOrderedEventId("steering:3:d-1:bogus")).toBeNull();
+		expect(parseSteeringOrderedEventId("steering:03:d-1:queued")).toBeNull();
+		expect(parseSteeringOrderedEventId("steering:1:\ud800:queued")).toBeNull();
+		expect(parseSteeringOrderedEventId("d-1:queued")).toBeNull();
 	});
 
 	test("a conflicting payload lands no event for the refused write", async () => {
@@ -250,29 +310,46 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			idempotencySurface: null, idempotencyKey: null, idempotencyFingerprint: null, payloadSha256: "0".repeat(64), recordedAt: new Date(2_000),
 		};
 		const event: OrderedEventRow = { eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: 1, occurredAt: new Date(2_000) };
-		const fakeAdapter = (auditWritten: number, eventWritten = 1) => {
+		const fakeAdapter = (options: { auditWritten: number; eventWritten?: number; eventExists?: boolean; storedPayload?: string; storedRow?: boolean }) => {
+			const { auditWritten, eventWritten = 1, eventExists = false, storedPayload = row.payloadSha256, storedRow = true } = options;
 			const statements: string[] = [];
 			const tx = (async (strings: TemplateStringsArray) => {
 				const text = strings.join(" ");
 				statements.push(text);
-				if (text.includes("ordered_event_log")) return Array.from({ length: eventWritten }, () => ({ event_id: 1 }));
+				if (text.includes("insert into ordered_event_log")) return Array.from({ length: eventWritten }, () => ({ event_id: 1 }));
+				if (text.includes("from ordered_event_log where event_id")) return eventExists ? [{ event_id: 1 }] : [];
+				if (text.includes("pg_advisory_xact_lock")) return [{ pg_advisory_xact_lock: 1 }];
+				if (text.includes("max(seq)")) return [{ max_seq: 0 }];
+				if (text.includes("select payload_sha256")) return storedRow ? [{ payload_sha256: storedPayload }] : [];
 				return text.includes("planning_steering_audit") ? Array.from({ length: auditWritten }, () => ({ id: 1 })) : [];
 			}) as unknown as SQL;
 			const sql = Object.assign(tx, { begin: async (cb: (tx: SQL) => Promise<unknown>) => cb(tx) }) as unknown as SQL;
 			return { port: bunSteeringAuditSql(sql), statements };
 		};
 
-		const conflict = fakeAdapter(0);
-		await expect(conflict.port.insertAbsent(row, event)).resolves.toBe(false);
-		expect(conflict.statements.some((s) => s.includes("ordered_event_log"))).toBe(false);
+		// A different stored payload is the typed conflict, decided inside the transaction: no event insert.
+		const conflict = fakeAdapter({ auditWritten: 0, storedPayload: "1".repeat(64) });
+		await expect(conflict.port.insertAbsent(row, event)).rejects.toBeInstanceOf(SteeringAuditConflictError);
+		expect(conflict.statements.some((s) => s.includes("insert into ordered_event_log"))).toBe(false);
 
-		const wrote = fakeAdapter(1);
+		const wrote = fakeAdapter({ auditWritten: 1 });
 		await expect(wrote.port.insertAbsent(row, event)).resolves.toBe(true);
-		expect(wrote.statements.some((s) => s.includes("ordered_event_log"))).toBe(true);
+		expect(wrote.statements.some((s) => s.includes("insert into ordered_event_log"))).toBe(true);
 
 		// A pre-existing event_id fails the write instead of committing the audit row eventless.
-		const collide = fakeAdapter(1, 0);
+		const collide = fakeAdapter({ auditWritten: 1, eventWritten: 0 });
 		await expect(collide.port.insertAbsent(row, event)).rejects.toThrow("ordered event id collision");
+
+		// Same-payload repeat whose event already landed: no advisory lock, no sequence allocation, no insert.
+		const repeatPresent = fakeAdapter({ auditWritten: 0, eventExists: true });
+		await expect(repeatPresent.port.insertAbsent(row, { ...event, seq: null })).resolves.toBe(false);
+		expect(repeatPresent.statements.some((s) => s.includes("pg_advisory_xact_lock") || s.includes("max(seq)") || s.includes("insert into ordered_event_log"))).toBe(false);
+
+		// Same-payload repeat whose event is missing: backfill allocates a sequence and inserts it.
+		const repeatMissing = fakeAdapter({ auditWritten: 0, eventExists: false });
+		await expect(repeatMissing.port.insertAbsent(row, { ...event, seq: null })).resolves.toBe(false);
+		expect(repeatMissing.statements.some((s) => s.includes("pg_advisory_xact_lock"))).toBe(true);
+		expect(repeatMissing.statements.some((s) => s.includes("insert into ordered_event_log"))).toBe(true);
 
 		// Transactional fake: begin stages statements and discards them when the callback throws,
 		// so a successful audit insert followed by a failing event insert rolls the audit row back.
@@ -421,7 +498,7 @@ describe("SteeringAuditSink: the ordered event log", () => {
 			async insertAbsent(row, event) {
 				const key = keyOf(row.directiveId, row.transition);
 				if (saved.has(key)) return false;
-				saved.set(key, { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt });
+				saved.set(key, { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt, deliverySequence: row.deliverySequence });
 				rows.push({ ...row });
 				events.push({ ...event });
 				return true;
@@ -437,6 +514,18 @@ describe("SteeringAuditSink: the ordered event log", () => {
 		expect(result).toEqual({ ok: true, value: { inserted: true } });
 		expect(rows).toHaveLength(1);
 		expect(events).toEqual([{ eventId: "steering:3:d-1:queued", kind: "steering.queued", surface: "author:human", graphId: WORKER, seq: null, occurredAt: new Date(2_000) }]);
+
+		// A rest-arg wrapper has Function.length 0 yet forwards both arguments: it must be accepted,
+		// and the event must actually arrive (the arity check this replaces falsely rejected it).
+		const restPort: SteeringAuditSql = {
+			insertAbsent: async (...args) => port.insertAbsent(...args),
+			savedRow: port.savedRow.bind(port),
+			insertSessionOutcome: async () => {},
+		};
+		expect(restPort.insertAbsent.length).toBe(0);
+		const restResult = await new SteeringAuditSink(restPort).record(queuedEntry({ id: "d-rest" }));
+		expect(restResult).toEqual({ ok: true, value: { inserted: true } });
+		expect(events.at(-1)).toMatchObject({ eventId: "steering:6:d-rest:queued" });
 	});
 });
 

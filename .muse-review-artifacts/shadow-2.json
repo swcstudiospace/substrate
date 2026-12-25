@@ -1,19 +1,19 @@
 {
-  "briefHash": "80ae2536c63949576170f0eeff3da57c5243a3758def420d15d227a68f27ecc0",
+  "briefHash": "a82969325ffbe5dcdfff9262adec2ee14e413812fa61ab118af044b34f590e63",
   "verdict": {
-    "briefHash": "80ae2536c63949576170f0eeff3da57c5243a3758def420d15d227a68f27ecc0",
+    "briefHash": "a82969325ffbe5dcdfff9262adec2ee14e413812fa61ab118af044b34f590e63",
     "repo": "swcstudiospace/substrate",
     "pr": 532,
-    "headSha": "ff8a6c5ab06a38ca3746aece4fc4c7893f737357",
+    "headSha": "df4faace601eaf631b77c3746b26661ab49eafe5",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,12 +22,36 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 532,
+        "headSha": "df4faace601eaf631b77c3746b26661ab49eafe5",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/planning/steering-store.ts",
+          "lineStart": 560,
+          "side": "RIGHT"
+        },
+        "title": "Ordered-event backfill on a same-key repeat trusts only payload_sha256 equality and inserts the caller-supplied event (graphId=row.targetSessionId, seq from row/queued read-back) with failOnCollision=",
+        "body": "Ordered-event backfill on a same-key repeat trusts only payload_sha256 equality and inserts the caller-supplied event (graphId=row.targetSessionId, seq from row/queued read-back) with failOnCollision=false, inside the same transaction as a no-op audit insert. If the payload hash does not cover targetSessionId/deliverySequence/idempotencySurface, an attacker who can replay a queued directive for the same (directive_id, transition) with the same hashed body but a different target graph or sequence can backfill an ordered_event_log row into the wrong graph / at a forged seq position for a pre-migration audit row, polluting the victim graph's ordered log (event_id is global while ordering is per-graph). Needs verification that payloadSha256 covers those fields; the length-prefixed event_id correctly prevents cross-directive forgery, and bound parameters prevent injection, so this is at most a minor integrity issue with no deterministic corroboration.\n\nChain: 1. Victim directive has a durable audit row written before ordered events existed (no event row). 2. Attacker who can call the steering append/record path (or replay a captured queued entry) re-submits the same (directive_id, queued) with identical hashed payload but attacker-chosen targetSessionId (graphId) and deliverySequence. 3. Audit insert conflicts (written.length!==1), adapter finds payload_sha256 matches, and backfills ordered_event_log with attacker's graphId/seq via insertEvent(false) — on-conflict-do-nothing also silently hides a pre-existing colliding event. 4. Downstream per-graph ordering consumers read the forged/misplaced event as the victim directive's queued event, breaking ordering/audit integrity for that graph.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second signal: code inspection of bunSteeringAuditSql backfill branch (written.length!==1 -> payload match -> insertEvent(false) with event.graphId/seq taken from the incoming row) and orderedEventOf deriving graphId from row.targetSessionId; no deterministic D-ref this round\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "1 parts across 6 files"
+        "detail": "2 parts across 7 files"
       },
       {
         "stage": "ember",
@@ -42,7 +66,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +76,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +185,17 @@
         }
       ]
     },
-    "synthesisAt": 1798158493266,
-    "signature": "db63b9f23dda1acdc4b443aff404321bae7f5575ead64208d4d8629654735b2f"
+    "synthesisAt": 1798159061872,
+    "signature": "23984b5fae0d889e241e703fcd8fec8ae65d41f909848a991400ece0ceb1cf7f"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -181,13 +205,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 2,
-    "openNits": 1,
-    "minorDeduction": 1,
+    "openMajors": 4,
+    "openMinors": 6,
+    "openNits": 0,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,23 +229,30 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/planning/steering-store.ts|security|Ordered-event backfill on a same-key repeat trusts only payload_sha256 equality and inserts the caller-supplied event (g"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|A legacy one-argument SteeringAuditSql implementation (insertAbsent(row) only) is assignable to the new two-argument int",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|The Bun adapter validates only row.deliverySequence and event.seq. It does not validate eventId/kind/surface/graphId (th",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|The Bun guard only validates seq when it is a number, so ack events (seq=null) skip the check entirely and the adapter s",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|When the audit key already exists (written.length !== 1) the adapter skips the event insert outright, so a repeat write ",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|orderedEventOf sets seq to row.deliverySequence, which is null for any queued entry recorded without a deliverySequence "
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|Bun adapter backfills the ordered event inside the duplicate-key branch whenever payload matches, including when the ori",
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|SteeringAuditSink constructor checks sql.insertAbsent.length < 2. Function.length is 0 for methods using rest args, defa",
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|The diff updates four test doubles (EmptySteeringSql x2, DurableSql, FakeAuditSql in steering-wiring.test.ts) to accept ",
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|eventId derivation uses [...directiveId].length (code points). For directiveId containing lone surrogates or combining c",
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|orderedEventOf validates row.deliverySequence and queuedDeliverySequence but does not validate that eventId/kind/surface",
+      "packages/mcp-server/src/planning/steering-store.ts|optimisation|Bun adapter null-seq allocation: select pg_advisory_xact_lock(hashtext(graphId)) — hashtext returns int4, collisions acr",
+      "packages/mcp-server/src/planning/steering-store.ts|runtime|When the audit key already exists, the Bun adapter skips the event insert on the fresh-write path but the new code adds ",
+      "packages/mcp-server/src/planning/steering-store.ts|security|A retry/backfill of a pre-migration audit row inserts the ordered event built from the retry request, not from the store",
+      "packages/mcp-server/src/planning/steering-store.ts|security|Acknowledgement events take their sequence from a queued-row read performed outside the insert transaction, while the ad",
+      "packages/mcp-server/src/planning/steering-store.ts|test-quality|orderedEventFor for acknowledged transitions calls sql.savedRow(directiveId, 'queued') to obtain deliverySequence. saved"
     ]
   },
   "perLens": [
@@ -248,9 +279,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -262,7 +293,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-532-ff8a6c5ab06a",
+    "runId": "ci-swcstudiospace/substrate-532-df4faace601e",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

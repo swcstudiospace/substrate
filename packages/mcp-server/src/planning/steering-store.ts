@@ -160,9 +160,13 @@ export interface SteeringAuditSql {
 	/**
 	 * Inserts the row and its ordered-event hint atomically (one transaction in the Bun adapter) unless
 	 * `(directive_id, transition)` already holds one. Resolves `true` when this call wrote the row and
-	 * `false` when the key was already present. Rejects with the driver's error; on rejection neither
-	 * half is durable, so a retry converges instead of diverging. The event argument is required, not
-	 * optional: a port that cannot write both halves in one unit must not be wired up.
+	 * `false` only when the key was already present carrying this payload (decided inside the same unit
+	 * of work; a same-payload repeat also backfills a missing event, and is a no-op when the event is
+	 * already there). Rejects with {@link SteeringAuditConflictError} when the key holds a different
+	 * payload, and with the driver's error otherwise; on rejection neither half is durable, so a retry
+	 * converges instead of diverging. The event argument is required, not optional: a port that cannot
+	 * write both halves in one unit must not be wired up. The sink validates the event's fields before
+	 * calling, so a malformed event fails the same way against every port.
 	 */
 	insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean>;
 	/** The row saved under `(directive_id, transition)`, or null when no row holds that key. */
@@ -313,11 +317,12 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 		private readonly sql: SteeringAuditSql,
 		private readonly reads: SteeringAuditReadSql | null = null,
 	) {
-		// Presence and arity are checked at runtime: a legacy one-argument `insertAbsent(row)` is
-		// assignable to the two-argument interface yet would silently drop the event argument, leaving
-		// the audit row eventless with no error. `Function.length` counts parameters before the first
-		// default; a rest/default wrapper that hides its event parameter is refused too, fail-closed.
-		if (typeof sql?.insertAbsent !== "function" || sql.insertAbsent.length < 2) throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
+		// Presence only. Arity (`Function.length`) is not inspected: it is 0 for rest-arg, defaulted
+		// and bound wrappers that legitimately forward both arguments, so checking it falsely rejects
+		// valid ports. The two-argument write is the SteeringAuditSql type contract (the only
+		// production construction is `bunSteeringAuditSql` in index-store.ts); tests prove the event
+		// actually arrives through rest/bound wrappers.
+		if (typeof sql?.insertAbsent !== "function") throw new TypeError("SteeringAuditSql.insertAbsent (the atomic audit+event write) is required");
 	}
 
 	/** The port method `SteeringInbox` calls. A failed write throws a {@link SteeringAuditFailure}. */
@@ -459,11 +464,14 @@ export class SteeringAuditSink implements SteeringHistorySink, SteeringDurableRe
 	/** The audit row and its event in one atomic port call: insert, or the saved row when the key already holds this payload. */
 	private async writeAuditRow(row: SteeringAuditRow): Promise<SteeringAuditResult> {
 		try {
+			// `false` means the port already verified, inside its own unit of work, that the saved row
+			// carries this payload (and backfilled a missing event); a different payload rejects with
+			// SteeringAuditConflictError below. No read-back here: a row committed by a concurrent
+			// writer after this call's snapshot must never be mistaken for this call's payload match.
 			if (await this.sql.insertAbsent(row, await this.orderedEventFor(row))) return { ok: true, value: { inserted: true } };
-			const stored = await this.sql.savedRow(row.directiveId, row.transition);
-			if (stored?.payloadSha256 === row.payloadSha256) return { ok: true, value: { inserted: false } };
-			return { ok: false, error: new SteeringAuditConflictError(row.directiveId, row.transition) };
+			return { ok: true, value: { inserted: false } };
 		} catch (cause) {
+			if (cause instanceof SteeringAuditConflictError) return { ok: false, error: cause };
 			return this.recoverOrFail(row, cause);
 		}
 	}
@@ -527,10 +535,17 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 				// A null seq (sequence-less queued row, or an acknowledgement whose queued row has no
 				// sequence) allocates the next per-graph sequence under an advisory lock, so every stored
 				// event carries its own ordering value instead of a shared -1 sentinel.
+				const eventExists = async (): Promise<boolean> =>
+					((await tx`select 1 from ordered_event_log where event_id = ${event.eventId}`) as unknown[]).length === 1;
 				const insertEvent = async (failOnCollision: boolean): Promise<void> => {
+					// Backfill path only: when the event already landed, do not take the advisory lock or
+					// allocate a sequence that ON CONFLICT would discard. The post-lock recheck below
+					// closes the race with a concurrent backfill that lands while this transaction waits.
+					if (!failOnCollision && (await eventExists())) return;
 					let seq = event.seq;
 					if (seq === null) {
 						await tx`select pg_advisory_xact_lock(hashtext(${event.graphId}))`;
+						if (!failOnCollision && (await eventExists())) return;
 						const maxima = (await tx`select coalesce(max(seq), 0) as max_seq from ordered_event_log where graph_id = ${event.graphId}`) as Array<Record<string, unknown>>;
 						const raw = maxima[0]?.max_seq;
 						const base = typeof raw === "bigint" ? Number(raw) : typeof raw === "string" ? Number(raw) : raw;
@@ -553,7 +568,10 @@ export function bunSteeringAuditSql(sql: SQL): SteeringAuditSql {
 					// restoring "a durable audit row always has its event". A different payload is a
 					// conflict the caller reports; it must never add an event, so nothing is inserted then.
 					const stored = (await tx`select payload_sha256 from planning_steering_audit where directive_id = ${row.directiveId} and transition = ${row.transition}`) as Array<Record<string, unknown>>;
-					if (stored[0] !== undefined && String(stored[0].payload_sha256) === row.payloadSha256) await insertEvent(false);
+					// Decided inside this transaction: a different payload is the typed conflict, thrown
+					// here so it rolls back and the caller never re-reads a newer snapshot to decide.
+					if (stored[0] !== undefined && String(stored[0].payload_sha256) !== row.payloadSha256) throw new SteeringAuditConflictError(row.directiveId, row.transition);
+					if (stored[0] !== undefined) await insertEvent(false);
 				}
 				return written.length === 1;
 			});
@@ -956,6 +974,41 @@ export function steeringAuditTableEnabled(env: Readonly<Record<string, string | 
  * sequence, or null when the transition carries none (an acknowledgement) — never a colliding 0. No
  * body or payload text: the event log stores structural fields only.
  */
+/** True when `value` has no lone surrogate: every high surrogate is paired, so UTF-8/UTF-16/code-point consumers agree on its length. */
+function isWellFormed(value: string): boolean {
+	for (let i = 0; i < value.length; i += 1) {
+		const unit = value.charCodeAt(i);
+		if (unit >= 0xd800 && unit <= 0xdbff) {
+			const next = value.charCodeAt(i + 1);
+			if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+			i += 1;
+		} else if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+	}
+	return true;
+}
+
+/**
+ * Parses an event id {@link orderedEventOf} derives (`steering:<len>:<directiveId>:<transition>`):
+ * the prefix counts Unicode code points, so a directive id containing `:` or astral characters
+ * round-trips — splitting on `:` or counting UTF-16 units does not. Null for any other shape,
+ * including a lone-surrogate directive id, which {@link orderedEventOf} never derives.
+ */
+export function parseSteeringOrderedEventId(eventId: string): { directiveId: string; transition: SteeringAuditTransition } | null {
+	if (typeof eventId !== "string") return null;
+	const prefix = /^steering:([0-9]+):/.exec(eventId);
+	if (prefix === null) return null;
+	const length = Number(prefix[1]);
+	if (!Number.isSafeInteger(length) || length < 1 || String(length) !== prefix[1]) return null;
+	const points = [...eventId.slice(prefix[0].length)];
+	if (points.length < length + 2) return null;
+	const directiveId = points.slice(0, length).join("");
+	const remainder = points.slice(length).join("");
+	if (!isWellFormed(directiveId) || remainder[0] !== ":") return null;
+	const transition = remainder.slice(1);
+	if (transition !== "queued" && transition !== "acknowledged") return null;
+	return { directiveId, transition };
+}
+
 function orderedEventOf(row: SteeringAuditRow, queuedDeliverySequence: number | null = null): OrderedEventRow {
 	// A queued row's sequence is a positive integer when present (null only for a row written before the
 	// column existed, or a direct sequence-less write): -1/0 are never stored. An acknowledgement takes
@@ -964,7 +1017,15 @@ function orderedEventOf(row: SteeringAuditRow, queuedDeliverySequence: number | 
 	// a shared sentinel), so sequence-less queued events each get their own ordering value too.
 	if (row.deliverySequence !== null && (!Number.isSafeInteger(row.deliverySequence) || row.deliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
 	if (queuedDeliverySequence !== null && (!Number.isSafeInteger(queuedDeliverySequence) || queuedDeliverySequence < 1)) throw new RangeError("delivery sequence must be a positive integer");
-	return {
+	// The derived event's fields are validated here, in the sink, so every port (Bun adapter and
+	// test fakes alike) sees the same failures: an empty target/directive or a lone surrogate must
+	// never reach a port that would accept it. The Bun adapter re-checks the event itself.
+	if (typeof row.directiveId !== "string" || row.directiveId === "" || !isWellFormed(row.directiveId)) throw new TypeError("ordered event is required: directiveId must be a non-empty well-formed string");
+	if (row.transition !== "queued" && row.transition !== "acknowledged") throw new TypeError("ordered event is required: unsupported transition");
+	if (typeof row.targetSessionId !== "string" || row.targetSessionId === "" || !isWellFormed(row.targetSessionId)) throw new TypeError("ordered event is required: targetSessionId must be a non-empty well-formed string");
+	if (row.idempotencySurface !== null && (typeof row.idempotencySurface !== "string" || row.idempotencySurface === "")) throw new TypeError("ordered event is required: idempotencySurface must be a non-empty string when present");
+	if (row.authorKind !== null && (typeof row.authorKind !== "string" || row.authorKind === "")) throw new TypeError("ordered event is required: authorKind must be a non-empty string when present");
+	const event: OrderedEventRow = {
 		eventId: `steering:${[...row.directiveId].length}:${row.directiveId}:${row.transition}`,
 		kind: `steering.${row.transition}`,
 		surface: row.idempotencySurface !== null ? `keyed:${row.idempotencySurface}` : row.authorKind !== null ? `author:${row.authorKind}` : "steering",
@@ -972,6 +1033,10 @@ function orderedEventOf(row: SteeringAuditRow, queuedDeliverySequence: number | 
 		seq: row.transition === "acknowledged" ? queuedDeliverySequence : row.deliverySequence,
 		occurredAt: row.recordedAt,
 	};
+	for (const field of ["eventId", "kind", "surface", "graphId"] as const) {
+		if (event[field] === "") throw new TypeError(`ordered event is required: ${field} must be a non-empty string`);
+	}
+	return event;
 }
 
 function toAuditRow(entry: SteeringAuditEntry): SteeringAuditRow {

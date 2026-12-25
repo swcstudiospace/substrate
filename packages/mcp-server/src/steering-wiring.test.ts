@@ -19,6 +19,7 @@ import { DragonflyPresenceStore } from "./planning/presence-dragonfly.ts";
 import { SteeringInbox } from "./planning/steering.ts";
 import type { SessionStateOutcome, SessionStatePort } from "./planning/steering-delivery.ts";
 import {
+	SteeringAuditConflictError,
 	SteeringAuditSink,
 	type OrderedEventRow,
 	type SteeringAuditReadQuery,
@@ -92,8 +93,16 @@ class FakeAuditSql implements SteeringAuditSql, SteeringAuditReadSql {
 
 	async insertAbsent(row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
 		this.insertAttempts += 1;
-		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
-		if (this.find(row.directiveId, row.transition) !== undefined) return false;
+		if (event === null || typeof event !== "object") throw new TypeError("ordered event is required");
+		for (const field of ["eventId", "kind", "surface", "graphId"] as const) if (typeof event[field] !== "string" || event[field] === "") throw new TypeError(`ordered event is required: ${field} must be a non-empty string`);
+		if (!(event.occurredAt instanceof Date) || Number.isNaN(event.occurredAt.getTime())) throw new TypeError("ordered event is required: occurredAt must be a valid Date");
+		if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
+		const existing = this.find(row.directiveId, row.transition);
+		if (existing !== undefined) {
+			if (existing.payloadSha256 !== row.payloadSha256) throw new SteeringAuditConflictError(row.directiveId, row.transition);
+			if (!this.events.some((saved) => saved.eventId === event.eventId)) this.events.push({ ...event });
+			return false;
+		}
 		if (this.events.some((saved) => saved.eventId === event.eventId)) throw new Error(`ordered event id collision: ${event.eventId}`);
 		this.rows.push({ ...row });
 		this.events.push({ ...event });
@@ -102,7 +111,7 @@ class FakeAuditSql implements SteeringAuditSql, SteeringAuditReadSql {
 
 	async savedRow(directiveId: string, transition: SteeringAuditTransition): Promise<SteeringSavedRow | null> {
 		const row = this.find(directiveId, transition);
-		return row === undefined ? null : { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt };
+		return row === undefined ? null : { payloadSha256: row.payloadSha256, recordedAt: row.recordedAt, deliverySequence: row.deliverySequence };
 	}
 
 	async readOpen(query: SteeringAuditReadQuery): Promise<SteeringStoredDirectiveRow[]> {

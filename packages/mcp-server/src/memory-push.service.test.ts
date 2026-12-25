@@ -20,7 +20,10 @@ const SECRET = `ghp_${"a".repeat(40)}`;
 class EmptySteeringSql implements SteeringAuditSql, SteeringAuditReadSql {
 	readonly events: OrderedEventRow[] = [];
 	async insertAbsent(_row: SteeringAuditRow, event: OrderedEventRow): Promise<boolean> {
-		if (typeof event?.eventId !== "string" || event.eventId === "") throw new TypeError("ordered event is required");
+		if (event === null || typeof event !== "object") throw new TypeError("ordered event is required");
+		for (const field of ["eventId", "kind", "surface", "graphId"] as const) if (typeof event[field] !== "string" || event[field] === "") throw new TypeError(`ordered event is required: ${field} must be a non-empty string`);
+		if (!(event.occurredAt instanceof Date) || Number.isNaN(event.occurredAt.getTime())) throw new TypeError("ordered event is required: occurredAt must be a valid Date");
+		if (event.seq !== null && (!Number.isSafeInteger(event.seq) || event.seq < 1)) throw new RangeError("delivery sequence must be a positive integer");
 		this.events.push({ ...event });
 		return true;
 	}
