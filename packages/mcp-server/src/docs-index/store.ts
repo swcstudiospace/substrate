@@ -66,8 +66,8 @@ export interface DocIndexQueryVector {
 export interface DocIndexQuery {
 	question: string;
 	/**
-	 * The question's vector, which may still be on its way: the store starts the lexical ranking without waiting for it. Null
-	 * serves the lexical ranking alone. A promise given here must not reject.
+	 * The question's vector, which may still be on its way: the store starts the lexical ranking without waiting for it. Null,
+	 * or a promise that rejects, serves the lexical ranking alone.
 	 */
 	embedding: DocIndexQueryVector | null | Promise<DocIndexQueryVector | null>;
 	datasets: readonly string[];
@@ -195,12 +195,13 @@ export function memoryDocIndexStore(): DocIndexStore {
 				});
 			}
 			// As the Postgres adapter: the words are ranked before the question's vector is waited for.
-			const asking = await query.embedding;
+			const asking = await Promise.resolve(query.embedding).catch(() => null);
 			const semantic = asking === null ? [] : embedded.filter((chunk) => chunk.model === asking.model).map(({ hit, embedding }) => ({ hit, rank: cosine(asking.vector, embedding) }));
 			const top = (list: { hit: Unscored; rank: number }[]): Unscored[] => list.sort((left, right) => right.rank - left.rank).slice(0, RANK_DEPTH).map((entry) => entry.hit);
-			// A chunk's rank is the number of terms it holds, so the all-terms matches already sort first.
-			const strict = lexical.filter((entry) => entry.rank === asked.size);
-			return fuseRanks([top(strict.length < query.limit ? lexical : strict), top(semantic)], query.limit);
+			// A chunk's rank is the number of terms it holds, so the all-terms matches already sort first. As the Postgres adapter,
+			// each query scores at most `LEXICAL_CANDIDATES` matches.
+			const strict = lexical.filter((entry) => entry.rank === asked.size).slice(0, LEXICAL_CANDIDATES);
+			return fuseRanks([top(strict.length < query.limit ? lexical.slice(0, LEXICAL_CANDIDATES) : strict), top(semantic)], query.limit);
 		},
 		async stats() {
 			let chunks = 0;
@@ -294,8 +295,8 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 		const loose = (await matching(query, "|")).filter((hit) => !held.has(`${hit.documentId}#${hit.ordinal}`));
 		return [...strict, ...loose].slice(0, RANK_DEPTH);
 	};
-	const semanticRanking = async (query: DocIndexQuery): Promise<Unscored[]> => {
-		const embedding = await query.embedding;
+	const semanticRanking = async (query: DocIndexQuery, asking: Promise<DocIndexQueryVector | null>): Promise<Unscored[]> => {
+		const embedding = await asking;
 		if (embedding === null) return [];
 		const literal = vectorLiteral(embedding.vector);
 		const datasets = [...query.datasets];
@@ -345,8 +346,9 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 		},
 
 		async search(query) {
+			const asking = Promise.resolve(query.embedding).catch(() => null);
 			if (query.datasets.length === 0) return [];
-			const [lexical, semantic] = await Promise.all([lexicalRanking(query), semanticRanking(query)]);
+			const [lexical, semantic] = await Promise.all([lexicalRanking(query), semanticRanking(query, asking)]);
 			return fuseRanks([lexical, semantic], query.limit);
 		},
 

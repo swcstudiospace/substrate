@@ -37,7 +37,8 @@ default has no index yet: step 70 runs only when `SUBSTRATE_DOCS_BACKEND=index` 
   also rank chunks holding any term. Each of the two scores at most 2,000 matching chunks: in a large index a common word matches a
   large share of all chunks, and past that number which matches are scored is Postgres's choice. The vector ranking has no such cap.
 - With the embedding service down, or slower than 1.5 s for the question, a search serves the full-text ranking alone, marks every
-  dataset in `degraded_datasets` and is not cached; an ingest refuses the page and the planning refresh retries it.
+  dataset in `degraded_datasets` and is not cached; an ingest refuses the page and the planning refresh retries it. The wait was
+  3 s before 2026-12-25: on a loaded host expect more degraded answers, in exchange for answering inside the 4 s docs budget.
 - Recall reads only the caller's repository: the datasets of checkouts whose origin it is, and a dataset whose identity it is. A shared name is not enough; a repository that owns none gets none. A recall that names no repository reads what `docs_search` reads by default.
 
 ## Consequences

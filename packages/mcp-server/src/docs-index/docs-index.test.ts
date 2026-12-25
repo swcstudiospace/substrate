@@ -145,6 +145,13 @@ describe("createDocsIndex", () => {
 		expect(await ranked(1)).toEqual([URL_A]);
 	});
 
+	test("serves the lexical ranking alone when the vector's promise rejects", async () => {
+		const store = memoryDocIndexStore();
+		await createDocsIndex({ store, passages: fakeEmbedder(), queries: fakeEmbedder() }).write(page);
+		const hits = await store.search({ question: "outbox", embedding: Promise.reject(new Error("down")), datasets: ["agent-substrate"], limit: 5 });
+		expect(hits.map((hit) => hit.sourceUrl)).toEqual([URL_A]);
+	});
+
 	test("queries the store while the question is still being embedded", async () => {
 		const stalled = Promise.withResolvers<{ ok: false; reason: string }>();
 		const queried = Promise.withResolvers<void>();

@@ -76,6 +76,21 @@ describe.skipIf(!url)("bunDocIndexStore", () => {
 		expect(await ranked(1)).toEqual(["full.md"]);
 	});
 
+	test("serves both rankings over a one-connection client, and the words alone when the vector's promise rejects", async () => {
+		const one = new SQL(url as string, { max: 1 });
+		try {
+			await store.put(document("solo.md", ["a solitary pulsar"]));
+			// No chunk holds both words, so the two full-text queries run beside the vector one.
+			const single = bunDocIndexStore(one);
+			const both = await single.search({ question: "pulsar beacon", embedding: { vector: fakeVector("a solitary pulsar"), model: "fake-bow" }, datasets: [run], limit: 5 });
+			expect(both[0]?.sourceUrl).toBe("solo.md");
+			const words = await single.search({ question: "pulsar beacon", embedding: Promise.reject(new Error("down")), datasets: [run], limit: 5 });
+			expect(words.map((hit) => hit.sourceUrl)).toEqual(["solo.md"]);
+		} finally {
+			await one.close();
+		}
+	});
+
 	test("removes the named pages in one statement, however many ids it is given", async () => {
 		await store.put(document("gone.md", ["to be removed"]));
 		await store.put(document("kept.md", ["to be kept"]));
