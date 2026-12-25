@@ -50,7 +50,7 @@
 import { execFile, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import {
 	type BridgeState,
 	ChainBridgeCore,
@@ -65,6 +65,14 @@ import { type NatsEndpoint, publishJetStream, resolveEndpoint } from "./chain-br
 
 const SOON_RPC_URL = process.env.CHAIN_BRIDGE_SOON_RPC_URL ?? "http://127.0.0.1:8899";
 const STATE_PATH = process.env.CHAIN_BRIDGE_STATE_PATH ?? "/var/lib/chain-bridge/state.json";
+// The flag registry documents CHAIN_BRIDGE_STATE_PATH as an absolute
+// file path; a relative value would silently anchor the cursor file
+// to the unit's WorkingDirectory (F-41). Fail the start visibly
+// instead of running with a cursor nobody can find.
+if (!isAbsolute(STATE_PATH)) {
+	process.stderr.write(`[chain-bridge] CHAIN_BRIDGE_STATE_PATH must be an absolute path, got: ${STATE_PATH}\n`);
+	process.exit(1);
+}
 const POLL_MS = 10_000;
 const HEARTBEAT_MS = 60_000;
 const JOURNAL_RESCAN_MS = 300_000;
@@ -129,6 +137,10 @@ async function fetchSlot(): Promise<number | null> {
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSlot" }),
 			signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+			// The RPC front is a single loopback endpoint; a redirect
+			// would bounce the request at an arbitrary internal
+			// service (F-40). A redirecting front reads as unreachable.
+			redirect: "error",
 		});
 		if (!response.ok) return null;
 		const body: unknown = await response.json();
@@ -221,7 +233,11 @@ function startJournalFollow(): void {
 			// logged by the dispatcher, never silently dropped.
 			if (event) void core.emitAnchor(event);
 		}
-		if (pending.length > MAX_FOLLOW_LINE_BYTES) {
+		// The cap is on BYTES: `pending.length` counts UTF-16 code
+		// units, so a multibyte line could otherwise reach ~4x the
+		// cap in memory (F-58). Byte length is only measured once the
+		// cheap unit count says the line could be near the cap.
+		if (pending.length > MAX_FOLLOW_LINE_BYTES / 4 && Buffer.byteLength(pending, "utf8") > MAX_FOLLOW_LINE_BYTES) {
 			log(`journal follow: dropping an unterminated line over ${MAX_FOLLOW_LINE_BYTES} bytes (periodic rescan covers the gap)`);
 			pending = "";
 		}

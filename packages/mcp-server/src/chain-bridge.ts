@@ -34,6 +34,32 @@ export interface AnchorEvent {
 
 const ANCHOR_LINE = /^\[anchor\] (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) anchored ([1-9A-HJ-NP-Za-km-z]{32,128})$/;
 
+/** The signature shape `parseAnchorLine` accepts: base58, 32-128 chars. Persisted signatures are held to it on restore (F-52). */
+const SIGNATURE_RE = /^[1-9A-HJ-NP-Za-km-z]{32,128}$/;
+
+/**
+ * The publisher's wire-safety contract (chain-bridge-publisher.ts,
+ * F-8): printable non-space ASCII only. A persisted dedupe key outside
+ * it can never publish — the publisher refuses the frame — so on
+ * restore such an entry is dropped, not carried (F-53).
+ */
+const WIRE_SAFE_RE = /^[\x21-\x7e]+$/;
+
+/** Cap on the persisted pending-health queue (F-54): transitions beyond it supersede the oldest. */
+export const MAX_PENDING_HEALTH = 32;
+
+/** Cap on anchors held behind a failed anchor, matching the restore cap in parseBridgeState (F-55). */
+export const MAX_HELD_ANCHORS = 256;
+
+/**
+ * Largest slot advance one successful read may record (F-62). SOON
+ * advances ~2.5 slots/s, so 10M slots is ~46 days of chain time — far
+ * beyond any real bridge outage — while a spoofed read returning a
+ * value near Number.MAX_SAFE_INTEGER can no longer poison the
+ * persisted tracker into a permanent stall.
+ */
+export const MAX_SLOT_ADVANCE = 10_000_000;
+
 /**
  * Parses one substrate-anchor journal line (`-o cat` form). Returns null
  * for everything else: `[anchor-evm]` lines (EXPChain, out of scope),
@@ -158,7 +184,14 @@ export class SoonHealthTracker {
 
 	/** A slot was read successfully. Returns the recovery transition, if any. */
 	observeSlot(slot: number, nowMs: number): HealthTransition | null {
-		const advanced = this.lastSlot === null || slot > this.lastSlot;
+		// An advance is only believable within MAX_SLOT_ADVANCE of the
+		// last accepted slot (F-62): a spoofed or corrupt read far ahead
+		// of the chain must not move the tracker, or every later real
+		// slot reads as a regression and the stall detector is poisoned
+		// until the state file is repaired by hand. A regressed read
+		// likewise never moves the tracker backwards (F-39).
+		const plausible = this.lastSlot === null || slot - this.lastSlot <= MAX_SLOT_ADVANCE;
+		const advanced = plausible && (this.lastSlot === null || slot > this.lastSlot);
 		if (advanced) {
 			this.lastSlot = slot;
 			this.lastAdvanceMs = nowMs;
@@ -287,7 +320,7 @@ export function parseBridgeState(raw: string, nowMs: number = Date.now()): Bridg
 			typeof failed === "object" &&
 			typeof failed.hour === "string" &&
 			typeof failed.signature === "string" &&
-			failed.signature.length > 0
+			SIGNATURE_RE.test(failed.signature)
 		) {
 			state.failedAnchor = { hour: failed.hour, signature: failed.signature };
 		}
@@ -309,7 +342,7 @@ export function parseBridgeState(raw: string, nowMs: number = Date.now()): Bridg
 					entry !== null &&
 					(entry.state === "up" || entry.state === "down") &&
 					typeof entry.dedupeKey === "string" &&
-					entry.dedupeKey.length > 0
+					WIRE_SAFE_RE.test(entry.dedupeKey)
 				) {
 					state.pendingHealth.push({
 						state: entry.state,
@@ -329,7 +362,7 @@ export function parseBridgeState(raw: string, nowMs: number = Date.now()): Bridg
 					entry !== null &&
 					typeof entry.hour === "string" &&
 					typeof entry.signature === "string" &&
-					entry.signature.length > 0 &&
+					SIGNATURE_RE.test(entry.signature) &&
 					!seenHeld.has(entry.signature)
 				) {
 					seenHeld.add(entry.signature);
@@ -341,7 +374,11 @@ export function parseBridgeState(raw: string, nowMs: number = Date.now()): Bridg
 		}
 		return {
 			...state,
-			lastAnchorSignature: typeof row.lastAnchorSignature === "string" ? row.lastAnchorSignature : null,
+			// A persisted cursor that is not a signature the bridge could
+			// have written is dropped (F-52): eventsAfterCursor with a
+			// corrupt cursor silently degrades to the hour bound or the
+			// whole window, re-emitting anchors behind the dedupe window.
+			lastAnchorSignature: typeof row.lastAnchorSignature === "string" && SIGNATURE_RE.test(row.lastAnchorSignature) ? row.lastAnchorSignature : null,
 			lastAnchorHour: typeof row.lastAnchorHour === "string" ? row.lastAnchorHour : null,
 			anchorsEmitted: saneCount(row.anchorsEmitted),
 			lastSoonSlotEmitted: saneSlot(row.lastSoonSlotEmitted),
@@ -486,6 +523,17 @@ export class AnchorDispatcher {
 			if (this.seen.has(ev.signature)) return true;
 			if (this.failed !== null && this.failed.signature !== ev.signature) {
 				if (!this.held.some((held) => held.signature === ev.signature)) {
+					// Bounded like the restore path (F-55): anchors are
+					// hourly, so the cap is ~10 days of total blockage;
+					// beyond it the journal rescan re-discovers the
+					// anchor once the block clears (the cursor has not
+					// advanced past it), and the drop is logged.
+					if (this.held.length >= MAX_HELD_ANCHORS) {
+						this.log(
+							`anchor ${ev.signature} NOT held: the held queue is at its ${MAX_HELD_ANCHORS} cap behind failed anchor ${this.failed.signature}; it will be re-discovered by journal rescan once the block clears`,
+						);
+						return false;
+					}
 					this.held.push(ev);
 					this.syncHeld();
 					this.deps.saveState();
@@ -755,6 +803,14 @@ export class ChainBridgeCore {
 		// restored pending key from a previous process) must never
 		// collide into one dedupe key (F-16).
 		this.pendingHealth.push({ state: state_, reason, dedupeKey: `chain-health:${state_}:${now}:${++this.healthKeySeq}`, transitionMs: now });
+		// Bounded (F-54): if the plane is down for days while the RPC
+		// flaps, an unbounded queue would grow the state file on every
+		// poll. The oldest transitions are superseded by the latest
+		// state — health is episodic, and the plane needs the current
+		// state, not a days-old flap history.
+		if (this.pendingHealth.length > MAX_PENDING_HEALTH) {
+			this.pendingHealth.splice(0, this.pendingHealth.length - MAX_PENDING_HEALTH);
+		}
 		this.persistHealthState();
 		await this.flushHealth();
 	}
@@ -783,7 +839,11 @@ export class ChainBridgeCore {
 			// is still unacked (its flush failed), emitting a slot would
 			// let the plane observe progress ahead of the health record
 			// that precedes it (F-17).
-			if (!this.health.isDown && this.pendingHealth.length === 0 && shouldEmitSlot(this.lastSlotEmitMs, now)) {
+			// A regressed read (slot below the tracker's accepted
+			// lastSlot) is never emitted (F-39): the plane would see
+			// the chain run backwards. The tracker did not move, so
+			// emission resumes when a read reaches the accepted slot.
+			if (!this.health.isDown && this.pendingHealth.length === 0 && slot >= (this.health.snapshot().lastSlot ?? slot) && shouldEmitSlot(this.lastSlotEmitMs, now)) {
 				const ok = await this.deps.publish(SUBJECT_SOON_SLOT, buildSlotPayload(slot, now), soonSlotDedupeKey(slot));
 				if (ok) {
 					this.lastSlotEmitMs = now;

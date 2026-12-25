@@ -54,7 +54,10 @@ export function endpointFromUrl(raw: string): NatsEndpoint | null {
 		const host = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
 		const endpoint: NatsEndpoint = { host, port, secure: url.protocol !== "nats:" };
 		if (url.password) {
-			endpoint.user = decodeURIComponent(url.username);
+			// An empty username with a password (`nats://:pass@host`)
+			// must not mint a CONNECT with "user": "" — brokers may
+			// reject it; the password alone is the credential (F-46).
+			if (url.username) endpoint.user = decodeURIComponent(url.username);
 			endpoint.password = decodeURIComponent(url.password);
 		} else if (url.username) {
 			endpoint.token = decodeURIComponent(url.username);
@@ -111,6 +114,36 @@ export async function resolveEndpoint(env: Record<string, string | undefined> = 
 		}
 	}
 	return null;
+}
+
+/**
+ * Whether an INFO line entitles this publisher to send its credential
+ * in CONNECT (F-63): the NATS handshake sends the credential as soon
+ * as INFO arrives, before the server authenticates itself, so a fake
+ * or MITM broker could harvest the shared plane token. TLS
+ * authenticates the server in the handshake, so any well-formed INFO
+ * passes; a plaintext endpoint carrying a credential requires the
+ * server to declare `auth_required: true` and identify itself
+ * (`server_id` + `server_name`, as nats-server sends). A mimic that
+ * declares both remains a protocol-level residual — the full fix is
+ * TLS, and the estate endpoint is plaintext loopback by design; the
+ * residual is recorded in the W3 record. Same gate as the presence
+ * publisher (F-10).
+ */
+export function infoEntitlesCredential(infoLine: string, endpoint: NatsEndpoint): boolean {
+	if (endpoint.secure) return true;
+	const hasCredential = Boolean(endpoint.token || endpoint.password || endpoint.user);
+	if (!hasCredential) return true;
+	try {
+		const parsed: unknown = JSON.parse(infoLine.slice("INFO".length).trim());
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+		const info = parsed as Record<string, unknown>;
+		const id = info.server_id ?? info.id;
+		const name = info.server_name ?? info.name;
+		return info.auth_required === true && typeof id === "string" && id.length > 0 && typeof name === "string" && name.length > 0;
+	} catch {
+		return false;
+	}
 }
 
 export interface PubAck {
@@ -216,6 +249,12 @@ export function publishJetStream(subject: string, payload: string, dedupeKey: st
 				buffer = buffer.subarray(end + 2);
 				if (line.startsWith("INFO")) {
 					if (phase !== "info") continue;
+					// Never send the credential to a server that has not
+					// entitled itself to it (F-63): fail the publish.
+					if (!infoEntitlesCredential(line, endpoint)) {
+						done(null);
+						return;
+					}
 					phase = "pong";
 					const authParts: string[] = [];
 					if (endpoint.token) authParts.push(`"auth_token": ${JSON.stringify(endpoint.token)}`);

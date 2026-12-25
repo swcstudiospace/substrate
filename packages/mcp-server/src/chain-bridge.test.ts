@@ -26,6 +26,7 @@ import {
 	type NatsEndpoint,
 	buildHeaderBlock,
 	endpointFromUrl,
+	infoEntitlesCredential,
 	isWireSafe,
 	publishJetStream,
 	resetCachedEndpoint,
@@ -291,7 +292,7 @@ async function startFakeNats(mode: FakeMode): Promise<FakeNats> {
 			};
 			step();
 		};
-		writeFramed(`INFO {"server_id":"fake","version":"2.10.0","host":"127.0.0.1","port":4222,"auth_required":true,"headers":true,"max_payload":1048576}\r\n`);
+		writeFramed(`INFO {"server_id":"fake","server_name":"fake-nats","version":"2.10.0","host":"127.0.0.1","port":4222,"auth_required":true,"headers":true,"max_payload":1048576}\r\n`);
 		let buffer: Buffer = Buffer.alloc(0);
 		let pending: { subject: string; replyTo: string; headerBytes: number; totalBytes: number } | null = null;
 		const ackNow = (toInbox: string, toSid: string): void => {
@@ -748,5 +749,85 @@ describe("ChainBridgeCore health payload timing and slot gating (F-16/F-17)", ()
 		await core.pollSoon();
 		expect(core.pendingHealth).toEqual([]);
 		expect(published.some((row) => row.subject === SUBJECT_SOON_SLOT)).toBe(true);
+	});
+});
+
+describe("round-3 state validation (F-52/F-53)", () => {
+	test("a persisted pendingHealth entry whose dedupeKey is not wire-safe is dropped on restore", () => {
+		const raw = JSON.stringify({
+			pendingHealth: [
+				{ state: "down", reason: "soon rpc unreachable", dedupeKey: "chain-health:down:1:1\r\nINJECT", transitionMs: 1000 },
+				{ state: "up", reason: null, dedupeKey: "chain-health:up:2:2", transitionMs: 2000 },
+			],
+		});
+		const state = parseBridgeState(raw, 10_000);
+		// The poisoned entry would fail every publish forever while
+		// slot gating (F-17) held slots behind it; it is dropped, the
+		// well-formed entry survives.
+		expect(state.pendingHealth.map((entry) => entry.dedupeKey)).toEqual(["chain-health:up:2:2"]);
+	});
+
+	test("persisted signatures that are not base58 anchor signatures are dropped on restore", () => {
+		const raw = JSON.stringify({
+			lastAnchorSignature: "not-a-signature\r\n",
+			failedAnchor: { hour: "2026-12-25T00:00:00.000Z", signature: "short" },
+			heldAnchors: [
+				{ hour: "2026-12-25T01:00:00.000Z", signature: "has spaces in it" },
+				{ hour: "2026-12-25T02:00:00.000Z", signature: SIG },
+			],
+		});
+		const state = parseBridgeState(raw, 10_000);
+		expect(state.lastAnchorSignature).toBeNull();
+		expect(state.failedAnchor).toBeNull();
+		expect(state.heldAnchors).toEqual([{ hour: "2026-12-25T02:00:00.000Z", signature: SIG }]);
+	});
+});
+
+describe("round-3 slot plausibility (F-39/F-62)", () => {
+	test("an implausible slot jump does not move the tracker, and a regressed slot is never emitted", async () => {
+		const tracker = new SoonHealthTracker();
+		expect(tracker.observeSlot(100, 0)).toBeNull();
+		// A spoofed read near MAX_SAFE_INTEGER: not an advance.
+		expect(tracker.observeSlot(Number.MAX_SAFE_INTEGER, 10_000)).toBeNull();
+		expect(tracker.snapshot().lastSlot).toBe(100);
+		// The next honest slot still advances normally.
+		expect(tracker.observeSlot(101, 20_000)).toBeNull();
+		expect(tracker.snapshot().lastSlot).toBe(101);
+
+		let slotValue: number | null = 500;
+		const { core, published } = makeCore({ fetchSlot: async () => slotValue, now: () => 5_000_000 });
+		await core.pollSoon();
+		const emitted = published.filter((row) => row.subject === SUBJECT_SOON_SLOT);
+		expect(emitted).toHaveLength(1);
+		slotValue = 400; // regression: the RPC (or an impostor) runs backwards
+		await core.pollSoon();
+		expect(published.filter((row) => row.subject === SUBJECT_SOON_SLOT)).toHaveLength(1);
+	});
+});
+
+describe("round-3 publisher hardening (F-46/F-54/F-63)", () => {
+	test("endpointFromUrl with an empty username keeps only the password", () => {
+		const endpoint = endpointFromUrl("nats://:secret@127.0.0.1:4422");
+		expect(endpoint?.password).toBe("secret");
+		expect(endpoint?.user).toBeUndefined();
+	});
+
+	test("infoEntitlesCredential requires auth_required + server identity on plaintext", () => {
+		const endpoint: NatsEndpoint = { host: "127.0.0.1", port: 4422, token: "tok", secure: false };
+		expect(infoEntitlesCredential('INFO {"server_id":"x","server_name":"nats","auth_required":true}', endpoint)).toBe(true);
+		expect(infoEntitlesCredential('INFO {"server_id":"x","server_name":"nats"}', endpoint)).toBe(false);
+		expect(infoEntitlesCredential('INFO {"auth_required":true}', endpoint)).toBe(false);
+		expect(infoEntitlesCredential("INFO {}", { ...endpoint, secure: true })).toBe(true);
+		expect(infoEntitlesCredential("INFO {}", { host: "127.0.0.1", port: 4422, secure: false })).toBe(true);
+	});
+
+	test("the pending health queue is capped, keeping the latest transitions (F-54)", async () => {
+		const { core } = makeCore({ shouldPublish: () => false });
+		for (let i = 0; i < 40; i++) {
+			await core.emitHealth(i % 2 === 0 ? "down" : "up", "flap");
+		}
+		expect(core.pendingHealth.length).toBeLessThanOrEqual(32);
+		expect(core.pendingHealth[core.pendingHealth.length - 1]?.state).toBe("up");
+		expect(core.state.pendingHealth).toEqual(core.pendingHealth);
 	});
 });

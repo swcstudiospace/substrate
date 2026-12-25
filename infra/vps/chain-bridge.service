@@ -52,8 +52,20 @@ MemoryMax=512M
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
-ProtectSystem=full
+# strict, not full (F-42): /etc is read-only too; the bridge writes
+# only its StateDirectory (systemd keeps it writable under strict,
+# and it is named in ReadWritePaths as well). EnvironmentFile is read
+# by systemd as root before the namespace is built, so the credential
+# still loads.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/chain-bridge
 ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+RestrictRealtime=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
 ProtectHostname=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
