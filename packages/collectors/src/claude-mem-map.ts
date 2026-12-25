@@ -11,8 +11,8 @@
  *   - Its `sensitive` observations are never forwarded, and neither is the summary of a session that has one.
  *   - A row that reads as an instruction to whoever recalls it is withheld, whatever `SUBSTRATE_WRITE_GUARD` says:
  *     tool output an attacker wrote can reach claude-mem's model and come back as an observation.
- *   - Invisible and control characters are removed from what is sent, and the check also runs on the text as a
- *     reader would see it, so look-alike letters and hidden characters do not slip an instruction past it.
+ *   - Invisible and control characters are removed from what is sent, and the check also runs with compatibility
+ *     characters folded. A word mixing Latin with Cyrillic or Latin-looking Greek letters is withheld as disguised.
  *   - Only a project the operator mapped to a repository is written, at that repository's scope.
  *   - The text goes to `POST /memory`; redaction, quarantine and RBAC stay with the gate.
  */
@@ -61,6 +61,13 @@ const SECONDS_CEILING = 100_000_000_000;
 const MAX_EPOCH_MS = 8_640_000_000_000_000;
 
 const REPO_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/** Cyrillic, or a Greek letter that passes for a Latin one. */
+const LOOKALIKE = /[\p{Script=Cyrillic}\u03b1\u03b5\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7]/u;
+const LATIN = /\p{Script=Latin}/u;
+
+/** A word with both Latin and look-alike letters is a disguise, not a language. */
+const isDisguised = (text: string): boolean => (text.match(/\p{L}+/gu) ?? []).some((word) => LATIN.test(word) && LOOKALIKE.test(word));
 
 export interface FeedRow {
 	id: number;
@@ -245,7 +252,8 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, with
 	const raw = renderText(row, surface);
 	if (!raw) return { kind: "skip", reason: "empty" };
 	const text = raw.replace(INVISIBLE, "").slice(0, MAX_TEXT_CHARS);
-	if (detectInjection(raw).flagged || detectInjection(text.normalize("NFKC")).flagged) return { kind: "skip", reason: "instruction-like" };
+	const folded = text.normalize("NFKC");
+	if (detectInjection(raw).flagged || detectInjection(folded).flagged || isDisguised(folded)) return { kind: "skip", reason: "instruction-like" };
 	return {
 		kind: "write",
 		surface,

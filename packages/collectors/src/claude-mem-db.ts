@@ -108,6 +108,11 @@ export class ClaudeMemDb {
 		this.db.close();
 	}
 
+	/** Runs `read` against one snapshot, so what claude-mem changes meanwhile cannot fall between two of its queries. */
+	snapshot<T>(read: () => T): T {
+		return this.db.transaction(read)();
+	}
+
 	/** Which database this is: when claude-mem created it. A reinstall changes it, and row ids start over. */
 	identity(): string {
 		const [first] = records(this.db.query("SELECT applied_at FROM schema_versions ORDER BY id LIMIT 1").all());
@@ -153,11 +158,11 @@ export class ClaudeMemDb {
 		return found;
 	}
 
-	/** Whether any observation of this session, however old, is marked `sensitive`. No text is read. */
+	/** Whether any observation of this session, however old, has `sensitive` anywhere in its type. No text is read. */
 	hasSensitive(contentSessionId: string, memorySessionId: string): boolean {
 		const found = this.db
 			.query(
-				`SELECT 1 AS found FROM observations WHERE lower(trim(type)) = 'sensitive' AND memory_session_id IN
+				`SELECT 1 AS found FROM observations WHERE instr(lower(type), 'sensitive') > 0 AND memory_session_id IN
 					(SELECT memory_session_id FROM sdk_sessions WHERE content_session_id = ? UNION SELECT ?) LIMIT 1`,
 			)
 			.all(contentSessionId, memorySessionId);

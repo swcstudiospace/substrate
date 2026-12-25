@@ -76,8 +76,9 @@ replaced (a reinstall), the collector says so and reads the new one from its beg
 | a row that reads as an instruction to whoever recalls it | skipped, counted as `instruction-like` |
 | `platform_source` `claude` | written as `claude-code`; `codex`, `cursor`, `grok-build`, `grok-bot`, `hermes`, `muse`, `omp`, `opencode` and `pi` keep their names; any other source is skipped |
 
-Invisible and control characters are removed from the text, and the instruction check also runs on the text with
-look-alike characters folded. Long fields, lists and bodies are cut (8,000 characters a field, 50 list items,
+Invisible and control characters are removed from the text. The instruction check also runs with compatibility
+characters (such as full-width letters) folded, and a row with a word that mixes Latin with Cyrillic or
+Latin-looking Greek letters is withheld as `instruction-like`. Long fields, lists and bodies are cut (8,000 characters a field, 50 list items,
 16,000 a body).
 
 Every write claims `agent-claimed` trust. Text an attacker put in a tool's output can still shape what

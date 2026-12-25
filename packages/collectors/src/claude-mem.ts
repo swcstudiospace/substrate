@@ -238,71 +238,76 @@ function keep(run: Run, feed: FeedName, table: TableState, head: RowHead): boole
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
-/** Send one batch of rows, lowest id first. False when the table must not advance further. */
-async function forward(run: Run, feed: FeedName, table: TableState, heads: readonly RowHead[]): Promise<boolean> {
-	const { settings, deps, db, report, dryRun } = run;
-	const skip = (head: RowHead, reason: string): void => {
-		report.skipped[reason] = (report.skipped[reason] ?? 0) + 1;
-		settle(table, head);
-	};
-	// Text is read only for rows the routing columns allow: nothing from an unmapped or excluded project, and no
-	// sensitive observation, is loaded.
+/** A row read and mapped, ready to be sent or passed over. */
+type Prepared = { head: RowHead } & ({ kind: "skip"; reason: string } | { kind: "write"; surface: Surface; repo: string; request: MemoryWriteRequest });
+
+/**
+ * Read and map one batch. Synchronous, so the caller holds it in one snapshot: the row routed is the row read.
+ * Text is read only for rows the routing columns allow: nothing from an unmapped or excluded project, and no
+ * sensitive observation, is loaded.
+ */
+function prepare(db: ClaudeMemDb, projects: ReadonlyMap<string, string>, feed: FeedName, heads: readonly RowHead[]): Prepared[] {
 	const routed = heads.map((head) => ({
 		head,
-		route: routeFor(
-			{ project: textOf(head.record["project"]), mergedInto: textOf(head.record["merged_into_project"]) || null, platform: textOf(head.record["platform_source"]), type: textOf(head.record["type"]) },
-			settings.projects,
-		),
+		route: routeFor({ project: textOf(head.record["project"]), mergedInto: textOf(head.record["merged_into_project"]) || null, platform: textOf(head.record["platform_source"]), type: textOf(head.record["type"]) }, projects),
 	}));
 	const content = db.content(
 		feed,
 		routed.filter(({ route }) => route.kind === "route").map(({ head }) => head.id),
 	);
-	for (const { head, route } of routed) {
-		if (route.kind === "skip") {
-			skip(head, route.reason);
-			continue;
-		}
+	return routed.map(({ head, route }): Prepared => {
+		if (route.kind === "skip") return { head, kind: "skip", reason: route.reason };
 		const row = parseRow(feed, { ...head.record, ...content.get(head.id) });
-		if (row === null) {
-			skip(head, "invalid-row");
-			continue;
-		}
+		if (row === null) return { head, kind: "skip", reason: "invalid-row" };
 		let withheld: Set<string> | undefined;
 		if (feed === "summaries") {
 			withheld = new Set();
 			if (row.sessionId !== null && db.hasSensitive(row.sessionId, textOf(head.record["memory_session_id"]))) withheld.add(row.sessionId);
 		}
-		const mapped = mapRow(row, settings.projects, withheld);
-		if (mapped.kind === "skip") {
-			skip(head, mapped.reason);
+		const mapped = mapRow(row, projects, withheld);
+		if (mapped.kind === "skip") return { head, kind: "skip", reason: mapped.reason };
+		return { head, kind: "write", surface: mapped.surface, repo: route.repo, request: mapped.request };
+	});
+}
+
+/** Send one batch of rows, lowest id first. False when the table must not advance further. */
+async function forward(run: Run, feed: FeedName, table: TableState, batch: readonly Prepared[]): Promise<boolean> {
+	const { settings, deps, report, dryRun } = run;
+	for (const prepared of batch) {
+		const { head } = prepared;
+		if (prepared.kind === "skip") {
+			report.skipped[prepared.reason] = (report.skipped[prepared.reason] ?? 0) + 1;
+			settle(table, head);
 			continue;
 		}
-		const token = deps.bearer(mapped.surface);
-		const missing = `no token for surface ${mapped.surface}`;
+		const { surface, repo, request } = prepared;
+		const token = deps.bearer(surface);
+		const missing = `no token for surface ${surface}`;
 		if (dryRun) {
 			report.planned += 1;
 			if (token === null && !report.notes.includes(missing)) report.notes.push(missing);
 			settle(table, head);
 			continue;
 		}
-		const target = `${mapped.surface} at ${route.repo}`;
+		const target = `${surface} at ${repo}`;
 		if (token === null || run.turnedAway.has(target)) {
 			if (token === null) hold(run, `${feed}: ${missing}`);
 			if (!keep(run, feed, table, head)) return false;
 			continue;
 		}
-		const verdict = await write(settings, deps, token, mapped.request);
+		const verdict = await write(settings, deps, token, request);
 		if (verdict.kind === "stop") throw new StopPass(`substrate: ${redact(verdict.reason).slice(0, 200)}`);
 		if (verdict.kind === "wait") {
 			hold(run, `${feed} as ${target}: ${redact(verdict.reason).slice(0, 200)}`);
 			// A bad token or a missing grant turns away every row for this pair; anything else is about this row.
 			if (verdict.denied) run.turnedAway.add(target);
 			if (!keep(run, feed, table, head)) return false;
-			continue;
+		} else {
+			report[verdict.kind] += 1;
+			settle(table, head);
 		}
-		report[verdict.kind] += 1;
-		settle(table, head);
+		// Saved after every answer, so a killed process does not send the batch again.
+		deps.checkpoint?.();
 	}
 	deps.checkpoint?.();
 	return true;
@@ -318,22 +323,27 @@ async function forwardTable(run: Run, feed: FeedName, table: TableState): Promis
 		run.deps.checkpoint?.();
 		return;
 	}
-	const retried = new Set(table.waiting);
-	const heads = db.headsByIds(feed, table.waiting);
-	const present = new Set(heads.map((head) => head.id));
-	table.waiting = table.waiting.filter((id) => present.has(id));
-	for (let from = 0; from < heads.length; from += BATCH) {
-		if (!(await forward(run, feed, table, heads.slice(from, from + BATCH)))) return;
+	const { projects } = run.settings;
+	const read = (heads: () => RowHead[]): Prepared[] => db.snapshot(() => prepare(db, projects, feed, heads()));
+	const retried = [...table.waiting].sort((a, b) => a - b);
+	for (let from = 0; from < retried.length; from += BATCH) {
+		const ids = retried.slice(from, from + BATCH);
+		const batch = read(() => db.headsByIds(feed, ids));
+		// A waiting row claude-mem has since deleted is nothing to wait for.
+		const present = new Set(batch.map(({ head }) => head.id));
+		table.waiting = table.waiting.filter((id) => present.has(id) || !ids.includes(id));
+		if (!(await forward(run, feed, table, batch))) return;
 	}
 	const revisions = feed === "summaries" ? db.editedRevisions(table.cursor) : new Map<number, string>();
 	for (const id of Object.keys(table.revs)) if (!revisions.has(Number(id))) delete table.revs[id];
-	const edited = [...revisions].filter(([id, rev]) => (table.revs[String(id)] ?? "1") !== rev && !retried.has(id)).map(([id]) => id);
+	const edited = [...revisions].filter(([id, rev]) => (table.revs[String(id)] ?? "1") !== rev && !retried.includes(id)).map(([id]) => id);
 	for (let from = 0; from < edited.length; from += BATCH) {
-		if (!(await forward(run, feed, table, db.headsByIds(feed, edited.slice(from, from + BATCH))))) return;
+		if (!(await forward(run, feed, table, read(() => db.headsByIds(feed, edited.slice(from, from + BATCH)))))) return;
 	}
 	for (;;) {
-		const fresh = db.headsAfter(feed, table.cursor, BATCH);
-		if (fresh.length === 0 || !(await forward(run, feed, table, fresh))) return;
+		const after = table.cursor;
+		const batch = read(() => db.headsAfter(feed, after, BATCH));
+		if (batch.length === 0 || !(await forward(run, feed, table, batch))) return;
 	}
 }
 
@@ -381,7 +391,7 @@ async function main(): Promise<number> {
 	const unknown = args.find((arg) => !["--once", "--watch", "--backfill", "--dry-run"].includes(arg));
 	const watch = args.includes("--watch");
 	const dryRun = args.includes("--dry-run");
-	if (unknown !== undefined || (watch && dryRun)) {
+	if (unknown !== undefined || (watch && (dryRun || args.includes("--once")))) {
 		process.stderr.write("usage: claude-mem.ts [--once | --watch] [--backfill] [--dry-run (with --once)]\n");
 		return 2;
 	}
@@ -390,7 +400,13 @@ async function main(): Promise<number> {
 		process.stderr.write(`[claude-mem-collector] ${settings}\n`);
 		return 2;
 	}
-	const state = openState(settings.stateFile, { backfill: args.includes("--backfill"), dryRun });
+	let state: CollectorState;
+	try {
+		state = openState(settings.stateFile, { backfill: args.includes("--backfill"), dryRun });
+	} catch (cause) {
+		process.stderr.write(`[claude-mem-collector] ${describeError(cause)}\n`);
+		return 2;
+	}
 	const deps: Deps = {
 		fetch: (url, init) => fetch(url, init),
 		bearer: (surface) => resolveBearer(surface),
