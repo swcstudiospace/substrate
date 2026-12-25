@@ -116,6 +116,11 @@ function saveState(): void {
 // --- devnet anchor tailer --------------------------------------------------
 
 const seenAnchorSignatures = new Set<string>();
+// Bound for the in-process duplicate guard: recent signatures plus the
+// persisted cursor and any in-flight/failed signature (see prune below).
+// Older signatures are already excluded by eventsAfterCursor on rescan,
+// so retaining them forever only leaks memory in this long-lived daemon.
+const MAX_SEEN_ANCHOR_SIGNATURES = 32;
 const inFlightAnchors = new Map<string, Promise<boolean>>();
 let anchorChain: Promise<void> = Promise.resolve();
 // The earliest signature whose publish failed. Later anchors are held
@@ -149,6 +154,7 @@ function emitAnchor(event: AnchorEvent): Promise<boolean> {
 		state.lastAnchorHour = event.hour;
 		state.anchorsEmitted++;
 		saveState();
+		pruneSeenAnchorSignatures();
 		return true;
 	});
 	anchorChain = task.then(
@@ -160,6 +166,18 @@ function emitAnchor(event: AnchorEvent): Promise<boolean> {
 		if (inFlightAnchors.get(event.signature) === task) inFlightAnchors.delete(event.signature);
 	});
 	return task;
+}
+
+/** Prunes the seen set to the most recent signatures, never dropping the persisted cursor, an in-flight signature, or the first failed one. */
+function pruneSeenAnchorSignatures(): void {
+	if (seenAnchorSignatures.size <= MAX_SEEN_ANCHOR_SIGNATURES) return;
+	const protectedSignatures = new Set<string>(inFlightAnchors.keys());
+	if (state.lastAnchorSignature !== null) protectedSignatures.add(state.lastAnchorSignature);
+	if (firstFailedAnchorSignature !== null) protectedSignatures.add(firstFailedAnchorSignature);
+	for (const signature of [...seenAnchorSignatures]) {
+		if (seenAnchorSignatures.size <= MAX_SEEN_ANCHOR_SIGNATURES) break;
+		if (!protectedSignatures.has(signature)) seenAnchorSignatures.delete(signature);
+	}
 }
 
 function journalctlText(args: string[]): Promise<string> {
@@ -273,7 +291,10 @@ async function flushHealth(): Promise<void> {
 		const pending = pendingHealth[0] as PendingHealth;
 		const ok = await publish(SUBJECT_HEALTH, buildHealthPayload(pending.state, pending.reason, Date.now()), pending.dedupeKey);
 		if (!ok) return;
-		pendingHealth.shift();
+		// Remove by identity, not shift(): a transition queued while this
+		// publish was in flight must never be dropped unpublished.
+		const idx = pendingHealth.indexOf(pending);
+		if (idx >= 0) pendingHealth.splice(idx, 1);
 	}
 }
 
@@ -282,26 +303,37 @@ async function emitHealth(state_: "up" | "down", reason: string | null): Promise
 	await flushHealth();
 }
 
+// In-flight guard: a poll can outlast the 10s interval when the plane/RPC
+// are down (sudo resolve + RPC timeouts + publish timeouts), and a second
+// concurrent poll would double-publish/flush the shared pendingHealth queue.
+let pollInFlight = false;
+
 async function pollSoon(): Promise<void> {
-	await flushHealth();
-	const now = Date.now();
-	const slot = await fetchSlot();
-	if (slot === null) {
-		const transition = health.observeFailure("soon rpc unreachable");
-		if (transition) await emitHealth(transition.state, transition.reason);
-		return;
-	}
-	const transition = health.observeSlot(slot, now);
-	if (transition) await emitHealth(transition.state, transition.reason);
-	const stall = health.tick(now);
-	if (stall) await emitHealth(stall.state, stall.reason);
-	if (!health.isDown && shouldEmitSlot(lastSlotEmitMs, now)) {
-		const ok = await publish(SUBJECT_SOON_SLOT, buildSlotPayload(slot, now), soonSlotDedupeKey(slot));
-		if (ok) {
-			lastSlotEmitMs = now;
-			state.lastSoonSlotEmitted = slot;
-			saveState();
+	if (pollInFlight) return;
+	pollInFlight = true;
+	try {
+		await flushHealth();
+		const now = Date.now();
+		const slot = await fetchSlot();
+		if (slot === null) {
+			const transition = health.observeFailure("soon rpc unreachable");
+			if (transition) await emitHealth(transition.state, transition.reason);
+			return;
 		}
+		const transition = health.observeSlot(slot, now);
+		if (transition) await emitHealth(transition.state, transition.reason);
+		const stall = health.tick(now);
+		if (stall) await emitHealth(stall.state, stall.reason);
+		if (!health.isDown && shouldEmitSlot(lastSlotEmitMs, now)) {
+			const ok = await publish(SUBJECT_SOON_SLOT, buildSlotPayload(slot, now), soonSlotDedupeKey(slot));
+			if (ok) {
+				lastSlotEmitMs = now;
+				state.lastSoonSlotEmitted = slot;
+				saveState();
+			}
+		}
+	} finally {
+		pollInFlight = false;
 	}
 }
 

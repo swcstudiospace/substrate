@@ -99,6 +99,26 @@ describe("SoonHealthTracker (dead-man pattern)", () => {
 		expect(tracker.observeSlot(100, 1_000_000)).toBeNull();
 		expect(tracker.observeSlot(101, 1_001_000)).toEqual({ state: "up", reason: null });
 	});
+
+	test("a failure episode ending on a stale unchanged slot transitions to a stall without an up flap", () => {
+		const tracker = new SoonHealthTracker(120_000);
+		tracker.observeSlot(100, 0);
+		expect(tracker.observeFailure("soon rpc unreachable")?.state).toBe("down");
+		// Successful read, but the slot has not advanced for >stallMs: no
+		// spurious up (which tick() would immediately re-down in pollSoon).
+		expect(tracker.observeSlot(100, 200_000)).toBeNull();
+		expect(tracker.isDown).toBe(true);
+		expect(tracker.tick(200_000)).toBeNull();
+		expect(tracker.observeSlot(100, 210_000)).toBeNull();
+		expect(tracker.observeSlot(101, 220_000)).toEqual({ state: "up", reason: null });
+	});
+
+	test("a failure episode ending on a fresh unchanged slot still emits up", () => {
+		const tracker = new SoonHealthTracker(120_000);
+		tracker.observeSlot(100, 0);
+		tracker.observeFailure("soon rpc unreachable");
+		expect(tracker.observeSlot(100, 10_000)).toEqual({ state: "up", reason: null });
+	});
 });
 
 describe("bridge state", () => {

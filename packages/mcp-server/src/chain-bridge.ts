@@ -125,8 +125,15 @@ export class SoonHealthTracker {
 		}
 		if (this.state === "down") {
 			// A stall episode only ends when the slot actually advances;
-			// a failure episode ends on any successful read.
+			// a failure episode ends on any successful read — unless the
+			// slot is unchanged and already stale, in which case the
+			// failure episode transitions directly to a stall episode
+			// (no spurious up that tick() would immediately re-down).
 			if (this.downKind === "stall" && !advanced) return null;
+			if (!advanced && this.lastAdvanceMs !== null && nowMs - this.lastAdvanceMs > this.stallMs) {
+				this.downKind = "stall";
+				return null;
+			}
 			this.state = "up";
 			this.downKind = null;
 			return { state: "up", reason: null };
