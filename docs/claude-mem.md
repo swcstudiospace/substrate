@@ -24,7 +24,10 @@ No claude-mem code is copied or bundled here; the collector reads the JSON its w
    substrate neither installs nor manages it. `npx claude-mem status` prints the worker's port.
 2. Turn on claude-mem's local API token: set `CLAUDE_MEM_LOCAL_API_TOKEN` in its `settings.json` (off by
    default, which lets anything on loopback read your history) and restart its worker. The collector will not run
-   without `SUBSTRATE_CLAUDE_MEM_TOKEN` set to the same value.
+   without `SUBSTRATE_CLAUDE_MEM_TOKEN` set to the same value. That token travels over plain http to an
+   unauthenticated loopback port, so set `SUBSTRATE_CLAUDE_MEM_LOOPBACK_TOKEN_OK=1` to acknowledge that any local
+   process bound to the worker port while the real worker is down receives it; the collector also probes the
+   worker unauthenticated first and refuses to send the token unless the worker refuses that probe.
 3. Name the projects to forward. A claude-mem project is the folder name it shows; a worktree is
    `project/worktree` and follows its project unless it has its own entry. `-` excludes one.
 

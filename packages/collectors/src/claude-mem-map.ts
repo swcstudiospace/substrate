@@ -73,11 +73,14 @@ export type Mapping = { kind: "write"; surface: Surface; request: MemoryWriteReq
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-const textOf = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+/** Largest single field kept from a worker row; longer text is cut before it can grow memory or a write. */
+export const MAX_FIELD_CHARS = 100_000;
+
+const textOf = (value: unknown): string => (typeof value === "string" ? value.trim().slice(0, MAX_FIELD_CHARS) : "");
 
 /** claude-mem stores `facts`, `concepts` and the file lists as JSON array text. Anything else is no list. */
 function listOf(value: unknown): string[] {
-	if (typeof value !== "string" || value.length === 0) return [];
+	if (typeof value !== "string" || value.length === 0 || value.length > MAX_FIELD_CHARS) return [];
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(value);
@@ -105,7 +108,8 @@ export function parseRow(feed: FeedName, value: unknown): FeedRow | null {
 		at,
 		project,
 		mergedInto: textOf(value["merged_into_project"]) || null,
-		platform: textOf(value["platform_source"]) || "claude",
+		// Case-normalized like `type`; a missing source stays empty (unknown platform), never guessed as claude.
+		platform: textOf(value["platform_source"]).toLowerCase(),
 		type: textOf(value["type"]).toLowerCase() || (feed === "observations" ? "discovery" : "summary"),
 		sessionId: textOf(value[feed === "observations" ? "content_session_id" : "session_id"]) || null,
 		branch: textOf(value["branch"]) || null,
@@ -203,7 +207,8 @@ export function idempotencyKeyFor(row: FeedRow, repo: string): string {
 export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, withheldSessions?: ReadonlySet<string>): Mapping {
 	if (WITHHELD_TYPES.has(row.type.toLowerCase())) return { kind: "skip", reason: "withheld-type" };
 	// A summary of a session that produced a sensitive observation distils that content, so it is withheld too.
-	if (withheldSessions !== undefined && "request" in row.fields && row.sessionId !== null && withheldSessions.has(row.sessionId)) return { kind: "skip", reason: "withheld-type" };
+	// A summary with no session linkage cannot be checked at all, so it is withheld the same way (fail closed).
+	if (withheldSessions !== undefined && "request" in row.fields && (row.sessionId === null || withheldSessions.has(row.sessionId))) return { kind: "skip", reason: "withheld-type" };
 	// Only a mapped origin is written, however claude-mem has since labelled it: an unmapped (not merely excluded)
 	// origin merged into a mapped project must not leak its content at the mapped project's repository.
 	if (repoFor(row.project, projects) === null) return { kind: "skip", reason: "unmapped-project" };
@@ -211,7 +216,8 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, with
 	if (row.mergedInto !== null && projectValueFor(row.mergedInto, projects) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
 	const repo = (row.mergedInto ? repoFor(row.mergedInto, projects) : null) ?? repoFor(row.project, projects);
 	if (repo === null) return { kind: "skip", reason: "unmapped-project" };
-	const surface = Object.hasOwn(PLATFORM_SURFACES, row.platform) ? PLATFORM_SURFACES[row.platform] : undefined;
+	const platform = row.platform.trim().toLowerCase();
+	const surface = Object.hasOwn(PLATFORM_SURFACES, platform) ? PLATFORM_SURFACES[platform] : undefined;
 	if (surface === undefined) return { kind: "skip", reason: "unknown-platform" };
 	const text = renderText(row, surface);
 	if (!text) return { kind: "skip", reason: "empty" };

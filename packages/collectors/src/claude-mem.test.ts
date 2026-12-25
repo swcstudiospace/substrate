@@ -150,7 +150,7 @@ describe("review regressions in mapping", () => {
 });
 
 describe("settings", () => {
-	const env = { SUBSTRATE_CLAUDE_MEM_PROJECTS: "substrate=acme/substrate", SUBSTRATE_CLAUDE_MEM_URL: "http://127.0.0.1:37777/", SUBSTRATE_CLAUDE_MEM_TOKEN: "w-token" };
+	const env = { SUBSTRATE_CLAUDE_MEM_PROJECTS: "substrate=acme/substrate", SUBSTRATE_CLAUDE_MEM_URL: "http://127.0.0.1:37777/", SUBSTRATE_CLAUDE_MEM_TOKEN: "w-token", SUBSTRATE_CLAUDE_MEM_LOOPBACK_TOKEN_OK: "1" };
 
 	test("needs a project map and a loopback worker", () => {
 		expect(settingsFrom(env)).toMatchObject({ workerUrl: "http://127.0.0.1:37777", substrateUrl: "http://127.0.0.1:7410", workerToken: "w-token" });
@@ -423,7 +423,8 @@ describe("a pass", () => {
 		expect((await pass(settings, deps, state)).stored).toBe(1);
 		rows.observations = [observation({ id: 3, created_at_epoch: Date.now() - 60_000, title: "after the poison" })];
 		// `since` is 0 here; the poisoned high was pulled back, so a row near now is still forwarded.
-		expect((await pass(settings, deps, state)).stored).toBeGreaterThanOrEqual(0);
+		expect((await pass(settings, deps, state)).stored).toBeGreaterThanOrEqual(1);
+		expect(posted.map((call) => String(call.body["text"]))).toContainEqual(expect.stringContaining("after the poison"));
 		expect(posted.map((call) => String(call.body["text"]))).not.toContain("spoofed future");
 	});
 
@@ -492,5 +493,98 @@ describe("a pass", () => {
 		rows.observations = [observation({ created_at_epoch: AT + 60_000, title: "after a reinstall" })];
 		expect((await pass(settings, deps, state)).stored).toBe(1);
 		expect(posted).toHaveLength(2);
+	});
+
+	test("round-2 regressions: platform case/missing, null-session summary, unparseable sensitive, no lookup for skipped summaries", async () => {
+		expect(mapRow(row({ platform_source: "Claude" }), projects).kind).toBe("write");
+		expect(mapRow({ ...row(), platform: "Codex" }, projects)).toMatchObject({ kind: "write", surface: "codex" });
+		expect(row({ platform_source: null }).platform).toBe("");
+		expect(mapRow(row({ platform_source: null }), projects)).toEqual({ kind: "skip", reason: "unknown-platform" });
+		{
+			const { deps, posted } = world({ observations: [], summaries: [summary({ session_id: null })] });
+			const report = await pass(settings, deps, fresh());
+			expect(report.skipped).toEqual({ "withheld-type": 1 });
+			expect(posted).toHaveLength(0);
+		}
+		{
+			let lookups = 0;
+			const deps: Deps = {
+				bearer: (s) => `token-${s}`,
+				fetch: async (url) => {
+					const t = new URL(url);
+					if (t.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+					if (t.pathname === "/api/projects") return Response.json({ projects: ["substrate"] });
+					if (t.searchParams.has("contentSessionId")) {
+						lookups += 1;
+						return Response.json({ items: [{ id: "bad", type: "Sensitive", content_session_id: "sess-2" }], hasMore: false, nextCursor: null });
+					}
+					if (t.pathname.endsWith("summaries")) return Response.json({ items: [summary()], hasMore: false, nextCursor: null });
+					return Response.json({ items: [], hasMore: false, nextCursor: null });
+				},
+			};
+			const report = await pass(settings, deps, fresh());
+			expect(report.skipped).toEqual({ "withheld-type": 1 });
+			expect(lookups).toBeGreaterThan(0);
+		}
+		{
+			let lookups = 0;
+			const deps: Deps = {
+				bearer: (s) => `token-${s}`,
+				fetch: async (url) => {
+					const t = new URL(url);
+					if (t.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+					if (t.pathname === "/api/projects") return Response.json({ projects: ["substrate"] });
+					if (t.searchParams.has("contentSessionId")) lookups += 1;
+					if (t.pathname.endsWith("summaries")) return Response.json({ items: [summary({ project: "secret" })], hasMore: false, nextCursor: null });
+					return Response.json({ items: [], hasMore: false, nextCursor: null });
+				},
+			};
+			const report = await pass(settings, deps, fresh());
+			expect(report.skipped).toEqual({ "unmapped-project": 1 });
+			expect(lookups).toBe(0);
+		}
+	});
+
+	test("round-2 regressions: a backlog past one page budget progresses across passes; unverified worker never receives the token; oversized body refused", async () => {
+		{
+			const many = Array.from({ length: 105 }, (_, i) => observation({ id: i + 1, created_at_epoch: AT + i, title: `row-${i}` }));
+			const { deps, posted } = world({ observations: many, summaries: [] }, () => 200, 1);
+			const state = fresh();
+			const first = await pass(settings, deps, state);
+			expect(first.blocked.join(" ")).toContain("budget");
+			expect((await pass(settings, deps, state)).stored).toBe(5);
+			const texts = posted.map((c) => String(c.body["text"]));
+			expect(texts).toHaveLength(105);
+			expect(new Set(texts).size).toBe(105);
+		}
+		{
+			let tokenSeen = false;
+			const deps: Deps = {
+				bearer: (s) => `token-${s}`,
+				fetch: async (url, init) => {
+					const t = new URL(url);
+					if (t.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+					if (new Headers(init.headers).has("x-claude-mem-token")) tokenSeen = true;
+					return Response.json({ projects: ["substrate"] });
+				},
+			};
+			const report = await pass({ ...settings, verifyWorker: true }, deps, fresh());
+			expect(report.stored).toBe(0);
+			expect(report.blocked.join(" ")).toContain("refusing to send");
+			expect(tokenSeen).toBe(false);
+		}
+		{
+			const deps: Deps = {
+				bearer: (s) => `token-${s}`,
+				fetch: async (url) => {
+					const t = new URL(url);
+					if (t.host === "substrate") return Response.json({ reason: "" }, { status: 200 });
+					return new Response("x".repeat(8 * 1024 * 1024 + 1));
+				},
+			};
+			const report = await pass(settings, deps, fresh());
+			expect(report.stored).toBe(0);
+			expect(report.blocked.join(" ")).toContain("byte budget");
+		}
 	});
 });

@@ -696,6 +696,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_CLAUDE_MEM_PROJECTS` | list | none | comma separated project=owner/repo or project=- | the claude-mem collector refuses: no project is forwarded unless named. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
 | `SUBSTRATE_CLAUDE_MEM_URL` | path | none | http loopback URL of the claude-mem worker | the claude-mem collector refuses: there is no inferred default. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
 | `SUBSTRATE_CLAUDE_MEM_TOKEN` | secret-ref | none | the worker local API token | the claude-mem collector refuses: the worker is never called unauthenticated. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
+| `SUBSTRATE_CLAUDE_MEM_LOOPBACK_TOKEN_OK` | enum | none | 1 to acknowledge sending the worker token over plain http to an unauthenticated loopback port | the claude-mem collector refuses: set it to 1 only to accept that any process bound to the worker port receives the token. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
 
 ## Smoke, rehearsal and test harness
 

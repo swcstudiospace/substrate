@@ -28,6 +28,8 @@ const MAX_PAGES = 100;
 const MAX_ROWS_PER_FEED = 10_000;
 const MAX_PAGE_ITEMS = 1_000;
 const MAX_FEED_MS = 60_000;
+/** Largest worker response body read into memory; a bigger page is refused before it is parsed. */
+export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 /**
  * How far behind the newest row already handled a pass still looks. claude-mem can commit a row a little after a
  * newer one, so the newest time alone would skip it. Rows inside the window are remembered by id.
@@ -54,6 +56,8 @@ export interface CollectorState {
 export interface Settings {
 	workerUrl: string;
 	workerToken: string | null;
+	/** Probe the worker unauthenticated first and refuse to send it the token unless it refuses the probe. */
+	verifyWorker?: boolean;
 	substrateUrl: string;
 	projects: ReadonlyMap<string, string>;
 	stateFile: string;
@@ -100,9 +104,15 @@ export function settingsFrom(env: Record<string, string | undefined>): Settings 
 	if (url.protocol !== "http:" || !LOOPBACK_HOSTS.has(url.hostname)) return "SUBSTRATE_CLAUDE_MEM_URL must be an http loopback address";
 	const workerToken = env["SUBSTRATE_CLAUDE_MEM_TOKEN"]?.trim();
 	if (!workerToken) return "SUBSTRATE_CLAUDE_MEM_TOKEN is unset: give the claude-mem worker's local API token; the worker is never called unauthenticated";
+	// Plain http on loopback cannot authenticate the worker to the collector: whoever binds the port receives
+	// the token. Require the operator to acknowledge that residual risk, and probe-verify the worker per pass.
+	if (env["SUBSTRATE_CLAUDE_MEM_LOOPBACK_TOKEN_OK"]?.trim() !== "1") {
+		return "SUBSTRATE_CLAUDE_MEM_LOOPBACK_TOKEN_OK is not 1: the worker token is sent over plain http to an unauthenticated loopback port, so any local process bound there receives it; set it to 1 only to accept that risk";
+	}
 	return {
 		workerUrl: url.origin,
 		workerToken,
+		verifyWorker: true,
 		substrateUrl: (env["SUBSTRATE_URL"]?.trim() || DEFAULT_SUBSTRATE_URL).replace(/\/+$/, ""),
 		projects,
 		stateFile: env["SUBSTRATE_COLLECTOR_STATE"]?.trim() || join(env["SUBSTRATE_STATE_DIR"]?.trim() || DEFAULT_STATE_DIR, STATE_FILE),
@@ -129,7 +139,7 @@ export function loadState(path: string, now: number): CollectorState {
 		const done = Object.entries(value["done"]).filter((entry): entry is [string, number] => typeof entry[1] === "number");
 		// A high-water mark saved far in the future (by an older, unbounded collector) would suppress every
 		// later legitimate row; pull it back to now, where the done ids still prevent reposts.
-		const high = value["high"] > now + MAX_FUTURE_MS ? now : value["high"];
+		const high = value["high"] > now ? now : value["high"];
 		feeds[key] = { high, done: Object.fromEntries(done) };
 	}
 	return { since: raw["since"], feeds };
@@ -152,6 +162,28 @@ export function saveState(path: string, state: CollectorState): void {
 	renameSync(temp, path);
 }
 
+/** Read a response body under a byte budget, so a spoofed worker cannot commit unbounded memory before any cap. */
+async function boundedJson(response: Response): Promise<unknown> {
+	const declared = Number(response.headers.get("content-length") ?? "");
+	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) throw new Error("claude-mem worker response exceeded its byte budget");
+	if (!response.body) throw new Error("claude-mem worker response has no body");
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > MAX_RESPONSE_BYTES) {
+			await reader.cancel().catch(() => undefined);
+			throw new Error("claude-mem worker response exceeded its byte budget");
+		}
+		chunks.push(value);
+	}
+	const text = Buffer.concat(chunks, total).toString("utf8");
+	return JSON.parse(text) as unknown;
+}
+
 async function workerJson(settings: Settings, deps: Deps, path: string): Promise<unknown> {
 	if (!settings.workerToken) throw new Error("claude-mem worker token is not configured");
 	const response = await deps.fetch(`${settings.workerUrl}${path}`, {
@@ -160,7 +192,24 @@ async function workerJson(settings: Settings, deps: Deps, path: string): Promise
 		signal: AbortSignal.timeout(TIMEOUT_MS),
 	});
 	if (!response.ok) throw new Error(`claude-mem worker answered ${response.status} to ${path.split("?")[0]}`);
-	return await response.json();
+	return await boundedJson(response);
+}
+
+/**
+ * The token authenticates this collector to the worker, not the worker to it. Before the token is ever sent,
+ * probe unauthenticated: the real token-enabled worker refuses (401/403), while a stand-in bound to the port
+ * that serves anyone freely is refused here instead of receiving the credential. This cannot prove identity
+ * against a stand-in that mimics the refusal; it removes the harvest-from-an-open-port case.
+ */
+async function verifyWorker(settings: Settings, deps: Deps): Promise<void> {
+	if (!settings.verifyWorker) return;
+	const response = await deps.fetch(`${settings.workerUrl}/api/projects`, {
+		redirect: "error",
+		signal: AbortSignal.timeout(TIMEOUT_MS),
+	});
+	if (response.status !== 401 && response.status !== 403) {
+		throw new Error(`claude-mem worker answered ${response.status} unauthenticated; refusing to send it the worker token`);
+	}
 }
 
 /** The claude-mem projects the operator mapped, as the worker spells them. Nothing else is ever read. */
@@ -170,7 +219,29 @@ async function mappedProjects(settings: Settings, deps: Deps): Promise<string[]>
 	return body["projects"].filter((name): name is string => typeof name === "string" && repoFor(name, settings.projects) !== null).sort();
 }
 
-/** The items of one feed query, a page at a time, newest first. */
+interface FeedPage {
+	items: unknown[];
+	hasMore: boolean;
+	nextCursor: unknown;
+}
+
+/** One validated feed page. The byte budget in `workerJson` bounds the body before this shape check runs. */
+async function fetchPage(settings: Settings, deps: Deps, feed: FeedName, filter: Record<string, string>, cursor: string): Promise<FeedPage> {
+	const query = new URLSearchParams({ ...filter, limit: String(PAGE_SIZE), cursor });
+	const body = await workerJson(settings, deps, `${FEED_PATHS[feed]}?${query}`);
+	if (!isRecord(body) || !Array.isArray(body["items"])) throw new Error(`claude-mem worker's ${feed} feed is not the expected shape`);
+	if (body["items"].length > MAX_PAGE_ITEMS) throw new Error(`claude-mem worker's ${feed} feed exceeded its page, row or time budget`);
+	return { items: body["items"], hasMore: body["hasMore"] === true, nextCursor: body["nextCursor"] };
+}
+
+/** The next cursor, or a throw: hasMore without a usable cursor would silently skip unfetched rows; a repeated one loops. */
+function nextCursor(feed: FeedName, page: FeedPage, seen: ReadonlySet<string>): string {
+	const next = page.nextCursor;
+	if (typeof next !== "string" || next === "" || seen.has(next)) throw new Error(`claude-mem worker's ${feed} feed says hasMore without a usable nextCursor`);
+	return next;
+}
+
+/** The items of one feed query, a page at a time, newest first. Budget overrun throws (fail closed; used for lookups). */
 async function* pages(settings: Settings, deps: Deps, feed: FeedName, filter: Record<string, string>): AsyncGenerator<unknown[]> {
 	let cursor = "";
 	const seenCursors = new Set<string>([cursor]);
@@ -182,47 +253,80 @@ async function* pages(settings: Settings, deps: Deps, feed: FeedName, filter: Re
 			throw new Error(`claude-mem worker's ${feed} feed exceeded its page, row or time budget`);
 		}
 		pageCount += 1;
-		const query = new URLSearchParams({ ...filter, limit: String(PAGE_SIZE), cursor });
-		const body = await workerJson(settings, deps, `${FEED_PATHS[feed]}?${query}`);
-		if (!isRecord(body) || !Array.isArray(body["items"])) throw new Error(`claude-mem worker's ${feed} feed is not the expected shape`);
-		if (body["items"].length > MAX_PAGE_ITEMS) throw new Error(`claude-mem worker's ${feed} feed exceeded its page, row or time budget`);
-		rowCount += body["items"].length;
-		yield body["items"];
-		if (body["hasMore"] !== true) return;
-		const next = body["nextCursor"];
-		// hasMore without a usable cursor would silently skip the older rows still unfetched; a repeated one loops.
-		if (typeof next !== "string" || next === "" || seenCursors.has(next)) throw new Error(`claude-mem worker's ${feed} feed says hasMore without a usable nextCursor`);
-		seenCursors.add(next);
-		cursor = next;
+		const page = await fetchPage(settings, deps, feed, filter, cursor);
+		rowCount += page.items.length;
+		yield page.items;
+		if (!page.hasMore) return;
+		cursor = nextCursor(feed, page, seenCursors);
+		seenCursors.add(cursor);
 	}
 }
 
-/** Rows of one project's feed newer than `floor` and not yet handled, oldest first. */
-async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: string, floor: number, done: Record<string, number>): Promise<FeedRow[]> {
-	const rows: FeedRow[] = [];
-	for await (const items of pages(settings, deps, feed, { project })) {
+/**
+ * Rows of one project's feed newer than `floor` and not yet handled, oldest first. The budget counts only
+ * not-yet-handled rows (pages holding at least one, and the rows collected): already-done pages are scanned
+ * past without spending it, so a backlog larger than one budget is forwarded chunk by chunk across passes
+ * instead of starving on the identical newest-first fetch. `truncated` says more may remain; the caller then
+ * keeps its floor put so the next pass rescans past the done rows to the rest.
+ */
+async function newRows(settings: Settings, deps: Deps, feed: FeedName, project: string, floor: number, done: Record<string, number>): Promise<{ rows: FeedRow[]; truncated: boolean }> {
+	const byKey = new Map<string, FeedRow>();
+	let cursor = "";
+	const seenCursors = new Set<string>([cursor]);
+	let candidatePages = 0;
+	let truncated = false;
+	const started = Date.now();
+	for (;;) {
+		if (Date.now() - started > MAX_FEED_MS) {
+			truncated = true;
+			break;
+		}
+		const page = await fetchPage(settings, deps, feed, { project }, cursor);
 		let reachedFloor = false;
-		for (const item of items) {
+		let pageHasCandidate = false;
+		for (const item of page.items) {
 			const row = parseRow(feed, item);
 			if (row === null) continue;
 			if (row.at < floor) reachedFloor = true;
-			else if (done[String(row.id)] !== row.at) rows.push(row);
+			else if (done[String(row.id)] !== row.at) {
+				pageHasCandidate = true;
+				byKey.set(`${row.id}:${row.at}`, row);
+			}
 		}
-		if (reachedFloor) break;
+		if (pageHasCandidate) candidatePages += 1;
+		if (reachedFloor || !page.hasMore) break;
+		if (byKey.size >= MAX_ROWS_PER_FEED || candidatePages >= MAX_PAGES) {
+			truncated = true;
+			break;
+		}
+		cursor = nextCursor(feed, page, seenCursors);
+		seenCursors.add(cursor);
 	}
-	return rows.sort((a, b) => a.at - b.at || a.id - b.id);
+	return { rows: [...byKey.values()].sort((a, b) => a.at - b.at || a.id - b.id), truncated };
 }
 
 /**
  * Whether claude-mem holds a `sensitive` observation for the session, however long ago this collector handled it:
  * a summary usually arrives passes after the observations it distils.
  */
+/**
+ * Fail closed on the raw item: a `sensitive` row `parseRow` rejects (bad id, epoch or project) still counts
+ * whenever its session matches or is absent, so an unparseable sensitive observation cannot slip a summary past.
+ */
+function rawSensitive(item: unknown, sessionId: string): boolean {
+	if (!isRecord(item) || typeof item["type"] !== "string" || item["type"].trim().toLowerCase() !== "sensitive") return false;
+	const rawSession = typeof item["content_session_id"] === "string" ? item["content_session_id"].trim() : "";
+	return rawSession === "" || rawSession === sessionId;
+}
+
 async function sessionHasSensitive(settings: Settings, deps: Deps, projects: readonly string[], sessionId: string): Promise<boolean> {
-	// A session's sensitive observation may be filed under another mapped project or worktree spelling than the
-	// summary's, so every candidate spelling is asked; any failure throws and holds the summary (fail closed).
-	for (const project of projects) {
-		for await (const items of pages(settings, deps, "observations", { project, contentSessionId: sessionId })) {
+	// Only mapped spellings are asked (plus one session-only query, which reaches a spelling no mapped project
+	// names); row-supplied project names are never used as queries. Any failure throws and holds the summary.
+	const filters: Array<Record<string, string>> = [{ contentSessionId: sessionId }, ...projects.map((project) => ({ project, contentSessionId: sessionId }))];
+	for (const filter of filters) {
+		for await (const items of pages(settings, deps, "observations", filter)) {
 			const sensitive = items.some((item) => {
+				if (rawSensitive(item, sessionId)) return true;
 				const parsed = parseRow("observations", item);
 				return parsed?.type === "sensitive" && (parsed.sessionId === sessionId || parsed.sessionId === null);
 			});
@@ -281,6 +385,7 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 	};
 	let projects: string[];
 	try {
+		await verifyWorker(settings, deps);
 		projects = await mappedProjects(settings, deps);
 	} catch (cause) {
 		fail("projects", cause);
@@ -295,24 +400,31 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 			try {
 				const held = state.feeds[key] ?? { high: 0, done: {} };
 				// A far-future high-water mark (seeded state or a spoofed row) must not suppress later rows.
-				if (held.high > now + MAX_FUTURE_MS) held.high = now;
+				if (held.high > now) held.high = now;
 				// A project first seen now (a new worktree) still starts at `since`: a later floor would drop the
 				// rows it gained between two passes.
 				const floor = Math.max(state.since, held.high - OVERLAP_MS);
-				for (const row of await newRows(settings, deps, feed, project, floor, held.done)) {
-					const withheld = new Set<string>();
-					if (feed === "summaries" && row.sessionId !== null) {
-						const candidates = [...new Set([project, row.project, ...(row.mergedInto !== null ? [row.mergedInto] : []), ...projects])];
-						const sensitive = sensitiveBySession.get(row.sessionId) ?? (await sessionHasSensitive(settings, deps, candidates, row.sessionId));
-						sensitiveBySession.set(row.sessionId, sensitive);
-						if (sensitive) withheld.add(row.sessionId);
-					}
-					// A row the worker returned for this feed must belong to the queried project (same mapped
-					// repository, worktree spellings included); another project's row is never written here.
-					const mapped =
+				const fetched = await newRows(settings, deps, feed, project, floor, held.done);
+				for (const row of fetched.rows) {
+					// Cheap skip checks first: a row that will not be written (wrong repository, unmapped,
+					// unknown platform, empty, instruction-like) never triggers a sensitive-session lookup.
+					const preliminary =
 						repoFor(row.project, settings.projects) !== repoFor(project, settings.projects)
 							? ({ kind: "skip", reason: "unmapped-project" } as const)
-							: mapRow(row, settings.projects, withheld);
+							: mapRow(row, settings.projects);
+					let mapped = preliminary;
+					if (preliminary.kind === "write" && feed === "summaries") {
+						const withheld = new Set<string>();
+						if (row.sessionId === null) {
+							// No session linkage means no sensitive check is possible: withhold (fail closed).
+							withheld.add("");
+						} else {
+							const sensitive = sensitiveBySession.get(row.sessionId) ?? (await sessionHasSensitive(settings, deps, projects, row.sessionId));
+							sensitiveBySession.set(row.sessionId, sensitive);
+							if (sensitive) withheld.add(row.sessionId);
+						}
+						mapped = mapRow(row, settings.projects, withheld);
+					}
 					if (mapped.kind === "skip") {
 						skip(mapped.reason);
 					} else {
@@ -337,9 +449,13 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 					}
 					if (options.dryRun) continue;
 					held.done[String(row.id)] = row.at;
-					held.high = Math.max(held.high, Math.min(row.at, now + MAX_FUTURE_MS));
+					// Clamp to now, never a future row time: same-host skew must not poison the floor. When the
+					// fetch was truncated, keep the high-water put so older unhandled rows stay above the floor
+					// and the next pass scans past these done rows to them.
+					if (!fetched.truncated) held.high = Math.max(held.high, Math.min(row.at, now));
 					state.feeds[key] = held;
 				}
+				if (fetched.truncated) report.blocked.push(`${key}: pagination budget reached; handled rows are done and the rest resumes on the next pass`);
 				for (const [id, at] of Object.entries(held.done)) if (at < held.high - OVERLAP_MS) delete held.done[id];
 			} catch (cause) {
 				// One feed's failure holds only that feed; every later project and feed still gets its pass.

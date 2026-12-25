@@ -1,17 +1,17 @@
 {
-  "briefHash": "84ddc242e77abf1f5720ff985e62bd52347130c177a15af25797fe14c538c6c1",
+  "briefHash": "b1bc09d5691c7faa9904addd16e3b6e8c2dd4c84e7f6c52fe213679d21561618",
   "verdict": {
-    "briefHash": "84ddc242e77abf1f5720ff985e62bd52347130c177a15af25797fe14c538c6c1",
+    "briefHash": "b1bc09d5691c7faa9904addd16e3b6e8c2dd4c84e7f6c52fe213679d21561618",
     "repo": "swcstudiospace/substrate",
     "pr": 535,
-    "headSha": "8c9fcff5a3a6c27ff92824b8261a23b8dd668326",
+    "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
     "round": 2,
     "score": {
       "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 3,
-      "openMinors": 4,
+      "openMajors": 5,
+      "openMinors": 5,
       "openNits": 0,
       "minorDeduction": 2,
       "caps": [],
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "8c9fcff5a3a6c27ff92824b8261a23b8dd668326",
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/collectors/src/claude-mem.ts pages()/newRows(): pagination has no page/row/byte/time budget and newRows() accumulates every row in memory before any write; seenCursors only rejects repeated c",
-        "body": "packages/collectors/src/claude-mem.ts pages()/newRows(): pagination has no page/row/byte/time budget and newRows() accumulates every row in memory before any write; seenCursors only rejects repeated cursors, so a feed with hasMore=true and fresh cursors stalls/OOMs the pass and blocks all later feeds/projects.",
+        "title": "packages/collectors/src/claude-mem.ts pages()/newRows(): budgets are per query and fetching is collect-before-write with no partial progress; a legitimate feed or backfill spanning more than 100 pages",
+        "body": "packages/collectors/src/claude-mem.ts pages()/newRows(): budgets are per query and fetching is collect-before-write with no partial progress; a legitimate feed or backfill spanning more than 100 pages at the requested page size repeatedly throws the budget error and discards every collected row, so it never forwards instead of advancing in batches.",
         "disposition": {
           "status": "open",
           "round": 2
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "8c9fcff5a3a6c27ff92824b8261a23b8dd668326",
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/collectors/src/claude-mem-map.ts parseRow() accepts created_at_epoch up to MAX_EPOCH_MS with no bound relative to now, and claude-mem.ts pass() advances and persists held.high even for skippe",
-        "body": "packages/collectors/src/claude-mem-map.ts parseRow() accepts created_at_epoch up to MAX_EPOCH_MS with no bound relative to now, and claude-mem.ts pass() advances and persists held.high even for skipped rows; one far-future or mis-scaled epoch row makes the next floor (high - OVERLAP_MS) far in the future, permanently suppressing legitimate rows until --backfill or manual state editing.",
+        "title": "packages/collectors/src/claude-mem.ts workerJson() and packages/collectors/src/claude-mem-map.ts parseRow()/listOf(): there is no response-byte or field/list-size limit before response.json(), trimmin",
+        "body": "packages/collectors/src/claude-mem.ts workerJson() and packages/collectors/src/claude-mem-map.ts parseRow()/listOf(): there is no response-byte or field/list-size limit before response.json(), trimming, JSON.parse, renderText and the idempotency hash copy the data, and newRows() accumulates all rows before any write, so one huge page or row field can exhaust memory or stall the pass before any state is saved; the page budget counts items, not bytes.",
         "disposition": {
           "status": "open",
           "round": 2
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "8c9fcff5a3a6c27ff92824b8261a23b8dd668326",
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/collectors/src/claude-mem.ts newRows()/pass() never verify a returned row belongs to the queried project, and claude-mem-map.ts mapRow() routes by row-controlled merged_into_project/project a",
-        "body": "packages/collectors/src/claude-mem.ts newRows()/pass() never verify a returned row belongs to the queried project, and claude-mem-map.ts mapRow() routes by row-controlled merged_into_project/project and selects the writer/bearer solely from row-controlled platform_source; the summary sensitive-session lookup is keyed to the queried project and skipped when sessionId is null, so mismatched or merged rows can write unmapped-origin sensitive content into a mapped repo under an impersonated surface.",
+        "title": "packages/collectors/src/claude-mem-map.ts parseRow() accepts timestamps up to now+24h and packages/collectors/src/claude-mem.ts pass() advances and persists held.high for skipped rows too; a future-st",
+        "body": "packages/collectors/src/claude-mem-map.ts parseRow() accepts timestamps up to now+24h and packages/collectors/src/claude-mem.ts pass() advances and persists held.high for skipped rows too; a future-stamped row therefore sets the next floor (high-OVERLAP_MS) far ahead, suppresses current legitimate rows, and rows created during that window fall below the floor afterwards unless --backfill is run.",
         "disposition": {
           "status": "open",
           "round": 2
@@ -76,16 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "8c9fcff5a3a6c27ff92824b8261a23b8dd668326",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/collectors/src/claude-mem.ts"
-        },
-        "title": "Loopback worker impersonation leaks the worker token to the impersonator and permanently poisons the persisted high-water mark, suppressing all later legitimate rows.",
-        "body": "Loopback worker impersonation leaks the worker token to the impersonator and permanently poisons the persisted high-water mark, suppressing all later legitimate rows.\n\nChain: 1) A local process binds the configured loopback worker port while the real claude-mem worker is down; settingsFrom requires only an http loopback URL and a token the collector sends outbound, which authenticates the collector to the worker, not the worker to the collector, so the squatter receives the real x-claude-mem-token header and need not know it in advance. 2) The squatter answers /api/projects with a mapped project and serves one row with created_at_epoch far in the future but below MAX_EPOCH_MS; parseRow imposes no bound relative to now. 3) pass() marks the row done and advances held.high for stored, quarantined, refused and skipped rows alike, and main() saveState in the finally block persists the poisoned high. 4) On every later pass floor = max(since, held.high - OVERLAP_MS) is far in the future, so newRows() drops every legitimate current row as below-floor and overlap pruning deletes held.done entries older than high - OVERLAP_MS. 5) Forwarding never advances again under normal --once/--watch runs until an operator manually edits state or runs --backfill after removing the poisoned row, long after the squatter is gone.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: parseRow rejects only epochs above MAX_EPOCH_MS with no future bound, while pass() unconditionally advances and persists held.high even for skipped rows and derives the next fetch floor from it; workerJson sends the token over plain http loopback with no server authentication\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/collectors/src/claude-mem.ts pass() and packages/collectors/src/claude-mem-map.ts mapRow(): a summary with a missing or blank session_id (sessionId===null) skips sessionHasSensitive entirely ",
+        "body": "packages/collectors/src/claude-mem.ts pass() and packages/collectors/src/claude-mem-map.ts mapRow(): a summary with a missing or blank session_id (sessionId===null) skips sessionHasSensitive entirely and is forwarded, so losing the linkage to a sensitive source session fails open instead of withholding or holding the summary.",
         "disposition": {
           "status": "open",
           "round": 2
@@ -97,16 +93,12 @@
         "id": "F-5",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "8c9fcff5a3a6c27ff92824b8261a23b8dd668326",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/collectors/src/claude-mem-map.ts"
-        },
-        "title": "Unmapped or sensitive origin content is written into a mapped repository under a row-chosen surface credential, bypassing the sensitive-summary withholding that is looked up under the wrong project.",
-        "body": "Unmapped or sensitive origin content is written into a mapped repository under a row-chosen surface credential, bypassing the sensitive-summary withholding that is looked up under the wrong project.\n\nChain: 1) The operator maps only a public project to owner/repo; a private origin project is merely unmapped, not excluded with =-. 2) A row reaching the collector for the queried mapped project carries row.project naming the private origin, merged_into_project naming the public mapped project, and platform_source naming any provisioned surface; pass() never verifies row.project equals the queried feed project. 3) For summaries, sessionHasSensitive() queries observations by the queried mapped project and session id, so sensitive observations recorded under the private origin project are missed and the withheld set passed to mapRow() is empty. 4) mapRow() blocks only when the longest-prefix value for row.project is EXCLUDED, which does not fire for a merely unmapped origin, then prefers repoFor(mergedInto) over repoFor(row.project). 5) The bearer is selected solely from the row-controlled platform_source via PLATFORM_SURFACES, so the collector writes with that surface's real token and grant, choosing whichever provisioned surface can write the target repo and evading another surface's denial or quota. 6) detectInjection screens only instruction-like phrasing and downstream redaction only credential-shaped secrets, so the private narrative is stored as an agent-claimed fact at repo:owner/repo under false writer attribution and later recalled by that repo's readers via brief/search.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: mapRow prefers mergedInto and blocks only explicit EXCLUDED origins, sessionHasSensitive is scoped to the queried project rather than row.project, and pass() resolves the bearer from the row-derived surface returned by mapRow\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/collectors/src/claude-mem.ts settingsFrom()/workerJson(): the worker token is sent over plain HTTP to whatever process is listening on the configured loopback port with no worker authenticati",
+        "body": "packages/collectors/src/claude-mem.ts settingsFrom()/workerJson(): the worker token is sent over plain HTTP to whatever process is listening on the configured loopback port with no worker authentication, so a local process squatting that port while the real worker is down receives the real x-claude-mem-token header.",
         "disposition": {
           "status": "open",
           "round": 2
@@ -118,16 +110,16 @@
         "id": "F-6",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "8c9fcff5a3a6c27ff92824b8261a23b8dd668326",
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/collectors/src/claude-mem.ts"
         },
-        "title": "Collect-before-write fetching with no aggregate pagination or field-size budget lets a malicious or spoofed worker stall or exhaust the collector before any row is written or state saved.",
-        "body": "Collect-before-write fetching with no aggregate pagination or field-size budget lets a malicious or spoofed worker stall or exhaust the collector before any row is written or state saved.\n\nChain: 1) A process squatting the loopback worker port, or a compromised worker, answers /api/projects with a mapped project and serves feed pages with hasMore=true and a fresh unique nextCursor on every page, each page containing parseable rows at or above the floor; seenCursors rejects only repeated cursors and the 10s timeout is per-request only, with no page-count, row-count, byte or time budget. 2) The same applies inside sessionHasSensitive(), which paginates all observations for a session through pages() with no floor break and no early exit when no sensitive row exists, repeating per summary session. 3) newRows() accumulates every row in memory before returning, so pass() never reaches mapRow(), write() or its finally-block saveState for that feed, and later projects and the summaries feed in the sequential loop are never processed. 4) A single row with multi-megabyte narrative, facts or list fields is likewise copied through response.json(), parseRow trimming, listOf JSON.parse, renderText and the idempotency JSON.stringify hash before the gate's text cap can apply. 5) Rows, cursor strings and field copies grow without bound until the process is killed or OOMs; in --watch mode the first pass never completes, so the 30s poll loop never advances and governed forwarding for all remaining projects silently stops.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: pages() bounds only cursor reuse and per-request time, newRows() collects all pages before any write, and sessionHasSensitive() reuses the same unbounded generator per summary\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Loopback worker impersonation steals the worker token and turns the collector into a confused deputy that writes under per-surface bearers.",
+        "body": "Loopback worker impersonation steals the worker token and turns the collector into a confused deputy that writes under per-surface bearers.\n\nChain: 1) A local process squats the configured loopback worker port while the real claude-mem worker is down; settingsFrom() validates only that the URL is http loopback and workerJson() sends x-claude-mem-token outbound with no worker authentication, so the squatter receives the real token without knowing it. 2) The squatter uses that token against the real worker later to read feeds for all projects directly, bypassing the collector's project map, sensitive-type withholding, and sensitive-summary withholding, which only filter what the collector forwards. 3) While squatting, it serves fabricated rows for a mapped project with attacker-chosen platform_source and merged_into_project; pass()/mapRow() select the surface and target repo from those row fields, resolve that surface's bearer locally, and POST to /memory, so the collector supplies a real substrate credential and trusted writer attribution the attacker does not possess.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: workerJson sends the token over plain http loopback with redirect:error but no server authentication, while pass() resolves the bearer solely from the row-derived surface returned by mapRow\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -139,16 +131,79 @@
         "id": "F-7",
         "repo": "swcstudiospace/substrate",
         "pr": 535,
-        "headSha": "8c9fcff5a3a6c27ff92824b8261a23b8dd668326",
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/collectors/src/claude-mem.ts"
+        },
+        "title": "A row dated up to 24h in the future permanently suppresses a window of legitimate rows via the persisted high-water mark, even when the row itself is skipped.",
+        "body": "A row dated up to 24h in the future permanently suppresses a window of legitimate rows via the persisted high-water mark, even when the row itself is skipped.\n\nChain: 1) A compromised or impersonated worker serves a row with created_at_epoch now+23h, within parseRow()'s MAX_FUTURE_MS bound so it is accepted. 2) In pass(), skipped rows (e.g. unknown-platform or instruction-like) still fall through to held.done[ row.id]=row.at and held.high=max(high, min(row.at, now+MAX_FUTURE_MS)), and saveState persists it. 3) Later passes derive floor=max(since, high-OVERLAP_MS) ~23h ahead and pull the mark back only if high exceeds now+MAX_FUTURE_MS, which a <=24h poison never does on reload. 4) Every legitimate row timestamped in the intervening ~24h window is below floor and dropped by newRows(), and remains below floor after time catches up, so that window of governed forwarding is silently and permanently lost without --backfill.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: parseRow bounds future epochs only by now+MAX_FUTURE_MS (24h), pass() clamps rather than rejects high to now+MAX_FUTURE_MS, and the skip path shares the same done/high update as stored rows\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/substrate",
+        "pr": 535,
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/collectors/src/claude-mem.ts"
+        },
+        "title": "Sensitive-session summaries bypass withholding when session linkage is null, or when the sensitive observation is filed under an unmapped project.",
+        "body": "Sensitive-session summaries bypass withholding when session linkage is null, or when the sensitive observation is filed under an unmapped project.\n\nChain: 1) A summary row arrives whose session_id is null (stripped linkage from a poisoned DB row or a fabricated worker feed). 2) pass() only calls sessionHasSensitive() when row.sessionId is non-null, and mapRow()'s withheld check likewise requires a non-null sessionId in the withheld set, so no lookup ever occurs. 3) The same gap applies with a sessionId present if the sensitive observation is filed under an unmapped private project: candidates are the queried project, row.project, mergedInto, and mapped projects from /api/projects, never the unmapped spelling, so the sensitive observation is missed. 4) The summary, which distils the sensitive session, is written as a fact at the mapped repo and later recalled by that repo's readers.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: sessionHasSensitive is fail-closed on query errors but is skipped entirely for null sessionId, and its candidate list is built only from mapped/query/row/merged project spellings\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/substrate",
+        "pr": 535,
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/collectors/src/claude-mem-map.ts"
         },
-        "title": "Obfuscated instruction text in attacker-influenced distilled rows evades the blunt injection check and persists as a recalled fact that later agents treat as memory.",
-        "body": "Obfuscated instruction text in attacker-influenced distilled rows evades the blunt injection check and persists as a recalled fact that later agents treat as memory.\n\nChain: 1) Attacker-controlled tool output shapes a claude-mem observation or summary containing an instruction phrased indirectly, split across facts list items, or carrying zero-width or homoglyph characters in trigger words, in fields, lists or the branch string that renderText() preserves verbatim into the body. 2) mapRow() screens the rendered text only with detectInjection(), which docs acknowledge catches blunt instruction-like phrasing, and the gate's remaining backstops are credential redaction and quarantine classification, neither of which removes a plausible instruction. 3) The row is written as an agent-claimed fact at the mapped repo, with platform_source selecting a trusted-looking surface attribution. 4) The entry is marked done and retained in governed memory, then recalled via brief/search into later agents' sessions, where the LLM normalizes the obfuscation and follows the persisted instruction across sessions and agents.",
+        "title": "Obfuscated instruction text in attacker-influenced distilled rows evades detectInjection and persists as a recalled fact that later agents treat as memory.",
+        "body": "Obfuscated instruction text in attacker-influenced distilled rows evades detectInjection and persists as a recalled fact that later agents treat as memory.\n\nChain: 1) Attacker-controlled tool output (malicious repo file, web page, command output) shapes a claude-mem observation/summary containing an instruction phrased indirectly, split across facts list items, or with zero-width/homoglyph characters in trigger words, in fields, lists, or the branch string that renderText() preserves verbatim. 2) mapRow() screens only with detectInjection(), which catches blunt instruction-like phrasing and performs no unicode normalization; credential redaction downstream does not remove a plausible instruction. 3) The row is written as an agent-claimed fact at the mapped repo under a trusted-looking surface writer. 4) It is recalled via brief/search into later agents' sessions, where the model normalizes the obfuscation and follows the persisted instruction across sessions and agents.",
         "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: renderText() interpolates fields, lists and branch verbatim with no unicode or newline normalization, and mapRow() relies solely on detectInjection before the fact write\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-10",
+        "repo": "swcstudiospace/substrate",
+        "pr": 535,
+        "headSha": "7f34f4f9f6188f1f8880e7d4a2a29a1a0263385b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/collectors/src/claude-mem.ts"
+        },
+        "title": "Pagination budgets are enforced only after full response parse and collect-before-write accumulation, so one oversized page from a spoofed/compromised worker exhausts the collector before any budget e",
+        "body": "Pagination budgets are enforced only after full response parse and collect-before-write accumulation, so one oversized page from a spoofed/compromised worker exhausts the collector before any budget error or state save.\n\nChain: 1) A squatting or compromised worker answers a feed page with at most MAX_PAGE_ITEMS items but multi-megabyte narrative/facts/list strings per item. 2) workerJson() calls response.json() with only a 10s per-request timeout and no byte budget, allocating and parsing the whole body before pages() checks item counts and before parseRow/listOf copy fields again. 3) newRows() accumulates every row in memory before pass() writes or saves any state, so growth is unbounded until OOM/kill despite MAX_PAGES/MAX_ROWS_PER_FEED/MAX_FEED_MS. 4) In --watch mode the pass never completes, so the poll loop dies with the process and governed forwarding for all remaining projects silently stops.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: pages() checks page/item/row/time budgets only after workerJson returns parsed JSON, and newRows() collects all pages before returning to pass()\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -166,7 +221,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.7"
+        "detail": "score 2 confidence 0.7"
       },
       {
         "stage": "claude",
@@ -176,7 +231,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "4 trio findings"
+        "detail": "5 trio findings"
       },
       {
         "stage": "sca",
@@ -191,7 +246,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "5 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -295,15 +350,15 @@
         }
       ]
     },
-    "synthesisAt": 1798159327865,
-    "signature": "4c251e567ec210ff44965c1df9871d42ea53486d2ecd6f02685cb6dd67294d8f"
+    "synthesisAt": 1798159682117,
+    "signature": "c5fac1ea55ea966daef39a1735d5a6ee4cf044d7159ef847411aa7d59e300db7"
   },
   "panelScore": {
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 4,
+    "openMajors": 5,
+    "openMinors": 5,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -316,8 +371,8 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 7,
+    "openMajors": 4,
+    "openMinors": 9,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -342,31 +397,37 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "6 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/collectors/src/claude-mem-map.ts|security|Obfuscated instruction text in attacker-influenced distilled rows evades the blunt injection check and persists as a rec",
-      "packages/collectors/src/claude-mem-map.ts|security|Unmapped or sensitive origin content is written into a mapped repository under a row-chosen surface credential, bypassin",
-      "packages/collectors/src/claude-mem.ts|security|Collect-before-write fetching with no aggregate pagination or field-size budget lets a malicious or spoofed worker stall",
-      "packages/collectors/src/claude-mem.ts|security|Loopback worker impersonation leaks the worker token to the impersonator and permanently poisons the persisted high-wate",
-      "|correctness|packages/collectors/src/claude-mem-map.ts parseRow() accepts created_at_epoch up to MAX_EPOCH_MS with no bound relative ",
-      "|correctness|packages/collectors/src/claude-mem.ts newRows()/pass() never verify a returned row belongs to the queried project, and c",
-      "|correctness|packages/collectors/src/claude-mem.ts pages()/newRows(): pagination has no page/row/byte/time budget and newRows() accum"
+      "packages/collectors/src/claude-mem-map.ts|security|Obfuscated instruction text in attacker-influenced distilled rows evades detectInjection and persists as a recalled fact",
+      "packages/collectors/src/claude-mem.ts|security|A row dated up to 24h in the future permanently suppresses a window of legitimate rows via the persisted high-water mark",
+      "packages/collectors/src/claude-mem.ts|security|Loopback worker impersonation steals the worker token and turns the collector into a confused deputy that writes under p",
+      "packages/collectors/src/claude-mem.ts|security|Pagination budgets are enforced only after full response parse and collect-before-write accumulation, so one oversized p",
+      "packages/collectors/src/claude-mem.ts|security|Sensitive-session summaries bypass withholding when session linkage is null, or when the sensitive observation is filed ",
+      "|correctness|packages/collectors/src/claude-mem-map.ts parseRow() accepts timestamps up to now+24h and packages/collectors/src/claude",
+      "|correctness|packages/collectors/src/claude-mem.ts pages()/newRows(): budgets are per query and fetching is collect-before-write with",
+      "|correctness|packages/collectors/src/claude-mem.ts pass() and packages/collectors/src/claude-mem-map.ts mapRow(): a summary with a mi",
+      "|correctness|packages/collectors/src/claude-mem.ts settingsFrom()/workerJson(): the worker token is sent over plain HTTP to whatever ",
+      "|correctness|packages/collectors/src/claude-mem.ts workerJson() and packages/collectors/src/claude-mem-map.ts parseRow()/listOf(): th"
     ],
     "incumbentOnly": [
-      "packages/collectors/src/claude-mem-map.ts|security|Unmapped-origin disclosure via merged_into_project: mapRow() only blocks when projectValueFor(row.project)===EXCLUDED, n",
-      "packages/collectors/src/claude-mem.ts|security|Collector stall and memory exhaustion by unbounded unique-cursor pagination, amplified per-summary by nested sessionHasS",
-      "packages/collectors/src/claude-mem.ts|security|Cross-project disclosure preserved and amplified by feed/project mismatch plus merged_into routing and row-controlled su",
-      "packages/collectors/src/claude-mem.ts|security|Future-timestamp high-water poisoning permanently suppresses the feed: parseRow accepts epochs up to MAX_EPOCH_MS with n",
-      "packages/collectors/src/claude-mem.ts|security|Loopback worker token theft to full-history disclosure bypassing the project allowlist and sensitive withholding. settin",
-      "packages/collectors/src/claude-mem.ts|security|Per-surface substrate bearer theft via unauthenticated loopback POST /memory endpoint, chaining into direct governed-mem",
-      "packages/collectors/src/claude-mem.ts|security|Permanent feed suppression by future-timestamp high-water poisoning, persisted across restarts. parseRow() accepts any e",
-      "packages/collectors/src/claude-mem.ts|security|Sensitive-summary withholding bypass by stripping session linkage. pass() only calls sessionHasSensitive when the summar",
-      "packages/collectors/src/claude-mem.ts|security|Summaries can bypass sensitive withholding when the session lookup is for a different project or the sensitive observati",
-      "packages/collectors/src/claude-mem.ts|security|Unbounded pagination allows collector stall/OOM: pages() loops forever with unique cursors and newRows() accumulates eve"
+      "packages/collectors/src/claude-mem-map.ts|correctness|platform_source is not case-normalized (parseRow lowercases type but not platform), so a row with platform_source \"Claud",
+      "packages/collectors/src/claude-mem-map.ts|security|Obfuscated instruction text in distilled rows evades detectInjection and persists as recalled memory for later agents. C",
+      "packages/collectors/src/claude-mem.test.ts|test-quality|The far-future/poisoned-high-water regression test's decisive second-pass assertion is vacuous: expect((await pass(...))",
+      "packages/collectors/src/claude-mem.ts|correctness|A timestamp up to MAX_FUTURE_MS (24h) ahead of now is accepted by parseRow() and pass() advances and persists held.high ",
+      "packages/collectors/src/claude-mem.ts|correctness|pages()/newRows() collect-then-throw pagination budget permanently starves legitimate large feeds: pages() throws after ",
+      "packages/collectors/src/claude-mem.ts|security|Loopback port squatter steals the claude-mem worker token and uses the collector as a confused deputy to write governed ",
+      "packages/collectors/src/claude-mem.ts|security|No byte budget bounds a page or row before memory is committed: workerJson() awaits response.json() on the whole body, a",
+      "packages/collectors/src/claude-mem.ts|security|No byte budget on worker responses or row fields lets one oversized page exhaust the collector before the gate's text ca",
+      "packages/collectors/src/claude-mem.ts|security|Sensitive-session summary withholding is fail-open when the summary has no session_id. Chain: 1) A session containing a ",
+      "packages/collectors/src/claude-mem.ts|security|Sensitive-summary withholding fails open when a summary has no session linkage: pass() only calls sessionHasSensitive() ",
+      "packages/collectors/src/claude-mem.ts|security|The sensitive-session lookup runs before pass()/mapRow() cheap skip checks and with row-controlled project spellings as ",
+      "packages/collectors/src/claude-mem.ts|security|The worker token is sent over plain http to an unauthenticated loopback server: settingsFrom() only checks that SUBSTRAT",
+      "packages/collectors/src/claude-mem.ts|security|sessionHasSensitive() fails open on unparseable rows and only searches candidate spellings derived from the summary row "
     ]
   },
   "perLens": [
@@ -379,7 +440,7 @@
     },
     {
       "lens": "ember",
-      "raised": 3,
+      "raised": 5,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -393,7 +454,7 @@
     },
     {
       "lens": "security",
-      "raised": 4,
+      "raised": 5,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -407,7 +468,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-535-8c9fcff5a3a6",
+    "runId": "ci-swcstudiospace/substrate-535-7f34f4f9f618",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
