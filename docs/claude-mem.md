@@ -44,6 +44,9 @@ No claude-mem code is copied or bundled here; the collector reads the JSON its w
    `--backfill` sends everything claude-mem already holds for the mapped projects. Running it twice writes
    nothing new.
 
+A project that appears later (a new worktree, or a new entry in the map) is forwarded from the same starting
+time as the others.
+
 State is one file, `claude-mem-offsets.json` under `SUBSTRATE_STATE_DIR` (or `SUBSTRATE_COLLECTOR_STATE`).
 If it is damaged the collector stops instead of starting over at now.
 

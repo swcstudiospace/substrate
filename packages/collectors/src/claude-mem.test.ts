@@ -313,38 +313,29 @@ describe("a pass", () => {
 		const report = await pass(settings, deps, state);
 		expect(report.stored).toBe(0);
 		expect(report.blocked.join(" ")).toContain("nextCursor");
-		expect(state.feeds["observations:substrate"]?.high).toBe(0);
+		expect(state.feeds["observations:substrate"]).toBeUndefined();
 	});
 
-	test("a project appearing after the first pass starts from then, not from the starting floor", async () => {
-		const oldAt = Date.now() - 60_000;
-		const newAt = Date.now() + 60_000;
+	test("a project that appears between two passes loses none of the rows it already has", async () => {
 		let listed = ["substrate"];
-		const postedTexts: string[] = [];
+		const posted: string[] = [];
 		const deps: Deps = {
 			bearer: (surface) => `token-${surface}`,
 			fetch: async (url, init) => {
 				const target = new URL(url);
 				if (target.host === "substrate") {
-					postedTexts.push(String((JSON.parse(String(init.body)) as Record<string, unknown>)["text"]));
+					posted.push(String((JSON.parse(String(init.body)) as Record<string, unknown>)["text"]));
 					return Response.json({ reason: "" }, { status: 200 });
 				}
 				if (target.pathname === "/api/projects") return Response.json({ projects: listed });
-				if (target.pathname.endsWith("summaries")) return Response.json({ items: [], hasMore: false, nextCursor: null });
-				const project = target.searchParams.get("project");
-				const items =
-					project === "other"
-						? [observation({ id: 12, project: "other", created_at_epoch: newAt, title: "new other" }), observation({ id: 11, project: "other", created_at_epoch: oldAt, title: "old other" })]
-						: [observation({ created_at_epoch: oldAt })];
+				const items = target.pathname.endsWith("observations") && target.searchParams.get("project") === "substrate/wt" ? [observation({ id: 2, project: "substrate/wt", title: "first in a new worktree" })] : [];
 				return Response.json({ items, hasMore: false, nextCursor: null });
 			},
 		};
-		const state = fresh();
+		const state = fresh(AT - 1);
+		await pass(settings, deps, state);
+		listed = ["substrate", "substrate/wt"];
 		expect((await pass(settings, deps, state)).stored).toBe(1);
-		expect(state.since).toBeGreaterThan(0);
-		listed = ["substrate", "other"];
-		expect((await pass(settings, deps, state)).stored).toBe(1);
-		expect(postedTexts.join("\n")).toContain("new other");
-		expect(postedTexts.join("\n")).not.toContain("old other");
+		expect(posted.join("\n")).toContain("first in a new worktree");
 	});
 });

@@ -38,12 +38,6 @@ export interface FeedState {
 	high: number;
 	/** Ids handled inside the overlap window, with their times. */
 	done: Record<string, number>;
-	/**
-	 * Earliest time this feed forwards from, set when the feed is first seen: the collector's starting floor for
-	 * feeds present then, or the time a later-appearing feed first appears. Absent in state files predating it;
-	 * pass() fills it from `since` for feeds that already existed.
-	 */
-	floor?: number;
 }
 
 export interface CollectorState {
@@ -126,8 +120,7 @@ export function loadState(path: string, now: number): CollectorState {
 	for (const [key, value] of Object.entries(raw["feeds"])) {
 		if (!isRecord(value) || typeof value["high"] !== "number" || !isRecord(value["done"])) throw new Error(`${path} has a malformed feed entry`);
 		const done = Object.entries(value["done"]).filter((entry): entry is [string, number] => typeof entry[1] === "number");
-		const floor = value["floor"];
-		feeds[key] = { high: value["high"], done: Object.fromEntries(done), ...(typeof floor === "number" && Number.isFinite(floor) ? { floor } : {}) };
+		feeds[key] = { high: value["high"], done: Object.fromEntries(done) };
 	}
 	return { since: raw["since"], feeds };
 }
@@ -237,9 +230,6 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 	const fail = (where: string, cause: unknown): void => {
 		report.blocked.push(`${where}: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}`);
 	};
-	// Feeds already in state were present at the collector's starting floor; a feed first seen by a later pass
-	// starts from then (see FeedState.floor), so it does not inherit that floor's full history without --backfill.
-	const hadFeeds = Object.keys(state.feeds).length > 0;
 	let projects: string[];
 	try {
 		projects = await mappedProjects(settings, deps);
@@ -247,20 +237,14 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 		fail("projects", cause);
 		return report;
 	}
-	let sawFeed = false;
 	for (const project of projects) {
 		for (const feed of ["observations", "summaries"] as const) {
-			sawFeed = true;
 			const key = `${feed}:${project}`;
 			try {
-				let held = state.feeds[key];
-				if (held === undefined) {
-					held = { high: 0, done: {}, floor: hadFeeds ? Math.max(state.since, Date.now()) : state.since };
-					if (!options.dryRun) state.feeds[key] = held;
-				} else if (held.floor === undefined) {
-					held.floor = state.since;
-				}
-				const floor = Math.max(held.floor, held.high - OVERLAP_MS);
+				const held = state.feeds[key] ?? { high: 0, done: {} };
+				// A project first seen now (a new worktree) still starts at `since`: a later floor would drop the
+				// rows it gained between two passes.
+				const floor = Math.max(state.since, held.high - OVERLAP_MS);
 				for (const row of await newRows(settings, deps, feed, project, floor, held.done)) {
 					const mapped = mapRow(row, settings.projects);
 					if (mapped.kind === "skip") {
@@ -297,9 +281,6 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 			}
 		}
 	}
-	// A completed backfill (or first) pass consumes the zero floor; feeds present then keep floor 0 in their own
-	// entries, and feeds appearing later start from now instead of reaching back to the beginning.
-	if (!options.dryRun && sawFeed && state.since === 0) state.since = Date.now();
 	return report;
 }
 
