@@ -19,6 +19,13 @@ ExecStart=/usr/local/bin/bun packages/mcp-server/src/spacetime-presence-run.ts
 Restart=always
 RestartSec=5
 
+# Its own env file carries only PRESENCE_NATS_URL, the event publisher's
+# primary source (spacetime-presence-events.ts). The `-` keeps the unit
+# startable without it: the publisher then falls back to reading
+# SUBSTRATE_NATS_URL out of the estate env file via `sudo -n cat`, in-process
+# only, so the shared file's other values never enter this daemon.
+EnvironmentFile=-/etc/substrate/substrate-presence.env
+
 # The file record (store of record for the presence tranche).
 StateDirectory=substrate-presence
 StateDirectoryMode=0700

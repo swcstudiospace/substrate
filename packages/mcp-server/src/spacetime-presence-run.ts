@@ -31,7 +31,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { publishJetStream, resolveEndpoint } from "./spacetime-presence-events.ts";
-import { discoverLiveSessions, parseSessionRows, PresenceMirror, type EventPort, type SpacetimePort } from "./spacetime-presence.ts";
+import { discoverLiveSessions, isSafeSessionId, parseSessionRows, PresenceMirror, type EventPort, type SpacetimePort } from "./spacetime-presence.ts";
 
 const CLI_TIMEOUT_MS = 25_000;
 const MIN_INTERVAL_MS = 1_000;
@@ -75,11 +75,22 @@ export function createCliSpacetimePort(env: Record<string, string | undefined>):
 	const bin = env.PRESENCE_SPACETIME_BIN ?? join(homedir(), ".local/bin/spacetime");
 	const db = env.PRESENCE_SPACETIME_DB ?? "substrate-control-plane";
 	const serverArgs = env.PRESENCE_SPACETIME_SERVER ? ["-s", env.PRESENCE_SPACETIME_SERVER] : [];
+	// Session ids reach the CLI as positional arguments. Ids come from
+	// DB rows and discovery (untrusted): the safe-id shape never starts
+	// with "-" and contains no option-like text, so an id that fails it
+	// is refused here instead of being consumed by the CLI as a flag
+	// (a `--help`-shaped id would exit 0 without invoking the reducer,
+	// and the mirror would record a close that never happened).
+	const requireSafeId = (session_id: string): void => {
+		if (!isSafeSessionId(session_id)) throw new Error(`refusing unsafe session_id for the spacetime CLI: ${JSON.stringify(session_id)}`);
+	};
 	return {
 		async register(session_id, principal, surface) {
+			requireSafeId(session_id);
 			await runCli(bin, ["call", db, "register_session", session_id, principal, surface, "-y", ...serverArgs]);
 		},
 		async close(session_id) {
+			requireSafeId(session_id);
 			await runCli(bin, ["call", db, "close_session", session_id, "-y", ...serverArgs]);
 		},
 		async listSessions() {
