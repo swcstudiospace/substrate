@@ -98,6 +98,10 @@ describe("mapping a row", () => {
 		expect(mapped).toEqual({ kind: "skip", reason: "instruction-like" });
 	});
 
+	test("a row merged into a project that is not mapped is not written at its origin's repository", () => {
+		expect(mapRow(row({ merged_into_project: "somewhere-else" }), projects)).toEqual({ kind: "skip", reason: "unmapped-project" });
+	});
+
 	test("claims no more than agent trust", () => {
 		expect(mapRow(row(), projects)).toMatchObject({ request: { trust: "agent-claimed" } });
 	});

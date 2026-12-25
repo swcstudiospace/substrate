@@ -212,9 +212,9 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, with
 	// Only a mapped origin is written, however claude-mem has since labelled it: an unmapped (not merely excluded)
 	// origin merged into a mapped project must not leak its content at the mapped project's repository.
 	if (repoFor(row.project, projects) === null) return { kind: "skip", reason: "unmapped-project" };
-	// The symmetric case: a merge into an excluded project is excluded, not written at the origin's repo.
-	if (row.mergedInto !== null && projectValueFor(row.mergedInto, projects) === EXCLUDED) return { kind: "skip", reason: "unmapped-project" };
-	const repo = (row.mergedInto ? repoFor(row.mergedInto, projects) : null) ?? repoFor(row.project, projects);
+	// The symmetric case: a row merged into a project that is excluded or not mapped is not written at the origin's repo.
+	if (row.mergedInto !== null && repoFor(row.mergedInto, projects) === null) return { kind: "skip", reason: "unmapped-project" };
+	const repo = repoFor(row.mergedInto ?? row.project, projects);
 	if (repo === null) return { kind: "skip", reason: "unmapped-project" };
 	const platform = row.platform.trim().toLowerCase();
 	const surface = Object.hasOwn(PLATFORM_SURFACES, platform) ? PLATFORM_SURFACES[platform] : undefined;
