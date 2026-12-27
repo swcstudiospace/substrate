@@ -434,6 +434,20 @@ export function graphStepWarehouseRow(row: WarehouseRow, ingestedAt: string): Wa
 	};
 }
 
+/**
+ * W5-F8: the warehouse keys present in `existing` but absent from the
+ * source's current key set. wh_graph_edges / wh_graph_steps are state
+ * tables, not an append-only event log: their sources (the index store's
+ * graph_edges / graph_steps) hold only what current graph registrations
+ * supplied, so a warehouse row whose key vanished from the source is
+ * residue, not history. The GPC-era registrations supply no edge/step
+ * sets, which is how the warehouse came to answer relationship queries
+ * from a 2026-12-13 graph while its sources stood empty.
+ */
+export function staleKeys(current: ReadonlySet<string>, existing: readonly string[]): string[] {
+	return existing.filter((key) => !current.has(key));
+}
+
 /** The phase artifact kinds the phase-state source mirrors. */
 export const PHASE_ARTIFACT_KINDS = ["CONTEXT", "PLAN", "SUMMARY"] as const;
 
@@ -1032,6 +1046,35 @@ async function loadExisting(state: SyncState, table: string): Promise<Set<string
 }
 
 /**
+ * W5-F8 mirror pass for the two graph state tables: delete warehouse rows
+ * whose natural key is absent from the source's current set, so the
+ * warehouse stops answering for a graph the source no longer holds. Runs
+ * only after a complete source read (readAllPages throws on a failed page,
+ * and syncGraph's caller records the failure without reaching this pass).
+ * Fail-open like the rest of the sync: a failed batch is DLQ'd and counted,
+ * never fatal. Returns the number of rows deleted.
+ */
+async function deleteStaleGraphRows(state: SyncState, table: string, keyColumn: string, current: ReadonlySet<string>): Promise<number> {
+	if (!state.config || state.dryRun) return 0;
+	const rows = await queryDatabend(state.config, `SELECT ${keyColumn} FROM ${state.config.database}.${table} LIMIT ${DEDUPE_LIMIT}`);
+	const existing = rows.map((row) => row[keyColumn]).filter((key): key is string => typeof key === "string" && key !== "");
+	const stale = staleKeys(current, existing);
+	let deleted = 0;
+	for (let i = 0; i < stale.length; i += INSERT_BATCH_ROWS) {
+		const batch = stale.slice(i, i + INSERT_BATCH_ROWS);
+		const list = batch.map((key) => `'${escapeSqlString(key)}'`).join(", ");
+		try {
+			await queryDatabend(state.config, `DELETE FROM ${state.config.database}.${table} WHERE ${keyColumn} IN (${list})`);
+			deleted += batch.length;
+		} catch (cause) {
+			state.totals.failed++;
+			writeDlq(state, { source: "graph", table, error: `mirror delete failed: ${errorText(cause)}` });
+		}
+	}
+	return deleted;
+}
+
+/**
  * Insert rows into one warehouse table: dedupe against the loaded hash set
  * (and within the batch), then write in INSERT_BATCH_ROWS chunks. Batch
  * failures are DLQ'd and counted failed; the run continues with the next batch.
@@ -1307,6 +1350,13 @@ async function syncGraph(state: SyncState, options: SyncOptions) {
 	const stepRows: WarehouseRow[] = steps.map((row) => graphStepWarehouseRow(row, ingestedAt));
 	state.totals.seen += stepRows.length;
 	await insertRows(state, "graph", "wh_graph_steps", stepRows);
+	// W5-F8: mirror the two state tables — prune warehouse rows whose keys
+	// the source no longer holds (see staleKeys). Event tables are never
+	// pruned here; they are append-only by design.
+	const prunedEdges = await deleteStaleGraphRows(state, "wh_graph_edges", "edge_id", new Set(edgeRows.map((row) => String(row.edge_id))));
+	const prunedSteps = await deleteStaleGraphRows(state, "wh_graph_steps", "step_id", new Set(stepRows.map((row) => String(row.step_id))));
+	if (prunedEdges > 0) state.details.graph_edges_pruned = String(prunedEdges);
+	if (prunedSteps > 0) state.details.graph_steps_pruned = String(prunedSteps);
 }
 
 async function syncEvents(state: SyncState, options: SyncOptions): Promise<void> {

@@ -28,6 +28,7 @@ import {
 	databendConfigFromEnv,
 	diffSchemaDdl,
 	schemaStatements,
+	staleKeys,
 	escapeSqlString,
 	eventWarehouseRow,
 	graphEdgeWarehouseRow,
@@ -916,5 +917,17 @@ describe("--target cloud (XFD-25)", () => {
 		const env = { SUBSTRATE_DATABEND: "shadow", DATABEND_CLOUD_USER: "sync", SUBSTRATE_DB_CLOUD_SUFFIXES: "cloud.invalid" };
 		expect(databendCloudConfigFromEnv({ ...env, DATABEND_CLOUD_URL: "https://t.cloud.invalid/" })).toMatchObject({ url: "https://t.cloud.invalid", user: "sync", database: "substrate_warehouse" });
 		expect(() => databendCloudConfigFromEnv({ ...env, DATABEND_CLOUD_URL: "http://t.cloud.invalid" })).toThrow("DATABEND_CLOUD_URL");
+	});
+});
+
+describe("W5-F8 staleKeys (graph state-table mirror)", () => {
+	test("keys absent from the current source set are stale; present keys are kept", () => {
+		expect(staleKeys(new Set(["a:1", "b:2"]), ["a:1", "b:2", "c:3"])).toEqual(["c:3"]);
+	});
+	test("an empty source set makes every warehouse key stale", () => {
+		expect(staleKeys(new Set(), ["x", "y"])).toEqual(["x", "y"]);
+	});
+	test("an empty warehouse has nothing stale", () => {
+		expect(staleKeys(new Set(["a"]), [])).toEqual([]);
 	});
 });
