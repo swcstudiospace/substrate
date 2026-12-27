@@ -125,6 +125,24 @@ describe("auditToolCalls", () => {
 		});
 	});
 
+	test("a fail-open record the sink refuses fires the unwritten alarm, and the call still proceeds (FR-24b)", async () => {
+		const observed = observability(null);
+		await observed.start();
+		const fired: { tool: string; surface: string }[] = [];
+		const fake = {
+			audit: {
+				append: async () => ({ written: false }),
+			},
+			instruments: observed.instruments,
+			onAuditUnwritten: (info: { tool: string; surface: string }) => {
+				fired.push(info);
+			},
+		};
+		const { denials } = await auditToolCalls(fake as never, "muse", [{ id: 1, tool: "memory_search", args: {} }]);
+		expect(denials.size).toBe(0);
+		expect(fired).toEqual([{ tool: "memory_search", surface: "muse" }]);
+	});
+
 	test("keeps the argument names and a digest, never the values", async () => {
 		const observed = observability(null);
 		await observed.start();

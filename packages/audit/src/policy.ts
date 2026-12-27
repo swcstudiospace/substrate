@@ -142,6 +142,13 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
  * substrate is not allowed to fail an agent's turn, and an unwritable audit file is
  * not a reason to start. The call still produces a record — it is just not a gate.
  *
+ * Fail-open is not fail-silent (FR-24b): when the sink refuses a fail-open record,
+ * the host raises the audit alarm (`fabric.alert.audit.unwritten` through the fabric
+ * outbox, and a stderr line) at most once per alarm window, with the count of further
+ * unwritten records carried into the next alarm. So every class has a failure
+ * posture: fail-closed calls are refused, fail-open calls are alarmed, and no call
+ * proceeds unaudited without the operator being told.
+ *
  * **Every read tool this substrate serves has to be named here.** An unlisted name is
  * fail-closed by default, which is right for a write and wrong for a read: it meant an
  * unwritable audit file refused `events_query`, `events_verify`, `memory_pending`,

@@ -1,0 +1,73 @@
+import { describe, expect, test } from "bun:test";
+import { createAuditUnwrittenAlarm } from "./audit-alarm.ts";
+import type { OutboxMessage } from "./fabric-outbox.ts";
+
+function harness(enqueue: ((message: OutboxMessage) => Promise<boolean>) | null = async () => true) {
+	const messages: OutboxMessage[] = [];
+	const lines: string[] = [];
+	let clock = 1_000_000;
+	const alarm = createAuditUnwrittenAlarm({
+		enqueue:
+			enqueue === null
+				? null
+				: async (message) => {
+						messages.push(message);
+						return enqueue(message);
+					},
+		now: () => clock,
+		windowMs: 600_000,
+		stderr: (line) => void lines.push(line),
+	});
+	return {
+		alarm,
+		messages,
+		lines,
+		advance: (ms: number) => {
+			clock += ms;
+		},
+	};
+}
+
+describe("createAuditUnwrittenAlarm", () => {
+	test("the first unwritten record in a window alarms on stderr and the outbox", async () => {
+		const h = harness();
+		h.alarm.report({ tool: "memory_search", surface: "muse" });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(h.lines).toHaveLength(1);
+		expect(h.lines[0]).toContain("memory_search");
+		expect(h.messages).toHaveLength(1);
+		expect(h.messages[0]?.subject).toBe("fabric.alert.audit.unwritten");
+		expect((h.messages[0]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(0);
+	});
+
+	test("further records inside the window are counted, not alarmed, and the count rides the next alarm", async () => {
+		const h = harness();
+		h.alarm.report({ tool: "memory_search", surface: "muse" });
+		h.alarm.report({ tool: "events_query", surface: "muse" });
+		h.alarm.report({ tool: "events_query", surface: "omp" });
+		expect(h.messages).toHaveLength(1);
+		h.advance(600_001);
+		h.alarm.report({ tool: "graph_get", surface: "muse" });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(h.messages).toHaveLength(2);
+		expect((h.messages[1]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(2);
+		expect(h.lines[1]).toContain("2 further unwritten");
+	});
+
+	test("without an outbox the stderr alarm still fires", () => {
+		const h = harness(null);
+		h.alarm.report({ tool: "memory_search", surface: "muse" });
+		expect(h.lines).toHaveLength(1);
+		expect(h.messages).toHaveLength(0);
+	});
+
+	test("a failing outbox never throws and does not re-alarm at call rate", async () => {
+		const h = harness(async () => {
+			throw new Error("outbox down");
+		});
+		expect(() => h.alarm.report({ tool: "memory_search", surface: "muse" })).not.toThrow();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		h.alarm.report({ tool: "memory_search", surface: "muse" });
+		expect(h.messages).toHaveLength(1);
+	});
+});

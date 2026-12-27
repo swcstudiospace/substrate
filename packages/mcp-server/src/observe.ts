@@ -22,6 +22,7 @@ import {
 	type ClaimDecision,
 	type AuditTransport,
 } from "@substrate/audit";
+import type { AuditUnwrittenInfo } from "./audit-alarm.ts";
 import {
 	BurnLedger,
 	CapacityRing,
@@ -223,6 +224,13 @@ export interface Observability {
 	readonly audit: AuditLog;
 	readonly slos: SloTarget[];
 	readonly startedAt: number;
+	/**
+	 * FR-24b: the fail-open audit alarm, wired by the host bootstrap after construction (the fabric
+	 * outbox belongs to the service, which is built after the observability). When a fail-open
+	 * record cannot be written, auditToolCalls reports it here; unwired, the instruments counter
+	 * still records the unwritten record. Mutable by design: it is a wiring seam, not state.
+	 */
+	onAuditUnwritten?: ((info: AuditUnwrittenInfo) => void) | undefined;
 	readonly resource: { name: string; version: string; instance: string };
 	readonly exporter: PeriodicExporter | null;
 	/** The observer handed to `Substrate`, so brief/emit/claim are measured. */
@@ -935,7 +943,7 @@ const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
  * because an append-only chain is corrected by appending, never by editing.
  */
 export async function auditToolCalls(
-	observability: Pick<Observability, "audit" | "instruments">,
+	observability: Pick<Observability, "audit" | "instruments" | "onAuditUnwritten">,
 	surface: Surface | null,
 	calls: McpToolCall[],
 	transport: AuditTransport = "mcp",
@@ -971,6 +979,9 @@ export async function auditToolCalls(
 				args: call.args,
 			});
 			observability.instruments.recordAudit({ decision: "allowed", written: appended.written });
+			// FR-24b: a fail-open record the sink refused is alarmed, never silent — the call proceeds,
+			// and the alarm is how the operator learns it proceeded unaudited.
+			if (!appended.written) observability.onAuditUnwritten?.({ tool: call.tool, surface: context.surface });
 			observability.instruments.recordToolCall({ surface: context.surface, tool: label, decision: "allowed" });
 			recorded.push({ surface: context.surface, graph_id: context.graph_id });
 		} catch (cause) {
@@ -1059,7 +1070,7 @@ interface RecordedCall {
  * place its `allowed` record sits.
  */
 async function batchNotDispatched(
-	observability: Pick<Observability, "audit" | "instruments">,
+	observability: Pick<Observability, "audit" | "instruments" | "onAuditUnwritten">,
 	transport: AuditTransport,
 	recorded: RecordedCall[],
 ): Promise<void> {
@@ -1088,6 +1099,7 @@ async function batchNotDispatched(
 			.then((appended) => appended.written)
 			.catch(() => false);
 		observability.instruments.recordAudit({ decision: "denied", written });
+		if (!written) observability.onAuditUnwritten?.({ tool: "batch", surface });
 	}
 }
 

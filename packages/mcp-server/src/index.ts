@@ -40,6 +40,9 @@ import { hindsightInventoryConfigWarnings } from "./hindsight-inventory.ts";
 import { briefRecallConfigWarnings } from "./recall-snapshot.ts";
 import { bufferRunner, createDesktopDriver } from "./desktop/driver.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
+import { createAuditUnwrittenAlarm } from "./audit-alarm.ts";
+import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
+import { SQL } from "bun";
 import { createHttpServer } from "./server.ts";
 import { anyFabricModeOn, fabricViewCache, loadBiscuitModule } from "./fabric-auth.ts";
 import { Substrate } from "./service.ts";
@@ -79,6 +82,20 @@ const substrate = new Substrate(
 	observability.observer,
 	{ auditCalls: (caller, calls, transport) => auditToolCalls(observability, caller.surface, calls, transport) },
 );
+// FR-24b: the fail-open audit alarm. A fail-open record the audit sink refuses is reported here:
+// the alarm raises a fabric alert through the outbox when the dataplane is on, and a stderr line
+// either way, so no audited call proceeds unaudited in silence. The outbox is a second instance
+// over the same store the service uses (the lease announcements build one the same way).
+{
+	const auditOutbox =
+		config.fabricDataplane.fabricOutbox && config.fabricDataplane.nats !== "off" && config.postgresUrl
+			? new FabricOutbox(new PostgresFabricStore(new SQL(config.postgresUrl)))
+			: null;
+	const auditAlarm = createAuditUnwrittenAlarm({
+		enqueue: auditOutbox === null ? null : (message) => auditOutbox.transaction((tx) => auditOutbox.enqueue(tx, message)),
+	});
+	observability.onAuditUnwritten = (info) => auditAlarm.report(info);
+}
 // v1.19 phase 131 (XFD-24): under SUBSTRATE_DRAGONFLY_GATE=enforce the cache must prove it will not evict the counters it holds.
 // A cache that says it does is a configuration error (78, the unit stays down); one that did not answer is retried by the unit (75).
 const counterRefusal = await substrate.counterGateRefusal();

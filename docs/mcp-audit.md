@@ -28,6 +28,21 @@ Both chains use the **same digest construction** — sha256 over canonical JSON 
 shared fixtures. That gives one verifier's reasoning to the other without a runtime
 dependency either way, which would be a cycle: `mcp-server` depends on `audit`.
 
+## Failure postures: refused, or alarmed (FR-24b)
+
+Every tool sits in one of two classes (`packages/audit/src/policy.ts`). **Fail-closed** tools —
+claims, writes of shared state, operator actions — are recorded before they run, and a record the
+chain refuses denies the call. **Fail-open** tools — reads and `events_emit` — are never blocked by
+the audit: they sit inside a prompt's hook budget, and an unwritable audit file is not a reason to
+fail an agent's turn.
+
+Fail-open no longer means silent. When the sink refuses a fail-open record, the host raises the
+**audit alarm**: a `fabric.alert.audit.unwritten` alert through the fabric outbox (when the fabric
+dataplane is on) and a stderr line in the operator journal, at most once per ten-minute window; the
+records refused inside a window are counted and the count rides the next alarm, so the size of an
+unaudited span is itself on the record. The instruments counter (`recordAudit` with
+`written: false`) keeps the per-call truth underneath the alarm's summary.
+
 ## The sink
 
 One JSON object per line, opened `O_APPEND`, **single writer**. `substrate-mcp` is
