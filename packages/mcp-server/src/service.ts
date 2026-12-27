@@ -334,6 +334,7 @@ import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenan
 import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
 // phase-115m:begin
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
+import { ConsumerLagSweep, createConsumerLagMonitor, jetStreamConsumerReader, type ConsumerSnapshot } from "./jetstream-lag.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
 import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
@@ -10193,6 +10194,7 @@ export class Substrate {
 	private ledgerDivergence: LedgerDivergence | null = null;
 	private divergenceSweep: DivergenceSweep | null = null;
 	private divergenceTimescale: TimescaleLedger | null = null;
+	private consumerLagSweep: ConsumerLagSweep | null = null;
 
 	/** v1.17 MF19: compares one anchored hour's Greptime, Timescale and devnet heads. Off unless SUBSTRATE_LEDGER_DIVERGENCE is on: then nothing is read or built. */
 	async checkLedgerDivergence(periodStartMs: number): Promise<DivergenceOutcome> {
@@ -10257,6 +10259,48 @@ export class Substrate {
 		await timescale?.close();
 	}
 	// phase-115m:end
+
+	/**
+	 * FR-15b: the consumer lag monitor. Off unless SUBSTRATE_CONSUMER_LAG_ALERT is on: then nothing is read or built. `outbox`
+	 * defaults to the service's outbox; an explicit null means unwired, and lagging consumers are then counted but not alerted.
+	 * `readConsumers` defaults to the JetStream reader over the configured NATS URL; with SUBSTRATE_NATS off it dials nothing.
+	 * Throws when a sweep is already running: stop it first, so a second call's options are never silently dropped.
+	 */
+	startConsumerLagSweep(
+		options: {
+			timers?: TimerApi | undefined;
+			nowMs?: (() => number) | undefined;
+			outbox?: FabricOutbox | null | undefined;
+			readConsumers?: (() => Promise<ConsumerSnapshot[]>) | undefined;
+		} = {},
+	): boolean {
+		if (!this.config.fabricDataplane.consumerLagAlert) return false;
+		if (this.consumerLagSweep !== null) throw new Error("consumer lag sweep already started: stop it before starting another");
+		const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
+		const monitor = createConsumerLagMonitor({
+			enabled: true,
+			readConsumers: options.readConsumers ?? jetStreamConsumerReader(this.config.fabricDataplane.nats === "off" ? null : this.config.fabricDataplane.natsUrl),
+			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
+			threshold: this.config.fabricDataplane.consumerLagThreshold,
+			cooldownMs: this.config.fabricDataplane.consumerLagCooldownMs,
+			nowMs: options.nowMs,
+		});
+		this.consumerLagSweep = new ConsumerLagSweep({ check: () => monitor.check(), timers: options.timers });
+		return this.consumerLagSweep.start();
+	}
+
+	/** One consumer lag pass, as the registered interval runs it. Never rejects; a no-op when no sweep was started. */
+	async runConsumerLagSweep(): Promise<void> {
+		if (this.consumerLagSweep === null) return;
+		await this.consumerLagSweep.tick();
+	}
+
+	/** Stops the consumer lag sweep and resolves once a pass in flight has finished. Shutdown awaits it. */
+	async stopConsumerLagSweep(): Promise<void> {
+		const sweep = this.consumerLagSweep;
+		this.consumerLagSweep = null;
+		await sweep?.stop();
+	}
 
 	/** The per-chain breakers of two-chain verification: they outlive the per-call ports. */
 	private anchorBreakers: { solana: PlaneBreaker; evm: PlaneBreaker; witness: PlaneBreaker } | null = null;

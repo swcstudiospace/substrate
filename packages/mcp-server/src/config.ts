@@ -32,6 +32,7 @@ import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
 import { loadInventoryConfig, type InventoryConfig } from "./hindsight-inventory.ts";
 import { normalizeTtlSeconds } from "./lease.ts";
 import { parseNatsMode, type NatsMode } from "./planes/nats.ts";
+import { CONSUMER_LAG_COOLDOWN_MS, CONSUMER_LAG_THRESHOLD } from "./jetstream-lag.ts";
 import { LEGACY_ENV_KEYS } from "./legacy-env.ts";
 import { LINEAR_API_URL } from "./linear.ts";
 import { parseContradictionMode, type ContradictionMode } from "./memory-contradiction.ts";
@@ -2692,6 +2693,12 @@ export interface FabricDataplaneSettings {
 	r2BudgetAlert: boolean;
 	/** `SUBSTRATE_LEDGER_DIVERGENCE=on`: the anchor divergence detector compares an hour's heads and alerts on a mismatch. */
 	ledgerDivergence: boolean;
+	/** `SUBSTRATE_CONSUMER_LAG_ALERT=on`: the consumer lag monitor (FR-15b) reads every stream's consumers and alerts on a lagging one. */
+	consumerLagAlert: boolean;
+	/** `SUBSTRATE_CONSUMER_LAG_THRESHOLD`: the backlog at or above which a consumer counts as lagging. */
+	consumerLagThreshold: number;
+	/** `SUBSTRATE_CONSUMER_LAG_COOLDOWN_S`, in milliseconds: one lag alert per consumer per cooldown. */
+	consumerLagCooldownMs: number;
 }
 
 const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -2828,6 +2835,9 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		r2: loadR2SettingsForBoot(env),
 		r2BudgetAlert: (env.SUBSTRATE_R2_BUDGET_ALERT?.trim().toLowerCase() ?? "") === "on",
 		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
+		consumerLagAlert: (env.SUBSTRATE_CONSUMER_LAG_ALERT?.trim().toLowerCase() ?? "") === "on",
+		consumerLagThreshold: boundedInt(env.SUBSTRATE_CONSUMER_LAG_THRESHOLD, CONSUMER_LAG_THRESHOLD, 1, 10_000_000),
+		consumerLagCooldownMs: boundedInt(env.SUBSTRATE_CONSUMER_LAG_COOLDOWN_S, CONSUMER_LAG_COOLDOWN_MS / 1000, 60, 604_800) * 1000,
 	};
 }
 
