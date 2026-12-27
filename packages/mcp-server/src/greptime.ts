@@ -643,6 +643,30 @@ export interface AndaSleepRunRow {
 	commitments_due: number | null;
 }
 
+/**
+ * One row of `anda_write_journal` (FR-31b): one settled Nexus write attempt, attributed. Written by the
+ * Anda client hook after the write settles, so every accretion through the substrate host carries its
+ * writer, surface and time. Counts and identifiers only, never memory text.
+ */
+export interface AndaWriteJournalRow {
+	at: string;
+	/** Who wrote: the observe input's actor where the write carries one; the host's own name otherwise. */
+	writer: string;
+	/** The surface the space names (`sub-<surface>`), or the space itself when it names none. */
+	surface: string;
+	/** The caller's session where the write path knows one; empty when it does not. */
+	session: string;
+	/** The port method: `observe`, `revise`, `forget`, `maintain` or `executeKip`. */
+	method: string;
+	space: string;
+	/** `write` for a mutating call (an executeKip with a write verb included); `unclassified` for an executeKip whose verb is neither a known read nor a known write. */
+	kind: "write" | "unclassified";
+	/** `ok`, or the nexus's closed refusal reason. */
+	outcome: string;
+	/** The nexus receipt id where the write issued one; null otherwise. */
+	receipt: string | null;
+}
+
 /** One row of `graph_chain_leaves`: an event's place in its (graph, session) chain for one hour (D73-02). */
 export interface GraphChainLeafRow {
 	period_start: string;
@@ -1249,6 +1273,14 @@ export class GreptimeClient {
 			);
 		} catch (cause) {
 			warnings.push(`anda_sleep_runs not created in append_mode: ${String(cause)}`);
+		}
+
+		try {
+			await this.sql(
+				`CREATE TABLE IF NOT EXISTS "anda_write_journal" ("ts" TIMESTAMP TIME INDEX, "writer" STRING, "surface" STRING, "session" STRING, "method" STRING, "space" STRING, "kind" STRING, "outcome" STRING, "receipt" STRING) WITH ('append_mode' = 'true')`,
+			);
+		} catch (cause) {
+			warnings.push(`anda_write_journal not created in append_mode: ${String(cause)}`);
 		}
 
 		await this.sql(`
@@ -2344,6 +2376,14 @@ export class GreptimeClient {
 			`INSERT INTO "anda_sleep_runs" ("ts", "run_id", "scope", "phase", "reason", "formed_since_last", "corrections", "archived", "commitments_due") VALUES (` +
 				`${this.q(row.at)}, ${this.q(row.run_id)}, ${this.q(row.scope)}, ${this.q(row.phase)}, ${this.q(row.reason)}, ${this.q(row.formed_since_last)}, ` +
 				`${this.q(row.corrections)}, ${this.q(row.archived)}, ${this.q(row.commitments_due)})`,
+		);
+	}
+
+	/** Record one settled Nexus write attempt (FR-31b's `anda_write_journal` sink). Append-only. */
+	async insertAndaWriteJournal(row: AndaWriteJournalRow): Promise<void> {
+		await this.sql(
+			`INSERT INTO "anda_write_journal" ("ts", "writer", "surface", "session", "method", "space", "kind", "outcome", "receipt") VALUES (` +
+				`${this.q(row.at)}, ${this.q(row.writer)}, ${this.q(row.surface)}, ${this.q(row.session)}, ${this.q(row.method)}, ${this.q(row.space)}, ${this.q(row.kind)}, ${this.q(row.outcome)}, ${this.q(row.receipt)})`,
 		);
 	}
 

@@ -7,7 +7,8 @@
 import { describe, expect, test } from "bun:test";
 import type { PlaneFetch } from "@substrate/observability";
 import { AndaFake } from "../anda-fake.ts";
-import { createAndaClient } from "./anda.ts";
+import { createAndaClient, kipNamesWriteVerb, kipVerb, type AndaWriteEvent } from "./anda.ts";
+import { eventKind } from "../anda-write-journal.ts";
 
 const KEY = "anda-bearer-key-1";
 const SPACE = "sub-test";
@@ -465,5 +466,77 @@ describe("exact read (MF16)", () => {
 			Response.json({ kip: "2.0", status: "succeeded", results: [{ status: "succeeded", result: [{ id: "E-2", payload: { inline: "other" } }] }] });
 		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, exactRead: true }, { fetch });
 		expect(await anda.exactRead(SPACE, "E-1")).toEqual({ ok: false, reason: "bad-response" });
+	});
+});
+
+describe("write attribution hook (FR-31b)", () => {
+	test("executeKip reports every command but a known read; reads reach the nexus without an event", async () => {
+		const fake = new AndaFake();
+		fake.provision(SPACE);
+		const events: AndaWriteEvent[] = [];
+		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, onWrite: (event) => void events.push(event) }, { fetch: fake.fetch });
+		await anda.executeKip(SPACE, "DESCRIBE PRIMER");
+		await anda.executeKip(SPACE, "  find(?c) WHERE { ?c {type: \"Event\"} }");
+		await anda.executeKip(SPACE, "// a note\n/* and a block */ FIND(?c) WHERE { ?c {type: \"Event\"} }");
+		expect(events).toEqual([]);
+		await anda.executeKip(SPACE, "UPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		await anda.executeKip(SPACE, "// a note\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		await anda.executeKip(SPACE, "-- unknown prefix\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		await anda.executeKip(SPACE, "FIND(?c) WHERE { ?c {type: \"Event\"} }\nDELETE CONCEPT ?c DETACH WHERE { ?c {type: \"Event\"} }");
+		expect(events.map((event) => [event.method, event.verb, eventKind(event)])).toEqual([
+			["executeKip", "UPSERT", "write"],
+			["executeKip", "UPSERT", "write"],
+			["executeKip", null, "write"],
+			["executeKip", "FIND", "write"],
+		]);
+		expect(fake.requests).toHaveLength(7);
+	});
+
+	test("kipVerb skips leading whitespace and comments, and reads no verb past a prefix it does not know", () => {
+		expect(kipVerb("UPSERT{ }")).toBe("UPSERT");
+		expect(kipVerb("  /* c */\n// d\n delete(?x)")).toBe("DELETE");
+		expect(kipVerb("/* unterminated UPSERT")).toBeNull();
+		expect(kipVerb("// only a comment")).toBeNull();
+		expect(kipVerb("# UPSERT")).toBeNull();
+	});
+
+	test("kipNamesWriteVerb counts bare write verbs only, not ones inside strings, comments or identifiers", () => {
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "drop"} }')).toBe(false);
+		expect(kipNamesWriteVerb("FIND(?c) WHERE { ?c {name: 'it\\'s a delete'} }")).toBe(false);
+		expect(kipNamesWriteVerb("FIND(?drop) WHERE { ?drop.attributes.update {type: \"Event\"} }")).toBe(false);
+		expect(kipNamesWriteVerb("// DELETE later\nFIND(?c) /* UPSERT */ WHERE { ?c {drop_count: 1} }")).toBe(false);
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "x"} }\ndelete CONCEPT ?c DETACH')).toBe(true);
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "unterminated} } DROP')).toBe(true);
+	});
+
+	test("the declared language reads only the command's first word, as before the hook, with or without it", async () => {
+		const commands = [
+			"// a note\nDESCRIBE PRIMER",
+			"/* a block */ find(?c) WHERE { ?c {type: \"Event\"} }",
+			"// a note\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }",
+			"-- unknown prefix\nFIND(?c) WHERE { ?c {type: \"Event\"} }",
+		];
+		for (const onWrite of [undefined, () => {}]) {
+			const fake = new AndaFake();
+			fake.provision(SPACE);
+			const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, ...(onWrite === undefined ? {} : { onWrite }) }, { fetch: fake.fetch });
+			for (const command of commands) await anda.executeKip(SPACE, command);
+			const languages = fake.requests.map((request) => /"language":"([A-Z]+)"/.exec(JSON.stringify(request.body))?.[1]);
+			expect(languages).toEqual(["KML", "KML", "KML", "KML"]);
+		}
+	});
+
+	test("a forget dry run reaches the nexus without an event; a real forget reports one", async () => {
+		const fake = new AndaFake();
+		fake.provision(SPACE);
+		const id = fake.seed(SPACE, "forget me not");
+		const events: AndaWriteEvent[] = [];
+		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, onWrite: (event) => void events.push(event) }, { fetch: fake.fetch });
+		const before = fake.requests.length;
+		expect(await anda.forget({ space: SPACE, assertionId: id, dryRun: true })).toEqual({ ok: true, value: { forgotten: true, dryRun: true } });
+		expect(fake.requests.length).toBeGreaterThan(before);
+		expect(events).toEqual([]);
+		await anda.forget({ space: SPACE, assertionId: id, dryRun: false });
+		expect(events.map((event) => [event.method, event.outcome])).toEqual([["forget", "ok"]]);
 	});
 });

@@ -1406,6 +1406,8 @@ subgraphLibrary: boolean;
 	briefSessions: boolean;
 	/** `SUBSTRATE_ANDA_SLEEP` (MF12): on lets the host register the Anda sleep job; off (the default) registers none. */
 	andaSleep: boolean;
+	/** `SUBSTRATE_ANDA_WRITE_JOURNAL` (FR-31b): on attributes every settled Nexus write to the Greptime `anda_write_journal`; off (the default) reports none. */
+	andaWriteJournal: boolean;
 	/** `SUBSTRATE_ANDA_BRIEF` (MF13): on lets the brief composer render the Anda cognitive section; off (the default) leaves the brief byte-identical. */
 	andaBrief: boolean;
 	/** `SUBSTRATE_SESSION_SNAPSHOT` (phase 103, F4): on serves the read-only `session_snapshot` digest. Off by default: the tool refuses with `session-snapshot.disabled` and reads nothing. */
@@ -2403,6 +2405,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		steeringWaitMaxMs: boundedInt(env.SUBSTRATE_STEERING_WAIT_MAX_MS, 30_000, 1_000, 120_000),
 		briefSessions: toggleOn(env.SUBSTRATE_BRIEF_SESSIONS),
 		andaSleep: toggleOn(env.SUBSTRATE_ANDA_SLEEP),
+		andaWriteJournal: toggleOn(env.SUBSTRATE_ANDA_WRITE_JOURNAL),
 		andaBrief: toggleOn(env.SUBSTRATE_ANDA_BRIEF),
 		sessionSnapshot: toggleOn(env.SUBSTRATE_SESSION_SNAPSHOT),
 		// Phase 58 (live steering): the acknowledgement deadline and the expiry sweep interval. Environment only; a bad value is a typed result.
