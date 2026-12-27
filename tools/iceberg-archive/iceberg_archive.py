@@ -96,6 +96,11 @@ DEFAULTS = {
     # https:// (plain http:// is accepted only for a loopback host), so the
     # client secret never crosses the network in cleartext.
     "ICEBERG_OAUTH_CREDENTIAL": "",
+    # The Polaris scope the OAuth2 token is requested for, as
+    # "PRINCIPAL_ROLE:<role>": name the one principal role the archive job
+    # needs. Required with ICEBERG_OAUTH_CREDENTIAL; PRINCIPAL_ROLE:ALL is
+    # refused so a leaked credential cannot reach every role.
+    "ICEBERG_OAUTH_SCOPE": "",
 }
 
 
@@ -122,13 +127,24 @@ def parse_settings(env: dict) -> tuple[dict | None, str | None]:
         uri = urlparse(settings["ICEBERG_REST_URI"])
         if uri.scheme != "https" and not (uri.scheme == "http" and uri.hostname in LOOPBACK_HOSTS):
             return None, "insecure env var: ICEBERG_REST_URI must be https:// when ICEBERG_OAUTH_CREDENTIAL is set"
+        scope = settings["ICEBERG_OAUTH_SCOPE"].strip()
+        role = scope.partition("PRINCIPAL_ROLE:")[2] if scope.startswith("PRINCIPAL_ROLE:") else ""
+        if not role or role == "ALL" or " " in role:
+            return None, "invalid env var: ICEBERG_OAUTH_SCOPE (expected PRINCIPAL_ROLE:<role>, not ALL, when ICEBERG_OAUTH_CREDENTIAL is set)"
+        settings["ICEBERG_OAUTH_SCOPE"] = scope
     return settings, None
 
 
 def scrub_secrets(text: str, settings: dict) -> str:
-    """Replace every secret setting value (and the OAuth client secret) in text."""
+    """Replace every secret setting value (and the OAuth client secret) in text.
+
+    main() applies this to everything it prints, so results, catalog and
+    broker messages and exception text all leave the job redacted.
+    """
     values = [settings.get(key, "") for key in SECRET_ENV]
     values.append(settings.get("ICEBERG_OAUTH_CREDENTIAL", "").partition(":")[2])
+    # Each value also in its JSON-escaped form, since main() scrubs JSON text.
+    values += [json.dumps(v)[1:-1] for v in values if v]
     for value in sorted({v for v in values if v}, key=len, reverse=True):
         text = text.replace(value, "[REDACTED]")
     return text
@@ -313,7 +329,7 @@ def catalog_props(settings: dict) -> dict:
     credential = settings.get("ICEBERG_OAUTH_CREDENTIAL", "")
     if credential:
         props["credential"] = credential
-        props["scope"] = "PRINCIPAL_ROLE:ALL"
+        props["scope"] = settings["ICEBERG_OAUTH_SCOPE"]
         props["header.X-Iceberg-Access-Delegation"] = "none"
     return props
 
@@ -662,10 +678,8 @@ def main(argv: list[str]) -> int:
     try:
         result = {"run": run, "verify": verify, "health": health, "remediate": remediate}[args.mode](settings)
     except Exception as exc:  # leaf job: structured failure, nothing upstream changes
-        error = scrub_secrets(f"{type(exc).__name__}: {exc}", settings)
-        print(json.dumps({"ok": False, "mode": args.mode, "error": error}))
-        return 1
-    print(json.dumps(result))
+        result = {"ok": False, "mode": args.mode, "error": f"{type(exc).__name__}: {exc}"}
+    print(scrub_secrets(json.dumps(result), settings))
     return 0 if result.get("ok") else 1
 
 

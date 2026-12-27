@@ -227,11 +227,12 @@ def test_catalog_props_oauth_when_credential_set():
         ICEBERG_REST_URI="http://127.0.0.1:18181/api/catalog",
         ICEBERG_WAREHOUSE="substrate-archive",
         ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret",
+        ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive_writer",
     )
     settings, _ = ia.parse_settings(env)
     props = ia.catalog_props(settings)
     assert props["credential"] == "client-id:client-secret"
-    assert props["scope"] == "PRINCIPAL_ROLE:ALL"
+    assert props["scope"] == "PRINCIPAL_ROLE:archive_writer"
     assert props["header.X-Iceberg-Access-Delegation"] == "none"
     assert props["warehouse"] == "substrate-archive"
 
@@ -244,6 +245,15 @@ def test_catalog_props_whitespace_credential_stays_unauthenticated():
     assert "scope" not in props
 
 
+def test_parse_settings_requires_narrow_oauth_scope():
+    env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret")
+    for scope in ("", "PRINCIPAL_ROLE:ALL", "PRINCIPAL_ROLE:", "archive_writer"):
+        settings, error = ia.parse_settings(dict(env, ICEBERG_OAUTH_SCOPE=scope))
+        assert settings is None
+        assert "ICEBERG_OAUTH_SCOPE" in error
+        assert "client-secret" not in error
+
+
 def test_parse_settings_rejects_malformed_credential_without_echoing_it():
     for bad in ("bare-secret-value", ":bare-secret-value", "client-id:"):
         settings, error = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL=bad))
@@ -253,7 +263,7 @@ def test_parse_settings_rejects_malformed_credential_without_echoing_it():
 
 
 def test_parse_settings_rejects_credential_over_remote_plain_http():
-    env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret")
+    env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret", ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive_writer")
     for uri in ("http://polaris.example:8181/api/catalog", "ftp://127.0.0.1/api/catalog"):
         settings, error = ia.parse_settings(dict(env, ICEBERG_REST_URI=uri))
         assert settings is None
@@ -266,7 +276,19 @@ def test_parse_settings_rejects_credential_over_remote_plain_http():
 
 
 def test_scrub_secrets_removes_oauth_client_secret_from_errors():
-    settings, _ = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:s3cr3t-value"))
+    settings, _ = ia.parse_settings(
+        dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:s3cr3t-value", ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive_writer")
+    )
     text = ia.scrub_secrets("OAuthError: bad credential client-id:s3cr3t-value", settings)
     assert "s3cr3t-value" not in text
     assert "[REDACTED]" in text
+
+
+def test_main_scrubs_secrets_from_successful_results(monkeypatch, capsys):
+    env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:s3cr3t-value", ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive_writer")
+    monkeypatch.setattr(os, "environ", env)
+    monkeypatch.setattr(ia, "verify", lambda settings: {"ok": True, "detail": "catalog said client-id:s3cr3t-value"})
+    assert ia.main(["verify"]) == 0
+    out = capsys.readouterr().out
+    assert "s3cr3t-value" not in out
+    assert "[REDACTED]" in out
