@@ -18558,8 +18558,7 @@ export class Substrate {
 	 * `/healthz` and the fabric's calls inside one window share one probe.
 	 */
 	private teiProbe(windowMs: number): Promise<boolean | null> {
-		// `configured` covers the tailnet member too, so a tailnet-only TEI is probed rather than read as unknown.
-		if (!this.teiClient.configured) return Promise.resolve(null);
+		if (this.config.tei === null) return Promise.resolve(null);
 		const now = Date.now();
 		const share = this.teiProbeShare;
 		if (share !== null && now - share.at >= 0 && now - share.at < windowMs) return share.probe;
