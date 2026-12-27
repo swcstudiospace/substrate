@@ -30,10 +30,20 @@ const noArgs = ProductType.makeDeserializer(bootstrapDef.params, spacetimedb.mod
 // The test host stubs every host syscall, env_get included, and exposes no hook to install an environment. Only
 // env_get is replaced, by the value store a publish installs: bootstrap_owner then reads BOOTSTRAP_OWNER through the
 // SDK's own ctx.env, as on a published database. An unset value reads as null, as the host returns it.
-// The specifier names the syscall version this SDK imports; if an SDK upgrade moves env_get to another version the
-// mock no longer applies, which the probe below turns into a failure instead of tests run against the stub.
-const installed = vi.hoisted(() => new Map<string, string>());
-vi.mock('spacetime:sys@2.2', async (importOriginal) => ({
+// The specifier is read from the installed SDK's test host, the module whose ctx.env the harness hands reducers, so an
+// SDK upgrade that moves env_get to another syscall version moves the mock with it; the probe below still checks it.
+// vi.hoisted runs before this file's static imports are bound, so it loads node:fs and node:module dynamically.
+const { installed, envGetSpecifier } = await vi.hoisted(async () => {
+  const { readFileSync } = await import('node:fs');
+  const { createRequire } = await import('node:module');
+  const sdk = readFileSync(createRequire(import.meta.url).resolve('spacetimedb/server/test-utils'), 'utf8');
+  const specifiers = new Set(
+    Array.from(sdk.matchAll(/import\s*\{[^}]*\benv_get\b[^}]*\}\s*from\s*['"](spacetime:sys@[^'"]+)['"]/g), (m) => m[1]),
+  );
+  if (specifiers.size !== 1) throw new Error(`expected one env_get import in the SDK test host, found ${[...specifiers]}`);
+  return { installed: new Map<string, string>(), envGetSpecifier: [...specifiers][0] };
+});
+vi.mock(envGetSpecifier, async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   env_get: (key: string) => installed.get(key) ?? null,
 }));

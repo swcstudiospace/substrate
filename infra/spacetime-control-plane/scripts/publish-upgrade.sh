@@ -116,7 +116,12 @@ if [ "$live_columns" = "$pre_ref ref" ]; then
   echo "$live already has the ref column; publish skipped, owner verified" >&2
   exit 0
 fi
-if ! diff <(canon "$live") <(canon "$scratch") >/dev/null; then
+# Each describe is checked on its own: two failed describes would both canonicalise to nothing and compare equal.
+live_schema=$(canon "$live") && [ -n "$live_schema" ] ||
+  { echo "could not describe $live; nothing published" >&2; exit 1; }
+scratch_schema=$(canon "$scratch") && [ -n "$scratch_schema" ] ||
+  { echo "could not describe $scratch; nothing published" >&2; exit 1; }
+if [ "$live_schema" != "$scratch_schema" ]; then
   echo "$scratch does not run the module that $live runs; nothing published" >&2
   exit 1
 fi
