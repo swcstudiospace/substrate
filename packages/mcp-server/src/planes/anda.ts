@@ -75,7 +75,7 @@ export interface AndaClientConfig {
 	exactRead?: boolean;
 	/**
 	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
-	 * forget (not a dry run), maintain, and every executeKip whose verb is not a {@link KIP_READ_VERBS} verb) to this hook after it settles, including one that threw (reported with
+	 * forget (not a dry run), maintain, and every executeKip that is not a known read ({@link kipReadOnly})) to this hook after it settles, including one that threw (reported with
 	 * the thrown cause's closed reason before the throw propagates). The hook is observational only: it is
 	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
 	 * never change a write's outcome. Absent, nothing is reported.
@@ -102,8 +102,21 @@ export interface AndaWriteEvent {
 /** KIP verbs that mutate a space: an `executeKip` event with one of these is a write; any other reported verb is unclassified. */
 export const KIP_WRITE_VERBS: ReadonlySet<string> = new Set(["UPSERT", "UPDATE", "DELETE", "DROP", "CREATE", "INSERT"]);
 
-/** KIP verbs that never mutate a space (KQL's FIND and the META verbs): the only `executeKip` calls not reported to {@link AndaClientConfig.onWrite}. */
+/** KIP verbs that never mutate a space (KQL's FIND and the META verbs): a command led by one is a read unless it also names a {@link KIP_WRITE_VERBS} verb ({@link kipReadOnly}). */
 export const KIP_READ_VERBS: ReadonlySet<string> = new Set(["FIND", "DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"]);
+
+/** Any {@link KIP_WRITE_VERBS} verb as a whole word, anywhere in a command. */
+const KIP_WRITE_WORD = new RegExp(`\\b(?:${[...KIP_WRITE_VERBS].join("|")})\\b`, "i");
+
+/**
+ * Whether one raw command is a known read: its leading {@link kipVerb} is a {@link KIP_READ_VERBS} verb
+ * and no {@link KIP_WRITE_VERBS} verb appears anywhere in it, so a later mutating statement carried in
+ * the same command string (or a write verb the reader cannot place) is never classified as a read.
+ * The check errs towards a write: a read whose text merely names a write verb is journaled too.
+ */
+export function kipReadOnly(command: string, verb: string | null): boolean {
+	return verb !== null && KIP_READ_VERBS.has(verb) && !KIP_WRITE_WORD.test(command);
+}
 
 /**
  * The leading verb of one raw KIP command, uppercased: the first alphabetic run after any leading
@@ -253,14 +266,11 @@ function firstFailure(results: KipOperationResult[]): NexusReason | null {
 	return null;
 }
 
-/**
- * The declared language for one raw command, from its leading {@link kipVerb} verb; the parsed command
- * stays authoritative server-side. The verb is read past leading comments, so a comment-led FIND is
- * declared KQL and a comment-led read verb META (before FR-31b any comment-led command was declared KML).
- */
-function languageFor(verb: string | null): KipLanguage {
+/** The declared language for one raw command, from its leading verb; the parsed command stays authoritative server-side. */
+function languageFor(command: string): KipLanguage {
+	const verb = (/^\s*([A-Za-z]+)/.exec(command)?.[1] ?? "").toUpperCase();
 	if (verb === "FIND") return "KQL";
-	if (verb !== null && KIP_READ_VERBS.has(verb)) return "META";
+	if (verb !== "" && KIP_READ_VERBS.has(verb)) return "META";
 	return "KML";
 }
 
@@ -568,13 +578,12 @@ export function createAndaClient(
 		}
 	}
 
-	/** `verb` is the command's {@link kipVerb} when the caller already read it; absent, it is read here. */
-	async function executeKip(space: string, command: string, timeoutMs?: number, verb?: string | null): Promise<NexusResult<string>> {
+	async function executeKip(space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> {
 		try {
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
 			if (!nonEmpty(command)) return { ok: false, reason: "input-refused" };
-			const language = languageFor(verb === undefined ? kipVerb(command) : verb);
+			const language = languageFor(command);
 			const sent = await executeOps(space, [{ language, command }], {
 				...(timeoutMs === undefined ? {} : { timeoutMs }),
 			});
@@ -941,10 +950,11 @@ export function createAndaClient(
 		);
 	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> =>
 		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null });
-	// Only a mutating call is journaled: a forget dry run and a read verb (FIND, DESCRIBE, …) skip the
-	// event entirely, so non-mutating traffic builds nothing for the hook to discard. An executeKip whose
-	// verb is not a known read — including one whose verb cannot be read at all — is journaled, so a
-	// write the verb reader misclassifies still leaves a row (kind `unclassified` unless a write verb).
+	// Only a mutating call is journaled: a forget dry run and a known read (kipReadOnly: a FIND, DESCRIBE, …
+	// command naming no write verb anywhere) skip the event entirely, so non-mutating traffic builds nothing
+	// for the hook to discard. Every other executeKip — including one whose verb cannot be read at all, or a
+	// read-led command that also carries a write statement — is journaled, so a write the verb reader
+	// misclassifies still leaves a row (kind `unclassified` unless a write verb).
 	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> =>
 		input.dryRun ? forget(input) : journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null });
 	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> =>
@@ -952,8 +962,8 @@ export function createAndaClient(
 	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
 		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
 		const verb = kipVerb(command);
-		if (verb !== null && KIP_READ_VERBS.has(verb)) return executeKip(space, command, timeoutMs, verb);
-		return journaled(() => executeKip(space, command, timeoutMs, verb), { method: "executeKip", space, actor: null, idempotencyKey: null, verb });
+		if (kipReadOnly(command, verb)) return executeKip(space, command, timeoutMs);
+		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb });
 	};
 
 	return {

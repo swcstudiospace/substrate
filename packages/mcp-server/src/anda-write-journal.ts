@@ -22,8 +22,10 @@
  * has neither — so their rows name the host (`substrate-host`) as writer and leave the session empty
  * rather than inventing one. The surface is read from the space (`sub-<surface>`); the shared space
  * names the surface `shared`. Known reads are not journaled at all — the client reports neither a
- * `forget` dry run nor an `executeKip` whose verb is a `KIP_READ_VERBS` verb (FIND, DESCRIBE, …) —
- * since read traffic would dominate the table while attributing no accretion. Every other `executeKip`
+ * `forget` dry run nor an `executeKip` led by a `KIP_READ_VERBS` verb (FIND, DESCRIBE, …) that names no
+ * `KIP_WRITE_VERBS` verb anywhere in its text (`kipReadOnly`) — since read traffic would dominate the
+ * table while attributing no accretion. Every other `executeKip`, including a read-led command that also
+ * carries a write statement,
  * is journaled, so a write is never lost to a verb the client cannot read: its row's kind is `write`
  * for a {@link KIP_WRITE_VERBS} verb and `unclassified` otherwise (an unknown verb, or none readable).
  */

@@ -481,12 +481,14 @@ describe("write attribution hook (FR-31b)", () => {
 		await anda.executeKip(SPACE, "UPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
 		await anda.executeKip(SPACE, "// a note\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
 		await anda.executeKip(SPACE, "-- unknown prefix\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		await anda.executeKip(SPACE, "FIND(?c) WHERE { ?c {type: \"Event\"} }\nDELETE CONCEPT ?c DETACH WHERE { ?c {type: \"Event\"} }");
 		expect(events.map((event) => [event.method, event.verb])).toEqual([
 			["executeKip", "UPSERT"],
 			["executeKip", "UPSERT"],
 			["executeKip", null],
+			["executeKip", "FIND"],
 		]);
-		expect(fake.requests).toHaveLength(6);
+		expect(fake.requests).toHaveLength(7);
 	});
 
 	test("kipVerb skips leading whitespace and comments, and reads no verb past a prefix it does not know", () => {
@@ -497,7 +499,7 @@ describe("write attribution hook (FR-31b)", () => {
 		expect(kipVerb("# UPSERT")).toBeNull();
 	});
 
-	test("the declared language reads the verb past leading comments, with or without the hook", async () => {
+	test("the declared language reads only the command's first word, as before the hook, with or without it", async () => {
 		const commands = [
 			"// a note\nDESCRIBE PRIMER",
 			"/* a block */ find(?c) WHERE { ?c {type: \"Event\"} }",
@@ -510,7 +512,7 @@ describe("write attribution hook (FR-31b)", () => {
 			const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, ...(onWrite === undefined ? {} : { onWrite }) }, { fetch: fake.fetch });
 			for (const command of commands) await anda.executeKip(SPACE, command);
 			const languages = fake.requests.map((request) => /"language":"([A-Z]+)"/.exec(JSON.stringify(request.body))?.[1]);
-			expect(languages).toEqual(["META", "KQL", "KML", "KML"]);
+			expect(languages).toEqual(["KML", "KML", "KML", "KML"]);
 		}
 	});
 
