@@ -274,6 +274,7 @@ describe("repo units", () => {
 		expect(units.map((unit) => unit.name).sort()).toEqual([
 			"substrate-alert@.service",
 			"substrate-anchor.service",
+			"substrate-audit-custody.service",
 			"substrate-canary.service",
 			"substrate-collector-grok.service",
 			"substrate-collector-herdr.service",
