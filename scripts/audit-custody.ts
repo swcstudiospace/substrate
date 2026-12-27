@@ -4,20 +4,22 @@
  * behind those anchors.
  *
  * Modes:
- *   anchor   Record the chain head (the checkpoint's seq + hash) and every closed segment's tip
- *            (its last record's seq + hash) in Databend `substrate_audit.audit_anchors`. Custody no
- *            longer rests on the one mutable directory: a head or a tip can be checked against a
- *            store the audit writer cannot rewrite.
+ *   anchor   Verify the on-disk chain first (the same chain check `verify` runs), then record the chain
+ *            head (the checkpoint's seq + hash) and every closed segment's tip (its last record's
+ *            seq + hash) in Databend `substrate_audit.audit_anchors`. Custody no longer rests on the
+ *            one mutable directory: a head or a tip can be checked against a store the audit writer
+ *            cannot rewrite. A chain that does not verify, or a head or tip that differs from its
+ *            existing anchor, is refused and nothing is anchored.
  *   verify   Verify the on-disk chain end to end (the audit package's own verdict, anchored to the
  *            checkpoint) and check the head and every closed segment's tip against their anchors.
- *            Once prune has removed the oldest segments the retained chain opens mid-history: the
- *            genesis rule is then replaced by the pruned boundary — the oldest retained segment must
- *            open at its named first seq and chain `prev` to the anchored tip of the seq before it.
+ *            After a prune the chain opens past seq 1: its first record's `prev` must then equal
+ *            the anchored tip of the record before it, which stands in for the genesis check.
  *   prune    Retention: keep the newest SUBSTRATE_AUDIT_RETENTION_SEGMENTS (default 8) closed
- *            segments. An older segment is deleted only after its tip matches its name, the tip is
- *            anchored and the anchor read back, and the next segment's first record is confirmed to
- *            chain `prev` to that tip hash — the anchored tip is the link the retained chain hangs
- *            from, and verify checks exactly that link. `--dry-run` reports, never deletes.
+ *            segments. Prune verifies the chain first and writes no anchors: an older segment is
+ *            deleted only after the next chain file is checked to open from its tip (seq tip+1,
+ *            `prev` = the tip hash) and its tip matches the anchor an earlier `anchor` run recorded,
+ *            so the anchored tip is the link the retained chain hangs from. A segment whose tip has
+ *            no anchor, or a different one, is refused. `--dry-run` reports, never deletes.
  *
  * Environment: SUBSTRATE_AUDIT_PATH (default /var/lib/substrate/mcp-audit.jsonl),
  * DATABEND_URL (default http://127.0.0.1:18000), DATABEND_USER, DATABEND_PASSWORD.
@@ -25,8 +27,7 @@
  */
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type AuditRecord, ChainWalker } from "../packages/audit/src/record.ts";
-import { verifyAuditSegments, walkAuditFiles } from "../packages/audit/src/log.ts";
+import { verifyAuditSegments } from "../packages/audit/src/log.ts";
 
 export interface ChainTip {
 	seq: number;
@@ -55,6 +56,7 @@ export function listSegments(auditPath: string): SegmentInfo[] {
 	return segments.sort((a, b) => a.firstSeq - b.firstSeq);
 }
 
+/** The last complete record's (seq, hash) of a chain file, read from its tail. */
 /** A JSON text parsed as a record: its fields stay unknown and every caller narrows them before use. A non-object parses to an empty record, so a caller's field checks refuse it exactly as they refuse a missing field. */
 function parseRecord(text: string): Record<string, unknown> {
 	const value: unknown = JSON.parse(text);
@@ -62,7 +64,6 @@ function parseRecord(text: string): Record<string, unknown> {
 	return value as Record<string, unknown>;
 }
 
-/** The last complete record's (seq, hash) of a chain file, read from its tail. */
 export function readTip(path: string): ChainTip {
 	const size = statSync(path).size;
 	const window = Math.min(size, 1 << 20);
@@ -81,24 +82,21 @@ export function readTip(path: string): ChainTip {
 	}
 }
 
-/** The first complete record's (seq, prev) of a chain file, read from its head. */
-export function readHead(path: string): { seq: number; prev: string | null } {
+/** The first record's (seq, prev) of a chain file, read from its head; null when it does not parse as one. */
+function readOpening(path: string): { seq: number; prev: string | null } | null {
 	const size = statSync(path).size;
 	const window = Math.min(size, 1 << 20);
 	const fd = openSync(path, "r");
 	try {
 		const buffer = Buffer.alloc(window);
 		readSync(fd, buffer, 0, window, 0);
-		const first = buffer
-			.toString("utf8")
-			.split("\n")
-			.find((line) => line.trim().length > 0);
-		if (!first) throw new Error(`${path}: no record lines`);
-		const record = parseRecord(first);
-		if (typeof record.seq !== "number" || (record.prev !== null && typeof record.prev !== "string")) {
-			throw new Error(`${path}: first record has no seq/prev`);
-		}
+		const first = buffer.toString("utf8").split("\n").find((line) => line.trim().length > 0);
+		const record = parseRecord(first ?? "");
+		if (typeof record.seq !== "number" || (record.prev !== null && typeof record.prev !== "string")) return null;
 		return { seq: record.seq, prev: record.prev };
+	} catch {
+		// A torn or foreign first line is the walker's finding to report, not this lookup's.
+		return null;
 	} finally {
 		closeSync(fd);
 	}
@@ -171,20 +169,39 @@ export function databendAnchorStore(env: Record<string, string | undefined>): An
 	};
 }
 
-/** Anchor the head and every segment tip that is not already anchored with the same hash. */
+/** A closed segment's tip, after checking its first and last record seqs against the range its name claims. */
+function segmentTip(segment: SegmentInfo): ChainTip {
+	const tip = readTip(segment.path);
+	if (tip.seq !== segment.lastSeq) throw new Error(`${segment.name}: tip seq ${tip.seq} != name last seq ${segment.lastSeq}`);
+	const opening = readOpening(segment.path);
+	if (opening?.seq !== segment.firstSeq) {
+		throw new Error(`${segment.name}: first record seq ${opening?.seq ?? "unreadable"} != name first seq ${segment.firstSeq}`);
+	}
+	return tip;
+}
+
+/**
+ * Anchor the head and every segment tip that is not already anchored, after the on-disk chain verifies.
+ * A head or tip whose seq already has an anchor with another hash is refused: the store is the reference, never overwritten.
+ */
 export async function anchorChain(auditPath: string, store: AnchorStore, log: (line: string) => void): Promise<number> {
 	await store.ensureSchema();
+	const failures = await chainFailures(auditPath, store);
+	if (failures.length > 0) throw new Error(`refusing to anchor an unverified chain: ${failures.join("; ")}`);
 	let written = 0;
 	const head = readCheckpoint(auditPath);
-	if ((await store.anchorFor(head.seq)) !== head.hash) {
+	const headAnchor = await store.anchorFor(head.seq);
+	if (headAnchor !== null && headAnchor !== head.hash) throw new Error(`head seq ${head.seq} differs from its existing anchor; refusing to anchor`);
+	if (headAnchor === null) {
 		await store.putAnchor(head, "active");
 		written += 1;
 		log(`anchored head seq ${head.seq}`);
 	}
 	for (const segment of listSegments(auditPath)) {
-		const tip = readTip(segment.path);
-		if (tip.seq !== segment.lastSeq) throw new Error(`${segment.name}: tip seq ${tip.seq} != name last seq ${segment.lastSeq}`);
-		if ((await store.anchorFor(tip.seq)) !== tip.hash) {
+		const tip = segmentTip(segment);
+		const anchored = await store.anchorFor(tip.seq);
+		if (anchored !== null && anchored !== tip.hash) throw new Error(`${segment.name}: tip differs from its existing anchor; refusing to anchor`);
+		if (anchored === null) {
 			await store.putAnchor(tip, segment.name);
 			written += 1;
 			log(`anchored segment ${segment.name} tip seq ${tip.seq}`);
@@ -193,72 +210,77 @@ export async function anchorChain(auditPath: string, store: AnchorStore, log: (l
 	return written;
 }
 
-/** The record at `seq`, read from the one chain file whose seq range holds it; null when none does. */
+/** The record at `seq`, read from the one chain file whose seq range holds it; null when it is not there. */
 export function readRecordAt(auditPath: string, seq: number): ChainTip | null {
+	// A segment's name carries its seq range, so only the file that can hold `seq` is read; the active file holds the rest.
 	const file = listSegments(auditPath).find((segment) => segment.firstSeq <= seq && seq <= segment.lastSeq)?.path ?? auditPath;
 	if (!existsSync(file)) return null;
-	for (const line of readFileSync(file, "utf8").split("\n")) {
-		if (!line.trim()) continue;
-		try {
-			const record = parseRecord(line);
-			if (record.seq === seq) return typeof record.hash === "string" ? { seq, hash: record.hash } : null;
-		} catch {
-			// A torn line is the walker's finding to report, not this lookup's.
+	// Records ascend by seq and the anchor is most often at or near the file's tail, so scan back from the
+	// end window by window and stop at the first record below `seq`, rather than reading the whole file.
+	const window = 1 << 20;
+	const fd = openSync(file, "r");
+	try {
+		let end = statSync(file).size;
+		let carry = Buffer.alloc(0);
+		while (end > 0) {
+			const start = Math.max(0, end - window);
+			const chunk = Buffer.alloc(end - start);
+			readSync(fd, chunk, 0, chunk.length, start);
+			const bytes = Buffer.concat([chunk, carry]);
+			// Split on the newline byte so a multi-byte character across a window boundary is never decoded in halves.
+			const lines: Buffer[] = [];
+			let lineEnd = bytes.length;
+			for (let index = bytes.length - 1; index >= 0; index -= 1) {
+				if (bytes[index] !== 0x0a) continue;
+				lines.push(bytes.subarray(index + 1, lineEnd));
+				lineEnd = index;
+			}
+			// The leading piece is a whole line only at the file's start; otherwise it continues into the next window back.
+			if (start === 0) lines.push(bytes.subarray(0, lineEnd));
+			carry = start === 0 ? Buffer.alloc(0) : Buffer.from(bytes.subarray(0, lineEnd));
+			for (const line of lines) {
+				const text = line.toString("utf8");
+				if (!text.trim()) continue;
+				try {
+					const record = parseRecord(text);
+					if (record.seq === seq && typeof record.hash === "string") return { seq, hash: record.hash };
+					if (typeof record.seq === "number" && record.seq < seq) return null;
+				} catch {
+					// A torn line is the walker's finding to report, not this lookup's.
+				}
+			}
+			end = start;
 		}
+		return null;
+	} finally {
+		closeSync(fd);
 	}
-	return null;
 }
 
 /**
- * The chain verdict once retention has pruned its prefix. The same walk as the audit package's, with
- * the genesis rule off because the retained chain opens at the oldest kept segment — and that rule
- * replaced by the boundary it stands for: the first retained record must be the oldest segment's
- * named first seq and chain `prev` to the anchored tip of the pruned seq before it.
+ * The on-disk chain's own failures: the audit package's verdict (anchored to the checkpoint) and, after a
+ * prune, the opening record's `prev` against the pruned tip's anchor. Empty = the chain verifies.
  */
-async function verifyPrunedChain(auditPath: string, oldest: SegmentInfo, store: AnchorStore): Promise<string[]> {
+async function chainFailures(auditPath: string, store: AnchorStore): Promise<string[]> {
 	const failures: string[] = [];
-	const checkpoint = readCheckpoint(auditPath);
-	let walker = new ChainWalker({ genesis: false });
-	let first = null as AuditRecord | null;
-	let rewritten = false;
-	const walked = await walkAuditFiles(auditPath, () => {
-		walker = new ChainWalker({ genesis: false });
-		first = null;
-		rewritten = false;
-		return {
-			walker,
-			onRecord: (record) => {
-				first ??= record;
-				if (record.seq === checkpoint.seq && record.hash !== checkpoint.hash) rewritten = true;
-			},
-		};
-	});
-	const verdict = walker.verdict();
-	if (!verdict.ok) failures.push(`chain verdict not ok (${verdict.reason}${verdict.brokenAt >= 0 ? `, broken at seq ${verdict.brokenAt}` : ""})`);
-	if (walked.unparseable > 0) failures.push(`${walked.unparseable} line(s) could not be parsed`);
-	if ((walked.lastSeq ?? 0) < checkpoint.seq) failures.push(`missing history: checkpoint seq ${checkpoint.seq}, chain ends at seq ${walked.lastSeq ?? 0}`);
-	if (rewritten) failures.push(`the record at checkpoint seq ${checkpoint.seq} is not the checkpointed one`);
-	if (first === null || first.seq !== oldest.firstSeq) {
-		failures.push(`retained chain does not open at ${oldest.name}'s first seq ${oldest.firstSeq}`);
-	} else {
-		const boundary = await store.anchorFor(first.seq - 1);
-		if (boundary === null) failures.push(`pruned boundary: no anchor for seq ${first.seq - 1} before ${oldest.name}`);
-		else if (first.prev !== boundary) failures.push(`pruned boundary: ${oldest.name} first prev differs from the anchored tip at seq ${first.seq - 1}`);
+	const oldest = listSegments(auditPath)[0]?.path ?? auditPath;
+	const opening = existsSync(oldest) && statSync(oldest).size > 0 ? readOpening(oldest) : null;
+	// Retention pruned the chain's start: the walker cannot require genesis, so the pruned tip's anchor is the link checked instead.
+	const pruned = opening !== null && opening.seq > 1;
+	const report = await verifyAuditSegments(auditPath, `${auditPath}.checkpoint`, { genesis: !pruned });
+	if (!report.ok) failures.push(`chain verdict not ok (${report.reason ?? "no reason given"}${report.brokenAt !== undefined ? `, broken at seq ${report.brokenAt}` : ""})`);
+	if (pruned) {
+		const link = await store.anchorFor(opening.seq - 1);
+		if (link === null) failures.push(`chain opens at seq ${opening.seq} but the pruned tip at seq ${opening.seq - 1} has no anchor`);
+		else if (link !== opening.prev) failures.push(`chain opens at seq ${opening.seq} with a prev that differs from the pruned tip's anchor`);
 	}
 	return failures;
 }
 
 /** Verify the on-disk chain and every anchor it should have. Returns the list of failures (empty = verified). */
 export async function verifyChain(auditPath: string, store: AnchorStore): Promise<string[]> {
+	const failures = await chainFailures(auditPath, store);
 	const segments = listSegments(auditPath);
-	const oldest = segments[0];
-	const failures: string[] = [];
-	if (oldest !== undefined && oldest.firstSeq > 1) {
-		failures.push(...(await verifyPrunedChain(auditPath, oldest, store)));
-	} else {
-		const report = await verifyAuditSegments(auditPath);
-		if (!report.ok) failures.push(`chain verdict not ok (${report.reason ?? "no reason given"}${report.brokenAt !== undefined ? `, broken at seq ${report.brokenAt}` : ""})`);
-	}
 	const head = readCheckpoint(auditPath);
 	const headAnchor = await store.latestAnchorAtOrBefore(head.seq);
 	if (headAnchor === null) {
@@ -278,9 +300,10 @@ export async function verifyChain(auditPath: string, store: AnchorStore): Promis
 }
 
 /**
- * Prune the segments retention leaves behind. Each is deleted only after its tip matches its name's
- * last seq, its tip anchor is present and reads back with that hash, and the next segment's first
- * record chains `prev` to it; anything else refuses and deletes nothing further.
+ * Prune the segments retention leaves behind. The chain must verify first, and each segment is deleted
+ * only after the next chain file is checked to open from its tip and its tip equals the anchor an earlier
+ * `anchor` run recorded. Prune never writes an anchor, so a tip that is not already anchored is refused
+ * along with one that differs; any refusal deletes nothing further.
  */
 export async function pruneSegments(
 	auditPath: string,
@@ -289,24 +312,21 @@ export async function pruneSegments(
 	dryRun: boolean,
 	log: (line: string) => void,
 ): Promise<number> {
+	const failures = await chainFailures(auditPath, store);
+	if (failures.length > 0) throw new Error(`refusing to prune an unverified chain: ${failures.join("; ")}`);
 	const segments = listSegments(auditPath);
 	const prunable = prunableSegments(segments, keep);
 	let pruned = 0;
 	for (const [index, segment] of prunable.entries()) {
-		const tip = readTip(segment.path);
-		if (tip.seq !== segment.lastSeq) throw new Error(`${segment.name}: tip seq ${tip.seq} != name last seq ${segment.lastSeq}; refusing to prune`);
-		// Retention keeps at least one segment, so every prunable segment has a successor.
-		const successor = segments[index + 1];
-		if (successor === undefined) throw new Error(`${segment.name}: no successor segment; refusing to prune`);
-		const head = readHead(successor.path);
-		if (head.seq !== tip.seq + 1 || head.prev !== tip.hash) {
-			throw new Error(`${segment.name}: ${successor.name} does not chain to its tip seq ${tip.seq}; refusing to prune`);
+		const tip = segmentTip(segment);
+		// The retained chain must hang from this tip: the next file continues the seq and chains `prev` to the tip hash.
+		const opening = readOpening(segments[index + 1]?.path ?? auditPath);
+		if (opening?.seq !== tip.seq + 1 || opening.prev !== tip.hash) {
+			throw new Error(`${segment.name}: the next chain file does not open from this segment's tip; refusing to prune`);
 		}
-		if ((await store.anchorFor(tip.seq)) !== tip.hash) {
-			await store.putAnchor(tip, segment.name);
-			if ((await store.anchorFor(tip.seq)) !== tip.hash) throw new Error(`${segment.name}: tip anchor did not read back; refusing to prune`);
-			log(`anchored segment ${segment.name} tip seq ${tip.seq} before pruning`);
-		}
+		const anchored = await store.anchorFor(tip.seq);
+		if (anchored === null) throw new Error(`${segment.name}: tip seq ${tip.seq} has no anchor; run \`anchor\` first; refusing to prune`);
+		if (anchored !== tip.hash) throw new Error(`${segment.name}: tip differs from its existing anchor; refusing to prune`);
 		if (dryRun) {
 			log(`dry run: ${segment.name} would be pruned (tip seq ${tip.seq} anchored)`);
 			continue;
@@ -326,12 +346,9 @@ if (import.meta.main) {
 		process.exit(2);
 	}
 	const auditPath = process.env.SUBSTRATE_AUDIT_PATH ?? "/var/lib/substrate/mcp-audit.jsonl";
-	const retention = process.env.SUBSTRATE_AUDIT_RETENTION_SEGMENTS ?? "8";
-	const keep = /^[1-9]\d*$/.test(retention) ? Number(retention) : Number.NaN;
-	if (mode === "prune" && !Number.isSafeInteger(keep)) {
-		console.error(`audit custody: SUBSTRATE_AUDIT_RETENTION_SEGMENTS must be a positive integer, got ${JSON.stringify(retention)}`);
-		process.exit(2);
-	}
+	const rawKeep = process.env.SUBSTRATE_AUDIT_RETENTION_SEGMENTS?.trim() ?? "";
+	// A plain positive integer only, as documented: `Number` would also take `0x10` or `1e1`.
+	const keep = rawKeep === "" ? 8 : /^[1-9]\d*$/.test(rawKeep) ? Number(rawKeep) : Number.NaN;
 	const store = databendAnchorStore(process.env);
 	const log = (line: string): void => console.log(line);
 	try {
@@ -346,6 +363,10 @@ if (import.meta.main) {
 			}
 			console.log("audit custody: chain verified against its off-plane anchors");
 		} else {
+			if (!Number.isInteger(keep) || keep <= 0) {
+				console.error(`audit custody: SUBSTRATE_AUDIT_RETENTION_SEGMENTS must be a positive integer, got ${JSON.stringify(rawKeep)}; refusing to prune`);
+				process.exit(2);
+			}
 			const pruned = await pruneSegments(auditPath, store, keep, dryRun, log);
 			console.log(`audit custody: ${dryRun ? "would prune" : "pruned"} ${pruned} segment(s)`);
 		}

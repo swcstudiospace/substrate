@@ -5,9 +5,10 @@ After=network-online.target substrate-mcp.service
 Wants=network-online.target
 
 [Service]
-# One pass: read the audit checkpoint and the closed segments beside it, and write any unanchored
+# One pass: verify the audit chain (checkpoint and closed segments), then write any unanchored
 # head/tip into Databend substrate_audit.audit_anchors. Read-only on the chain; the only write is
-# the Databend anchor row. Verification and pruning are separate manual invocations of the same
+# the Databend anchor row; an unverified chain or a tip that differs from its anchor exits 1 and
+# anchors nothing. `verify` against the anchors and pruning are separate manual invocations of the same
 # script (docs/mcp-audit.md), never the timer's.
 Type=oneshot
 TimeoutStartSec=15min

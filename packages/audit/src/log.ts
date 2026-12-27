@@ -42,6 +42,7 @@ import {
 	type AuditRecordInput,
 	type AuditStats,
 	type ChainVerdict,
+	type VerifyChainOptions,
 	ChainWalker,
 	MAX_IDENTIFIER,
 	MAX_RECORD_BYTES,
@@ -1125,13 +1126,21 @@ function reportFrom(
  * records were committed; a record at the checkpoint's `seq` with another hash is
  * **rewritten history**. Both fail the verdict whatever the surviving records say,
  * by the same rules as `AuditLog.verify`.
+ *
+ * `genesis: false` is for a chain whose start retention pruned (`scripts/audit-custody.ts`):
+ * the caller then owns the opening link, which it checks against the pruned tip's anchor.
  */
-export async function verifyAuditSegments(path: string, checkpointPath: string | null = `${path}.checkpoint`): Promise<AuditReport> {
+export async function verifyAuditSegments(
+	path: string,
+	checkpointPath: string | null = `${path}.checkpoint`,
+	options: VerifyChainOptions = {},
+): Promise<AuditReport> {
 	const anchor = checkpointPath === null ? null : readCheckpointFile(checkpointPath);
-	let walker = new ChainWalker({ genesis: true });
+	const genesis = options.genesis ?? true;
+	let walker = new ChainWalker({ genesis });
 	let rewritten = false;
 	const { unparseable, segments, firstSeq, lastSeq } = await walkAuditFiles(path, () => {
-		walker = new ChainWalker({ genesis: true });
+		walker = new ChainWalker({ genesis });
 		rewritten = false;
 		return {
 			walker,

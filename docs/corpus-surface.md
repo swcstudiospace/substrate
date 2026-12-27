@@ -15,6 +15,23 @@ surface), so `SUBSTRATE_TOKEN_CORPUS` is carried in
 surfaces and the `substrate` host-job surface, `corpus` is an ordinary surface
 for `isOperator`: listed means operator.
 
+## Scoping (FR-19)
+
+Holding operator authority for everything was the remaining excess: the
+pipeline needs exactly one operator-gated operation, `corpus_ingest` (the
+`/corpus/ingest` route; `/corpus/reflect` maps to the same operation).
+`/corpus/reconcile` is not operator-gated and keeps its own fabric operation,
+`rest:/corpus/reconcile`, so a scope does not change it: a dry run is audited
+under `corpus_status` and `execute` under `corpus_ingest`.
+`SUBSTRATE_OPERATOR_SCOPES=corpus=corpus_ingest` narrows the credential to it:
+on the REST surface — the pipeline's transport — a scoped operator holds
+authority only for its named operations (`isOperatorFor` in config.ts), and a
+scope naming a non-operator surface warns at boot. On the MCP surface a scoped
+credential is a plain surface token: its operations are REST routes, and no
+MCP tool inherits operator authority from it. Unscoped operator surfaces are
+unchanged. The scope census is the read-back: corpus presents as operator for
+`corpus_ingest` and as a non-operator everywhere else.
+
 ## Wiring
 
 - Server: `SUBSTRATE_TOKEN_CORPUS` in `/etc/substrate/substrate.env`, with the
