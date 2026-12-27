@@ -41,6 +41,11 @@ which is the defect FR-06 names.
 - The index schema loses two empty tables. The migrate-contract `tables` allowlist keeps its `causal_recall_items` and
   `retrieval_evals` entries (now marked retired by step 72): step 52's applied text is immutable and still creates
   both, as does step 72's `down`, so rule (d) still needs them. The destructive allowlist gains step 72's entry, and
-  a contract test pins step 72's `down` to step 52's statements for both tables, so a rollback cannot drift from the
-  schema the archive hash was verified against.
+  a contract test pins step 72's `down` to step 52's statements for both tables, so a rollback restores exactly the
+  tables step 52 created.
+- The archive schema hash does not change in either direction. `schemaHash()` (`index-archive-spec.ts`) hashes only
+  the archive's closed table list (`ARCHIVE_TABLES`). Neither F6 nor F7 was ever on that list: like F5, both sat
+  outside it as operational logs. So step 72's `up` (the drops) and its `down` (the recreation) leave the hash where
+  it was. Archives written and verified before step 72 still pass `verify-archive` after it, and no re-verification
+  step is needed.
 - A future reader of step 52 should read it with this ADR: its family of three is a family of one since step 72.
