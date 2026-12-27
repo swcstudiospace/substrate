@@ -1,19 +1,19 @@
 {
-  "briefHash": "7631a116277f3cec3d9e3808f9f2e19523c09e1da4fbbb35958d4e5e8ef93b08",
+  "briefHash": "00b76cb8fdce1e26cfbd9e69829889e34bd282ef7419377667f58cc0e1f148cc",
   "verdict": {
-    "briefHash": "7631a116277f3cec3d9e3808f9f2e19523c09e1da4fbbb35958d4e5e8ef93b08",
+    "briefHash": "00b76cb8fdce1e26cfbd9e69829889e34bd282ef7419377667f58cc0e1f148cc",
     "repo": "swcstudiospace/substrate",
-    "pr": 532,
-    "headSha": "fad3fcee842390b635293bc31af94cb28b923b27",
+    "pr": 565,
+    "headSha": "d1d6856b533570e4cf43036f9ab0053d9e8c3cea",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,7 +22,29 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 565,
+        "headSha": "d1d6856b533570e4cf43036f9ab0053d9e8c3cea",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/jetstream-lag.ts"
+        },
+        "title": "The alert dedupe key is built by concatenating stream and consumer names with ':' separators. If NATS permits ':' in stream or consumer names, a consumer can be named so its key collides with another ",
+        "body": "The alert dedupe key is built by concatenating stream and consumer names with ':' separators. If NATS permits ':' in stream or consumer names, a consumer can be named so its key collides with another lagging consumer's key in the same window. The outbox insert would then be skipped for the real consumer, suppressing its alert for that window.\n\nChain: 1) An actor with NATS access creates a durable consumer whose name embeds a colon, chosen so that stream:consumer:window matches a real lagging consumer's key (for example stream 'A', consumer 'b:c' versus stream 'A:b', consumer 'c'). 2) The monitor enqueues the attacker's consumer alert first, or the collision is otherwise hit, and the outbox dedupe rejects the real consumer's insert (returns false). 3) The real consumer's lag alert is suppressed for that cooldown window, and the in-memory lastAlertAt key is also shared between the two consumers. Whether this is reachable depends on whether NATS allows ':' in stream and consumer names, which the diff does not establish.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"No deterministic finding in this round; the speculative nature of the name-character assumption keeps this at minor.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -42,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +74,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (5 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +183,17 @@
         }
       ]
     },
-    "synthesisAt": 1798161609976,
-    "signature": "669242ec9bec6c23097c2c07d9a28ef40d9ed51f46ae07fe2a59a479a1c4cbe1"
+    "synthesisAt": 1798356818235,
+    "signature": "12573868dacf5c3e912b1de0d3c7152259196c16751a831cc109148992b4fcc9"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -184,10 +206,10 @@
     "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 2,
+    "openMajors": 0,
+    "openMinors": 5,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,21 +227,25 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (5 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/jetstream-lag.ts|security|The alert dedupe key is built by concatenating stream and consumer names with ':' separators. If NATS permits ':' in str"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda-steering.service.test.ts|test-quality|EmptySteeringSql fakes push the event unconditionally and always return true, unlike the port contract (repeat/conflict ",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|Bun adapter does not verify the event row matches the audit row (eventId/kind/surface/graphId/seq/occurredAt vs row fiel",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|parseOrderedEventId accepts ids never produced by orderedEventOf: leading-zero lengths (steering:03:d-1:queued parses sa"
+      "packages/mcp-server/src/jetstream-lag.test.ts|test-quality|The tests cover only the pure helpers and the monitor's check. Nothing exercises jetStreamConsumerReader, the ConsumerLa",
+      "packages/mcp-server/src/jetstream-lag.ts|correctness|backlogOf counts delivered minus ackFloor as unacked, but these are stream sequence numbers. The span between the ack fl",
+      "packages/mcp-server/src/jetstream-lag.ts|runtime|ConsumerLagSweep.tick swallows every error from the check with `.catch(() => undefined)` and writes nothing to stderr. I",
+      "packages/mcp-server/src/jetstream-lag.ts|runtime|The enqueue path converts any outbox failure into `false` with `.catch(() => false)`. The monitor then skips the alert w",
+      "packages/mcp-server/src/jetstream-lag.ts|runtime|jetStreamConsumerReader has no per-stream isolation. If listing one stream's consumers throws, the whole pass rejects an"
     ]
   },
   "perLens": [
@@ -246,9 +272,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -260,7 +286,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-532-fad3fcee8423",
+    "runId": "ci-swcstudiospace/substrate-565-d1d6856b5335",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -11,7 +11,8 @@
  * alert lands wherever fabric alerts are watched (the Space plane via the fabric forwarder).
  *
  * A consumer's backlog is the work it has not finished: messages waiting for it (num_pending)
- * plus messages delivered but not yet acked (delivered − ack floor). The stream's own retention
+ * plus messages delivered but not yet acked (num_ack_pending). Both are the server's counts over the
+ * consumer's own filter, so messages on other subjects of a shared stream never count. The stream's own retention
  * (FR-13) is the hard bound; this alert is the soft one that fires long before retention has to
  * eat a lagging consumer's messages.
  *
@@ -23,7 +24,7 @@
  */
 
 import { connect } from "@nats-io/transport-node";
-import { jetstreamManager } from "@nats-io/jetstream";
+import { jetstreamManager, type ConsumerInfo } from "@nats-io/jetstream";
 import type { OutboxMessage } from "./fabric-outbox.ts";
 import type { TimerApi } from "./metrics-history.ts";
 import { natsConnectOptions } from "./planes/nats.ts";
@@ -34,15 +35,13 @@ export interface ConsumerSnapshot {
 	consumer: string;
 	/** Messages matching the consumer's filter that it has not taken yet. */
 	pending: number;
-	/** Highest stream sequence delivered to the consumer. */
-	delivered: number;
-	/** Highest stream sequence the consumer has acked. */
-	ackFloor: number;
+	/** Messages delivered to the consumer and not yet acked (num_ack_pending). */
+	ackPending: number;
 }
 
-/** The work a consumer has not finished: waiting + out for redelivery + delivered unacked. */
+/** The work a consumer has not finished: waiting + delivered unacked. */
 export function backlogOf(snapshot: ConsumerSnapshot): number {
-	return snapshot.pending + Math.max(0, snapshot.delivered - snapshot.ackFloor);
+	return snapshot.pending + snapshot.ackPending;
 }
 
 export interface LaggingConsumer extends ConsumerSnapshot {
@@ -63,6 +62,19 @@ export const CONSUMER_LAG_THRESHOLD = 500;
 export const CONSUMER_LAG_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 /** The sweep cadence. */
 export const CONSUMER_LAG_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+/** The bound on the reader's dial, so an unreachable server fails the pass instead of stalling it. */
+export const CONSUMER_LAG_CONNECT_TIMEOUT_MS = 5_000;
+
+/** Where the monitor's failure lines go: stderr unless a test injects a sink. */
+export type LogLine = (line: string) => void;
+
+function stderrLine(line: string): void {
+	process.stderr.write(`${line}\n`);
+}
+
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
 
 export interface ConsumerLagDeps {
 	/** False when SUBSTRATE_CONSUMER_LAG_ALERT is off: no read, no enqueue. */
@@ -74,22 +86,24 @@ export interface ConsumerLagDeps {
 	threshold?: number | undefined;
 	cooldownMs?: number | undefined;
 	nowMs?: (() => number) | undefined;
+	log?: LogLine | undefined;
 }
 
 export type ConsumerLagOutcome =
 	| { state: "off" }
-	| { state: "checked"; consumers: number; lagging: number; alerted: number };
+	| { state: "checked"; consumers: number; lagging: number; alerted: number; failed: number };
 
 /**
  * One monitor: `check` is one pass. It remembers the last alert per consumer in memory, so a
  * consumer that stays lagging re-alerts once per cooldown window, and a consumer that recovers
- * and lags again alerts again. A failed read or enqueue skips that alert for the pass; the next
- * pass retries.
+ * and lags again alerts again. A failed read rejects the pass. A failed enqueue is logged and
+ * counted in `failed`, and the next pass retries it.
  */
 export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Promise<ConsumerLagOutcome> } {
 	const threshold = deps.threshold ?? CONSUMER_LAG_THRESHOLD;
 	const cooldownMs = deps.cooldownMs ?? CONSUMER_LAG_COOLDOWN_MS;
 	const nowMs = deps.nowMs ?? Date.now;
+	const log = deps.log ?? stderrLine;
 	const lastAlertAt = new Map<string, number>();
 	return {
 		async check(): Promise<ConsumerLagOutcome> {
@@ -98,30 +112,38 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 			const lagging = laggingConsumers(snapshot, threshold);
 			const now = nowMs();
 			let alerted = 0;
+			let failed = 0;
 			for (const entry of lagging) {
 				const key = `${entry.stream}:${entry.consumer}`;
 				const last = lastAlertAt.get(key) ?? Number.NEGATIVE_INFINITY;
 				if (now - last < cooldownMs) continue;
 				if (deps.enqueue === null) continue;
 				const window = Math.floor(now / cooldownMs);
-				const sent = await deps.enqueue({
-					dedupeKey: `consumer-lag:${entry.stream}:${entry.consumer}:${window}`,
-					subject: "fabric.alert.consumer-lag",
-					payload: {
-						stream: entry.stream,
-						consumer: entry.consumer,
-						backlog: entry.backlog,
-						pending: entry.pending,
-						unacked: Math.max(0, entry.delivered - entry.ackFloor),
-						threshold,
-						at: new Date(now).toISOString(),
-					},
-				}).catch(() => false);
+				let sent: boolean;
+				try {
+					sent = await deps.enqueue({
+						dedupeKey: `consumer-lag:${entry.stream}:${entry.consumer}:${window}`,
+						subject: "fabric.alert.consumer-lag",
+						payload: {
+							stream: entry.stream,
+							consumer: entry.consumer,
+							backlog: entry.backlog,
+							pending: entry.pending,
+							unacked: entry.ackPending,
+							threshold,
+							at: new Date(now).toISOString(),
+						},
+					});
+				} catch (error) {
+					failed += 1;
+					log(`[consumer-lag] alert for ${key} not enqueued: ${messageOf(error)}`);
+					continue;
+				}
 				if (!sent) continue;
 				lastAlertAt.set(key, now);
 				alerted += 1;
 			}
-			return { state: "checked", consumers: snapshot.length, lagging: lagging.length, alerted };
+			return { state: "checked", consumers: snapshot.length, lagging: lagging.length, alerted, failed };
 		},
 	};
 }
@@ -129,14 +151,16 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 /**
  * The periodic sweep, on the DivergenceSweep pattern: `start` registers one unref'd interval and
  * is idempotent; `stop` clears it. `tick` is one pass: single-flight, and it never rejects, so a
- * timer callback cannot throw into the scheduler.
+ * timer callback cannot throw into the scheduler. A failed pass writes one line to the log.
  */
 export class ConsumerLagSweep {
 	private readonly timers: TimerApi;
 	private handle: { unref(): unknown } | null = null;
 	private pass: Promise<void> | null = null;
+	private readonly log: LogLine;
 
-	constructor(private readonly deps: { check(): Promise<unknown>; timers?: TimerApi | undefined }) {
+	constructor(private readonly deps: { check(): Promise<unknown>; timers?: TimerApi | undefined; log?: LogLine | undefined }) {
+		this.log = deps.log ?? stderrLine;
 		this.timers = deps.timers ?? { setInterval: (handler, ms) => setInterval(handler, ms), clearInterval: (handle) => clearInterval(handle as Parameters<typeof clearInterval>[0]) };
 	}
 
@@ -156,8 +180,12 @@ export class ConsumerLagSweep {
 	tick(): Promise<void> {
 		this.pass ??= Promise.resolve()
 			.then(() => this.deps.check())
-			.then(() => undefined)
-			.catch(() => undefined)
+			.then(
+				() => undefined,
+				(error: unknown) => {
+					this.log(`[consumer-lag] pass failed: ${messageOf(error)}`);
+				},
+			)
 			.finally(() => {
 				this.pass = null;
 			});
@@ -165,32 +193,60 @@ export class ConsumerLagSweep {
 	}
 }
 
+/** What the reader needs from one connection: the stream names, each stream's consumers, and a close. */
+export interface ConsumerListing {
+	streamNames(): AsyncIterable<string>;
+	consumers(stream: string): AsyncIterable<Pick<ConsumerInfo, "name" | "num_pending" | "num_ack_pending">>;
+	close(): Promise<void>;
+}
+
+/** Dials with the fabric port's options, bounded by CONSUMER_LAG_CONNECT_TIMEOUT_MS and without reconnects. */
+async function openJetStreamListing(servers: string): Promise<ConsumerListing> {
+	const nc = await connect({ ...natsConnectOptions(servers), timeout: CONSUMER_LAG_CONNECT_TIMEOUT_MS, reconnect: false });
+	const close = () => nc.close().catch(() => undefined);
+	try {
+		const manager = await jetstreamManager(nc);
+		return {
+			async *streamNames() {
+				for await (const stream of manager.streams.list()) yield stream.config.name;
+			},
+			consumers: (stream) => manager.consumers.list(stream),
+			close,
+		};
+	} catch (error) {
+		await close();
+		throw error;
+	}
+}
+
 /**
- * The production reader: one short-lived connection per pass. Dials with the same options the
- * fabric port uses, lists every stream's consumers through the JetStream manager, and closes.
- * A null URL (NATS off) reads as an empty census.
+ * The production reader: one short-lived connection per pass. Lists every stream's consumers through
+ * the JetStream manager, and closes. A stream whose consumers cannot be listed is logged and skipped,
+ * so one bad stream does not hide the others. A null URL (NATS off) reads as an empty census.
  */
-export function jetStreamConsumerReader(servers: string | null): () => Promise<ConsumerSnapshot[]> {
+export function jetStreamConsumerReader(
+	servers: string | null,
+	deps: { open?: ((servers: string) => Promise<ConsumerListing>) | undefined; log?: LogLine | undefined } = {},
+): () => Promise<ConsumerSnapshot[]> {
+	const open = deps.open ?? openJetStreamListing;
+	const log = deps.log ?? stderrLine;
 	return async () => {
 		if (servers === null) return [];
-		const nc = await connect(natsConnectOptions(servers));
+		const listing = await open(servers);
 		try {
-			const manager = await jetstreamManager(nc);
 			const snapshot: ConsumerSnapshot[] = [];
-			for await (const stream of manager.streams.list()) {
-				for await (const info of manager.consumers.list(stream.config.name)) {
-					snapshot.push({
-						stream: stream.config.name,
-						consumer: info.name,
-						pending: info.num_pending,
-						delivered: info.delivered.stream_seq,
-						ackFloor: info.ack_floor.stream_seq,
-					});
+			for await (const stream of listing.streamNames()) {
+				try {
+					for await (const info of listing.consumers(stream)) {
+						snapshot.push({ stream, consumer: info.name, pending: info.num_pending, ackPending: info.num_ack_pending });
+					}
+				} catch (error) {
+					log(`[consumer-lag] stream ${stream} skipped: consumers not listed: ${messageOf(error)}`);
 				}
 			}
 			return snapshot;
 		} finally {
-			await nc.close().catch(() => undefined);
+			await listing.close();
 		}
 	};
 }

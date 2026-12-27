@@ -1,23 +1,28 @@
 import { describe, expect, test } from "bun:test";
+import { loadConfig } from "./config.ts";
+import { FabricOutbox, MemoryFabricStore } from "./fabric-outbox.ts";
 import {
 	backlogOf,
+	CONSUMER_LAG_SWEEP_INTERVAL_MS,
+	ConsumerLagSweep,
 	createConsumerLagMonitor,
+	jetStreamConsumerReader,
 	laggingConsumers,
+	type ConsumerListing,
 	type ConsumerSnapshot,
 } from "./jetstream-lag.ts";
+import type { TimerApi } from "./metrics-history.ts";
+import { Substrate } from "./service.ts";
 
 type Enqueued = { dedupeKey: string; subject: string; payload: unknown };
 
 function snap(partial: Partial<ConsumerSnapshot>): ConsumerSnapshot {
-	return { stream: "S", consumer: "c", pending: 0, delivered: 0, ackFloor: 0, ...partial };
+	return { stream: "S", consumer: "c", pending: 0, ackPending: 0, ...partial };
 }
 
 describe("backlogOf", () => {
 	test("sums pending and delivered-unacked", () => {
-		expect(backlogOf(snap({ pending: 3, delivered: 10, ackFloor: 6 }))).toBe(7);
-	});
-	test("never counts a negative unacked", () => {
-		expect(backlogOf(snap({ delivered: 4, ackFloor: 9 }))).toBe(0);
+		expect(backlogOf(snap({ pending: 3, ackPending: 4 }))).toBe(7);
 	});
 });
 
@@ -49,7 +54,7 @@ describe("createConsumerLagMonitor", () => {
 		let now = 1_700_000_000_000;
 		const monitor = createConsumerLagMonitor({
 			enabled: true,
-			readConsumers: async () => [snap({ stream: "KANBANOS_BRIDGE", consumer: "dead-proof", pending: 784 })],
+			readConsumers: async () => [snap({ stream: "KANBANOS_BRIDGE", consumer: "dead-proof", pending: 700, ackPending: 84 })],
 			enqueue: async (message: Enqueued) => {
 				sent.push(message);
 				return true;
@@ -57,10 +62,10 @@ describe("createConsumerLagMonitor", () => {
 			nowMs: () => now,
 		});
 		const first = await monitor.check();
-		expect(first).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 1 });
+		expect(first).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 1, failed: 0 });
 		expect(sent).toHaveLength(1);
 		expect(sent[0]?.subject).toBe("fabric.alert.consumer-lag");
-		expect((sent[0]?.payload as { backlog: number }).backlog).toBe(784);
+		expect(sent[0]?.payload).toMatchObject({ backlog: 784, pending: 700, unacked: 84 });
 		// Same window: no second alert.
 		const second = await monitor.check();
 		expect(second.state === "checked" ? second.alerted : -1).toBe(0);
@@ -81,7 +86,7 @@ describe("createConsumerLagMonitor", () => {
 				throw new Error("must not be called");
 			},
 		});
-		expect(await monitor.check()).toEqual({ state: "checked", consumers: 1, lagging: 0, alerted: 0 });
+		expect(await monitor.check()).toEqual({ state: "checked", consumers: 1, lagging: 0, alerted: 0, failed: 0 });
 	});
 
 	test("no outbox wired: the pass still counts the lagging, alerting none", async () => {
@@ -90,6 +95,206 @@ describe("createConsumerLagMonitor", () => {
 			readConsumers: async () => [snap({ pending: 10_000 })],
 			enqueue: null,
 		});
-		expect(await monitor.check()).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 0 });
+		expect(await monitor.check()).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 0, failed: 0 });
+	});
+
+	test("a failed enqueue is counted and logged, and the next pass retries it", async () => {
+		const lines: string[] = [];
+		let broken = true;
+		const monitor = createConsumerLagMonitor({
+			enabled: true,
+			readConsumers: async () => [snap({ consumer: "stuck", pending: 900 })],
+			enqueue: async () => {
+				if (broken) throw new Error("outbox down");
+				return true;
+			},
+			log: (line) => lines.push(line),
+		});
+		expect(await monitor.check()).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 0, failed: 1 });
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("S:stuck");
+		expect(lines[0]).toContain("outbox down");
+		broken = false;
+		expect(await monitor.check()).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 1, failed: 0 });
+	});
+});
+
+type FakeConsumer = { name: string; num_pending: number; num_ack_pending: number };
+
+/** A listing over fixed streams; a stream mapped to an Error throws partway through its consumer list. */
+function fakeListing(streams: Record<string, FakeConsumer[] | Error>): { listing: ConsumerListing; closed: () => number } {
+	let closes = 0;
+	const listing: ConsumerListing = {
+		async *streamNames() {
+			yield* Object.keys(streams);
+		},
+		async *consumers(stream) {
+			const entry = streams[stream];
+			if (entry instanceof Error) throw entry;
+			yield* entry ?? [];
+		},
+		close: async () => {
+			closes += 1;
+		},
+	};
+	return { listing, closed: () => closes };
+}
+
+describe("jetStreamConsumerReader", () => {
+	test("NATS off: dials nothing and reads an empty census", async () => {
+		let opens = 0;
+		const read = jetStreamConsumerReader(null, {
+			open: async () => {
+				opens += 1;
+				throw new Error("must not dial");
+			},
+		});
+		expect(await read()).toEqual([]);
+		expect(opens).toBe(0);
+	});
+
+	test("one stream that cannot be listed is logged and skipped; the others are still read; the connection closes", async () => {
+		const lines: string[] = [];
+		const { listing, closed } = fakeListing({
+			A: [{ name: "a1", num_pending: 5, num_ack_pending: 2 }],
+			BROKEN: new Error("consumer list timed out"),
+			C: [{ name: "c1", num_pending: 600, num_ack_pending: 0 }],
+		});
+		const read = jetStreamConsumerReader("nats://127.0.0.1:4222", { open: async () => listing, log: (line) => lines.push(line) });
+		expect(await read()).toEqual([
+			{ stream: "A", consumer: "a1", pending: 5, ackPending: 2 },
+			{ stream: "C", consumer: "c1", pending: 600, ackPending: 0 },
+		]);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("BROKEN");
+		expect(lines[0]).toContain("consumer list timed out");
+		expect(closed()).toBe(1);
+	});
+
+	test("a failed dial rejects the pass", async () => {
+		const read = jetStreamConsumerReader("nats://127.0.0.1:4222", {
+			open: async () => {
+				throw new Error("CONNECTION_REFUSED");
+			},
+		});
+		await expect(read()).rejects.toThrow("CONNECTION_REFUSED");
+	});
+});
+
+/** The injected timer seam: records each registration, unref and clear, and runs no timer. */
+function recordingTimers(): { timers: TimerApi; registered: number[]; unrefs: () => number; cleared: unknown[] } {
+	const registered: number[] = [];
+	const cleared: unknown[] = [];
+	let unrefs = 0;
+	const timers: TimerApi = {
+		setInterval: (_handler, ms) => {
+			registered.push(ms);
+			return {
+				unref: () => {
+					unrefs += 1;
+				},
+			};
+		},
+		clearInterval: (handle) => {
+			cleared.push(handle);
+		},
+	};
+	return { timers, registered, unrefs: () => unrefs, cleared };
+}
+
+describe("ConsumerLagSweep", () => {
+	test("start registers one unref'd interval and is idempotent; stop clears it", () => {
+		const { timers, registered, unrefs, cleared } = recordingTimers();
+		const sweep = new ConsumerLagSweep({ check: async () => undefined, timers });
+		expect(sweep.start()).toBe(true);
+		expect(sweep.start()).toBe(true);
+		expect(registered).toEqual([CONSUMER_LAG_SWEEP_INTERVAL_MS]);
+		expect(unrefs()).toBe(1);
+		sweep.stop();
+		sweep.stop();
+		expect(cleared).toHaveLength(1);
+	});
+
+	test("tick is single-flight: an overlapping tick joins the running pass", async () => {
+		let checks = 0;
+		let release: () => void = () => undefined;
+		const sweep = new ConsumerLagSweep({
+			check: () => {
+				checks += 1;
+				return new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			},
+		});
+		const first = sweep.tick();
+		const second = sweep.tick();
+		expect(second).toBe(first);
+		while (checks === 0) await Promise.resolve();
+		release();
+		await first;
+		expect(checks).toBe(1);
+	});
+
+	test("a failed pass never rejects and writes one line", async () => {
+		const lines: string[] = [];
+		const sweep = new ConsumerLagSweep({
+			check: async () => {
+				throw new Error("nats unreachable");
+			},
+			log: (line) => lines.push(line),
+		});
+		await sweep.tick();
+		expect(lines).toEqual(["[consumer-lag] pass failed: nats unreachable"]);
+	});
+});
+
+describe("consumer lag sweep at the service seam", () => {
+	const NOW = Date.UTC(2026, 11, 27, 12);
+	const lagging = async () => [snap({ stream: "FABRIC", consumer: "dormant", pending: 1_000 })];
+
+	function memoryOutbox(): { store: MemoryFabricStore; outbox: FabricOutbox } {
+		const store = new MemoryFabricStore();
+		return { store, outbox: new FabricOutbox(store, { clock: () => NOW }) };
+	}
+
+	test("flag off: registers nothing and reads nothing", async () => {
+		const { timers, registered } = recordingTimers();
+		let reads = 0;
+		const substrate = new Substrate(loadConfig({}), { index: null });
+		const started = substrate.startConsumerLagSweep({
+			timers,
+			readConsumers: async () => {
+				reads += 1;
+				return [];
+			},
+		});
+		expect(started).toBe(false);
+		await substrate.runConsumerLagSweep();
+		expect(registered).toEqual([]);
+		expect(reads).toBe(0);
+	});
+
+	test("the service's own outbox receives the alert when none is passed", async () => {
+		const { timers, registered, cleared } = recordingTimers();
+		const { store, outbox } = memoryOutbox();
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_CONSUMER_LAG_ALERT: "on" }), { index: null, fabricOutbox: outbox });
+		expect(substrate.startConsumerLagSweep({ timers, nowMs: () => NOW, readConsumers: lagging })).toBe(true);
+		expect(registered).toEqual([CONSUMER_LAG_SWEEP_INTERVAL_MS]);
+		await substrate.runConsumerLagSweep();
+		const rows = store.outboxRows();
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.subject).toBe("fabric.alert.consumer-lag");
+		substrate.stopConsumerLagSweep();
+		expect(cleared).toHaveLength(1);
+	});
+
+	test("an explicit null outbox overrides the service's outbox: nothing is enqueued", async () => {
+		const { timers } = recordingTimers();
+		const { store, outbox } = memoryOutbox();
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_CONSUMER_LAG_ALERT: "on" }), { index: null, fabricOutbox: outbox });
+		substrate.startConsumerLagSweep({ timers, nowMs: () => NOW, outbox: null, readConsumers: lagging });
+		await substrate.runConsumerLagSweep();
+		expect(store.outboxRows()).toEqual([]);
+		substrate.stopConsumerLagSweep();
 	});
 });
