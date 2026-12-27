@@ -4,8 +4,8 @@
 #   scripts/publish-upgrade.sh <live-db> <scratch-db> [--server <server>] [-- <publish args>]
 #
 # <scratch-db> must already run the module version that is live (the same `spacetime describe --json` output as
-# <live-db>) and hold at least one cp_seam_request row, in the pre-ref column layout (checked, not assumed). The script
-# publishes this module over the scratch database,
+# <live-db>) and hold at least one cp_seam_request row. Both databases' cp_seam_request tables are read and must have
+# the pre-ref column layout (checked, not assumed). The script publishes this module over the scratch database,
 # checks that every seam row survived and reads ref, seeds the owner there with bootstrap_owner, and only then
 # publishes over <live-db> with the same arguments and seeds the live owner the same way. It fails unless each
 # database ends with the logged-in (publishing) identity as its owner, so a wrong or missing BOOTSTRAP_OWNER stops it
@@ -101,14 +101,16 @@ count=$(count_rows "$scratch" 'SELECT COUNT(*) AS n FROM cp_seam_request')
 [[ $count =~ ^[0-9]+$ ]] && [ "$count" -gt 0 ] ||
   { echo "$scratch holds no cp_seam_request row to carry; nothing published" >&2; exit 1; }
 # This module appends ref after the pre-ref columns, which is an automatic migration only from that exact layout.
-# The repository has carried module sources with ref declared mid-row, so the live layout is checked here rather
-# than assumed: the describe comparison above makes the scratch layout the live one, and the scratch table has rows.
+# The repository has carried module sources with ref declared mid-row, so the layout is checked here rather than
+# assumed, on the live table itself as well as on the scratch copy, before anything is published.
 pre_ref='request_id kind payload state attempts last_error created_at updated_at'
-columns=$(seam_columns "$scratch")
-[ "$columns" = "$pre_ref" ] || {
-  echo "the live cp_seam_request columns are '$columns', not the pre-ref '$pre_ref'; nothing published" >&2
-  exit 1
-}
+for db in "$live" "$scratch"; do
+  columns=$(seam_columns "$db")
+  [ "$columns" = "$pre_ref" ] || {
+    echo "the cp_seam_request columns of $db are '$columns', not the pre-ref '$pre_ref'; nothing published" >&2
+    exit 1
+  }
+done
 
 spacetime publish "$scratch" --server "$server" ${publish_args[@]+"${publish_args[@]}"}
 if [ "$(seam_rows "$scratch")" != "$before" ]; then
