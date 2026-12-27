@@ -42,6 +42,7 @@ This module implements outbound plane clients, hosted-copy routing, and Databend
 - `packages/mcp-server/src/anchor-divergence.ts`
 - `packages/mcp-server/src/anchor-run.ts`
 - `packages/mcp-server/src/anchor-verify-deps.ts`
+- `packages/mcp-server/src/anchor.ts`
 - `packages/mcp-server/src/anda-docs-producer.ts`
 - `packages/mcp-server/src/anda-docs.ts`
 - `packages/mcp-server/src/canary-golden-ports.ts`
@@ -58,7 +59,6 @@ This module implements outbound plane clients, hosted-copy routing, and Databend
 - `packages/mcp-server/src/corpus/recall-suites.ts`
 - `packages/mcp-server/src/corpus/reconcile.ts`
 - `packages/mcp-server/src/corpus/service.ts`
-- `packages/mcp-server/src/corpus/testkit.ts`
 
 ## Files
 
