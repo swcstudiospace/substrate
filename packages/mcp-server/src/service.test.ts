@@ -1243,6 +1243,23 @@ describe("append-mode enforcement", () => {
 		expect((await rowOf(broken, "tei"))?.state).toBe("down");
 	});
 
+	test("healthz.planeRoster probes Anda only in its global mode: up when it answers, down when it does not, off or unknown otherwise", async () => {
+		const { greptime } = ledger(false);
+		const answers = async (): Promise<Response> => Response.json({ version: "0.4" });
+		const fails = async (): Promise<Response> => {
+			throw new Error("connect ECONNREFUSED anda.test");
+		};
+		const andaState = async (env: Record<string, string>, andaFetch: () => Promise<Response>) => {
+			const substrate = new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8042", ...env }), { index: null, greptime: greptime as never, andaFetch });
+			return (await substrate.health()).planeRoster.find((row) => row.name === "anda")?.state;
+		};
+
+		expect(await andaState({ SUBSTRATE_ANDA: "shadow" }, answers)).toBe("up");
+		expect(await andaState({ SUBSTRATE_ANDA: "shadow" }, fails)).toBe("down");
+		expect(await andaState({ SUBSTRATE_ANDA: "off" }, fails)).toBe("off");
+		expect(await andaState({ SUBSTRATE_ANDA: "off", SUBSTRATE_ANDA_RECALL: "shadow" }, fails)).toBe("unknown");
+	});
+
 	test("healthz.planeRoster: a shadow NATS plane whose dial failed reads down", async () => {
 		const { greptime } = ledger(false);
 		// Nothing listens on port 1, so the dial is refused.

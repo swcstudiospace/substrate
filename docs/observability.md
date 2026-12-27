@@ -228,9 +228,9 @@ plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 The first five planes read the same result as `planes`. `tei`, `anda` and
 `databend` are probed by `/healthz` itself, only when configured, and `/healthz`
 reuses each verdict for 30 s (the fabric keeps its own 2 s window): `up` or
-`down` follows that probe, an open breaker is `down`, and `anda` with its mode
-off is not probed and reads `unknown`. A
-breaker failure count below the threshold does not make a plane `down`. The rest
+`down` follows that probe, and an open breaker is `down`. `anda` with every mode
+off reads `off`; with only a recall or ledger mode on it is not probed and reads
+`unknown`. A breaker failure count below the threshold does not make a plane `down`. The rest
 report what earlier traffic left behind, so a plane nothing has called yet reads
 `unknown`. The server never opens the Iceberg
 catalog, so `iceberg` is only ever `off` or `unknown`. A row carries no URL, host
