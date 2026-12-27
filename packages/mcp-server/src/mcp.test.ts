@@ -56,7 +56,7 @@ async function connect(
 	greptime: unknown,
 	surface: Surface | null = "omp",
 	env: Record<string, string> = {},
-	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null } } = {},
+	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null }; index?: never } = {},
 ) {
 	const config = loadConfig(env);
 	const authority = createTestLiveSessionAuthority();
@@ -129,9 +129,9 @@ describe("the tool surface", () => {
 
 describe("actions_work_order_open", () => {
 	test("the review host's silent_round and non_converge orders open and read back; an unknown kind is refused", async () => {
-		const { client, substrate } = await connect(ledger().greptime);
 		const driver = new InMemoryActionsQueueDriver();
-		Object.defineProperty(substrate, "index", { value: { actionsQueue: (options: ActionsQueueOptions) => new ActionsQueue(driver, options) } });
+		const index = { actionsQueue: (options: ActionsQueueOptions) => new ActionsQueue(driver, options) } as never;
+		const { client } = await connect(ledger().greptime, "omp", {}, { index });
 		const open = (kind: string) =>
 			call(client, "actions_work_order_open", { repo: "swcstudiospace/OmpOS", ref: { kind: "pull_request", number: 71 }, task: "Review escalation.", trigger: { kind } });
 
