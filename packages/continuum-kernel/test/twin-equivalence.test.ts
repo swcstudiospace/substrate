@@ -1,5 +1,6 @@
 /**
- * V-14 twin equivalence — the executable half (FR-45, Forensic Wave 4).
+ * V-14 twin equivalence — the TS half, against a transcribed twin table
+ * (FR-45, Forensic Wave 4).
  *
  * The estate phase kernel has two implementations of one SPEC (SPEC.md,
  * kernel 1.0.0): this package's XState machine (src/phase-state.machine.ts)
@@ -8,10 +9,16 @@
  * with context updates in CosmoHost.Continuum.Machine
  * (cosmo_host/lib/cosmo_host/continuum/machine.ex).
  *
- * The legality table below is transcribed from the twin's `step` match
- * arms (verified line by line against phase.rs on 2026-12-27) and this
- * test asserts the TS driver agrees with it for every (state, event)
+ * The legality table below is a hand transcription of the twin's `step`
+ * match arms (verified line by line against phase.rs on 2026-12-27), and
+ * this test asserts the TS driver agrees with it for every (state, event)
  * pair — including LAND's evidence guard and RESUME's origin split.
+ * This test does NOT run the Cosmo/Rust twin: it proves the TS kernel
+ * matches the transcription, not the twin itself. A later change to the
+ * twin's `step` arms is not caught here; whoever changes phase.rs must
+ * re-transcribe TWIN below (and re-date the verification above) in the
+ * same change, and running the twin against this table belongs to the
+ * Cosmo lane.
  * Context outcomes are asserted for the TS machine per the SPEC;
  * exactly one context behaviour diverges between the twins, and it is
  * pinned, named, and verdicted in the last test rather than silently
@@ -44,8 +51,12 @@ function reach(state: Reachable): PhaseNode {
     n.send({ type: 'GATE_REJECT', at: T, reason: 'not as scoped' });
     return n;
   }
-  n.send({ type: 'BLOCK', at: T, reason: 'waiting on a dependency' });
-  return n;
+  if (state === 'held-active') {
+    n.send({ type: 'BLOCK', at: T, reason: 'waiting on a dependency' });
+    return n;
+  }
+  const unhandled: never = state;
+  throw new Error(`reach: no path to ${String(unhandled)}`);
 }
 
 const EVENTS: Record<string, PhaseEvent> = {
@@ -61,7 +72,7 @@ const EVENTS: Record<string, PhaseEvent> = {
   REPROPOSE: { type: 'REPROPOSE', at: T },
 };
 
-// The twin's legality table (phase.rs `step`): event -> resulting state, or null when refused.
+// The twin's legality table, transcribed by hand from phase.rs `step`: event -> resulting state, or null when refused.
 // The held rows key on the recorded origin, exactly as the twin's step does.
 const TWIN: Record<Reachable, Record<string, string | null>> = {
   proposed: { ACTIVATE: 'active', GATE: null, GATE_APPROVE: null, GATE_REJECT: null, LAND: null, LAND_NO_EVIDENCE: null, HOLD: null, BLOCK: null, RESUME: null, REPROPOSE: null },
@@ -72,7 +83,7 @@ const TWIN: Record<Reachable, Record<string, string | null>> = {
   landed: { ACTIVATE: null, GATE: null, GATE_APPROVE: null, GATE_REJECT: null, LAND: null, LAND_NO_EVIDENCE: null, HOLD: null, BLOCK: null, RESUME: null, REPROPOSE: null },
 };
 
-test('V-14: the TS kernel and the Cosmo twin agree on every (state, event) legality outcome', () => {
+test('V-14: the TS kernel agrees with the transcribed twin table on every (state, event) legality outcome', () => {
   for (const [state, row] of Object.entries(TWIN) as [Reachable, Record<string, string | null>][]) {
     for (const [name, event] of Object.entries(EVENTS)) {
       const node = reach(state);

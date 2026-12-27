@@ -16,7 +16,9 @@
  * R4  `xstate` (and `@xstate/*`) is confined to its two homes (ADR 0025,
  *     XFD-51/XFD-58, as narrowed by ADR 0028 for the vendored continuum
  *     kernel): any statically known import outside `packages/ui/**` and
- *     `packages/continuum-kernel/**` fails in any JS/TS source (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/
+ *     `packages/continuum-kernel/**` (both exempted by `isXstateHome`;
+ *     pinned by the "R4 planted: the continuum kernel may use xstate"
+ *     test) fails in any JS/TS source (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/
  *     `.mjs`/`.cjs`/`.d.ts`, test files included) anywhere in the tree —
  *     `packages/`, `scripts/`, `tools/`, the repo root, any other
  *     top-level package, and hidden (dot-prefixed) directories — except
