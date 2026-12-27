@@ -334,6 +334,7 @@ import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenan
 import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
 // phase-115m:begin
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
+import { ConsumerLagSweep, createConsumerLagMonitor, jetStreamConsumerReader } from "./jetstream-lag.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
 import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
@@ -10193,6 +10194,7 @@ export class Substrate {
 	private ledgerDivergence: LedgerDivergence | null = null;
 	private divergenceSweep: DivergenceSweep | null = null;
 	private divergenceTimescale: TimescaleLedger | null = null;
+	private consumerLagSweep: ConsumerLagSweep | null = null;
 
 	/** v1.17 MF19: compares one anchored hour's Greptime, Timescale and devnet heads. Off unless SUBSTRATE_LEDGER_DIVERGENCE is on: then nothing is read or built. */
 	async checkLedgerDivergence(periodStartMs: number): Promise<DivergenceOutcome> {
@@ -10257,6 +10259,26 @@ export class Substrate {
 		await timescale?.close();
 	}
 	// phase-115m:end
+
+	/** FR-15b: the consumer lag monitor. Off unless SUBSTRATE_CONSUMER_LAG_ALERT is on: then nothing is read or built. */
+	startConsumerLagSweep(options: { timers?: TimerApi | undefined; nowMs?: (() => number) | undefined; outbox?: FabricOutbox | null | undefined } = {}): boolean {
+		if (!this.config.fabricDataplane.consumerLagAlert) return false;
+		const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
+		const monitor = createConsumerLagMonitor({
+			enabled: true,
+			readConsumers: jetStreamConsumerReader(this.config.fabricDataplane.natsUrl),
+			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
+			nowMs: options.nowMs,
+		});
+		this.consumerLagSweep ??= new ConsumerLagSweep({ check: () => monitor.check(), timers: options.timers });
+		return this.consumerLagSweep.start();
+	}
+
+	/** Stops the consumer lag sweep. Shutdown calls it. */
+	stopConsumerLagSweep(): void {
+		this.consumerLagSweep?.stop();
+		this.consumerLagSweep = null;
+	}
 
 	/** The per-chain breakers of two-chain verification: they outlive the per-call ports. */
 	private anchorBreakers: { solana: PlaneBreaker; evm: PlaneBreaker; witness: PlaneBreaker } | null = null;

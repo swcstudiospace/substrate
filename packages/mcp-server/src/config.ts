@@ -2692,6 +2692,8 @@ export interface FabricDataplaneSettings {
 	r2BudgetAlert: boolean;
 	/** `SUBSTRATE_LEDGER_DIVERGENCE=on`: the anchor divergence detector compares an hour's heads and alerts on a mismatch. */
 	ledgerDivergence: boolean;
+	/** `SUBSTRATE_CONSUMER_LAG_ALERT=on`: the consumer lag monitor (FR-15b) reads every stream's consumers and alerts on a lagging one. */
+	consumerLagAlert: boolean;
 }
 
 const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -2828,6 +2830,7 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		r2: loadR2SettingsForBoot(env),
 		r2BudgetAlert: (env.SUBSTRATE_R2_BUDGET_ALERT?.trim().toLowerCase() ?? "") === "on",
 		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
+		consumerLagAlert: (env.SUBSTRATE_CONSUMER_LAG_ALERT?.trim().toLowerCase() ?? "") === "on",
 	};
 }
 

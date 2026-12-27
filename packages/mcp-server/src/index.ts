@@ -205,6 +205,11 @@ if (substrate.startLedgerDivergenceSweep()) {
 }
 // phase-115m:end
 
+// FR-15b: the consumer lag monitor. A no-op unless SUBSTRATE_CONSUMER_LAG_ALERT is on.
+if (substrate.startConsumerLagSweep()) {
+	process.stdout.write("[substrate] consumer lag alert: on\n");
+}
+
 // Phase 78 (cross-layer): scheduler for reconcile wired via cross-layer-reconcile-run.ts + infra/vps
 // staged unit+timer (op gate: cp + enable --now). memory.forget pair complete. Repair via CLI noted
 // with op gate. (In-process like this one for frequent; daily external as designed.)
@@ -306,6 +311,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		// phase-115m:begin
 		void substrate.stopLedgerDivergenceSweep().catch(() => process.stderr.write("[substrate] ledger divergence sweep: the Timescale ledger did not close\n"));
 		// phase-115m:end
+		substrate.stopConsumerLagSweep();
 		// The weekly refresh timer is cleared with the others; a pass in flight is awaited in the bound below.
 		mentalModelRefresh?.stop();
 		// phase-113c:begin
