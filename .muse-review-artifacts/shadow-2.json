@@ -1,10 +1,10 @@
 {
-  "briefHash": "3b527de6d4e4c2e24537c452eda59443b97c8a8ab484f7240338780b1075f065",
+  "briefHash": "e66fc6d4e5aba9d71f753fef2740fc9ba47893709dbf3aaf2c09bd43ef9d7a3c",
   "verdict": {
-    "briefHash": "3b527de6d4e4c2e24537c452eda59443b97c8a8ab484f7240338780b1075f065",
+    "briefHash": "e66fc6d4e5aba9d71f753fef2740fc9ba47893709dbf3aaf2c09bd43ef9d7a3c",
     "repo": "swcstudiospace/substrate",
-    "pr": 575,
-    "headSha": "2720972729f8d0e68f0242a30adf734239f31f20",
+    "pr": 573,
+    "headSha": "c1e9b77ff66f13acbb1e41796e24cecb67bfad45",
     "round": 2,
     "score": {
       "score": 4,
@@ -26,19 +26,19 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 575,
-        "headSha": "2720972729f8d0e68f0242a30adf734239f31f20",
+        "pr": 573,
+        "headSha": "c1e9b77ff66f13acbb1e41796e24cecb67bfad45",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/observe.ts",
-          "lineStart": 1105,
+          "path": "infra/spacetime-control-plane/scripts/publish-upgrade.sh",
+          "lineStart": 62,
           "side": "RIGHT"
         },
-        "title": "The batch-correction alarm label interpolates `call.tool` values from the recorded batch into a single string that is written verbatim to stderr and into the `fabric.alert.audit.unwritten` outbox payl",
-        "body": "The batch-correction alarm label interpolates `call.tool` values from the recorded batch into a single string that is written verbatim to stderr and into the `fabric.alert.audit.unwritten` outbox payload, with no sanitization. If a caller-supplied tool name can contain a newline or control characters and reach `recorded`, it could forge operator-journal lines or inject content into the fabric alert.\n\nChain: 1) An attacker submits a batch whose earlier calls are allowed and recorded with a crafted tool name. 2) A later call in the batch is refused, so batchNotDispatched runs and labels the correction 'batch correction for <names>'. 3) The audit sink is unwritable at that moment, so the correction is unwritten and the alarm fires. 4) The alarm writes the crafted name unescaped to stderr and into the outbox payload, which can forge journal lines or pollute the alert.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the alarm's stderr line and outbox payload take tool names from the batch unescaped, and the batch path is reachable only when the audit sink is failing. No deterministic finding corroborates this.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries have no source_name, so they all map to {\"ty_name\": null}. Two different anonym",
+        "body": "The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries have no source_name, so they all map to {\"ty_name\": null}. Two different anonymous types with different layouts then canonicalise to the same value, and the seam comparison can report no change when a field's underlying BSATN layout has changed.\n\nChain: 1) An upgrade changes a field's type ref from one anonymous typespace entry to another anonymous entry with a different layout. 2) remap() turns both refs into {\"ty_name\": null}. 3) After canonicalisation the two describe outputs compare equal. 4) The seam check passes an upgrade that breaks the BSATN layout for existing data.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"No deterministic finding corroborates this; the claim rests on reading the diff alone.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -51,7 +51,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 7 files"
+        "detail": "1 parts across 1 files"
       },
       {
         "stage": "ember",
@@ -76,7 +76,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (1 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -185,8 +185,8 @@
         }
       ]
     },
-    "synthesisAt": 1798368413939,
-    "signature": "3eea51f76f5f36ac8679e065eb7a937be75d2fa2d5df40e647da3fbb388291c2"
+    "synthesisAt": 1798367944621,
+    "signature": "9790aa75864bca6903c43ee45837782e19afdaacd49d8cade708ed0d2dd9fe4c"
   },
   "panelScore": {
     "score": 4,
@@ -205,13 +205,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 2,
+    "openMajors": 3,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -229,7 +229,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (1 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
@@ -240,12 +240,15 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/observe.ts|security|The batch-correction alarm label interpolates `call.tool` values from the recorded batch into a single string that is wr"
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|security|The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/audit-alarm.ts|security|The fail-open audit alarm writes `call.tool` verbatim into the stderr operator-journal line and the outbox payload. If t",
-      "packages/mcp-server/src/audit-alarm.ts|security|The stderr alarm line interpolates `info.tool` unescaped. `call.tool` comes from the request and can contain newlines or",
-      "packages/mcp-server/src/service.ts|correctness|`fabricAlertEnqueue` returns `outbox.transaction(...)`, and the alarm calls `.catch` on the result. If `transaction` is "
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|Type names are taken from `source_name` with no uniqueness check. Two types with the same source name in different scope",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|`remap` only rewrites refs in the shape `{\"ty\": int}` and in dicts that also contain `source_name`. Any other integer ty",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|`remap` sorts any list whose items all contain `source_name`, not only the unordered collections. Product-type elements ",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|pattern-consistency|The `UNORDERED` membership check now uses `path[-1].lower()`. This makes matching case-insensitive and sorts any key who",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|runtime|`typespace = next(s[\"Typespace\"] for s in doc[\"sections\"] if \"Typespace\" in s)` has no default, so a describe output wit",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|security|The new remap()/sort logic in canon() can make the upgrade seam check treat schema changes that alter BSATN layout as eq"
     ]
   },
   "perLens": [
@@ -286,7 +289,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-575-2720972729f8",
+    "runId": "ci-swcstudiospace/substrate-573-c1e9b77ff66f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
