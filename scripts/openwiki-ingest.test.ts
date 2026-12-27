@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ingest, stagedPath } from "./openwiki-ingest.ts";
@@ -210,6 +210,34 @@ describe("watermark", () => {
 		expect(existsSync(join(stateDir, "source.next"))).toBe(false);
 		const lines = readFileSync(join(stateDir, "publications.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		expect(lines[0].strays.sort()).toEqual(["mystery.txt", "state.json.tmp"]);
+	});
+
+	test("a run that finds a live lock stops as busy and leaves the other run's staging tree alone", async () => {
+		commit("src/a.ts", "export const a = 1;\n");
+		const stateDir = join(root, "state");
+		mkdirSync(join(stateDir, "source.next"), { recursive: true });
+		writeFileSync(join(stateDir, "source.next", "partial.ts"), "partial\n");
+		writeFileSync(join(stateDir, "ingest.lock"), `${process.pid} other-run\n`); // this test process: alive
+		const wiki = fakeWiki("Completed");
+		expect(await ingest(env, {}, wiki.deps)).toBe("busy");
+		expect(readFileSync(join(stateDir, "source.next", "partial.ts"), "utf8")).toBe("partial\n");
+		expect(readFileSync(join(stateDir, "ingest.lock"), "utf8")).toBe(`${process.pid} other-run\n`);
+		expect(wiki.generations).toEqual([]);
+
+		writeFileSync(join(stateDir, "ingest.lock"), "2147483646 crashed-run\n"); // no such pid: a crashed holder's lock is broken
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		expect(existsSync(join(stateDir, "source.next"))).toBe(false);
+		expect(existsSync(join(stateDir, "ingest.lock"))).toBe(false);
+	});
+
+	test("an existing publication log with broader permissions is narrowed to owner-only on append", async () => {
+		commit("src/a.ts", "export const a = 1;\n");
+		const stateDir = join(root, "state");
+		mkdirSync(stateDir, { recursive: true });
+		writeFileSync(join(stateDir, "publications.jsonl"), "");
+		chmodSync(join(stateDir, "publications.jsonl"), 0o644);
+		expect(await ingest(env, {}, fakeWiki("Completed").deps)).toBe("ingested");
+		expect(statSync(join(stateDir, "publications.jsonl")).mode & 0o777).toBe(0o600);
 	});
 
 	test("a dry run records its outcome, leaves a staging leftover in place, and survives an unwritable log", async () => {

@@ -65,10 +65,14 @@ nothing (up-to-date, busy, failed, dry run) writes only its `outcome` record; a 
 error records the outcome `failed`. A dry run whose log cannot be written warns and carries on.
 
 The state directory is the worktree, and its retention rule is: it holds exactly `mirror.git/`,
-`source/`, `state.json` and `publications.jsonl`. A crashed run's `source.next/` leftover is removed
-by the next run that is not a dry run (a dry run changes nothing there and names it as a stray); any
-other entry, a crashed state write's `state.json.tmp` included, is a stray — it is named in that
-run's log records (`strays`) for the census to act on, never silently kept and never deleted unseen.
+`source/`, `state.json`, `publications.jsonl` and, while a run that may publish is active, its lock
+`ingest.lock`. Such a run takes that lock (created exclusively, holding its pid) before it touches
+`source.next/` or `source/`; a second run that finds a live holder stops as `busy`, and a lock whose
+pid is no longer alive is broken. A crashed run's `source.next/` leftover is removed by the next run
+that is not a dry run, once it holds the lock (a dry run changes nothing there and names it as a
+stray); any other entry, a crashed state write's `state.json.tmp` included, is a stray — it is named
+in that run's log records (`strays`) for the census to act on, never silently kept and never deleted
+unseen. The log is kept owner-only (`0600`): each append narrows an existing log's mode first.
 
 ## Variables
 

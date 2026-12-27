@@ -10,7 +10,7 @@
  *
  *   bun scripts/openwiki-ingest.ts [--dry-run] [--force]
  */
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { dirname, join, resolve } from "node:path";
@@ -367,6 +367,66 @@ function writeState(path: string, state: State): void {
 	renameSync(`${path}.tmp`, path);
 }
 
+/** The state directory's lock file: held by a run that may publish, from the leftover removal to its outcome. */
+const LOCK_NAME = "ingest.lock";
+/** An unparseable lock (a holder still writing it, or garbage) younger than this is held; an older one is broken. */
+const LOCK_UNREADABLE_STALE_MS = 60_000;
+
+function processAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error instanceof Error && "code" in error && error.code === "EPERM"; // no permission to signal means the process exists
+	}
+}
+
+/**
+ * Exclusive ownership of the state directory: `ingest.lock` created exclusively (`wx`) with the
+ * holder's pid. A lock whose pid is not alive (a crashed run) is broken; a live one is never, and
+ * this run is told who holds it. Release removes the file only while it still holds this run's text.
+ */
+function lockStateDir(stateDir: string): { release: () => void } | { holder: string } {
+	const path = join(stateDir, LOCK_NAME);
+	const mine = `${process.pid} ${crypto.randomUUID()}\n`;
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		try {
+			writeFileSync(path, mine, { flag: "wx", mode: 0o600 });
+			return {
+				release: () => {
+					try {
+						if (readFileSync(path, "utf8") === mine) rmSync(path);
+					} catch {
+						// Already gone: nothing to release.
+					}
+				},
+			};
+		} catch (error) {
+			if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+		}
+		let held: string;
+		let ageMs: number;
+		try {
+			held = readFileSync(path, "utf8");
+			ageMs = Date.now() - statSync(path).mtimeMs;
+		} catch {
+			continue; // released between the failed create and this read
+		}
+		const pid = Number.parseInt(held, 10);
+		if (Number.isSafeInteger(pid) && pid > 0) {
+			if (processAlive(pid)) return { holder: `pid ${pid}` };
+		} else if (ageMs < LOCK_UNREADABLE_STALE_MS) {
+			return { holder: "another run" };
+		}
+		try {
+			if (readFileSync(path, "utf8") === held) rmSync(path); // break only the very lock judged stale
+		} catch {
+			// Taken or removed by another run meanwhile: the next create decides.
+		}
+	}
+	return { holder: "another run" };
+}
+
 /**
  * Fold what OpenWiki says about the pending generation into the state. Only Completed advances the
  * watermark and only Failed blocks a retry; a vanished or unknown registration is generated again.
@@ -390,9 +450,9 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 	const config = loadConfig(env, options.dryRun === true);
 	// FR-33: every run is recorded in the state directory's publication log (who, what, when, from
 	// which tree), and the worktree is held to its retention rule: the state directory holds exactly
-	// the mirror, the staging tree, the watermark and this log. A crashed run's staging leftover
-	// (`source.next`) is removed here by a run that may publish (a dry run changes nothing and names
-	// it instead); any other stray is named in the log line, never silently kept.
+	// the mirror, the staging tree, the watermark, the run lock and this log. A crashed run's staging
+	// leftover (`source.next`) is removed by a run that may publish, once it holds the lock (a dry run
+	// changes nothing and names it instead); any other stray is named in the log line, never silently kept.
 	const publicationsPath = join(config.stateDir, "publications.jsonl");
 	const actor = (() => {
 		try {
@@ -402,16 +462,19 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 		}
 	})();
 	const invocation = env.INVOCATION_ID ? "service" : "manual";
-	const nextLeftover = join(config.stateDir, "source.next");
-	if (!options.dryRun) rmSync(nextLeftover, { recursive: true, force: true });
-	const knownResidents = new Set(["mirror.git", "source", "state.json", "publications.jsonl"]);
-	const strays = existsSync(config.stateDir) ? readdirSync(config.stateDir).filter((name) => !knownResidents.has(name)) : [];
+	const knownResidents = new Set(["mirror.git", "source", "state.json", "publications.jsonl", LOCK_NAME]);
+	let strays = existsSync(config.stateDir) ? readdirSync(config.stateDir).filter((name) => !knownResidents.has(name)) : [];
 	const recordPublication = (phase: "staged" | "outcome", extra: Record<string, unknown>): void => {
-		appendFileSync(
-			publicationsPath,
-			`${JSON.stringify({ at: new Date().toISOString(), actor, invocation, phase, sha: head, tree: config.stateDir, serverPath: config.serverPath, ...(strays.length > 0 ? { strays } : {}), ...extra })}\n`,
-			{ mode: 0o600 },
-		);
+		const fd = openSync(publicationsPath, "a", 0o600);
+		try {
+			fchmodSync(fd, 0o600); // the open mode applies only on creation; an existing log is narrowed on every append
+			appendFileSync(
+				fd,
+				`${JSON.stringify({ at: new Date().toISOString(), actor, invocation, phase, sha: head, tree: config.stateDir, serverPath: config.serverPath, ...(strays.length > 0 ? { strays } : {}), ...extra })}\n`,
+			);
+		} finally {
+			closeSync(fd);
+		}
 	};
 	// A dry run fetches into the same mirror, so it too needs a writable state directory.
 	const { mirror, head } = syncMirror(config);
@@ -437,7 +500,18 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 		return outcome;
 	};
 
+	let lock: { release: () => void } | undefined;
 	try {
+		// Exclusive ownership first: the leftover removal and stage() rewrite source.next and source/,
+		// which a concurrent run (a manual one beside the service) may be staging at this moment.
+		const taken = lockStateDir(config.stateDir);
+		if ("holder" in taken) {
+			log(`another ingest run (${taken.holder}) holds ${join(config.stateDir, LOCK_NAME)}; the next run tries again`);
+			return finish("busy");
+		}
+		lock = taken;
+		rmSync(join(config.stateDir, "source.next"), { recursive: true, force: true });
+		strays = strays.filter((name) => name !== "source.next");
 		const statePath = join(config.stateDir, "state.json");
 		let state = readState(statePath);
 		// Decided without asking OpenWiki, so a wiki rebuilt by hand is still recorded only by --force.
@@ -492,6 +566,8 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 	} catch (error) {
 		finish("failed"); // a run that throws (unreachable, refused, unwritable) still records its outcome
 		throw error;
+	} finally {
+		lock?.release();
 	}
 }
 
