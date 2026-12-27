@@ -142,15 +142,21 @@ const cpOperator = table(
 
 const cpConfig = table({ name: 'cp_config' }, { key: t.string().primaryKey(), value: t.string() });
 
-const spacetimedb = schema({
-  cpOperator,
-  cpConfig,
-  cpSession,
-  cpDispatch,
-  cpSteeringCommand,
-  cpConnectorBinding,
-  cpSeamRequest,
-});
+const spacetimedb = schema(
+  {
+    cpOperator,
+    cpConfig,
+    cpSession,
+    cpDispatch,
+    cpSteeringCommand,
+    cpConnectorBinding,
+    cpSeamRequest,
+  },
+  {
+    // Installed only through publishing, so only the publisher can name who bootstrap_owner admits.
+    env: { BOOTSTRAP_OWNER: t.string().optional() },
+  },
+);
 export default spacetimedb;
 
 // ---------------------------------------------------------------------------
@@ -180,11 +186,14 @@ export const init = spacetimedb.init((ctx) => {
 
 /** Upgrade bootstrap: init does not re-run when a new module version is published over an
  * existing database, so an upgraded database lands with an empty operator table and every
- * reducer refusing. The first caller of this reducer while the table is empty becomes
- * the owner; the publisher calls it in the same step as the publish. Once any operator
- * exists it can never succeed again. */
+ * reducer refusing. Only the identity the publisher named in the BOOTSTRAP_OWNER environment
+ * value (hex) can claim ownership, and only while the operator table is empty; the owner
+ * cannot be revoked, so once it exists this can never succeed again. */
 export const bootstrapOwner = spacetimedb.reducer({}, (ctx) => {
-  if ([...ctx.db.cpOperator.iter()].length > 0) throw new SenderError('operators already exist');
+  if (ctx.db.cpOperator.count() > 0n) throw new SenderError('operators already exist');
+  if (ctx.env.BOOTSTRAP_OWNER?.toLowerCase() !== ctx.sender.toHexString()) {
+    throw new SenderError('not the bootstrap owner named at publish');
+  }
   ctx.db.cpOperator.insert({ identity: ctx.sender, label: 'owner', is_owner: true });
 });
 

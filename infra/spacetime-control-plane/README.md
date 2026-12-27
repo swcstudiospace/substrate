@@ -16,8 +16,9 @@ The tests run the real reducers on SpacetimeDB's in-memory test host; nothing co
 SpacetimeDB lets any client that can reach a database call its reducers, so the module checks `ctx.sender`:
 
 - `init` records the publishing identity as the owner. On an upgrade publish `init` does not
-  re-run, so the publisher calls `bootstrap_owner` in the same step: the first caller while the
-  operator table is empty becomes the owner, and the reducer is inert forever after.
+  re-run, so `bootstrap_owner` seeds the owner instead. It admits only the identity the publisher
+  installs as the `BOOTSTRAP_OWNER` environment value at publish time (hex), and only while the
+  operator table is empty. The owner cannot be revoked, so after that the reducer never succeeds again.
 - Every reducer and the drain procedure require an operator. The owner grants and revokes operators with
   `grant_operator` / `revoke_operator`.
 - Only the owner sets the bridge URL (`set_bridge_url`, https only) and the bridge token (`set_bridge_token`, at
@@ -34,16 +35,23 @@ failed delivery goes back to `pending` with exponential backoff; a claim older t
 five attempts the row is `failed` with the last error. Kinds are fixed: `plane.publish`, `ledger.append`,
 `anchor.submit`, `thread.project`, `hitl.question`.
 
-## Publishing
+## Before publishing
 
-FR-28 (2026-12-27) published this module over the live SF-019 database (`substrate-control-plane`,
-Maincloud): the migration rehearsal on a scratch database proved the schema delta is automatic
-once `cp_seam_request.ref` is appended with a default (it is declared last in the table for that
-reason), the tables flip public -> private with all rows preserved, and `bootstrap_owner` seeds
-the owner in the same step. Republication is the same two commands: `spacetime publish
-substrate-control-plane --server maincloud --yes=all` from this directory, then `spacetime call
-substrate-control-plane bootstrap_owner --server maincloud` if the operator table is empty.
-One point remains open:
+Publishing is the owner's step: `spacetime login`, then `spacetime publish <name> --server maincloud` from this
+directory. This module has not been published over the live SF-019 database (`substrate-control-plane`, Maincloud).
+An upgrade publish over it is meant to migrate in place: `cp_seam_request.ref` is appended with a default (it is
+declared last in the table for that reason) and rows are kept. Then:
+
+- Install the publisher's identity (hex, as `spacetime login show` prints it) as `BOOTSTRAP_OWNER` in the
+  publish, then run `spacetime call <name> bootstrap_owner --server maincloud` as that identity. Until then every
+  reducer refuses.
+- The upgrade makes the live tables private, which breaks their current clients. The presence mirror
+  (`packages/mcp-server/src/spacetime-presence-run.ts`) calls `register_session` / `close_session` and runs
+  `spacetime sql` on `cp_session`, so its identity has to be the owner or be granted operator, and only the
+  owner can read `cp_session` with SQL. The subscriber demo (`spacetime-presence-subscribe.ts`) reads
+  `cp_session` too, and no operator view exposes sessions. Settle both before the publish.
+
+One more point to settle first:
 
 1. **Reachability.** A procedure on SpacetimeDB Cloud cannot reach a private-network bridge. Either the bridge gets a
    public, authenticated HTTPS endpoint, or delivery is turned around: a self-hosted operator client subscribes,
