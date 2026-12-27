@@ -160,8 +160,10 @@ differently: `tokenConfig` in `packages/mcp-server/src/config.ts` splits a
 `SUBSTRATE_TOKEN_*` value on `/[\s,]+/` (commas and whitespace), while
 `loadConfig` there builds `operatorTokens` by splitting
 `SUBSTRATE_OPERATOR_TOKENS` on `","` only; both trim each entry and drop empty
-ones. That file is the authority on this, and `src/authority.test.ts` in that
-package pins both splits. So an
+ones. That file is the authority on this. `src/authority.test.ts` in that
+package pins both splits: "entries split on commas, spaces and newlines,
+trimmed with empties dropped" covers the surface split, and "operator entries
+split on commas only" covers the operator split. So an
 operator entry with whitespace inside it stays one entry, whitespace and all,
 matches no surface element, never grants `force`, and boot reports it as not a
 surface token.
@@ -187,7 +189,7 @@ configuration that `tokenConfig` accepts: while any token value is listed under
 two surfaces, boot refuses (above) and the census reports that conflict, naming
 the variables, and classifies nothing until it is resolved. So every token
 value — a whole operator entry or one whitespace-separated part of one —
-matches at most one surface, and a part matched by two surfaces is never kept.
+matches at most one surface.
 Each operator entry then has exactly one outcome: the first rule below that
 fits it, in this order.
 

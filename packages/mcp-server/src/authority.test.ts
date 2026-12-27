@@ -105,6 +105,8 @@ describe("isOperator", () => {
 		// a surface — so it would look configured and do nothing.
 		const stranded = loadConfig({ SUBSTRATE_TOKEN_HERMES: HERMES_TOKEN, SUBSTRATE_OPERATOR_TOKENS: NOWHERE_TOKEN });
 		expect(configWarnings(stranded)).toEqual([STRANDED_OPERATOR_TOKEN_WARNING]);
+		expect(STRANDED_OPERATOR_TOKEN_WARNING).toContain("cannot authenticate");
+		expect(STRANDED_OPERATOR_TOKEN_WARNING).not.toContain("accepted unauthenticated");
 		expect(isOperator(stranded, `Bearer ${NOWHERE_TOKEN}`)).toBe(false);
 
 		expect(configWarnings(loadConfig(TOKENS))).toEqual([]);
@@ -120,6 +122,8 @@ describe("isOperator", () => {
 		const warnings = configWarnings(anonymous);
 
 		expect(warnings).toEqual([ANONYMOUS_OPERATOR_TOKEN_WARNING]);
+		expect(warnings[0]).toContain("accepted unauthenticated");
+		expect(warnings[0]).not.toContain("cannot authenticate");
 		// And the claim it makes is the one the code actually implements.
 		expect(anonymous.allowAnonymous).toBe(true);
 		expect(isOperator(anonymous, "Bearer tok-operator")).toBe(true);
