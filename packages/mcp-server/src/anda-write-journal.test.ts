@@ -78,19 +78,46 @@ describe("createAndaWriteJournal", () => {
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.writer).toBe("claude-code");
 	});
-	test("swallows a sink failure and reports it", async () => {
+	test("swallows sink failures and reports them once per failure episode", async () => {
 		const errors: unknown[] = [];
+		let down = true;
 		const journal = createAndaWriteJournal({
 			sink: {
 				insertAndaWriteJournal: async () => {
-					throw new Error("greptime down");
+					if (down) throw new Error("greptime down");
 				},
 			},
 			onError: (cause) => void errors.push(cause),
 		});
 		expect(() => journal.record(event({}))).not.toThrow();
+		journal.record(event({}));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		journal.record(event({}));
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(errors).toHaveLength(1);
+		down = false;
+		journal.record(event({}));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		down = true;
+		journal.record(event({}));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(errors).toHaveLength(2);
+	});
+	test("a row that fails to build never holds an in-flight slot", async () => {
+		const errors: unknown[] = [];
+		let inserts = 0;
+		let at = Number.NaN;
+		const journal = createAndaWriteJournal({
+			sink: { insertAndaWriteJournal: async () => void (inserts += 1) },
+			now: () => at,
+			maxInFlight: 1,
+			onError: (cause) => void errors.push(cause),
+		});
+		for (let i = 0; i < 3; i += 1) expect(() => journal.record(event({}))).not.toThrow();
+		expect(errors).toHaveLength(1);
+		at = Date.parse("2026-12-27T00:00:00.000Z");
+		journal.record(event({}));
+		expect(inserts).toBe(1);
 	});
 	test("drops events while the sink is unavailable", async () => {
 		const rows: AndaWriteJournalRow[] = [];

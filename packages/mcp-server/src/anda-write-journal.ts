@@ -5,7 +5,7 @@
  *
  * The client hook ({@link AndaWriteEvent}) fires after a write settles; this module maps the event to
  * a journal row and records it. Recording is best-effort by design: the write has already happened, so
- * a journal failure is reported (once per failure, through `onError`) and swallowed — attribution must
+ * a journal failure is reported (once per failure episode, through `onError`) and swallowed — attribution must
  * never break memory formation. Inserts are bounded: at most {@link ANDA_JOURNAL_MAX_IN_FLIGHT} are
  * pending at once, and an event arriving while the bound is full is dropped (reported once per
  * saturation episode), so a slow or down Greptime never accumulates work on the write path. The
@@ -83,9 +83,9 @@ export interface AndaWriteJournal {
 /**
  * Build the journal over a sink (null while Greptime is unavailable: events are dropped, which the
  * caller reports at boot — the journal is not silently absent). `record` starts the insert and
- * reports a failure through `onError`; it never throws and never blocks the write path. While
- * `maxInFlight` inserts are pending further events are dropped, reported once until the backlog
- * drains below the bound.
+ * reports a failure through `onError` once per failure episode (until an insert next succeeds); it
+ * never throws and never blocks the write path. While `maxInFlight` inserts are pending further
+ * events are dropped, reported once until the backlog drains below the bound.
  */
 export function createAndaWriteJournal(deps: {
 	sink: (() => AndaWriteJournalSink | null) | AndaWriteJournalSink | null;
@@ -98,12 +98,18 @@ export function createAndaWriteJournal(deps: {
 	const sinkOf = typeof deps.sink === "function" ? (deps.sink as () => AndaWriteJournalSink | null) : () => deps.sink as AndaWriteJournalSink | null;
 	let inFlight = 0;
 	let saturated = false;
+	let failing = false;
 	const report = (cause: unknown): void => {
 		try {
 			deps.onError?.(cause);
 		} catch {
 			// Reporting a journal failure must not fail either.
 		}
+	};
+	const fail = (cause: unknown): void => {
+		if (failing) return;
+		failing = true;
+		report(cause);
 	};
 	return {
 		record(event: AndaWriteEvent): void {
@@ -117,11 +123,18 @@ export function createAndaWriteJournal(deps: {
 				return;
 			}
 			saturated = false;
+			let insert: Promise<void>;
+			try {
+				insert = sink.insertAndaWriteJournal(andaWriteJournalRow(event, new Date(now()).toISOString()));
+			} catch (cause) {
+				fail(cause);
+				return;
+			}
 			inFlight += 1;
-			const row = andaWriteJournalRow(event, new Date(now()).toISOString());
-			void sink
-				.insertAndaWriteJournal(row)
-				.catch(report)
+			void insert
+				.then(() => {
+					failing = false;
+				}, fail)
 				.finally(() => {
 					inFlight -= 1;
 				});
