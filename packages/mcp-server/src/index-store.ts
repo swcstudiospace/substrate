@@ -1733,7 +1733,8 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	// reader (zero insert paths in the tree, zero rows in production at the 2026-12-27 census) and are retired so
 	// the DDL stops looking alive. F5's ordered_event_log is NOT retired: the planning steering store writes it
 	// in the same transaction as planning_steering_audit. The down recreates both tables exactly as step 52
-	// defined them; both were empty, so neither direction loses data.
+	// defined them. The census is a point-in-time fact, so the up fails closed like step 48: its do block raises
+	// before either drop when either table holds a row, and the drop never destroys data the down cannot restore.
 	{
 		version: 72,
 		name: "retire_f6_f7_tables",
@@ -1758,6 +1759,20 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			create index if not exists causal_recall_items_graph_created_idx on causal_recall_items (graph_id, created_at);
 			create index if not exists retrieval_evals_mode_eval_idx on retrieval_evals (mode, evaluated_at desc)`,
 		sql: `
+			do $$
+			begin
+				if to_regclass('causal_recall_items') is not null then
+					if exists (select 1 from causal_recall_items) then
+						raise exception 'causal_recall_items holds rows; step 72 (retire_f6_f7_tables) is refused because its drop would destroy them (see docs/adr/0031-f6-f7-retirement.md)';
+					end if;
+				end if;
+				if to_regclass('retrieval_evals') is not null then
+					if exists (select 1 from retrieval_evals) then
+						raise exception 'retrieval_evals holds rows; step 72 (retire_f6_f7_tables) is refused because its drop would destroy them (see docs/adr/0031-f6-f7-retirement.md)';
+					end if;
+				end if;
+			end
+			$$;
 			drop table if exists causal_recall_items;
 			drop table if exists retrieval_evals`,
 	},

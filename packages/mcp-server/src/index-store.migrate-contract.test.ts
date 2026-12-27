@@ -43,7 +43,7 @@ export interface ContractAllowlists {
 /**
  * The exceptions for the real steps.
  *
- * - `idempotence`: step 48 only (see `REAL_ALLOWLISTS.idempotence`). Every other step's statements are `create … if not exists` or `add column if not exists`.
+ * - `idempotence`: steps 48 and 72 (see `REAL_ALLOWLISTS.idempotence`). Every other step's statements are `create … if not exists` or `add column if not exists`.
  * - `destructive`: none. The one destructive statement in the migrator, `drop index if exists memory_reviews_hash_idx`,
  *   lives in `IndexStore.migrate()` itself and is deliberately not a ledgered step.
  * - `tables`: `schema_migrations` is the ledger `migrate()` creates for itself (it is not a step, listed so a step that
@@ -55,9 +55,10 @@ export interface ContractAllowlists {
 export const REAL_ALLOWLISTS: ContractAllowlists = {
 	idempotence: {
 		48: "a non-transactional step whose do block only checks memory_forgotten_at_idx and raises when it is INVALID; the classifier does not read do blocks, and the build is create … if not exists, so a re-run is safe",
+		72: "the do block only checks that causal_recall_items and retrieval_evals are empty (or absent) and raises otherwise; the classifier does not read do blocks, and the drops are drop table if exists, so a re-run is safe",
 	},
 	destructive: {
-		72: "FR-06 / ADR 0031 retires step 52's F6 causal_recall_items and F7 retrieval_evals: a contract step whose up drops both (zero writers, zero readers, zero rows at the 2026-12-27 census) and whose down recreates them exactly as step 52 defined them, so the drop is reversible and loses no data",
+		72: "FR-06 / ADR 0031 retires step 52's F6 causal_recall_items and F7 retrieval_evals: a contract step whose up drops both (zero writers, zero readers, zero rows at the 2026-12-27 census) behind a do block that refuses the drop if either holds a row, and whose down recreates them exactly as step 52 defined them, so the drop is reversible and loses no data",
 	},
 	tables: {
 		schema_migrations: "the migration ledger that IndexStore.migrate() creates itself; it is not archive data",
@@ -293,14 +294,18 @@ describe("the real MIGRATION_STEPS satisfy the contract", () => {
 		expect(checkMigrationSteps(step48)).toEqual([]);
 	});
 
-	test("step 72 (retire F6/F7) drops both tables, and its down restores exactly step 52's DDL for them, so a rollback rebuilds the schema the archive hash was verified against", () => {
+	test("step 72 (retire F6/F7) refuses to drop a table that holds rows, drops both tables, and its down restores exactly step 52's DDL for them, so a rollback rebuilds the schema the archive hash was verified against", () => {
 		// Raw statements, whitespace collapsed: normalizedStatements blanks literals, which would hide a drifted check list.
 		const raw = (sql: string) => sql.split(";").map((statement) => statement.trim().replace(/\s+/g, " ")).filter((statement) => statement !== "");
 		const step52 = MIGRATION_STEPS.find((candidate) => candidate.version === 52);
 		const step72 = MIGRATION_STEPS.find((candidate) => candidate.version === 72);
 		expect(step72?.name).toBe("retire_f6_f7_tables");
 		expect(step72?.phase).toBe("contract");
-		expect(raw(step72?.sql ?? "")).toEqual(["drop table if exists causal_recall_items", "drop table if exists retrieval_evals"]);
+		const up = normalizedStatements(step72?.sql ?? "");
+		expect(up.findIndex((statement) => statement.startsWith("do $$"))).toBe(0);
+		expect(up.slice(1)).toEqual(["drop table if exists causal_recall_items", "drop table if exists retrieval_evals"]);
+		expect(step72?.sql).toContain("if exists (select 1 from causal_recall_items) then");
+		expect(step72?.sql).toContain("if exists (select 1 from retrieval_evals) then");
 		expect(raw(step72?.down ?? "")).toEqual(raw(step52?.sql ?? "").filter((statement) => /\b(?:causal_recall_items|retrieval_evals)\b/.test(statement)));
 	});
 

@@ -676,10 +676,11 @@ describe("index (Postgres) migration steps added since the 9231f43 reference rel
 			// Step 72 is the ADR 0031 retirement (FR-06): a contract step whose statements drop step 52's
 			// causal_recall_items and retrieval_evals. No release, this one or 9231f43, reads or writes either
 			// table (zero insert paths, zero rows at the 2026-12-27 census), so an older release running
-			// against the post-retirement schema is unaffected; the step's down recreates both tables.
+			// against the post-retirement schema is unaffected; the step's down recreates both tables. Its do block
+			// is a fail-closed guard like step 48's: it raises before either drop when either table holds a row.
 			const notAdditive = nonAdditiveStatements(step).filter(
 				(statement) =>
-					!(step.version === 48 && statement.toLowerCase().startsWith("do $$")) &&
+					!((step.version === 48 || step.version === 72) && statement.toLowerCase().startsWith("do $$")) &&
 					!(step.version === 70 && statement === "create extension if not exists vector") &&
 					!(step.version === 72 && (statement === "drop table if exists causal_recall_items" || statement === "drop table if exists retrieval_evals")),
 			);

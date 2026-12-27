@@ -30,8 +30,9 @@ which is the defect FR-06 names.
 1. **F5 stays.** `ordered_event_log` is a live, wired table whose writer is the steering audit path; it is not part
    of this retirement. Its archive classification (a hint log outside the archive's closed table list) is unchanged.
 2. **F6 and F7 are retired.** Migration step 72 drops `causal_recall_items` and `retrieval_evals`. Both held zero
-   rows at the census, so the drop destroys no data. Step 72's `down` recreates both tables exactly as step 52
-   defined them, so a rollback restores the (empty) surface without loss.
+   rows at the census, but the census is a point-in-time fact, so step 72 fails closed: a `do` block raises before
+   either drop when either table holds a row, and the drop can never destroy data. Step 72's `down` recreates both
+   tables exactly as step 52 defined them, so a rollback restores the (empty) surface without loss.
 3. **No replacement is built.** If causal-recall items or retrieval evaluations ever gain a real consumer, they
    return as a new migration with a named writer in the same change — never as DDL ahead of a writer again.
 
