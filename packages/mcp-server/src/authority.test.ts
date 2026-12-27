@@ -528,13 +528,15 @@ describe("a surface token variable holds a list", () => {
 		expect(() => loadConfig(env)).toThrow(ConfigError);
 	});
 
-	test("one value under two surfaces still throws when the operator list names it, whole or as one whitespace-separated part", () => {
+	test("a surface duplicate throws whatever the operator list holds; an operator entry, whole or whitespace-joined, never creates a conflict itself", () => {
 		const surfaces = { SUBSTRATE_TOKEN_HERMES: "tok-h1, tok-both", SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-both" };
 		const oneSurface = { SUBSTRATE_TOKEN_HERMES: "tok-h1", SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-both" };
 		for (const operators of ["tok-both", "tok-c1 tok-both"]) {
 			expect(() => loadConfig({ ...surfaces, SUBSTRATE_OPERATOR_TOKENS: operators })).toThrow(ConfigError);
 			expect(() => loadConfig({ ...oneSurface, SUBSTRATE_OPERATOR_TOKENS: operators })).not.toThrow();
 		}
+		const split = { SUBSTRATE_TOKEN_HERMES: "tok-h1", SUBSTRATE_TOKEN_CURSOR: "tok-c1" };
+		expect(() => loadConfig({ ...split, SUBSTRATE_OPERATOR_TOKENS: "tok-h1 tok-c1" })).not.toThrow();
 		const whole = loadConfig({ ...oneSurface, SUBSTRATE_OPERATOR_TOKENS: "tok-both" });
 		expect(isOperator(whole, "Bearer tok-both")).toBe(true);
 		const joined = loadConfig({ ...oneSurface, SUBSTRATE_OPERATOR_TOKENS: "tok-c1 tok-both" });
