@@ -85,7 +85,14 @@ describe("createAndaWriteJournal", () => {
 		expect(errors).toHaveLength(1);
 	});
 	test("drops events while the sink is unavailable", async () => {
-		const journal = createAndaWriteJournal({ sink: () => null });
-		expect(() => journal.record(event({}))).not.toThrow();
+		const rows: AndaWriteJournalRow[] = [];
+		const sink = { insertAndaWriteJournal: async (row: AndaWriteJournalRow) => void rows.push(row) };
+		let available = false;
+		const journal = createAndaWriteJournal({ sink: () => (available ? sink : null) });
+		expect(() => journal.record(event({ actor: "dropped" }))).not.toThrow();
+		expect(rows).toHaveLength(0);
+		available = true;
+		journal.record(event({ actor: "kept" }));
+		expect(rows.map((row) => row.writer)).toEqual(["kept"]);
 	});
 });
