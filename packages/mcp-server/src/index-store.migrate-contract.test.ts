@@ -307,6 +307,9 @@ describe("the real MIGRATION_STEPS satisfy the contract", () => {
 		expect(up.slice(1)).toEqual(["drop table if exists causal_recall_items", "drop table if exists retrieval_evals"]);
 		expect(step72?.sql).toContain("if exists (select 1 from causal_recall_items) then");
 		expect(step72?.sql).toContain("if exists (select 1 from retrieval_evals) then");
+		// The lock precedes each check and is held to commit, so no row can land between the check and the drop.
+		expect(step72?.sql).toMatch(/lock table causal_recall_items in access exclusive mode;\s*if exists \(select 1 from causal_recall_items\) then/);
+		expect(step72?.sql).toMatch(/lock table retrieval_evals in access exclusive mode;\s*if exists \(select 1 from retrieval_evals\) then/);
 		expect(raw(step72?.down ?? "")).toEqual(raw(step52?.sql ?? "").filter((statement) => /\b(?:causal_recall_items|retrieval_evals)\b/.test(statement)));
 	});
 
