@@ -526,7 +526,7 @@ describe("a surface token variable holds a list", () => {
 		expect(() => loadConfig(env)).toThrow(ConfigError);
 	});
 
-	test("a surface duplicate throws whatever the operator list holds; an operator entry, whole or whitespace-joined, never creates a conflict itself", () => {
+	test("a token under two surfaces throws whatever the operator list holds; with the token under one surface the same operator lists load, so an operator entry, whole or whitespace-joined, never creates a conflict itself", () => {
 		const surfaces = { SUBSTRATE_TOKEN_HERMES: "tok-h1, tok-both", SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-both" };
 		const oneSurface = { SUBSTRATE_TOKEN_HERMES: "tok-h1", SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-both" };
 		for (const operators of ["tok-both", "tok-c1 tok-both"]) {
