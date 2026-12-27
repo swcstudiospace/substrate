@@ -128,8 +128,9 @@ const cpSeamRequest = table(
     updated_at: t.timestamp(),
     /**
      * What the request serves ("steering:<id>", "hitl:<dispatch>"), so a superseded one is never sent; "" otherwise.
-     * Declared last with a default: the pre-FR-28 live table has no ref column, and SpacetimeDB migrates
-     * a column appended with a default automatically. test/bootstrap.vitest.ts holds the schema to that shape.
+     * Declared last with a default: the pre-FR-28 live table has no ref column, and appending it with a default
+     * is the shape SpacetimeDB documents for an automatic migration. Whether the live host accepts that migration
+     * is unverified (see README); test/bootstrap.vitest.ts holds only the schema to that shape.
      */
     ref: t.string().default(''),
   },
