@@ -85,7 +85,7 @@ const substrate = new Substrate(
 // line either way, so no audited call proceeds unaudited in silence. The enqueue is resolved at
 // report time, not here, so the alarm follows whatever outbox the service holds when it fires.
 {
-	const auditAlarm = createAuditUnwrittenAlarm({ enqueue: (message) => substrate.fabricAlertEnqueue()?.(message) ?? false });
+	const auditAlarm = createAuditUnwrittenAlarm({ enqueue: (message) => substrate.fabricAlertEnqueue()?.(message) ?? null });
 	observability.onAuditUnwritten = (info) => auditAlarm.report(info);
 }
 // v1.19 phase 131 (XFD-24): under SUBSTRATE_DRAGONFLY_GATE=enforce the cache must prove it will not evict the counters it holds.

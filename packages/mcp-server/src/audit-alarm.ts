@@ -21,20 +21,41 @@ export interface AuditUnwrittenInfo {
 /** The default alarm window: at most one fabric alert per ten minutes, however long the outage. */
 export const AUDIT_ALARM_WINDOW_MS = 600_000;
 
+/** The longest tool name an alarm carries. Tool names come from the request; an oversized one is cut, not copied into every alert. */
+export const AUDIT_ALARM_TOOL_MAX = 128;
+
+/** The tool name as the alarm carries it: control characters replaced and the length bounded. */
+function boundedTool(tool: string): string {
+	// Walk code points, not UTF-16 units, so the cut never leaves a lone surrogate that jsonb would refuse.
+	let clean = "";
+	let count = 0;
+	for (const char of tool) {
+		if (count === AUDIT_ALARM_TOOL_MAX) return `${clean}…`;
+		const code = char.codePointAt(0) ?? 0;
+		clean += code < 0x20 || (code >= 0x7f && code <= 0x9f) ? "?" : char;
+		count += 1;
+	}
+	return clean;
+}
+
 export interface AuditAlarm {
 	/** Report one unwritten record. Never throws; the call it belongs to has already proceeded. */
 	report(info: AuditUnwrittenInfo): void;
 }
 
 /**
- * Build the alarm over an outbox enqueue (null when the fabric dataplane is off: the stderr line
- * still fires, so the failure is alarmed in the operator journal either way). An enqueue failure,
- * synchronous or not, is swallowed — the alarm must not become a second failure on the call path —
- * and the window still advances, so a dead outbox is retried at window rate, not call rate. The
- * failed alert's count is kept: that record and the ones it carried ride the next window's alarm.
+ * Build the alarm over an outbox enqueue (null when the fabric dataplane is off, and an enqueue that
+ * returns null when the outbox is not wired at report time: the stderr line still fires and says the
+ * fabric alert was not sent, so the failure is alarmed in the operator journal either way). An enqueue
+ * failure — a throw, a rejection, or a false (the outbox refused the message) — is swallowed, since the
+ * alarm must not become a second failure on the call path, and the window still advances, so a dead
+ * outbox is retried at window rate, not call rate. The failed alert's count is kept: while its window
+ * is still current, that record and the ones it carried ride the next window's alarm; a failure that
+ * lands after a later window began is journalled against its own window instead of being folded into
+ * a later one.
  */
 export function createAuditUnwrittenAlarm(deps: {
-	enqueue: ((message: OutboxMessage) => Promise<boolean> | boolean) | null;
+	enqueue: ((message: OutboxMessage) => Promise<boolean> | boolean | null) | null;
 	now?: () => number;
 	windowMs?: number;
 	stderr?: (line: string) => void;
@@ -54,26 +75,37 @@ export function createAuditUnwrittenAlarm(deps: {
 			const carried = suppressed;
 			windowStart = at;
 			suppressed = 0;
-			// The tool name comes from the request: JSON-encode it so control characters cannot forge journal lines.
-			stderr(`[substrate] audit record unwritten for ${JSON.stringify(info.tool)} (${info.surface}) — the call proceeded fail-open; alarm raised${carried > 0 ? `, ${carried} further unwritten record(s) since the last alarm` : ""}\n`);
+			const tool = boundedTool(info.tool);
+			let fabric = "";
 			if (deps.enqueue !== null) {
 				const message: OutboxMessage = {
 					dedupeKey: `audit-unwritten:${Math.floor(at / windowMs)}`,
 					subject: "fabric.alert.audit.unwritten",
-					payload: { tool: info.tool, surface: info.surface, suppressed_since_last: carried, window_ms: windowMs },
+					payload: { tool, surface: info.surface, suppressed_since_last: carried, window_ms: windowMs },
 				};
-				// A failed enqueue (a rejection, or a throw before any promise exists) gives its count back:
-				// this record and the ones it carried ride the next alarm instead of being dropped.
+				// A failed enqueue gives its count back, tied to the window that raised it: while that window is
+				// current the count rides the next alarm; once a later window has begun it is journalled as its own.
 				const restore = () => {
-					suppressed += carried + 1;
+					if (windowStart === at) {
+						suppressed += carried + 1;
+						return;
+					}
+					stderr(`[substrate] fabric audit alarm for the window opened at ${new Date(at).toISOString()} was not delivered; ${carried + 1} unwritten record(s) from that window are absent from the fabric\n`);
 				};
 				try {
-					// Promise.resolve: an enqueue that returns synchronously (a bun:sqlite transaction) has no .catch of its own.
-					void Promise.resolve(deps.enqueue(message)).catch(restore);
+					const result = deps.enqueue(message);
+					if (result === null) fabric = "; fabric outbox not wired, no fabric alert sent";
+					// Promise.resolve: an enqueue that returns synchronously (a bun:sqlite transaction) has no .then of its own.
+					else
+						void Promise.resolve(result).then((sent) => {
+							if (!sent) restore();
+						}, restore);
 				} catch {
 					restore();
 				}
 			}
+			// The tool name comes from the request: JSON-encode it so control characters cannot forge journal lines.
+			stderr(`[substrate] audit record unwritten for ${JSON.stringify(tool)} (${info.surface}) — the call proceeded fail-open; alarm raised${carried > 0 ? `, ${carried} further unwritten record(s) since the last alarm` : ""}${fabric}\n`);
 		},
 	};
 }

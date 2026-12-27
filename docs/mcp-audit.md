@@ -40,8 +40,10 @@ Fail-open no longer means silent. When the sink refuses a fail-open record, the 
 **audit alarm**: a `fabric.alert.audit.unwritten` alert through the fabric outbox (when the fabric
 dataplane is on) and a stderr line in the operator journal, at most once per ten-minute window; the
 records refused inside a window are counted and the count rides the next alarm, so the size of an
-unaudited span is itself on the record. The instruments counter (`recordAudit` with
-`written: false`) keeps the per-call truth underneath the alarm's summary.
+unaudited span is itself on the record. An alert the outbox refuses or fails to take gives its count
+back to the next alarm, and when the outbox is not wired the stderr line says that no fabric alert
+was sent. The instruments counter (`recordAudit` with `written: false`) keeps the
+per-call truth underneath the alarm's summary.
 
 ## The sink
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createAuditUnwrittenAlarm } from "./audit-alarm.ts";
+import { AUDIT_ALARM_TOOL_MAX, createAuditUnwrittenAlarm } from "./audit-alarm.ts";
 import type { OutboxMessage } from "./fabric-outbox.ts";
 
 function harness(enqueue: ((message: OutboxMessage) => Promise<boolean>) | null = async () => true) {
@@ -37,7 +37,7 @@ describe("createAuditUnwrittenAlarm", () => {
 		expect(h.lines[0]).toContain("memory_search");
 		expect(h.messages).toHaveLength(1);
 		expect(h.messages[0]?.subject).toBe("fabric.alert.audit.unwritten");
-		expect((h.messages[0]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(0);
+		expect(h.messages[0]?.payload).toMatchObject({ suppressed_since_last: 0 });
 	});
 
 	test("further records inside the window are counted, not alarmed, and the count rides the next alarm", async () => {
@@ -50,7 +50,7 @@ describe("createAuditUnwrittenAlarm", () => {
 		h.alarm.report({ tool: "graph_get", surface: "muse" });
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(h.messages).toHaveLength(2);
-		expect((h.messages[1]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(2);
+		expect(h.messages[1]?.payload).toMatchObject({ suppressed_since_last: 2 });
 		expect(h.lines[1]).toContain("2 further unwritten");
 	});
 
@@ -74,7 +74,7 @@ describe("createAuditUnwrittenAlarm", () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(h.messages).toHaveLength(2);
 		// The failed alert's own record and the one counted after it ride the next alarm.
-		expect((h.messages[1]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(2);
+		expect(h.messages[1]?.payload).toMatchObject({ suppressed_since_last: 2 });
 	});
 
 	test("an enqueue that throws synchronously never throws out of report and keeps its count", async () => {
@@ -97,7 +97,7 @@ describe("createAuditUnwrittenAlarm", () => {
 		alarm.report({ tool: "graph_get", surface: "muse" });
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(messages).toHaveLength(1);
-		expect((messages[0]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(1);
+		expect(messages[0]?.payload).toMatchObject({ suppressed_since_last: 1 });
 	});
 
 	test("an enqueue that returns synchronously is counted once, not carried into the next alarm", () => {
@@ -124,5 +124,74 @@ describe("createAuditUnwrittenAlarm", () => {
 		h.alarm.report({ tool: "x\n[substrate] forged line\r", surface: "muse" });
 		expect(h.lines).toHaveLength(1);
 		expect(h.lines[0]?.slice(0, -1)).not.toMatch(/[\r\n]/);
+	});
+	test("an enqueue that resolves false keeps its count, and an unwired outbox is named on stderr", async () => {
+		const sent: OutboxMessage[] = [];
+		const lines: string[] = [];
+		let clock = 1_000_000;
+		let outcome: boolean | null = false;
+		const alarm = createAuditUnwrittenAlarm({
+			enqueue: (message) => {
+				if (outcome === true) sent.push(message);
+				return outcome;
+			},
+			now: () => clock,
+			windowMs: 600_000,
+			stderr: (line) => void lines.push(line),
+		});
+		alarm.report({ tool: "memory_search", surface: "muse" });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		outcome = true;
+		clock += 600_001;
+		alarm.report({ tool: "graph_get", surface: "muse" });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.payload).toMatchObject({ suppressed_since_last: 1 });
+		outcome = null;
+		clock += 600_001;
+		alarm.report({ tool: "graph_get", surface: "muse" });
+		expect(lines[2]).toContain("fabric outbox not wired");
+	});
+
+	test("a rejection that lands after a later window began is journalled, not folded into that window", async () => {
+		let reject: (error: Error) => void = () => undefined;
+		const pending = new Promise<boolean>((_, fail) => {
+			reject = fail;
+		});
+		let first = true;
+		const messages: OutboxMessage[] = [];
+		const lines: string[] = [];
+		let clock = 1_000_000;
+		const alarm = createAuditUnwrittenAlarm({
+			enqueue: (message) => {
+				messages.push(message);
+				if (first) {
+					first = false;
+					return pending;
+				}
+				return true;
+			},
+			now: () => clock,
+			windowMs: 600_000,
+			stderr: (line) => void lines.push(line),
+		});
+		alarm.report({ tool: "memory_search", surface: "muse" });
+		clock += 600_001;
+		alarm.report({ tool: "graph_get", surface: "muse" });
+		reject(new Error("outbox down"));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(lines.at(-1)).toContain("was not delivered; 1 unwritten record(s)");
+		clock += 600_001;
+		alarm.report({ tool: "graph_get", surface: "muse" });
+		expect(messages[2]?.payload).toMatchObject({ suppressed_since_last: 0 });
+	});
+
+	test("an oversized tool name is bounded in the alert payload", async () => {
+		const h = harness();
+		h.alarm.report({ tool: "t".repeat(10_000), surface: "muse" });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const payload = h.messages[0]?.payload as { tool: string } | undefined;
+		expect(payload?.tool.length).toBe(AUDIT_ALARM_TOOL_MAX + 1);
+		expect(h.lines[0]?.length).toBeLessThan(400);
 	});
 });
