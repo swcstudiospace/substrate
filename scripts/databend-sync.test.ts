@@ -1065,6 +1065,24 @@ describe("W5-F8 deleteStaleRows (warehouse mirror delete)", () => {
 		expect(statements.filter((sql) => sql.startsWith("DELETE "))).toEqual([]);
 	});
 
+	test("an empty-string warehouse key absent from the source set is deleted, not silently kept", async () => {
+		const { statements, fake } = fakeDatabend(["", "a"]);
+		const deleted = await withFetch(fake, (dir) => deleteStaleRows(stateFor(dir), "wh_memory", "entry_id", new Set(["a"])));
+		expect(deleted).toBe(1);
+		expect(statements.filter((sql) => sql.startsWith("DELETE "))).toEqual(["DELETE FROM wh.wh_memory WHERE entry_id IN ('')"]);
+	});
+
+	test("a non-identifier database, table or key column is refused before any SQL is sent", async () => {
+		const { statements, fake } = fakeDatabend(["a"]);
+		await withFetch(fake, async (dir) => {
+			await expect(deleteStaleRows(stateFor(dir, { config: { url: "http://databend.invalid", user: "sync", password: "unused", database: "wh; DROP DATABASE wh", timeoutMs: 5_000 } }), "wh_memory", "entry_id", new Set())).rejects.toThrow("invalid table identifier");
+			await expect(deleteStaleRows(stateFor(dir), "wh_memory WHERE 1=1", "entry_id", new Set())).rejects.toThrow("invalid table identifier");
+			await expect(deleteStaleRows(stateFor(dir), "wh_memory", "entry_id) OR (1=1", new Set())).rejects.toThrow("invalid column identifier");
+		});
+		expect(statements).toEqual([]);
+		expect(() => buildStaleDeleteSql("wh.wh_memory", "entry_id; --", ["a"])).toThrow("invalid column identifier");
+	});
+
 	test("a dry run or a run without Databend config sends nothing and deletes nothing", async () => {
 		const { statements, fake } = fakeDatabend(["a", "b"]);
 		await withFetch(fake, async (dir) => {
