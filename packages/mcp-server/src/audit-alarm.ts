@@ -63,7 +63,16 @@ export function createAuditUnwrittenAlarm(deps: {
 }): AuditAlarm {
 	const now = deps.now ?? (() => Date.now());
 	const windowMs = deps.windowMs ?? AUDIT_ALARM_WINDOW_MS;
-	const stderr = deps.stderr ?? ((line: string) => process.stderr.write(line));
+	const sink = deps.stderr ?? ((line: string) => process.stderr.write(line));
+	// The journal sink is guarded too: a throwing stderr must not escape report() onto the call path,
+	// nor surface as an unhandled rejection from the enqueue failure handler.
+	const stderr = (line: string): void => {
+		try {
+			sink(line);
+		} catch {
+			// The journal is unwritable; the alarm has nothing further to fall back to.
+		}
+	};
 	let windowStart: number | null = null;
 	let suppressed = 0;
 	return {

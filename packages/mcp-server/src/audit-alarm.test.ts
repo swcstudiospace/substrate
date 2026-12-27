@@ -194,6 +194,40 @@ describe("createAuditUnwrittenAlarm", () => {
 		expect(messages[2]?.payload).toMatchObject({ suppressed_since_last: 0 });
 	});
 
+	test("a throwing stderr never escapes report nor the enqueue failure handler", async () => {
+		const { promise: pending, reject } = Promise.withResolvers<boolean>();
+		let first = true;
+		let clock = 1_000_000;
+		const alarm = createAuditUnwrittenAlarm({
+			enqueue: () => {
+				if (first) {
+					first = false;
+					return pending;
+				}
+				throw new Error("transaction refused");
+			},
+			now: () => clock,
+			windowMs: 600_000,
+			stderr: () => {
+				throw new Error("EPIPE");
+			},
+		});
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			expect(() => alarm.report({ tool: "memory_search", surface: "muse" })).not.toThrow();
+			clock += 600_001;
+			expect(() => alarm.report({ tool: "graph_get", surface: "muse" })).not.toThrow();
+			reject(new Error("outbox down"));
+			// A macrotask turn, not a guessed delay: unhandledRejection is only emitted after the microtask queue drains.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(unhandled).toHaveLength(0);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
+
 	test("an oversized tool name is bounded in the alert payload", async () => {
 		const h = harness();
 		h.alarm.report({ tool: "t".repeat(10_000), surface: "muse" });
