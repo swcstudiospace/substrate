@@ -75,8 +75,12 @@ export type ActionsEngine = (typeof ACTIONS_ENGINES)[number];
 export const ACTIONS_REF_KINDS = ["pull_request", "issue"] as const;
 export type ActionsRefKind = (typeof ACTIONS_REF_KINDS)[number];
 
-/** The closed set of emission triggers (design §7.2): the three automatic escalations plus a human summons. */
-export const ACTIONS_TRIGGER_KINDS = ["converge_stop", "cycling", "workflow_files", "summons"] as const;
+/**
+ * The closed set of emission triggers (design §7.2): the automatic escalations plus a human summons. `silent_round` is
+ * the review host's "no review verdict arrived"; `non_converge` is two or more rounds below 5/5. The table's check
+ * constraint holds the same set (migration step 72): adding a kind takes a new step.
+ */
+export const ACTIONS_TRIGGER_KINDS = ["converge_stop", "cycling", "workflow_files", "summons", "silent_round", "non_converge"] as const;
 export type ActionsTriggerKind = (typeof ACTIONS_TRIGGER_KINDS)[number];
 
 /** The closed set of lifecycle states an order can be in. */

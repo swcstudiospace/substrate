@@ -38,6 +38,11 @@ export interface ContractAllowlists {
 	destructive: Readonly<Record<number, string>>;
 	/** Table name -> why it is not in `ARCHIVE_TABLES`. */
 	tables: Readonly<Record<string, string>>;
+	/**
+	 * Version -> why the step may replace a check constraint. In a listed step, a one-statement swap of a named constraint
+	 * is accepted as idempotent, and `down` may swap back a constraint the `up` swaps.
+	 */
+	checkSwaps?: Readonly<Record<number, string>>;
 }
 
 /**
@@ -57,6 +62,9 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 		48: "a non-transactional step whose do block only checks memory_forgotten_at_idx and raises when it is INVALID; the classifier does not read do blocks, and the build is create … if not exists, so a re-run is safe",
 	},
 	destructive: {},
+	checkSwaps: {
+		72: "widens step 63's trigger_kind check to a superset: every stored row and every write of an older release still satisfies it",
+	},
 	tables: {
 		schema_migrations: "the migration ledger that IndexStore.migrate() creates itself; it is not archive data",
 		recall_issued: "step 67 holds the recall ids the fan-out answered, to the writer each was answered to; the feedback write checks it. A recall is re-issued by the next query, not restored from an archive, and adding a table changes the schema hash every earlier archive was verified against",
@@ -116,6 +124,15 @@ const DESTRUCTIVE: ReadonlyArray<{ label: string; pattern: RegExp }> = [
 const IDEMPOTENT_OTHER =
 	/^(?:create (?:extension|schema|sequence) if not exists [\w.]+|drop (?:table|index|view|sequence) if exists [\w.]+|alter table [\w.]+ drop column if exists [\w.]+)$/;
 
+/** `alter table T drop constraint if exists C, add constraint C check (…)`: atomic, and running it twice leaves the same schema. */
+const CHECK_SWAP = /^alter table ([\w.]+) drop constraint if exists (\w+), add constraint \2 check \(.*\)$/;
+
+/** `table.constraint` for a check swap, else undefined. */
+function swappedCheck(statement: string): string | undefined {
+	const swap = CHECK_SWAP.exec(statement);
+	return swap ? `${swap[1]}.${swap[2]}` : undefined;
+}
+
 const DROP_TABLE = /^drop table if exists ([\w.]+)$/;
 const DROP_INDEX = /^drop index if exists ([\w.]+)$/;
 const DROP_COLUMN = /^alter table ([\w.]+) drop column if exists ([\w.]+)$/;
@@ -149,10 +166,13 @@ export function checkMigrationSteps(
 		const upStatements = normalizedStatements(step.sql);
 		if (upStatements.length === 0) violations.push(`${at}: has no statements`);
 
+		const swapsAllowed = allow.checkSwaps?.[step.version] !== undefined;
+		const swapped = swapsAllowed ? upStatements.map(swappedCheck).filter((name) => name !== undefined) : [];
+
 		// (a) idempotence
 		if (allow.idempotence[step.version] === undefined) {
 			for (const statement of upStatements) {
-				if (!isIdempotentStatement(statement)) violations.push(`${at}: statement is not idempotent: ${snippet(statement)}`);
+				if (!isIdempotentStatement(statement) && !(swapsAllowed && swappedCheck(statement) !== undefined)) violations.push(`${at}: statement is not idempotent: ${snippet(statement)}`);
 			}
 		}
 
@@ -193,6 +213,8 @@ export function checkMigrationSteps(
 					if (!isAdditiveStatement(statement)) violations.push(`${at}: a contract step's down must only restore (create … if not exists): ${snippet(statement)}`);
 					continue;
 				}
+				const swap = swappedCheck(statement);
+				if (swap !== undefined && swapped.includes(swap)) continue;
 				const table = DROP_TABLE.exec(statement);
 				const index = DROP_INDEX.exec(statement);
 				const column = DROP_COLUMN.exec(statement);

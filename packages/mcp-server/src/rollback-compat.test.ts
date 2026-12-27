@@ -672,8 +672,12 @@ describe("index (Postgres) migration steps added since the 9231f43 reference rel
 		for (const step of stepsSinceReference(MIGRATION_STEPS)) {
 			// Step 48's only non-additive statement is its fail-closed guard: a do block that raises when the index is invalid, and drops nothing. Any other statement still fails the rule.
 			// Step 70's only other statement installs pgvector for its own new table (opt-in): an older release never calls it.
+			// Step 72 widens a check constraint to a superset: every write an older release makes still satisfies it.
 			const notAdditive = nonAdditiveStatements(step).filter(
-				(statement) => !(step.version === 48 && statement.toLowerCase().startsWith("do $$")) && !(step.version === 70 && statement === "create extension if not exists vector"),
+				(statement) =>
+					!(step.version === 48 && statement.toLowerCase().startsWith("do $$")) &&
+					!(step.version === 70 && statement === "create extension if not exists vector") &&
+					!(step.version === 72 && statement.startsWith("alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint")),
 			);
 			expect({ step: step.version, name: step.name, notAdditive }).toEqual({ step: step.version, name: step.name, notAdditive: [] });
 		}
