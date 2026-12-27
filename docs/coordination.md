@@ -160,7 +160,12 @@ others. Boot compares those entries, never whole values. The parse is in
 `SUBSTRATE_TOKEN_*` value with `split(/[\s,]+/)` (commas and whitespace), and
 the `operatorTokens` field of `loadConfig` splits `SUBSTRATE_OPERATOR_TOKENS`
 with `split(",")` (commas only). Both trim each entry, drop empty ones and
-check each entry on its own.
+check each entry on its own. The delimiters differ, so the same text can parse
+differently: an operator entry with whitespace inside it (`a b`) stays one
+entry, while a surface value holding that text yields two elements, `a` and
+`b`. Such an operator entry matches no surface element, so it never grants
+`force` and boot reports it as not a surface token. Separate operator
+entries with commas only.
 An operator token that is not also a surface
 token can never authenticate, and is reported at boot rather than left to look
 configured. An entry listed under two surfaces — even as one element of each
@@ -172,7 +177,11 @@ one entry, not a conflict.
 `SUBSTRATE_OPERATOR_TOKENS` against every element of every `SUBSTRATE_TOKEN_*`
 value — elements, not whole values, the same granularity boot uses: a surface
 variable can hold a comma-separated rotation pair, and a whole-value comparison
-makes an attributed entry look unattributable. An entry matching no surface
+makes an attributed entry look unattributable. The census splits each variable
+with its own parser's delimiter as boot does (commas only for the operator
+list, commas and whitespace for surface values), so an operator entry with
+whitespace inside it is unattributed in the census exactly as it is at boot:
+fix its delimiter rather than retire it. An entry matching no surface
 element is retired in the same change, and that change's pull request records
 the census result: which surface each entry matched, or that it was retired,
 naming surfaces and never token values. This document does not hold census
