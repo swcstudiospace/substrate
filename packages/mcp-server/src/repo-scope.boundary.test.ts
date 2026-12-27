@@ -10,7 +10,7 @@ import { SQL } from "bun";
 import { CORPUS_PROTOCOL } from "@substrate/corpus";
 import { corpusProofReply, corpusStatusReply, type CorpusServiceDeps } from "./corpus/service.ts";
 import type { CorpusRootKeeper } from "./corpus/root.ts";
-import { STATUS_MAX_REPOS, type CorpusStatusSummary, type CorpusStore } from "./corpus/store.ts";
+import { bunCorpusStore, STATUS_MAX_REPOS, type CorpusStatusSummary, type CorpusStore } from "./corpus/store.ts";
 import { loadConfig } from "./config.ts";
 import { IndexStore } from "./index-store.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV, type RepoScope, repoScopeFromEnv } from "./repo-scope.ts";
@@ -222,6 +222,24 @@ describe("corpus (criterion 2: a credential cannot read another repository's cor
 		test("boundary: a repository listing at its cap is refused, since it may have left an ungranted repository out", async () => {
 			const capped = Array.from({ length: STATUS_MAX_REPOS }, () => ({ repo: "owner/a", active: 1, tombstoned: 0 }));
 			expect(await corpusStatusReply(fullDeps(summaryOf(capped)), "omp")).toMatchObject({ ok: false, status: 403, body: { reason: "all-repos-not-granted" } });
+		});
+
+		test("boundary: the Bun store's status over a manifest naming a repository outside the registry is refused, naming none of it", async () => {
+			// The rows Postgres returns for each status query; the repository grouping carries a repository no grant names.
+			const answer = (query: string): Array<Record<string, unknown>> => {
+				if (query.includes("group by repo")) return [{ repo: "owner/a", active: 1, tombstoned: 0 }, { repo: "owner/b", active: 1, tombstoned: 0 }, { repo: "owner/unregistered", active: 1, tombstoned: 0 }];
+				if (query.includes("group by kind") || query.includes("group by tier")) return [];
+				if (query.includes("manifest_seq")) return [{ version: "3" }];
+				if (query.includes("max(")) return [{ last: null, newest: null }];
+				return [{ active: 3, tombstoned: 0, quarantined: 0 }];
+			};
+			const sql = (async (strings: TemplateStringsArray) => answer(strings.join("?"))) as unknown as SQL;
+			const store = bunCorpusStore(sql);
+			expect((await store.status()).byRepo.map((entry) => entry.repo)).toContain("owner/unregistered");
+
+			const reply = await corpusStatusReply({ ...fullDeps(summaryOf([])), store }, "omp");
+			expect(reply).toMatchObject({ ok: false, status: 403, body: { reason: "all-repos-not-granted" } });
+			expect(JSON.stringify(reply)).not.toContain("owner/");
 		});
 	});
 });
