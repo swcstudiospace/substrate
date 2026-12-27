@@ -15,6 +15,7 @@ import { METRIC, findCounter, sumCounter } from "@substrate/observability";
 import * as clientRegistry from "./client-registry.ts";
 import { loadConfig, type SubstrateConfig } from "./config.ts";
 import { createDesktopDriver } from "./desktop/driver.ts";
+import { memoryDocIndexStore } from "./docs-index/store.ts";
 import { createObservability, type Observability } from "./observe.ts";
 import { createHttpServer, type HttpServerOptions, refusalShape } from "./server.ts";
 import { Substrate } from "./service.ts";
@@ -46,7 +47,7 @@ const running: Harness[] = [];
 
 async function start(
 	env: Record<string, string | undefined> = {},
-	stores: Partial<{ index: unknown; greptime: unknown; skills: SkillProposer; desktop: unknown }> = {},
+	stores: Partial<{ index: unknown; greptime: unknown; skills: SkillProposer; desktop: unknown; docIndex: unknown; teiFetch: unknown }> = {},
 	options?: HttpServerOptions,
 ): Promise<Harness> {
 	const config: SubstrateConfig = loadConfig(env);
@@ -173,6 +174,20 @@ describe("GET /healthz", () => {
 		expect(first.jobs.ledgerReason).toBeNull();
 		expect(second.jobs).toEqual(first.jobs);
 		expect(reads).toBe(1);
+	});
+});
+
+describe("a degraded docs search over REST", () => {
+	test("POST /docs/search passes the labels through, and /healthz.docs shows the state", async () => {
+		const harness = await start(
+			{ SUBSTRATE_DOCS_BACKEND: "index", TEI_URL: "http://tei.invalid" },
+			{ docIndex: memoryDocIndexStore(), teiFetch: async () => new Response("busy", { status: 503 }) },
+		);
+		const response = await fetch(`${harness.base}/docs/search`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ question: "under load" }) });
+		const reply = (await response.json()) as { backend: string; degraded: boolean; reason: string };
+		expect(reply).toMatchObject({ backend: "index", degraded: true, reason: expect.stringMatching(/^lexical only: /) });
+		const health = (await (await fetch(`${harness.base}/healthz`)).json()) as { docs: unknown };
+		expect(health.docs).toEqual({ backend: "index", state: "degraded", served_by: "index", reason: "lexical-only", at: expect.any(String) });
 	});
 });
 

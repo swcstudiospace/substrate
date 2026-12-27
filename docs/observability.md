@@ -205,6 +205,20 @@ it does not answer in time); the cache is never pinged. TEI, Anda and Databend a
 probed the same way for `planeRoster`. A TEI probe reads `/health`, then `/info`
 when `/health` answers, so it records at most one failure.
 
+`docs` reports how the last docs search in this process was served, without a
+probe of its own:
+
+```json
+"docs": { "backend": "index", "state": "degraded", "served_by": "hindsight", "reason": "timeout", "at": "2026-01-02T03:04:05.000Z" }
+```
+
+`backend` is the configured docs backend. `state` is `off` (that backend is not
+set up), `unknown` (no search since boot), `ok` or `degraded`. `served_by` is
+`index`, `lightrag`, `hindsight` or `none`; `reason` is one of `lexical-only`,
+`timeout`, `breaker-open`, `unavailable` or `backend-error`, since `/healthz` is
+unauthenticated (the full reason is in the search reply). Answers read from the cache do not change it, and it never changes
+the status code.
+
 `planeRoster` lists all 14 data planes, always in this order: `greptime`, `index`,
 `cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `qdrant`,
 `redpanda`, `clickhouse`, `superset`, `iceberg`. A row is `{ "name", "state" }`

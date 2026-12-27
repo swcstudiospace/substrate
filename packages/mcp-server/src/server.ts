@@ -70,6 +70,7 @@ import {
 	unmappedBearer,
 	type SubstrateConfig,
 } from "./config.ts";
+import { primaryDidNotServe } from "./docs-search.ts";
 import { startedFabricViewCache, resolveFabricAuth } from "./fabric-auth.ts";
 import { Admission, admitBatch, budgetBody, budgetRefusal, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSlots, routeClass, type AdmissionVerdict } from "./admission.ts";
 import type { SteeringAcknowledgeReply } from "./planning/steering-delivery.ts";
@@ -1975,7 +1976,7 @@ export function createHttpServer(
 					}
 					const reply = await substrate.searchDocs({ ...fields, probe: admission === "probe", cooling: admission === "refuse" }, surface, { caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: fields, transport: "rest" });
 					if (admission !== "refuse") {
-						if (reply.degraded === true) {
+						if (primaryDidNotServe(reply, searchBackend)) {
 							ragMachine.recordFailure(config.ragMachine, fields.steering_session_id === undefined ? `docs_search: ${reply.reason ?? "degraded"}` : "docs_search: degraded", report);
 						} else {
 							ragMachine.recordSuccess("docs_search:served", report);

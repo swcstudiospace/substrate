@@ -36,6 +36,14 @@ Hindsight fallback when recall finds something. Anonymous callers get
 search emits exactly one event (`docs.search` note or warning), fail-open,
 without the query text.
 
+Every `docs_search` reply says who served it. `backend` is the configured
+backend (`index` or `lightrag`), `hindsight` when recall answered in its place,
+or `none` when nothing answered. A reply the configured backend did not serve
+whole carries `degraded: true` and a short `reason`; that includes an index
+answer ranked lexically only (`backend: "index"`, `reason: "lexical only: …"`),
+which the RAG machine still counts as served. A reply read from the answer cache
+carries `cached: true`.
+
 `docs_search` also takes an optional `context` boolean, default `false`, on
 both backends. With `true`, the reply adds recalled memories and the
 session's recent events, framed as untrusted. The section "Hybrid retrieval
@@ -152,7 +160,8 @@ falls back to Hindsight recall (`lightragFallback` in `docs-search.ts`):
   and `reason` on a reply served from Hindsight, and `fallback: "hindsight"`
   on every reply served after a failed, refused or unconfigured query. With no
   Hindsight chunk, `reason` also records that recall was empty. Their replies
-  keep `backend: "lightrag"`, `graph` and the RAG machine `state`.
+  name `backend: "hindsight"` (`"none"` with no chunk) and keep `graph` and the
+  RAG machine `state`.
 
 A failed LightRAG query does not call another docs backend.
 

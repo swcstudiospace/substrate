@@ -80,7 +80,7 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, docIndexEnabled, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, docIndexEnabled, isReviewToken, operatorSurfaces, type DocsBackend, type LightragConfig, type SubstrateConfig } from "./config.ts";
 import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
@@ -132,7 +132,7 @@ import { fileStateIngestStore, ingestStateReflectDocument, stateReflectDocumentN
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
-import { augmentQuestionWithSteering, DOCS_CONTEXT_LEDGER_BUDGET_MS, UNTRUSTED_DOCS_NOTICE, citationProvenanceCounts, docsContextEvents, docsContextMemories, normalizeRepoId, scopedDatasetName, searchDocs, searchReplyStorable, type DocsContext, type DocsContextEvent, type DocsContextMemory, type SearchReply } from "./docs-search.ts";
+import { augmentQuestionWithSteering, DOCS_CONTEXT_LEDGER_BUDGET_MS, UNTRUSTED_DOCS_NOTICE, citationProvenanceCounts, docsContextEvents, docsContextMemories, normalizeRepoId, primaryDidNotServe, scopedDatasetName, searchDocs, searchReplyStorable, docsReasonClass, type DocsContext, type DocsContextEvent, type DocsContextMemory, type DocsReasonClass, type SearchReply } from "./docs-search.ts";
 import {
 	DEFAULT_IDLE_SECONDS,
 	analyzeDrift,
@@ -2302,6 +2302,8 @@ export class Substrate {
 	private reconcilePass: Promise<void> | null = null;
 	/** The last completed scheduled reconcile, kept in memory for `/healthz.reconcile` (phase 78); null until the first run finishes. A failed run leaves it standing. */
 	private reconcileLast: { lastRunAt: string; clean: boolean; counts: ReconcileReport["counts"]; truncated: ReconcileReport["truncated"]; unchecked_layers: ReconcileReport["unchecked_layers"] } | null = null;
+	/** How the last docs search in this process was served, for `/healthz.docs`. */
+	private docsLast: (Pick<DocsHealth, "served_by" | "reason" | "at"> & { degraded: boolean }) | null = null;
 	/** Re-rank shadow runs since this process started, and the corpus positions they would have moved. */
 	private readonly shadowCounts = { searches: 0, moved: 0 };
 	/** Repository-scope refusals since this process started, by reason and by route: the counts `repoScopeStatus` reports. */
@@ -14229,6 +14231,17 @@ export class Substrate {
 			this.noteServed("docs", surface, reply);
 			return reply;
 		} finally {
+			// In `finally` so a search that threw is recorded too. A cached answer says nothing about the
+			// backend now, and an empty question is the caller's fault.
+			if (reply?.cached !== true && typeof input.question === "string" && input.question.trim().length > 0) {
+				const reason = reply === null ? "backend-error" : reply.reason === undefined ? undefined : docsReasonClass(reply.reason);
+				this.docsLast = {
+					degraded: reply === null || reply.degraded === true,
+					served_by: reply?.backend ?? "none",
+					...(reason === undefined ? {} : { reason }),
+					at: new Date().toISOString(),
+				};
+			}
 			// Timed in `finally` so a search that threw is still in the histogram:
 			// the SLO is about what the caller waited for.
 			this.observer.docsSearch?.({
@@ -14261,6 +14274,7 @@ export class Substrate {
 		await this.hydrateDocsSeen();
 		const pins = pinsByName(this.docsVersions, names, this.config.docsBackend);
 		const degradedDatasets = isSyncLive(this.docsSkillsSync) && !this.docsSkillsRefreshFailed ? [] : ["agent-skills"];
+		let fromStore = false;
 		const load = (): Promise<SearchReply> => {
 			noteLoaded();
 			return searchDocs(
@@ -14316,6 +14330,9 @@ export class Substrate {
 				generations: [DOCS_GENERATION_KEY],
 				load,
 				store: searchReplyStorable,
+				onStoredHit: () => {
+					fromStore = true;
+				},
 			});
 		// An empty question and an unconfigured selected backend are answered (degraded)
 		// without touching the cache: there is nothing to key on. A half-open probe also skips it: the probe must
@@ -14323,7 +14340,9 @@ export class Substrate {
 		// keeps the cache: a reply cached for its question is served, and a miss runs `load`, which answers from
 		// Hindsight on the cooling path, so LightRAG is not asked.
 		const configured = this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
-		const served = prepared !== undefined || typeof input.steering === "string" || question.trim().length === 0 || !configured || input.probe === true ? await load() : await cached();
+		const answer = prepared !== undefined || typeof input.steering === "string" || question.trim().length === 0 || !configured || input.probe === true ? await load() : await cached();
+		// A reply joined from a concurrent load is as fresh as one this request computed, so only a stored one says `cached`.
+		const served: SearchReply = fromStore ? { ...answer, cached: true } : answer;
 		// The re-rank reads the answer after the cache, per call, so the stored answer never carries it and a manifest change shows at once.
 		const reflected = await this.reflectAnswer(served);
 		const chunks = reflected.reply;
@@ -14346,7 +14365,7 @@ export class Substrate {
 	 */
 	private async reflectAnswer(reply: SearchReply): Promise<{ reply: SearchReply; shadow: ShadowNote | null }> {
 		const mode = this.config.docsReflect.rerank;
-		if (mode === "off" || reply.degraded === true || !reply.chunks.some((citation) => corpusKeyOf(citation) !== null)) return { reply, shadow: null };
+		if (mode === "off" || primaryDidNotServe(reply, this.config.docsBackend) || !reply.chunks.some((citation) => corpusKeyOf(citation) !== null)) return { reply, shadow: null };
 		const lookup = await this.authorityIndex.lookup();
 		if (lookup === null) return { reply, shadow: null };
 		const reflected = reflectCitations(reply.chunks, lookup, mode);
@@ -14363,7 +14382,8 @@ export class Substrate {
 	private recordRetrieval(surface: Surface, question: string, reply: SearchReply, shadow: ShadowNote | null): void {
 		if (!this.config.docsReflect.telemetry || question.trim().length === 0) return;
 		try {
-			this.retrievalRecorder.record(retrievalRowOf({ surface, question, backend: reply.backend ?? this.config.docsBackend, reply, shadow }));
+			// A search no backend answered stays attributed to the configured one, so its failure rate can be read.
+			this.retrievalRecorder.record(retrievalRowOf({ surface, question, backend: reply.backend === "none" ? this.config.docsBackend : reply.backend, reply, shadow }));
 		} catch (cause) {
 			process.stderr.write(`[substrate] docs telemetry: retrieval row not built — ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}\n`);
 		}
@@ -17974,7 +17994,16 @@ export class Substrate {
 			reconcile: this.reconcileHealth(),
 			// Phase 100 (F1): the STATE freshness SLI. Fail-open local stats only; never the status code.
 			stateFreshness: await this.stateFreshness(),
+			docs: this.docsHealth(),
 		};
+	}
+
+	/** `/healthz.docs`: the last docs search of this process, never a probe. `off` while the configured backend is not set up. */
+	private docsHealth(): DocsHealth {
+		const backend = this.config.docsBackend;
+		if (this.docsLast === null) return { backend, state: this.docsBackendReady() ? "unknown" : "off" };
+		const { degraded, ...last } = this.docsLast;
+		return { backend, state: !this.docsBackendReady() ? "off" : degraded ? "degraded" : "ok", ...last };
 	}
 
 	/**
@@ -18966,7 +18995,17 @@ export interface ReconcileHealth {
 	windowHours: number;
 }
 
+/** Which backend served the last docs search, and whether it was degraded. */
+export interface DocsHealth {
+	backend: DocsBackend;
+	state: "ok" | "degraded" | "off" | "unknown";
+	served_by?: SearchReply["backend"];
+	reason?: DocsReasonClass;
+	at?: string;
+}
+
 export interface SubstrateHealth {
+	docs: DocsHealth;
 	index: boolean;
 	greptime: boolean;
 	appendOnly: boolean | null;

@@ -700,8 +700,8 @@ export interface RagLightragChunk {
  * "hindsight"`. `degraded` is set only when nothing could be served.
  */
 export interface RagLightragResult {
-	/** Which docs backend answered; `lightrag` too on a Hindsight fallback, whose reply names `fallback`. */
-	backend: "lightrag" | "index";
+	/** Who answered: the docs backend, `hindsight` in its place (with `fallback`), or `none` when neither did. */
+	backend: "lightrag" | "index" | "hindsight" | "none";
 	chunks: RagLightragChunk[];
 	graph: SearchGraphStats;
 	state: RagStateSnapshot;

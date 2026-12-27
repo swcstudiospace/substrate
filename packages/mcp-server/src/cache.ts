@@ -675,6 +675,8 @@ export class ReadThroughCache {
 		onDeadline?: () => T;
 		/** True skips the fresh-hit read, so the load always runs and its answer replaces the entry. Generations are still read and loads still coalesce; stale-while-revalidate is not served. */
 		refresh?: boolean;
+		/** Called when the answer comes from the store (a fresh hit or a stale last-good value), not from a load. */
+		onStoredHit?: () => void;
 	}): Promise<T> {
 		const klass = request.klass;
 		if (!this.enabled || !this.redis) {
@@ -715,6 +717,7 @@ export class ReadThroughCache {
 					this.noteConnected();
 					this.count("hit", klass);
 					if (this.adaptive !== null && isAdaptiveClass(klass)) void this.adaptive.record(klass, "hit");
+					request.onStoredHit?.();
 					return parsed.value;
 				}
 				// MF22: an entry past its own expiry is a miss, not a bad payload; the load below replaces it.
@@ -746,6 +749,7 @@ export class ReadThroughCache {
 					// An advertisement hook must not fail the answer it describes.
 				}
 				this.startRefresh(klass, key, redis, swr);
+				request.onStoredHit?.();
 				return stale.value;
 			}
 		} else if (swr && this.swrMode === "shadow") {

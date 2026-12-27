@@ -147,12 +147,23 @@ describe("docs search with tandem OFF", () => {
 				expect(Object.keys(read?.args ?? {}).sort()).toEqual(TODAYS_KEY_PARTS);
 				expect(w.redis.keysOf("docs-search")).toEqual([cacheKey("docs-search", "omp", "0", read?.args)]);
 
-				// Stored, so the same question is answered from the cache.
+				// Stored, so the same question is answered from the cache, marked as such.
 				const second = await w.substrate.searchDocs({ question: QUESTION }, "omp");
-				expect(second).toEqual(first);
+				expect(second).toEqual({ ...first, cached: true });
 				expect(w.lightrag.queries).toHaveLength(1);
 			}
 		});
+	});
+});
+
+describe("docs search cache labels", () => {
+	test("a reply joined from a concurrent load is not cached; a later replay is", async () => {
+		const w = docsWorld({});
+		const [first, joined] = await Promise.all([w.substrate.searchDocs({ question: QUESTION }, "omp"), w.substrate.searchDocs({ question: QUESTION }, "omp")]);
+		expect(w.lightrag.queries).toHaveLength(1);
+		expect(first.cached).toBeUndefined();
+		expect(joined.cached).toBeUndefined();
+		expect((await w.substrate.searchDocs({ question: QUESTION }, "omp")).cached).toBe(true);
 	});
 });
 
