@@ -60,18 +60,42 @@ seam_rows() {
 canon() {
   spacetime describe --json "$1" --server "$server" | python3 -c '
 import json, sys
-UNORDERED = {"tables", "reducers", "procedures", "views", "types", "indexes", "constraints", "sequences",
-             "misc_exports", "row_level_security", "environment"}
-def canon(v, path=()):
-    if isinstance(v, dict):
-        return {k: canon(x, path + (k,)) for k, x in v.items()}
-    if isinstance(v, list):
-        items = [canon(x, path + ("[]",)) for x in v]
-        if path and path[-1] in UNORDERED and path[-2:] != ("typespace", "types"):
-            items.sort(key=lambda x: json.dumps(x, sort_keys=True))
+doc = json.load(sys.stdin)
+secs = {}
+for s in doc["sections"]:
+    for k, v in s.items():
+        secs[k] = v
+names = []
+for t in secs["Typespace"]["types"]:
+    sn = t.get("source_name")
+    names.append(sn.get("source_name") if isinstance(sn, dict) else sn)
+def remap(node):
+    if isinstance(node, dict):
+        if set(node.keys()) == {"ty"} and isinstance(node["ty"], int) and 0 <= node["ty"] < len(names):
+            return {"ty_name": names[node["ty"]]}
+        if "source_name" in node and isinstance(node.get("ty"), int) and 0 <= node["ty"] < len(names):
+            node = dict(node)
+            node["ty"] = {"ty_name": names[node["ty"]]}
+            return {k: remap(v) for k, v in node.items()}
+        return {k: remap(v) for k, v in node.items()}
+    if isinstance(node, list):
+        items = [remap(x) for x in node]
+        if items and all(isinstance(x, dict) and "source_name" in x for x in items):
+            items.sort(key=lambda x: json.dumps(x.get("source_name"), sort_keys=True))
+        if items and all(isinstance(x, dict) and len(x) == 1 and isinstance(list(x.values())[0], dict) and "canonical_name" in list(x.values())[0] for x in items):
+            items.sort(key=lambda x: list(x.values())[0]["canonical_name"])
         return items
-    return v
-print(json.dumps(canon(json.load(sys.stdin)), sort_keys=True))
+    return node
+d = remap(doc)
+secs2 = {}
+for s in d["sections"]:
+    for k, v in s.items():
+        secs2[k] = v
+secs2["Typespace"]["types"] = sorted(secs2["Typespace"]["types"], key=lambda t: json.dumps(t.get("source_name"), sort_keys=True))
+for k in ("Types", "Tables", "Reducers", "Procedures"):
+    if isinstance(secs2.get(k), list):
+        secs2[k] = sorted(secs2[k], key=lambda x: json.dumps(x, sort_keys=True))
+print(json.dumps(d, sort_keys=True))
 '
 }
 # The value of a single-row COUNT query: the data line under the table's dashed separator. Reading it there rather
