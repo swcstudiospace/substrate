@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { formatMemo, formatMemoV2, headsRoot, hourEnd, merkleRootHex, parseMemo } from "@substrate/ledger";
 import { isReviewToken, loadConfig, loadEventBusSettings, type GreptimeConfig, type SubstrateConfig } from "./config.ts";
 import { eventHash, InvalidEventError, normalizeEvent } from "./event.ts";
@@ -9,7 +9,7 @@ import { leaseSnapshot } from "./index-store.ts";
 import { decideRelease, type ClaimAction } from "./lease.ts";
 import { EVENT_SOURCES } from "./event-sources.ts";
 import { createEventBus, MAX_HINT_BYTES, type EventBus, type EventBusClient, type EventHint } from "./event-bus.ts";
-import { FRESHNESS_ALERT_WINDOW_MS, HEALTH_PROBE_MS, Substrate, SkillProposalDenied, VERIFY_RESPONSE_MARGIN_MS, freshnessAlerterFromConfig, type EmitResult, type SkillProposalRequest } from "./service.ts";
+import { FRESHNESS_ALERT_WINDOW_MS, HEALTHZ_PROBE_WINDOW_MS, HEALTH_PROBE_MS, Substrate, SkillProposalDenied, VERIFY_RESPONSE_MARGIN_MS, freshnessAlerterFromConfig, type EmitResult, type SkillProposalRequest } from "./service.ts";
 import { CORPUS_PROTOCOL, corpusDocumentName } from "@substrate/corpus";
 import { ingestCorpus } from "./corpus/ingest.ts";
 import { FakePlane, FakeStore, makeDocument, sha256Hex } from "./corpus/testkit.ts";
@@ -1241,6 +1241,30 @@ describe("append-mode enforcement", () => {
 		};
 		const broken = new Substrate(loadConfig(env), { index: null, greptime: greptime as never, databendFetch, teiFetch: unreachable });
 		expect((await rowOf(broken, "tei"))?.state).toBe("down");
+	});
+
+	test("healthz reuses a lazy probe past the fabric's window and probes again after its own", async () => {
+		const { greptime } = ledger(false);
+		let calls = 0;
+		const databendFetch = async (): Promise<Response> => {
+			calls += 1;
+			return Response.json({ id: "q", state: "Succeeded", schema: [{ name: "version", type: "String" }], data: [["v1"]], next_uri: null, error: null });
+		};
+		const substrate = new Substrate(loadConfig({ DATABEND_URL: "http://127.0.0.1:8000" }), { index: null, greptime: greptime as never, databendFetch });
+		const start = Date.now();
+		try {
+			await substrate.health();
+			const first = calls;
+			expect(first).toBeGreaterThan(0);
+			setSystemTime(new Date(start + 5_000));
+			await substrate.health();
+			expect(calls).toBe(first);
+			setSystemTime(new Date(start + HEALTHZ_PROBE_WINDOW_MS + 5_000));
+			await substrate.health();
+			expect(calls).toBeGreaterThan(first);
+		} finally {
+			setSystemTime();
+		}
 	});
 
 	test("healthz.planeRoster probes Anda only in its global mode: up when it answers, down when it does not, off or unknown otherwise", async () => {
