@@ -102,7 +102,6 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 				const key = `${entry.stream}:${entry.consumer}`;
 				const last = lastAlertAt.get(key) ?? Number.NEGATIVE_INFINITY;
 				if (now - last < cooldownMs) continue;
-				lastAlertAt.set(key, now);
 				if (deps.enqueue === null) continue;
 				const window = Math.floor(now / cooldownMs);
 				const sent = await deps.enqueue({
@@ -118,7 +117,9 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 						at: new Date(now).toISOString(),
 					},
 				}).catch(() => false);
-				if (sent) alerted += 1;
+				if (!sent) continue;
+				lastAlertAt.set(key, now);
+				alerted += 1;
 			}
 			return { state: "checked", consumers: snapshot.length, lagging: lagging.length, alerted };
 		},
@@ -175,11 +176,9 @@ export function jetStreamConsumerReader(servers: string | null): () => Promise<C
 		const nc = await connect(natsConnectOptions(servers));
 		try {
 			const manager = await jetstreamManager(nc);
-			const streams = await manager.streams.list().next();
 			const snapshot: ConsumerSnapshot[] = [];
-			for (const stream of streams) {
-				const consumers = await manager.consumers.list(stream.config.name).next();
-				for (const info of consumers) {
+			for await (const stream of manager.streams.list()) {
+				for await (const info of manager.consumers.list(stream.config.name)) {
 					snapshot.push({
 						stream: stream.config.name,
 						consumer: info.name,

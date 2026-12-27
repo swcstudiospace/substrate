@@ -10263,11 +10263,14 @@ export class Substrate {
 	/** FR-15b: the consumer lag monitor. Off unless SUBSTRATE_CONSUMER_LAG_ALERT is on: then nothing is read or built. */
 	startConsumerLagSweep(options: { timers?: TimerApi | undefined; nowMs?: (() => number) | undefined; outbox?: FabricOutbox | null | undefined } = {}): boolean {
 		if (!this.config.fabricDataplane.consumerLagAlert) return false;
-		const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
+		// Resolved per alert, not at start: an outbox wired after start still receives the alerts.
 		const monitor = createConsumerLagMonitor({
 			enabled: true,
 			readConsumers: jetStreamConsumerReader(this.config.fabricDataplane.natsUrl),
-			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
+			enqueue: (message) => {
+				const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
+				return outbox === null ? Promise.resolve(false) : outbox.transaction((tx) => outbox.enqueue(tx, message));
+			},
 			nowMs: options.nowMs,
 		});
 		this.consumerLagSweep ??= new ConsumerLagSweep({ check: () => monitor.check(), timers: options.timers });
