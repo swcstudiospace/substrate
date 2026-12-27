@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ReadThroughCache, type CacheRedis } from "./cache.ts";
+import { ActionsQueue, InMemoryActionsQueueDriver } from "./loop-actions-queue.ts";
 import { loadConfig } from "./config.ts";
 import type { EventQuery } from "./greptime.ts";
 import { createMcpServer, ingestRefusalIsGate, resetRagMachine } from "./mcp.ts";
@@ -18,6 +19,7 @@ import { auditToolCalls, createObservability } from "./observe.ts";
 import { createTestLiveSessionAuthority } from "./planning/live-session.test-support.ts";
 import { reposSeam } from "./planning/tree.fixtures.ts";
 import type { PlanningFs } from "./planning/index.ts";
+import type { IndexStore } from "./index-store.ts";
 import { withoutHindsightEnv } from "./test-support.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { ProposeFailed, ProposeRefused, type ProposeOptions, type ProposeResult, type SkillProposer } from "./skills/propose.ts";
@@ -55,12 +57,13 @@ async function connect(
 	greptime: unknown,
 	surface: Surface | null = "omp",
 	env: Record<string, string> = {},
-	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null } } = {},
+	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null }; index?: Pick<IndexStore, "actionsQueue"> } = {},
 ) {
 	const config = loadConfig(env);
 	const authority = createTestLiveSessionAuthority();
 	const observability = createObservability(config, {});
-	const substrate = new Substrate(config, { index: null, greptime: greptime as never, steering: { history: null, liveSessions: authority }, ...deps }, observability.observer, {
+	const { index = null, ...rest } = deps;
+	const substrate = new Substrate(config, { index: index as IndexStore | null, greptime: greptime as never, steering: { history: null, liveSessions: authority }, ...rest }, observability.observer, {
 		auditCalls: (caller, calls, transport) => auditToolCalls(observability, caller.surface, calls, transport),
 	});
 	const server = createMcpServer(substrate, surface);
@@ -123,6 +126,22 @@ describe("the tool surface", () => {
 		expect(byName.has("events_verify")).toBe(true);
 		expect(byName.get("events_query")?.annotations?.readOnlyHint).toBe(true);
 		expect(byName.get("events_verify")?.annotations?.readOnlyHint).toBe(true);
+	});
+});
+
+describe("actions_work_order_open", () => {
+	test("the review host's silent_round and non_converge orders open and read back; an unknown kind is refused", async () => {
+		const driver = new InMemoryActionsQueueDriver();
+		const index: Pick<IndexStore, "actionsQueue"> = { actionsQueue: (options) => new ActionsQueue(driver, options) };
+		const { client } = await connect(ledger().greptime, "omp", {}, { index });
+		const open = (kind: string) =>
+			call(client, "actions_work_order_open", { repo: "swcstudiospace/OmpOS", ref: { kind: "pull_request", number: 71 }, task: "Review escalation.", trigger: { kind } });
+
+		for (const kind of ["silent_round", "non_converge"]) expect((await open(kind)).isError).toBe(false);
+		expect((await open("noisy_round")).isError).toBe(true);
+
+		const orders = (await call(client, "actions_queue")).json()["orders"] as Array<{ trigger: { kind: string } }>;
+		expect(orders.map((order) => order.trigger.kind).sort()).toEqual(["non_converge", "silent_round"]);
 	});
 });
 
