@@ -403,6 +403,21 @@ describe("rule (a): idempotence", () => {
 		expect(checkMigrationSteps([step(1, "create table a (id int)")], allow)).toEqual([]);
 	});
 
+	test("a check swap is idempotent only in a listed step, and its down may swap back only that constraint", () => {
+		const swap = "alter table a drop constraint if exists c, add constraint c check (k in (1, 2))";
+		const listed: ContractAllowlists = { ...allowTables("a"), checkSwaps: { 40: "widens a check" } };
+		const widen = step(40, swap, { phase: "expand", down: "alter table a drop constraint if exists c, add constraint c check (k in (1))" });
+		expect(checkMigrationSteps([widen], listed)).toEqual([]);
+		expect(checkMigrationSteps([widen], allowTables("a"))).not.toEqual([]);
+
+		const otherDown = step(40, swap, { phase: "expand", down: "alter table a drop constraint if exists d, add constraint d check (k > 0)" });
+		expect(checkMigrationSteps([otherDown], listed)).toEqual([expect.stringContaining("down is not a drop of an object this step creates")]);
+
+		// Dropping one constraint and adding another is not a swap.
+		const crossed = step(1, "alter table a drop constraint if exists c, add constraint d check (k > 0)");
+		expect(checkMigrationSteps([crossed], { ...allowTables("a"), checkSwaps: { 1: "not a swap" } })).toEqual([expect.stringContaining("statement is not idempotent")]);
+	});
+
 	test("an allowlist entry without a reason is itself a violation", () => {
 		const allow: ContractAllowlists = { idempotence: { 1: "  " }, destructive: {}, tables: {} };
 		expect(checkMigrationSteps([], allow)).toEqual(["allowlist entry idempotence 1 has no reason"]);
