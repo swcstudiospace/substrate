@@ -301,3 +301,13 @@ def test_main_scrubs_secrets_from_successful_results(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "s3cr3t-value" not in out
     assert "[REDACTED]" in out
+
+
+def test_main_scrub_keeps_json_and_nats_address_intact(monkeypatch, capsys):
+    env = dict(FULL_ENV, DATABEND_PASSWORD="ok", NATS_URL="nats://archiver:natspw@127.0.0.1:4222")
+    monkeypatch.setattr(os, "environ", env)
+    detail = "server nats://archiver:natspw@127.0.0.1:4222 said ok"
+    monkeypatch.setattr(ia, "verify", lambda settings: {"ok": True, "detail": detail})
+    assert ia.main(["verify"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"ok": True, "detail": "server nats://archiver:[REDACTED]@127.0.0.1:4222 said [REDACTED]"}

@@ -104,7 +104,7 @@ DEFAULTS = {
 }
 
 
-SECRET_ENV = ["S3_SECRET_ACCESS_KEY", "DATABEND_PASSWORD", "NATS_URL", "ICEBERG_OAUTH_CREDENTIAL"]
+SECRET_ENV = ["S3_SECRET_ACCESS_KEY", "DATABEND_PASSWORD", "ICEBERG_OAUTH_CREDENTIAL"]
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
@@ -139,19 +139,29 @@ def parse_settings(env: dict) -> tuple[dict | None, str | None]:
     return settings, None
 
 
-def scrub_secrets(text: str, settings: dict) -> str:
-    """Replace every secret setting value (and the OAuth client secret) in text.
+def scrub_secrets(value, settings: dict):
+    """Replace every secret setting value in each string inside value.
 
-    main() applies this to everything it prints, so results, catalog and
-    broker messages and exception text all leave the job redacted.
+    Secrets are the SECRET_ENV values, the OAuth client secret and any
+    password or token carried in NATS_URL; the URL itself is not secret.
+    value may be a string or a JSON-shaped dict/list; only string values are
+    rewritten, never dict keys or other structure. main() applies this to the
+    result before serializing, so results, catalog and broker messages and
+    exception text all leave the job redacted.
     """
-    values = [settings.get(key, "") for key in SECRET_ENV]
-    values.append(settings.get("ICEBERG_OAUTH_CREDENTIAL", "").partition(":")[2])
-    # Each value also in its JSON-escaped form, since main() scrubs JSON text.
-    values += [json.dumps(v)[1:-1] for v in values if v]
-    for value in sorted({v for v in values if v}, key=len, reverse=True):
-        text = text.replace(value, "[REDACTED]")
-    return text
+    if isinstance(value, dict):
+        return {k: scrub_secrets(v, settings) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_secrets(v, settings) for v in value]
+    if not isinstance(value, str):
+        return value
+    secrets = [settings.get(key, "") for key in SECRET_ENV]
+    secrets.append(settings.get("ICEBERG_OAUTH_CREDENTIAL", "").partition(":")[2])
+    nats = nats_endpoint_from_url(settings.get("NATS_URL", "")) or {}
+    secrets += [nats.get("password", ""), nats.get("token", "")]
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        value = value.replace(secret, "[REDACTED]")
+    return value
 
 
 # --------------------------------------------------------------------------
@@ -683,7 +693,7 @@ def main(argv: list[str]) -> int:
         result = {"run": run, "verify": verify, "health": health, "remediate": remediate}[args.mode](settings)
     except Exception as exc:  # leaf job: structured failure, nothing upstream changes
         result = {"ok": False, "mode": args.mode, "error": f"{type(exc).__name__}: {exc}"}
-    print(scrub_secrets(json.dumps(result), settings))
+    print(json.dumps(scrub_secrets(result, settings)))
     return 0 if result.get("ok") else 1
 
 
