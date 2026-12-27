@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -64,7 +64,8 @@ case "$cmd" in
     grep -qx "\${args[2]}" "$STUB_STATE/main"
     ;;
   archive)
-    tar -C "$STUB_STATE/trees/\${args[2]}" -c .
+    # Like git archive, no entry for the root itself, so it cannot reset the release directory's mode.
+    cd "$STUB_STATE/trees/\${args[2]}" && tar -c -- *
     ;;
   *)
     printf '%s\\n' "unexpected git \${args[*]}" >&2
@@ -232,6 +233,18 @@ function releases(root: string): string[] {
 }
 
 describe("deploy-release.sh", () => {
+	test("a release is readable by other users whatever umask the caller has", () => {
+		const h = harness();
+		stage(h.env, "v1", SHA1, true);
+
+		expect(spawnSync("bash", ["-c", 'umask 077 && exec "$0" "$@"', script, "v1"], { env: h.env, encoding: "utf8" }).status).toBe(0);
+
+		const release = join(h.root, "releases", SHA1);
+		for (const dir of [h.root, join(h.root, "releases"), release, join(release, "node_modules")]) {
+			expect({ dir, readable: statSync(dir).mode & 0o055 }).toEqual({ dir, readable: 0o055 });
+		}
+	});
+
 	test("a tagged commit on main becomes current and keeps one previous", () => {
 		const h = harness();
 		stage(h.env, "v1", SHA1, true);

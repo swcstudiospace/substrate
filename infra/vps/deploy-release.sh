@@ -31,6 +31,9 @@
 # SUBSTRATE_HEALTH_ENV_FILE and SUBSTRATE_HEALTH_CMD at stubs, and
 # SUBSTRATE_PROC_ROOT at a fake /proc. See infra/vps/README.md.
 set -euo pipefail
+# Units and agent extensions read releases as other users, so the caller's umask (sudo keeps it) must not hide them.
+# Secrets this script writes go to mktemp files, which are 0600 whatever the umask.
+umask 022
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 DEFAULT_REPO=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)
