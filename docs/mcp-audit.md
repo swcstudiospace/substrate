@@ -45,8 +45,9 @@ Custody is `scripts/audit-custody.ts`, run daily by `substrate-audit-custody.tim
   to equal the anchored tip of the record before it; running `verify` after `prune` is safe.
 - `prune` enforces retention — the newest `SUBSTRATE_AUDIT_RETENTION_SEGMENTS` (default 8) closed
   segments stay; a value that is not a positive integer makes `prune` refuse rather than fall
-  back. An older segment is deleted only after its tip anchor is present and reads back,
-  because the next segment's first record chains to that tip hash: the anchor is the link the
+  back. An older segment is deleted only after the next chain file is checked to open from its
+  tip (`seq` one past it, `prev` equal to the tip hash) and the tip anchor is present and reads
+  back; a tip that differs from an existing anchor is refused. The anchor is the link the
   retained chain hangs from. Pruning is invoked manually, never by the timer, until anchors have
   a full retention cycle of history.
 

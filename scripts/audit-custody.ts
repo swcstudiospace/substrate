@@ -13,9 +13,10 @@
  *            After a prune the chain opens past seq 1: its first record's `prev` must then equal
  *            the anchored tip of the record before it, which stands in for the genesis check.
  *   prune    Retention: keep the newest SUBSTRATE_AUDIT_RETENTION_SEGMENTS (default 8) closed
- *            segments. An older segment is deleted only after its tip is anchored and the anchor is
- *            read back — the next segment's first record chains `prev` to that tip hash, so the
- *            anchored tip is the link the retained chain hangs from. `--dry-run` reports, never deletes.
+ *            segments. An older segment is deleted only after the next chain file is checked to open
+ *            from its tip (seq tip+1, `prev` = the tip hash) and its tip is anchored and read back, so
+ *            the anchored tip is the link the retained chain hangs from. A segment whose tip already
+ *            has a different anchor is refused. `--dry-run` reports, never deletes.
  *
  * Environment: SUBSTRATE_AUDIT_PATH (default /var/lib/substrate/mcp-audit.jsonl),
  * DATABEND_URL (default http://127.0.0.1:18000), DATABEND_USER, DATABEND_PASSWORD.
@@ -157,6 +158,17 @@ export function databendAnchorStore(env: Record<string, string | undefined>): An
 	};
 }
 
+/** A closed segment's tip, after checking its first and last record seqs against the range its name claims. */
+function segmentTip(segment: SegmentInfo): ChainTip {
+	const tip = readTip(segment.path);
+	if (tip.seq !== segment.lastSeq) throw new Error(`${segment.name}: tip seq ${tip.seq} != name last seq ${segment.lastSeq}`);
+	const opening = readOpening(segment.path);
+	if (opening?.seq !== segment.firstSeq) {
+		throw new Error(`${segment.name}: first record seq ${opening?.seq ?? "unreadable"} != name first seq ${segment.firstSeq}`);
+	}
+	return tip;
+}
+
 /** Anchor the head and every segment tip that is not already anchored with the same hash. */
 export async function anchorChain(auditPath: string, store: AnchorStore, log: (line: string) => void): Promise<number> {
 	await store.ensureSchema();
@@ -168,8 +180,7 @@ export async function anchorChain(auditPath: string, store: AnchorStore, log: (l
 		log(`anchored head seq ${head.seq}`);
 	}
 	for (const segment of listSegments(auditPath)) {
-		const tip = readTip(segment.path);
-		if (tip.seq !== segment.lastSeq) throw new Error(`${segment.name}: tip seq ${tip.seq} != name last seq ${segment.lastSeq}`);
+		const tip = segmentTip(segment);
 		if ((await store.anchorFor(tip.seq)) !== tip.hash) {
 			await store.putAnchor(tip, segment.name);
 			written += 1;
@@ -183,24 +194,47 @@ export async function anchorChain(auditPath: string, store: AnchorStore, log: (l
 export function readRecordAt(auditPath: string, seq: number): ChainTip | null {
 	// A segment's name carries its seq range, so only the file that can hold `seq` is read; the active file holds the rest.
 	const file = listSegments(auditPath).find((segment) => segment.firstSeq <= seq && seq <= segment.lastSeq)?.path ?? auditPath;
-	if (!existsSync(file) || statSync(file).size === 0) return null;
-	// The anchor is most often that file's own tip (a segment's last record, or a head nothing was appended after).
+	if (!existsSync(file)) return null;
+	// Records ascend by seq and the anchor is most often at or near the file's tail, so scan back from the
+	// end window by window and stop at the first record below `seq`, rather than reading the whole file.
+	const window = 1 << 20;
+	const fd = openSync(file, "r");
 	try {
-		const tip = readTip(file);
-		if (tip.seq === seq) return tip;
-	} catch {
-		// A torn tail falls back to the scan below; the walker reports the tear.
-	}
-	for (const line of readFileSync(file, "utf8").split("\n")) {
-		if (!line.trim()) continue;
-		try {
-			const record = JSON.parse(line) as { seq?: unknown; hash?: unknown };
-			if (record.seq === seq && typeof record.hash === "string") return { seq, hash: record.hash };
-		} catch {
-			// A torn line is the walker's finding to report, not this lookup's.
+		let end = statSync(file).size;
+		let carry = Buffer.alloc(0);
+		while (end > 0) {
+			const start = Math.max(0, end - window);
+			const chunk = Buffer.alloc(end - start);
+			readSync(fd, chunk, 0, chunk.length, start);
+			const bytes = Buffer.concat([chunk, carry]);
+			// Split on the newline byte so a multi-byte character across a window boundary is never decoded in halves.
+			const lines: Buffer[] = [];
+			let lineEnd = bytes.length;
+			for (let index = bytes.length - 1; index >= 0; index -= 1) {
+				if (bytes[index] !== 0x0a) continue;
+				lines.push(bytes.subarray(index + 1, lineEnd));
+				lineEnd = index;
+			}
+			// The leading piece is a whole line only at the file's start; otherwise it continues into the next window back.
+			if (start === 0) lines.push(bytes.subarray(0, lineEnd));
+			carry = start === 0 ? Buffer.alloc(0) : Buffer.from(bytes.subarray(0, lineEnd));
+			for (const line of lines) {
+				const text = line.toString("utf8");
+				if (!text.trim()) continue;
+				try {
+					const record = JSON.parse(text) as { seq?: unknown; hash?: unknown };
+					if (record.seq === seq && typeof record.hash === "string") return { seq, hash: record.hash };
+					if (typeof record.seq === "number" && record.seq < seq) return null;
+				} catch {
+					// A torn line is the walker's finding to report, not this lookup's.
+				}
+			}
+			end = start;
 		}
+		return null;
+	} finally {
+		closeSync(fd);
 	}
-	return null;
 }
 
 /** Verify the on-disk chain and every anchor it should have. Returns the list of failures (empty = verified). */
@@ -237,8 +271,9 @@ export async function verifyChain(auditPath: string, store: AnchorStore): Promis
 }
 
 /**
- * Prune the segments retention leaves behind. Each is deleted only after its tip anchor is present
- * and reads back with the segment's own tip hash; anything else refuses and deletes nothing further.
+ * Prune the segments retention leaves behind. Each is deleted only after the next chain file is checked
+ * to open from its tip and its tip anchor is present and reads back with the segment's own tip hash;
+ * anything else refuses and deletes nothing further.
  */
 export async function pruneSegments(
 	auditPath: string,
@@ -247,11 +282,19 @@ export async function pruneSegments(
 	dryRun: boolean,
 	log: (line: string) => void,
 ): Promise<number> {
-	const prunable = prunableSegments(listSegments(auditPath), keep);
+	const segments = listSegments(auditPath);
+	const prunable = prunableSegments(segments, keep);
 	let pruned = 0;
-	for (const segment of prunable) {
-		const tip = readTip(segment.path);
-		if ((await store.anchorFor(tip.seq)) !== tip.hash) {
+	for (const [index, segment] of prunable.entries()) {
+		const tip = segmentTip(segment);
+		// The retained chain must hang from this tip: the next file continues the seq and chains `prev` to the tip hash.
+		const opening = readOpening(segments[index + 1]?.path ?? auditPath);
+		if (opening?.seq !== tip.seq + 1 || opening.prev !== tip.hash) {
+			throw new Error(`${segment.name}: the next chain file does not open from this segment's tip; refusing to prune`);
+		}
+		const anchored = await store.anchorFor(tip.seq);
+		if (anchored !== null && anchored !== tip.hash) throw new Error(`${segment.name}: tip differs from its existing anchor; refusing to prune`);
+		if (anchored === null) {
 			await store.putAnchor(tip, segment.name);
 			if ((await store.anchorFor(tip.seq)) !== tip.hash) throw new Error(`${segment.name}: tip anchor did not read back; refusing to prune`);
 			log(`anchored segment ${segment.name} tip seq ${tip.seq} before pruning`);

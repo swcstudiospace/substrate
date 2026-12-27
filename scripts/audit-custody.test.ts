@@ -73,6 +73,13 @@ describe("anchorChain", () => {
 		expect(store.anchors.get(10)).toBe("hash-10");
 		expect(await anchorChain(auditPath, store, () => {})).toBe(0);
 	});
+
+	test("refuses a segment whose first record is not the first seq its name claims", async () => {
+		let body = "";
+		for (let seq = 2; seq <= 10; seq += 1) body += record(seq);
+		writeFileSync(join(root, "mcp-audit.jsonl.1-10.jsonl"), body);
+		await expect(anchorChain(auditPath, fakeStore(), () => {})).rejects.toThrow("first record seq 2 != name first seq 1");
+	});
 });
 
 describe("pruneSegments", () => {
@@ -96,6 +103,26 @@ describe("pruneSegments", () => {
 		await pruneSegments(auditPath, store, 1, true, (line) => lines.push(line));
 		expect(existsSync(join(root, "mcp-audit.jsonl.1-10.jsonl"))).toBe(true);
 		expect(lines.some((line) => line.includes("would be pruned"))).toBe(true);
+	});
+
+	test("refuses to prune a segment the next chain file does not link to", async () => {
+		let body = "";
+		for (let seq = 1; seq <= 9; seq += 1) body += record(seq);
+		writeFileSync(join(root, "mcp-audit.jsonl.1-10.jsonl"), `${body}${JSON.stringify({ seq: 10, hash: "altered", prev: "hash-9" })}\n`);
+		segment(11, 20);
+		const store = fakeStore();
+		await expect(pruneSegments(auditPath, store, 1, false, () => {})).rejects.toThrow("does not open from this segment's tip");
+		expect(existsSync(join(root, "mcp-audit.jsonl.1-10.jsonl"))).toBe(true);
+		expect(store.anchors.has(10)).toBe(false);
+	});
+
+	test("refuses to prune a segment whose tip differs from its existing anchor", async () => {
+		segment(1, 10);
+		segment(11, 20);
+		const store = fakeStore();
+		store.anchors.set(10, "anchored-earlier");
+		await expect(pruneSegments(auditPath, store, 1, false, () => {})).rejects.toThrow("differs from its existing anchor");
+		expect(existsSync(join(root, "mcp-audit.jsonl.1-10.jsonl"))).toBe(true);
 	});
 
 	test("prunableSegments is empty at or under the bound", () => {
