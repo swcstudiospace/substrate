@@ -252,6 +252,19 @@ def test_parse_settings_rejects_malformed_credential_without_echoing_it():
         assert "bare-secret-value" not in error
 
 
+def test_parse_settings_rejects_credential_over_remote_plain_http():
+    env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret")
+    for uri in ("http://polaris.example:8181/api/catalog", "ftp://127.0.0.1/api/catalog"):
+        settings, error = ia.parse_settings(dict(env, ICEBERG_REST_URI=uri))
+        assert settings is None
+        assert "ICEBERG_REST_URI" in error
+        assert "client-secret" not in error
+    for uri in ("https://polaris.example/api/catalog", "http://localhost:18181/api/catalog"):
+        settings, error = ia.parse_settings(dict(env, ICEBERG_REST_URI=uri))
+        assert error is None
+        assert settings["ICEBERG_REST_URI"] == uri
+
+
 def test_scrub_secrets_removes_oauth_client_secret_from_errors():
     settings, _ = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:s3cr3t-value"))
     text = ia.scrub_secrets("OAuthError: bad credential client-id:s3cr3t-value", settings)

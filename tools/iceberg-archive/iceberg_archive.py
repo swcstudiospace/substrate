@@ -92,12 +92,16 @@ DEFAULTS = {
     "DATABEND_CATALOG_TABLE": "spike_cat.archive.ledger_receipts",
     # FR-08: OAuth2 client credential ("<client-id>:<client-secret>") for an
     # authenticated REST catalog (Apache Polaris). Empty keeps the legacy
-    # unauthenticated fixture behaviour.
+    # unauthenticated fixture behaviour. When set, ICEBERG_REST_URI must be
+    # https:// (plain http:// is accepted only for a loopback host), so the
+    # client secret never crosses the network in cleartext.
     "ICEBERG_OAUTH_CREDENTIAL": "",
 }
 
 
 SECRET_ENV = ["S3_SECRET_ACCESS_KEY", "DATABEND_PASSWORD", "NATS_URL", "ICEBERG_OAUTH_CREDENTIAL"]
+
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 
 def parse_settings(env: dict) -> tuple[dict | None, str | None]:
@@ -115,6 +119,9 @@ def parse_settings(env: dict) -> tuple[dict | None, str | None]:
         client_id, sep, client_secret = credential.partition(":")
         if not (sep and client_id and client_secret):
             return None, "malformed env var: ICEBERG_OAUTH_CREDENTIAL (expected <client-id>:<client-secret>)"
+        uri = urlparse(settings["ICEBERG_REST_URI"])
+        if uri.scheme != "https" and not (uri.scheme == "http" and uri.hostname in LOOPBACK_HOSTS):
+            return None, "insecure env var: ICEBERG_REST_URI must be https:// when ICEBERG_OAUTH_CREDENTIAL is set"
     return settings, None
 
 
@@ -286,10 +293,12 @@ def catalog_props(settings: dict) -> dict:
 
     With ICEBERG_OAUTH_CREDENTIAL set (FR-08, Apache Polaris), the catalog
     authenticates with the OAuth2 client-credentials grant and declines
-    credential vending: the catalog is configured stsUnavailable, so the
-    client presents its own scoped S3 credentials (above) instead of
-    asking the catalog to mint some. Without it, the legacy fixture
-    catalog is used unauthenticated, exactly as before.
+    credential vending: the client sends X-Iceberg-Access-Delegation: none,
+    so it presents its own scoped S3 credentials (above) instead of asking
+    the catalog to mint some. parse_settings has already required an
+    https:// ICEBERG_REST_URI (or a loopback http:// one) for that case.
+    Without it, the legacy fixture catalog is used unauthenticated, exactly
+    as before.
     """
     props = {
         "type": "rest",
