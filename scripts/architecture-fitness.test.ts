@@ -232,9 +232,10 @@ function isXStateSpecifier(spec: string): boolean {
  * Where XState may live: `packages/ui/**` (ADR 0025; no such package yet) and the vendored continuum kernel's
  * `src/`, `test/` and `package.json` (ADR 0028). Anything else under `packages/continuum-kernel/` is not a home.
  */
-const XSTATE_HOME = /^packages\/(?:ui(?:\/|$)|continuum-kernel\/(?:(?:src|test)(?:\/|$)|package\.json$))/;
+const XSTATE_HOME_BODY = String.raw`packages\/(?:ui(?:\/|$)|continuum-kernel\/(?:(?:src|test)(?:\/|$)|package\.json$))`;
+const XSTATE_HOME = new RegExp(`^${XSTATE_HOME_BODY}`);
 /** The same homes matched anywhere in an absolute path, for logical paths that resolve outside the root. */
-const XSTATE_HOME_ANYWHERE = /\/packages\/(?:ui(?:\/|$)|continuum-kernel\/(?:(?:src|test)(?:\/|$)|package\.json$))/;
+const XSTATE_HOME_ANYWHERE = new RegExp(String.raw`\/${XSTATE_HOME_BODY}`);
 
 function isXstateHome(rel: string): boolean {
 	const normalized = rel.split("\\").join("/").replace(/^\.\//, "");

@@ -17,7 +17,7 @@ The JetStream record needs `SUBSTRATE_NATS` set to `shadow` or `enforce`; withou
 Run `shadow` first and read `graph_continuum` for the graphs you care about: its `refusals` are exactly what
 `enforce` would reject.
 
-Owner ruling FR-42 (Forensic W4) authorises `enforce` in production; this document does not record or verify which mode a deployment runs.
+`enforce` in production rests on owner ruling FR-42 (Forensic W4), which is held outside this repository and is not verified here (see ADR 0028); this document does not record or verify which mode a deployment runs.
 
 ## Reading a graph
 

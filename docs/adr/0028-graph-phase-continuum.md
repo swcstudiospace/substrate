@@ -1,7 +1,7 @@
 # ADR 0028: the Graph Phase Continuum folds stored loop transitions through the estate phase machine
 
-- **Status:** Accepted (`SUBSTRATE_GPC` `shadow` and `enforce` modes; owner ruling FR-42, Forensic W4, authorises `enforce`. Deployment state is not recorded or verified here)
-- **Date:** 2026-12-23
+- **Status:** Accepted (`SUBSTRATE_GPC` `shadow` and `enforce` modes). `enforce` in production rests on owner ruling FR-42 (Forensic W4), which is held outside this repository and is not reproduced or verified here; pull request #551 is the in-repo record that cites it. Deployment state is not recorded or verified here
+- **Date:** 2026-12-23; amended 2026-12-27 (Forensic W4: `enforce` under FR-42, the twin-transcription consequence re-read from `phase.rs`)
 - **Affects:** `packages/continuum-kernel` (vendored), `packages/mcp-server/src/gpc/**`, the `emit` and batch paths, the `graph_continuum` tool, fitness rule R4
 - **Narrows:** ADR 0025. XState may also live in the vendored kernel's `src/`, `test/` and `package.json` under `packages/continuum-kernel`. `packages/mcp-server` still imports no `xstate`: it drives the kernel through `createPhaseNode`.
 - **Builds on:** ADR 0016 (Databend warehouse), ADR 0021 (NATS JetStream)
