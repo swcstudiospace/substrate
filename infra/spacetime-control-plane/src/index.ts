@@ -20,15 +20,15 @@
  *   estate plane bridge and records the outcome. Request rows + procedures
  *   are the bridge; there is no synchronous cross-plane call anywhere.
  *
- * - Every reducer and procedure requires an operator identity; tables other
- *   than cp_session are private (see "Access control" below).
+ * - Every reducer and procedure requires an operator identity; tables are
+ *   private (see "Access control" below).
  *
  * State strings mirror the estate dispatch machine (test/dispatch-table.ts:
  * queued/claimed/running/hitl_wait/completed/failed/cancelled); a parity test
  * holds these reducers to the same transition table.
  *
- * Module version: 0.2.0. FR-28 (2026-12-27): the cp_seam_request ref column is appended
- * with a default so the operator-gated module migrates the live SF-019 schema in place.
+ * Module version: 0.3.0. FR-28 (2026-12-27): cp_seam_request.ref is appended with a default,
+ * BOOTSTRAP_OWNER and bootstrap_owner seed the owner on an upgrade publish over the live SF-019 schema.
  */
 import { table, t, schema, SenderError, Headers, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
 
@@ -36,10 +36,8 @@ import { table, t, schema, SenderError, Headers, type InferSchema, type ReducerC
 // Tables (control plane only — references and hashes, never payloads/vectors)
 // ---------------------------------------------------------------------------
 
-// Public: presence is read by clients that are not operators (the live presence subscriber runs
-// `spacetime sql` on it), and its rows carry only labels and timestamps. Writes still need an operator.
 const cpSession = table(
-  { name: 'cp_session', public: true },
+  { name: 'cp_session' },
   {
     session_id: t.string().primaryKey(),
     /** Seat/principal label, e.g. "claude-seat", "duet", "omp", "operator". */
@@ -130,8 +128,8 @@ const cpSeamRequest = table(
     updated_at: t.timestamp(),
     /**
      * What the request serves ("steering:<id>", "hitl:<dispatch>"), so a superseded one is never sent; "" otherwise.
-     * Declared last with a default: the pre-FR-28 live table has no ref column, and appending it
-     * (rather than inserting it mid-table) is what makes the publish an automatic migration.
+     * Declared last with a default: the pre-FR-28 live table has no ref column, and SpacetimeDB migrates
+     * a column appended with a default automatically. test/bootstrap.vitest.ts holds the schema to that shape.
      */
     ref: t.string().default(''),
   },
@@ -167,8 +165,8 @@ export default spacetimedb;
 // SpacetimeDB lets any client call any reducer or procedure unless the module
 // checks ctx.sender. Every one here requires an operator identity. The owner
 // (whoever publishes, recorded by init) manages operators and the bridge URL.
-// cp_session is public (presence only); the other tables are private, and operators read what
-// they act on through the views.
+// Tables are private; operators read what they act on through the views. The presence readers run
+// as the database owner, which SpacetimeDB lets read private tables with `spacetime sql`.
 // ---------------------------------------------------------------------------
 
 type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;

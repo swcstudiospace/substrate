@@ -23,9 +23,9 @@ SpacetimeDB lets any client that can reach a database call its reducers, so the 
   `grant_operator` / `revoke_operator`.
 - Only the owner sets the bridge URL (`set_bridge_url`, https only) and the bridge token (`set_bridge_token`, at
   least 32 characters); the drain calls nothing else and sends nothing without the token.
-- `cp_session` stays public: presence carries only labels and timestamps, and clients that are not operators read
-  it. The other tables are private. Operators read dispatches and steering commands through `operator_dispatches`
-  and `operator_steering_commands`.
+- Tables are private, `cp_session` included: session ids, principals and surfaces are not opened to clients that are
+  not operators. The database owner (the publishing identity) can still read them with `spacetime sql`. Operators
+  read dispatches and steering commands through `operator_dispatches` and `operator_steering_commands`.
 
 ## Delivery
 
@@ -39,9 +39,11 @@ five attempts the row is `failed` with the last error. Kinds are fixed: `plane.p
 ## Before publishing
 
 Publishing is the owner's step: `spacetime login`, then `spacetime publish <name> --server maincloud` from this
-directory. This module has not been published over the live SF-019 database (`substrate-control-plane`, Maincloud).
-An upgrade publish over it is meant to migrate in place: `cp_seam_request.ref` is appended with a default (it is
-declared last in the table for that reason) and rows are kept. Then:
+directory. Module version 0.3.0 has not been published over the live SF-019 database (`substrate-control-plane`,
+Maincloud). An upgrade publish over it is meant to migrate in place: `cp_seam_request.ref` is appended last with a
+default, the shape SpacetimeDB migrates automatically, and `test/bootstrap.vitest.ts` holds the schema to it. No
+SpacetimeDB host runs in this repository, so the host's acceptance is first seen at that publish: if it refuses
+the migration, do not retry with `--delete-data`, which drops the live rows. Then:
 
 - Install the publisher's identity (hex, as `spacetime login show` prints it) as `BOOTSTRAP_OWNER` in the
   publish, then run `spacetime call <name> bootstrap_owner --server maincloud` as that identity. Until then every
@@ -49,8 +51,8 @@ declared last in the table for that reason) and rows are kept. Then:
 - Existing presence clients keep working. The presence mirror (`packages/mcp-server/src/spacetime-presence-run.ts`)
   runs as the estate's configured spacetime identity, the one that publishes, so once that identity is
   `BOOTSTRAP_OWNER` and has run `bootstrap_owner` its `register_session` / `close_session` calls pass the operator
-  check. Its `spacetime sql` read of `cp_session` and the subscriber demo (`spacetime-presence-subscribe.ts`) read
-  a table that stays public.
+  check. Its `spacetime sql` read of `cp_session` and the subscriber demo (`spacetime-presence-subscribe.ts`) run as
+  that same identity, the database owner, which reads the table although it is now private.
 
 One more point to settle first:
 
