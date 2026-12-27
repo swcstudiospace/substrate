@@ -16,7 +16,7 @@
  * the record. An unreachable broker never stops an anchor.
  */
 import { createEvmRpc, createRpc, execFileRunner, isClosed } from "@substrate/ledger";
-import { ANCHOR_USAGE, UsageError, parseAnchorArgs, runAnchorJob } from "./anchor.ts";
+import { ANCHOR_USAGE, UsageError, anchorPlaneOptions, parseAnchorArgs, runAnchorJob } from "./anchor.ts";
 import type { AnchorCliOptions } from "./anchor.ts";
 import { loadConfig } from "./config.ts";
 import { EVM_RPC_TIMEOUT_MS, runEvmAnchorJob } from "./evm-anchor.ts";
@@ -56,9 +56,9 @@ const greptime = new GreptimeClient(config.greptime);
 const substrate = new Substrate(config, { greptime });
 const rpc = createRpc({ url: rpcUrl, timeoutMs: RPC_TIMEOUT_MS, attempts: RPC_ATTEMPTS, backoffMs: RPC_BACKOFF_MS });
 
-const { nats, natsUrl } = config.fabricDataplane;
-const plane = flags.dryRun === true ? null : await startNatsPlane({ mode: nats, servers: natsUrl }).catch(() => null);
-if (plane === null && nats !== "off" && flags.dryRun !== true) process.stderr.write("[anchor] NATS unreachable: anchoring without fabric events\n");
+const planeOptions = anchorPlaneOptions(config.fabricDataplane);
+const plane = flags.dryRun === true ? null : await startNatsPlane(planeOptions).catch(() => null);
+if (plane === null && planeOptions.mode !== "off" && flags.dryRun !== true) process.stderr.write("[anchor] NATS unreachable: anchoring without fabric events\n");
 
 let result: Awaited<ReturnType<typeof runAnchorJob>>;
 try {

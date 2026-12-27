@@ -54,6 +54,7 @@ import { isAbsolute as isAbsPath } from "node:path";
 import { chainLeafCommitment, InvalidEventError, inChainOrder } from "./event.ts";
 import { GreptimeError, INGEST_LAG_MS, type GraphChainLeafRow, type GreptimeClient, type NewAnchor } from "./greptime.ts";
 import { redact } from "./redact.ts";
+import type { FabricDataplaneSettings } from "./config.ts";
 import type { HourDigest, Substrate } from "./service.ts";
 
 export const DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
@@ -106,6 +107,28 @@ export type AnchorPublish = (subject: string, payload: AnchorFabricPayload, dedu
  * The dedupe key is the hour root. A failure carries a `failed:` prefix because consumers apply a key once, for good: with the bare
  * root on both, an hour that failed and anchored on the next tick would have its `sent` dropped as a repeat of its `failed`.
  */
+/**
+ * FR-17: the options `anchor-run.ts` hands `startNatsPlane`, built from the fabric dataplane settings.
+ *
+ * The anchor job must ride the SAME stream the server plane uses. Production names an operator stream
+ * (`SUBSTRATE_NATS_STREAM=CONTINUUM_MACHINES`); omitting it defaulted the job's plane to the FABRIC
+ * template stream, the connect failed, and every hourly run anchored without its fabric events
+ * ("NATS unreachable: anchoring without fabric events").
+ */
+export function anchorPlaneOptions(settings: FabricDataplaneSettings): {
+	mode: FabricDataplaneSettings["nats"];
+	servers: string | null;
+	stream?: string | undefined;
+	streamMaxBytes?: number | undefined;
+} {
+	return {
+		mode: settings.nats,
+		servers: settings.natsUrl,
+		stream: settings.natsStream ?? undefined,
+		streamMaxBytes: settings.natsStreamMaxBytes ?? undefined,
+	};
+}
+
 export function anchorDedupeKey(outcome: "sent" | "failed", payload: AnchorFabricPayload): string {
 	const key = payload.root ?? payload.hour;
 	return outcome === "sent" ? key : `failed:${key}`;

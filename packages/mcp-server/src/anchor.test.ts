@@ -15,12 +15,14 @@ import {
 	DEVNET_GENESIS_HASH,
 	MAX_HOURS_PER_RUN,
 	UsageError,
+	anchorPlaneOptions,
 	parseAnchorArgs,
 	runAnchorJob,
 	type AnchorDeps,
 	type AnchorEnv,
 	type ChainMember,
 } from "./anchor.ts";
+import type { FabricDataplaneSettings } from "./config.ts";
 import { headRecordsFromLeaves } from "./event.ts";
 import type { NewAnchor } from "./greptime.ts";
 import { NatsPlane, type NatsPort } from "./planes/nats.ts";
@@ -1303,5 +1305,36 @@ describe("fabric envelopes (XFD-66)", () => {
 			expect(sent).toHaveLength(mode === "off" ? 0 : 1);
 		}
 		expect(sent[0]?.msgId).toBe(String(digest(H10).root));
+	});
+});
+
+describe("FR-17: anchor plane options carry the configured stream", () => {
+	const settings = (over: Partial<FabricDataplaneSettings>): FabricDataplaneSettings =>
+		({
+			nats: "shadow",
+			natsUrl: "nats://127.0.0.1:4222",
+			natsStreamMaxBytes: null,
+			natsStream: null,
+			fabricOutbox: false,
+			fabricConsumer: false,
+			subjectRegistryFile: null,
+			ledgerArchiveGate: false,
+			ledgerArchiveBucket: null,
+			ledgerArchivePrefix: "",
+			...over,
+		}) as FabricDataplaneSettings;
+
+	test("the operator-named stream and its byte cap reach startNatsPlane", () => {
+		const options = anchorPlaneOptions(settings({ natsStream: "CONTINUUM_MACHINES", natsStreamMaxBytes: 1_073_741_824 }));
+		expect(options.mode).toBe("shadow");
+		expect(options.servers).toBe("nats://127.0.0.1:4222");
+		expect(options.stream).toBe("CONTINUUM_MACHINES");
+		expect(options.streamMaxBytes).toBe(1_073_741_824);
+	});
+
+	test("an unnamed stream stays undefined, so the plane default applies", () => {
+		const options = anchorPlaneOptions(settings({}));
+		expect(options.stream).toBeUndefined();
+		expect(options.streamMaxBytes).toBeUndefined();
 	});
 });
