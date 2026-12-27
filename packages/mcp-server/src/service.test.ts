@@ -1223,6 +1223,26 @@ describe("append-mode enforcement", () => {
 		expect(planeRoster.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "down", breaker: "open" });
 	});
 
+	test("healthz.planeRoster probes Databend and TEI: a fresh healthy plane reads up, a single earlier failure does not hold it down, an unreachable one reads down", async () => {
+		const { greptime } = ledger(false);
+		const env = { DATABEND_URL: "http://127.0.0.1:8000", TEI_URL: "http://127.0.0.1:8080" };
+		const databendFetch = async (): Promise<Response> => Response.json({ id: "q", state: "Succeeded", schema: [{ name: "version", type: "String" }], data: [["v1"]], next_uri: null, error: null });
+		const teiFetch = async (input: string | URL | Request): Promise<Response> =>
+			new URL(String(input)).pathname === "/info" ? Response.json({ model_id: "m", max_input_length: 512, max_client_batch_size: 32 }) : new Response("");
+		const rowOf = async (substrate: Substrate, name: "tei" | "databend") => (await substrate.health()).planeRoster.find((row) => row.name === name);
+
+		const healthy = new Substrate(loadConfig(env), { index: null, greptime: greptime as never, databendFetch, teiFetch });
+		healthy.planes.gate("tei").breaker?.onFailure("test: one failed TEI call");
+		expect(await rowOf(healthy, "databend")).toEqual({ name: "databend", state: "up", breaker: "closed" });
+		expect(await rowOf(healthy, "tei")).toEqual({ name: "tei", state: "up", breaker: "closed" });
+
+		const unreachable = async (): Promise<Response> => {
+			throw new Error("connect ECONNREFUSED tei.test");
+		};
+		const broken = new Substrate(loadConfig(env), { index: null, greptime: greptime as never, databendFetch, teiFetch: unreachable });
+		expect((await rowOf(broken, "tei"))?.state).toBe("down");
+	});
+
 	test("healthz.planeRoster: a shadow NATS plane whose dial failed reads down", async () => {
 		const { greptime } = ledger(false);
 		// Nothing listens on port 1, so the dial is refused.

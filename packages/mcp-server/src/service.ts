@@ -17756,9 +17756,10 @@ export class Substrate {
 	 *
 	 * `planes` (uplift-2 R2) is report-only: one row per data plane with its
 	 * reachability (`null` when the plane is not configured), its breaker and
-	 * when it last failed. Hindsight and LightRAG get one `HEALTH_PROBE_MS`-bounded
-	 * probe each, only when configured, so `/healthz` costs at most one round
-	 * trip per configured plane; the cache is never pinged. `capacity.index`
+	 * when it last failed. Hindsight, LightRAG, TEI, Anda and Databend get one
+	 * `HEALTH_PROBE_MS`-bounded probe each, only when configured; the last three
+	 * are probed at most once per `HEALTHZ_PROBE_WINDOW_MS`, shared with the
+	 * fabric, so polling cannot open their breakers on its own. The cache is never pinged. `capacity.index`
 	 * is the index's own size report, raced against the same bound and `null`
 	 * when it does not answer in time. The status code still comes from the
 	 * ledger and the index alone — see `healthStatus`.
@@ -17785,11 +17786,14 @@ export class Substrate {
 		// A store that throws is down. `/healthz` has to answer that; a 500 would hide the outage from the monitor.
 		const probes = this.healthProbes(timeoutMs, true);
 		const indexStore = this.index;
-		const [greptimeReading, index, hindsightOk, lightragOk, capacity, ledgerCapacity] = await Promise.all([
+		const [greptimeReading, index, hindsightOk, lightragOk, tei, anda, databend, capacity, ledgerCapacity] = await Promise.all([
 			probes.greptime,
 			probes.index,
 			probes.hindsight,
 			probes.lightrag,
+			this.teiProbe(HEALTHZ_PROBE_WINDOW_MS),
+			this.andaProbe(HEALTHZ_PROBE_WINDOW_MS),
+			this.databendProbe(HEALTHZ_PROBE_WINDOW_MS),
 			indexStore ? this.indexCapacityForHealth(indexStore) : Promise.resolve(null),
 			probes.ledgerCapacity,
 		]);
@@ -17844,7 +17848,7 @@ export class Substrate {
 			eventBus: this.eventBusHealth(),
 			eventBuffer: this.eventBufferHealth(),
 			planes,
-			planeRoster: this.planeRoster(ok),
+			planeRoster: this.planeRoster(ok, { tei, anda, databend }),
 			databend: {
 				configured: this.config.databend !== null,
 				ok: this.config.databend === null ? null : databendSeen.version !== null,
@@ -17873,10 +17877,10 @@ export class Substrate {
 	}
 
 	/**
-	 * `/healthz.planeRoster`: every data plane, from what the process already holds (never a probe or a call of its own).
+	 * `/healthz.planeRoster`: every data plane, from `health()`'s probes and what the process already holds (never a call of its own).
 	 * `/healthz` is unauthenticated, so a row carries the name, the state and the breaker state's name, nothing else.
 	 */
-	private planeRoster(ok: Record<PlaneName, boolean | null>): PlaneRosterEntry[] {
+	private planeRoster(ok: Record<PlaneName, boolean | null>, probed: Record<AuxPlaneName, boolean | null>): PlaneRosterEntry[] {
 		const configured = this.planesConfigured();
 		const reported = (name: PlaneName): PlaneRosterEntry => {
 			if (!configured[name]) return { name, state: "off" };
@@ -17884,12 +17888,12 @@ export class Substrate {
 			const state = breaker === "open" || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
-		// The planes `/healthz` never probes: a failure since the last success is on the breaker, a success on the client's snapshot.
-		const gated = (name: AuxPlaneName, isConfigured: boolean, succeeded: boolean): PlaneRosterEntry => {
+		// The planes outside `planes`: this request's probe is their verdict. A failure count below the breaker's threshold is not one.
+		const gated = (name: AuxPlaneName, isConfigured: boolean): PlaneRosterEntry => {
 			if (!isConfigured) return { name, state: "off" };
-			const breaker = this.planes.gate(name).breaker?.snapshot();
-			const state = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0) ? "down" : succeeded ? "up" : "unknown";
-			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };
+			const breaker = this.planes.gate(name).breaker?.state();
+			const state = breaker === "open" || probed[name] === false ? "down" : probed[name] === true ? "up" : "unknown";
+			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
 		// The planes with their own breaker. No snapshot means never started: off by configuration, or nothing observed yet.
 		const own = (name: PlaneRosterName, snapshot: Pick<PlaneSnapshot, "breaker" | "lastCall"> | null | undefined, isConfigured: boolean): PlaneRosterEntry => {
@@ -17898,7 +17902,6 @@ export class Substrate {
 			const state = breaker === "open" || lastCall === "failed" ? "down" : lastCall === "ok" ? "up" : "unknown";
 			return { name, state, breaker };
 		};
-		const anda = this.andaClient.snapshot();
 		const { extraPlanes } = this.config;
 		return [
 			reported("greptime"),
@@ -17906,9 +17909,9 @@ export class Substrate {
 			reported("cache"),
 			reported("hindsight"),
 			reported("lightrag"),
-			gated("tei", this.teiClient.configured, this.teiClient.snapshot().lastLatencyMs !== null),
-			gated("anda", this.andaClient.configured, anda.version !== null || (anda.operations.success ?? 0) + (anda.operations.empty ?? 0) > 0),
-			gated("databend", this.databendClient.configured, this.databendClient.snapshot().version !== null),
+			gated("tei", this.teiClient.configured),
+			gated("anda", this.andaClient.configured),
+			gated("databend", this.databendClient.configured),
 			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
 			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
 			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
@@ -18532,10 +18535,10 @@ export class Substrate {
 
 	/**
 	 * Whether TEI answers `/health` and `/info` with the pinned model: `null` when it is not configured, which sends nothing.
-	 * The fabric's calls inside one window share one probe, and `/healthz` never asks: the embedding plane has no row there.
+	 * `/healthz` and the fabric's calls inside one window share one probe.
 	 */
 	private teiProbe(windowMs: number): Promise<boolean | null> {
-		if (this.config.tei === null) return Promise.resolve(null);
+		if (!this.teiClient.configured) return Promise.resolve(null);
 		const now = Date.now();
 		const share = this.teiProbeShare;
 		if (share !== null && now - share.at >= 0 && now - share.at < windowMs) return share.probe;
@@ -18552,7 +18555,7 @@ export class Substrate {
 
 	/**
 	 * Whether the Anda nexus answers its health read: `null` when it is not configured or its mode is off, which sends nothing.
-	 * The fabric's calls inside one window share one probe, and `/healthz` never asks: the cognitive plane has no row there.
+	 * `/healthz` and the fabric's calls inside one window share one probe.
 	 */
 	private andaProbe(windowMs: number): Promise<boolean | null> {
 		if (this.config.anda === null || this.config.anda.mode === "off") return Promise.resolve(null);
@@ -18572,7 +18575,7 @@ export class Substrate {
 
 	/**
 	 * Whether the Databend warehouse answers its version probe: `null` when it is not configured, which sends
-	 * nothing. The fabric's calls inside one window share one probe, mirroring `teiProbe`.
+	 * nothing. `/healthz` and the fabric's calls inside one window share one probe, mirroring `teiProbe`.
 	 */
 	private databendProbe(windowMs: number) {
 		if (this.config.databend === null) return Promise.resolve(null);
@@ -18811,6 +18814,8 @@ export interface LedgerJobs {
 
 /** The bound on every per-plane probe `/healthz` makes. */
 export const HEALTH_PROBE_MS = 1000;
+/** How long `/healthz` reuses a lazy plane's probe: a failed probe counts on the plane's breaker, so polls stay sparse. */
+export const HEALTHZ_PROBE_WINDOW_MS = 30_000;
 
 /** How often the Anda formation outbox drains to the nexus (Wave B, F3): brisk beside the retain drain, unref'd, and silent while the outbox is empty. */
 export const ANDA_DRAIN_INTERVAL_MS = 15_000;

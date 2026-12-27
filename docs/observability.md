@@ -201,8 +201,9 @@ comes from the ledger and the index alone:
 first command); `breaker` is `null` when `SUBSTRATE_BREAKER=0`. Hindsight and
 LightRAG are probed once each, bounded to 1 s, only when configured; the index is
 pinged with the same bound and asked for its size (`capacity.index`, `null` when
-it does not answer in time); the cache is never pinged. `/healthz` therefore costs
-at most one round trip per configured plane.
+it does not answer in time); the cache is never pinged. TEI, Anda and Databend are
+probed the same way for `planeRoster` (TEI's one probe reads `/health` and
+`/info`).
 
 `planeRoster` lists all 14 data planes, always in this order: `greptime`, `index`,
 `cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `qdrant`,
@@ -224,9 +225,13 @@ plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 | `down` | the breaker is open, or the last observation failed |
 | `up` | the last observation succeeded |
 
-The roster adds no probe or network call. The first five planes read the same
-result as `planes`; the rest report what earlier traffic left behind, so a plane
-nothing has called yet reads `unknown`. The server never opens the Iceberg
+The first five planes read the same result as `planes`. `tei`, `anda` and
+`databend` are probed by `/healthz` itself, only when configured (one probe per
+2 s, shared with the fabric): `up` or `down` follows that probe, an open breaker
+is `down`, and `anda` with its mode off is not probed and reads `unknown`. A
+breaker failure count below the threshold does not make a plane `down`. The rest
+report what earlier traffic left behind, so a plane nothing has called yet reads
+`unknown`. The server never opens the Iceberg
 catalog, so `iceberg` is only ever `off` or `unknown`. A row carries no URL, host
 or error text.
 
