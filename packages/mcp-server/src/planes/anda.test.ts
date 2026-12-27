@@ -481,4 +481,18 @@ describe("write attribution hook (FR-31b)", () => {
 		expect(events.map((event) => [event.method, event.verb])).toEqual([["executeKip", "UPSERT"]]);
 		expect(fake.requests).toHaveLength(3);
 	});
+
+	test("a forget dry run reaches the nexus without an event; a real forget reports one", async () => {
+		const fake = new AndaFake();
+		fake.provision(SPACE);
+		const id = fake.seed(SPACE, "forget me not");
+		const events: AndaWriteEvent[] = [];
+		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, onWrite: (event) => void events.push(event) }, { fetch: fake.fetch });
+		const before = fake.requests.length;
+		expect(await anda.forget({ space: SPACE, assertionId: id, dryRun: true })).toEqual({ ok: true, value: { forgotten: true, dryRun: true } });
+		expect(fake.requests.length).toBeGreaterThan(before);
+		expect(events).toEqual([]);
+		await anda.forget({ space: SPACE, assertionId: id, dryRun: false });
+		expect(events.map((event) => [event.method, event.outcome])).toEqual([["forget", "ok"]]);
+	});
 });

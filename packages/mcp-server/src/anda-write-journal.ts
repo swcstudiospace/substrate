@@ -20,10 +20,9 @@
  * no caller can attribute a row to another writer or inflate the row with its actor. The other write methods' inputs carry no actor and no session — the port contract
  * has neither — so their rows name the host (`substrate-host`) as writer and leave the session empty
  * rather than inventing one. The surface is read from the space (`sub-<surface>`); the shared space
- * names the surface `shared`. A `forget` dry run mutates nothing and is journaled as a read. A
- * non-mutating KIP verb (FIND, DESCRIBE, …) through `executeKip` is not journaled at all — the client
- * reports only {@link KIP_WRITE_VERBS} — since read traffic would dominate the table while attributing
- * no accretion.
+ * names the surface `shared`. Non-mutating calls are not journaled at all — the client reports neither a
+ * `forget` dry run nor a non-mutating KIP verb (FIND, DESCRIBE, …) through `executeKip`, only
+ * {@link KIP_WRITE_VERBS} — since read traffic would dominate the table while attributing no accretion.
  */
 import type { AndaWriteJournalRow, GreptimeClient } from "./greptime.ts";
 import { spaceForSurface } from "./anda/port.ts";
@@ -44,10 +43,9 @@ export function surfaceOfSpace(space: string): string {
 	return space.startsWith("sub-") ? space.slice("sub-".length) : space;
 }
 
-/** Whether one client event is a mutating write (a `forget` dry run and non-mutating KIP verbs are reads). */
+/** Whether one client event is a mutating write (an `executeKip` event whose verb is not a {@link KIP_WRITE_VERBS} verb is a read). */
 export function eventKind(event: AndaWriteEvent): "write" | "read" {
 	if (event.method === "executeKip") return event.verb !== null && KIP_WRITE_VERBS.has(event.verb) ? "write" : "read";
-	if (event.method === "forget" && event.dryRun) return "read";
 	return "write";
 }
 

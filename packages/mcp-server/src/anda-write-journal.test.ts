@@ -10,7 +10,6 @@ function event(partial: Partial<AndaWriteEvent>): AndaWriteEvent {
 		actor: null,
 		idempotencyKey: null,
 		verb: null,
-		dryRun: false,
 		outcome: "ok",
 		receiptId: null,
 		...partial,
@@ -29,11 +28,8 @@ describe("eventKind", () => {
 	test("classifies the typed write methods as writes", () => {
 		expect(eventKind(event({ method: "observe" }))).toBe("write");
 		expect(eventKind(event({ method: "revise" }))).toBe("write");
+		expect(eventKind(event({ method: "forget" }))).toBe("write");
 		expect(eventKind(event({ method: "maintain" }))).toBe("write");
-	});
-	test("classifies a forget dry run as a read and a real forget as a write", () => {
-		expect(eventKind(event({ method: "forget", dryRun: true }))).toBe("read");
-		expect(eventKind(event({ method: "forget", dryRun: false }))).toBe("write");
 	});
 	test("classifies executeKip by its verb", () => {
 		expect(eventKind(event({ method: "executeKip", verb: "UPSERT" }))).toBe("write");

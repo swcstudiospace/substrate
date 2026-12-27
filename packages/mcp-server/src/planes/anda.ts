@@ -75,7 +75,7 @@ export interface AndaClientConfig {
 	exactRead?: boolean;
 	/**
 	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
-	 * forget, maintain, and executeKip with a {@link KIP_WRITE_VERBS} verb) to this hook after it settles, including one that threw (reported with
+	 * forget (not a dry run), maintain, and executeKip with a {@link KIP_WRITE_VERBS} verb) to this hook after it settles, including one that threw (reported with
 	 * the thrown cause's closed reason before the throw propagates). The hook is observational only: it is
 	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
 	 * never change a write's outcome. Absent, nothing is reported.
@@ -93,8 +93,6 @@ export interface AndaWriteEvent {
 	idempotencyKey: string | null;
 	/** The KIP verb (first token, uppercased) for `executeKip`; null otherwise. */
 	verb: string | null;
-	/** True only for a `forget` dry run, which mutates nothing. */
-	dryRun: boolean;
 	/** `ok`, or the nexus's closed refusal reason (a thrown attempt carries its cause's closed reason). */
 	outcome: string;
 	/** The nexus receipt id an observe issued; null otherwise. */
@@ -907,22 +905,22 @@ export function createAndaClient(
 	const journaledObserve = async (input: ObserveInput): Promise<NexusResult<ObserveReceipt>> =>
 		journaled(
 			() => observe(input),
-			{ method: "observe", space: input.space, actor: input.actor, idempotencyKey: input.idempotencyKey, verb: null, dryRun: false },
+			{ method: "observe", space: input.space, actor: input.actor, idempotencyKey: input.idempotencyKey, verb: null },
 			(value) => value.receiptId,
 		);
 	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> =>
-		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null, dryRun: false });
+		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null });
+	// Only a mutating call is journaled: a forget dry run and a read verb (FIND, DESCRIBE, …) skip the
+	// event entirely, so non-mutating traffic builds nothing for the hook to discard.
 	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> =>
-		journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null, dryRun: input.dryRun });
+		input.dryRun ? forget(input) : journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null });
 	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> =>
-		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null, dryRun: false });
-	// Only a mutating verb is journaled: a read (FIND, DESCRIBE, …) skips the event entirely, so read
-	// traffic builds nothing for the hook to discard.
+		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null });
 	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
 		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
 		const verb = command.trim().split(/\s+/, 1)[0]?.toUpperCase() ?? "";
 		if (!KIP_WRITE_VERBS.has(verb)) return executeKip(space, command, timeoutMs);
-		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb, dryRun: false });
+		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb });
 	};
 
 	return {
