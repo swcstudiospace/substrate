@@ -7311,13 +7311,18 @@ export class Substrate {
 							}
 						: null;
 			if (trail !== null && (SURFACES as readonly string[]).includes(surface)) {
-				await this.emit({
-					surface: surface as Surface,
-					kind: "note",
-					summary: redact(trail.line),
-					graph_id: graphId,
-					payload: redactValue(trail.detail),
-				}).catch(() => undefined);
+				// The lesson is already decided: a trail failure, sync throw or async rejection, must not report it as failed.
+				try {
+					await this.emit({
+						surface: surface as Surface,
+						kind: "note",
+						summary: redact(trail.line),
+						graph_id: graphId,
+						payload: redactValue(trail.detail),
+					});
+				} catch {
+					// best-effort trail
+				}
 			}
 		} catch {
 			process.stderr.write(`[substrate] lesson for lane ${surface}: failed\n`);
