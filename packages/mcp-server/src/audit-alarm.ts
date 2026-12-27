@@ -24,7 +24,7 @@ export const AUDIT_ALARM_WINDOW_MS = 600_000;
 /** The longest tool name an alarm carries. Tool names come from the request; an oversized one is cut, not copied into every alert. */
 export const AUDIT_ALARM_TOOL_MAX = 128;
 
-/** The tool name as the alarm carries it: control characters replaced and the length bounded. */
+/** A request-derived name as the alarm carries it: control characters replaced and the length bounded. */
 function boundedTool(tool: string): string {
 	// Walk code points, not UTF-16 units, so the cut never leaves a lone surrogate that jsonb would refuse.
 	let clean = "";
@@ -45,8 +45,8 @@ export interface AuditAlarm {
 
 /**
  * Build the alarm over an outbox enqueue (null when the fabric dataplane is off, and an enqueue that
- * returns null when the outbox is not wired at report time: the stderr line still fires and says the
- * fabric alert was not sent, so the failure is alarmed in the operator journal either way). An enqueue
+ * returns null when the outbox is not wired at report time: either way the stderr line still fires and
+ * says the fabric alert was not sent, so the failure is alarmed in the operator journal). An enqueue
  * failure — a throw, a rejection, or a false (the outbox refused the message) — is swallowed, since the
  * alarm must not become a second failure on the call path, and the window still advances, so a dead
  * outbox is retried at window rate, not call rate. The failed alert's count is kept: while its window
@@ -76,12 +76,14 @@ export function createAuditUnwrittenAlarm(deps: {
 			windowStart = at;
 			suppressed = 0;
 			const tool = boundedTool(info.tool);
-			let fabric = "";
+			const surface = boundedTool(info.surface);
+			let fabric = "; fabric dataplane off, no fabric alert sent";
 			if (deps.enqueue !== null) {
+				fabric = "";
 				const message: OutboxMessage = {
 					dedupeKey: `audit-unwritten:${Math.floor(at / windowMs)}`,
 					subject: "fabric.alert.audit.unwritten",
-					payload: { tool, surface: info.surface, suppressed_since_last: carried, window_ms: windowMs },
+					payload: { tool, surface, suppressed_since_last: carried, window_ms: windowMs },
 				};
 				// A failed enqueue gives its count back, tied to the window that raised it: while that window is
 				// current the count rides the next alarm; once a later window has begun it is journalled as its own.
@@ -104,8 +106,8 @@ export function createAuditUnwrittenAlarm(deps: {
 					restore();
 				}
 			}
-			// The tool name comes from the request: JSON-encode it so control characters cannot forge journal lines.
-			stderr(`[substrate] audit record unwritten for ${JSON.stringify(tool)} (${info.surface}) — the call proceeded fail-open; alarm raised${carried > 0 ? `, ${carried} further unwritten record(s) since the last alarm` : ""}${fabric}\n`);
+			// The tool and surface names come from the request: JSON-encode them so control characters cannot forge journal lines.
+			stderr(`[substrate] audit record unwritten for ${JSON.stringify(tool)} (${JSON.stringify(surface)}) — the call proceeded fail-open; alarm raised${carried > 0 ? `, ${carried} further unwritten record(s) since the last alarm` : ""}${fabric}\n`);
 		},
 	};
 }

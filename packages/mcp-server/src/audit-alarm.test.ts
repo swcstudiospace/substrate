@@ -58,6 +58,7 @@ describe("createAuditUnwrittenAlarm", () => {
 		const h = harness(null);
 		h.alarm.report({ tool: "memory_search", surface: "muse" });
 		expect(h.lines).toHaveLength(1);
+		expect(h.lines[0]).toContain("no fabric alert sent");
 		expect(h.messages).toHaveLength(0);
 	});
 
@@ -121,7 +122,7 @@ describe("createAuditUnwrittenAlarm", () => {
 
 	test("a tool name with control characters cannot forge extra journal lines", () => {
 		const h = harness(null);
-		h.alarm.report({ tool: "x\n[substrate] forged line\r", surface: "muse" });
+		h.alarm.report({ tool: "x\n[substrate] forged line\r", surface: "muse\n[substrate] forged surface\r" });
 		expect(h.lines).toHaveLength(1);
 		expect(h.lines[0]?.slice(0, -1)).not.toMatch(/[\r\n]/);
 	});
