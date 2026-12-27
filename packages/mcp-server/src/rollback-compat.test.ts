@@ -677,7 +677,7 @@ describe("index (Postgres) migration steps added since the 9231f43 reference rel
 				(statement) =>
 					!(step.version === 48 && statement.toLowerCase().startsWith("do $$")) &&
 					!(step.version === 70 && statement === "create extension if not exists vector") &&
-					!(step.version === 72 && statement.startsWith("alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint")),
+					!(step.version === 72 && statement === "alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in (' ', ' ', ' ', ' ', ' ', ' '))"),
 			);
 			expect({ step: step.version, name: step.name, notAdditive }).toEqual({ step: step.version, name: step.name, notAdditive: [] });
 		}
