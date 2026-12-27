@@ -17789,12 +17789,15 @@ export class Substrate {
 	 *
 	 * `planes` (uplift-2 R2) is report-only: one row per data plane with its
 	 * reachability (`null` when the plane is not configured), its breaker and
-	 * when it last failed. Hindsight and LightRAG get one `HEALTH_PROBE_MS`-bounded
-	 * probe each, only when configured, so `/healthz` costs at most one round
-	 * trip per configured plane; the cache is never pinged. `capacity.index`
-	 * is the index's own size report, raced against the same bound and `null`
-	 * when it does not answer in time. The status code still comes from the
-	 * ledger and the index alone — see `healthStatus`.
+	 * when it last failed. Hindsight, LightRAG, TEI, Anda and Databend get one
+	 * `HEALTH_PROBE_MS`-bounded probe each, only when configured. `/healthz`
+	 * reuses the last three's verdict for `HEALTHZ_PROBE_WINDOW_MS`, so polling it
+	 * adds at most two failures a minute to each of their breakers.
+	 *
+	 * The cache is never pinged. `capacity.index` is the index's own size report,
+	 * raced against the same bound and `null` when it does not answer in time.
+	 * The status code still comes from the ledger and the index alone — see
+	 * `healthStatus`.
 	 *
 	 * `ledger` (uplift-2 R5) is what makes `eventsWritable` honest: metadata says
 	 * the table *would* take a row, a one-row write into `substrate_health` says
@@ -17818,11 +17821,12 @@ export class Substrate {
 		// A store that throws is down. `/healthz` has to answer that; a 500 would hide the outage from the monitor.
 		const probes = this.healthProbes(timeoutMs, true);
 		const indexStore = this.index;
-		const [greptimeReading, index, hindsightOk, lightragOk, capacity, ledgerCapacity] = await Promise.all([
+		const [greptimeReading, index, hindsightOk, lightragOk, lazy, capacity, ledgerCapacity] = await Promise.all([
 			probes.greptime,
 			probes.index,
 			probes.hindsight,
 			probes.lightrag,
+			this.healthzLazyProbes(),
 			indexStore ? this.indexCapacityForHealth(indexStore) : Promise.resolve(null),
 			probes.ledgerCapacity,
 		]);
@@ -17877,7 +17881,7 @@ export class Substrate {
 			eventBus: this.eventBusHealth(),
 			eventBuffer: this.eventBufferHealth(),
 			planes,
-			planeRoster: this.planeRoster(ok),
+			planeRoster: this.planeRoster(ok, lazy),
 			databend: {
 				configured: this.config.databend !== null,
 				ok: this.config.databend === null ? null : databendSeen.version !== null,
@@ -17906,23 +17910,18 @@ export class Substrate {
 	}
 
 	/**
-	 * `/healthz.planeRoster`: every data plane, from what the process already holds (never a probe or a call of its own).
+	 * `/healthz.planeRoster`: every data plane, from `health()`'s probes and what the process already holds (never a call of its own).
 	 * `/healthz` is unauthenticated, so a row carries the name, the state and the breaker state's name, nothing else.
 	 */
-	private planeRoster(ok: Record<PlaneName, boolean | null>): PlaneRosterEntry[] {
+	private planeRoster(ok: Record<PlaneName, boolean | null>, probed: Record<AuxPlaneName, boolean | null>): PlaneRosterEntry[] {
 		const configured = this.planesConfigured();
-		const reported = (name: PlaneName): PlaneRosterEntry => {
-			if (!configured[name]) return { name, state: "off" };
-			const breaker = this.planes.gate(name).breaker?.state();
-			const state = breaker === "open" || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
-			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
-		};
-		// The planes `/healthz` never probes: a failure since the last success is on the breaker, a success on the client's snapshot.
-		const gated = (name: AuxPlaneName, isConfigured: boolean, succeeded: boolean): PlaneRosterEntry => {
+		// The planes in `planes`, and the three this request probes: off when unconfigured, down on an open breaker or a
+		// failed probe. A failure count below the breaker's threshold does not make a plane down.
+		const verdict = (name: PlaneName | AuxPlaneName, isConfigured: boolean, answered: boolean | null): PlaneRosterEntry => {
 			if (!isConfigured) return { name, state: "off" };
-			const breaker = this.planes.gate(name).breaker?.snapshot();
-			const state = breaker !== undefined && (breaker.state === "open" || breaker.failures > 0) ? "down" : succeeded ? "up" : "unknown";
-			return { name, state, ...(breaker !== undefined ? { breaker: breaker.state } : {}) };
+			const breaker = this.planes.gate(name).breaker?.state();
+			const state = breaker === "open" || answered === false ? "down" : answered === true ? "up" : "unknown";
+			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
 		// The planes with their own breaker. No snapshot means never started: off by configuration, or nothing observed yet.
 		const own = (name: PlaneRosterName, snapshot: Pick<PlaneSnapshot, "breaker" | "lastCall"> | null | undefined, isConfigured: boolean): PlaneRosterEntry => {
@@ -17931,17 +17930,16 @@ export class Substrate {
 			const state = breaker === "open" || lastCall === "failed" ? "down" : lastCall === "ok" ? "up" : "unknown";
 			return { name, state, breaker };
 		};
-		const anda = this.andaClient.snapshot();
 		const { extraPlanes } = this.config;
 		return [
-			reported("greptime"),
-			reported("index"),
-			reported("cache"),
-			reported("hindsight"),
-			reported("lightrag"),
-			gated("tei", this.teiClient.configured, this.teiClient.snapshot().lastLatencyMs !== null),
-			gated("anda", this.andaClient.configured, anda.version !== null || (anda.operations.success ?? 0) + (anda.operations.empty ?? 0) > 0),
-			gated("databend", this.databendClient.configured, this.databendClient.snapshot().version !== null),
+			verdict("greptime", configured.greptime, ok.greptime),
+			verdict("index", configured.index, ok.index),
+			verdict("cache", configured.cache, ok.cache),
+			verdict("hindsight", configured.hindsight, ok.hindsight),
+			verdict("lightrag", configured.lightrag, ok.lightrag),
+			verdict("tei", this.teiClient.configured, probed.tei),
+			verdict("anda", this.andaClient.configured, probed.anda),
+			verdict("databend", this.databendClient.configured, probed.databend),
 			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
 			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
 			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
@@ -18560,12 +18558,37 @@ export class Substrate {
 	}
 
 
+	/** The lazy planes' verdicts as `/healthz` last asked them, and when. */
+	private healthzLazyShare: { at: number; verdicts: Promise<Record<AuxPlaneName, boolean | null>> } | null = null;
+
+	/** TEI, Anda and Databend for `/healthz`, reused for `HEALTHZ_PROBE_WINDOW_MS`; the fabric keeps its own window. */
+	private healthzLazyProbes(): Promise<Record<AuxPlaneName, boolean | null>> {
+		const now = Date.now();
+		const share = this.healthzLazyShare;
+		if (share !== null && now - share.at >= 0 && now - share.at < HEALTHZ_PROBE_WINDOW_MS) return share.verdicts;
+		// Past the bound, or on a rejection, a probe has failed; an unconfigured one answers `null` at once. The bound
+		// also covers the TEI router, which asks its members one after the other. `/healthz` is unauthenticated, so the
+		// reuse caps what an outside caller can add to these breakers at two failures a minute.
+		const within = (probe: Promise<boolean | null>): Promise<boolean | null> =>
+			bounded(
+				() => probe.then((ok) => ({ ok }), () => ({ ok: false })),
+				HEALTH_PROBE_MS,
+			).then((answer) => (answer === null ? false : answer.ok));
+		const verdicts = Promise.all([
+			within(this.teiProbe(FABRIC_HEALTH_WINDOW_MS)),
+			within(this.andaProbe(FABRIC_HEALTH_WINDOW_MS)),
+			within(this.databendProbe(FABRIC_HEALTH_WINDOW_MS)),
+		]).then(([tei, anda, databend]) => ({ tei, anda, databend }));
+		this.healthzLazyShare = { at: now, verdicts };
+		return verdicts;
+	}
+
 	/** The field behind `teiProbe`: the last probe and when it started. */
 	private teiProbeShare: { at: number; probe: Promise<boolean | null> } | null = null;
 
 	/**
 	 * Whether TEI answers `/health` and `/info` with the pinned model: `null` when it is not configured, which sends nothing.
-	 * The fabric's calls inside one window share one probe, and `/healthz` never asks: the embedding plane has no row there.
+	 * `/healthz` and the fabric's calls inside one window share one probe.
 	 */
 	private teiProbe(windowMs: number): Promise<boolean | null> {
 		if (this.config.tei === null) return Promise.resolve(null);
@@ -18585,7 +18608,7 @@ export class Substrate {
 
 	/**
 	 * Whether the Anda nexus answers its health read: `null` when it is not configured or its mode is off, which sends nothing.
-	 * The fabric's calls inside one window share one probe, and `/healthz` never asks: the cognitive plane has no row there.
+	 * `/healthz` and the fabric's calls inside one window share one probe.
 	 */
 	private andaProbe(windowMs: number): Promise<boolean | null> {
 		if (this.config.anda === null || this.config.anda.mode === "off") return Promise.resolve(null);
@@ -18605,7 +18628,7 @@ export class Substrate {
 
 	/**
 	 * Whether the Databend warehouse answers its version probe: `null` when it is not configured, which sends
-	 * nothing. The fabric's calls inside one window share one probe, mirroring `teiProbe`.
+	 * nothing. `/healthz` and the fabric's calls inside one window share one probe, mirroring `teiProbe`.
 	 */
 	private databendProbe(windowMs: number) {
 		if (this.config.databend === null) return Promise.resolve(null);
@@ -18844,6 +18867,8 @@ export interface LedgerJobs {
 
 /** The bound on every per-plane probe `/healthz` makes. */
 export const HEALTH_PROBE_MS = 1000;
+/** How long `/healthz` reuses a lazy plane's verdict: a failed probe counts on the plane's breaker, so polls stay sparse. */
+export const HEALTHZ_PROBE_WINDOW_MS = 30_000;
 
 /** How often the Anda formation outbox drains to the nexus (Wave B, F3): brisk beside the retain drain, unref'd, and silent while the outbox is empty. */
 export const ANDA_DRAIN_INTERVAL_MS = 15_000;
