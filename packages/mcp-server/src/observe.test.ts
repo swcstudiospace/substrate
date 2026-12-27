@@ -125,6 +125,51 @@ describe("auditToolCalls", () => {
 		});
 	});
 
+	test("a fail-open record the sink refuses fires the unwritten alarm, and the call still proceeds (FR-24b)", async () => {
+		const observed = observability(null);
+		await observed.start();
+		const fired: { tool: string; surface: string }[] = [];
+		const fake = {
+			audit: {
+				append: async () => ({ written: false }),
+			},
+			instruments: observed.instruments,
+			onAuditUnwritten: (info: { tool: string; surface: string }) => {
+				fired.push(info);
+			},
+		};
+		const { denials } = await auditToolCalls(fake as never, "muse", [{ id: 1, tool: "memory_search", args: {} }]);
+		expect(denials.size).toBe(0);
+		expect(fired).toEqual([{ tool: "memory_search", surface: "muse" }]);
+	});
+
+	test("an unwritten batch correction is a fail-open record and fires the alarm with the corrected calls (FR-24b)", async () => {
+		const observed = observability(null);
+		await observed.start();
+		const fired: { tool: string; surface: string }[] = [];
+		const appended: AuditRecordInput[] = [];
+		const fake = {
+			audit: {
+				append: async (input: AuditRecordInput) => {
+					appended.push(input);
+					if (input.tool === "graph_claim" && input.decision === "allowed") throw new AuditUnavailableError(input.tool, "injected append failure");
+					return { written: input.tool !== "batch" };
+				},
+			},
+			instruments: observed.instruments,
+			onAuditUnwritten: (info: { tool: string; surface: string }) => {
+				fired.push(info);
+			},
+		};
+		const { denials } = await auditToolCalls(fake as never, "omp", [
+			{ id: 1, tool: "graph_register", args: {} },
+			{ id: 2, tool: "graph_claim", args: {} },
+		]);
+		expect(denials.size).toBe(1);
+		expect(appended.find((record) => record.tool === "batch")).toMatchObject({ decision: "denied", mode: "fail-open" });
+		expect(fired).toEqual([{ tool: "batch correction for graph_register", surface: "omp" }]);
+	});
+
 	test("keeps the argument names and a digest, never the values", async () => {
 		const observed = observability(null);
 		await observed.start();

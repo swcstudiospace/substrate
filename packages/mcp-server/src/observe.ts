@@ -22,6 +22,7 @@ import {
 	type ClaimDecision,
 	type AuditTransport,
 } from "@substrate/audit";
+import type { AuditUnwrittenInfo } from "./audit-alarm.ts";
 import {
 	BurnLedger,
 	CapacityRing,
@@ -223,6 +224,13 @@ export interface Observability {
 	readonly audit: AuditLog;
 	readonly slos: SloTarget[];
 	readonly startedAt: number;
+	/**
+	 * FR-24b: the fail-open audit alarm, wired by the host bootstrap after construction (the fabric
+	 * outbox belongs to the service, which is built after the observability). When a fail-open
+	 * record cannot be written, auditToolCalls reports it here; unwired, the instruments counter
+	 * still records the unwritten record. Mutable by design: it is a wiring seam, not state.
+	 */
+	onAuditUnwritten?: ((info: AuditUnwrittenInfo) => void) | undefined;
 	readonly resource: { name: string; version: string; instance: string };
 	readonly exporter: PeriodicExporter | null;
 	/** The observer handed to `Substrate`, so brief/emit/claim are measured. */
@@ -935,7 +943,7 @@ const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
  * because an append-only chain is corrected by appending, never by editing.
  */
 export async function auditToolCalls(
-	observability: Pick<Observability, "audit" | "instruments">,
+	observability: Pick<Observability, "audit" | "instruments" | "onAuditUnwritten">,
 	surface: Surface | null,
 	calls: McpToolCall[],
 	transport: AuditTransport = "mcp",
@@ -971,8 +979,11 @@ export async function auditToolCalls(
 				args: call.args,
 			});
 			observability.instruments.recordAudit({ decision: "allowed", written: appended.written });
+			// FR-24b: a fail-open record the sink refused is alarmed, never silent — the call proceeds,
+			// and the alarm is how the operator learns it proceeded unaudited.
+			if (!appended.written) observability.onAuditUnwritten?.({ tool: call.tool, surface: context.surface });
 			observability.instruments.recordToolCall({ surface: context.surface, tool: label, decision: "allowed" });
-			recorded.push({ surface: context.surface, graph_id: context.graph_id });
+			recorded.push({ surface: context.surface, graph_id: context.graph_id, tool: call.tool });
 		} catch (cause) {
 			if (!(cause instanceof AuditUnavailableError)) throw cause;
 			const message = redact(cause.message);
@@ -1038,6 +1049,7 @@ export async function measureToolDispatch<T>(
 interface RecordedCall {
 	surface: string;
 	graph_id: string | null;
+	tool: string;
 }
 
 /**
@@ -1059,20 +1071,22 @@ interface RecordedCall {
  * place its `allowed` record sits.
  */
 async function batchNotDispatched(
-	observability: Pick<Observability, "audit" | "instruments">,
+	observability: Pick<Observability, "audit" | "instruments" | "onAuditUnwritten">,
 	transport: AuditTransport,
 	recorded: RecordedCall[],
 ): Promise<void> {
 	if (recorded.length === 0) return;
 
-	const byGraph = new Map<string | null, { surface: string; count: number }>();
+	const byGraph = new Map<string | null, { surface: string; count: number; tools: Set<string> }>();
 	for (const call of recorded) {
 		const group = byGraph.get(call.graph_id);
-		if (group) group.count++;
-		else byGraph.set(call.graph_id, { surface: call.surface, count: 1 });
+		if (group) {
+			group.count++;
+			group.tools.add(call.tool);
+		} else byGraph.set(call.graph_id, { surface: call.surface, count: 1, tools: new Set([call.tool]) });
 	}
 
-	for (const [graph_id, { surface, count }] of byGraph) {
+	for (const [graph_id, { surface, count, tools }] of byGraph) {
 		const written = await observability.audit
 			.append({
 				surface,
@@ -1088,6 +1102,9 @@ async function batchNotDispatched(
 			.then((appended) => appended.written)
 			.catch(() => false);
 		observability.instruments.recordAudit({ decision: "denied", written });
+		// The correction is itself a fail-open record (`mode: "fail-open"` above), so an unwritten one is
+		// alarmed like any other; the alarm names the calls it was correcting, not only the `batch` label.
+		if (!written) observability.onAuditUnwritten?.({ tool: `batch correction for ${[...tools].join(", ")}`, surface });
 	}
 }
 

@@ -40,6 +40,7 @@ import { hindsightInventoryConfigWarnings } from "./hindsight-inventory.ts";
 import { briefRecallConfigWarnings } from "./recall-snapshot.ts";
 import { bufferRunner, createDesktopDriver } from "./desktop/driver.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
+import { createAuditUnwrittenAlarm } from "./audit-alarm.ts";
 import { createHttpServer } from "./server.ts";
 import { anyFabricModeOn, fabricViewCache, loadBiscuitModule } from "./fabric-auth.ts";
 import { Substrate } from "./service.ts";
@@ -79,6 +80,14 @@ const substrate = new Substrate(
 	observability.observer,
 	{ auditCalls: (caller, calls, transport) => auditToolCalls(observability, caller.surface, calls, transport) },
 );
+// FR-24b: the fail-open audit alarm. A fail-open record the audit sink refuses is reported here:
+// the alarm raises a fabric alert through the service's own outbox when it is wired, and a stderr
+// line either way, so no audited call proceeds unaudited in silence. The enqueue is resolved at
+// report time, not here, so the alarm follows whatever outbox the service holds when it fires.
+{
+	const auditAlarm = createAuditUnwrittenAlarm({ enqueue: (message) => substrate.fabricAlertEnqueue()?.(message) ?? null });
+	observability.onAuditUnwritten = (info) => auditAlarm.report(info);
+}
 // v1.19 phase 131 (XFD-24): under SUBSTRATE_DRAGONFLY_GATE=enforce the cache must prove it will not evict the counters it holds.
 // A cache that says it does is a configuration error (78, the unit stays down); one that did not answer is retried by the unit (75).
 const counterRefusal = await substrate.counterGateRefusal();
