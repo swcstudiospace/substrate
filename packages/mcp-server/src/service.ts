@@ -17882,17 +17882,12 @@ export class Substrate {
 	 */
 	private planeRoster(ok: Record<PlaneName, boolean | null>, probed: Record<AuxPlaneName, boolean | null>): PlaneRosterEntry[] {
 		const configured = this.planesConfigured();
-		const reported = (name: PlaneName): PlaneRosterEntry => {
-			if (!configured[name]) return { name, state: "off" };
-			const breaker = this.planes.gate(name).breaker?.state();
-			const state = breaker === "open" || ok[name] === false ? "down" : ok[name] === true ? "up" : "unknown";
-			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
-		};
-		// The planes outside `planes`: this request's probe is their verdict. A failure count below the breaker's threshold is not one.
-		const gated = (name: AuxPlaneName, isConfigured: boolean): PlaneRosterEntry => {
+		// The planes in `planes`, and the three this request probes: off when unconfigured, down on an open breaker or a
+		// failed probe. A failure count below the breaker's threshold does not make a plane down.
+		const verdict = (name: PlaneName | AuxPlaneName, isConfigured: boolean, answered: boolean | null): PlaneRosterEntry => {
 			if (!isConfigured) return { name, state: "off" };
 			const breaker = this.planes.gate(name).breaker?.state();
-			const state = breaker === "open" || probed[name] === false ? "down" : probed[name] === true ? "up" : "unknown";
+			const state = breaker === "open" || answered === false ? "down" : answered === true ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
 		// The planes with their own breaker. No snapshot means never started: off by configuration, or nothing observed yet.
@@ -17904,14 +17899,14 @@ export class Substrate {
 		};
 		const { extraPlanes } = this.config;
 		return [
-			reported("greptime"),
-			reported("index"),
-			reported("cache"),
-			reported("hindsight"),
-			reported("lightrag"),
-			gated("tei", this.teiClient.configured),
-			gated("anda", this.andaClient.configured),
-			gated("databend", this.databendClient.configured),
+			verdict("greptime", configured.greptime, ok.greptime),
+			verdict("index", configured.index, ok.index),
+			verdict("cache", configured.cache, ok.cache),
+			verdict("hindsight", configured.hindsight, ok.hindsight),
+			verdict("lightrag", configured.lightrag, ok.lightrag),
+			verdict("tei", this.teiClient.configured, probed.tei),
+			verdict("anda", this.andaClient.configured, probed.anda),
+			verdict("databend", this.databendClient.configured, probed.databend),
 			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
 			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
 			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
@@ -18538,10 +18533,14 @@ export class Substrate {
 		const now = Date.now();
 		const share = this.healthzLazyShare;
 		if (share !== null && now - share.at >= 0 && now - share.at < HEALTHZ_PROBE_WINDOW_MS) return share.verdicts;
-		// Past the bound a probe has failed; an unconfigured one answers `null` at once. The bound is two probes long,
-		// because the TEI router asks its members one after the other.
+		// Past the bound, or on a rejection, a probe has failed; an unconfigured one answers `null` at once. The bound is
+		// two probes long, because the TEI router asks its members one after the other. `/healthz` is unauthenticated, so
+		// the reuse also caps what an outside caller can add to these breakers at two failures a minute.
 		const within = (probe: Promise<boolean | null>): Promise<boolean | null> =>
-			bounded(() => probe.then((ok) => ({ ok })), 2 * HEALTH_PROBE_MS).then((answer) => (answer === null ? false : answer.ok));
+			bounded(
+				() => probe.then((ok) => ({ ok }), () => ({ ok: false })),
+				2 * HEALTH_PROBE_MS,
+			).then((answer) => (answer === null ? false : answer.ok));
 		const verdicts = Promise.all([
 			within(this.teiProbe(FABRIC_HEALTH_WINDOW_MS)),
 			within(this.andaProbe(FABRIC_HEALTH_WINDOW_MS)),
@@ -18559,6 +18558,7 @@ export class Substrate {
 	 * `/healthz` and the fabric's calls inside one window share one probe.
 	 */
 	private teiProbe(windowMs: number): Promise<boolean | null> {
+		// `configured` covers the tailnet member too, so a tailnet-only TEI is probed rather than read as unknown.
 		if (!this.teiClient.configured) return Promise.resolve(null);
 		const now = Date.now();
 		const share = this.teiProbeShare;
