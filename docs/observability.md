@@ -202,8 +202,8 @@ first command); `breaker` is `null` when `SUBSTRATE_BREAKER=0`. Hindsight and
 LightRAG are probed once each, bounded to 1 s, only when configured; the index is
 pinged with the same bound and asked for its size (`capacity.index`, `null` when
 it does not answer in time); the cache is never pinged. TEI, Anda and Databend are
-probed the same way for `planeRoster` (TEI's one probe reads `/health` and
-`/info`).
+probed the same way for `planeRoster`. A TEI probe reads `/health`, then `/info`
+when `/health` answers, so it records at most one failure.
 
 `planeRoster` lists all 14 data planes, always in this order: `greptime`, `index`,
 `cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `qdrant`,
@@ -230,11 +230,11 @@ The first five planes read the same result as `planes`. `tei`, `anda` and
 reuses each verdict for 30 s (the fabric keeps its own 2 s window): `up` or
 `down` follows that probe, and an open breaker is `down`. `anda` with every mode
 off reads `off`; with only a recall or ledger mode on it is not probed and reads
-`unknown`. A breaker failure count below the threshold does not make a plane `down`. The rest
-report what earlier traffic left behind, so a plane nothing has called yet reads
-`unknown`. The server never opens the Iceberg
-catalog, so `iceberg` is only ever `off` or `unknown`. A row carries no URL, host
-or error text.
+`unknown`. A breaker failure count below the threshold does not make a plane
+`down`. The rest report what earlier traffic left behind, so a plane nothing has
+called yet reads `unknown`. The server never opens the Iceberg catalog, so
+`iceberg` is only ever `off` or `unknown`. A row carries no URL, host or error
+text.
 
 ## Brief headers and the memoised `/healthz` (uplift-2 R1)
 
