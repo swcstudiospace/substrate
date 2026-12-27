@@ -442,7 +442,12 @@ export function graphStepWarehouseRow(row: WarehouseRow, ingestedAt: string): Wa
  * supplied, so a warehouse row whose key vanished from the source is
  * residue, not history. The GPC-era registrations supply no edge/step
  * sets, which is how the warehouse came to answer relationship queries
- * from a 2026-12-13 graph while its sources stood empty.
+ * from a 2026-12-13 graph while its sources stood empty. The same mirror
+ * keeps wh_memory to the governed store's current population (W5-F11):
+ * the warehouse had accumulated a prior store generation's entries
+ * (169 rows against the live store's 17), so two planes answered under
+ * one name. wh_memory's mirror runs only on a provably complete read
+ * (fewer rows returned than the read limit).
  */
 export function staleKeys(current: ReadonlySet<string>, existing: readonly string[]): string[] {
 	return existing.filter((key) => !current.has(key));
@@ -1054,7 +1059,7 @@ async function loadExisting(state: SyncState, table: string): Promise<Set<string
  * Fail-open like the rest of the sync: a failed batch is DLQ'd and counted,
  * never fatal. Returns the number of rows deleted.
  */
-async function deleteStaleGraphRows(state: SyncState, table: string, keyColumn: string, current: ReadonlySet<string>): Promise<number> {
+async function deleteStaleRows(state: SyncState, table: string, keyColumn: string, current: ReadonlySet<string>): Promise<number> {
 	if (!state.config || state.dryRun) return 0;
 	const rows = await queryDatabend(state.config, `SELECT ${keyColumn} FROM ${state.config.database}.${table} LIMIT ${DEDUPE_LIMIT}`);
 	const existing = rows.map((row) => row[keyColumn]).filter((key): key is string => typeof key === "string" && key !== "");
@@ -1068,7 +1073,7 @@ async function deleteStaleGraphRows(state: SyncState, table: string, keyColumn: 
 			deleted += batch.length;
 		} catch (cause) {
 			state.totals.failed++;
-			writeDlq(state, { source: "graph", table, error: `mirror delete failed: ${errorText(cause)}` });
+			writeDlq(state, { source: "mirror", table, error: `mirror delete failed: ${errorText(cause)}` });
 		}
 	}
 	return deleted;
@@ -1310,6 +1315,16 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 	});
 	state.totals.seen += memoryRows.length;
 	await insertRows(state, "memory", "wh_memory", memoryRows);
+	// W5-F11: mirror wh_memory to the governed store's current population,
+	// but only when the read above is provably complete — the source read
+	// is bounded by options.limit, so a full page means the store may hold
+	// more than was read and pruning could delete live rows.
+	if (entries.length < options.limit) {
+		const prunedMemory = await deleteStaleRows(state, "wh_memory", "entry_id", new Set(memoryRows.map((row) => String(row.entry_id))));
+		if (prunedMemory > 0) state.details.memory_pruned = String(prunedMemory);
+	} else {
+		state.details.memory_prune = "skipped:read-at-limit";
+	}
 
 	// Graph rows: title/status/surface/updated_at are mapped from the graph
 	// table's own columns (linear identifier else node id, state, claimed_by,
@@ -1353,8 +1368,8 @@ async function syncGraph(state: SyncState, options: SyncOptions) {
 	// W5-F8: mirror the two state tables — prune warehouse rows whose keys
 	// the source no longer holds (see staleKeys). Event tables are never
 	// pruned here; they are append-only by design.
-	const prunedEdges = await deleteStaleGraphRows(state, "wh_graph_edges", "edge_id", new Set(edgeRows.map((row) => String(row.edge_id))));
-	const prunedSteps = await deleteStaleGraphRows(state, "wh_graph_steps", "step_id", new Set(stepRows.map((row) => String(row.step_id))));
+	const prunedEdges = await deleteStaleRows(state, "wh_graph_edges", "edge_id", new Set(edgeRows.map((row) => String(row.edge_id))));
+	const prunedSteps = await deleteStaleRows(state, "wh_graph_steps", "step_id", new Set(stepRows.map((row) => String(row.step_id))));
 	if (prunedEdges > 0) state.details.graph_edges_pruned = String(prunedEdges);
 	if (prunedSteps > 0) state.details.graph_steps_pruned = String(prunedSteps);
 }
