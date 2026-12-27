@@ -188,11 +188,13 @@ export const init = spacetimedb.init((ctx) => {
 /** Upgrade bootstrap: init does not re-run when a new module version is published over an
  * existing database, so an upgraded database lands with an empty operator table and every
  * reducer refusing. Only the identity the publisher named in the BOOTSTRAP_OWNER environment
- * value (hex) can claim ownership, and only while the operator table is empty; the owner
- * cannot be revoked, so once it exists this can never succeed again. */
+ * value (hex; surrounding whitespace, a 0x prefix and case are ignored) can claim ownership, and
+ * only while the operator table is empty; the owner cannot be revoked, so once it exists this
+ * can never succeed again. */
 export const bootstrapOwner = spacetimedb.reducer({}, (ctx) => {
   if (ctx.db.cpOperator.count() > 0n) throw new SenderError('operators already exist');
-  if (ctx.env.BOOTSTRAP_OWNER?.toLowerCase() !== ctx.sender.toHexString()) {
+  const named = ctx.env.BOOTSTRAP_OWNER?.trim().toLowerCase().replace(/^0x/, '');
+  if (named !== ctx.sender.toHexString()) {
     throw new SenderError('not the bootstrap owner named at publish');
   }
   ctx.db.cpOperator.insert({ identity: ctx.sender, label: 'owner', is_owner: true });

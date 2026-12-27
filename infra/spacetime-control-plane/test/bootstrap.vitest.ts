@@ -12,10 +12,12 @@ import * as moduleExports from '../src/index.js';
 
 // The test host stubs out the env_get syscall behind the SDK's `ctx.env`. Answer it the way the host
 // does: a key the module did not declare is refused, a declared one returns what the publisher installed.
-const host = vi.hoisted(() => ({ installed: new Map<string, string>() }));
+// Every read is recorded so the test can assert this mock, not the stub, answered `ctx.env`.
+const host = vi.hoisted(() => ({ installed: new Map<string, string>(), reads: [] as string[] }));
 vi.mock('spacetime:sys@2.2', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   env_get: (key: string) => {
+    host.reads.push(key);
     if (!spacetimedb.moduleDef.environment.some((declared) => declared.name === key)) {
       throw new Error(`undeclared environment key: ${key}`);
     }
@@ -38,7 +40,10 @@ test('with an empty operator table only the publish-named identity can bootstrap
   assert.throws(() => asCaller(first, (ctx) => registerSession(ctx, session)), /not an operator/);
   // Nothing installed at publish: nobody, not even the publisher, can claim the empty table.
   assert.throws(() => bootstrapAs(first), /not the bootstrap owner/);
-  host.installed.set('BOOTSTRAP_OWNER', owner.toHexString().toUpperCase());
+  // The refusal came through the mocked env_get, so the env path below is the one exercised.
+  assert.deepEqual(host.reads, ['BOOTSTRAP_OWNER']);
+  // Installed the way a publisher might paste it: padded, 0x-prefixed, upper case.
+  host.installed.set('BOOTSTRAP_OWNER', ` 0x${owner.toHexString().toUpperCase()}\n`);
   // Another connected identity racing the publisher is refused while the table is still empty.
   assert.throws(() => bootstrapAs(second), /not the bootstrap owner/);
   bootstrapAs(first);
