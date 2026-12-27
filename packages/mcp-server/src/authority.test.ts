@@ -77,6 +77,18 @@ describe("isOperator", () => {
 		expect(isOperator(config, "Bearer tok-d")).toBe(false);
 	});
 
+	test("operator entries split on commas only: a whitespace-joined entry stays one entry and grants no force", () => {
+		const config = loadConfig({
+			...TOKENS,
+			SUBSTRATE_TOKEN_CURSOR: "tok-a",
+			SUBSTRATE_TOKEN_MUSE: "tok-b",
+			SUBSTRATE_OPERATOR_TOKENS: "tok-a tok-b",
+		});
+		expect([...config.operatorTokens]).toEqual(["tok-a tok-b"]);
+		for (const token of ["tok-a", "tok-b"]) expect(isOperator(config, `Bearer ${token}`)).toBe(false);
+		expect(configWarnings(config).some((warning) => warning.includes("cannot authenticate"))).toBe(true);
+	});
+
 	test("an operator token that names no surface is reported at boot, not left silent", () => {
 		// It could never authenticate — the HTTP surface requires a token that names
 		// a surface — so it would look configured and do nothing.
