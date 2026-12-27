@@ -12,25 +12,31 @@
  * one-week attribution census (the item's phase 3) measures the journal against the Nexus-side
  * accretion it can observe.
  *
- * What the journal can and cannot attribute, honestly: `observe` inputs carry an actor, so those rows
- * name the writer. The other write methods' inputs carry no actor and no session — the port contract
+ * What the journal can and cannot attribute, honestly: `observe` inputs carry an actor, but the actor
+ * is caller-supplied, not authenticated. The space is what the host binds to the authenticated surface
+ * (`spaceForSurface`), so an observe row names its actor as writer only when that actor is the surface
+ * its space was resolved for; any other actor — a mismatch, a malformed name, or one past the surface
+ * name's 64-character bound — is journaled as {@link ANDA_JOURNAL_UNBOUND_WRITER}, never copied in, so
+ * no caller can attribute a row to another writer or inflate the row with its actor. The other write methods' inputs carry no actor and no session — the port contract
  * has neither — so their rows name the host (`substrate-host`) as writer and leave the session empty
  * rather than inventing one. The surface is read from the space (`sub-<surface>`); the shared space
  * names the surface `shared`. A `forget` dry run mutates nothing and is journaled as a read. A
- * non-mutating KIP verb (FIND, DESCRIBE, …) through `executeKip` is not journaled at all: read
- * traffic would dominate the table and its insert volume while attributing no accretion.
+ * non-mutating KIP verb (FIND, DESCRIBE, …) through `executeKip` is not journaled at all — the client
+ * reports only {@link KIP_WRITE_VERBS} — since read traffic would dominate the table while attributing
+ * no accretion.
  */
 import type { AndaWriteJournalRow, GreptimeClient } from "./greptime.ts";
-import type { AndaWriteEvent } from "./planes/anda.ts";
+import { spaceForSurface } from "./anda/port.ts";
+import { KIP_WRITE_VERBS, type AndaWriteEvent } from "./planes/anda.ts";
 
 /** The writer named when a write carries no actor of its own: the substrate host itself. */
 export const ANDA_JOURNAL_HOST_WRITER = "substrate-host";
 
+/** The writer named when a write's actor is not the surface its space is bound to: the claim is not recorded. */
+export const ANDA_JOURNAL_UNBOUND_WRITER = "unbound";
+
 /** The most journal inserts pending at once; an event past the bound is dropped, never queued. */
 export const ANDA_JOURNAL_MAX_IN_FLIGHT = 64;
-
-/** KIP verbs that mutate the space. Any other verb through `executeKip` is journaled as a read. */
-const KIP_WRITE_VERBS: ReadonlySet<string> = new Set(["UPSERT", "UPDATE", "DELETE", "DROP", "CREATE", "INSERT"]);
 
 /** The surface a space names: `sub-<surface>` names the surface; the shared space names `shared`; any other space names itself. */
 export function surfaceOfSpace(space: string): string {
@@ -45,11 +51,17 @@ export function eventKind(event: AndaWriteEvent): "write" | "read" {
 	return "write";
 }
 
+/** The writer one event is attributed to: its actor only where the actor is the surface its space is bound to. */
+export function writerOf(event: AndaWriteEvent): string {
+	if (event.actor === null || event.actor === "") return ANDA_JOURNAL_HOST_WRITER;
+	return spaceForSurface(event.actor) === event.space ? event.actor : ANDA_JOURNAL_UNBOUND_WRITER;
+}
+
 /** Map one settled client event to its journal row at `at` (an ISO instant). Pure: the census replays it. */
 export function andaWriteJournalRow(event: AndaWriteEvent, at: string): AndaWriteJournalRow {
 	return {
 		at,
-		writer: event.actor !== null && event.actor !== "" ? event.actor : ANDA_JOURNAL_HOST_WRITER,
+		writer: writerOf(event),
 		surface: surfaceOfSpace(event.space),
 		session: "",
 		method: event.method,
@@ -70,10 +82,10 @@ export interface AndaWriteJournal {
 
 /**
  * Build the journal over a sink (null while Greptime is unavailable: events are dropped, which the
- * caller surfaces at boot — the journal is not silently absent). `record` starts the insert and
- * reports a failure through `onError`; it never throws and never blocks the write path. Non-mutating
- * `executeKip` calls are skipped, and while `maxInFlight` inserts are pending further events are
- * dropped, reported once until the backlog drains below the bound.
+ * caller reports at boot — the journal is not silently absent). `record` starts the insert and
+ * reports a failure through `onError`; it never throws and never blocks the write path. While
+ * `maxInFlight` inserts are pending further events are dropped, reported once until the backlog
+ * drains below the bound.
  */
 export function createAndaWriteJournal(deps: {
 	sink: (() => AndaWriteJournalSink | null) | AndaWriteJournalSink | null;
@@ -95,7 +107,6 @@ export function createAndaWriteJournal(deps: {
 	};
 	return {
 		record(event: AndaWriteEvent): void {
-			if (event.method === "executeKip" && eventKind(event) === "read") return;
 			const sink = sinkOf();
 			if (sink === null) return;
 			if (inFlight >= maxInFlight) {

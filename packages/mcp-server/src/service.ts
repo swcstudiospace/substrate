@@ -2823,15 +2823,18 @@ export class Substrate {
 		// wiring gates each feature's reach itself, so a feature promoted alone still has its client.
 		const andaConfig =
 			config.anda !== null && (config.anda.mode !== "off" || config.anda.recallMode !== "off" || config.anda.ledgerMode !== "off") ? config.anda : null;
-		// FR-31b: the write-attribution journal, built only when its flag is on. The sink resolves the
-		// Greptime client lazily (it is constructed after the Anda client), and a journal failure is
-		// reported on stderr, never reaching a write's caller.
+		// FR-31b: the write-attribution journal, built only when its flag is on, over the Greptime client
+		// constructed above. A journal failure is reported on stderr, never reaching a write's caller, and
+		// a journal with no Greptime to write to is reported once here at boot rather than dropping silently.
 		const andaWriteJournal = config.andaWriteJournal
 			? createAndaWriteJournal({
-					sink: () => this.greptime,
+					sink: this.greptime,
 					onError: (cause) => process.stderr.write(`[substrate] anda write journal: ${redact(String(cause))}\n`),
 				})
 			: null;
+		if (andaWriteJournal !== null && this.greptime === null) {
+			process.stderr.write("[substrate] anda write journal: SUBSTRATE_ANDA_WRITE_JOURNAL is on but Greptime is not configured (GREPTIME_URL unset); every write event is dropped\n");
+		}
 		this.andaClient = createAndaClient(
 			andaConfig === null
 				? null

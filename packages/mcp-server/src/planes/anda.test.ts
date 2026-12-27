@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PlaneFetch } from "@substrate/observability";
 import { AndaFake } from "../anda-fake.ts";
-import { createAndaClient } from "./anda.ts";
+import { createAndaClient, type AndaWriteEvent } from "./anda.ts";
 
 const KEY = "anda-bearer-key-1";
 const SPACE = "sub-test";
@@ -465,5 +465,20 @@ describe("exact read (MF16)", () => {
 			Response.json({ kip: "2.0", status: "succeeded", results: [{ status: "succeeded", result: [{ id: "E-2", payload: { inline: "other" } }] }] });
 		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, exactRead: true }, { fetch });
 		expect(await anda.exactRead(SPACE, "E-1")).toEqual({ ok: false, reason: "bad-response" });
+	});
+});
+
+describe("write attribution hook (FR-31b)", () => {
+	test("executeKip reports only mutating verbs; reads reach the nexus without an event", async () => {
+		const fake = new AndaFake();
+		fake.provision(SPACE);
+		const events: AndaWriteEvent[] = [];
+		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, onWrite: (event) => void events.push(event) }, { fetch: fake.fetch });
+		await anda.executeKip(SPACE, "DESCRIBE PRIMER");
+		await anda.executeKip(SPACE, "  find(?c) WHERE { ?c {type: \"Event\"} }");
+		expect(events).toEqual([]);
+		await anda.executeKip(SPACE, "UPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		expect(events.map((event) => [event.method, event.verb])).toEqual([["executeKip", "UPSERT"]]);
+		expect(fake.requests).toHaveLength(3);
 	});
 });

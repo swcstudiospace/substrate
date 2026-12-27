@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ANDA_JOURNAL_HOST_WRITER, andaWriteJournalRow, createAndaWriteJournal, eventKind, surfaceOfSpace } from "./anda-write-journal.ts";
+import { ANDA_JOURNAL_HOST_WRITER, ANDA_JOURNAL_UNBOUND_WRITER, andaWriteJournalRow, createAndaWriteJournal, eventKind, surfaceOfSpace } from "./anda-write-journal.ts";
 import type { AndaWriteJournalRow } from "./greptime.ts";
 import type { AndaWriteEvent } from "./planes/anda.ts";
 
@@ -56,6 +56,14 @@ describe("andaWriteJournalRow", () => {
 		expect(row.writer).toBe(ANDA_JOURNAL_HOST_WRITER);
 		expect(row.session).toBe("");
 	});
+	test("never records an actor its space is not bound to: a spoofed, malformed or oversized actor is unbound", () => {
+		const at = "2026-12-27T00:00:00.000Z";
+		expect(andaWriteJournalRow(event({ space: "sub-other", actor: "claude-code" }), at).writer).toBe(ANDA_JOURNAL_UNBOUND_WRITER);
+		expect(andaWriteJournalRow(event({ space: "sub-shared", actor: "muse" }), at).writer).toBe(ANDA_JOURNAL_UNBOUND_WRITER);
+		expect(andaWriteJournalRow(event({ space: "sub-Claude Code", actor: "Claude Code" }), at).writer).toBe(ANDA_JOURNAL_UNBOUND_WRITER);
+		const oversized = "a".repeat(10_000);
+		expect(andaWriteJournalRow(event({ space: `sub-${oversized}`, actor: oversized }), at).writer).toBe(ANDA_JOURNAL_UNBOUND_WRITER);
+	});
 });
 
 describe("createAndaWriteJournal", () => {
@@ -65,10 +73,10 @@ describe("createAndaWriteJournal", () => {
 			sink: { insertAndaWriteJournal: async (row) => void rows.push(row) },
 			now: () => Date.parse("2026-12-27T00:00:00.000Z"),
 		});
-		journal.record(event({ actor: "muse" }));
+		journal.record(event({ actor: "claude-code" }));
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(rows).toHaveLength(1);
-		expect(rows[0]?.writer).toBe("muse");
+		expect(rows[0]?.writer).toBe("claude-code");
 	});
 	test("swallows a sink failure and reports it", async () => {
 		const errors: unknown[] = [];
@@ -92,16 +100,8 @@ describe("createAndaWriteJournal", () => {
 		expect(() => journal.record(event({ actor: "dropped" }))).not.toThrow();
 		expect(rows).toHaveLength(0);
 		available = true;
-		journal.record(event({ actor: "kept" }));
+		journal.record(event({ space: "sub-kept", actor: "kept" }));
 		expect(rows.map((row) => row.writer)).toEqual(["kept"]);
-	});
-	test("skips non-mutating executeKip calls and journals mutating ones", () => {
-		const rows: AndaWriteJournalRow[] = [];
-		const journal = createAndaWriteJournal({ sink: { insertAndaWriteJournal: async (row) => void rows.push(row) } });
-		journal.record(event({ method: "executeKip", verb: "FIND" }));
-		journal.record(event({ method: "executeKip", verb: "DESCRIBE" }));
-		journal.record(event({ method: "executeKip", verb: "UPSERT" }));
-		expect(rows.map((row) => row.kind)).toEqual(["write"]);
 	});
 	test("drops events past the in-flight bound, reports once per saturation, and resumes once inserts drain", async () => {
 		const errors: unknown[] = [];

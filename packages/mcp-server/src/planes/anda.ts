@@ -75,7 +75,7 @@ export interface AndaClientConfig {
 	exactRead?: boolean;
 	/**
 	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
-	 * forget, maintain, executeKip) to this hook after it settles, including one that threw (reported with
+	 * forget, maintain, and executeKip with a {@link KIP_WRITE_VERBS} verb) to this hook after it settles, including one that threw (reported with
 	 * the thrown cause's closed reason before the throw propagates). The hook is observational only: it is
 	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
 	 * never change a write's outcome. Absent, nothing is reported.
@@ -100,6 +100,9 @@ export interface AndaWriteEvent {
 	/** The nexus receipt id an observe issued; null otherwise. */
 	receiptId: string | null;
 }
+
+/** KIP verbs that mutate a space: the only `executeKip` calls reported to {@link AndaClientConfig.onWrite}. */
+export const KIP_WRITE_VERBS: ReadonlySet<string> = new Set(["UPSERT", "UPDATE", "DELETE", "DROP", "CREATE", "INSERT"]);
 
 /** What the client has seen, for status surfaces. Names and numbers only. `operations` counts terminal
  * operation-machine outcomes (accepted transitions only) by the closed `OperationState` vocabulary:
@@ -913,15 +916,14 @@ export function createAndaClient(
 		journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null, dryRun: input.dryRun });
 	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> =>
 		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null, dryRun: false });
-	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> =>
-		journaled(() => executeKip(space, command, timeoutMs), {
-			method: "executeKip",
-			space,
-			actor: null,
-			idempotencyKey: null,
-			verb: command.trim().split(/\s+/, 1)[0]?.toUpperCase() ?? "",
-			dryRun: false,
-		});
+	// Only a mutating verb is journaled: a read (FIND, DESCRIBE, …) skips the event entirely, so read
+	// traffic builds nothing for the hook to discard.
+	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
+		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
+		const verb = command.trim().split(/\s+/, 1)[0]?.toUpperCase() ?? "";
+		if (!KIP_WRITE_VERBS.has(verb)) return executeKip(space, command, timeoutMs);
+		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb, dryRun: false });
+	};
 
 	return {
 		configured: config !== null,
