@@ -979,7 +979,9 @@ export function createHttpServer(
 			"/drift": "coord_drift_scan", "/verify": "memory_verify", "/evidence": "evidence", "/docs/search": "docs_search",
 			"/docs/ingest": "docs_ingest", "/docs/feedback": "docs_feedback", "/docs/lightrag/query": "docs_lightrag_query",
 			"/corpus/ingest": "corpus_ingest", "/corpus/reflect": "corpus_ingest",
-			"/corpus/reconcile": "corpus_ingest",
+			// `/corpus/reconcile` stays unmapped (`rest:/corpus/reconcile`): one route serves a dry run
+			// (a read, audited `corpus_status`) and `execute` (audited `corpus_ingest`), which the body
+			// decides after this gate, and reconcile reads no operator authority from the route.
 			"/corpus/status": "corpus_status", "/corpus/plan": "corpus_status", "/corpus/neardup": "corpus_status", "/corpus/gaps": "corpus_status", "/corpus/root": "corpus_status", "/corpus/proof": "corpus_status", "/corpus/anchor": "corpus_status",
 			"/skills/propose": "skills_propose", "/skills/approve": "skills_approve", "/skills": "skills_list",
 			"/session/context": "session_context", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",

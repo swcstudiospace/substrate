@@ -10,6 +10,8 @@
  *            store the audit writer cannot rewrite.
  *   verify   Verify the on-disk chain end to end (the audit package's own verdict, anchored to the
  *            checkpoint) and check the head and every closed segment's tip against their anchors.
+ *            After a prune the chain opens past seq 1: its first record's `prev` must then equal
+ *            the anchored tip of the record before it, which stands in for the genesis check.
  *   prune    Retention: keep the newest SUBSTRATE_AUDIT_RETENTION_SEGMENTS (default 8) closed
  *            segments. An older segment is deleted only after its tip is anchored and the anchor is
  *            read back — the next segment's first record chains `prev` to that tip hash, so the
@@ -64,6 +66,26 @@ export function readTip(path: string): ChainTip {
 		const record = JSON.parse(last) as { seq?: unknown; hash?: unknown };
 		if (typeof record.seq !== "number" || typeof record.hash !== "string") throw new Error(`${path}: last record has no seq/hash`);
 		return { seq: record.seq, hash: record.hash };
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** The first record's (seq, prev) of a chain file, read from its head; null when it does not parse as one. */
+function readOpening(path: string): { seq: number; prev: string | null } | null {
+	const size = statSync(path).size;
+	const window = Math.min(size, 1 << 20);
+	const fd = openSync(path, "r");
+	try {
+		const buffer = Buffer.alloc(window);
+		readSync(fd, buffer, 0, window, 0);
+		const first = buffer.toString("utf8").split("\n").find((line) => line.trim().length > 0);
+		const record = JSON.parse(first ?? "") as { seq?: unknown; prev?: unknown };
+		if (typeof record.seq !== "number" || (record.prev !== null && typeof record.prev !== "string")) return null;
+		return { seq: record.seq, prev: record.prev };
+	} catch {
+		// A torn or foreign first line is the walker's finding to report, not this lookup's.
+		return null;
 	} finally {
 		closeSync(fd);
 	}
@@ -157,19 +179,25 @@ export async function anchorChain(auditPath: string, store: AnchorStore, log: (l
 	return written;
 }
 
-/** The record at `seq`, read from whichever chain file holds it; null when no file does. */
+/** The record at `seq`, read from the one chain file whose seq range holds it; null when it is not there. */
 export function readRecordAt(auditPath: string, seq: number): ChainTip | null {
-	const files = [...listSegments(auditPath).map((segment) => segment.path), auditPath];
-	for (const file of files) {
-		if (!existsSync(file)) continue;
-		for (const line of readFileSync(file, "utf8").split("\n")) {
-			if (!line.trim()) continue;
-			try {
-				const record = JSON.parse(line) as { seq?: unknown; hash?: unknown };
-				if (record.seq === seq && typeof record.hash === "string") return { seq, hash: record.hash };
-			} catch {
-				// A torn line is the walker's finding to report, not this lookup's.
-			}
+	// A segment's name carries its seq range, so only the file that can hold `seq` is read; the active file holds the rest.
+	const file = listSegments(auditPath).find((segment) => segment.firstSeq <= seq && seq <= segment.lastSeq)?.path ?? auditPath;
+	if (!existsSync(file) || statSync(file).size === 0) return null;
+	// The anchor is most often that file's own tip (a segment's last record, or a head nothing was appended after).
+	try {
+		const tip = readTip(file);
+		if (tip.seq === seq) return tip;
+	} catch {
+		// A torn tail falls back to the scan below; the walker reports the tear.
+	}
+	for (const line of readFileSync(file, "utf8").split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			const record = JSON.parse(line) as { seq?: unknown; hash?: unknown };
+			if (record.seq === seq && typeof record.hash === "string") return { seq, hash: record.hash };
+		} catch {
+			// A torn line is the walker's finding to report, not this lookup's.
 		}
 	}
 	return null;
@@ -178,8 +206,18 @@ export function readRecordAt(auditPath: string, seq: number): ChainTip | null {
 /** Verify the on-disk chain and every anchor it should have. Returns the list of failures (empty = verified). */
 export async function verifyChain(auditPath: string, store: AnchorStore): Promise<string[]> {
 	const failures: string[] = [];
-	const report = await verifyAuditSegments(auditPath);
+	const segments = listSegments(auditPath);
+	const oldest = segments[0]?.path ?? auditPath;
+	const opening = existsSync(oldest) && statSync(oldest).size > 0 ? readOpening(oldest) : null;
+	// Retention pruned the chain's start: the walker cannot require genesis, so the pruned tip's anchor is the link checked instead.
+	const pruned = opening !== null && opening.seq > 1;
+	const report = await verifyAuditSegments(auditPath, `${auditPath}.checkpoint`, { genesis: !pruned });
 	if (!report.ok) failures.push(`chain verdict not ok (${report.reason ?? "no reason given"}${report.brokenAt !== undefined ? `, broken at seq ${report.brokenAt}` : ""})`);
+	if (pruned) {
+		const link = await store.anchorFor(opening.seq - 1);
+		if (link === null) failures.push(`chain opens at seq ${opening.seq} but the pruned tip at seq ${opening.seq - 1} has no anchor`);
+		else if (link !== opening.prev) failures.push(`chain opens at seq ${opening.seq} with a prev that differs from the pruned tip's anchor`);
+	}
 	const head = readCheckpoint(auditPath);
 	const headAnchor = await store.latestAnchorAtOrBefore(head.seq);
 	if (headAnchor === null) {
@@ -189,7 +227,7 @@ export async function verifyChain(auditPath: string, store: AnchorStore): Promis
 		if (anchored === null) failures.push(`anchored seq ${headAnchor.seq} is not on disk`);
 		else if (anchored.hash !== headAnchor.hash) failures.push(`anchor at seq ${headAnchor.seq} differs from the on-disk record`);
 	}
-	for (const segment of listSegments(auditPath)) {
+	for (const segment of segments) {
 		const tip = readTip(segment.path);
 		const anchor = await store.anchorFor(tip.seq);
 		if (anchor === null) failures.push(`segment ${segment.name} tip seq ${tip.seq} has no anchor`);
@@ -238,7 +276,8 @@ if (import.meta.main) {
 	}
 	const auditPath = process.env.SUBSTRATE_AUDIT_PATH ?? "/var/lib/substrate/mcp-audit.jsonl";
 	const rawKeep = process.env.SUBSTRATE_AUDIT_RETENTION_SEGMENTS?.trim() ?? "";
-	const keep = rawKeep === "" ? 8 : Number(rawKeep);
+	// A plain positive integer only, as documented: `Number` would also take `0x10` or `1e1`.
+	const keep = rawKeep === "" ? 8 : /^[1-9]\d*$/.test(rawKeep) ? Number(rawKeep) : Number.NaN;
 	const store = databendAnchorStore(process.env);
 	const log = (line: string): void => console.log(line);
 	try {

@@ -40,7 +40,9 @@ Custody is `scripts/audit-custody.ts`, run daily by `substrate-audit-custody.tim
 - `anchor` writes the chain head (the checkpoint's seq + hash) and every closed segment's tip into
   Databend (`substrate_audit.audit_anchors`), a store the audit writer cannot rewrite.
 - `verify` runs the chain verdict over everything on disk and checks the head and every segment
-  tip against their anchors; any disagreement exits 1.
+  tip against their anchors; any disagreement exits 1. After a prune the chain opens past
+  `seq: 1`, so instead of the genesis check `verify` requires the oldest surviving record's `prev`
+  to equal the anchored tip of the record before it; running `verify` after `prune` is safe.
 - `prune` enforces retention — the newest `SUBSTRATE_AUDIT_RETENTION_SEGMENTS` (default 8) closed
   segments stay; a value that is not a positive integer makes `prune` refuse rather than fall
   back. An older segment is deleted only after its tip anchor is present and reads back,

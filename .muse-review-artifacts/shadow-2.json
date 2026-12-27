@@ -1,10 +1,10 @@
 {
-  "briefHash": "379dcb15f9331ae614b3c9788f167befe61127526b4b1db2a54f6efb8fe2bc28",
+  "briefHash": "0c3762ea4f991923fc440ab9246c28c002b36bf40549ae54cc8e4ee772a83f16",
   "verdict": {
-    "briefHash": "379dcb15f9331ae614b3c9788f167befe61127526b4b1db2a54f6efb8fe2bc28",
+    "briefHash": "0c3762ea4f991923fc440ab9246c28c002b36bf40549ae54cc8e4ee772a83f16",
     "repo": "swcstudiospace/substrate",
-    "pr": 570,
-    "headSha": "85b62128df1da508bf9209b3d78af07723db43cd",
+    "pr": 577,
+    "headSha": "80c53880f64720f677d24f2209fdbf6ff38569d0",
     "round": 2,
     "score": {
       "score": 4,
@@ -26,19 +26,19 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 570,
-        "headSha": "85b62128df1da508bf9209b3d78af07723db43cd",
+        "pr": 577,
+        "headSha": "80c53880f64720f677d24f2209fdbf6ff38569d0",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "tools/iceberg-archive/iceberg_archive.py",
-          "lineStart": 280,
+          "path": "scripts/audit-custody.ts",
+          "lineStart": 1,
           "side": "RIGHT"
         },
-        "title": "The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses https. The default ICEBERG_REST_URI is plain http, so a deployment that sets a crede",
-        "body": "The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses https. The default ICEBERG_REST_URI is plain http, so a deployment that sets a credential but keeps an http URI would send the client-id/secret pair in cleartext. The scope is also set to the broad PRINCIPAL_ROLE:ALL, which increases what a stolen credential can reach.\n\nChain: 1) Operator sets ICEBERG_OAUTH_CREDENTIAL and points ICEBERG_REST_URI at an http:// endpoint, which is the default pattern. 2) catalog_props() adds credential and scope to the pyiceberg REST catalog properties with no scheme check. 3) The OAuth2 client-credentials token exchange sends client-id:client-secret over the network unencrypted. 4) An on-path attacker on a non-loopback network reads the secret and uses it to obtain a PRINCIPAL_ROLE:ALL token against the Polaris catalog.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the diff's own DEFAULTS use an http:// URI and the new code adds no https enforcement for the credential path. No deterministic finding corroborates this.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The prune guard is circular. `pruneSegments` reads each segment's tip from the file on disk, and if that tip has no anchor it writes the anchor itself, then reads it back. The read-back only confirms ",
+        "body": "The prune guard is circular. `pruneSegments` reads each segment's tip from the file on disk, and if that tip has no anchor it writes the anchor itself, then reads it back. The read-back only confirms the script's own write. Prune also never checks that the next retained segment's first record chains `prev` to the pruned tip hash, which the doc names as the reason the anchor matters. So a segment altered before a manual prune run is self-anchored and its older neighbours are deleted, and the later verify passes because the anchor was written from the altered state.\n\nChain: 1) An attacker with write access to the audit directory (the MCP writer's directory, not the read-only custody unit) alters a closed segment's tip or inserts a forged record. 2) An operator, or an attacker holding the Databend credentials, runs `audit-custody.ts prune`. 3) For each prunable segment, `anchorFor(tip.seq)` is null or differs, so prune calls `putAnchor` with the forged tip and reads it back, which succeeds. 4) Prune unlinks the older segments, which held the original evidence, without verifying linkage to the retained chain. 5) `verify` later compares disk against anchors that were written from the forged state, so it passes.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"No deterministic finding this round. Second signal is the code path itself: prune's anchor check is satisfied by its own putAnchor call, and no call to verifyChain or prev-hash linkage check precedes unlinkSync.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -51,7 +51,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "1 parts across 2 files"
+        "detail": "5 parts across 11 files"
       },
       {
         "stage": "ember",
@@ -76,7 +76,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 1 match(es) on added lines (2 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -185,8 +185,8 @@
         }
       ]
     },
-    "synthesisAt": 1798365651092,
-    "signature": "091dc08abc8ba4ebb8feb97e529f823bd4f7331a2a806288f917685321fa3a36"
+    "synthesisAt": 1798369737985,
+    "signature": "8d02391115e1ecb21e447fe6fdf37dd1fdc8020b504852aae8de9e69b177d654"
   },
   "panelScore": {
     "score": 4,
@@ -229,7 +229,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 1 match(es) on added lines (2 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -240,14 +240,14 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "tools/iceberg-archive/iceberg_archive.py|security|The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses http"
+      "scripts/audit-custody.ts|security|The prune guard is circular. `pruneSegments` reads each segment's tip from the file on disk, and if that tip has no anch"
     ],
     "incumbentOnly": [
-      "tools/iceberg-archive/iceberg_archive.py|correctness|The credential is not validated. A value without a ':' separator (for example a bare secret) is passed straight to the O",
-      "tools/iceberg-archive/iceberg_archive.py|security|ICEBERG_OAUTH_CREDENTIAL is a client secret, but the diff does not show it being excluded from any logging, error messag",
-      "tools/iceberg-archive/iceberg_archive.py|security|The OAuth2 client secret (ICEBERG_OAUTH_CREDENTIAL) is sent to ICEBERG_REST_URI with no check that the URI uses https. T",
-      "tools/iceberg-archive/test_iceberg_archive.py|test-quality|No test covers a whitespace-only credential. The code strips the value, so ' ' should yield the unauthenticated path, bu",
-      "tools/iceberg-archive/test_iceberg_archive.py|test-quality|The default-unauthenticated test depends on the process environment being free of ICEBERG_OAUTH_CREDENTIAL. If parse_set"
+      "packages/mcp-server/src/server.ts|correctness|`/corpus/reconcile` is newly mapped to `corpus_ingest` in the REST operation table. Previously it fell through to `rest:",
+      "scripts/audit-custody.ts|correctness|`SUBSTRATE_AUDIT_RETENTION_SEGMENTS` is parsed with `Number(rawKeep)`, which accepts forms such as `0x10` and `1e1`. The",
+      "scripts/audit-custody.ts|correctness|`verifyChain` runs `verifyAuditSegments` over whatever segments are on disk. After `prune` deletes the oldest segments, ",
+      "scripts/audit-custody.ts|optimisation|`readRecordAt` reads and fully splits every segment and the active file for each head-anchor lookup during verify. With ",
+      "scripts/audit-custody.ts|security|`pruneSegments` writes an anchor for any segment whose tip is not yet anchored, using the tip read from disk, and never "
     ]
   },
   "perLens": [
@@ -288,7 +288,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-570-85b62128df1d",
+    "runId": "ci-swcstudiospace/substrate-577-80c53880f647",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { anchorChain, listSegments, prunableSegments, pruneSegments, readTip, type AnchorStore } from "./audit-custody.ts";
+import { sealRecord } from "../packages/audit/src/record.ts";
+import { anchorChain, listSegments, prunableSegments, pruneSegments, readTip, verifyChain, type AnchorStore } from "./audit-custody.ts";
 
 let root: string;
 let auditPath: string;
@@ -100,5 +101,44 @@ describe("pruneSegments", () => {
 	test("prunableSegments is empty at or under the bound", () => {
 		segment(1, 10);
 		expect(prunableSegments(listSegments(auditPath), 8)).toEqual([]);
+	});
+});
+
+describe("verifyChain", () => {
+	/** A real hashed chain 1..32: segments 1-10, 11-20, 21-30, the active file 31-32, checkpointed at 32. */
+	function sealedChain(): void {
+		const lines: string[] = [];
+		let prev: string | null = null;
+		for (let seq = 1; seq <= 32; seq += 1) {
+			const sealed = sealRecord({
+				seq, ts: "2026-12-27T00:00:00.000Z", surface: "omp", tool: "memory_write", transport: "mcp", decision: "allowed", mode: "fail-closed",
+				reason: null, graph_id: null, node_id: null, session_id: null, actor: null, arg_keys: [], arg_digest: null, prev,
+			});
+			lines.push(`${JSON.stringify(sealed)}\n`);
+			prev = sealed.hash;
+		}
+		for (const [first, last] of [[1, 10], [11, 20], [21, 30]] as const) writeFileSync(join(root, `mcp-audit.jsonl.${first}-${last}.jsonl`), lines.slice(first - 1, last).join(""));
+		writeFileSync(auditPath, lines.slice(30).join(""));
+		writeFileSync(`${auditPath}.checkpoint`, `${JSON.stringify({ seq: 32, hash: prev, ts: "2026-12-27T00:00:00.000Z" })}\n`);
+	}
+
+	test("a pruned chain verifies from the pruned tip's anchor", async () => {
+		sealedChain();
+		const store = fakeStore();
+		await anchorChain(auditPath, store, () => {});
+		expect(await verifyChain(auditPath, store)).toEqual([]);
+		expect(await pruneSegments(auditPath, store, 2, false, () => {})).toBe(1);
+		expect(await verifyChain(auditPath, store)).toEqual([]);
+	});
+
+	test("a pruned chain whose opening link has no matching anchor fails", async () => {
+		sealedChain();
+		const store = fakeStore();
+		await pruneSegments(auditPath, store, 2, false, () => {});
+		await anchorChain(auditPath, store, () => {});
+		store.anchors.set(10, "not-the-tip");
+		expect(await verifyChain(auditPath, store)).toEqual(["chain opens at seq 11 with a prev that differs from the pruned tip's anchor"]);
+		store.anchors.delete(10);
+		expect(await verifyChain(auditPath, store)).toEqual(["chain opens at seq 11 but the pruned tip at seq 10 has no anchor"]);
 	});
 });

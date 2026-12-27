@@ -19,7 +19,10 @@ for `isOperator`: listed means operator.
 
 Holding operator authority for everything was the remaining excess: the
 pipeline needs exactly one operator-gated operation, `corpus_ingest` (the
-`/corpus/ingest`, `/corpus/reflect` and execute-`/corpus/reconcile` routes).
+`/corpus/ingest` route; `/corpus/reflect` maps to the same operation).
+`/corpus/reconcile` is not operator-gated and keeps its own fabric operation,
+`rest:/corpus/reconcile`, so a scope does not change it: a dry run is audited
+under `corpus_status` and `execute` under `corpus_ingest`.
 `SUBSTRATE_OPERATOR_SCOPES=corpus=corpus_ingest` narrows the credential to it:
 on the REST surface — the pipeline's transport — a scoped operator holds
 authority only for its named operations (`isOperatorFor` in config.ts), and a
