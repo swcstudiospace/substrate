@@ -2695,6 +2695,8 @@ export interface FabricDataplaneSettings {
 	ledgerDivergence: boolean;
 	/** `SUBSTRATE_CONSUMER_LAG_ALERT=on`: the consumer lag monitor (FR-15b) reads every stream's consumers and alerts on a lagging one. */
 	consumerLagAlert: boolean;
+	/** `SUBSTRATE_CONSOLIDATION_WATCH=on`: the consolidation watch (FR-27) reads each bank's failed consolidation counts, retries on a bounded policy and alerts on terminal failure. */
+	consolidationWatch: boolean;
 	/** `SUBSTRATE_CONSUMER_LAG_THRESHOLD`: the backlog at or above which a consumer counts as lagging. */
 	consumerLagThreshold: number;
 	/** `SUBSTRATE_CONSUMER_LAG_COOLDOWN_S`, in milliseconds: one lag alert per consumer per cooldown. */
@@ -2836,6 +2838,7 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		r2BudgetAlert: (env.SUBSTRATE_R2_BUDGET_ALERT?.trim().toLowerCase() ?? "") === "on",
 		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
 		consumerLagAlert: (env.SUBSTRATE_CONSUMER_LAG_ALERT?.trim().toLowerCase() ?? "") === "on",
+		consolidationWatch: (env.SUBSTRATE_CONSOLIDATION_WATCH?.trim().toLowerCase() ?? "") === "on",
 		consumerLagThreshold: boundedInt(env.SUBSTRATE_CONSUMER_LAG_THRESHOLD, CONSUMER_LAG_THRESHOLD, 1, 10_000_000),
 		consumerLagCooldownMs: boundedInt(env.SUBSTRATE_CONSUMER_LAG_COOLDOWN_S, CONSUMER_LAG_COOLDOWN_MS / 1000, 60, 604_800) * 1000,
 	};
