@@ -51,14 +51,18 @@ SpacetimeDB documents as an automatic migration), not the host's migration. So t
 
 - First publish the module version that runs live to a scratch database and give it at least one
   `cp_seam_request` row. The script refuses a scratch database whose `spacetime describe --json` differs from the
-  live one's.
-- `scripts/publish-upgrade.sh substrate-control-plane <scratch> -- <publish args>` publishes 0.3.0 over the scratch
-  database first, checks that its seam rows are unchanged and read `ref`, and publishes over the live database only
-  after that. If the host refuses the migration, the script stops before the live database is touched. It refuses
-  `--delete-data`, which drops the live rows; do not run it by hand either.
+  live one's. Only unordered collections (tables, reducers, indexes and the like) are compared as sets; column and
+  variant order is compared as is, because it is the row encoding.
 - Install the publisher's identity (hex, as `spacetime login show` prints it) as `BOOTSTRAP_OWNER` through the
-  publish args, then run `spacetime call <name> bootstrap_owner --server maincloud` as that identity. Until then
-  every reducer refuses.
+  publish args, and run the script logged in as that identity.
+- `scripts/publish-upgrade.sh substrate-control-plane <scratch> -- <publish args>` publishes 0.3.0 over the scratch
+  database first, checks that its seam rows are unchanged and read `ref`, and runs `bootstrap_owner` there. It
+  publishes over the live database only after the scratch owner is the logged-in identity, then runs
+  `bootstrap_owner` on the live database straight after its publish and checks the same. The upgrade is complete
+  only when the script exits 0: a non-zero exit after the live publish means the live owner is unset or not the
+  publishing identity, and every reducer refuses until it is. If the host refuses the migration, the script stops
+  before the live database is touched. It refuses `--delete-data`, which drops the live rows; do not run it by hand
+  either.
 - Existing presence clients keep working. The presence mirror (`packages/mcp-server/src/spacetime-presence-run.ts`)
   runs as the estate's configured spacetime identity, the one that publishes, so once that identity is
   `BOOTSTRAP_OWNER` and has run `bootstrap_owner` its `register_session` / `close_session` calls pass the operator
