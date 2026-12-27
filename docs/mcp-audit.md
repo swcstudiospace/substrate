@@ -28,6 +28,29 @@ Both chains use the **same digest construction** — sha256 over canonical JSON 
 shared fixtures. That gives one verifier's reasoning to the other without a runtime
 dependency either way, which would be a cycle: `mcp-server` depends on `audit`.
 
+## Custody: rotation, anchoring, retention (FR-24a)
+
+Rotation is the log's own: with `SUBSTRATE_AUDIT_ROLLOVER_BYTES` set (production: 32 MiB, a segment
+every few days at current growth), the active file rolls into closed segments named
+`<path>.<firstSeq>-<lastSeq>.jsonl`, each segment's first record chaining `prev` to the closed
+segment's tip — one chain, several files.
+
+Custody is `scripts/audit-custody.ts`, run daily by `substrate-audit-custody.timer`:
+
+- `anchor` writes the chain head (the checkpoint's seq + hash) and every closed segment's tip into
+  Databend (`substrate_audit.audit_anchors`), a store the audit writer cannot rewrite.
+- `verify` runs the chain verdict over everything on disk and checks the head and every segment
+  tip against their anchors; any disagreement exits 1. After a prune the retained chain opens
+  mid-history, so the genesis rule gives way to the pruned boundary: the oldest retained segment
+  must open at the first seq its name gives, and that record's `prev` must equal the anchored tip
+  of the seq before it. A retained chain with no such anchor fails.
+- `prune` enforces retention — the newest `SUBSTRATE_AUDIT_RETENTION_SEGMENTS` (default 8; a value
+  that is not a positive integer refuses with exit 2) closed segments stay. An older segment is
+  deleted only after its tip matches the last seq in its name, its tip anchor is present and reads
+  back, and the next segment's first record is confirmed to chain `prev` to that tip hash: the
+  anchor is the link the retained chain hangs from, and `verify` checks that link. Pruning is
+  invoked manually, never by the timer, until anchors have a full retention cycle of history.
+
 ## The sink
 
 One JSON object per line, opened `O_APPEND`, **single writer**. `substrate-mcp` is
