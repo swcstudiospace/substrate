@@ -18536,9 +18536,15 @@ export class Substrate {
 		const now = Date.now();
 		const share = this.healthzLazyShare;
 		if (share !== null && now - share.at >= 0 && now - share.at < HEALTHZ_PROBE_WINDOW_MS) return share.verdicts;
-		const verdicts = Promise.all([this.teiProbe(FABRIC_HEALTH_WINDOW_MS), this.andaProbe(FABRIC_HEALTH_WINDOW_MS), this.databendProbe(FABRIC_HEALTH_WINDOW_MS)]).then(
-			([tei, anda, databend]) => ({ tei, anda, databend }),
-		);
+		// Past the bound a probe has failed; an unconfigured one answers `null` at once. The bound is two probes long,
+		// because the TEI router asks its members one after the other.
+		const within = (probe: Promise<boolean | null>): Promise<boolean | null> =>
+			bounded(() => probe.then((ok) => ({ ok })), 2 * HEALTH_PROBE_MS).then((answer) => (answer === null ? false : answer.ok));
+		const verdicts = Promise.all([
+			within(this.teiProbe(FABRIC_HEALTH_WINDOW_MS)),
+			within(this.andaProbe(FABRIC_HEALTH_WINDOW_MS)),
+			within(this.databendProbe(FABRIC_HEALTH_WINDOW_MS)),
+		]).then(([tei, anda, databend]) => ({ tei, anda, databend }));
 		this.healthzLazyShare = { at: now, verdicts };
 		return verdicts;
 	}
