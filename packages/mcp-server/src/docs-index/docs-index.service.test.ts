@@ -103,6 +103,11 @@ describe("the index backend", () => {
 			await substrate.searchDocs({ question: "first" }, "omp");
 			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "ok", served_by: "index", at: expect.any(String) });
 
+			// A search that throws does not leave the previous success standing.
+			spyOn(substrate as unknown as { searchDocsUnmeasured(): Promise<never> }, "searchDocsUnmeasured").mockRejectedValueOnce(new Error("boom"));
+			await expect(substrate.searchDocs({ question: "thrown" }, "omp")).rejects.toThrow("boom");
+			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", served_by: "none", reason: "backend-error" });
+
 			embedding = false;
 			const lexical = await substrate.searchDocs({ question: "second" }, "omp");
 			expect(lexical).toMatchObject({ backend: "index", degraded: true, reason: expect.stringMatching(/^lexical only: /) });

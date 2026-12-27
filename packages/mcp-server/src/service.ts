@@ -14128,17 +14128,19 @@ export class Substrate {
 				loaded = true;
 			}, prepared);
 			this.noteServed("docs", surface, reply);
-			// A cached answer says nothing about the backend now, and an empty question is the caller's fault.
-			if (reply.cached !== true && typeof input.question === "string" && input.question.trim().length > 0) {
+			return reply;
+		} finally {
+			// In `finally` so a search that threw is recorded too. A cached answer says nothing about the
+			// backend now, and an empty question is the caller's fault.
+			if (reply?.cached !== true && typeof input.question === "string" && input.question.trim().length > 0) {
+				const reason = reply === null ? "backend-error" : reply.reason === undefined ? undefined : docsReasonClass(reply.reason);
 				this.docsLast = {
-					degraded: reply.degraded === true,
-					served_by: reply.backend,
-					...(reply.reason === undefined ? {} : { reason: docsReasonClass(reply.reason) }),
+					degraded: reply === null || reply.degraded === true,
+					served_by: reply?.backend ?? "none",
+					...(reason === undefined ? {} : { reason }),
 					at: new Date().toISOString(),
 				};
 			}
-			return reply;
-		} finally {
 			// Timed in `finally` so a search that threw is still in the histogram:
 			// the SLO is about what the caller waited for.
 			this.observer.docsSearch?.({
