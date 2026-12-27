@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AddressInfo, createServer } from "node:net";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 
 /**
  * Process-boundary tests for the one-shot anchor entry point
@@ -168,7 +168,10 @@ describe("anchor-run entry process boundary", () => {
  */
 async function fakeNats(): Promise<{ url: string; streamRequest: Promise<string>; stop: () => void }> {
 	const { promise: streamRequest, resolve: sawStreamRequest } = Promise.withResolvers<string>();
+	const sockets = new Set<Socket>();
 	const server = createServer((socket) => {
+		sockets.add(socket);
+		socket.on("close", () => sockets.delete(socket));
 		socket.write(`INFO {"server_id":"fake","server_name":"fake-nats","version":"2.10.0","proto":1,"host":"127.0.0.1","port":4222,"headers":true,"max_payload":1048576}\r\n`);
 		let buffer = "";
 		let inboxSid = "";
@@ -203,5 +206,10 @@ async function fakeNats(): Promise<{ url: string; streamRequest: Promise<string>
 	server.listen(0, "127.0.0.1", listened);
 	await listening;
 	const { port } = server.address() as AddressInfo;
-	return { url: `nats://127.0.0.1:${port}`, streamRequest, stop: () => server.close() };
+	const stop = (): void => {
+		server.close();
+		for (const socket of sockets) socket.destroy();
+		sockets.clear();
+	};
+	return { url: `nats://127.0.0.1:${port}`, streamRequest, stop };
 }
