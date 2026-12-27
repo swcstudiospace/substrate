@@ -34,10 +34,10 @@ in event payloads.
 from __future__ import annotations
 
 import argparse
-import re
 import base64
 import json
 import os
+import re
 import socket
 import sys
 import urllib.request

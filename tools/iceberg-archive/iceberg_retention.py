@@ -14,8 +14,10 @@ lifecycle rules recorded in the README):
     properties (history.expire.*) when they drift, expires snapshots
     older than the policy through the REST catalog, and prints one JSON
     result with before/after snapshot counts per table.
-  * Expiry goes through pyiceberg's expire_snapshots (the catalog stays
-    the single writer path); files the expired snapshots alone referenced
+  * Expiry goes through table.maintenance.expire_snapshots() (pyiceberg
+    >= 0.10; the venv pins 0.11.1, which has no Table-level method), so
+    the catalog stays the single writer path; files the expired snapshots
+    alone referenced
     are deleted by the catalog's FileIO under the scoped S3 identity.
 
 Modes: run | show. Exit 0 on success, 1 on failure; a leaf job like the
@@ -91,17 +93,29 @@ def load_catalog(settings: dict):
 def snapshot_census(table) -> dict:
     snapshots = list(table.snapshots())
     stamps = [s.timestamp_ms for s in snapshots]
+    current = table.current_snapshot()
     return {
         "snapshots": len(snapshots),
         "oldest_ms": min(stamps) if stamps else None,
         "newest_ms": max(stamps) if stamps else None,
-        "current_snapshot_id": table.current_snapshot().snapshot_id if table.current_snapshot() else None,
+        "current_snapshot_id": current.snapshot_id if current else None,
     }
+
+
+def select_expired(snapshots, protected_ids: set, older_than_ms: int, keep_last: int) -> list[int]:
+    """Snapshot ids to expire: older than the cutoff, outside the newest
+    keep_last, and not a branch/tag head (pyiceberg refuses those)."""
+    newest_first = sorted(snapshots, key=lambda s: s.timestamp_ms, reverse=True)
+    return [
+        s.snapshot_id
+        for s in newest_first[keep_last:]
+        if s.timestamp_ms < older_than_ms and s.snapshot_id not in protected_ids
+    ]
 
 
 def run(settings: dict) -> dict:
     catalog = load_catalog(settings)
-    older_than = datetime.now(timezone.utc) - timedelta(days=settings["max_age_days"])
+    older_than_ms = int((datetime.now(timezone.utc) - timedelta(days=settings["max_age_days"])).timestamp() * 1000)
     results = []
     for name in settings["tables"]:
         table = catalog.load_table(name)
@@ -111,8 +125,11 @@ def run(settings: dict) -> dict:
         if any(current_props.get(k) != v for k, v in wanted.items()):
             table.transaction().set_properties(wanted).commit_transaction()
             table.refresh()
-        table.expire_snapshots(older_than=older_than, retain_last=settings["keep_last"])
-        table.refresh()
+        protected = {ref.snapshot_id for ref in table.metadata.refs.values()}
+        expired_ids = select_expired(table.snapshots(), protected, older_than_ms, settings["keep_last"])
+        if expired_ids:
+            table.maintenance.expire_snapshots().by_ids(expired_ids).commit()
+            table.refresh()
         after = snapshot_census(table)
         results.append({
             "table": name,

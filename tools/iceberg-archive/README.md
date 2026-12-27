@@ -112,6 +112,12 @@ redaction receipt — counts and rule names, never values — rides the
 snapshot properties (`archive.redaction.*`) and the commit event's
 `redaction` field.
 
+Known gap: redaction applies only to rows appended from W7 on. Rows
+archived before W7 keep their original `detail` text in the warehouse
+until a one-time remediation rewrites them (Iceberg overwrite of the
+redacted rows, then snapshot expiry so the old data files are deleted);
+until that runs, FR-09 holds for new rows only.
+
 ## Retention (FR-10, W7)
 
 - Snapshot expiry: `substrate-iceberg-retention.timer` (daily) runs
