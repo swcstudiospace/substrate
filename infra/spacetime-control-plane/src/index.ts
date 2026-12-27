@@ -31,6 +31,7 @@
  * BOOTSTRAP_OWNER and bootstrap_owner seed the owner on an upgrade publish over the live SF-019 schema.
  */
 import { table, t, schema, SenderError, Headers, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
+import { claimBootstrapOwner } from './bootstrap.js';
 
 // ---------------------------------------------------------------------------
 // Tables (control plane only — references and hashes, never payloads/vectors)
@@ -129,8 +130,8 @@ const cpSeamRequest = table(
     /**
      * What the request serves ("steering:<id>", "hitl:<dispatch>"), so a superseded one is never sent; "" otherwise.
      * Declared last with a default: the pre-FR-28 live table has no ref column, and appending it with a default
-     * is the shape SpacetimeDB documents for an automatic migration. Whether the live host accepts that migration
-     * is unverified (see README); test/bootstrap.vitest.ts holds only the schema to that shape.
+     * is the shape SpacetimeDB documents for an automatic migration. scripts/publish-upgrade.sh publishes over a
+     * scratch copy of the live module first and over the live database only once every seam row survived there.
      */
     ref: t.string().default(''),
   },
@@ -170,7 +171,7 @@ export default spacetimedb;
 // as the database owner, which SpacetimeDB lets read private tables with `spacetime sql`.
 // ---------------------------------------------------------------------------
 
-type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
+export type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
 
 function requireOperator(ctx: Pick<Ctx, 'db' | 'sender'>) {
   const operator = ctx.db.cpOperator.identity.find(ctx.sender);
@@ -188,18 +189,9 @@ export const init = spacetimedb.init((ctx) => {
 
 /** Upgrade bootstrap: init does not re-run when a new module version is published over an
  * existing database, so an upgraded database lands with an empty operator table and every
- * reducer refusing. Only the identity the publisher named in the BOOTSTRAP_OWNER environment
- * value (hex; surrounding whitespace, a 0x prefix and case are ignored) can claim ownership, and
- * only while the operator table is empty; the owner cannot be revoked, so once it exists this
- * can never succeed again. */
-export const bootstrapOwner = spacetimedb.reducer({}, (ctx) => {
-  if (ctx.db.cpOperator.count() > 0n) throw new SenderError('operators already exist');
-  const named = ctx.env.BOOTSTRAP_OWNER?.trim().toLowerCase().replace(/^0x/, '');
-  if (named !== ctx.sender.toHexString()) {
-    throw new SenderError('not the bootstrap owner named at publish');
-  }
-  ctx.db.cpOperator.insert({ identity: ctx.sender, label: 'owner', is_owner: true });
-});
+ * reducer refusing. claimBootstrapOwner admits only the identity the publisher named in the
+ * BOOTSTRAP_OWNER environment value. */
+export const bootstrapOwner = spacetimedb.reducer({}, (ctx) => claimBootstrapOwner(ctx, ctx.env.BOOTSTRAP_OWNER));
 
 export const grantOperator = spacetimedb.reducer(
   { identity: t.identity(), label: t.string() },

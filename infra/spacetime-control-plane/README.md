@@ -43,17 +43,22 @@ five attempts the row is `failed` with the last error. Kinds are fixed: `plane.p
 ## Before publishing
 
 Publishing is the owner's step: `spacetime login`, then `spacetime publish <name> --server maincloud` from this
-directory. Module version 0.3.0 has not been published over the live SF-019 database (`substrate-control-plane`,
-Maincloud). Whether the host accepts an upgrade publish over it as an in-place migration is unverified: no
-SpacetimeDB host runs in this repository, and `test/bootstrap.vitest.ts` checks only the in-memory module
-definition (`cp_seam_request.ref` appended last with a default, the shape SpacetimeDB documents as an automatic
-migration), not the host's migration or its handling of the `BOOTSTRAP_OWNER` env declaration. Both are first
-seen at that publish: if the host refuses the migration, do not retry with `--delete-data`, which drops the live
-rows. Then:
+directory for a new database. Module version 0.3.0 has not been published over the live SF-019 database
+(`substrate-control-plane`, Maincloud), and no SpacetimeDB host runs in this repository: `test/bootstrap.vitest.ts`
+checks only the in-memory module definition (`cp_seam_request.ref` appended last with a default, the shape
+SpacetimeDB documents as an automatic migration), not the host's migration. So the upgrade goes through
+`scripts/publish-upgrade.sh`, never a bare `spacetime publish`:
 
-- Install the publisher's identity (hex, as `spacetime login show` prints it) as `BOOTSTRAP_OWNER` in the
-  publish, then run `spacetime call <name> bootstrap_owner --server maincloud` as that identity. Until then every
-  reducer refuses.
+- First publish the module version that runs live to a scratch database and give it at least one
+  `cp_seam_request` row. The script refuses a scratch database whose `spacetime describe --json` differs from the
+  live one's.
+- `scripts/publish-upgrade.sh substrate-control-plane <scratch> -- <publish args>` publishes 0.3.0 over the scratch
+  database first, checks that its seam rows are unchanged and read `ref`, and publishes over the live database only
+  after that. If the host refuses the migration, the script stops before the live database is touched. It refuses
+  `--delete-data`, which drops the live rows; do not run it by hand either.
+- Install the publisher's identity (hex, as `spacetime login show` prints it) as `BOOTSTRAP_OWNER` through the
+  publish args, then run `spacetime call <name> bootstrap_owner --server maincloud` as that identity. Until then
+  every reducer refuses.
 - Existing presence clients keep working. The presence mirror (`packages/mcp-server/src/spacetime-presence-run.ts`)
   runs as the estate's configured spacetime identity, the one that publishes, so once that identity is
   `BOOTSTRAP_OWNER` and has run `bootstrap_owner` its `register_session` / `close_session` calls pass the operator

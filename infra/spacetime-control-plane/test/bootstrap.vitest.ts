@@ -3,36 +3,17 @@
  * pre-FR-28 module lands with an empty operator table. Only the identity named in the publish-time
  * BOOTSTRAP_OWNER value becomes the owner; after that the reducer is inert and the allowlist governs.
  */
-import { beforeEach, test, vi } from 'vitest';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { ConnectionId } from 'spacetimedb';
 import { createModuleTestHarness, TestAuth } from 'spacetimedb/server/test-utils';
 import spacetimedb, { bootstrapOwner, registerSession, revokeOperator } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
+import { claimBootstrapOwner } from '../src/bootstrap.js';
 
-// The test host stubs out the env_get syscall behind the SDK's `ctx.env`, and spacetimedb/server/test-utils
-// (2.19.0) exposes no public hook to install environment values. So this mocks the SDK's internal
-// `spacetime:sys@2.2` module directly: the test is tied to that module name and version, and an SDK upgrade that
-// renames it, or moves `ctx.env` off env_get, needs this mock updated. Every read is recorded, and the
-// guard test below fails if the mock stops answering `ctx.env`, so such an upgrade cannot pass silently.
-// Answer the way the host does: a key the module did not declare is refused, a declared one returns what the
-// publisher installed.
-const host = vi.hoisted(() => ({ installed: new Map<string, string>(), reads: [] as string[] }));
-vi.mock('spacetime:sys@2.2', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  env_get: (key: string) => {
-    host.reads.push(key);
-    if (!spacetimedb.moduleDef.environment.some((declared) => declared.name === key)) {
-      throw new Error(`undeclared environment key: ${key}`);
-    }
-    return host.installed.get(key) ?? null;
-  },
-}));
-
-beforeEach(() => {
-  host.installed.clear();
-  host.reads.length = 0;
-});
+// The test host has no environment, and spacetimedb/server/test-utils (2.19.0) exposes no public hook to install
+// one. Rather than stand in for the SDK's internals, the claim takes the BOOTSTRAP_OWNER value as an argument;
+// bootstrap_owner passes it `ctx.env.BOOTSTRAP_OWNER`, which the compiler checks against the declared schema.
 
 const harness = createModuleTestHarness(spacetimedb, moduleExports);
 const first = TestAuth.fromJwtPayload(JSON.stringify({ iss: 'https://issuer.test', sub: 'publisher' }), new ConnectionId(7n));
@@ -42,12 +23,12 @@ const asCaller = <T,>(auth: TestAuth, body: (ctx: Ctx) => T): T =>
   harness.withReducerTx(auth, body);
 const session = { session_id: 's1', principal: 'claude-seat', surface: 'kanbanos' };
 
-const bootstrapAs = (auth: TestAuth) => asCaller(auth, (ctx) => bootstrapOwner(ctx, {}));
+const bootstrapAs = (auth: TestAuth, named?: string) => asCaller(auth, (ctx) => claimBootstrapOwner(ctx, named));
 
-test('ctx.env is answered by the mocked env_get, so the bootstrap test exercises the env path it claims', () => {
-  host.installed.set('BOOTSTRAP_OWNER', 'installed-value');
-  assert.equal(asCaller(first, (ctx) => ctx.env.BOOTSTRAP_OWNER), 'installed-value');
-  assert.deepEqual(host.reads, ['BOOTSTRAP_OWNER']);
+test('BOOTSTRAP_OWNER is declared as an optional string, and without a host environment bootstrap_owner admits nobody', () => {
+  assert.deepEqual(spacetimedb.moduleDef.environment, [{ name: 'BOOTSTRAP_OWNER', ty: { tag: 'String' }, optional: true }]);
+  assert.throws(() => asCaller(first, (ctx) => bootstrapOwner(ctx, {})));
+  assert.throws(() => asCaller(first, (ctx) => registerSession(ctx, session)), /not an operator/);
 });
 
 test('with an empty operator table only the publish-named identity can bootstrap, exactly once, and the owner stays', () => {
@@ -55,19 +36,17 @@ test('with an empty operator table only the publish-named identity can bootstrap
   assert.throws(() => asCaller(first, (ctx) => registerSession(ctx, session)), /not an operator/);
   // Nothing installed at publish: nobody, not even the publisher, can claim the empty table.
   assert.throws(() => bootstrapAs(first), /not the bootstrap owner/);
-  // The refusal came through the mocked env_get, so the env path below is the one exercised.
-  assert.deepEqual(host.reads, ['BOOTSTRAP_OWNER']);
   // Installed the way a publisher might paste it: padded, 0x-prefixed, upper case.
-  host.installed.set('BOOTSTRAP_OWNER', ` 0x${owner.toHexString().toUpperCase()}\n`);
+  const named = ` 0x${owner.toHexString().toUpperCase()}\n`;
   // Another connected identity racing the publisher is refused while the table is still empty.
-  assert.throws(() => bootstrapAs(second), /not the bootstrap owner/);
-  bootstrapAs(first);
+  assert.throws(() => bootstrapAs(second, named), /not the bootstrap owner/);
+  bootstrapAs(first, named);
   asCaller(first, (ctx) => registerSession(ctx, session));
-  assert.throws(() => bootstrapAs(first), /operators already exist/);
+  assert.throws(() => bootstrapAs(first, named), /operators already exist/);
   assert.throws(() => asCaller(second, (ctx) => registerSession(ctx, { ...session, session_id: 's2' })), /not an operator/);
   // The owner row cannot be removed, so the table never empties and bootstrap never reopens.
   assert.throws(() => asCaller(first, (ctx) => revokeOperator(ctx, { identity: owner })), /owner cannot be revoked/);
-  assert.throws(() => bootstrapAs(first), /operators already exist/);
+  assert.throws(() => bootstrapAs(first, named), /operators already exist/);
 });
 
 test('the upgrade keeps the live pre-FR-28 cp_seam_request columns in place and appends ref with an empty default', () => {
