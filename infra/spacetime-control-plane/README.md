@@ -23,8 +23,9 @@ SpacetimeDB lets any client that can reach a database call its reducers, so the 
   `grant_operator` / `revoke_operator`.
 - Only the owner sets the bridge URL (`set_bridge_url`, https only) and the bridge token (`set_bridge_token`, at
   least 32 characters); the drain calls nothing else and sends nothing without the token.
-- Tables are private. Operators read dispatches and steering commands through `operator_dispatches` and
-  `operator_steering_commands`.
+- `cp_session` stays public: presence carries only labels and timestamps, and clients that are not operators read
+  it. The other tables are private. Operators read dispatches and steering commands through `operator_dispatches`
+  and `operator_steering_commands`.
 
 ## Delivery
 
@@ -45,11 +46,11 @@ declared last in the table for that reason) and rows are kept. Then:
 - Install the publisher's identity (hex, as `spacetime login show` prints it) as `BOOTSTRAP_OWNER` in the
   publish, then run `spacetime call <name> bootstrap_owner --server maincloud` as that identity. Until then every
   reducer refuses.
-- The upgrade makes the live tables private, which breaks their current clients. The presence mirror
-  (`packages/mcp-server/src/spacetime-presence-run.ts`) calls `register_session` / `close_session` and runs
-  `spacetime sql` on `cp_session`, so its identity has to be the owner or be granted operator, and only the
-  owner can read `cp_session` with SQL. The subscriber demo (`spacetime-presence-subscribe.ts`) reads
-  `cp_session` too, and no operator view exposes sessions. Settle both before the publish.
+- Existing presence clients keep working. The presence mirror (`packages/mcp-server/src/spacetime-presence-run.ts`)
+  runs as the estate's configured spacetime identity, the one that publishes, so once that identity is
+  `BOOTSTRAP_OWNER` and has run `bootstrap_owner` its `register_session` / `close_session` calls pass the operator
+  check. Its `spacetime sql` read of `cp_session` and the subscriber demo (`spacetime-presence-subscribe.ts`) read
+  a table that stays public.
 
 One more point to settle first:
 

@@ -20,8 +20,8 @@
  *   estate plane bridge and records the outcome. Request rows + procedures
  *   are the bridge; there is no synchronous cross-plane call anywhere.
  *
- * - Every reducer and procedure requires an operator identity; tables are
- *   private (see "Access control" below).
+ * - Every reducer and procedure requires an operator identity; tables other
+ *   than cp_session are private (see "Access control" below).
  *
  * State strings mirror the estate dispatch machine (test/dispatch-table.ts:
  * queued/claimed/running/hitl_wait/completed/failed/cancelled); a parity test
@@ -36,8 +36,10 @@ import { table, t, schema, SenderError, Headers, type InferSchema, type ReducerC
 // Tables (control plane only — references and hashes, never payloads/vectors)
 // ---------------------------------------------------------------------------
 
+// Public: presence is read by clients that are not operators (the live presence subscriber runs
+// `spacetime sql` on it), and its rows carry only labels and timestamps. Writes still need an operator.
 const cpSession = table(
-  { name: 'cp_session' },
+  { name: 'cp_session', public: true },
   {
     session_id: t.string().primaryKey(),
     /** Seat/principal label, e.g. "claude-seat", "duet", "omp", "operator". */
@@ -165,7 +167,8 @@ export default spacetimedb;
 // SpacetimeDB lets any client call any reducer or procedure unless the module
 // checks ctx.sender. Every one here requires an operator identity. The owner
 // (whoever publishes, recorded by init) manages operators and the bridge URL.
-// Tables are private; operators read what they act on through the views.
+// cp_session is public (presence only); the other tables are private, and operators read what
+// they act on through the views.
 // ---------------------------------------------------------------------------
 
 type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
