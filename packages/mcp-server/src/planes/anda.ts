@@ -253,9 +253,12 @@ function firstFailure(results: KipOperationResult[]): NexusReason | null {
 	return null;
 }
 
-/** The declared language for one raw command, from its leading verb; the parsed command stays authoritative server-side. */
-function languageFor(command: string): KipLanguage {
-	const verb = kipVerb(command);
+/**
+ * The declared language for one raw command, from its leading {@link kipVerb} verb; the parsed command
+ * stays authoritative server-side. The verb is read past leading comments, so a comment-led FIND is
+ * declared KQL and a comment-led read verb META (before FR-31b any comment-led command was declared KML).
+ */
+function languageFor(verb: string | null): KipLanguage {
 	if (verb === "FIND") return "KQL";
 	if (verb !== null && KIP_READ_VERBS.has(verb)) return "META";
 	return "KML";
@@ -565,12 +568,14 @@ export function createAndaClient(
 		}
 	}
 
-	async function executeKip(space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> {
+	/** `verb` is the command's {@link kipVerb} when the caller already read it; absent, it is read here. */
+	async function executeKip(space: string, command: string, timeoutMs?: number, verb?: string | null): Promise<NexusResult<string>> {
 		try {
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
 			if (!nonEmpty(command)) return { ok: false, reason: "input-refused" };
-			const sent = await executeOps(space, [{ language: languageFor(command), command }], {
+			const language = languageFor(verb === undefined ? kipVerb(command) : verb);
+			const sent = await executeOps(space, [{ language, command }], {
 				...(timeoutMs === undefined ? {} : { timeoutMs }),
 			});
 			if (!sent.ok) return sent;
@@ -947,8 +952,8 @@ export function createAndaClient(
 	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
 		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
 		const verb = kipVerb(command);
-		if (verb !== null && KIP_READ_VERBS.has(verb)) return executeKip(space, command, timeoutMs);
-		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb });
+		if (verb !== null && KIP_READ_VERBS.has(verb)) return executeKip(space, command, timeoutMs, verb);
+		return journaled(() => executeKip(space, command, timeoutMs, verb), { method: "executeKip", space, actor: null, idempotencyKey: null, verb });
 	};
 
 	return {

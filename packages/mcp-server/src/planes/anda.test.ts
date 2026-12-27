@@ -497,6 +497,23 @@ describe("write attribution hook (FR-31b)", () => {
 		expect(kipVerb("# UPSERT")).toBeNull();
 	});
 
+	test("the declared language reads the verb past leading comments, with or without the hook", async () => {
+		const commands = [
+			"// a note\nDESCRIBE PRIMER",
+			"/* a block */ find(?c) WHERE { ?c {type: \"Event\"} }",
+			"// a note\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }",
+			"-- unknown prefix\nFIND(?c) WHERE { ?c {type: \"Event\"} }",
+		];
+		for (const onWrite of [undefined, () => {}]) {
+			const fake = new AndaFake();
+			fake.provision(SPACE);
+			const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, ...(onWrite === undefined ? {} : { onWrite }) }, { fetch: fake.fetch });
+			for (const command of commands) await anda.executeKip(SPACE, command);
+			const languages = fake.requests.map((request) => /"language":"([A-Z]+)"/.exec(JSON.stringify(request.body))?.[1]);
+			expect(languages).toEqual(["META", "KQL", "KML", "KML"]);
+		}
+	});
+
 	test("a forget dry run reaches the nexus without an event; a real forget reports one", async () => {
 		const fake = new AndaFake();
 		fake.provision(SPACE);
