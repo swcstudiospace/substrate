@@ -82,9 +82,10 @@ const substrate = new Substrate(
 );
 // FR-24b: the fail-open audit alarm. A fail-open record the audit sink refuses is reported here:
 // the alarm raises a fabric alert through the service's own outbox when it is wired, and a stderr
-// line either way, so no audited call proceeds unaudited in silence.
+// line either way, so no audited call proceeds unaudited in silence. The enqueue is resolved at
+// report time, not here, so the alarm follows whatever outbox the service holds when it fires.
 {
-	const auditAlarm = createAuditUnwrittenAlarm({ enqueue: substrate.fabricAlertEnqueue() });
+	const auditAlarm = createAuditUnwrittenAlarm({ enqueue: (message) => substrate.fabricAlertEnqueue()?.(message) ?? false });
 	observability.onAuditUnwritten = (info) => auditAlarm.report(info);
 }
 // v1.19 phase 131 (XFD-24): under SUBSTRATE_DRAGONFLY_GATE=enforce the cache must prove it will not evict the counters it holds.
