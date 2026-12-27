@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CircuitBreaker, gatedFetch, type DocsSearchSample, type PlaneGate } from "@substrate/observability";
 import { ReadThroughCache, type CacheRedis } from "./cache.ts";
-import { attachGraphHints, citationProvenanceCounts, lightragDocumentDataset, planningGraphCounts, searchDocs, searchReplyStorable, SNIPPET_CAP, UNTRUSTED_DOCS_NOTICE, type DatasetPin, type SearchCitation, type SearchReply } from "./docs-search.ts";
+import { attachGraphHints, citationProvenanceCounts, lightragDocumentDataset, planningGraphCounts, primaryDidNotServe, searchDocs, searchReplyStorable, SNIPPET_CAP, UNTRUSTED_DOCS_NOTICE, type DatasetPin, type SearchCitation, type SearchReply } from "./docs-search.ts";
 import { documentProvenance, nodeIo, readSkillsCheckoutPages, skillsCheckoutRoots, type IngestRecord, type ScanIo } from "./docs-ingest.ts";
 import type { FakeChunk } from "./docs-plane-fake.ts";
 import { searchGoldenOffline } from "./docs-golden.ts";
@@ -607,6 +607,9 @@ describe("docs_search fan-out under one budget (uplift-3 N5)", () => {
 		expect(second.degraded_datasets).toBeUndefined();
 		expect(second.chunks).toHaveLength(6);
 		expect(redis.commands.filter((command) => command.startsWith("SET substrate:v1:docs-search:"))).toHaveLength(1);
+		// Only the answer read back from the cache says so.
+		expect(second.cached).toBeUndefined();
+		expect(await substrate.searchDocs({ question: "who reads lightrag?" }, "omp")).toEqual({ ...second, cached: true });
 	});
 });
 
@@ -840,7 +843,7 @@ describe("LightRAG search and the lightrag plane", () => {
 		recalled = [];
 		const degraded = await searchDocs(deps, "where is the plan?");
 		expect(degraded).toMatchObject({ degraded: true, reason: "rag breaker open" });
-		expect(degraded.backend).toBeUndefined();
+		expect(degraded.backend).toBe("none");
 		expect(lightrag.queries).toHaveLength(0);
 	});
 
@@ -998,6 +1001,7 @@ describe("LightRAG search retries and the Hindsight fallback", () => {
 		const degraded: SearchReply = {
 			chunks: [],
 			untrusted: UNTRUSTED_DOCS_NOTICE,
+			backend: "none",
 			degraded: true,
 			reason: "lightrag 503",
 			degraded_datasets: [{ dataset: "agent-substrate", reason: "lightrag 503" }],
@@ -1058,7 +1062,28 @@ describe("LightRAG search retries and the Hindsight fallback", () => {
 		expect(served.chunks.map((citation) => citation.source_url)).toEqual(["hindsight:sub-cursor/mwd_1"]);
 		expect(searchReplyStorable(served)).toBe(false);
 		const nothing = await searchDocs({ ...deps, lightragHindsight: async () => [] }, "where is the plan?");
-		expect(nothing).toEqual({ chunks: [], untrusted: UNTRUSTED_DOCS_NOTICE, degraded: true, reason: "lightrag-not-configured" });
+		expect(nothing).toEqual({ chunks: [], untrusted: UNTRUSTED_DOCS_NOTICE, backend: "none", degraded: true, reason: "lightrag-not-configured" });
+	});
+});
+
+describe("a docs reply names who served it", () => {
+	const RECALLED: DerivedMemoryHit[] = [{ bank: "sub-cursor", id: "mem-1", text: "The plan lives in PLAN.md.", derived: true, document_id: "mwd_1", tags: [], score: 0.8 }];
+	const deps = { config: null, backend: "index" as const, datasetNames: ["agent-substrate"], emit: async () => ({ stored: false }), surface: "omp" as const };
+	const stalled = (): Promise<never> => Promise.withResolvers<never>().promise;
+
+	test("an index retrieval past the budget is served by Hindsight, or by nobody, and says so", async () => {
+		const reason = "deadline (20 ms docs budget)";
+		const fallback = await searchDocs({ ...deps, budgetMs: 20, indexRetrieve: stalled, lightragHindsight: async () => RECALLED }, "where is the plan?");
+		expect(fallback).toMatchObject({ backend: "hindsight", fallback: "hindsight", degraded: true, reason });
+		const nobody = await searchDocs({ ...deps, budgetMs: 20, indexRetrieve: stalled, lightragHindsight: async () => [] }, "where is the plan?");
+		expect(nobody).toMatchObject({ chunks: [], backend: "none", degraded: true, reason });
+		expect([primaryDidNotServe(fallback, "index"), primaryDidNotServe(nobody, "index")]).toEqual([true, true]);
+	});
+
+	test("a lexical-only index answer is degraded but still the index's, so it is not a failure of the backend", async () => {
+		const reply = await searchDocs({ ...deps, indexRetrieve: async () => ({ ok: true, chunks: [], lexicalOnly: "embedding timeout" }) }, "where is the plan?");
+		expect(reply).toMatchObject({ backend: "index", degraded: true, reason: "lexical only: embedding timeout" });
+		expect(primaryDidNotServe(reply, "index")).toBe(false);
 	});
 });
 

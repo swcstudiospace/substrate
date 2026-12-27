@@ -62,7 +62,7 @@ import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISA
 import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_DISABLED_MESSAGE } from "./session-snapshot.ts";
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
-import { UNTRUSTED_DOCS_NOTICE } from "./docs-search.ts";
+import { primaryDidNotServe, UNTRUSTED_DOCS_NOTICE } from "./docs-search.ts";
 import {
 	CORRELATION_ID_PATTERN,
 	ISO_TIMESTAMP_PATTERN,
@@ -608,7 +608,7 @@ export async function hindsightRagFallback(
 			? ragMachine.transition("DEGRADED", reason)
 			: ragMachine.snapshot();
 	const result: RagLightragResult = {
-		backend: "lightrag",
+		backend: chunks.length === 0 ? "none" : "hindsight",
 		chunks,
 		graph: ragGraphCounts(chunks, entities, relations),
 		state,
@@ -3729,7 +3729,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				const reply = await substrate.searchDocs({ ...args, probe: admission === "probe", cooling: admission === "refuse" }, callerSurface, liveOptions(args, args.session_binding));
 				if (admission !== "refuse") {
 					if (isLive) ragMachine.enterRefresh("docs_search", "docs_search:retrieve");
-					if (reply.degraded === true) ragMachine.recordFailure(settings, "docs_search: degraded", report);
+					if (primaryDidNotServe(reply, substrate.config.docsBackend)) ragMachine.recordFailure(settings, "docs_search: degraded", report);
 					else ragMachine.recordSuccess("docs_search:served", report);
 				}
 				return json(reply);

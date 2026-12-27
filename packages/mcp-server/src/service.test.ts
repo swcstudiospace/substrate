@@ -1208,6 +1208,8 @@ describe("append-mode enforcement", () => {
 			reconcile: { lastRunAt: null, clean: null, counts: {}, truncated: {}, unchecked_layers: [], graphsNamed: null, intervalS: 0, windowHours: 24 },
 			// Phase 100 (F1): no planning checkouts and no completed pass reads unknown.
 			stateFreshness: { lagSeconds: null, stale: false, reason: expect.stringContaining("unknown") },
+			// No document index behind the default `index` backend.
+			docs: { backend: "index", state: "off" },
 		});
 	});
 

@@ -148,25 +148,20 @@ export interface SearchReply {
 	chunks: SearchCitation[];
 	untrusted: string;
 	/**
-	 * Set when nothing came from the plane: every dataset failed, or the search never reached it. A Hindsight
-	 * fallback reply is degraded too, since its citations are not the plane's, so it is never stored.
+	 * Set whenever the configured backend did not serve the whole answer: it failed or was never reached (a
+	 * Hindsight fallback included), or the index answered with its lexical ranking only. Never stored.
 	 */
 	degraded?: true;
 	reason?: string;
-	/**
-	 * The plane that answered. Present only on the LightRAG path, so
-	 * lightrag replies are byte-identical to before. `hindsight` when the
-	 * LightRAG plane failed and Hindsight recall answered in its place.
-	 */
-	backend?: DocsBackend | "hindsight";
+	/** Who answered: the configured backend, `hindsight` in its place, or `none` when no backend answered. */
+	backend: DocsBackend | "hindsight" | "none";
+	/** Set on a reply answered from the answer cache. Stamped after the cache, so it is never stored. */
+	cached?: true;
 	/** Set when Hindsight recall answered in place of a failed LightRAG plane; `reason` names the failure. */
 	fallback?: "hindsight";
 	/**
-	 * Datasets that failed or timed out while others answered (uplift-3 N5).
-	 * Present and non-empty only on a partially served reply; such a reply is
-	 * not `degraded` — its citations are real — but it is never cached, so
-	 * the next caller retries the missing dataset instead of inheriting a
-	 * hole for a TTL.
+	 * The datasets not served whole: the ones a failure names, or every one searched when the index answered
+	 * lexical-only. Such a reply is never cached, so the next caller retries instead of inheriting it for a TTL.
 	 */
 	degraded_datasets?: DegradedDataset[];
 	/**
@@ -204,6 +199,25 @@ export interface SearchReply {
 	 */
 	corpus_root?: string;
 	corpus_count?: number;
+}
+
+/** Why a docs reply was degraded, in words safe for the unauthenticated `/healthz` (the full reason stays in the reply). */
+export type DocsReasonClass = "lexical-only" | "timeout" | "breaker-open" | "unavailable" | "backend-error";
+
+export function docsReasonClass(reason: string): DocsReasonClass {
+	if (reason.startsWith("lexical only")) return "lexical-only";
+	if (/deadline|timed? ?out|abort/i.test(reason)) return "timeout";
+	if (/circuit open|breaker open/i.test(reason)) return "breaker-open";
+	if (/no-readable-datasets|not configured|disabled/i.test(reason)) return "unavailable";
+	return "backend-error";
+}
+
+/**
+ * Whether the configured backend failed to serve this reply: the only case the RAG machine counts as a failure. A
+ * lexical-only answer is degraded but the index served it, so a loaded host cannot close admission on itself.
+ */
+export function primaryDidNotServe(reply: SearchReply, primary: DocsBackend): boolean {
+	return reply.degraded === true && reply.backend !== primary;
 }
 
 /**
@@ -435,6 +449,7 @@ function failed(deps: SearchDeps, sessionId: string, reason: string, degradedDat
 	const reply: SearchReply = {
 		chunks: [],
 		untrusted: UNTRUSTED_DOCS_NOTICE,
+		backend: "none",
 		degraded: true,
 		reason,
 		...(degradedDatasets !== undefined ? { degraded_datasets: degradedDatasets } : {}),
@@ -984,6 +999,7 @@ async function searchDocsPlane(deps: SearchDeps, question: string, surface: Surf
 	}
 	const { detail } = outcome.value;
 	const lexicalOnly = lexicalOnlyOf.get(outcome.value);
+	const lexicalReason = lexicalOnly === undefined ? undefined : `lexical only: ${lexicalOnly}`.slice(0, REASON_CAP);
 	// Each chunk is cited against the dataset its own record names: that dataset's pin and degradation, never the first readable one's.
 	const citations = outcome.value.chunks.map((chunk) => {
 		const name = chunkDataset(deps, chunk);
@@ -1039,7 +1055,7 @@ async function searchDocsPlane(deps: SearchDeps, question: string, surface: Surf
 		chunks,
 		untrusted: UNTRUSTED_DOCS_NOTICE,
 		backend,
-		...(lexicalOnly !== undefined ? { degraded_datasets: readable.map((dataset) => ({ dataset: dataset.name, reason: `lexical only: ${lexicalOnly}`.slice(0, REASON_CAP) })) } : {}),
+		...(lexicalReason !== undefined ? { degraded: true as const, reason: lexicalReason, degraded_datasets: readable.map((dataset) => ({ dataset: dataset.name, reason: lexicalReason })) } : {}),
 		...(graph !== undefined ? { graph } : {}),
 		...(tandem !== undefined ? { tandem } : {}),
 	};

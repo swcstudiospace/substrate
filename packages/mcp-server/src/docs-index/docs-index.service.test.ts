@@ -14,6 +14,7 @@ import { planningSessionId } from "../planning/checkout.ts";
 import { nodePlanningFs } from "../planning/fs.ts";
 import { memoryPlanningHashStore, type PlanningHashStore } from "../planning-hash-store.ts";
 import { Substrate } from "../service.ts";
+import { withoutHindsightEnv } from "../test-support.ts";
 import { datasetsByOrigin } from "./repo-datasets.ts";
 import { fakeVector } from "./fake-embedder.ts";
 import { memoryDocIndexStore, type DocIndexStore } from "./store.ts";
@@ -41,13 +42,13 @@ const teiFetch = async (input: string | URL | Request, init?: RequestInit): Prom
 	return new Response("ok");
 };
 
-function server(docIndex: DocIndexStore, planningHashes: PlanningHashStore) {
-	const substrate = new Substrate(loadConfig({ SUBSTRATE_DOCS_BACKEND: "index", TEI_URL: "http://tei.invalid", SUBSTRATE_PLANNING_ROOTS: dir }), {
+function server(docIndex: DocIndexStore, planningHashes: PlanningHashStore, embed = teiFetch, env: Record<string, string> = {}) {
+	const substrate = new Substrate(loadConfig({ SUBSTRATE_DOCS_BACKEND: "index", TEI_URL: "http://tei.invalid", SUBSTRATE_PLANNING_ROOTS: dir, ...env }), {
 		index: null,
 		greptime: null,
 		docIndex,
 		planningHashes,
-		teiFetch,
+		teiFetch: embed,
 	});
 	spyOn(substrate, "emit").mockImplementation(async (event) => ({ event: normalizeEvent(event, null), stored: true }));
 	const refresh = async (): Promise<void> => {
@@ -87,6 +88,33 @@ describe("the index backend", () => {
 
 		const tool = await substrate.lightragQuery(null, { question: "lease outbox" });
 		expect(tool.ok && tool.chunks[0]?.sourceUrl.endsWith("STATE.md")).toBe(true);
+	});
+
+	test("healthz.docs follows the last search: unknown, ok, lexical-only, then past the budget", async () => {
+		const store = memoryDocIndexStore();
+		let embedding = true;
+		let stalled = false;
+		const flaky: DocIndexStore = { ...store, search: (input) => (stalled ? Promise.withResolvers<never>().promise : store.search(input)) };
+		const { substrate } = server(flaky, memoryPlanningHashStore(), async (input, init) => (embedding ? teiFetch(input, init) : new Response("busy", { status: 503 })), { SUBSTRATE_DOCS_SEARCH_BUDGET_MS: "2500" });
+		const restore = withoutHindsightEnv();
+		try {
+			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "unknown" });
+
+			await substrate.searchDocs({ question: "first" }, "omp");
+			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "ok", served_by: "index", at: expect.any(String) });
+
+			embedding = false;
+			const lexical = await substrate.searchDocs({ question: "second" }, "omp");
+			expect(lexical).toMatchObject({ backend: "index", degraded: true, reason: expect.stringMatching(/^lexical only: /) });
+			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", served_by: "index", reason: "lexical-only" });
+
+			stalled = true;
+			const missed = await substrate.searchDocs({ question: "third" }, "omp");
+			expect(missed).toMatchObject({ backend: "none", degraded: true, reason: "deadline (2500 ms docs budget)" });
+			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", served_by: "none", reason: "timeout" });
+		} finally {
+			restore();
+		}
 	});
 
 	test("a page the index could not store is sent again at the next refresh", async () => {

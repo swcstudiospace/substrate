@@ -12,8 +12,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ReadThroughCache, type CacheRedis } from "./cache.ts";
 import { loadConfig } from "./config.ts";
 import type { EventQuery } from "./greptime.ts";
-import { createMcpServer, ingestRefusalIsGate, resetRagMachine } from "./mcp.ts";
+import { createMcpServer, ingestRefusalIsGate, ragMachine, resetRagMachine } from "./mcp.ts";
 import { Substrate } from "./service.ts";
+import { memoryDocIndexStore, type DocIndexStore } from "./docs-index/store.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
 import { createTestLiveSessionAuthority } from "./planning/live-session.test-support.ts";
 import { reposSeam } from "./planning/tree.fixtures.ts";
@@ -55,7 +56,7 @@ async function connect(
 	greptime: unknown,
 	surface: Surface | null = "omp",
 	env: Record<string, string> = {},
-	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null } } = {},
+	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null }; docIndex?: DocIndexStore; teiFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response> } = {},
 ) {
 	const config = loadConfig(env);
 	const authority = createTestLiveSessionAuthority();
@@ -1543,7 +1544,7 @@ describe("docs_lightrag_query serves a Hindsight answer as degraded", () => {
 		process.env.HINDSIGHT_BANKS = "sub-omp";
 		try {
 			const reply = await call(client, "docs_lightrag_query", { question: "where is the plan?" });
-			expect(reply.json()).toMatchObject({ degraded: true, fallback: "hindsight", reason: "lightrag 500" });
+			expect(reply.json()).toMatchObject({ backend: "hindsight", degraded: true, fallback: "hindsight", reason: "lightrag 500" });
 		} finally {
 			for (const [name, value] of saved) {
 				if (value === undefined) delete process.env[name];
@@ -1581,7 +1582,7 @@ describe("docs_lightrag_query runs through the LightRAG plane client and its bre
 		expect(substrate.planes.gate("lightrag").breaker?.state()).toBe("open");
 
 		const refused = await call(client, "docs_lightrag_query", { question: "asked while the breaker is open" });
-		expect(refused.json()).toMatchObject({ fallback: "hindsight", reason: expect.stringContaining("lightrag circuit open") });
+		expect(refused.json()).toMatchObject({ backend: "none", fallback: "hindsight", reason: expect.stringContaining("lightrag circuit open") });
 		// The open breaker refused the call before the server saw it.
 		expect(seen).toHaveLength(5);
 
@@ -1636,5 +1637,25 @@ describe("warehouse_search surface filter (G4)", () => {
 		expect(sqls).toHaveLength(2);
 		expect(sqls[1]).toContain("needle");
 		expect(sqls[1]).not.toContain("'omp'");
+	});
+});
+
+describe("docs_search lexical-only answers and RAG admission", () => {
+	beforeEach(() => resetRagMachine());
+	afterEach(() => resetRagMachine());
+
+	test("repeated lexical-only answers say they are degraded without tripping the RAG machine", async () => {
+		const { client } = await connect(
+			ledger().greptime,
+			"omp",
+			{ SUBSTRATE_DOCS_BACKEND: "index", TEI_URL: "http://tei.invalid", SUBSTRATE_RAG_HALF_OPEN_MS: "60000" },
+			{ docIndex: memoryDocIndexStore(), teiFetch: async () => new Response("busy", { status: 503 }) },
+		);
+		for (const n of [1, 2, 3, 4, 5, 6]) {
+			const reply = await call(client, "docs_search", { question: `under load ${n}` });
+			expect(reply.json()).toMatchObject({ backend: "index", degraded: true, reason: expect.stringMatching(/^lexical only: /) });
+		}
+		expect(ragMachine.snapshot().state).not.toBe("ERROR");
+		expect(ragMachine.snapshot().state).not.toBe("DEGRADED");
 	});
 });
