@@ -155,19 +155,24 @@ credential could have signed a handoff as any agent it cared to name. Operator
 authority is an attribute of a surface token, so a forced release is always
 attributable to whoever used it. Each `SUBSTRATE_TOKEN_*` variable holds a
 comma-separated list, so the operator value is one entry among a surface's
-others. An operator token that is not also a surface
+others. Every boot-time comparison runs on those entries, never on whole
+values: each variable is split on commas and whitespace, and each entry is
+checked on its own. An operator token that is not also a surface
 token can never authenticate, and is reported at boot rather than left to look
-configured. A value listed under two surfaces, or a variable naming no surface,
-refuses boot with exit 78 rather than silently re-attributing a token.
+configured. An entry listed under two surfaces — even as one element of each
+surface's list — or a variable naming no surface, refuses boot with exit 78
+rather than silently re-attributing a token. A repeat inside one variable is
+one entry, not a conflict.
 
 **The live operator list, attributed (FR-23 census, 2026-12-27).** Each entry of
-`SUBSTRATE_OPERATOR_TOKENS` was matched by SHA-256 fingerprint against every element of every
-`SUBSTRATE_TOKEN_*` value — elements, not whole values: a surface variable holds a comma-separated
-rotation pair, and a whole-value comparison is what made three of the five entries look
-unattributable in the W2 forensic census. All five attribute to a named surface: the first element
-of the `claude-code` pair (fp `a496113eca`), `corpus` (fp `da2c2ff9ee`), both elements of the
-`muse` pair (fp `784c11e6f8`, fp `5d9abca0a6`), and `duet` (fp `41544adfef`). No entry was retired.
-A future census that finds an entry matching no surface element retires it in the same change.
+`SUBSTRATE_OPERATOR_TOKENS` was matched against every element of every
+`SUBSTRATE_TOKEN_*` value — elements, not whole values, the same granularity boot
+uses: a surface variable holds a comma-separated rotation pair, and a whole-value
+comparison is what made three of the five entries look unattributable in the W2
+forensic census. All five attribute to a named surface: the first element of the
+`claude-code` pair, `corpus`, both elements of the `muse` pair, and `duet`. No
+entry was retired. A future census that finds an entry matching no surface
+element retires it in the same change.
 
 **No swarm surface is an operator.** A `swarm-*` token listed in
 `SUBSTRATE_OPERATOR_TOKENS` is still refused `force` (fail closed), and boot
