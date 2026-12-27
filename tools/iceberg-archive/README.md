@@ -124,9 +124,15 @@ until that runs, FR-09 holds for new rows only.
   `iceberg_retention.py run`: snapshots older than **30 days** expire,
   the newest **10** are always kept (`ICEBERG_RETENTION_MAX_AGE_DAYS` /
   `ICEBERG_RETENTION_KEEP_LAST` override). The policy is also stamped
-  on the table as `history.expire.*` properties.
-- Bucket lifecycle (MinIO `warehouse` + `wave-evidence`): incomplete
-  multipart uploads abort after 7 days; delete markers expire after
-  7 days where versioning applies. Live data objects are never
-  lifecycle-expired — Iceberg snapshot expiry owns data-file removal,
-  so a lifecycle rule can never orphan a live snapshot.
+  on the table as `history.expire.*` properties. pyiceberg expiry
+  removes snapshots from table history (metadata); physical deletion
+  of files only an expired snapshot referenced is the engine
+  orphan-cleanup leg and is not claimed.
+- Bucket lifecycle (MinIO, read back Enabled on every archive bucket):
+  `warehouse` and `wave-evidence` carry a 7-day expiry on the `tmp/`
+  scratch prefix plus zombie delete-marker expiry; `build-artefacts`
+  carries its pre-existing 30-day expiry. (This host's mc has no
+  abort-incomplete-multipart rule flag; that rule is not claimed.)
+  Live data objects are never lifecycle-expired — Iceberg snapshot
+  expiry owns snapshot removal, so a lifecycle rule can never orphan
+  a live snapshot.
