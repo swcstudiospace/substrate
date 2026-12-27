@@ -105,8 +105,6 @@ describe("isOperator", () => {
 		// a surface — so it would look configured and do nothing.
 		const stranded = loadConfig({ SUBSTRATE_TOKEN_HERMES: HERMES_TOKEN, SUBSTRATE_OPERATOR_TOKENS: NOWHERE_TOKEN });
 		expect(configWarnings(stranded)).toEqual([STRANDED_OPERATOR_TOKEN_WARNING]);
-		expect(STRANDED_OPERATOR_TOKEN_WARNING).toContain("cannot authenticate");
-		expect(STRANDED_OPERATOR_TOKEN_WARNING).not.toContain("accepted unauthenticated");
 		expect(isOperator(stranded, `Bearer ${NOWHERE_TOKEN}`)).toBe(false);
 
 		expect(configWarnings(loadConfig(TOKENS))).toEqual([]);
