@@ -31,9 +31,6 @@
 # SUBSTRATE_HEALTH_ENV_FILE and SUBSTRATE_HEALTH_CMD at stubs, and
 # SUBSTRATE_PROC_ROOT at a fake /proc. See infra/vps/README.md.
 set -euo pipefail
-# Units and agent extensions read releases as other users, so the caller's umask (sudo keeps it) must not hide them.
-# Secrets this script writes go to mktemp files, which are 0600 whatever the umask.
-umask 022
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 DEFAULT_REPO=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)
@@ -130,7 +127,7 @@ prepare_repo() {
 prepare_root() {
 	local requested="${SUBSTRATE_RELEASE_ROOT:-/opt/agent-substrate}"
 	[[ "$requested" == /* ]] || die "SUBSTRATE_RELEASE_ROOT must be absolute"
-	mkdir -p -- "$requested"
+	(umask 022 && mkdir -p -- "$requested")
 	ROOT=$(CDPATH='' cd -- "$requested" && pwd)
 	[[ -n "$ROOT" && "$ROOT" != "/" && "$ROOT" != "$REPO" ]] || die "refusing release root"
 	[[ "$RESTART" == "0" || "$RESTART" == "1" ]] || die "SUBSTRATE_RELEASE_RESTART must be 0 or 1"
@@ -145,7 +142,7 @@ prepare_root() {
 
 acquire_lock() {
 	local candidate="$ROOT/.deploy.lock"
-	mkdir -p -- "$ROOT/releases"
+	(umask 022 && mkdir -p -- "$ROOT/releases")
 	if ! mkdir -- "$candidate" 2>/dev/null; then
 		die "another deploy holds the lock"
 	fi
@@ -514,7 +511,10 @@ stores_ok() {
 	fi
 }
 
-build_release() {
+# Runs in a subshell so its umask stays here: the units and agent extensions read a release as other users, and
+# `sudo` keeps the caller's umask.
+build_release() (
+	umask 022
 	local sha="$1"
 	local dest="$ROOT/releases/$sha"
 	[[ "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || die "refusing release name"
@@ -539,7 +539,7 @@ build_release() {
 		die "bun install failed"
 	fi
 	printf '%s\n' "$sha" > "$dest/.release-ready"
-}
+)
 
 # Names of the releases that are, or contain, the working directory of a running
 # process, one per line. Returns 3, naming nothing, when some process's cwd

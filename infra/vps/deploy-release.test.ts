@@ -65,7 +65,7 @@ case "$cmd" in
     ;;
   archive)
     # Like git archive, no entry for the root itself, so it cannot reset the release directory's mode.
-    cd "$STUB_STATE/trees/\${args[2]}" && shopt -s dotglob && tar -c -- *
+    cd "$STUB_STATE/trees/\${args[2]}" && find . -mindepth 1 -print0 | tar -c --null --no-recursion -T -
     ;;
   *)
     printf '%s\\n' "unexpected git \${args[*]}" >&2
