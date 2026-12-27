@@ -1740,6 +1740,58 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 		down: `alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons'))`,
 		sql: `alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons', 'silent_round', 'non_converge'))`,
 	},
+	// FR-06 / ADR 0031: step 52's F6 causal recall items and F7 retrieval evaluations never gained a writer or a
+	// reader (zero insert paths in the tree, zero rows in production at the 2026-12-27 census) and are retired so
+	// the DDL stops looking alive. F5's ordered_event_log is NOT retired: the planning steering store writes it
+	// in the same transaction as planning_steering_audit. The down recreates both tables exactly as step 52
+	// defined them. The census is a point-in-time fact, so the up fails closed like step 48: its do block takes an
+	// ACCESS EXCLUSIVE lock on each table before checking it, so no insert can land between the check and the drop
+	// (the lock is held until the step's transaction commits: the step leaves `transactional` unset, so migrate() sends
+	// begin, the do block, both drops and the ledger insert, then commit, on one reserved connection), and raises before
+	// either drop when either table holds a row, so the drop never destroys data the down cannot restore.
+	{
+		version: 73,
+		name: "retire_f6_f7_tables",
+		phase: "contract",
+		down: `
+			create table if not exists causal_recall_items (
+				item_id     text primary key,
+				source      text not null,
+				chain_link  text not null,
+				bank        text not null,
+				graph_id    text not null,
+				created_at  timestamptz not null
+			);
+			create table if not exists retrieval_evals (
+				query_id     text primary key,
+				mode         text not null check (mode in ('naive', 'hybrid')),
+				recall_at_5  double precision not null,
+				cited        boolean not null,
+				latency_ms   integer not null,
+				evaluated_at timestamptz not null
+			);
+			create index if not exists causal_recall_items_graph_created_idx on causal_recall_items (graph_id, created_at);
+			create index if not exists retrieval_evals_mode_eval_idx on retrieval_evals (mode, evaluated_at desc)`,
+		sql: `
+			do $$
+			begin
+				if to_regclass('causal_recall_items') is not null then
+					lock table causal_recall_items in access exclusive mode;
+					if exists (select 1 from causal_recall_items) then
+						raise exception 'causal_recall_items holds rows; step 73 (retire_f6_f7_tables) is refused because its drop would destroy them (see docs/adr/0031-f6-f7-retirement.md)';
+					end if;
+				end if;
+				if to_regclass('retrieval_evals') is not null then
+					lock table retrieval_evals in access exclusive mode;
+					if exists (select 1 from retrieval_evals) then
+						raise exception 'retrieval_evals holds rows; step 73 (retire_f6_f7_tables) is refused because its drop would destroy them (see docs/adr/0031-f6-f7-retirement.md)';
+					end if;
+				end if;
+			end
+			$$;
+			drop table if exists causal_recall_items;
+			drop table if exists retrieval_evals`,
+	},
  ];
 
 /** `memory_banks.readers` travels as a JSON array both ways (`array_to_json` out, `jsonb_array_elements_text` in). */

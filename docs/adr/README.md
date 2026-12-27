@@ -29,6 +29,7 @@ code.
 | [0029](0029-soon-stack.md) | No SOON Stack rollup: no reachable SOON test network; anchoring stays on Solana devnet, no SpacetimeDB relay | Proposed | Web3 feasibility |
 | [0029](0029-document-index-replaces-lightrag.md) | A document index (pgvector and full text, TEI embeddings) in the substrate Postgres replaces LightRAG, behind `SUBSTRATE_DOCS_BACKEND=index` | Accepted (unset is `lightrag` where `LIGHTRAG_URL` is set, else `index`) | Owner request, 2026-12-24 |
 | [0030](0030-spacetime-live-board.md) | SpacetimeDB holds a live board: a write-only mirror of presence and huddles, behind `SUBSTRATE_SPACETIME`; amends 0027 point 6 | Accepted (flag off) | Owner request, 2026-12-24 |
+| [0031](0031-f6-f7-retirement.md) | The F6/F7 tables are retired (no writer, no reader, zero rows); F5 ordered event log stays, wired to the steering audit | Accepted | FR-06 census, 2026-12-27 |
 Superseding an ADR means a new file that says so, not an edit to the old one. A
 decision that was taken and then reversed is two records; the reasoning in the
 first is the reason the second was needed.

@@ -334,6 +334,7 @@ import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenan
 import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
 // phase-115m:begin
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
+import { ConsumerLagSweep, createConsumerLagMonitor, jetStreamConsumerReader, type ConsumerSnapshot } from "./jetstream-lag.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
 import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
@@ -455,7 +456,7 @@ import { completionStoreView, type CompletionStoreView } from "./planning/checkp
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
 import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
 import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
-import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeTargets } from "./room-wake.ts";
+import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeFresh, roomWakeTargets, type SurfaceWake, unwoken, type WakeReceipt } from "./room-wake.ts";
 import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, ROOM_WATCH_ACTION, ROOM_WATCH_SESSION, ROOM_WATCHED_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
 import { RoomWatcher, type WatchedThread } from "./room-watch.ts";
 // phase-F24:begin
@@ -10195,6 +10196,7 @@ export class Substrate {
 	private ledgerDivergence: LedgerDivergence | null = null;
 	private divergenceSweep: DivergenceSweep | null = null;
 	private divergenceTimescale: TimescaleLedger | null = null;
+	private consumerLagSweep: ConsumerLagSweep | null = null;
 
 	/** v1.17 MF19: compares one anchored hour's Greptime, Timescale and devnet heads. Off unless SUBSTRATE_LEDGER_DIVERGENCE is on: then nothing is read or built. */
 	async checkLedgerDivergence(periodStartMs: number): Promise<DivergenceOutcome> {
@@ -10259,6 +10261,48 @@ export class Substrate {
 		await timescale?.close();
 	}
 	// phase-115m:end
+
+	/**
+	 * FR-15b: the consumer lag monitor. Off unless SUBSTRATE_CONSUMER_LAG_ALERT is on: then nothing is read or built. `outbox`
+	 * defaults to the service's outbox; an explicit null means unwired, and lagging consumers are then counted but not alerted.
+	 * `readConsumers` defaults to the JetStream reader over the configured NATS URL; with SUBSTRATE_NATS off it dials nothing.
+	 * Throws when a sweep is already running: stop it first, so a second call's options are never silently dropped.
+	 */
+	startConsumerLagSweep(
+		options: {
+			timers?: TimerApi | undefined;
+			nowMs?: (() => number) | undefined;
+			outbox?: FabricOutbox | null | undefined;
+			readConsumers?: (() => Promise<ConsumerSnapshot[]>) | undefined;
+		} = {},
+	): boolean {
+		if (!this.config.fabricDataplane.consumerLagAlert) return false;
+		if (this.consumerLagSweep !== null) throw new Error("consumer lag sweep already started: stop it before starting another");
+		const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
+		const monitor = createConsumerLagMonitor({
+			enabled: true,
+			readConsumers: options.readConsumers ?? jetStreamConsumerReader(this.config.fabricDataplane.nats === "off" ? null : this.config.fabricDataplane.natsUrl),
+			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
+			threshold: this.config.fabricDataplane.consumerLagThreshold,
+			cooldownMs: this.config.fabricDataplane.consumerLagCooldownMs,
+			nowMs: options.nowMs,
+		});
+		this.consumerLagSweep = new ConsumerLagSweep({ check: () => monitor.check(), timers: options.timers });
+		return this.consumerLagSweep.start();
+	}
+
+	/** One consumer lag pass, as the registered interval runs it. Never rejects; a no-op when no sweep was started. */
+	async runConsumerLagSweep(): Promise<void> {
+		if (this.consumerLagSweep === null) return;
+		await this.consumerLagSweep.tick();
+	}
+
+	/** Stops the consumer lag sweep and resolves once a pass in flight has finished. Shutdown awaits it. */
+	async stopConsumerLagSweep(): Promise<void> {
+		const sweep = this.consumerLagSweep;
+		this.consumerLagSweep = null;
+		await sweep?.stop();
+	}
 
 	/** The per-chain breakers of two-chain verification: they outlive the per-call ports. */
 	private anchorBreakers: { solana: PlaneBreaker; evm: PlaneBreaker; witness: PlaneBreaker } | null = null;
@@ -11919,7 +11963,7 @@ export class Substrate {
 		if (over !== null) return over;
 		const sent = await this.sendRoomMessage(gate, to, trimmed); // Delivery first: the board mirrors only what the room accepted.
 		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: redact(trimmed) });
-		return sent;
+		return { status: sent.status, body: sent.body };
 	}
 
 	/** Whether a task's words have restricted readers, resolved as {@link restrictedScope} does for `graph:<id>`. */
@@ -11942,7 +11986,7 @@ export class Substrate {
 	}
 
 	/** Redacts, records, delivers and wakes: the one way words leave for a room. `wake` narrows who is noticed; omitted, the recipients are. */
-	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[]): Promise<{ status: number; body: Record<string, unknown> }> {
+	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[]): Promise<{ status: number; body: Record<string, unknown>; receipt?: WakeReceipt }> {
 		const text = redact(words);
 		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
 		const stored = this.taskScopeGoverned(gate.graphId) ? { withheld: "registered-scope" } : { text };
@@ -11959,8 +12003,9 @@ export class Substrate {
 		// A guest's plain post notices nobody. Its huddle turns do, on purpose: a huddle on a shared graph is where we meet, and
 		// the notice carries none of its words. The count of our sessions is never told to a guest.
 		const guest = isGuestSurface(gate.surface);
-		const woken = guest && wake === undefined ? null : await this.wakeRoom(gate.graphId, gate.surface, to, wake);
-		return woken === null || guest ? reply : { status: 200, body: { ...reply.body, woken } };
+		if (guest && wake === undefined) return reply;
+		const receipt = await this.wakeRoom(gate.graphId, gate.surface, to, wake);
+		return { status: 200, body: guest || receipt.woken === undefined ? reply.body : { ...reply.body, woken: receipt.woken }, receipt };
 	}
 
 	/** The repository field of a record made for a guest's message: its tenant's own. Empty for any other sender. */
@@ -11970,20 +12015,23 @@ export class Substrate {
 	}
 
 	/**
-	 * v1.20 HC-20: the number of the post's recipient sessions that hold an unread notice, or null when it is not known: agent messaging is off, or the
+	 * v1.20 HC-20: what the wake did for each recipient surface. `woken` counts the recently seen sessions that hold an unread notice, and is absent
+	 * when it is not known: agent messaging is off, or the
 	 * wake outlived {@link ROOM_WAKE_BUDGET_MS}, counted from here so that time spent waiting in the lane is part of it. A wake past its budget queues
 	 * nothing more and frees its lane. Never throws: the message is delivered whether or not anyone could be woken.
 	 */
-	private async wakeRoom(graphId: string, from: Surface, to: string | null, only?: readonly string[]): Promise<number | null> {
-		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return null;
+	private async wakeRoom(graphId: string, from: Surface, to: string | null, only?: readonly string[]): Promise<WakeReceipt> {
+		// A guest has no sessions of ours to notice, so it has no line in the receipt.
+		const surfaces = (to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface]).filter((surface) => !isGuestSurface(surface) && (only === undefined || only.includes(surface)));
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return { surfaces: unwoken(surfaces, "messaging_off") };
 		const cutoff = new AbortController();
 		const deadline = sharedDeadline(ROOM_WAKE_BUDGET_MS, "room wake");
 		try {
-			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, cutoff.signal, only)));
+			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, surfaces, cutoff.signal)));
 		} catch (cause) {
 			cutoff.abort();
 			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
-			return cause instanceof DeadlineError ? null : 0;
+			return cause instanceof DeadlineError ? { surfaces: unwoken(surfaces, "budget") } : { woken: 0, surfaces: unwoken(surfaces, "error") };
 		} finally {
 			deadline.clear();
 		}
@@ -11993,18 +12041,20 @@ export class Substrate {
 	 * Queues the room notice to the live sessions of the post's recipients, in the task's repository. It rides the steering queue as an agent-authored
 	 * annotate, so the inbox's agent allowlist, hazard filter, rate limits and audit apply.
 	 */
-	private async noticeRoom(graphId: string, from: Surface, to: string | null, cutoff: AbortSignal, only?: readonly string[]): Promise<number> {
+	private async noticeRoom(graphId: string, from: Surface, to: string | null, surfaces: readonly Surface[], cutoff: AbortSignal): Promise<WakeReceipt> {
+		const nobody = (reason: "no_repo" | "not_granted" | "error", detail?: string): WakeReceipt => ({ woken: 0, surfaces: unwoken(surfaces, reason, detail) });
 		const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
 		// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
-		if (repo === "" || this.liveSessions === null || !authorizeRepo(this.config.repoScope, from, repo).ok) return 0;
-		const candidates = (to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface]).filter((surface) => only === undefined || only.includes(surface));
-		const recipients = new Set<string>(candidates.filter((surface) => !isGuestSurface(surface) && authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
+		if (repo === "") return nobody("no_repo");
+		if (this.liveSessions === null) return nobody("error", "no-session-registry");
+		if (!authorizeRepo(this.config.repoScope, from, repo).ok) return nobody("not_granted");
+		const recipients = new Set<string>(surfaces.filter((surface) => authorizeRepo(this.config.repoScope, surface, repo).ok && this.memoryScopeGate("room_post", surface, `graph:${graphId}`, "read") === null));
 		// The listing is ordered by session id, so every page is read before the newest are chosen; the budget bounds the reading.
 		const live: LiveSessionMetadata[] = [];
 		let cursor: string | undefined;
 		do {
-			const listed = await this.liveSessions.listMetadata({ repoId: repo, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
-			if (!listed.ok) return 0;
+			const listed = await this.liveSessions.listMetadata({ repoId: repo, seen: true, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
+			if (!listed.ok) return nobody("error", listed.error.code);
 			live.push(...listed.sessions);
 			cursor = listed.nextCursor;
 		} while (cursor !== undefined && !cutoff.aborted);
@@ -12013,20 +12063,28 @@ export class Substrate {
 		const sessions: string[] = [];
 		const directives: string[] = [];
 		const refused = new Set<string>();
-		let holding = 0;
+		const tally = new Map<string, { woken: number; queued: number; refused?: string }>();
+		const now = this.steering.clock.nowMs();
 		for (const target of roomWakeTargets(live, recipients)) {
 			if (cutoff.aborted) break;
+			const count = tally.get(target.surface) ?? { woken: 0, queued: 0 };
+			tally.set(target.surface, count);
+			// A stale session is noticed all the same; it is only not counted as woken.
+			const held = roomWakeFresh(target, now) ? "woken" : "queued";
 			// An unread notice already says what this one would. Only for a sender that could still queue one: any other goes to the inbox and is refused.
 			if (inbox?.isAgentPrincipal(from) && (await this.holdsUnread(inbox.queuedFor(target.session_id).flatMap(({ record }) => (record.directive.author.kind === "agent" && record.directive.author.principalId === from && record.directive.body === body ? [record.directive.id] : []))))) {
-				holding += 1;
+				count[held] += 1;
 				continue;
 			}
 			const result = await enqueueAgentMessage(this.steering, from, { target_session_id: target.session_id, action: "annotate", body });
 			if (result.status === "queued") {
-				holding += 1;
+				count[held] += 1;
 				sessions.push(target.session_id);
 				directives.push(result.directive_id);
-			} else refused.add(result.status === "refused" ? result.error.code : result.status);
+			} else {
+				count.refused = result.status === "refused" ? result.error.code : result.status;
+				refused.add(count.refused);
+			}
 		}
 		if (sessions.length > 0 || refused.size > 0) {
 			// The notices are queued by now, so a ledger that cannot take this note does not change the count.
@@ -12034,7 +12092,17 @@ export class Substrate {
 				process.stderr.write(`[substrate] room wake not recorded: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
 			});
 		}
-		return holding;
+		const lines = surfaces.map((surface): SurfaceWake => {
+			const count = tally.get(surface);
+			const line = { surface, woken: count?.woken ?? 0, ...(count !== undefined && count.queued > 0 ? { queued: count.queued } : {}) };
+			if (!recipients.has(surface)) return { ...line, reason: "not_granted" };
+			if (line.woken > 0) return line;
+			if (count?.refused !== undefined) return { ...line, reason: "refused", detail: count.refused };
+			if (line.queued !== undefined) return { ...line, reason: "stale" };
+			if (!live.some((session) => session.surface === surface)) return { ...line, reason: "no_live_session" };
+			return { ...line, reason: "budget", detail: "session-cap" };
+		});
+		return { woken: lines.reduce((total, line) => total + line.woken, 0), surfaces: lines };
 	}
 
 	/** Whether one of these queued notices is still unread: the target's `steering_mark_read` ends its hold on later ones, as an acknowledgement does. */
@@ -12121,7 +12189,7 @@ export class Substrate {
 				}) };
 			},
 			mark: (thread, messageId) => note(chainOf(thread.threadId), thread.graphId, `room ${thread.graphId}: watched`, { action: ROOM_WATCHED_ACTION, thread_id: thread.threadId, message_id: messageId }),
-			notice: async (thread, from) => (await this.wakeRoom(thread.graphId, from as Surface, thread.to as Surface | null)) !== null,
+			notice: async (thread, from) => (await this.wakeRoom(thread.graphId, from as Surface, thread.to as Surface | null)).woken !== undefined,
 			delay: (ms, signal) =>
 				new Promise((resolve) => {
 					const done = () => {
@@ -12271,7 +12339,7 @@ export class Substrate {
 	async huddleStatus(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		const gate = this.huddleGate(callerSurface, input.graph_id, "read", "huddle_status");
 		if (!("rooms" in gate)) return gate;
-		const reply = await this.huddles.status(gate.graphId);
+		const reply = await this.huddles.status(gate.graphId, gate.surface);
 		const huddle = reply.body["huddle"];
 		// With operators listed, every answered status says either what people typed or why it cannot.
 		if (this.config.deltaRooms.operators.length === 0 || reply.status !== 200) return reply;
