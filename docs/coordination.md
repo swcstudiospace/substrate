@@ -154,17 +154,12 @@ identity, and each of those falls back to the request body — so an operator
 credential could have signed a handoff as any agent it cared to name. Operator
 authority is an attribute of a surface token, so a forced release is always
 attributable to whoever used it. Each `SUBSTRATE_TOKEN_*` variable holds a
-comma-separated list, so the operator value is one entry among a surface's
-others. Boot compares those entries, never whole values. The parse lives in
-`packages/mcp-server/src/config.ts`: each `SUBSTRATE_TOKEN_*` value is split
-on commas and whitespace, while `SUBSTRATE_OPERATOR_TOKENS` is split on commas
-only. Both trim each entry, drop empty ones and check each entry on its own;
-that file is the authority on the delimiters. They differ, so the same text can parse
-differently: an operator entry with whitespace inside it (`a b`) stays one
-entry, while a surface value holding that text yields two elements, `a` and
-`b`. Such an operator entry matches no surface element, so it never grants
-`force` and boot reports it as not a surface token. Separate operator
-entries with commas only.
+list, so the operator value is one entry among a surface's others. Boot
+compares those entries, never whole values. How each variable is split into
+entries is defined by `packages/mcp-server/src/config.ts`, which is the
+authority on it; the operator list and surface values are not split alike, so
+an operator entry that matches no surface element there never grants `force`
+and boot reports it as not a surface token.
 An operator token that is not also a surface
 token can never authenticate, and is reported at boot rather than left to look
 configured. An entry listed under two surfaces — even as one element of each
@@ -177,20 +172,22 @@ one entry, not a conflict.
 value — elements, not whole values, the same granularity boot uses: a surface
 variable can hold a comma-separated rotation pair, and a whole-value comparison
 makes an attributed entry look unattributable. The census splits each variable
-with its own parser's delimiter as boot does (commas only for the operator
-list, commas and whitespace for surface values), so an operator entry with
-whitespace inside it is unattributed in the census exactly as it is at boot.
-That case has one exception to retirement: when every whitespace-separated part
-of such an entry matches a surface element, and the operator who owns the list
-confirms in writing that each of those surfaces was meant to hold operator
-authority, replace the whitespace with commas rather than retire the entry.
-A surface match alone shows only that the parts are live tokens, not that the
-operator role was meant for them, and the fix grants `force` that boot refuses
-today, so without that sign-off the entry is retired. Every other
-entry matching no surface element, including a whitespace-containing entry
-with any part that matches none, is retired in the same change. That change's
-pull request records the census result: which surface each entry matched, had
-its delimiter fixed (with the operator's sign-off), or was retired,
+with the parser boot uses in `config.ts`, so an entry unattributed at boot is
+unattributed in the census. One case has an exception to retirement: an
+operator entry with whitespace inside it, when every whitespace-separated part
+matches an element of a non-`swarm-*` surface, and the repository owner
+approves in a comment on the census pull request that each of those surfaces
+was meant to hold operator authority. Then replace the whitespace with commas
+rather than retire the entry. A part matching a `swarm-*` surface rules the
+exception out and the entry is retired, since no swarm surface is an operator
+(below). A surface match
+alone shows only that the parts are live tokens, not that the operator role
+was meant for them, and the fix grants `force` that boot refuses today, so
+without the owner's approving comment the entry is retired. Every other entry
+matching no surface element, including a whitespace-containing entry with any
+part that matches none, is retired in the same change. That change's pull
+request records the census result: which surface each entry matched, had its
+delimiter fixed (linking the owner's approving comment), or was retired,
 naming surfaces and never token values. This document does not hold census
 results.
 
