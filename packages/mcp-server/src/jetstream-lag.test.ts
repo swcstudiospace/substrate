@@ -64,7 +64,7 @@ describe("createConsumerLagMonitor", () => {
 		const first = await monitor.check();
 		expect(first).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 1, failed: 0 });
 		expect(sent).toHaveLength(1);
-		expect(sent[0]?.subject).toBe("fabric.alert.consumer-lag");
+		expect(sent[0]?.subject).toBe("fabric.alert.consumer.lag");
 		expect(sent[0]?.payload).toMatchObject({ backlog: 784, pending: 700, unacked: 84 });
 		// Same window: no second alert.
 		const second = await monitor.check();
@@ -356,7 +356,7 @@ describe("consumer lag sweep at the service seam", () => {
 		await substrate.runConsumerLagSweep();
 		const rows = store.outboxRows();
 		expect(rows).toHaveLength(1);
-		expect(rows[0]?.subject).toBe("fabric.alert.consumer-lag");
+		expect(rows[0]?.subject).toBe("fabric.alert.consumer.lag");
 		await substrate.stopConsumerLagSweep();
 		expect(cleared).toHaveLength(1);
 	});

@@ -6,7 +6,7 @@
  * durables, most dormant; the 2026-12-27 census found the continuum.minio.> consumer holding
  * 30 pending with no live puller, and proof consumers with hundreds pending). This monitor is the
  * noticing: a periodic sweep reads every stream's consumers, computes each one's backlog, and
- * enqueues one `fabric.alert.consumer-lag` alert per lagging consumer per cooldown window
+ * enqueues one `fabric.alert.consumer.lag` alert per lagging consumer per cooldown window
  * through the fabric outbox — the same alert path FR-18 proved for `fabric.alert.ledger`, so the
  * alert lands wherever fabric alerts are watched (the Space plane via the fabric forwarder).
  *
@@ -128,7 +128,7 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 				try {
 					sent = await deps.enqueue({
 						dedupeKey: `consumer-lag:${key}:${window}`,
-						subject: "fabric.alert.consumer-lag",
+						subject: "fabric.alert.consumer.lag",
 						payload: {
 							stream: entry.stream,
 							consumer: entry.consumer,
