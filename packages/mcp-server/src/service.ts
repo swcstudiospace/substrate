@@ -17757,9 +17757,11 @@ export class Substrate {
 	 * `planes` (uplift-2 R2) is report-only: one row per data plane with its
 	 * reachability (`null` when the plane is not configured), its breaker and
 	 * when it last failed. Hindsight, LightRAG, TEI, Anda and Databend get one
-	 * `HEALTH_PROBE_MS`-bounded probe each, only when configured; `/healthz` reuses
-	 * the last three's verdict for `HEALTHZ_PROBE_WINDOW_MS`, so a busy poller
-	 * adds at most two failures a minute to their breakers. The cache is never pinged. `capacity.index`
+	 * `HEALTH_PROBE_MS`-bounded probe each, only when configured. TEI, Anda and
+	 * Databend are cut off at twice that bound and read as failed, because the TEI
+	 * router asks its members one after the other; `/healthz` reuses their verdict
+	 * for `HEALTHZ_PROBE_WINDOW_MS`, so a busy poller adds at most two failures a
+	 * minute to their breakers. The cache is never pinged. `capacity.index`
 	 * is the index's own size report, raced against the same bound and `null`
 	 * when it does not answer in time. The status code still comes from the
 	 * ledger and the index alone — see `healthStatus`.
