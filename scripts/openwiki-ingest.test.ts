@@ -180,6 +180,37 @@ describe("watermark", () => {
 		expect(existsSync(join(source, "src", "b.ts"))).toBe(true);
 	});
 
+	test("records each publication in the state directory log, and only outcomes for a non-publishing run", async () => {
+		commit("src/a.ts", "export const a = 1;\n");
+		const wiki = fakeWiki("Completed");
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		const lines = readFileSync(join(root, "state", "publications.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		expect(lines.map((line) => line.phase)).toEqual(["staged", "outcome"]);
+		expect(lines[0].stagedFiles).toBeGreaterThan(0);
+		expect(lines[0].tree).toBe(join(root, "state"));
+		expect(typeof lines[0].actor).toBe("string");
+		expect(lines[0].actor.length).toBeGreaterThan(0);
+		expect(lines[1].outcome).toBe("ingested");
+		expect(await ingest(env, {}, wiki.deps)).toBe("up-to-date");
+		const after = readFileSync(join(root, "state", "publications.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		expect(after).toHaveLength(3);
+		expect(after[2].phase).toBe("outcome");
+		expect(after[2].outcome).toBe("up-to-date");
+	});
+
+	test("removes a crashed run staging leftover and names other strays in the log", async () => {
+		commit("src/a.ts", "export const a = 1;\n");
+		const stateDir = join(root, "state");
+		mkdirSync(join(stateDir, "source.next"), { recursive: true });
+		writeFileSync(join(stateDir, "source.next", "partial.ts"), "partial\n");
+		writeFileSync(join(stateDir, "mystery.txt"), "stray\n");
+		const wiki = fakeWiki("Completed");
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		expect(existsSync(join(stateDir, "source.next"))).toBe(false);
+		const lines = readFileSync(join(stateDir, "publications.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		expect(lines[0].strays).toEqual(["mystery.txt"]);
+	});
+
 	test("an unreachable server and a failed generation leave the watermark unchanged", async () => {
 		const first = commit("a.md", "a\n");
 		const wiki = fakeWiki("Completed");

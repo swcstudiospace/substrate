@@ -54,6 +54,20 @@ A registration that OpenWiki does not report as private, or that imports another
 `SUBSTRATE_OPENWIKI_SERVER_PATH`, is refused. The state is `state.json` in the state directory. A regeneration is a full one: it spends model calls, and OpenWiki clears
 the old pages while it rebuilds them.
 
+## Publication log and worktree retention (FR-33)
+
+Every run records itself in `publications.jsonl` in the state directory — who ran it (the OS user),
+how (the systemd service or a manual invocation), what (the head sha and, for a publishing run, the
+staged file count), when, and from which tree (the state directory and the server path). A run that
+stages a tree writes its `staged` record **before** OpenWiki is asked to generate, and fails without
+publishing if that record cannot be written: no publication is ever unlogged. A run that publishes
+nothing (up-to-date, busy, failed, dry run) writes only its `outcome` record.
+
+The state directory is the worktree, and its retention rule is: it holds exactly `mirror.git/`,
+`source/`, `state.json` and `publications.jsonl`. A crashed run's `source.next/` leftover is removed
+by the next run; any other entry is a stray — it is named in that run's log records (`strays`) for
+the census to act on, never silently kept and never deleted unseen.
+
 ## Variables
 
 | Variable | Default | Meaning |

@@ -10,7 +10,8 @@
  *
  *   bun scripts/openwiki-ingest.ts [--dry-run] [--force]
  */
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { dirname, join, resolve } from "node:path";
 import { redact } from "../packages/mcp-server/src/redact.ts"; // a backstop only: stagedPath() is what keeps secret files out
@@ -387,13 +388,53 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 		return "off";
 	}
 	const config = loadConfig(env, options.dryRun === true);
+	// FR-33: every run is recorded in the state directory's publication log (who, what, when, from
+	// which tree), and the worktree is held to its retention rule: the state directory holds exactly
+	// the mirror, the staging tree, the watermark and this log. A crashed run's staging leftover
+	// (`source.next`) is removed here; any other stray is named in the log line, never silently kept.
+	const publicationsPath = join(config.stateDir, "publications.jsonl");
+	const actor = (() => {
+		try {
+			return userInfo().username || "unknown";
+		} catch {
+			return "unknown";
+		}
+	})();
+	const invocation = env.INVOCATION_ID ? "service" : "manual";
+	const nextLeftover = join(config.stateDir, "source.next");
+	if (existsSync(nextLeftover)) rmSync(nextLeftover, { recursive: true, force: true });
+	const knownResidents = new Set(["mirror.git", "source", "state.json", "state.json.tmp", "publications.jsonl"]);
+	const strays = existsSync(config.stateDir) ? readdirSync(config.stateDir).filter((name) => !knownResidents.has(name)) : [];
+	const recordPublication = (phase: "staged" | "outcome", extra: Record<string, unknown>): void => {
+		appendFileSync(
+			publicationsPath,
+			`${JSON.stringify({ at: new Date().toISOString(), actor, invocation, phase, sha: head, tree: config.stateDir, serverPath: config.serverPath, ...(strays.length > 0 ? { strays } : {}), ...extra })}\n`,
+			{ mode: 0o600 },
+		);
+	};
 	// A dry run fetches into the same mirror, so it too needs a writable state directory.
 	const { mirror, head } = syncMirror(config);
 	if (options.dryRun) {
 		for (const file of stageable(mirror, head)) log(file.path);
 		log(`dry run: ${head} would be staged from the files above`);
+		try {
+			recordPublication("outcome", { outcome: "dry-run" });
+		} catch {
+			// A dry run publishes nothing; an unwritable log is reported, not fatal.
+			log("warning: the publication log could not be written");
+		}
 		return "dry-run";
 	}
+	// Every later return is an outcome of a real run: record it (best-effort) on the way out. The
+	// staged line below is the fail-closed one: a publication that cannot be recorded does not happen.
+	const finish = (outcome: Outcome): Outcome => {
+		try {
+			recordPublication("outcome", { outcome });
+		} catch {
+			log("warning: the publication log could not be written");
+		}
+		return outcome;
+	};
 
 	const statePath = join(config.stateDir, "state.json");
 	let state = readState(statePath);
@@ -403,7 +444,7 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 		log(`generation of ${head} failed earlier; fix OpenWiki, then run with --force`);
 		return true;
 	};
-	if (!state.pendingSha && failedEarlier()) return "failed";
+	if (!state.pendingSha && failedEarlier()) return finish("failed");
 
 	const wiki = await connect(config, deps.fetch ?? fetch);
 	let repo = await wiki.find();
@@ -422,26 +463,30 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 		if (busy(repo)) repo = await waitForGeneration();
 		state = settle(state, repo);
 		writeState(statePath, state);
-		if (state.pendingSha) return "pending";
+		if (state.pendingSha) return finish("pending");
 		// If main moved while that generation ran, fall through and generate the new head.
-		if (!force && state.sha === head && repo?.status === "Completed") return "ingested"; // the finished generation was this head
-		if (failedEarlier()) return "failed";
+		if (!force && state.sha === head && repo?.status === "Completed") return finish("ingested"); // the finished generation was this head
+		if (failedEarlier()) return finish("failed");
 	} else if (busy(repo)) {
 		log("OpenWiki is already generating this repository; the next run tries again");
-		return "busy";
+		return finish("busy");
 	}
 	// The watermark alone is not enough: OpenWiki may have lost the wiki since (deleted, reset, failed rebuild).
-	if (!force && state.sha === head && repo?.status === "Completed") return "up-to-date";
+	if (!force && state.sha === head && repo?.status === "Completed") return finish("up-to-date");
 
 	const staged = stage(config, mirror, head);
 	log(`staged ${staged} files of ${head}`);
+	// Fail-closed (FR-33): the publication is recorded before OpenWiki is asked to generate. If the
+	// record cannot be written the run fails here, the watermark untouched, and nothing is published
+	// unlogged.
+	recordPublication("staged", { stagedFiles: staged });
 	await wiki.generate(repo);
 	state = { sha: state.sha, pendingSha: head };
 	writeState(statePath, state);
 	state = settle(state, await waitForGeneration());
 	writeState(statePath, state);
-	if (state.pendingSha) return "pending";
-	return state.sha === head ? "ingested" : "failed";
+	if (state.pendingSha) return finish("pending");
+	return finish(state.sha === head ? "ingested" : "failed");
 }
 
 if (import.meta.main) {
