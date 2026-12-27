@@ -201,9 +201,12 @@ fits it, in this order.
 3. **Has whitespace inside it, each whitespace-separated part matches an
    element of exactly one non-`swarm-*` surface, and the repository owner
    approves in a comment on the census pull request that each of those
-   surfaces was meant to hold operator authority:** kept, with the whitespace
-   replaced by commas. Each part becomes its own entry and gains `force`; the
-   whitespace-joined entry today does not match a surface element or grant `force`.
+   surfaces was meant to hold operator authority and that each part gains
+   `force` it does not have today:** kept, with the whitespace replaced by
+   commas. This is a privilege expansion, not a cosmetic delimiter change: the
+   whitespace-joined entry today matches no surface element and grants `force`
+   to none of its parts, and after the fix each part is its own entry and
+   gains `force`.
 4. **Same as 3, but without the owner's approving comment:** retired. A surface
    match shows only that the parts are live tokens, not that the operator role
    was meant for them.
@@ -212,7 +215,8 @@ fits it, in this order.
 
 Retirements and delimiter fixes go in the same change. That change's pull
 request records the census result: which surface each entry matched, had its
-delimiter fixed (linking the owner's approving comment), or was retired,
+delimiter fixed (linking the owner's approving comment and stating, for each
+part, the surface that gains `force` it did not have before), or was retired,
 naming surfaces and never token values. This document does not hold census
 results.
 
