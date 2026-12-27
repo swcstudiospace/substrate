@@ -44,8 +44,9 @@ export interface ContractAllowlists {
  * The exceptions for the real steps.
  *
  * - `idempotence`: steps 48 and 72 (see `REAL_ALLOWLISTS.idempotence`). Every other step's statements are `create … if not exists` or `add column if not exists`.
- * - `destructive`: none. The one destructive statement in the migrator, `drop index if exists memory_reviews_hash_idx`,
- *   lives in `IndexStore.migrate()` itself and is deliberately not a ledgered step.
+ * - `destructive`: step 72 (see `REAL_ALLOWLISTS.destructive`), the ADR 0031 contract step that drops step 52's F6/F7
+ *   tables behind an emptiness guard. The other destructive statement in the migrator, `drop index if exists
+ *   memory_reviews_hash_idx`, lives in `IndexStore.migrate()` itself and is deliberately not a ledgered step.
  * - `tables`: `schema_migrations` is the ledger `migrate()` creates for itself (it is not a step, listed so a step that
  *   ever creates it is not flagged), `skills_registry` (step 17) is not in the index archive's closed table list
  *   (`index-archive-spec.ts`); archiving it is a separate change, and `planning_steering_audit` (step 33) is an opt-in,
