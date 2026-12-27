@@ -34,23 +34,33 @@ and on the current estate it cannot:
 
 **The zkBridge/Expander leg is PARKED.** No build is scoped, scheduled or implied.
 
-Until the unblocking condition below is met, every EXPChain claim — in programme records,
+Until one of the unblocking conditions below is met, every EXPChain claim — in programme records,
 dashboards, reports and conversation — carries the caveat in so many words: **chain B is
 memo anchoring with witness corroboration; it is not ZK verification, and EXPChain
 contributes no zero-knowledge property to the estate today.**
 
-## Unblocking condition
+## Unblocking conditions
 
-The leg is re-examined only when **both** hold:
+There are two separate conditions. Each one is complete in itself; meeting either is enough
+to re-examine what it covers.
+
+**Condition A — the leg as a whole (Expander proving and ZK verification).** Re-examined
+only when **both** hold:
 
 1. AVX2-capable hardware is available to prove on (a host whose CPU exposes AVX2; the
-   current production class does not), and
+   current production class does not), **and**
 2. a concrete verifier requirement exists that needs zero-knowledge — a property of
-   records a verifier must be convinced of without reading them —
+   records a verifier must be convinced of without reading them.
 
-or, for zkBridge specifically, a published audited prover/contract set **and** an SVM
-testnet presence **and** a real cross-chain message need. Meeting the condition reopens
-the question as a new decision record; it does not unpark the leg by itself.
+**Condition B — zkBridge only.** Re-examined only when **all three** hold:
+
+1. a published, audited prover/contract set exists, **and**
+2. zkBridge has an SVM testnet presence, **and**
+3. the estate has a real cross-chain message need.
+
+Condition B reopens only the zkBridge question; it does not reopen Expander proving.
+Meeting either condition reopens the question as a new decision record; it does not unpark
+the leg by itself.
 
 ## Consequences
 

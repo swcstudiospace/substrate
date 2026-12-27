@@ -23,7 +23,7 @@ today; several cannot currently run.
 | SOON Stack (SVM rollup) | Own SVM chain | Testnet and devnet RPC names do not resolve | SVM; memo program present on SOON mainnet | Sequencer, DA, L1 settlement costs | See [ADR 0029](../adr/0029-soon-stack.md) | **No-go** |
 | SpacetimeDB Cloud | Control plane (not attestation) | No account yet | n/a | Free tier pauses after a week idle; Pro about US$25/month (third-party figures) | BSL 1.1, converts to AGPL-3.0 with linking exception | **Module vendored, not published** |
 
-The zkBridge/Expander leg is formally **parked** by [ADR 0032](../adr/0032-zkbridge-expander-leg-parked.md) (2026-12-27): no ZK claim attaches to EXPChain anchoring until that record's unblocking condition is met.
+The zkBridge/Expander leg is formally **parked** by [ADR 0032](../adr/0032-zkbridge-expander-leg-parked.md) (2026-12-27): no ZK claim attaches to EXPChain anchoring until one of that record's unblocking conditions is met.
 
 ## Expander: measured
 
