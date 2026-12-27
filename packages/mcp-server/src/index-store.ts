@@ -1729,6 +1729,17 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				primary key (from_bank, to_bank, kind)
 			)`,
 	},
+	// The review host's two escalation kinds: `silent_round` (no review verdict arrived) and `non_converge` (two or more
+	// rounds below 5/5). Widens step 63's check constraint in one statement, so no write ever sees the column unchecked;
+	// every stored row already satisfies the wider set, and an older release writes only values inside it.
+	// `down` restores the narrow set and is refused while a row holds either new kind.
+	{
+		version: 72,
+		name: "actions_work_orders_trigger_kinds_widened",
+		phase: "expand",
+		down: `alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons'))`,
+		sql: `alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons', 'silent_round', 'non_converge'))`,
+	},
  ];
 
 /** `memory_banks.readers` travels as a JSON array both ways (`array_to_json` out, `jsonb_array_elements_text` in). */

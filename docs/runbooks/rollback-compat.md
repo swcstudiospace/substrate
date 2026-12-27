@@ -48,6 +48,8 @@ Step 71 `memory_banks` creates the tables `memory_banks` and `memory_bank_edges`
 
 Step 66 `memory_receipts` (v1.17 phase 115) creates `memory_receipts`, but only while `SUBSTRATE_MEMORY_RECEIPTS` is on (opt-in `memory-receipts`), so a deployment that never turned the flag on never creates it. It is additive (`create table if not exists`). `9231f43` never reads this table, so it stays inert after a rollback and nothing has to be dropped.
 
+Step 72 `actions_work_orders_trigger_kinds_widened` replaces the check constraint on `actions_work_orders.trigger_kind` with a superset that adds `silent_round` and `non_converge`, in one `alter table` statement. It is expand-only and unconditional. `9231f43` never reads the table. Its declared `down` (operator statement, never run by code) restores the four-kind constraint and is refused while a row holds either new kind.
+
 | What stays | Written by | What `9231f43` does with it | Pinned by |
 | --- | --- | --- | --- |
 | `docs-ingest.json`, with the optional members `triggers` and `lag` | uplift-4 S7 | Still `version: 2`. Its `loadIngestRecords` reads only `records` and `versions` (`docs-ingest.ts:563-594`) and ignores the rest. Its next save rewrites the file **without** `triggers` and `lag`: the accepted merge-triggers and the lag dedupe are forgotten, and a lag warning may fire once more after the roll-forward. No record, pin or version is lost | `rollback-compat.test.ts`, "docs state file": the real `saveIngestRecords` output meets every old requirement and adds only `triggers` and `lag`; a file stripped of them loads; a `9231f43` file loads whole and survives a save |

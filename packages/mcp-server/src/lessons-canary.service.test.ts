@@ -5,7 +5,7 @@
  *
  *     SUBSTRATE_TEST_PG_URL=postgres://… bun test lessons-canary.service
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ import { loadConfig } from "./config.ts";
 import { IndexStore } from "./index-store.ts";
 import { Substrate } from "./service.ts";
 import { defined } from "./test-support.ts";
+import type { EventInput } from "./types.ts";
 
 const PG_URL = process.env.SUBSTRATE_TEST_PG_URL?.trim();
 const RUN = Date.now().toString(36);
@@ -62,6 +63,43 @@ describeLive("lane lessons and the golden canary on the real service (MF30, MF28
 		expect(written[0]?.text).toContain("[sources: node-live, ut-graph-live]");
 		await s.recordLaneLesson("omp", "ut-graph-live", "node-live", claim);
 		expect(await store.searchMemory(claim, "agent:omp", 10)).toHaveLength(1);
+	});
+
+	test("W5-F2: shadow trails one redacted note per lesson, without the lesson body, and writes no row; off trails nothing", async () => {
+		const claim = `completed shadow trail ${RUN}`;
+		const emitted: EventInput[] = [];
+		const capture = (s: Substrate): Substrate => {
+			spyOn(s, "emit").mockImplementation(async (event) => {
+				emitted.push(event);
+				return { event: {} as never, stored: true };
+			});
+			return s;
+		};
+		await capture(substrate({})).recordLaneLesson("omp", "ut-graph-shadow", "node-shadow", claim);
+		expect(emitted).toEqual([]);
+		await capture(substrate({ SUBSTRATE_LESSONS: "shadow" })).recordLaneLesson("omp", "ut-graph-shadow", "node-shadow", claim);
+		expect(await store.searchMemory(claim, "agent:omp", 10)).toEqual([]);
+		expect(emitted).toHaveLength(1);
+		expect(emitted[0]).toMatchObject({ surface: "omp", kind: "note", graph_id: "ut-graph-shadow", summary: "lesson shadow: would write lessons:omp:done for lane omp" });
+		expect(emitted[0]?.payload).toMatchObject({ lesson: "shadow", subject: "lessons:omp:done" });
+		expect(JSON.stringify(emitted[0])).not.toContain(claim);
+	});
+
+	test("W5-F2: enforce trails the written lesson with its entry id once; the re-run settlement trails nothing", async () => {
+		const claim = `completed written trail ${RUN}`;
+		const emitted: EventInput[] = [];
+		const s = substrate({ SUBSTRATE_LESSONS: "enforce" });
+		spyOn(s, "emit").mockImplementation(async (event) => {
+			emitted.push(event);
+			return { event: {} as never, stored: true };
+		});
+		await s.recordLaneLesson("omp", "ut-graph-written", "node-written", claim);
+		await s.recordLaneLesson("omp", "ut-graph-written", "node-written", claim);
+		const [written] = await store.searchMemory(claim, "agent:omp", 10);
+		expect(emitted).toHaveLength(1);
+		expect(emitted[0]).toMatchObject({ surface: "omp", kind: "note", graph_id: "ut-graph-written", summary: `lesson written: ${written?.id} for lane omp` });
+		expect(emitted[0]?.payload).toMatchObject({ lesson: "written", entry_id: written?.id });
+		expect(JSON.stringify(emitted[0])).not.toContain(claim);
 	});
 
 	test("the canary is skipped when off or when no golden set is configured", async () => {

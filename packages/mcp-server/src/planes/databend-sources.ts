@@ -101,13 +101,34 @@ function isRecordRow(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Run one fixed SELECT against Postgres via Bun SQL and return plain rows. The statement is built by this module only. */
+/** Run one fixed SELECT against Postgres via Bun SQL and return plain rows. The statement is built by this module only. The client is single-connection and always closed: a default Bun SQL pool opens 10 connections per client, and an unclosed client per call accumulated enough idle connections inside one warehouse sync pass to exhaust Postgres (max_connections) before the pass's later reads — the failure surfaced as the graph leg's "too many clients already" (W5-F8). */
 async function pgSelect(pgUrl: string, statement: string): Promise<DatabendSourceRow[]> {
-	const sql = new SQL(pgUrl);
-	const result: unknown = await sql.unsafe(statement);
-	if (!Array.isArray(result)) return [];
-	return toSourceRows(result.filter(isRecordRow));
+	const sql = new SQL(pgUrl, { max: 1 });
+	try {
+		const result: unknown = await sql.unsafe(statement);
+		if (!Array.isArray(result)) return [];
+		return toSourceRows(result.filter(isRecordRow));
+	} finally {
+		await sql.close({ timeout: 1 }).catch(() => undefined);
+	}
 }
+
+/**
+ * The row set each mirrored source read selects, shared verbatim by the read
+ * and by countSourceRows. A warehouse mirror prune runs only when its read
+ * returned exactly the source count, so the count must carry the read's own
+ * predicate: a filter added here (a WHERE on status, scope, …) narrows both
+ * the read and its completeness count, never one of them, and cannot leave
+ * the prune permanently skipped on a count mismatch.
+ */
+const MIRROR_SOURCE_FROM = {
+	memory_entries: "FROM memory_entries",
+	graph_edges: "FROM graph_edges",
+	graph_steps: "FROM graph_steps",
+} as const;
+
+/** A source table a warehouse mirror prune checks its read against. */
+export type MirrorSourceTable = keyof typeof MIRROR_SOURCE_FROM;
 
 /**
  * Memory entries, newest first. Columns are the memory table's own (id,
@@ -118,7 +139,7 @@ export async function readMemorySource(pgUrl: string, limit: number): Promise<Da
 	assertLimit(limit);
 	return pgSelect(
 		pgUrl,
-		`SELECT id, subject, body, scope, kind, writer, actor, graph_id, repo, created FROM memory_entries ORDER BY created DESC LIMIT ${limit}`,
+		`SELECT id, subject, body, scope, kind, writer, actor, graph_id, repo, created ${MIRROR_SOURCE_FROM.memory_entries} ORDER BY created DESC LIMIT ${limit}`,
 	);
 }
 
@@ -144,7 +165,7 @@ export async function readGraphSource(pgUrl: string, limit: number, offset = 0):
 export async function readGraphEdgesSource(pgUrl: string, limit: number, offset = 0) {
 	assertLimit(limit);
 	assertOffset(offset);
-	return pgSelect(pgUrl, `SELECT graph_id, from_node, to_node, kind FROM graph_edges ORDER BY graph_id, from_node, to_node, kind LIMIT ${limit} OFFSET ${offset}`);
+	return pgSelect(pgUrl, `SELECT graph_id, from_node, to_node, kind ${MIRROR_SOURCE_FROM.graph_edges} ORDER BY graph_id, from_node, to_node, kind LIMIT ${limit} OFFSET ${offset}`);
 }
 
 /**
@@ -156,7 +177,18 @@ export async function readGraphEdgesSource(pgUrl: string, limit: number, offset 
 export async function readGraphStepsSource(pgUrl: string, limit: number, offset = 0) {
 	assertLimit(limit);
 	assertOffset(offset);
-	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state FROM graph_steps ORDER BY graph_id, node_id, step LIMIT ${limit} OFFSET ${offset}`);
+	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state ${MIRROR_SOURCE_FROM.graph_steps} ORDER BY graph_id, node_id, step LIMIT ${limit} OFFSET ${offset}`);
+}
+
+/**
+ * The row count of one mirrored source table over the same row set its read
+ * selects (MIRROR_SOURCE_FROM), the completeness check a warehouse mirror
+ * prune runs against its source read. The table is one of a fixed set, never
+ * caller text.
+ */
+export async function countSourceRows(pgUrl: string, table: MirrorSourceTable): Promise<number> {
+	const [row] = await pgSelect(pgUrl, `SELECT count(*) AS n ${MIRROR_SOURCE_FROM[table]}`);
+	return Number(row?.n);
 }
 
 /** One ledger statement over HTTP, rows back as objects keyed by column name. Errors are redacted and truncated. */

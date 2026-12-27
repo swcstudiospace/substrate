@@ -2,7 +2,8 @@
 # Build an immutable release from a tagged commit on main and atomically swap
 # /opt/agent-substrate/current. A failed health check points current back at
 # the previous release and restarts the units. Only that previous release
-# directory is kept after a health-checked deploy. SUBSTRATE_RELEASE_RESTART=0
+# directory, and any a running process still works in, is kept after a
+# health-checked deploy. SUBSTRATE_RELEASE_RESTART=0
 # does not prune. --dry-run prints what a redeploy of the current tag, and what
 # the next deploy of a NEW tag, would prune, with the bytes each would free; it
 # deletes, creates and locks nothing.
@@ -27,8 +28,8 @@
 # prints names and verdicts only. This script still never reads it. The gate
 # uses the rehearsal harness: scratch stores on loopback, never the production ports.
 # Tests point SUBSTRATE_RELEASE_ROOT, PATH (git, bun, systemctl, curl, df),
-# SUBSTRATE_HEALTH_ENV_FILE and SUBSTRATE_HEALTH_CMD at stubs. See
-# infra/vps/README.md.
+# SUBSTRATE_HEALTH_ENV_FILE and SUBSTRATE_HEALTH_CMD at stubs, and
+# SUBSTRATE_PROC_ROOT at a fake /proc. See infra/vps/README.md.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -74,7 +75,8 @@ current is swapped atomically. rollback points current at previous.
 deploy would prune, in both cases: a redeploy of the current tag keeps current
 and previous; the next deploy of a new tag keeps only the present current (it
 becomes previous), so the present previous is listed as removable after it.
-Bytes are unique bytes, counting hardlinks once.
+Bytes are unique bytes, counting hardlinks once. A release that is the working
+directory of a running process is never pruned.
 
 Before the swap it also runs scripts/deploy-preflight.ts from the NEW release
 (SUBSTRATE_DEPLOY_PREFLIGHT=off|report|enforce, default report) and, when
@@ -271,6 +273,17 @@ restart_units() {
 	done
 	[[ "$status" -eq 0 ]] || return "$status"
 	units_settled
+}
+
+# Presence also runs from current. With the default unit list it is restarted
+# only when already active, never started. The dispatcher is left running: a
+# restart would end the sessions it dispatched, and its release is kept while
+# it runs (releases_in_use).
+add_active_units() {
+	[[ "$RESTART" == "1" && -z "${SUBSTRATE_RELEASE_UNITS:-}" ]] || return 0
+	if systemctl is-active --quiet substrate-presence.service; then
+		units+=(substrate-presence.service)
+	fi
 }
 
 # Last ExecStart in the unit file and its drop-ins wins, matching systemd.
@@ -525,9 +538,39 @@ build_release() {
 	printf '%s\n' "$sha" > "$dest/.release-ready"
 }
 
+# Names of the releases that are, or contain, the working directory of a running
+# process, one per line. Returns 3, naming nothing, when some process's cwd
+# cannot be read for lack of permission: that process might be using any
+# release. A process that exits during the scan is ignored.
+releases_in_use() {
+	local proc="${SUBSTRATE_PROC_ROOT:-/proc}" dir cwd output
+	local -a pids=()
+	dir=$(CDPATH='' cd -- "$1/releases" && pwd -P) || return 1
+	shopt -s nullglob
+	pids=("$proc"/[0-9]*)
+	shopt -u nullglob
+	[[ ${#pids[@]} -gt 0 ]] || return 0
+	# Paths are built from the pid directories: a glob on */cwd would silently skip one it cannot enter.
+	# One capture of targets and errors (-v), so an unreadable cwd is seen rather than dropped.
+	output=$(LC_ALL=C readlink -v -- "${pids[@]/%//cwd}" 2>&1) || true
+	[[ "$output" != *"Permission denied"* ]] || return 3
+	while IFS= read -r cwd; do
+		[[ "$cwd" == "$dir/"* ]] || continue
+		cwd="${cwd#"$dir/"}"
+		printf '%s\n' "${cwd%%/*}"
+	done <<<"$output"
+}
+
 prune_releases() {
-	local keep_current="$1" keep_previous="${2:-}" path base
+	local keep_current="$1" keep_previous="${2:-}" path base in_use status=0
 	local -a paths=()
+	in_use=$(releases_in_use "$ROOT") || status=$?
+	if [[ "$status" -eq 3 ]]; then
+		printf '%s\n' "deploy-release: not pruning: cannot read every process's working directory" >&2
+		return 0
+	fi
+	[[ "$status" -eq 0 ]] || die "cannot list the releases in use"
+	in_use=$'\n'"$in_use"$'\n'
 	shopt -s nullglob
 	paths=("$ROOT/releases"/*)
 	shopt -u nullglob
@@ -537,6 +580,7 @@ prune_releases() {
 		if [[ "$base" == "$keep_current" || ( -n "$keep_previous" && "$base" == "$keep_previous" ) ]]; then
 			continue
 		fi
+		[[ "$in_use" != *$'\n'"$base"$'\n'* ]] || continue
 		[[ -L "$path" ]] && die "refusing to prune a symlink"
 		rm -rf -- "$path"
 	done
@@ -560,7 +604,7 @@ sha_of() {
 # new release's own shared bytes are not known here and are not subtracted.
 cmd_dry_run() {
 	local requested="${SUBSTRATE_RELEASE_ROOT:-/opt/agent-substrate}" root cur="" prev="" name path role bytes du_out
-	local total=0 would_free=0 refused=0 removable=0 prev_bytes=0 has_prev=0
+	local total=0 would_free=0 refused=0 removable=0 prev_bytes=0 has_prev=0 in_use
 	local -a names=() ordered=()
 	[[ "$requested" == /* ]] || die "SUBSTRATE_RELEASE_ROOT must be absolute"
 	[[ -d "$requested/releases" ]] || die "no releases directory under ${requested}"
@@ -604,6 +648,16 @@ cmd_dry_run() {
 		paths+=("$root/releases/$name")
 	done
 	du_out=$(du -s --block-size=1 -- "${paths[@]}") || die "du failed on the release directories"
+	local in_use_status=0 in_use_reason="in use by a running process"
+	in_use=$(releases_in_use "$root") || in_use_status=$?
+	if [[ "$in_use_status" -eq 3 ]]; then
+		printf '%s\n' "dry-run: cannot read every process's working directory; a deploy from this account would prune nothing"
+		in_use=$(printf '%s\n' "${ordered[@]}")
+		in_use_reason="not verifiably unused"
+	elif [[ "$in_use_status" -ne 0 ]]; then
+		die "cannot list the releases in use"
+	fi
+	in_use=$'\n'"$in_use"$'\n'
 	while IFS=$'\t' read -r bytes path; do
 		[[ "$bytes" =~ ^[0-9]{1,15}$ && -n "$path" ]] || continue
 		name="${path##*/}"
@@ -616,10 +670,14 @@ cmd_dry_run() {
 		fi
 		if [[ "$role" == "current" ]]; then
 			printf 'keep current %s %s bytes (%s MiB unique)\n' "$name" "$bytes" "$((bytes / 1048576))"
+		elif [[ "$role" == "previous" && "$in_use" == *$'\n'"$name"$'\n'* ]]; then
+			printf 'keep previous %s %s bytes (%s MiB unique): %s\n' "$name" "$bytes" "$((bytes / 1048576))" "$in_use_reason"
 		elif [[ "$role" == "previous" ]]; then
 			printf 'keep previous %s %s bytes (%s MiB unique): kept by a redeploy of the current tag, would remove after the next new-tag deploy\n' "$name" "$bytes" "$((bytes / 1048576))"
 			prev_bytes="$bytes"
 			has_prev=1
+		elif [[ "$in_use" == *$'\n'"$name"$'\n'* ]]; then
+			printf 'keep in-use %s %s bytes (%s MiB unique): %s\n' "$name" "$bytes" "$((bytes / 1048576))" "$in_use_reason"
 		else
 			printf 'would-remove %s %s bytes (%s MiB unique)\n' "$name" "$bytes" "$((bytes / 1048576))"
 			would_free=$((would_free + bytes))
@@ -766,6 +824,7 @@ cmd_deploy() {
 	run_preflight "$ROOT/releases/$sha"
 	run_gate "$ROOT/releases/$sha"
 	prepare_health
+	add_active_units
 	if [[ -L "$ROOT/current" ]]; then
 		if ! old=$(read_rel "$ROOT/current"); then
 			die "refusing current symlink"
@@ -800,6 +859,7 @@ cmd_rollback() {
 	if ! prev=$(read_rel "$ROOT/previous"); then
 		die "no previous release to roll back to"
 	fi
+	add_active_units
 	if [[ -L "$ROOT/current" ]]; then
 		if ! cur=$(read_rel "$ROOT/current"); then
 			die "refusing current symlink"

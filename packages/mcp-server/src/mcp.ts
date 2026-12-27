@@ -52,7 +52,7 @@ import { assembleAsOf, stampedTransitions } from "./loop-state-as-of.ts";
 // phase-F11:begin
 import { SESSION_ID_RE } from "./planning/presence.ts";
 // phase-F11:end
-import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ActionsQueueError } from "./loop-actions-queue.ts";
+import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ACTIONS_TRIGGER_KINDS, ActionsQueueError } from "./loop-actions-queue.ts";
 import { ConformanceError } from "./loop-conformance.ts";
 import { BANK_EDGE_KINDS, MAX_BANK_NAME } from "./memory-banks.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
@@ -2902,7 +2902,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "Open a Muse Code Actions work order",
 			description:
 				"Open a work order on the Session Lane queue: fix-shaped work an escalation trigger " +
-				"(converge_stop, cycling, workflow_files) or a human summons hands to a Muse session. " +
+				"(converge_stop, cycling, workflow_files, silent_round: no review verdict arrived, " +
+				"non_converge: two or more rounds below 5/5) or a human summons hands to a Muse session. " +
 				"The order names its engine (spark | wonder | auto; default auto), the repo and the pull " +
 				"request or issue it points at, the head sha at emission where one exists, and the task text. " +
 				"The requester is the caller's own writer identity — never caller-supplied, so no caller " +
@@ -2916,7 +2917,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				head_sha: z.string().optional(),
 				task: z.string(),
 				trigger: z.object({
-					kind: z.enum(["converge_stop", "cycling", "workflow_files", "summons"]),
+					kind: z.enum(ACTIONS_TRIGGER_KINDS),
 					evidence: z.record(z.string(), z.unknown()).optional(),
 				}),
 			},

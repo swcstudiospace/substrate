@@ -119,6 +119,7 @@ import {
 	type Observability,
 } from "./observe.ts";
 import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metrics-history.ts";
+import { registeredClients } from "./client-registry.ts";
 import { redact } from "./redact.ts";
 import { restDeclaration, toolDeclaration } from "./route-policy.ts";
 // insights:begin
@@ -1261,13 +1262,17 @@ export function createHttpServer(
 				// The Hindsight per-bank gauges (uplift-4 S5) ride in the same key. The outbox gauges are in
 				// the snapshot below: the call refreshes them first, from in-process state, with no plane call.
 				// The plane gauges (XFD-42) are refreshed the same way, from bounded reads; with no OTLP metrics endpoint there are none.
+				// `clients` names the registered surfaces; the key is absent when the registry cannot be read. Surface names
+				// are already public on this route: the counters are keyed by them.
 				const bankGauges = substrate.hindsightGauges();
 				await observability.refreshPlaneGauges();
 				const gauges = [...freshnessGauges(await substrate.evaluateDocsFreshness().catch(() => [])), ...bankGauges];
+				const clients = registeredClients();
 				sendJson(res, 200, {
 					startedAt: new Date(observability.startedAt).toISOString(),
 					metrics: observability.snapshot(),
 					...(gauges.length > 0 ? { gauges } : {}),
+					...(clients !== null ? { clients } : {}),
 				});
 				return;
 			}
