@@ -210,3 +210,51 @@ def test_select_expired_respects_cutoff():
 def test_select_expired_never_expires_ref_heads():
     snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
     assert ir.select_expired(snaps, {1}, older_than_ms=1000, keep_last=1) == [2]
+
+
+# ---------------- catalog auth (FR-08, Polaris) ----------------
+
+def test_catalog_props_unauthenticated_by_default():
+    settings, _ = ia.parse_settings(FULL_ENV)
+    props = ia.catalog_props(settings)
+    assert "credential" not in props
+    assert props["uri"] == "http://127.0.0.1:18184"
+
+
+def test_catalog_props_oauth_when_credential_set():
+    env = dict(
+        FULL_ENV,
+        ICEBERG_REST_URI="http://127.0.0.1:18181/api/catalog",
+        ICEBERG_WAREHOUSE="substrate-archive",
+        ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret",
+    )
+    settings, _ = ia.parse_settings(env)
+    props = ia.catalog_props(settings)
+    assert props["credential"] == "client-id:client-secret"
+    assert props["scope"] == "PRINCIPAL_ROLE:ALL"
+    assert props["header.X-Iceberg-Access-Delegation"] == "none"
+    assert props["warehouse"] == "substrate-archive"
+
+
+# ---------------- catalog auth (FR-08, Polaris) ----------------
+
+def test_catalog_props_unauthenticated_by_default():
+    settings, _ = ia.parse_settings(FULL_ENV)
+    props = ia.catalog_props(settings)
+    assert "credential" not in props
+    assert props["uri"] == "http://127.0.0.1:18184"
+
+
+def test_catalog_props_oauth_when_credential_set():
+    env = dict(
+        FULL_ENV,
+        ICEBERG_REST_URI="http://127.0.0.1:18181/api/catalog",
+        ICEBERG_WAREHOUSE="substrate-archive",
+        ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret",
+    )
+    settings, _ = ia.parse_settings(env)
+    props = ia.catalog_props(settings)
+    assert props["credential"] == "client-id:client-secret"
+    assert props["scope"] == "PRINCIPAL_ROLE:ALL"
+    assert props["header.X-Iceberg-Access-Delegation"] == "none"
+    assert props["warehouse"] == "substrate-archive"

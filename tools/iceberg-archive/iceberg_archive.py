@@ -90,6 +90,10 @@ DEFAULTS = {
     "DATABEND_URL": "http://127.0.0.1:18000",
     "DATABEND_SOURCE": "kanbanos_bridge.continuum_receipts",
     "DATABEND_CATALOG_TABLE": "spike_cat.archive.ledger_receipts",
+    # FR-08: OAuth2 client credential ("<client-id>:<client-secret>") for an
+    # authenticated REST catalog (Apache Polaris). Empty keeps the legacy
+    # unauthenticated fixture behaviour.
+    "ICEBERG_OAUTH_CREDENTIAL": "",
 }
 
 
@@ -259,22 +263,38 @@ def redaction_properties(receipt: dict) -> dict:
 # parts of this module — and its tests — need only the stdlib)
 # --------------------------------------------------------------------------
 
+def catalog_props(settings: dict) -> dict:
+    """The pyiceberg REST catalog properties for these settings.
+
+    With ICEBERG_OAUTH_CREDENTIAL set (FR-08, Apache Polaris), the catalog
+    authenticates with the OAuth2 client-credentials grant and declines
+    credential vending: the catalog is configured stsUnavailable, so the
+    client presents its own scoped S3 credentials (above) instead of
+    asking the catalog to mint some. Without it, the legacy fixture
+    catalog is used unauthenticated, exactly as before.
+    """
+    props = {
+        "type": "rest",
+        "uri": settings["ICEBERG_REST_URI"],
+        "warehouse": settings["ICEBERG_WAREHOUSE"],
+        "s3.endpoint": settings["S3_ENDPOINT"],
+        "s3.access-key-id": settings["S3_ACCESS_KEY_ID"],
+        "s3.secret-access-key": settings["S3_SECRET_ACCESS_KEY"],
+        "s3.region": settings["S3_REGION"],
+        "s3.path-style-access": "true",
+    }
+    credential = settings.get("ICEBERG_OAUTH_CREDENTIAL", "").strip()
+    if credential:
+        props["credential"] = credential
+        props["scope"] = "PRINCIPAL_ROLE:ALL"
+        props["header.X-Iceberg-Access-Delegation"] = "none"
+    return props
+
+
 def load_table(settings: dict):
     from pyiceberg.catalog import load_catalog
 
-    catalog = load_catalog(
-        "rest_backend",
-        **{
-            "type": "rest",
-            "uri": settings["ICEBERG_REST_URI"],
-            "warehouse": settings["ICEBERG_WAREHOUSE"],
-            "s3.endpoint": settings["S3_ENDPOINT"],
-            "s3.access-key-id": settings["S3_ACCESS_KEY_ID"],
-            "s3.secret-access-key": settings["S3_SECRET_ACCESS_KEY"],
-            "s3.region": settings["S3_REGION"],
-            "s3.path-style-access": "true",
-        },
-    )
+    catalog = load_catalog("rest_backend", **catalog_props(settings))
     return catalog.load_table(settings["ICEBERG_TABLE"])
 
 
