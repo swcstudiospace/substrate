@@ -6,9 +6,10 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CORPUS_PROTOCOL } from "@substrate/corpus";
 import { corpusProofReply, corpusStatusReply, type CorpusServiceDeps } from "./corpus/service.ts";
 import type { CorpusRootKeeper } from "./corpus/root.ts";
-import type { CorpusStore } from "./corpus/store.ts";
+import type { CorpusStatusSummary, CorpusStore } from "./corpus/store.ts";
 import { loadConfig } from "./config.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV, type RepoScope, repoScopeFromEnv } from "./repo-scope.ts";
 import { Substrate } from "./service.ts";
@@ -199,10 +200,9 @@ describe("corpus (criterion 2: a credential cannot read another repository's cor
 	test("a caller granted every registered repository passes the cross-repository status gate (FR-22)", async () => {
 		const repos = twoRepos();
 		const reads = { count: 0 };
-		const deps = corpusDeps(scopeOf(scopeEnv(repos, { omp: ["owner/a", "owner/b"] })), reads);
-		const reply = await corpusStatusReply(deps, "omp");
-		expect(reply).not.toMatchObject({ body: { reason: "all-repos-not-granted" } });
-		// The gate passed, so the reply is the store's own answer (the marker store has no status read: 503).
-		expect(reply.status).toBe(503);
+		const summary: CorpusStatusSummary = { total: 3, active: 2, tombstoned: 1, quarantined: 0, byRepo: [], byKind: [], byTier: [], lastIngestAt: null, newestChangeAt: null, manifestVersion: 7 };
+		// A stub store with a known status: the gate passing is proven by the store's own answer coming back.
+		const deps = { ...corpusDeps(scopeOf(scopeEnv(repos, { omp: ["owner/a", "owner/b"] })), reads), store: { status: async () => summary } as unknown as CorpusStore };
+		expect(await corpusStatusReply(deps, "omp")).toEqual({ ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, total: 3, active: 2, tombstoned: 1, quarantined: 0, byRepo: [], byKind: [], byTier: [], lastIngestAt: null, lagSeconds: null, manifestVersion: 7 } });
 	});
 });
