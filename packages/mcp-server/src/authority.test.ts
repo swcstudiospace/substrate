@@ -29,6 +29,7 @@ import {
 	swarmTokenWarnings,
 	tokenConfig,
 	tokenEnvName,
+	WHITESPACE_OPERATOR_ENTRY_WARNING,
 } from "./config.ts";
 import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp.ts";
 import { createObservability } from "./observe.ts";
@@ -98,6 +99,12 @@ describe("isOperator", () => {
 		expect([...config.operatorTokens]).toEqual(["tok-a tok-b"]);
 		for (const token of ["tok-a", "tok-b"]) expect(isOperator(config, `Bearer ${token}`)).toBe(false);
 		expect(configWarnings(config)).toContain(STRANDED_OPERATOR_TOKEN_WARNING);
+		// F-43: flagged at boot, so a delimiter "fix" that grants each part `force` is not made silently.
+		expect(configWarnings(config)).toContain(WHITESPACE_OPERATOR_ENTRY_WARNING);
+		expect(configWarnings(loadConfig({ SUBSTRATE_OPERATOR_TOKENS: "tok-a tok-b" }))).toContain(WHITESPACE_OPERATOR_ENTRY_WARNING);
+		expect(configWarnings(loadConfig({ ...TOKENS, SUBSTRATE_OPERATOR_TOKENS: OPERATOR_TOKEN }))).not.toContain(
+			WHITESPACE_OPERATOR_ENTRY_WARNING,
+		);
 	});
 
 	test("a repeated operator entry is one entry, not a conflict, and still grants force", () => {

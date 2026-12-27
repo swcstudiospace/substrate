@@ -162,7 +162,10 @@ differently: a `SUBSTRATE_TOKEN_*` value splits on commas and whitespace, while
 the authority on this, and `src/authority.test.ts` in that package pins them. So an
 operator entry with whitespace inside it stays one entry, whitespace and all,
 matches no surface element, never grants `force`, and boot reports it as not a
-surface token.
+surface token. Boot also warns, naming the variable and never a token, that the
+entry has whitespace inside it and that replacing the whitespace with commas
+grants `force` to each part, which needs the owner's approval under the census
+below.
 An operator token that is not also a surface
 token can never authenticate, and is reported at boot rather than left to look
 configured. A token value listed under two surfaces — even as one element of
@@ -223,7 +226,9 @@ results.
 The owner's approval in rule 3 is enforced by nothing but this procedure: no
 code, boot check, or CI check verifies that the comment exists, so boot grants
 `force` to every operator entry that matches a non-`swarm-*` surface element
-whether or not anyone approved it. The reviewer
+whether or not anyone approved it. Boot flags a whitespace-joined entry while it
+is still in the list (above), but once its delimiter is fixed nothing tells an
+approved fix from an unapproved one. The reviewer
 of the census pull request is the gate: before approving, they open each linked
 comment, confirm it is the repository owner's and names every part's surface,
 and record in their review the link to each comment they checked. A delimiter
