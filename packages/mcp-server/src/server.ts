@@ -1261,7 +1261,8 @@ export function createHttpServer(
 				// The Hindsight per-bank gauges (uplift-4 S5) ride in the same key. The outbox gauges are in
 				// the snapshot below: the call refreshes them first, from in-process state, with no plane call.
 				// The plane gauges (XFD-42) are refreshed the same way, from bounded reads; with no OTLP metrics endpoint there are none.
-				// `clients` names the registered surfaces; the key is absent when the registry cannot be read.
+				// `clients` names the registered surfaces; the key is absent when the registry cannot be read. Surface names
+				// are already public on this route: the counters are keyed by them.
 				const bankGauges = substrate.hindsightGauges();
 				await observability.refreshPlaneGauges();
 				const gauges = [...freshnessGauges(await substrate.evaluateDocsFreshness().catch(() => [])), ...bankGauges];

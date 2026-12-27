@@ -232,17 +232,14 @@ describe("GET /metrics", () => {
 		const harness = await start();
 		const read = async () => (await (await fetch(`${harness.base}/metrics`)).json()) as { clients?: string[] };
 
-		// The reader's own tests pin the filtering; this checks the route serves it, without pinning the registry's roster.
-		const { clients = [] } = await read();
-		expect(clients).toEqual(clientRegistry.registeredClients() ?? []);
-		expect(clients).toContain("omp");
-		expect(clients.filter((name) => name.startsWith("swarm-"))).toEqual([]);
-
-		const unreadable = spyOn(clientRegistry, "registeredClients").mockReturnValue(null);
+		// The reader's own tests cover the filtering; this checks what the route does with its answer.
+		const registered = spyOn(clientRegistry, "registeredClients").mockReturnValue(["omp", "pi"]);
 		try {
-			expect(Object.keys(await read()).sort()).toEqual(["metrics", "startedAt"]);
+			expect((await read()).clients).toEqual(["omp", "pi"]);
+			registered.mockReturnValue(null);
+			expect(await read()).not.toHaveProperty("clients");
 		} finally {
-			unreadable.mockRestore();
+			registered.mockRestore();
 		}
 	});
 
