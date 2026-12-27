@@ -537,6 +537,8 @@ describe("Ultrathink bar status", () => {
 		applySnapshot(state, snapshot(2_000, STARTED, { req: 12, emit: 4, tool: 3 }, false), 2_000);
 		const status = busStatus(state, 2_500);
 		expect(status.planes).toEqual({ total: 3, up: 2, down: 1, off: 0, unknown: 0 });
+		// A bar that reads only v1's planesDown keeps working.
+		expect({ v: status.v, planesDown: status.planesDown }).toEqual({ v: 1, planesDown: 1 });
 		expect(status.usage).toBe("IN_USE");
 	});
 
@@ -574,6 +576,7 @@ describe("Ultrathink bar status", () => {
 			usage: "UNKNOWN",
 			omp: null,
 			coverage: null,
+			planesDown: null,
 			planes: null,
 			updatedAt: "",
 			reason: "unreachable",

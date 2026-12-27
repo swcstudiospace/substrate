@@ -162,11 +162,14 @@ const BUS_REASON_MAX = 40;
 
 /** The payload on SUBSTRATE_STATUS_CHANNEL. These keys and types are the bar contract. */
 export interface SubstrateBusStatus {
-	v: 2;
+	v: 1;
 	state: "checking" | "ok" | "error" | "access-denied";
 	usage: "IN_USE" | "NOT_OBSERVED_IN_WINDOW" | "UNKNOWN";
 	omp: Totals | null;
 	coverage: { observed: number; known: number } | null;
+	/** Planes down, for a bar that reads no counts; null when `planes` is. */
+	planesDown: number | null;
+	/** Every plane counted by state. Added to v1: a bar that does not read it ignores it. */
 	planes: PlaneCounts | null;
 	updatedAt: string;
 	reason: string | null;
@@ -668,10 +671,10 @@ function busReason(reason: string | null): string | null {
 	return reason === null ? null : reason.slice(0, BUS_REASON_MAX);
 }
 
-type BusFields = Pick<SubstrateBusStatus, "state"> & Partial<Omit<SubstrateBusStatus, "v" | "state">>;
+type BusFields = Pick<SubstrateBusStatus, "state"> & Partial<Omit<SubstrateBusStatus, "v" | "state" | "planesDown">>;
 
-function busFrame({ state, ...rest }: BusFields): SubstrateBusStatus {
-	return { v: 2, state, usage: "UNKNOWN", omp: null, coverage: null, planes: null, updatedAt: "", reason: null, ...rest };
+function busFrame({ state, planes = null, ...rest }: BusFields): SubstrateBusStatus {
+	return { v: 1, state, usage: "UNKNOWN", omp: null, coverage: null, planesDown: planes?.down ?? null, planes, updatedAt: "", reason: null, ...rest };
 }
 
 function ompTotals(snap: Snapshot): Totals {

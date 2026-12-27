@@ -232,7 +232,11 @@ describe("GET /metrics", () => {
 		const harness = await start();
 		const read = async () => (await (await fetch(`${harness.base}/metrics`)).json()) as { clients?: string[] };
 
-		expect((await read()).clients).toEqual(["claude-code", "codex", "cursor", "grok-bot", "grok-build", "hermes", "muse", "omp", "opencode", "pi"]);
+		// The reader's own tests pin the filtering; this checks the route serves it, without pinning the registry's roster.
+		const { clients = [] } = await read();
+		expect(clients).toEqual(clientRegistry.registeredClients() ?? []);
+		expect(clients).toContain("omp");
+		expect(clients.filter((name) => name.startsWith("swarm-"))).toEqual([]);
 
 		const unreadable = spyOn(clientRegistry, "registeredClients").mockReturnValue(null);
 		try {

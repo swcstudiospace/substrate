@@ -69,7 +69,8 @@ then ` · <n> down`, ` · <n> off` and ` · <n> unknown` when not zero. `clients
 known clients, not planes.
 
 - `substrate:status`: published after each poll and each `/substrate` run. Payload `SubstrateBusStatus`:
-  `{ v: 2, state, usage, omp, coverage, planes, updatedAt, reason }`.
+  `{ v: 1, state, usage, omp, coverage, planesDown, planes, updatedAt, reason }`. `planes` was added to v1, so an older
+  bar still reads `planesDown`.
 - `substrate:status-request`: the bar sends `{}` when it subscribes. The extension
   answers at once by emitting `substrate:status` with its current status.
 
@@ -81,6 +82,7 @@ Fields:
 - `omp`: `{ req, emit, tool }` for surface omp, or `null`.
 - `coverage`: `{ observed, known }` over the known clients, with `observed <= known`,
   or `null` when the known clients are unavailable. Unregistered surfaces are not counted.
+- `planesDown`: `planes.down`, or `null`. Kept from v1 for a bar that reads no counts.
 - `planes`: `{ total, up, down, off, unknown }`, or `null`. Counted from `/healthz`
   `planeRoster`, which lists all 14 planes. A server without it gives only `planes`,
   `databend` and `anda`, so `total` is then at most 7. `off` is not configured;
