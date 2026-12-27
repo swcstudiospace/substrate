@@ -55,6 +55,7 @@ import { chainLeafCommitment, InvalidEventError, inChainOrder } from "./event.ts
 import { GreptimeError, INGEST_LAG_MS, type GraphChainLeafRow, type GreptimeClient, type NewAnchor } from "./greptime.ts";
 import { redact } from "./redact.ts";
 import type { FabricDataplaneSettings } from "./config.ts";
+import type { startNatsPlane } from "./planes/nats.ts";
 import type { HourDigest, Substrate } from "./service.ts";
 
 export const DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
@@ -103,12 +104,15 @@ export type AnchorFabricPayload = {
 /** Publishes one envelope. The entry point backs it with the NATS plane; absent (SUBSTRATE_NATS off) the job publishes nothing. */
 export type AnchorPublish = (subject: string, payload: AnchorFabricPayload, dedupeKey: string) => Promise<{ ok: boolean }>;
 
+/** What `startNatsPlane` takes. `stream` and `streamMaxBytes` are typed from it, so a plane start that drops either no longer compiles. */
+type NatsPlaneStart = Parameters<typeof startNatsPlane>[0];
+
 /** The options `anchor-run.ts` hands `startNatsPlane`. */
 export interface AnchorPlaneOptions {
 	mode: FabricDataplaneSettings["nats"];
 	servers: string | null;
-	stream?: string | undefined;
-	streamMaxBytes?: number | undefined;
+	stream?: NatsPlaneStart["stream"];
+	streamMaxBytes?: NatsPlaneStart["streamMaxBytes"];
 }
 
 /**
@@ -130,7 +134,7 @@ export function anchorPlaneOptions(settings: FabricDataplaneSettings): AnchorPla
 
 /**
  * Starts the job's plane through `start` (`startNatsPlane` in `anchor-run.ts`) with `anchorPlaneOptions(settings)`. A dry run
- * starts nothing, and a rejected start resolves null: an unreachable broker never stops an anchor.
+ * starts nothing, and a start that rejects or throws resolves null: an unreachable broker never stops an anchor.
  */
 export async function startAnchorPlane<P>(
 	settings: FabricDataplaneSettings,
@@ -138,7 +142,11 @@ export async function startAnchorPlane<P>(
 	start: (options: AnchorPlaneOptions) => Promise<P | null>,
 ): Promise<P | null> {
 	if (dryRun) return null;
-	return start(anchorPlaneOptions(settings)).catch(() => null);
+	try {
+		return await start(anchorPlaneOptions(settings));
+	} catch {
+		return null;
+	}
 }
 
 /**

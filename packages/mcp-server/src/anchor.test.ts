@@ -1351,4 +1351,11 @@ describe("FR-17: anchor plane options carry the configured stream", () => {
 		expect(await startAnchorPlane(settings({}), false, start)).toBeNull();
 		expect(starts).toBe(1);
 	});
+
+	test("a start that throws before returning a promise also falls back to no plane", async () => {
+		const start = (): Promise<string> => {
+			throw new Error("bad servers");
+		};
+		expect(await startAnchorPlane(settings({}), false, start)).toBeNull();
+	});
 });

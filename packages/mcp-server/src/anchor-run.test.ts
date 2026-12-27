@@ -128,8 +128,10 @@ describe("anchor-run entry process boundary", () => {
 		}
 	}, 30_000);
 
-	test("a rejected close never masks the job code", () => {
+	test("the plane starts through startAnchorPlane with startNatsPlane, and a rejected close never masks the job code", () => {
 		const source = readFileSync(ANCHOR_RUN, "utf8");
+		expect(source).toContain("await startAnchorPlane(config.fabricDataplane, flags.dryRun === true, startNatsPlane)");
+		expect(source).not.toMatch(/startNatsPlane\(/);
 		expect(source).not.toContain("await plane?.close();");
 		expect(source.match(/await plane\?\.close\(\)\.catch\(\(\) => undefined\);/g)).toHaveLength(2);
 	});
