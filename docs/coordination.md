@@ -156,14 +156,10 @@ authority is an attribute of a surface token, so a forced release is always
 attributable to whoever used it. Each `SUBSTRATE_TOKEN_*` variable holds a
 list, so the operator value is one entry among a surface's others. Boot
 compares those entries, never whole values. The two kinds of variable split
-differently: `tokenConfig` in `packages/mcp-server/src/config.ts` splits a
-`SUBSTRATE_TOKEN_*` value on `/[\s,]+/` (commas and whitespace), while
-`loadConfig` there builds `operatorTokens` by splitting
-`SUBSTRATE_OPERATOR_TOKENS` on `","` only; both trim each entry and drop empty
-ones. That file is the authority on this. `src/authority.test.ts` in that
-package pins both splits: "entries split on commas, spaces and newlines,
-trimmed with empties dropped" covers the surface split, and "operator entries
-split on commas only" covers the operator split. So an
+differently: a `SUBSTRATE_TOKEN_*` value splits on commas and whitespace, while
+`SUBSTRATE_OPERATOR_TOKENS` splits on commas only. The exact rules live in
+`tokenConfig` and `loadConfig` in `packages/mcp-server/src/config.ts`, which is
+the authority on this, and `src/authority.test.ts` in that package pins them. So an
 operator entry with whitespace inside it stays one entry, whitespace and all,
 matches no surface element, never grants `force`, and boot reports it as not a
 surface token.
