@@ -549,7 +549,17 @@ describe("a surface token variable holds a list", () => {
 	test("a token under two surfaces throws whatever the operator list holds", () => {
 		const surfaces = { SUBSTRATE_TOKEN_HERMES: "tok-h1, tok-both", SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-both" };
 		for (const operators of ["tok-both", "tok-c1 tok-both"]) {
-			expect(() => loadConfig({ ...surfaces, SUBSTRATE_OPERATOR_TOKENS: operators })).toThrow(ConfigError);
+			let thrown: unknown;
+			try {
+				loadConfig({ ...surfaces, SUBSTRATE_OPERATOR_TOKENS: operators });
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toBeInstanceOf(ConfigError);
+			const message = (thrown as ConfigError).message;
+			expect(message).toContain("SUBSTRATE_TOKEN_HERMES");
+			expect(message).toContain("SUBSTRATE_TOKEN_CURSOR");
+			expect(message).not.toContain("tok-both");
 		}
 	});
 
