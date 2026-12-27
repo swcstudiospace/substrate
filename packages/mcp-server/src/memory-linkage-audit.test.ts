@@ -56,8 +56,18 @@ describe("W5-F7 linkage audit date scoping (--since)", () => {
 		]);
 	});
 
-	test("without since every row is kept", () => {
-		const scoped = scopeLinkageRows([raw("old", "1999-01-01T00:00:00Z"), raw("nil", null)]);
-		expect(scoped.rows.map((r) => r.id)).toEqual(["old", "nil"]);
+	test("without since every row is kept; an undated row keeps its raw string, and an invalid Date becomes null, never \"Invalid Date\"", () => {
+		const scoped = scopeLinkageRows([raw("old", "1999-01-01T00:00:00Z"), raw("nil", null), raw("junk", "not a date"), raw("bad", new Date("nope"))]);
+		expect(scoped.rows.map((r) => [r.id, r.created])).toEqual([
+			["old", "1999-01-01T00:00:00.000Z"],
+			["nil", null],
+			["junk", "not a date"],
+			["bad", null],
+		]);
+		expect(scoped.undated).toEqual([
+			{ id: "nil", reason: "null" },
+			{ id: "junk", reason: "unparseable" },
+			{ id: "bad", reason: "unparseable" },
+		]);
 	});
 });

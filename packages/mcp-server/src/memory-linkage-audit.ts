@@ -16,7 +16,7 @@ export interface LinkageRow {
 	scope: string;
 	kind: string;
 	writer: string;
-	/** An ISO instant; the raw value (null when unset) for an undated row. */
+	/** An ISO instant; for an undated row, the raw string when the store returned one, else null (unset or an invalid Date). */
 	created: string | null;
 	session_id: string | null;
 	graph_id: string | null;
@@ -65,7 +65,7 @@ export function scopeLinkageRows(raw: readonly RawLinkageRow[], since?: string):
 			continue;
 		}
 		undated.push({ id: row.id, reason: at === null ? "null" : "unparseable" });
-		if (since === undefined) rows.push({ ...row, created: row.created === null ? null : String(row.created) });
+		if (since === undefined) rows.push({ ...row, created: typeof row.created === "string" ? row.created : null });
 	}
 	return { rows, undated };
 }
