@@ -24,15 +24,16 @@ export const AUDIT_ALARM_WINDOW_MS = 600_000;
 /** The longest tool name an alarm carries. Tool names come from the request; an oversized one is cut, not copied into every alert. */
 export const AUDIT_ALARM_TOOL_MAX = 128;
 
-/** A request-derived name as the alarm carries it: control characters replaced and the length bounded. */
+/** A request-derived name as the alarm carries it: control characters and lone surrogates replaced and the length bounded. */
 function boundedTool(tool: string): string {
-	// Walk code points, not UTF-16 units, so the cut never leaves a lone surrogate that jsonb would refuse.
+	// Walk code points, not UTF-16 units: a paired surrogate stays one character, and the cut never splits one.
+	// A lone surrogate (a JSON `\ud800` escape in the request) is replaced, since jsonb would refuse it.
 	let clean = "";
 	let count = 0;
 	for (const char of tool) {
 		if (count === AUDIT_ALARM_TOOL_MAX) return `${clean}…`;
 		const code = char.codePointAt(0) ?? 0;
-		clean += code < 0x20 || (code >= 0x7f && code <= 0x9f) ? "?" : char;
+		clean += code < 0x20 || (code >= 0x7f && code <= 0x9f) || (code >= 0xd800 && code <= 0xdfff) ? "?" : char;
 		count += 1;
 	}
 	return clean;

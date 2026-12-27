@@ -126,6 +126,13 @@ describe("createAuditUnwrittenAlarm", () => {
 		expect(h.lines).toHaveLength(1);
 		expect(h.lines[0]?.slice(0, -1)).not.toMatch(/[\r\n]/);
 	});
+
+	test("a lone surrogate in a tool or surface name is replaced, so the outbox insert is not refused", () => {
+		const h = harness();
+		h.alarm.report({ tool: "x\ud800y", surface: "muse\udc00" });
+		expect(h.messages[0]?.payload).toMatchObject({ tool: "x?y", surface: "muse?" });
+	});
+
 	test("an enqueue that resolves false keeps its count, and an unwired outbox is named on stderr", async () => {
 		const sent: OutboxMessage[] = [];
 		const lines: string[] = [];
