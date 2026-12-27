@@ -94,10 +94,11 @@ export type ConsumerLagOutcome =
 	| { state: "checked"; consumers: number; lagging: number; alerted: number; failed: number };
 
 /**
- * One monitor: `check` is one pass. It remembers the last alert per consumer in memory, so a
- * consumer that stays lagging re-alerts once per cooldown window, and a consumer that recovers
- * and lags again alerts again. A failed read rejects the pass. A failed enqueue is logged and
- * counted in `failed`, and the next pass retries it.
+ * One monitor: `check` is one pass. It remembers the last alert per consumer in memory for one
+ * cooldown window, so a consumer alerts at most once per window: one that stays lagging re-alerts
+ * once the window has passed, and one that flaps across the threshold stays quiet until then.
+ * A failed read rejects the pass. A failed enqueue is logged and counted in `failed`, and the
+ * next pass retries it.
  */
 export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Promise<ConsumerLagOutcome> } {
 	const threshold = deps.threshold ?? CONSUMER_LAG_THRESHOLD;
@@ -110,11 +111,10 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 			if (!deps.enabled) return { state: "off" };
 			const snapshot = await deps.readConsumers();
 			const lagging = laggingConsumers(snapshot, threshold);
-			// Only the consumers lagging now keep an entry, so the map stays bounded by the current census:
-			// a consumer that recovers or is deleted is forgotten, and alerts again if it lags again.
-			const laggingKeys = new Set(lagging.map((entry) => JSON.stringify([entry.stream, entry.consumer])));
-			for (const key of lastAlertAt.keys()) if (!laggingKeys.has(key)) lastAlertAt.delete(key);
 			const now = nowMs();
+			// An entry lives for one cooldown window, so the map stays bounded by the consumers alerted in
+			// the last window, and a consumer that recovers and lags again inside it is still suppressed.
+			for (const [key, last] of lastAlertAt) if (now - last >= cooldownMs) lastAlertAt.delete(key);
 			let alerted = 0;
 			let failed = 0;
 			for (const entry of lagging) {

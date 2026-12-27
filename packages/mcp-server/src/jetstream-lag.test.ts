@@ -132,9 +132,10 @@ describe("createConsumerLagMonitor", () => {
 		expect(new Set(sent.map((message) => message.dedupeKey)).size).toBe(2);
 	});
 
-	test("a consumer that recovers and lags again alerts again inside the cooldown window", async () => {
+	test("a consumer that flaps across the threshold alerts once per cooldown window", async () => {
 		const sent: Enqueued[] = [];
 		let pending = 900;
+		let now = 1_700_000_000_000;
 		const monitor = createConsumerLagMonitor({
 			enabled: true,
 			readConsumers: async () => [snap({ consumer: "flappy", pending })],
@@ -142,12 +143,15 @@ describe("createConsumerLagMonitor", () => {
 				sent.push(message);
 				return true;
 			},
-			nowMs: () => 1_700_000_000_000,
+			cooldownMs: 60_000,
+			nowMs: () => now,
 		});
 		expect(await monitor.check()).toMatchObject({ alerted: 1 });
 		pending = 10;
 		expect(await monitor.check()).toMatchObject({ lagging: 0, alerted: 0 });
 		pending = 900;
+		expect(await monitor.check()).toMatchObject({ lagging: 1, alerted: 0 });
+		now += 60_000;
 		expect(await monitor.check()).toMatchObject({ lagging: 1, alerted: 1 });
 		expect(sent).toHaveLength(2);
 	});
@@ -364,6 +368,17 @@ describe("consumer lag sweep at the service seam", () => {
 		substrate.startConsumerLagSweep({ timers, nowMs: () => NOW, outbox: null, readConsumers: lagging });
 		await substrate.runConsumerLagSweep();
 		expect(store.outboxRows()).toEqual([]);
+		await substrate.stopConsumerLagSweep();
+	});
+
+	test("a second start while a sweep runs throws instead of dropping its options", async () => {
+		const { timers, registered } = recordingTimers();
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_CONSUMER_LAG_ALERT: "on" }), { index: null });
+		expect(substrate.startConsumerLagSweep({ timers, nowMs: () => NOW, outbox: null, readConsumers: lagging })).toBe(true);
+		expect(() => substrate.startConsumerLagSweep({ timers, nowMs: () => NOW, outbox: null, readConsumers: lagging })).toThrow("already started");
+		expect(registered).toHaveLength(1);
+		await substrate.stopConsumerLagSweep();
+		expect(substrate.startConsumerLagSweep({ timers, nowMs: () => NOW, outbox: null, readConsumers: lagging })).toBe(true);
 		await substrate.stopConsumerLagSweep();
 	});
 });

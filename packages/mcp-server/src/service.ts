@@ -10264,6 +10264,7 @@ export class Substrate {
 	 * FR-15b: the consumer lag monitor. Off unless SUBSTRATE_CONSUMER_LAG_ALERT is on: then nothing is read or built. `outbox`
 	 * defaults to the service's outbox; an explicit null means unwired, and lagging consumers are then counted but not alerted.
 	 * `readConsumers` defaults to the JetStream reader over the configured NATS URL; with SUBSTRATE_NATS off it dials nothing.
+	 * Throws when a sweep is already running: stop it first, so a second call's options are never silently dropped.
 	 */
 	startConsumerLagSweep(
 		options: {
@@ -10274,6 +10275,7 @@ export class Substrate {
 		} = {},
 	): boolean {
 		if (!this.config.fabricDataplane.consumerLagAlert) return false;
+		if (this.consumerLagSweep !== null) throw new Error("consumer lag sweep already started: stop it before starting another");
 		const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
 		const monitor = createConsumerLagMonitor({
 			enabled: true,
@@ -10281,7 +10283,7 @@ export class Substrate {
 			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
 			nowMs: options.nowMs,
 		});
-		this.consumerLagSweep ??= new ConsumerLagSweep({ check: () => monitor.check(), timers: options.timers });
+		this.consumerLagSweep = new ConsumerLagSweep({ check: () => monitor.check(), timers: options.timers });
 		return this.consumerLagSweep.start();
 	}
 
