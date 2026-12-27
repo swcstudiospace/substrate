@@ -18,7 +18,18 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { ConfigError, configWarnings, isOperator, loadConfig, surfaceForToken, swarmTokenWarnings, tokenConfig, tokenEnvName } from "./config.ts";
+import {
+	ANONYMOUS_OPERATOR_TOKEN_WARNING,
+	ConfigError,
+	configWarnings,
+	isOperator,
+	loadConfig,
+	STRANDED_OPERATOR_TOKEN_WARNING,
+	surfaceForToken,
+	swarmTokenWarnings,
+	tokenConfig,
+	tokenEnvName,
+} from "./config.ts";
 import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp.ts";
 import { createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
@@ -86,15 +97,14 @@ describe("isOperator", () => {
 		});
 		expect([...config.operatorTokens]).toEqual(["tok-a tok-b"]);
 		for (const token of ["tok-a", "tok-b"]) expect(isOperator(config, `Bearer ${token}`)).toBe(false);
-		expect(configWarnings(config).some((warning) => warning.includes("cannot authenticate"))).toBe(true);
+		expect(configWarnings(config)).toContain(STRANDED_OPERATOR_TOKEN_WARNING);
 	});
 
 	test("an operator token that names no surface is reported at boot, not left silent", () => {
 		// It could never authenticate — the HTTP surface requires a token that names
 		// a surface — so it would look configured and do nothing.
 		const stranded = loadConfig({ SUBSTRATE_TOKEN_HERMES: HERMES_TOKEN, SUBSTRATE_OPERATOR_TOKENS: NOWHERE_TOKEN });
-		expect(configWarnings(stranded)).toHaveLength(1);
-		expect(configWarnings(stranded)[0]).toContain("cannot authenticate");
+		expect(configWarnings(stranded)).toEqual([STRANDED_OPERATOR_TOKEN_WARNING]);
 		expect(isOperator(stranded, `Bearer ${NOWHERE_TOKEN}`)).toBe(false);
 
 		expect(configWarnings(loadConfig(TOKENS))).toEqual([]);
@@ -109,9 +119,7 @@ describe("isOperator", () => {
 		const anonymous = loadConfig({ SUBSTRATE_OPERATOR_TOKENS: "tok-operator" });
 		const warnings = configWarnings(anonymous);
 
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain("accepted unauthenticated");
-		expect(warnings[0]).not.toContain("cannot authenticate");
+		expect(warnings).toEqual([ANONYMOUS_OPERATOR_TOKEN_WARNING]);
 		// And the claim it makes is the one the code actually implements.
 		expect(anonymous.allowAnonymous).toBe(true);
 		expect(isOperator(anonymous, "Bearer tok-operator")).toBe(true);
