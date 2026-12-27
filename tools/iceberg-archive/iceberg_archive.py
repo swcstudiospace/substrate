@@ -9,11 +9,14 @@ What this does, per run:
      the set of receipt_ids already archived.
   2. Extracts every row of Databend kanbanos_bridge.continuum_receipts
      (the source of truth) ordered by receipt_id.
-  3. Appends exactly the rows whose receipt_id is not yet archived, as ONE
+  3. Redacts the `detail` field of every delta row at the archive boundary
+     (FR-09): estate secret shapes never reach the bucket, and the batch's
+     redaction receipt rides the snapshot properties and the commit event.
+  4. Appends exactly the rows whose receipt_id is not yet archived, as ONE
      new snapshot, through the REST catalog (never around it).
-  4. Verifies parity: catalog total == archived-before + appended ==
+  5. Verifies parity: catalog total == archived-before + appended ==
      source count at extract time.
-  5. Emits continuum.iceberg.commit (or continuum.iceberg.health on a
+  6. Emits continuum.iceberg.commit (or continuum.iceberg.health on a
      no-delta run) onto CONTINUUM_MACHINES via a raw-socket JetStream
      publish (HPUB + Nats-Msg-Id dedupe, PUBACK required) — the estate's
      hand-rolled publisher pattern.
@@ -31,6 +34,7 @@ in event payloads.
 from __future__ import annotations
 
 import argparse
+import re
 import base64
 import json
 import os
@@ -153,6 +157,72 @@ def compute_delta(source_rows: list[list], archived_ids: set) -> list[list]:
         seen.add(rid)
         delta.append(row)
     return delta
+
+
+# --------------------------------------------------------------------------
+# Redaction at the archive boundary (FR-09)
+#
+# The `detail` column is free text copied from the source receipts; before
+# W7 it reached the archive verbatim (forensic F-3/F-4). The rule set below
+# mirrors the estate redactor's high-confidence shapes (packages/mcp-server
+# src/redact.ts): PEM/private blocks, provider token prefixes, AWS access
+# keys, bearer tokens, and credential-named assignments. A redacted value
+# is replaced whole with the marker; the batch receipt counts redactions
+# and names the rules that fired, never the values.
+# --------------------------------------------------------------------------
+
+REDACTED = "[REDACTED]"
+DETAIL_INDEX = COLUMNS.index("detail")
+
+_REDACTION_RULES: list[tuple[str, "re.Pattern[str]", str]] = [
+    ("pem-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL), "[REDACTED-PEM]"),
+    ("private-tag", re.compile(r"<private>.*?</private>", re.DOTALL | re.IGNORECASE), REDACTED),
+    ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
+    ("provider-token", re.compile(r"\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"), REDACTED),
+    ("bearer-token", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"), "Bearer " + REDACTED),
+    ("credential-assignment", re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key)\b(\s*[:=]\s*)(?:\"[^\"]*\"|\'[^\']*\'|[^\s,;]+)"), None),
+]
+
+
+def redact_detail(text):
+    """Redact one detail string. Returns (redacted_text, {rule: count})."""
+    if not text:
+        return text, {}
+    counts: dict[str, int] = {}
+    out = text
+    for name, pattern, replacement in _REDACTION_RULES:
+        if name == "credential-assignment":
+            def _sub(m):
+                counts[name] = counts.get(name, 0) + 1
+                return f"{m.group(1)}{m.group(2)}{REDACTED}"
+            out = pattern.sub(_sub, out)
+        else:
+            out, n = pattern.subn(replacement, out)
+            if n:
+                counts[name] = counts.get(name, 0) + n
+    return out, counts
+
+
+def redact_rows(rows: list[list]) -> tuple[list[list], dict]:
+    """Apply redact_detail to the detail column of every row.
+
+    Returns (new_rows, receipt) where receipt = {redacted_rows,
+    redactions, rules} — counts and rule names only, safe to publish in
+    snapshot properties and event payloads.
+    """
+    out_rows: list[list] = []
+    receipt = {"redacted_rows": 0, "redactions": 0, "rules": {}}
+    for row in rows:
+        new_row = list(row)
+        redacted, counts = redact_detail(new_row[DETAIL_INDEX])
+        if counts:
+            new_row[DETAIL_INDEX] = redacted
+            receipt["redacted_rows"] += 1
+            receipt["redactions"] += sum(counts.values())
+            for rule, n in counts.items():
+                receipt["rules"][rule] = receipt["rules"].get(rule, 0) + n
+        out_rows.append(new_row)
+    return out_rows, receipt
 
 
 # --------------------------------------------------------------------------
@@ -366,7 +436,13 @@ def run(settings: dict) -> dict:
             "event": {"subject": HEALTH_SUBJECT, **ack},
         }
 
-    table.append(build_arrow_table(delta), snapshot_properties=dict(SNAPSHOT_PROPERTIES))
+    delta, receipt = redact_rows(delta)
+    snapshot_properties = dict(SNAPSHOT_PROPERTIES)
+    snapshot_properties["archive.redaction.applied"] = "true"
+    snapshot_properties["archive.redaction.redacted_rows"] = str(receipt["redacted_rows"])
+    snapshot_properties["archive.redaction.redactions"] = str(receipt["redactions"])
+    snapshot_properties["archive.redaction.rules"] = ",".join(sorted(receipt["rules"])) or "none"
+    table.append(build_arrow_table(delta), snapshot_properties=snapshot_properties)
     table.refresh()
     after_snapshot = table.current_snapshot()
     after_id = after_snapshot.snapshot_id if after_snapshot else None
@@ -383,6 +459,7 @@ def run(settings: dict) -> dict:
             "snapshot_id": after_id,
         }
     payload = commit_event_payload(settings, after_id, before_id, len(delta), total, len(source_rows))
+    payload["redaction"] = receipt
     ack = publish_jetstream(settings, COMMIT_SUBJECT, payload["dedupeKey"], payload)
     return {
         "ok": True,
@@ -394,6 +471,7 @@ def run(settings: dict) -> dict:
         "total_records": total,
         "source_count_at_extract": len(source_rows),
         "event": {"subject": COMMIT_SUBJECT, **ack},
+        "redaction": receipt,
     }
 
 

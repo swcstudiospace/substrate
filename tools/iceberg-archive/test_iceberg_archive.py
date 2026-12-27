@@ -134,3 +134,39 @@ def test_health_payload_shape():
     assert p["state"] == "up" and p["delta"] == 0
     assert p["current_snapshot_id"] == 999
     assert p["dedupeKey"].startswith("iceberg-health-999-")
+
+
+# ---------------- redaction at the archive boundary (FR-09) ----------------
+
+def test_redact_detail_strips_secret_shapes():
+    secret = "AKIAIOSFODNN7EXAMPLE"
+    out, counts = ia.redact_detail(f"call failed for key {secret} retrying")
+    assert secret not in out
+    assert counts.get("aws-access-key") == 1
+
+
+def test_redact_detail_strips_credential_assignment_and_bearer():
+    out, counts = ia.redact_detail("password=hunter2secret and Bearer abcdefghijklmnopqrstuvwxyz")
+    assert "hunter2secret" not in out
+    assert "abcdefghijklmnopqrstuvwxyz" not in out
+    assert counts.get("credential-assignment") == 1
+    assert counts.get("bearer-token") == 1
+
+
+def test_redact_detail_leaves_ordinary_text_untouched():
+    text = "tool completed ok in 42ms, 3 rows"
+    out, counts = ia.redact_detail(text)
+    assert out == text
+    assert counts == {}
+
+
+def test_redact_rows_receipt_counts_without_values():
+    rows = [row("r1"), row("r2")]
+    rows[0][ia.DETAIL_INDEX] = "token: sk-abcdefghijklmnopqrstuvwxyz"
+    rows[1][ia.DETAIL_INDEX] = "clean detail"
+    out, receipt = ia.redact_rows(rows)
+    assert "sk-abcdefghijklmnopqrstuvwxyz" not in out[0][ia.DETAIL_INDEX]
+    assert out[1][ia.DETAIL_INDEX] == "clean detail"
+    assert receipt["redacted_rows"] == 1
+    assert receipt["redactions"] >= 1
+    assert "sk-" not in json.dumps(receipt)
