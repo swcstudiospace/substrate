@@ -34,7 +34,7 @@ export interface AuditAlarm {
  * failed alert's count is kept: that record and the ones it carried ride the next window's alarm.
  */
 export function createAuditUnwrittenAlarm(deps: {
-	enqueue: ((message: OutboxMessage) => Promise<boolean>) | null;
+	enqueue: ((message: OutboxMessage) => Promise<boolean> | boolean) | null;
 	now?: () => number;
 	windowMs?: number;
 	stderr?: (line: string) => void;
@@ -54,7 +54,8 @@ export function createAuditUnwrittenAlarm(deps: {
 			const carried = suppressed;
 			windowStart = at;
 			suppressed = 0;
-			stderr(`[substrate] audit record unwritten for ${info.tool} (${info.surface}) — the call proceeded fail-open; alarm raised${carried > 0 ? `, ${carried} further unwritten record(s) since the last alarm` : ""}\n`);
+			// The tool name comes from the request: JSON-encode it so control characters cannot forge journal lines.
+			stderr(`[substrate] audit record unwritten for ${JSON.stringify(info.tool)} (${info.surface}) — the call proceeded fail-open; alarm raised${carried > 0 ? `, ${carried} further unwritten record(s) since the last alarm` : ""}\n`);
 			if (deps.enqueue !== null) {
 				const message: OutboxMessage = {
 					dedupeKey: `audit-unwritten:${Math.floor(at / windowMs)}`,
@@ -67,7 +68,8 @@ export function createAuditUnwrittenAlarm(deps: {
 					suppressed += carried + 1;
 				};
 				try {
-					void deps.enqueue(message).catch(restore);
+					// Promise.resolve: an enqueue that returns synchronously (a bun:sqlite transaction) has no .catch of its own.
+					void Promise.resolve(deps.enqueue(message)).catch(restore);
 				} catch {
 					restore();
 				}

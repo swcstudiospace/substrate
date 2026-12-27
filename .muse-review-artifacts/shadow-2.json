@@ -1,10 +1,10 @@
 {
-  "briefHash": "379dcb15f9331ae614b3c9788f167befe61127526b4b1db2a54f6efb8fe2bc28",
+  "briefHash": "3b527de6d4e4c2e24537c452eda59443b97c8a8ab484f7240338780b1075f065",
   "verdict": {
-    "briefHash": "379dcb15f9331ae614b3c9788f167befe61127526b4b1db2a54f6efb8fe2bc28",
+    "briefHash": "3b527de6d4e4c2e24537c452eda59443b97c8a8ab484f7240338780b1075f065",
     "repo": "swcstudiospace/substrate",
-    "pr": 570,
-    "headSha": "85b62128df1da508bf9209b3d78af07723db43cd",
+    "pr": 575,
+    "headSha": "2720972729f8d0e68f0242a30adf734239f31f20",
     "round": 2,
     "score": {
       "score": 4,
@@ -26,19 +26,19 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 570,
-        "headSha": "85b62128df1da508bf9209b3d78af07723db43cd",
+        "pr": 575,
+        "headSha": "2720972729f8d0e68f0242a30adf734239f31f20",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "tools/iceberg-archive/iceberg_archive.py",
-          "lineStart": 280,
+          "path": "packages/mcp-server/src/observe.ts",
+          "lineStart": 1105,
           "side": "RIGHT"
         },
-        "title": "The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses https. The default ICEBERG_REST_URI is plain http, so a deployment that sets a crede",
-        "body": "The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses https. The default ICEBERG_REST_URI is plain http, so a deployment that sets a credential but keeps an http URI would send the client-id/secret pair in cleartext. The scope is also set to the broad PRINCIPAL_ROLE:ALL, which increases what a stolen credential can reach.\n\nChain: 1) Operator sets ICEBERG_OAUTH_CREDENTIAL and points ICEBERG_REST_URI at an http:// endpoint, which is the default pattern. 2) catalog_props() adds credential and scope to the pyiceberg REST catalog properties with no scheme check. 3) The OAuth2 client-credentials token exchange sends client-id:client-secret over the network unencrypted. 4) An on-path attacker on a non-loopback network reads the secret and uses it to obtain a PRINCIPAL_ROLE:ALL token against the Polaris catalog.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the diff's own DEFAULTS use an http:// URI and the new code adds no https enforcement for the credential path. No deterministic finding corroborates this.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The batch-correction alarm label interpolates `call.tool` values from the recorded batch into a single string that is written verbatim to stderr and into the `fabric.alert.audit.unwritten` outbox payl",
+        "body": "The batch-correction alarm label interpolates `call.tool` values from the recorded batch into a single string that is written verbatim to stderr and into the `fabric.alert.audit.unwritten` outbox payload, with no sanitization. If a caller-supplied tool name can contain a newline or control characters and reach `recorded`, it could forge operator-journal lines or inject content into the fabric alert.\n\nChain: 1) An attacker submits a batch whose earlier calls are allowed and recorded with a crafted tool name. 2) A later call in the batch is refused, so batchNotDispatched runs and labels the correction 'batch correction for <names>'. 3) The audit sink is unwritable at that moment, so the correction is unwritten and the alarm fires. 4) The alarm writes the crafted name unescaped to stderr and into the outbox payload, which can forge journal lines or pollute the alert.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the alarm's stderr line and outbox payload take tool names from the batch unescaped, and the batch path is reachable only when the audit sink is failing. No deterministic finding corroborates this.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -51,7 +51,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "1 parts across 2 files"
+        "detail": "3 parts across 7 files"
       },
       {
         "stage": "ember",
@@ -76,7 +76,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 1 match(es) on added lines (2 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -185,8 +185,8 @@
         }
       ]
     },
-    "synthesisAt": 1798365651092,
-    "signature": "091dc08abc8ba4ebb8feb97e529f823bd4f7331a2a806288f917685321fa3a36"
+    "synthesisAt": 1798368413939,
+    "signature": "3eea51f76f5f36ac8679e065eb7a937be75d2fa2d5df40e647da3fbb388291c2"
   },
   "panelScore": {
     "score": 4,
@@ -205,13 +205,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 3,
-    "openNits": 1,
-    "minorDeduction": 1.5,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -229,7 +229,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 1 match(es) on added lines (2 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
@@ -240,14 +240,12 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "tools/iceberg-archive/iceberg_archive.py|security|The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses http"
+      "packages/mcp-server/src/observe.ts|security|The batch-correction alarm label interpolates `call.tool` values from the recorded batch into a single string that is wr"
     ],
     "incumbentOnly": [
-      "tools/iceberg-archive/iceberg_archive.py|correctness|The credential is not validated. A value without a ':' separator (for example a bare secret) is passed straight to the O",
-      "tools/iceberg-archive/iceberg_archive.py|security|ICEBERG_OAUTH_CREDENTIAL is a client secret, but the diff does not show it being excluded from any logging, error messag",
-      "tools/iceberg-archive/iceberg_archive.py|security|The OAuth2 client secret (ICEBERG_OAUTH_CREDENTIAL) is sent to ICEBERG_REST_URI with no check that the URI uses https. T",
-      "tools/iceberg-archive/test_iceberg_archive.py|test-quality|No test covers a whitespace-only credential. The code strips the value, so ' ' should yield the unauthenticated path, bu",
-      "tools/iceberg-archive/test_iceberg_archive.py|test-quality|The default-unauthenticated test depends on the process environment being free of ICEBERG_OAUTH_CREDENTIAL. If parse_set"
+      "packages/mcp-server/src/audit-alarm.ts|security|The fail-open audit alarm writes `call.tool` verbatim into the stderr operator-journal line and the outbox payload. If t",
+      "packages/mcp-server/src/audit-alarm.ts|security|The stderr alarm line interpolates `info.tool` unescaped. `call.tool` comes from the request and can contain newlines or",
+      "packages/mcp-server/src/service.ts|correctness|`fabricAlertEnqueue` returns `outbox.transaction(...)`, and the alarm calls `.catch` on the result. If `transaction` is "
     ]
   },
   "perLens": [
@@ -288,7 +286,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-570-85b62128df1d",
+    "runId": "ci-swcstudiospace/substrate-575-2720972729f8",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

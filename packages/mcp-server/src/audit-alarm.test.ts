@@ -99,4 +99,30 @@ describe("createAuditUnwrittenAlarm", () => {
 		expect(messages).toHaveLength(1);
 		expect((messages[0]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(1);
 	});
+
+	test("an enqueue that returns synchronously is counted once, not carried into the next alarm", () => {
+		const messages: OutboxMessage[] = [];
+		let clock = 1_000_000;
+		const alarm = createAuditUnwrittenAlarm({
+			enqueue: (message) => {
+				messages.push(message);
+				return true;
+			},
+			now: () => clock,
+			windowMs: 600_000,
+			stderr: () => undefined,
+		});
+		alarm.report({ tool: "memory_search", surface: "muse" });
+		clock += 600_001;
+		alarm.report({ tool: "graph_get", surface: "muse" });
+		expect(messages).toHaveLength(2);
+		expect(messages[1]?.payload).toMatchObject({ suppressed_since_last: 0 });
+	});
+
+	test("a tool name with control characters cannot forge extra journal lines", () => {
+		const h = harness(null);
+		h.alarm.report({ tool: "x\n[substrate] forged line\r", surface: "muse" });
+		expect(h.lines).toHaveLength(1);
+		expect(h.lines[0]?.slice(0, -1)).not.toMatch(/[\r\n]/);
+	});
 });
