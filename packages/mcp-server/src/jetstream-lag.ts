@@ -250,10 +250,14 @@ async function openJetStreamListing(servers: string): Promise<ConsumerListing> {
 	}
 }
 
-/** Rejects with a timeout once `ms` has passed. The loser is not cancelled; the pass closes its connection. */
+/**
+ * Rejects with a timeout once `ms` has passed. The loser is not cancelled; the pass closes its connection.
+ * The timer is unref'd, so a step that never settles does not hold the process open for the deadline.
+ */
 function withDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
 	const { promise, resolve, reject } = Promise.withResolvers<T>();
 	const timer = setTimeout(() => reject(new Error(`${what} exceeded its ${ms}ms deadline`)), ms);
+	timer.unref();
 	work.then(
 		(value) => {
 			clearTimeout(timer);
@@ -267,13 +271,26 @@ function withDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T>
 	return promise;
 }
 
-/** Iterates `source`, bounding each step by `ms`: a step that does not settle in time throws. */
+/**
+ * Iterates `source`, bounding each step by `ms`: a step that does not settle in time throws. However the
+ * iteration ends early (a failed or timed-out step, or the caller leaving the loop), the source iterator is
+ * returned so it can release its subscription. The return is not awaited: after a timeout it may queue
+ * behind the step that never settled.
+ */
 async function* bounded<T>(source: AsyncIterable<T>, ms: number, what: string): AsyncGenerator<T> {
 	const iterator = source[Symbol.asyncIterator]();
-	while (true) {
-		const step = await withDeadline(iterator.next(), ms, what);
-		if (step.done === true) return;
-		yield step.value;
+	let done = false;
+	try {
+		while (true) {
+			const step = await withDeadline(iterator.next(), ms, what);
+			if (step.done === true) {
+				done = true;
+				return;
+			}
+			yield step.value;
+		}
+	} finally {
+		if (!done) iterator.return?.().catch(() => undefined);
 	}
 }
 
