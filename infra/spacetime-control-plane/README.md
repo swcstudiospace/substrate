@@ -24,9 +24,12 @@ SpacetimeDB lets any client that can reach a database call its reducers, so the 
   `grant_operator` / `revoke_operator`.
 - Only the owner sets the bridge URL (`set_bridge_url`, https only) and the bridge token (`set_bridge_token`, at
   least 32 characters); the drain calls nothing else and sends nothing without the token.
-- Tables are private, `cp_session` included: session ids, principals and surfaces are not opened to clients that are
-  not operators. The database owner (the publishing identity) can still read them with `spacetime sql`. Operators
-  read dispatches and steering commands through `operator_dispatches` and `operator_steering_commands`.
+- No table is declared `public`, so every table is private. This is SpacetimeDB's default and is unchanged from
+  earlier versions of this module: `cp_session` has never been declared public, so its session ids, principals and
+  surfaces are not opened to clients that are not operators. The database owner (the publishing identity) can still
+  read private tables with one-off `spacetime sql` queries. Private tables are not delivered to client
+  subscriptions, not even the owner's. Operators read dispatches and steering commands through
+  `operator_dispatches` and `operator_steering_commands`.
 
 ## Delivery
 
@@ -54,8 +57,10 @@ rows. Then:
 - Existing presence clients keep working. The presence mirror (`packages/mcp-server/src/spacetime-presence-run.ts`)
   runs as the estate's configured spacetime identity, the one that publishes, so once that identity is
   `BOOTSTRAP_OWNER` and has run `bootstrap_owner` its `register_session` / `close_session` calls pass the operator
-  check. Its `spacetime sql` read of `cp_session` and the subscriber demo (`spacetime-presence-subscribe.ts`) run as
-  that same identity, the database owner, which reads the table although it is now private.
+  check. Its `spacetime sql` read of `cp_session` runs as that same identity, the database owner. So does the
+  subscriber demo (`spacetime-presence-subscribe.ts`), which polls with `spacetime sql` and does not open a client
+  subscription. A client that subscribes to `cp_session` through the SDK receives no rows, because the table is
+  private.
 
 One more point to settle first:
 

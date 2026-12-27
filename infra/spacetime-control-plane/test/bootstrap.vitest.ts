@@ -10,9 +10,13 @@ import { createModuleTestHarness, TestAuth } from 'spacetimedb/server/test-utils
 import spacetimedb, { bootstrapOwner, registerSession, revokeOperator } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
 
-// The test host stubs out the env_get syscall behind the SDK's `ctx.env`. Answer it the way the host
-// does: a key the module did not declare is refused, a declared one returns what the publisher installed.
-// Every read is recorded so the test can assert this mock, not the stub, answered `ctx.env`.
+// The test host stubs out the env_get syscall behind the SDK's `ctx.env`, and spacetimedb/server/test-utils
+// (2.19.0) exposes no public hook to install environment values. So this mocks the SDK's internal
+// `spacetime:sys@2.2` module directly: the test is tied to that module name and version, and an SDK upgrade that
+// renames it, or moves `ctx.env` off env_get, needs this mock updated. Every read is recorded, and the
+// `host.reads` assertion below fails if the mock stops answering `ctx.env`, so such an upgrade cannot pass silently.
+// Answer the way the host does: a key the module did not declare is refused, a declared one returns what the
+// publisher installed.
 const host = vi.hoisted(() => ({ installed: new Map<string, string>(), reads: [] as string[] }));
 vi.mock('spacetime:sys@2.2', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
