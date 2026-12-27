@@ -918,7 +918,8 @@ export function createAndaClient(
 		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null });
 	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
 		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
-		const verb = command.trim().split(/\s+/, 1)[0]?.toUpperCase() ?? "";
+		// The verb is the leading alphabetic run, so `UPSERT{ … }` or `DELETE(…)` without a space still classifies.
+		const verb = /^[A-Za-z]+/.exec(command.trimStart())?.[0].toUpperCase() ?? "";
 		if (!KIP_WRITE_VERBS.has(verb)) return executeKip(space, command, timeoutMs);
 		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb });
 	};
