@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -120,6 +120,7 @@ if [[ "$1" == "show" ]]; then
   exit 0
 fi
 if [[ "$1" == "is-active" && "\${FAIL_ACTIVE:-}" == "1" ]]; then exit 1; fi
+if [[ "$1" == "is-active" && " \${INACTIVE_UNITS:-} " == *" \${!#} "* ]]; then exit 3; fi
 if [[ "\${FAIL_SYSTEMCTL:-}" == "1" ]]; then exit 1; fi
 `,
 	);
@@ -184,6 +185,7 @@ printf '%s\\n' ok >> "$STUB_LOG/health"
 			PATH: `${bin}:${process.env.PATH ?? ""}`,
 			SUBSTRATE_RELEASE_ROOT: root,
 			SUBSTRATE_REPO: repo,
+			SUBSTRATE_PROC_ROOT: join(dir, "proc"),
 			SUBSTRATE_HEALTH_CMD: health,
 			SUBSTRATE_HEALTH_DEADLINE: "5",
 			SUBSTRATE_HEALTH_INTERVAL: "0",
@@ -195,6 +197,8 @@ printf '%s\\n' ok >> "$STUB_LOG/health"
 			FAIL_SYSTEMCTL: "",
 			FAIL_ACTIVE: "",
 			FAIL_LOOP: "",
+			INACTIVE_UNITS: "",
+			SUBSTRATE_RELEASE_UNITS: "",
 		},
 	};
 }
@@ -250,8 +254,72 @@ describe("deploy-release.sh", () => {
 		expect(restarted).toContain("restart substrate-collector-grok.service");
 		expect(restarted).toContain("restart substrate-collector-herdr.service");
 		expect(restarted).toContain("restart substrate-collector-muse.service");
+		expect(restarted).toContain("restart substrate-presence.service");
 		expect(restarted).not.toContain("dispatcher");
 		expect(restarted).not.toContain("skills");
+	});
+
+	test("an inactive presence is not started by a deploy or a rollback", () => {
+		const h = harness();
+		stage(h.env, "v1", SHA1, true);
+		stage(h.env, "v2", SHA2, true);
+		const env = { ...h.env, INACTIVE_UNITS: "substrate-presence.service" };
+		expect(deploy(h, ["v1"], env).status).toBe(0);
+		expect(deploy(h, ["v2"], env).status).toBe(0);
+		expect(deploy(h, ["rollback"], env).status).toBe(0);
+		const calls = readFileSync(join(h.log, "systemctl"), "utf8");
+		expect(calls).toContain("restart substrate-mcp.service");
+		expect(calls).not.toContain("restart substrate-presence.service");
+		expect(calls).not.toMatch(/^start /m);
+	});
+
+	test("rollback restarts an active presence, not the dispatcher", () => {
+		const h = harness();
+		stage(h.env, "v1", SHA1, true);
+		stage(h.env, "v2", SHA2, true);
+		expect(deploy(h, ["v1"]).status).toBe(0);
+		expect(deploy(h, ["v2"]).status).toBe(0);
+		rmSync(join(h.log, "systemctl"));
+		expect(deploy(h, ["rollback"]).status).toBe(0);
+		const calls = readFileSync(join(h.log, "systemctl"), "utf8");
+		expect(calls).toContain("restart substrate-presence.service");
+		expect(calls).not.toContain("restart substrate-dispatcher.service");
+	});
+
+	test("SUBSTRATE_RELEASE_UNITS replaces the whole list, active units included", () => {
+		const h = harness();
+		stage(h.env, "v1", SHA1, true);
+		expect(deploy(h, ["v1"], { ...h.env, SUBSTRATE_RELEASE_UNITS: "substrate-mcp.service" }).status).toBe(0);
+		const restarts = readFileSync(join(h.log, "systemctl"), "utf8")
+			.split("\n")
+			.filter((line) => line.startsWith("restart "));
+		expect(restarts).toEqual(["restart substrate-mcp.service"]);
+	});
+
+	test("a release a running process works in is not pruned, and --dry-run says so", () => {
+		const h = harness();
+		stage(h.env, "v1", SHA1, true);
+		stage(h.env, "v2", SHA2, true);
+		stage(h.env, "v3", SHA3, true);
+		expect(deploy(h, ["v1"]).status).toBe(0);
+		expect(deploy(h, ["v2"]).status).toBe(0);
+		const proc = h.env.SUBSTRATE_PROC_ROOT ?? "";
+		mkdirSync(join(proc, "101"), { recursive: true });
+		symlinkSync(join(realpathSync(h.root), "releases", SHA1, "node_modules"), join(proc, "101", "cwd"));
+		// A cwd that cannot be read is skipped.
+		mkdirSync(join(proc, "102"));
+		writeFileSync(join(proc, "102", "cwd"), "");
+
+		expect(deploy(h, ["v3"]).status).toBe(0);
+		expect(releases(h.root)).toEqual([SHA1, SHA2, SHA3]);
+		const dry = deploy(h, ["--dry-run"]);
+		expect(dry.status).toBe(0);
+		expect(dry.stdout).toContain(`keep in-use ${SHA1}`);
+		expect(dry.stdout).not.toContain(`would-remove ${SHA1}`);
+
+		rmSync(join(proc, "101"), { recursive: true });
+		expect(deploy(h, ["v3"]).status).toBe(0);
+		expect(releases(h.root)).toEqual([SHA2, SHA3]);
 	});
 
 	test("a failed health check rolls current back and the next success drops the failed tree", () => {

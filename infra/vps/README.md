@@ -14,7 +14,7 @@ Ming approves every operator step below separately, one at a time, and a read-on
 /opt/agent-substrate/previous  -> releases/<previous sha>
 ```
 
-The sha is the tag peeled to a commit. `bun install --frozen-lockfile` runs in that directory. `current` is replaced with `mv -T` on a new symlink, so readers see either the old target or the new one. A failed health check points `current` back at the previous target and restarts the units. After a successful health-checked deploy only the new release and one previous directory remain. A deploy with `SUBSTRATE_RELEASE_RESTART=0` does not delete release directories.
+The sha is the tag peeled to a commit. `bun install --frozen-lockfile` runs in that directory. `current` is replaced with `mv -T` on a new symlink, so readers see either the old target or the new one. A failed health check points `current` back at the previous target and restarts the units. After a successful health-checked deploy only the new release, one previous directory and any release that is still the working directory of a running process remain; `--dry-run` names the ones kept for that reason. A deploy with `SUBSTRATE_RELEASE_RESTART=0` does not delete release directories.
 
 Override the root with `SUBSTRATE_RELEASE_ROOT` (tests do; production uses the default). `SUBSTRATE_REPO` is the local git directory the tag is read from. `git archive` exports the commit, not a dirty worktree. `SUBSTRATE_RELEASE_RESTART=0` builds the tree, checks that each unit's entry file is in it, swaps `current`, and does not restart, health-check, or prune. A later deploy with restart enabled prunes down to `current` and one previous only after the units are active and the health check passes.
 
@@ -26,7 +26,7 @@ Two more gates, both on by default (uplift-2 R7). **Free disk:** before the tree
 
 `deploy-release.sh rollback` swaps `current` back to `previous` and health-checks again. It restores **code only**; see `docs/runbooks/rollback-compat.md` for what stays behind.
 
-The script restarts `substrate-mcp.service`, `substrate-collector-grok.service`, `substrate-collector-herdr.service` and `substrate-collector-muse.service`: every unit whose `WorkingDirectory` is the release, so no collector keeps running the old tree after a swap. Set `SUBSTRATE_RELEASE_UNITS` to override the list. The dispatcher and the skills timers are not restarted from here.
+The script restarts `substrate-mcp.service`, `substrate-collector-grok.service`, `substrate-collector-herdr.service` and `substrate-collector-muse.service`: every unit whose `WorkingDirectory` is the release, so no collector keeps running the old tree after a swap. `substrate-presence.service` runs from the release too: a deploy or rollback restarts it only when `systemctl is-active` says it is active, and never starts it otherwise. `substrate-dispatcher.service` is not restarted from here, because that would end the sessions it dispatched; the release it runs from is kept while it runs, so restart it by hand to move it forward. Set `SUBSTRATE_RELEASE_UNITS` to override the whole list, presence included. The skills timers are not restarted from here.
 
 ### Pre-swap preflight and release gate (uplift-5 U5-1)
 
