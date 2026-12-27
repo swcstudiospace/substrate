@@ -539,27 +539,26 @@ build_release() {
 }
 
 # Names of the releases that are, or contain, the working directory of a running
-# process, one per line. Returns 3 when some process's cwd cannot be read for
-# lack of permission: that process might be using any release. A process that
-# exits during the scan is ignored.
+# process, one per line. Returns 3, naming nothing, when some process's cwd
+# cannot be read for lack of permission: that process might be using any
+# release. A process that exits during the scan is ignored.
 releases_in_use() {
-	local proc="${SUBSTRATE_PROC_ROOT:-/proc}" dir cwd
-	local -a pids=() links=()
+	local proc="${SUBSTRATE_PROC_ROOT:-/proc}" dir cwd output
+	local -a pids=()
 	dir=$(CDPATH='' cd -- "$1/releases" && pwd -P) || return 1
 	shopt -s nullglob
 	pids=("$proc"/[0-9]*)
 	shopt -u nullglob
 	[[ ${#pids[@]} -gt 0 ]] || return 0
 	# Paths are built from the pid directories: a glob on */cwd would silently skip one it cannot enter.
-	links=("${pids[@]/%//cwd}")
+	# One capture of targets and errors (-v), so an unreadable cwd is seen rather than dropped.
+	output=$(LC_ALL=C readlink -v -- "${pids[@]/%//cwd}" 2>&1) || true
+	[[ "$output" != *"Permission denied"* ]] || return 3
 	while IFS= read -r cwd; do
 		[[ "$cwd" == "$dir/"* ]] || continue
 		cwd="${cwd#"$dir/"}"
 		printf '%s\n' "${cwd%%/*}"
-	done < <(readlink -- "${links[@]}" 2>/dev/null)
-	if [[ "$(LC_ALL=C readlink -v -- "${links[@]}" 2>&1 >/dev/null)" == *"Permission denied"* ]]; then
-		return 3
-	fi
+	done <<<"$output"
 }
 
 prune_releases() {
