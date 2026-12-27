@@ -1,10 +1,10 @@
 {
-  "briefHash": "379dcb15f9331ae614b3c9788f167befe61127526b4b1db2a54f6efb8fe2bc28",
+  "briefHash": "e66fc6d4e5aba9d71f753fef2740fc9ba47893709dbf3aaf2c09bd43ef9d7a3c",
   "verdict": {
-    "briefHash": "379dcb15f9331ae614b3c9788f167befe61127526b4b1db2a54f6efb8fe2bc28",
+    "briefHash": "e66fc6d4e5aba9d71f753fef2740fc9ba47893709dbf3aaf2c09bd43ef9d7a3c",
     "repo": "swcstudiospace/substrate",
-    "pr": 570,
-    "headSha": "85b62128df1da508bf9209b3d78af07723db43cd",
+    "pr": 573,
+    "headSha": "c1e9b77ff66f13acbb1e41796e24cecb67bfad45",
     "round": 2,
     "score": {
       "score": 4,
@@ -26,19 +26,19 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 570,
-        "headSha": "85b62128df1da508bf9209b3d78af07723db43cd",
+        "pr": 573,
+        "headSha": "c1e9b77ff66f13acbb1e41796e24cecb67bfad45",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "tools/iceberg-archive/iceberg_archive.py",
-          "lineStart": 280,
+          "path": "infra/spacetime-control-plane/scripts/publish-upgrade.sh",
+          "lineStart": 62,
           "side": "RIGHT"
         },
-        "title": "The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses https. The default ICEBERG_REST_URI is plain http, so a deployment that sets a crede",
-        "body": "The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses https. The default ICEBERG_REST_URI is plain http, so a deployment that sets a credential but keeps an http URI would send the client-id/secret pair in cleartext. The scope is also set to the broad PRINCIPAL_ROLE:ALL, which increases what a stolen credential can reach.\n\nChain: 1) Operator sets ICEBERG_OAUTH_CREDENTIAL and points ICEBERG_REST_URI at an http:// endpoint, which is the default pattern. 2) catalog_props() adds credential and scope to the pyiceberg REST catalog properties with no scheme check. 3) The OAuth2 client-credentials token exchange sends client-id:client-secret over the network unencrypted. 4) An on-path attacker on a non-loopback network reads the secret and uses it to obtain a PRINCIPAL_ROLE:ALL token against the Polaris catalog.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the diff's own DEFAULTS use an http:// URI and the new code adds no https enforcement for the credential path. No deterministic finding corroborates this.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries have no source_name, so they all map to {\"ty_name\": null}. Two different anonym",
+        "body": "The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries have no source_name, so they all map to {\"ty_name\": null}. Two different anonymous types with different layouts then canonicalise to the same value, and the seam comparison can report no change when a field's underlying BSATN layout has changed.\n\nChain: 1) An upgrade changes a field's type ref from one anonymous typespace entry to another anonymous entry with a different layout. 2) remap() turns both refs into {\"ty_name\": null}. 3) After canonicalisation the two describe outputs compare equal. 4) The seam check passes an upgrade that breaks the BSATN layout for existing data.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"No deterministic finding corroborates this; the claim rests on reading the diff alone.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -51,7 +51,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "1 parts across 2 files"
+        "detail": "1 parts across 1 files"
       },
       {
         "stage": "ember",
@@ -76,7 +76,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 1 match(es) on added lines (2 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (1 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -185,8 +185,8 @@
         }
       ]
     },
-    "synthesisAt": 1798365651092,
-    "signature": "091dc08abc8ba4ebb8feb97e529f823bd4f7331a2a806288f917685321fa3a36"
+    "synthesisAt": 1798367944621,
+    "signature": "9790aa75864bca6903c43ee45837782e19afdaacd49d8cade708ed0d2dd9fe4c"
   },
   "panelScore": {
     "score": 4,
@@ -205,12 +205,12 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2.5,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 3,
     "openMinors": 3,
-    "openNits": 1,
+    "openNits": 0,
     "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
@@ -229,7 +229,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 1 match(es) on added lines (2 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (1 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
@@ -240,14 +240,15 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "tools/iceberg-archive/iceberg_archive.py|security|The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses http"
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|security|The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries"
     ],
     "incumbentOnly": [
-      "tools/iceberg-archive/iceberg_archive.py|correctness|The credential is not validated. A value without a ':' separator (for example a bare secret) is passed straight to the O",
-      "tools/iceberg-archive/iceberg_archive.py|security|ICEBERG_OAUTH_CREDENTIAL is a client secret, but the diff does not show it being excluded from any logging, error messag",
-      "tools/iceberg-archive/iceberg_archive.py|security|The OAuth2 client secret (ICEBERG_OAUTH_CREDENTIAL) is sent to ICEBERG_REST_URI with no check that the URI uses https. T",
-      "tools/iceberg-archive/test_iceberg_archive.py|test-quality|No test covers a whitespace-only credential. The code strips the value, so ' ' should yield the unauthenticated path, bu",
-      "tools/iceberg-archive/test_iceberg_archive.py|test-quality|The default-unauthenticated test depends on the process environment being free of ICEBERG_OAUTH_CREDENTIAL. If parse_set"
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|Type names are taken from `source_name` with no uniqueness check. Two types with the same source name in different scope",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|`remap` only rewrites refs in the shape `{\"ty\": int}` and in dicts that also contain `source_name`. Any other integer ty",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|`remap` sorts any list whose items all contain `source_name`, not only the unordered collections. Product-type elements ",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|pattern-consistency|The `UNORDERED` membership check now uses `path[-1].lower()`. This makes matching case-insensitive and sorts any key who",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|runtime|`typespace = next(s[\"Typespace\"] for s in doc[\"sections\"] if \"Typespace\" in s)` has no default, so a describe output wit",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|security|The new remap()/sort logic in canon() can make the upgrade seam check treat schema changes that alter BSATN layout as eq"
     ]
   },
   "perLens": [
@@ -288,7 +289,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-570-85b62128df1d",
+    "runId": "ci-swcstudiospace/substrate-573-c1e9b77ff66f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
