@@ -105,7 +105,8 @@ export type ConsumerLagOutcome =
  * the last alert: a restart is suppressed only inside the same window, so an alert just before a
  * window boundary and a restart just after it can alert twice within one cooldown.
  * A failed read rejects the pass. A failed enqueue is logged and counted in `failed`, and the
- * next pass retries it.
+ * next pass retries it. An enqueue the outbox rejects as a duplicate is skipped for the rest of
+ * its dedupe window.
  */
 export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Promise<ConsumerLagOutcome> } {
 	const threshold = deps.threshold ?? CONSUMER_LAG_THRESHOLD;
@@ -151,7 +152,13 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 					log(`[consumer-lag] alert for ${entry.stream}:${entry.consumer} not enqueued: ${messageOf(error)}`);
 					continue;
 				}
-				if (!sent) continue;
+				// A false result means this window's dedupe key already exists (an alert from before a
+				// restart): remember the window start, so the consumer is skipped until the window rolls
+				// over and the outbox would accept a new key, rather than re-enqueued on every pass.
+				if (!sent) {
+					lastAlertAt.set(key, window * cooldownMs);
+					continue;
+				}
 				lastAlertAt.set(key, now);
 				alerted += 1;
 			}
