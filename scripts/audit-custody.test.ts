@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { anchorChain, listSegments, prunableSegments, pruneSegments, readTip, type AnchorStore } from "./audit-custody.ts";
+import { sealRecord } from "../packages/audit/src/record.ts";
+import { anchorChain, listSegments, prunableSegments, pruneSegments, readTip, verifyChain, type AnchorStore } from "./audit-custody.ts";
 
 let root: string;
 let auditPath: string;
@@ -100,5 +101,79 @@ describe("pruneSegments", () => {
 	test("prunableSegments is empty at or under the bound", () => {
 		segment(1, 10);
 		expect(prunableSegments(listSegments(auditPath), 8)).toEqual([]);
+	});
+
+	test("refuses to prune a segment its successor does not chain to", async () => {
+		segment(1, 10);
+		segment(11, 20);
+		writeFileSync(join(root, "mcp-audit.jsonl.11-20.jsonl"), `${JSON.stringify({ seq: 11, hash: "hash-11", prev: "forked" })}\n`);
+		await expect(pruneSegments(auditPath, fakeStore(), 1, false, () => {})).rejects.toThrow("does not chain");
+		expect(existsSync(join(root, "mcp-audit.jsonl.1-10.jsonl"))).toBe(true);
+	});
+
+	test("refuses to prune a segment whose tip does not match its name", async () => {
+		segment(1, 9);
+		renameSync(join(root, "mcp-audit.jsonl.1-9.jsonl"), join(root, "mcp-audit.jsonl.1-10.jsonl"));
+		segment(11, 20);
+		const store = fakeStore();
+		await expect(pruneSegments(auditPath, store, 1, false, () => {})).rejects.toThrow("name last seq");
+		expect(existsSync(join(root, "mcp-audit.jsonl.1-10.jsonl"))).toBe(true);
+		expect(store.anchors.size).toBe(0);
+	});
+});
+
+describe("verifyChain", () => {
+	/** A real sealed chain of `count` records, split into segments of `per` with the rest active. */
+	function sealedChain(count: number, per: number): void {
+		let prev: string | null = null;
+		let lines: string[] = [];
+		let first = 1;
+		for (let seq = 1; seq <= count; seq += 1) {
+			const sealed = sealRecord({
+				seq,
+				ts: "2026-12-27T00:00:00.000Z",
+				surface: "test",
+				tool: "t",
+				transport: "internal",
+				decision: "allowed",
+				mode: "fail-open",
+				reason: null,
+				graph_id: null,
+				node_id: null,
+				session_id: null,
+				actor: null,
+				arg_keys: [],
+				arg_digest: null,
+				prev,
+			});
+			prev = sealed.hash;
+			lines.push(JSON.stringify(sealed));
+			if (seq % per === 0) {
+				writeFileSync(join(root, `mcp-audit.jsonl.${first}-${seq}.jsonl`), `${lines.join("\n")}\n`);
+				lines = [];
+				first = seq + 1;
+			}
+		}
+		writeFileSync(auditPath, lines.length > 0 ? `${lines.join("\n")}\n` : "");
+		writeFileSync(`${auditPath}.checkpoint`, `${JSON.stringify({ seq: count, hash: prev, ts: "2026-12-27T00:00:00.000Z" })}\n`);
+	}
+
+	test("a healthy chain still verifies after its oldest segments are pruned", async () => {
+		sealedChain(32, 10);
+		const store = fakeStore();
+		await anchorChain(auditPath, store, () => {});
+		expect(await verifyChain(auditPath, store)).toEqual([]);
+		expect(await pruneSegments(auditPath, store, 1, false, () => {})).toBe(2);
+		expect(await verifyChain(auditPath, store)).toEqual([]);
+	});
+
+	test("a pruned chain whose boundary has no anchor fails", async () => {
+		sealedChain(32, 10);
+		const store = fakeStore();
+		await anchorChain(auditPath, store, () => {});
+		await pruneSegments(auditPath, store, 1, false, () => {});
+		store.anchors.delete(20);
+		const failures = await verifyChain(auditPath, store);
+		expect(failures.some((failure) => failure.includes("pruned boundary: no anchor for seq 20"))).toBe(true);
 	});
 });
