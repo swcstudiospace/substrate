@@ -25,8 +25,9 @@ if [ $# -gt 0 ]; then
   [ "$1" = -- ] || usage
   shift
 fi
+# The ${a[@]+...} form keeps an empty array legal under set -u on bash older than 4.4 (macOS bash 3.2).
 publish_args=("$@")
-for arg in "${publish_args[@]}"; do
+for arg in ${publish_args[@]+"${publish_args[@]}"}; do
   case $arg in
     --delete-data* | --clear-database* | -c* | -[!-]*c*)
       echo "refusing $arg: an upgrade publish keeps the live rows" >&2
@@ -67,11 +68,11 @@ count=$(spacetime sql "$scratch" 'SELECT COUNT(*) AS n FROM cp_seam_request' --s
 [[ $count =~ ^[0-9]+$ ]] && [ "$count" -gt 0 ] ||
   { echo "$scratch holds no cp_seam_request row to carry; nothing published" >&2; exit 1; }
 
-spacetime publish "$scratch" --server "$server" "${publish_args[@]}"
+spacetime publish "$scratch" --server "$server" ${publish_args[@]+"${publish_args[@]}"}
 if [ "$(seam_rows "$scratch")" != "$before" ]; then
   echo "the publish over $scratch changed its cp_seam_request rows; $live not published" >&2
   exit 1
 fi
 spacetime sql "$scratch" 'SELECT ref FROM cp_seam_request' --server "$server" >/dev/null
 
-spacetime publish "$live" --server "$server" "${publish_args[@]}"
+spacetime publish "$live" --server "$server" ${publish_args[@]+"${publish_args[@]}"}
