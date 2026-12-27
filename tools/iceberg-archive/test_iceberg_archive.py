@@ -134,3 +134,79 @@ def test_health_payload_shape():
     assert p["state"] == "up" and p["delta"] == 0
     assert p["current_snapshot_id"] == 999
     assert p["dedupeKey"].startswith("iceberg-health-999-")
+
+
+# ---------------- redaction at the archive boundary (FR-09) ----------------
+
+def test_redact_detail_strips_secret_shapes():
+    secret = "AKIAIOSFODNN7EXAMPLE"
+    out, counts = ia.redact_detail(f"call failed for key {secret} retrying")
+    assert secret not in out
+    assert counts.get("aws-access-key") == 1
+
+
+def test_redact_detail_strips_credential_assignment_and_bearer():
+    out, counts = ia.redact_detail("password=hunter2secret and Bearer abcdefghijklmnopqrstuvwxyz")
+    assert "hunter2secret" not in out
+    assert "abcdefghijklmnopqrstuvwxyz" not in out
+    assert counts.get("credential-assignment") == 1
+    assert counts.get("bearer-token") == 1
+
+
+def test_redact_detail_leaves_ordinary_text_untouched():
+    text = "tool completed ok in 42ms, 3 rows"
+    out, counts = ia.redact_detail(text)
+    assert out == text
+    assert counts == {}
+
+
+def test_redact_rows_receipt_counts_without_values():
+    rows = [row("r1"), row("r2")]
+    rows[0][ia.DETAIL_INDEX] = "token: sk-abcdefghijklmnopqrstuvwxyz"
+    rows[1][ia.DETAIL_INDEX] = "clean detail"
+    out, receipt = ia.redact_rows(rows)
+    assert "sk-abcdefghijklmnopqrstuvwxyz" not in out[0][ia.DETAIL_INDEX]
+    assert out[1][ia.DETAIL_INDEX] == "clean detail"
+    assert receipt["redacted_rows"] == 1
+    assert receipt["redactions"] >= 1
+    assert "sk-" not in json.dumps(receipt)
+
+
+def test_remediation_rows_selects_only_rows_redaction_changes():
+    clean = row("r1")
+    leaked = row("r2")
+    leaked[ia.DETAIL_INDEX] = "token=sk-abcdefghijklmnopqrstuv"
+    done = row("r3")
+    done[ia.DETAIL_INDEX] = "password=[REDACTED]"
+    stale, receipt = ia.remediation_rows([clean, leaked, done])
+    assert [r[0] for r in stale] == ["r2"]
+    assert "sk-" not in stale[0][ia.DETAIL_INDEX]
+    assert receipt["redacted_rows"] == 1
+    assert ia.remediation_rows([done] + stale) == ([], {"redacted_rows": 0, "redactions": 0, "rules": {}})
+
+
+# ---------------- retention selection (FR-10) ----------------
+
+import iceberg_retention as ir
+
+
+def _snap(sid, ts):
+    from types import SimpleNamespace
+    return SimpleNamespace(snapshot_id=sid, timestamp_ms=ts)
+
+
+def test_select_expired_keeps_newest_regardless_of_age():
+    snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
+    assert ir.select_expired(snaps, set(), older_than_ms=1000, keep_last=1) == [2, 1]
+
+
+def test_select_expired_respects_cutoff():
+    snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
+    assert sorted(ir.select_expired(snaps, set(), older_than_ms=250, keep_last=1)) == [1, 2]
+    assert ir.select_expired(snaps, set(), older_than_ms=150, keep_last=1) == [1]
+    assert ir.select_expired(snaps, set(), older_than_ms=50, keep_last=1) == []
+
+
+def test_select_expired_never_expires_ref_heads():
+    snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
+    assert ir.select_expired(snaps, {1}, older_than_ms=1000, keep_last=1) == [2]

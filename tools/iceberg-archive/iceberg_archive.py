@@ -9,19 +9,30 @@ What this does, per run:
      the set of receipt_ids already archived.
   2. Extracts every row of Databend kanbanos_bridge.continuum_receipts
      (the source of truth) ordered by receipt_id.
-  3. Appends exactly the rows whose receipt_id is not yet archived, as ONE
+  3. Redacts the `detail` field of every delta row at the archive boundary
+     (FR-09): estate secret shapes never reach the bucket, and the batch's
+     redaction receipt rides the snapshot properties and the commit event.
+  4. Appends exactly the rows whose receipt_id is not yet archived, as ONE
      new snapshot, through the REST catalog (never around it).
-  4. Verifies parity: catalog total == archived-before + appended ==
+  5. Verifies parity: catalog total == archived-before + appended ==
      source count at extract time.
-  5. Emits continuum.iceberg.commit (or continuum.iceberg.health on a
+  6. Emits continuum.iceberg.commit (or continuum.iceberg.health on a
      no-delta run) onto CONTINUUM_MACHINES via a raw-socket JetStream
      publish (HPUB + Nats-Msg-Id dedupe, PUBACK required) — the estate's
      hand-rolled publisher pattern.
 
-Modes: run | verify | health. Every mode prints one JSON result object to
-stdout and exits 0 on success, 1 on failure. Failures change nothing
-upstream: the job is a leaf, and the next run re-derives the full delta,
-so the pipeline is idempotent and crash-safe with no watermark file.
+Modes: run | verify | health | remediate. Every mode prints one JSON result
+object to stdout and exits 0 on success, 1 on failure. Failures change
+nothing upstream: the job is a leaf, and the next run re-derives the full
+delta, so the pipeline is idempotent and crash-safe with no watermark file.
+
+`remediate` is the one-time FR-09 rewrite of rows archived before
+redaction existed: it overwrites every archived row whose detail still
+carries a secret shape with its redacted form, expires every snapshot
+that predates the rewrite, and deletes the metadata and data files only
+those snapshots referenced, so no data file holding unredacted detail
+stays in the bucket. A rerun after a completed remediation rewrites
+nothing.
 
 Credentials come from the process environment only (the systemd unit
 delivers them via EnvironmentFile) and are never printed, logged, or put
@@ -34,6 +45,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import socket
 import sys
 import urllib.request
@@ -156,6 +168,93 @@ def compute_delta(source_rows: list[list], archived_ids: set) -> list[list]:
 
 
 # --------------------------------------------------------------------------
+# Redaction at the archive boundary (FR-09)
+#
+# The `detail` column is free text copied from the source receipts; before
+# W7 it reached the archive verbatim (forensic F-3/F-4). The rule set below
+# mirrors the estate redactor's high-confidence shapes (packages/mcp-server
+# src/redact.ts): PEM/private blocks, provider token prefixes, AWS access
+# keys, bearer tokens, and credential-named assignments. A redacted value
+# is replaced whole with the marker; the batch receipt counts redactions
+# and names the rules that fired, never the values.
+# --------------------------------------------------------------------------
+
+REDACTED = "[REDACTED]"
+DETAIL_INDEX = COLUMNS.index("detail")
+
+_REDACTION_RULES: list[tuple[str, "re.Pattern[str]", str]] = [
+    ("pem-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL), "[REDACTED-PEM]"),
+    ("private-tag", re.compile(r"<private>.*?</private>", re.DOTALL | re.IGNORECASE), REDACTED),
+    ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
+    ("provider-token", re.compile(r"\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"), REDACTED),
+    ("bearer-token", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"), "Bearer " + REDACTED),
+    ("credential-assignment", re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key)\b(\s*[:=]\s*)(?:\"[^\"]*\"|\'[^\']*\'|[^\s,;]+)"), None),
+]
+
+
+def redact_detail(text):
+    """Redact one detail string. Returns (redacted_text, {rule: count})."""
+    if not text:
+        return text, {}
+    counts: dict[str, int] = {}
+    out = text
+    for name, pattern, replacement in _REDACTION_RULES:
+        if name == "credential-assignment":
+            def _sub(m):
+                counts[name] = counts.get(name, 0) + 1
+                return f"{m.group(1)}{m.group(2)}{REDACTED}"
+            out = pattern.sub(_sub, out)
+        else:
+            out, n = pattern.subn(replacement, out)
+            if n:
+                counts[name] = counts.get(name, 0) + n
+    return out, counts
+
+
+def redact_rows(rows: list[list]) -> tuple[list[list], dict]:
+    """Apply redact_detail to the detail column of every row.
+
+    Returns (new_rows, receipt) where receipt = {redacted_rows,
+    redactions, rules} — counts and rule names only, safe to publish in
+    snapshot properties and event payloads.
+    """
+    out_rows: list[list] = []
+    receipt = {"redacted_rows": 0, "redactions": 0, "rules": {}}
+    for row in rows:
+        new_row = list(row)
+        redacted, counts = redact_detail(new_row[DETAIL_INDEX])
+        if counts:
+            new_row[DETAIL_INDEX] = redacted
+            receipt["redacted_rows"] += 1
+            receipt["redactions"] += sum(counts.values())
+            for rule, n in counts.items():
+                receipt["rules"][rule] = receipt["rules"].get(rule, 0) + n
+        out_rows.append(new_row)
+    return out_rows, receipt
+
+
+def remediation_rows(rows: list[list]) -> tuple[list[list], dict]:
+    """Archived rows whose detail still carries a secret shape, redacted.
+
+    Selects a row only when redaction changes its text (an already redacted
+    credential assignment re-matches but rewrites to itself), so a rerun
+    after a completed remediation selects nothing.
+    """
+    stale = [row for row in rows if redact_detail(row[DETAIL_INDEX])[0] != row[DETAIL_INDEX]]
+    return redact_rows(stale)
+
+
+def redaction_properties(receipt: dict) -> dict:
+    """Snapshot properties for a redaction receipt (counts and rule names only)."""
+    return {
+        "archive.redaction.applied": "true",
+        "archive.redaction.redacted_rows": str(receipt["redacted_rows"]),
+        "archive.redaction.redactions": str(receipt["redactions"]),
+        "archive.redaction.rules": ",".join(sorted(receipt["rules"])) or "none",
+    }
+
+
+# --------------------------------------------------------------------------
 # Iceberg via the REST catalog (pyiceberg imports are lazy so the pure
 # parts of this module — and its tests — need only the stdlib)
 # --------------------------------------------------------------------------
@@ -198,6 +297,17 @@ def build_arrow_table(rows: list[list]):
             + [pa.field(col, pa.string()) for col in COLUMNS[1:]]
         ),
     )
+
+
+def snapshot_files(table, snapshot) -> set:
+    """Every object a snapshot references: manifest list, manifests, and its
+    live data files (entries a snapshot marks deleted are not kept by it)."""
+    files = {snapshot.manifest_list}
+    for manifest in snapshot.manifests(table.io):
+        files.add(manifest.manifest_path)
+        for entry in manifest.fetch_manifest_entry(table.io, discard_deleted=True):
+            files.add(entry.data_file.file_path)
+    return files
 
 
 # --------------------------------------------------------------------------
@@ -366,7 +476,9 @@ def run(settings: dict) -> dict:
             "event": {"subject": HEALTH_SUBJECT, **ack},
         }
 
-    table.append(build_arrow_table(delta), snapshot_properties=dict(SNAPSHOT_PROPERTIES))
+    delta, receipt = redact_rows(delta)
+    snapshot_properties = {**SNAPSHOT_PROPERTIES, **redaction_properties(receipt)}
+    table.append(build_arrow_table(delta), snapshot_properties=snapshot_properties)
     table.refresh()
     after_snapshot = table.current_snapshot()
     after_id = after_snapshot.snapshot_id if after_snapshot else None
@@ -383,6 +495,7 @@ def run(settings: dict) -> dict:
             "snapshot_id": after_id,
         }
     payload = commit_event_payload(settings, after_id, before_id, len(delta), total, len(source_rows))
+    payload["redaction"] = receipt
     ack = publish_jetstream(settings, COMMIT_SUBJECT, payload["dedupeKey"], payload)
     return {
         "ok": True,
@@ -394,6 +507,7 @@ def run(settings: dict) -> dict:
         "total_records": total,
         "source_count_at_extract": len(source_rows),
         "event": {"subject": COMMIT_SUBJECT, **ack},
+        "redaction": receipt,
     }
 
 
@@ -433,16 +547,73 @@ def health(settings: dict) -> dict:
     }
 
 
+def remediate(settings: dict) -> dict:
+    table = load_table(settings)
+    pinned = sorted(name for name in table.metadata.refs if name != "main")
+    if pinned:
+        # A branch or tag would keep pre-remediation snapshots (and their
+        # unredacted files) reachable; refuse before writing anything.
+        return {"ok": False, "mode": "remediate", "error": "refs other than main pin snapshots", "refs": pinned}
+    prior = list(table.snapshots())
+    before_total = table_row_count(table)
+    arrow = table.scan(selected_fields=tuple(COLUMNS)).to_arrow()
+    rows = [[record[col] for col in COLUMNS] for record in arrow.to_pylist()]
+    stale, receipt = remediation_rows(rows)
+    if stale:
+        from pyiceberg.expressions import In
+
+        table.overwrite(
+            build_arrow_table(stale),
+            overwrite_filter=In("receipt_id", {row[0] for row in stale}),
+            snapshot_properties={
+                **SNAPSHOT_PROPERTIES,
+                **redaction_properties(receipt),
+                "archive.redaction.remediation": "true",
+            },
+        )
+        table.refresh()
+    total = table_row_count(table)
+    current = table.current_snapshot()
+    if total != before_total:
+        return {
+            "ok": False,
+            "mode": "remediate",
+            "error": "row count changed during remediation",
+            "total_before": before_total,
+            "total_after": total,
+            "snapshot_id": current.snapshot_id if current else None,
+        }
+    expire = [s for s in prior if current is None or s.snapshot_id != current.snapshot_id]
+    keep = snapshot_files(table, current) if current else set()
+    orphaned = set().union(*(snapshot_files(table, s) for s in expire)) - keep
+    if expire:
+        table.maintenance.expire_snapshots().by_ids([s.snapshot_id for s in expire]).commit()
+        table.refresh()
+    for path in sorted(orphaned):
+        table.io.delete(path)
+    return {
+        "ok": True,
+        "mode": "remediate",
+        "table": settings["ICEBERG_TABLE"],
+        "rewritten_rows": len(stale),
+        "redaction": receipt,
+        "total_records": total,
+        "snapshot_id": current.snapshot_id if current else None,
+        "expired_snapshots": len(expire),
+        "deleted_files": len(orphaned),
+    }
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="iceberg_archive")
-    parser.add_argument("mode", choices=["run", "verify", "health"])
+    parser.add_argument("mode", choices=["run", "verify", "health", "remediate"])
     args = parser.parse_args(argv)
     settings, error = parse_settings(os.environ)
     if settings is None:
         print(json.dumps({"ok": False, "mode": args.mode, "error": error}))
         return 1
     try:
-        result = {"run": run, "verify": verify, "health": health}[args.mode](settings)
+        result = {"run": run, "verify": verify, "health": health, "remediate": remediate}[args.mode](settings)
     except Exception as exc:  # leaf job: structured failure, nothing upstream changes
         print(json.dumps({"ok": False, "mode": args.mode, "error": f"{type(exc).__name__}: {exc}"}))
         return 1
