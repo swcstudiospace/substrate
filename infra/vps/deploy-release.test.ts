@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -320,6 +320,28 @@ describe("deploy-release.sh", () => {
 		rmSync(join(proc, "101"), { recursive: true });
 		expect(deploy(h, ["v3"]).status).toBe(0);
 		expect(releases(h.root)).toEqual([SHA2, SHA3]);
+	});
+
+	test.skipIf(process.getuid?.() === 0)("nothing is pruned when a process's cwd cannot be read", () => {
+		const h = harness();
+		stage(h.env, "v1", SHA1, true);
+		stage(h.env, "v2", SHA2, true);
+		stage(h.env, "v3", SHA3, true);
+		expect(deploy(h, ["v1"]).status).toBe(0);
+		expect(deploy(h, ["v2"]).status).toBe(0);
+		const locked = join(h.env.SUBSTRATE_PROC_ROOT ?? "", "103");
+		mkdirSync(locked, { recursive: true });
+		chmodSync(locked, 0o000);
+		try {
+			const deployed = deploy(h, ["v3"]);
+			expect(deployed.status).toBe(0);
+			expect(deployed.stderr).toContain("not pruning");
+			expect(releases(h.root)).toEqual([SHA1, SHA2, SHA3]);
+			const dry = deploy(h, ["--dry-run"]);
+			expect(dry.stdout).not.toContain("would-remove");
+		} finally {
+			chmodSync(locked, 0o700);
+		}
 	});
 
 	test("a failed health check rolls current back and the next success drops the failed tree", () => {

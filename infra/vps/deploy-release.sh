@@ -539,26 +539,39 @@ build_release() {
 }
 
 # Names of the releases that are, or contain, the working directory of a running
-# process, one per line. A cwd that cannot be read is ignored.
+# process, one per line. Returns 3 when some process's cwd cannot be read for
+# lack of permission: that process might be using any release. A process that
+# exits during the scan is ignored.
 releases_in_use() {
 	local proc="${SUBSTRATE_PROC_ROOT:-/proc}" dir cwd
-	local -a links=()
+	local -a pids=() links=()
 	dir=$(CDPATH='' cd -- "$1/releases" && pwd -P) || return 1
 	shopt -s nullglob
-	links=("$proc"/[0-9]*/cwd)
+	pids=("$proc"/[0-9]*)
 	shopt -u nullglob
-	[[ ${#links[@]} -gt 0 ]] || return 0
+	[[ ${#pids[@]} -gt 0 ]] || return 0
+	# Paths are built from the pid directories: a glob on */cwd would silently skip one it cannot enter.
+	links=("${pids[@]/%//cwd}")
 	while IFS= read -r cwd; do
 		[[ "$cwd" == "$dir/"* ]] || continue
 		cwd="${cwd#"$dir/"}"
 		printf '%s\n' "${cwd%%/*}"
 	done < <(readlink -- "${links[@]}" 2>/dev/null)
+	if [[ "$(LC_ALL=C readlink -v -- "${links[@]}" 2>&1 >/dev/null)" == *"Permission denied"* ]]; then
+		return 3
+	fi
 }
 
 prune_releases() {
-	local keep_current="$1" keep_previous="${2:-}" path base in_use
+	local keep_current="$1" keep_previous="${2:-}" path base in_use status=0
 	local -a paths=()
-	in_use=$'\n'"$(releases_in_use "$ROOT")"$'\n' || die "cannot list the releases in use"
+	in_use=$(releases_in_use "$ROOT") || status=$?
+	if [[ "$status" -eq 3 ]]; then
+		printf '%s\n' "deploy-release: not pruning: cannot read every process's working directory" >&2
+		return 0
+	fi
+	[[ "$status" -eq 0 ]] || die "cannot list the releases in use"
+	in_use=$'\n'"$in_use"$'\n'
 	shopt -s nullglob
 	paths=("$ROOT/releases"/*)
 	shopt -u nullglob
@@ -636,7 +649,16 @@ cmd_dry_run() {
 		paths+=("$root/releases/$name")
 	done
 	du_out=$(du -s --block-size=1 -- "${paths[@]}") || die "du failed on the release directories"
-	in_use=$'\n'"$(releases_in_use "$root")"$'\n' || die "cannot list the releases in use"
+	local in_use_status=0 in_use_reason="in use by a running process"
+	in_use=$(releases_in_use "$root") || in_use_status=$?
+	if [[ "$in_use_status" -eq 3 ]]; then
+		printf '%s\n' "dry-run: cannot read every process's working directory; a deploy from this account would prune nothing"
+		in_use=$(printf '%s\n' "${ordered[@]}")
+		in_use_reason="not verifiably unused"
+	elif [[ "$in_use_status" -ne 0 ]]; then
+		die "cannot list the releases in use"
+	fi
+	in_use=$'\n'"$in_use"$'\n'
 	while IFS=$'\t' read -r bytes path; do
 		[[ "$bytes" =~ ^[0-9]{1,15}$ && -n "$path" ]] || continue
 		name="${path##*/}"
@@ -650,13 +672,13 @@ cmd_dry_run() {
 		if [[ "$role" == "current" ]]; then
 			printf 'keep current %s %s bytes (%s MiB unique)\n' "$name" "$bytes" "$((bytes / 1048576))"
 		elif [[ "$role" == "previous" && "$in_use" == *$'\n'"$name"$'\n'* ]]; then
-			printf 'keep previous %s %s bytes (%s MiB unique): in use by a running process\n' "$name" "$bytes" "$((bytes / 1048576))"
+			printf 'keep previous %s %s bytes (%s MiB unique): %s\n' "$name" "$bytes" "$((bytes / 1048576))" "$in_use_reason"
 		elif [[ "$role" == "previous" ]]; then
 			printf 'keep previous %s %s bytes (%s MiB unique): kept by a redeploy of the current tag, would remove after the next new-tag deploy\n' "$name" "$bytes" "$((bytes / 1048576))"
 			prev_bytes="$bytes"
 			has_prev=1
 		elif [[ "$in_use" == *$'\n'"$name"$'\n'* ]]; then
-			printf 'keep in-use %s %s bytes (%s MiB unique): in use by a running process\n' "$name" "$bytes" "$((bytes / 1048576))"
+			printf 'keep in-use %s %s bytes (%s MiB unique): %s\n' "$name" "$bytes" "$((bytes / 1048576))" "$in_use_reason"
 		else
 			printf 'would-remove %s %s bytes (%s MiB unique)\n' "$name" "$bytes" "$((bytes / 1048576))"
 			would_free=$((would_free + bytes))
