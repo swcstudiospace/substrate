@@ -1,19 +1,19 @@
 {
-  "briefHash": "7edd2419fc1a63d8ed9e3670e17e0f2f3bcceb82dea2373a06b4892637fe8f06",
+  "briefHash": "7631a116277f3cec3d9e3808f9f2e19523c09e1da4fbbb35958d4e5e8ef93b08",
   "verdict": {
-    "briefHash": "7edd2419fc1a63d8ed9e3670e17e0f2f3bcceb82dea2373a06b4892637fe8f06",
+    "briefHash": "7631a116277f3cec3d9e3808f9f2e19523c09e1da4fbbb35958d4e5e8ef93b08",
     "repo": "swcstudiospace/substrate",
-    "pr": 572,
-    "headSha": "56336b72005744abfd4857ffaa632b6dc9d569c0",
+    "pr": 532,
+    "headSha": "fad3fcee842390b635293bc31af94cb28b923b27",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 1,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
+      "minorDeduction": 0,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,34 +22,12 @@
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/substrate",
-        "pr": 572,
-        "headSha": "56336b72005744abfd4857ffaa632b6dc9d569c0",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "scripts/openwiki-ingest.ts"
-        },
-        "title": "The new run-start code deletes `source.next` (`rmSync(..., { recursive: true, force: true })`) for every non-dry run before any lock or busy check. If a second invocation starts while a first run is s",
-        "body": "The new run-start code deletes `source.next` (`rmSync(..., { recursive: true, force: true })`) for every non-dry run before any lock or busy check. If a second invocation starts while a first run is still staging into `source.next`, the second run can remove the first run's staging tree mid-write. The first run may then stage and publish a partial or inconsistent tree. This is a race and integrity concern, not a demonstrated exploit path.\n\nChain: 1) Run A starts a non-dry run and begins writing files into state/source.next. 2) Run B starts (manual or systemd) before A finishes. 3) Run B reaches rmSync(source.next) before its busy check, so A's staging tree is deleted. 4) A's stage() or generate() proceeds against a missing or partial tree, so OpenWiki may ingest incomplete content. No deterministic finding corroborates this.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Description only: the rmSync runs before any concurrency guard in the diff, and no D-ref or kb-pack signal covers it.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 4 files"
+        "detail": "1 parts across 6 files"
       },
       {
         "stage": "ember",
@@ -64,7 +42,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -74,17 +52,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -183,17 +161,17 @@
         }
       ]
     },
-    "synthesisAt": 1798368071639,
-    "signature": "95b0d74eee088956fabc6bf1802008e1db48324ec854f2b6796d3f9e3c296713"
+    "synthesisAt": 1798161609976,
+    "signature": "669242ec9bec6c23097c2c07d9a28ef40d9ed51f46ae07fe2a59a479a1c4cbe1"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 0,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -203,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 1,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -227,22 +205,21 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "scripts/openwiki-ingest.ts|security|The new run-start code deletes `source.next` (`rmSync(..., { recursive: true, force: true })`) for every non-dry run bef"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "scripts/openwiki-ingest.ts|correctness|When the run is not a dry run, `rmSync(source.next)` runs unconditionally before any check that no other run is active. ",
-      "scripts/openwiki-ingest.ts|security|`publications.jsonl` is opened with `{ mode: 0o600 }`, which only applies when the file is created. A log that already e"
+      "packages/mcp-server/src/anda-steering.service.test.ts|test-quality|EmptySteeringSql fakes push the event unconditionally and always return true, unlike the port contract (repeat/conflict ",
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|Bun adapter does not verify the event row matches the audit row (eventId/kind/surface/graphId/seq/occurredAt vs row fiel",
+      "packages/mcp-server/src/planning/steering-store.ts|correctness|parseOrderedEventId accepts ids never produced by orderedEventOf: leading-zero lengths (steering:03:d-1:queued parses sa"
     ]
   },
   "perLens": [
@@ -269,9 +246,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -283,7 +260,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-572-56336b720057",
+    "runId": "ci-swcstudiospace/substrate-532-fad3fcee8423",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

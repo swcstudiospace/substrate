@@ -71,7 +71,9 @@ holds an exclusive `flock(2)` on that file before it touches `source.next/` or `
 its pid there while it holds it; a second run that finds the lock held stops as `busy` and names that
 pid. The kernel drops the lock when its holder exits or is killed, so a crashed run's lock needs no
 breaking, and a pid left in the file (even one reused by another process) holds nothing; the file
-itself stays. A crashed run's `source.next/` leftover is removed by the next run
+itself stays. The lock is taken through `scripts/openwiki-lock.c`, which Bun compiles when the lock is
+first taken (`bun:ffi`'s `cc`, no libc headers needed), so a run that may publish needs Linux (glibc or
+musl) or macOS; a dry run takes no lock and runs anywhere. A crashed run's `source.next/` leftover is removed by the next run
 that is not a dry run, once it holds the lock (a dry run changes nothing there and names it as a
 stray); any other entry, a crashed state write's `state.json.tmp` included, is a stray — it is named
 in that run's log records (`strays`) for the census to act on, never silently kept and never deleted

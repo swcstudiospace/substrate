@@ -14,7 +14,7 @@ import { appendFileSync, chmodSync, closeSync, existsSync, fchmodSync, ftruncate
 import { userInfo } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { dirname, join, resolve } from "node:path";
-import { dlopen, FFIType, read } from "bun:ffi";
+import { cc, FFIType } from "bun:ffi";
 import { redact } from "../packages/mcp-server/src/redact.ts"; // a backstop only: stagedPath() is what keeps secret files out
 
 const MAX_FILE_BYTES = 1_048_576;
@@ -374,27 +374,16 @@ function writeState(path: string, state: State): void {
  * is killed, so a crashed run's lock needs no breaking and a recycled pid holds nothing.
  */
 const LOCK_NAME = "ingest.lock";
-/** Linux `flock(2)` operations: `LOCK_EX | LOCK_NB` fails instead of waiting, with `EAGAIN` while the lock is held. */
-const LOCK_EX = 2;
-const LOCK_NB = 4;
-const EAGAIN = 11;
 
-let libc: { flock: (fd: number, operation: number) => number; errno: () => number } | undefined;
+let tryLock: ((fd: number) => number) | undefined;
 
-function flockLib(): NonNullable<typeof libc> {
-	if (libc) return libc;
-	const lib = dlopen("libc.so.6", {
-		flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-		__errno_location: { args: [], returns: FFIType.ptr },
-	});
-	libc = {
-		flock: (fd, operation) => lib.symbols.flock(fd, operation),
-		errno: () => {
-			const loc = lib.symbols.__errno_location();
-			return loc === null ? 0 : read.i32(loc, 0);
-		},
-	};
-	return libc;
+/** `flock(fd, LOCK_EX | LOCK_NB)` with its errno taken in the same native call: openwiki-lock.c. Linux (glibc or musl) or macOS. */
+function lockFn(): (fd: number) => number {
+	if (!tryLock) {
+		const { symbols } = cc({ source: join(import.meta.dir, "openwiki-lock.c"), symbols: { try_lock: { args: [FFIType.i32], returns: FFIType.i32 } } });
+		tryLock = (fd) => symbols.try_lock(fd);
+	}
+	return tryLock;
 }
 
 /**
@@ -406,12 +395,12 @@ function flockLib(): NonNullable<typeof libc> {
  */
 export function lockStateDir(stateDir: string): { release: () => void } | { holder: string } {
 	const path = join(stateDir, LOCK_NAME);
-	const lib = flockLib();
+	const lock = lockFn();
 	const fd = openSync(path, "a+", 0o600);
-	if (lib.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
-		const err = lib.errno();
+	const err = lock(fd);
+	if (err !== 0) {
 		closeSync(fd);
-		if (err !== EAGAIN) throw new Error(`could not lock ${path} (errno ${err})`);
+		if (err !== -1) throw new Error(`could not lock ${path} (errno ${err})`);
 		let pid = Number.NaN;
 		try {
 			pid = Number.parseInt(readFileSync(path, "utf8"), 10);
