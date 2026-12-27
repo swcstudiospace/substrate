@@ -48,9 +48,10 @@ export interface ContractAllowlists {
 /**
  * The exceptions for the real steps.
  *
- * - `idempotence`: step 48 only (see `REAL_ALLOWLISTS.idempotence`). Every other step's statements are `create … if not exists` or `add column if not exists`.
- * - `destructive`: none. The one destructive statement in the migrator, `drop index if exists memory_reviews_hash_idx`,
- *   lives in `IndexStore.migrate()` itself and is deliberately not a ledgered step.
+ * - `idempotence`: steps 48 and 72 (see `REAL_ALLOWLISTS.idempotence`). Every other step's statements are `create … if not exists` or `add column if not exists`.
+ * - `destructive`: step 73 (see `REAL_ALLOWLISTS.destructive`), the ADR 0031 contract step that drops step 52's F6/F7
+ *   tables behind an emptiness guard. The other destructive statement in the migrator, `drop index if exists
+ *   memory_reviews_hash_idx`, lives in `IndexStore.migrate()` itself and is deliberately not a ledgered step.
  * - `tables`: `schema_migrations` is the ledger `migrate()` creates for itself (it is not a step, listed so a step that
  *   ever creates it is not flagged), `skills_registry` (step 17) is not in the index archive's closed table list
  *   (`index-archive-spec.ts`); archiving it is a separate change, and `planning_steering_audit` (step 33) is an opt-in,
@@ -60,8 +61,11 @@ export interface ContractAllowlists {
 export const REAL_ALLOWLISTS: ContractAllowlists = {
 	idempotence: {
 		48: "a non-transactional step whose do block only checks memory_forgotten_at_idx and raises when it is INVALID; the classifier does not read do blocks, and the build is create … if not exists, so a re-run is safe",
+		73: "the do block only checks that causal_recall_items and retrieval_evals are empty (or absent) and raises otherwise; the classifier does not read do blocks, and the drops are drop table if exists, so a re-run is safe",
 	},
-	destructive: {},
+	destructive: {
+		73: "FR-06 / ADR 0031 retires step 52's F6 causal_recall_items and F7 retrieval_evals: a contract step whose up drops both (zero writers, zero readers, zero rows at the 2026-12-27 census) behind a do block that refuses the drop if either holds a row, and whose down recreates them exactly as step 52 defined them, so the drop is reversible and loses no data",
+	},
 	checkSwaps: {
 		72: "widens step 63's trigger_kind check to a superset: every stored row and every write of an older release still satisfies it",
 	},
@@ -87,8 +91,8 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 		telemetry_buckets: "step 51 is the downsampled telemetry bucket (F3), recomputed from the ledger; it is a derived aggregate, not archive data, and stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		ledger_forecast_snapshots: "step 51 is an advisory burn-rate forecast snapshot (F4), recomputed on demand and never gating admission; it is not archive data",
 		ordered_event_log: "step 52 is the ordered event hint log (F5); the ledger is the source of truth, so a lost hint only costs wake-up latency, and it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
-		causal_recall_items: "step 52 holds causal recall items (F6), each carrying its source and chain link; it is an operational log rebuilt by re-running recall, not archive data",
-		retrieval_evals: "step 52 holds retrieval evaluation rows (F7), recomputed by the eval harness; it is an operational log, not archive data",
+		causal_recall_items: "step 52 holds causal recall items (F6), each carrying its source and chain link; it is an operational log rebuilt by re-running recall, not archive data. Step 73 retires it (ADR 0031); the entry stays because step 52's immutable up and step 73's down still create it",
+		retrieval_evals: "step 52 holds retrieval evaluation rows (F7), recomputed by the eval harness; it is an operational log, not archive data. Step 73 retires it (ADR 0031); the entry stays because step 52's immutable up and step 73's down still create it",
 		contract_versions: "step 54 is the Loop Contract registry's version ledger (FSM Program SB-1, SPE-45202); versions are re-registered by the programs that own them (the seed is code) and every registration is mirrored as a note event in the ledger, so it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		contract_table_pins: "step 55 holds the per-project FSM table pins of the Loop Contract registry (SB-1); a pin is digest-verified against the artefact in the owning project's code and re-registered by re-running its registration, not restored from an archive, so it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		contract_guards: "step 56 holds the Loop Contract's shared guard catalogue (SB-1); the specs are declared in code (loop-guard-registry.ts) and re-put by the seed, so the table is a registry copy, not archive data, and stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
@@ -311,6 +315,27 @@ describe("the real MIGRATION_STEPS satisfy the contract", () => {
 		expect(step48[0]?.down).toBe("drop index if exists memory_forgotten_at_idx");
 		expect(step48[0]?.sql).toContain("create index concurrently if not exists memory_forgotten_at_idx on memory_entries (forgotten_at) where forgotten_at is not null");
 		expect(checkMigrationSteps(step48)).toEqual([]);
+	});
+
+	test("step 73 (retire F6/F7) refuses to drop a table that holds rows, drops both tables, and its down restores exactly step 52's DDL for them, so a rollback rebuilds the schema the archive hash was verified against", () => {
+		// Raw statements, whitespace collapsed: normalizedStatements blanks literals, which would hide a drifted check list.
+		const raw = (sql: string) => sql.split(";").map((statement) => statement.trim().replace(/\s+/g, " ")).filter((statement) => statement !== "");
+		const step52 = MIGRATION_STEPS.find((candidate) => candidate.version === 52);
+		const step73 = MIGRATION_STEPS.find((candidate) => candidate.version === 73);
+		expect(step73?.name).toBe("retire_f6_f7_tables");
+		expect(step73?.phase).toBe("contract");
+		const up = normalizedStatements(step73?.sql ?? "");
+		expect(up.findIndex((statement) => statement.startsWith("do $$"))).toBe(0);
+		expect(up.slice(1)).toEqual(["drop table if exists causal_recall_items", "drop table if exists retrieval_evals"]);
+		expect(step73?.sql).toContain("if exists (select 1 from causal_recall_items) then");
+		expect(step73?.sql).toContain("if exists (select 1 from retrieval_evals) then");
+		// The lock precedes each check and is held to commit, so no row can land between the check and the drop. That needs
+		// the do block and the drops in one transaction: migrate() wraps only steps whose `transactional` is not false, and
+		// index-store.migrate-harness.test.ts asserts migrate() sends step 73 as one unit inside one BEGIN..COMMIT.
+		expect(step73?.transactional).toBeUndefined();
+		expect(step73?.sql).toMatch(/lock table causal_recall_items in access exclusive mode;\s*if exists \(select 1 from causal_recall_items\) then/);
+		expect(step73?.sql).toMatch(/lock table retrieval_evals in access exclusive mode;\s*if exists \(select 1 from retrieval_evals\) then/);
+		expect(raw(step73?.down ?? "")).toEqual(raw(step52?.sql ?? "").filter((statement) => /\b(?:causal_recall_items|retrieval_evals)\b/.test(statement)));
 	});
 
 	test("the applied text of every step matches the committed digest fixture", () => {
