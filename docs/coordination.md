@@ -155,10 +155,12 @@ credential could have signed a handoff as any agent it cared to name. Operator
 authority is an attribute of a surface token, so a forced release is always
 attributable to whoever used it. Each `SUBSTRATE_TOKEN_*` variable holds a
 comma-separated list, so the operator value is one entry among a surface's
-others. Boot compares those entries, never whole values (`tokenConfig` and the
-`operatorTokens` parse in `packages/mcp-server/src/config.ts`): each
-`SUBSTRATE_TOKEN_*` value is split on commas and whitespace, and
-`SUBSTRATE_OPERATOR_TOKENS` on commas, each entry trimmed and checked on its own.
+others. Boot compares those entries, never whole values. The parse is in
+`packages/mcp-server/src/config.ts`: `tokenConfig` splits each
+`SUBSTRATE_TOKEN_*` value with `split(/[\s,]+/)` (commas and whitespace), and
+the `operatorTokens` field of `loadConfig` splits `SUBSTRATE_OPERATOR_TOKENS`
+with `split(",")` (commas only). Both trim each entry, drop empty ones and
+check each entry on its own.
 An operator token that is not also a surface
 token can never authenticate, and is reported at boot rather than left to look
 configured. An entry listed under two surfaces — even as one element of each
@@ -171,8 +173,10 @@ one entry, not a conflict.
 value — elements, not whole values, the same granularity boot uses: a surface
 variable can hold a comma-separated rotation pair, and a whole-value comparison
 makes an attributed entry look unattributable. An entry matching no surface
-element is retired in the same change. Each census's results go in its audit
-record, not in this document.
+element is retired in the same change, and that change's pull request records
+the census result: which surface each entry matched, or that it was retired,
+naming surfaces and never token values. This document does not hold census
+results.
 
 **No swarm surface is an operator.** A `swarm-*` token listed in
 `SUBSTRATE_OPERATOR_TOKENS` is still refused `force` (fail closed), and boot
