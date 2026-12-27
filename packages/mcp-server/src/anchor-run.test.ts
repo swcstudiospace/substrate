@@ -54,7 +54,7 @@ async function runEntry(args: string[], extraEnv: Record<string, string> = {}, s
 		...args,
 	];
 	const proc = Bun.spawn(childEnv, { cwd: home, stdout: "pipe", stderr: "pipe" });
-	void stopWhen?.then(() => proc.kill());
+	void stopWhen?.then(() => proc.kill(), () => undefined);
 	const [stdout, stderr, code] = await Promise.all([
 		new Response(proc.stdout).text(),
 		new Response(proc.stderr).text(),
