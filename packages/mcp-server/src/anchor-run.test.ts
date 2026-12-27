@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type AddressInfo, createServer } from "node:net";
 
 /**
  * Process-boundary tests for the one-shot anchor entry point
@@ -27,7 +28,8 @@ interface EntryResult {
 	cliInvoked: boolean;
 }
 
-async function runEntry(args: string[], extraEnv: Record<string, string> = {}): Promise<EntryResult> {
+/** `stopWhen`: the child is killed once it resolves, for a test that needs only what the child sent, not how it exited. */
+async function runEntry(args: string[], extraEnv: Record<string, string> = {}, stopWhen?: Promise<unknown>): Promise<EntryResult> {
 	const home = mkdtempSync(join(tmpdir(), "p28-anchor-run-"));
 	const bin = join(home, "bin");
 	mkdirSync(bin);
@@ -52,6 +54,7 @@ async function runEntry(args: string[], extraEnv: Record<string, string> = {}): 
 		...args,
 	];
 	const proc = Bun.spawn(childEnv, { cwd: home, stdout: "pipe", stderr: "pipe" });
+	void stopWhen?.then(() => proc.kill());
 	const [stdout, stderr, code] = await Promise.all([
 		new Response(proc.stdout).text(),
 		new Response(proc.stderr).text(),
@@ -128,6 +131,27 @@ describe("anchor-run entry process boundary", () => {
 		}
 	}, 30_000);
 
+	test("the entry's plane start asks the broker for the stream SUBSTRATE_NATS_STREAM names", async () => {
+		const greptime = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("unexpected store call", { status: 500 }) });
+		const broker = await fakeNats();
+		try {
+			const env: Record<string, string> = {};
+			env["GREPTIME_URL"] = greptime.url.href;
+			env["SOLANA_ANCHOR_KEYPAIR"] = "/nonexistent/keypair.json";
+			env["SOLANA_ANCHOR_PUBKEY"] = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
+			env["SUBSTRATE_NATS"] = "shadow";
+			env["SUBSTRATE_NATS_URL"] = broker.url;
+			env["SUBSTRATE_NATS_STREAM"] = "CONTINUUM_MACHINES";
+			const stopped = await runEntry([], env, broker.streamRequest);
+			// A child that exited on its own never sent a stream request: the already-settled fallback names how it exited.
+			const seen = await Promise.race([broker.streamRequest, Promise.resolve(`child exited ${stopped.code}: ${stopped.stderr}`)]);
+			expect(seen).toBe("$JS.API.STREAM.INFO.CONTINUUM_MACHINES");
+		} finally {
+			broker.stop();
+			greptime.stop(true);
+		}
+	}, 30_000);
+
 	test("an unknown flag exits 2 with usage", async () => {
 		const result = await runEntry(["--bogus"]);
 		expect(result.code).toBe(2);
@@ -136,3 +160,48 @@ describe("anchor-run entry process boundary", () => {
 		expect(result.cliInvoked).toBe(false);
 	});
 });
+
+/**
+ * A broker that speaks just enough NATS for the entry's plane start to reach its stream lookup: INFO, PONG, and an account
+ * info reply. `streamRequest` resolves with the first `$JS.API.STREAM.*` subject the client sends. That request is never
+ * answered, so the plane start runs out its deadline and the entry would anchor without fabric events.
+ */
+async function fakeNats(): Promise<{ url: string; streamRequest: Promise<string>; stop: () => void }> {
+	const { promise: streamRequest, resolve: sawStreamRequest } = Promise.withResolvers<string>();
+	const server = createServer((socket) => {
+		socket.write(`INFO {"server_id":"fake","server_name":"fake-nats","version":"2.10.0","proto":1,"host":"127.0.0.1","port":4222,"headers":true,"max_payload":1048576}\r\n`);
+		let buffer = "";
+		let inboxSid = "";
+		socket.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString("latin1");
+			for (;;) {
+				const eol = buffer.indexOf("\r\n");
+				if (eol === -1) return;
+				const tokens = buffer.slice(0, eol).split(" ");
+				const op = tokens[0]?.toUpperCase();
+				if (op === "PUB" || op === "HPUB") {
+					const total = Number(tokens[tokens.length - 1]);
+					if (buffer.length < eol + 2 + total + 2) return;
+					buffer = buffer.slice(eol + 2 + total + 2);
+					const subject = tokens[1] ?? "";
+					const reply = tokens.length === (op === "PUB" ? 4 : 5) ? tokens[2] : undefined;
+					if (subject.startsWith("$JS.API.STREAM.")) sawStreamRequest(subject);
+					else if (subject === "$JS.API.INFO" && reply !== undefined) {
+						const info = JSON.stringify({ type: "io.nats.jetstream.api.v1.account_info_response", memory: 0, storage: 0, streams: 0, consumers: 0, limits: {}, api: { total: 0, errors: 0 } });
+						socket.write(`MSG ${reply} ${inboxSid} ${Buffer.byteLength(info)}\r\n${info}\r\n`);
+					}
+					continue;
+				}
+				buffer = buffer.slice(eol + 2);
+				if (op === "PING") socket.write("PONG\r\n");
+				else if (op === "SUB" && tokens[1]?.startsWith("_INBOX.")) inboxSid = tokens[tokens.length - 1] ?? "";
+			}
+		});
+		socket.on("error", () => {});
+	});
+	const { promise: listening, resolve: listened } = Promise.withResolvers<void>();
+	server.listen(0, "127.0.0.1", listened);
+	await listening;
+	const { port } = server.address() as AddressInfo;
+	return { url: `nats://127.0.0.1:${port}`, streamRequest, stop: () => server.close() };
+}

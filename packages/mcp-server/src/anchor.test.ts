@@ -16,6 +16,8 @@ import {
 	MAX_HOURS_PER_RUN,
 	UsageError,
 	anchorPlaneOptions,
+	runOnAnchorPlane,
+	type AnchorPlane,
 	parseAnchorArgs,
 	runAnchorJob,
 	startAnchorPlane,
@@ -1357,5 +1359,31 @@ describe("FR-17: anchor plane options carry the configured stream", () => {
 			throw new Error("bad servers");
 		};
 		expect(await startAnchorPlane(settings({}), false, start)).toBeNull();
+	});
+
+	test("a rejected plane close never replaces the job's result or its error, and the plane closes either way", async () => {
+		let closes = 0;
+		const published: { subject: string; dedupeKey: string }[] = [];
+		const plane: AnchorPlane = {
+			publish: async (subject, _payload, options) => {
+				published.push({ subject, dedupeKey: options.dedupeKey });
+				return { ok: true };
+			},
+			close: async () => {
+				closes += 1;
+				throw new Error("close refused");
+			},
+		};
+		const code = await runOnAnchorPlane(plane, async (publish) => {
+			await publish?.("fabric.ledger.anchor.sent", { hour: "h", root: "r", count: 1, tx_sig: null }, "r");
+			return 1;
+		});
+		expect(code).toBe(1);
+		expect(published).toEqual([{ subject: "fabric.ledger.anchor.sent", dedupeKey: "r" }]);
+		expect(closes).toBe(1);
+		const jobError = new Error("job failed");
+		await expect(runOnAnchorPlane(plane, async () => { throw jobError; })).rejects.toBe(jobError);
+		expect(closes).toBe(2);
+		expect(await runOnAnchorPlane(null, async (publish) => publish === undefined)).toBe(true);
 	});
 });

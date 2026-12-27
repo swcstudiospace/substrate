@@ -149,6 +149,24 @@ export async function startAnchorPlane<P>(
 	}
 }
 
+/** The plane `anchor-run.ts` publishes through: `NatsPlane` there. */
+export interface AnchorPlane {
+	publish(subject: string, payload: AnchorFabricPayload, options: { dedupeKey: string }): Promise<{ ok: boolean }>;
+	close(): Promise<void>;
+}
+
+/**
+ * Runs `job` with the plane's publish (undefined with no plane), then closes the plane whether the job resolved or threw. A
+ * rejected close is swallowed, so closing never replaces the job's result or its error and never masks the job's exit code.
+ */
+export async function runOnAnchorPlane<R>(plane: AnchorPlane | null, job: (publish: AnchorPublish | undefined) => Promise<R>): Promise<R> {
+	try {
+		return await job(plane === null ? undefined : (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }));
+	} finally {
+		await plane?.close().catch(() => undefined);
+	}
+}
+
 /**
  * The dedupe key is the hour root. A failure carries a `failed:` prefix because consumers apply a key once, for good: with the bare
  * root on both, an hour that failed and anchored on the next tick would have its `sent` dropped as a repeat of its `failed`.
