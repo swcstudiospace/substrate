@@ -64,9 +64,11 @@ SpacetimeDB documents as an automatic migration), not the host's migration. So t
   publishes over the live database only after the scratch owner is the logged-in identity, then runs
   `bootstrap_owner` on the live database straight after its publish and checks the same. The upgrade is complete
   only when the script exits 0: a non-zero exit after the live publish means the live owner is unset or not the
-  publishing identity, and every reducer refuses until it is. If the host refuses the migration, the script stops
+  publishing identity, and every reducer refuses until it is. To recover, rerun the script with the same
+  arguments: when the live `cp_seam_request` already ends in `ref`, it publishes nothing and only runs
+  `bootstrap_owner` on the live database and checks its owner. If the host refuses the migration, the script stops
   before the live database is touched. It refuses `--delete-data`, which drops the live rows; do not run it by hand
-  either.
+  either. It needs `python3` to compare the describe outputs and refuses to start without it.
 - Existing presence clients keep working. The presence mirror (`packages/mcp-server/src/spacetime-presence-run.ts`)
   runs as the estate's configured spacetime identity, the one that publishes, so once that identity is
   `BOOTSTRAP_OWNER` and has run `bootstrap_owner` its `register_session` / `close_session` calls pass the operator

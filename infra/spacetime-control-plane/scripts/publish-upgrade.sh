@@ -11,6 +11,8 @@
 # database ends with the logged-in (publishing) identity as its owner, so a wrong or missing BOOTSTRAP_OWNER stops it
 # at the scratch database, and the upgrade is not complete until the live owner is verified.
 # A host that refuses the migration stops the script at the scratch publish, before the live database is touched.
+# Rerun after a failed live owner step: once the live cp_seam_request already ends in ref (the live publish went
+# through), the script publishes nothing and only seeds and verifies the live owner, so a rerun finishes the job.
 # Nothing here deletes data: --delete-data (and -c) is refused wherever it appears.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -40,6 +42,7 @@ for arg in ${publish_args[@]+"${publish_args[@]}"}; do
   esac
 done
 [ "$live" != "$scratch" ] || { echo "the scratch database must not be the live one" >&2; exit 2; }
+command -v python3 >/dev/null || { echo "python3 is required to compare the describe outputs; nothing published" >&2; exit 2; }
 # The publishing identity: the one bootstrap_owner must admit, and the one the presence mirror runs as.
 # Maximal hex runs, kept only at exactly 64 digits: BSD grep does not reliably support \b, so no word boundary.
 me=$(spacetime login show | grep -oiE '[0-9a-f]{64,}' | awk 'length($0) == 64' | head -n1 | tr 'A-F' 'a-f')
@@ -92,6 +95,14 @@ ensure_owner() {
   mine=$(count_rows "$1" "SELECT COUNT(*) AS n FROM cp_operator WHERE is_owner = true AND identity = 0x$me")
   [ "$mine" = 1 ] || { echo "the owner of $1 is not the publishing identity $me" >&2; exit 1; }
 }
+pre_ref='request_id kind payload state attempts last_error created_at updated_at'
+# Recovery: a live table that already ends in ref means an earlier run published over it and stopped at the live
+# owner step. Nothing is published again; only the live owner is seeded and checked.
+if [ "$(seam_columns "$live")" = "$pre_ref ref" ]; then
+  ensure_owner "$live"
+  echo "$live already has the ref column; publish skipped, owner verified" >&2
+  exit 0
+fi
 if ! diff <(canon "$live") <(canon "$scratch") >/dev/null; then
   echo "$scratch does not run the module that $live runs; nothing published" >&2
   exit 1
@@ -103,7 +114,6 @@ count=$(count_rows "$scratch" 'SELECT COUNT(*) AS n FROM cp_seam_request')
 # This module appends ref after the pre-ref columns, which is an automatic migration only from that exact layout.
 # The repository has carried module sources with ref declared mid-row, so the layout is checked here rather than
 # assumed, on the live table itself as well as on the scratch copy, before anything is published.
-pre_ref='request_id kind payload state attempts last_error created_at updated_at'
 for db in "$live" "$scratch"; do
   columns=$(seam_columns "$db")
   [ "$columns" = "$pre_ref" ] || {
