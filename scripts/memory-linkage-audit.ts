@@ -19,10 +19,12 @@ if (!url) {
 const sinceAt = process.argv.indexOf("--since");
 let since: string | undefined;
 if (sinceAt >= 0) {
+	// ISO 8601 only, with an explicit offset when a time is given: Date.parse alone also takes free-form dates and reads offset-less times as local.
 	// Normalized so the string comparison below matches instants, not spellings (`…00Z` vs `…00.000Z`).
-	const parsed = Date.parse(process.argv[sinceAt + 1] ?? "");
+	const arg = process.argv[sinceAt + 1] ?? "";
+	const parsed = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/.test(arg) ? Date.parse(arg) : Number.NaN;
 	if (Number.isNaN(parsed)) {
-		process.stderr.write("--since needs an ISO instant\n");
+		process.stderr.write("--since needs an ISO 8601 instant: YYYY-MM-DD (UTC) or YYYY-MM-DDTHH:MM[:SS[.sss]] with Z or ±HH:MM\n");
 		process.exit(2);
 	}
 	since = new Date(parsed).toISOString();
