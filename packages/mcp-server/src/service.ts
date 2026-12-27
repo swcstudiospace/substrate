@@ -414,7 +414,7 @@ import { driftedFiles } from "./corpus/ingest.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
 import { type CrossRepoDeps, type CrossRepoOperation, type CrossRepoReply, crossRepoStatus as crossRepoOperationOf, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
-import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isGrantedAllRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
+import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
 import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, isGovernedScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
 import type { AnchorVerifier } from "./corpus/anchor.ts";
 import { CorpusRootKeeper, type RootClock } from "./corpus/root.ts";
@@ -14788,7 +14788,7 @@ export class Substrate {
 	async scopedRepoRefusal(route: string, surface: Surface | null, named: string | null | undefined, required: boolean): Promise<RepoScopeRefusal | null> {
 		const scope = this.config.repoScope;
 		if (!scope.enforced) return null;
-		if (named === undefined || named === null || named === "") return required && !isGrantedAllRepos(scope, surface) ? this.repoRefusal(route, surface, "all-repos-not-granted", "") : null;
+		if (named === undefined || named === null || named === "") return required ? this.repoRefusal(route, surface, "all-repos-not-granted", "") : null;
 		const gate = authorizeRepo(scope, surface, named);
 		return gate.ok ? null : this.repoRefusal(route, surface, gate.reason, named);
 	}
@@ -14829,7 +14829,7 @@ export class Substrate {
 	 * repository to filter on. Under scope it is refused to every scoped caller, unnamed or named, before any retrieval.
 	 */
 	async scopedDocsRefusal(route: string, surface: Surface | null): Promise<RepoScopeRefusal | null> {
-		return this.config.repoScope.enforced && !isGrantedAllRepos(this.config.repoScope, surface) ? this.repoRefusal(route, surface, "all-repos-not-granted", "") : null;
+		return this.config.repoScope.enforced ? this.repoRefusal(route, surface, "all-repos-not-granted", "") : null;
 	}
 
 	/**

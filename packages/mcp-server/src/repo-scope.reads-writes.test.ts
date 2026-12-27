@@ -86,7 +86,7 @@ describe("docs (criterion 2: the docs corpus spans every repository, so a scoped
 	});
 });
 
-describe("full grant (FR-22: the all-repos refusal names a caller granted only some of them)", () => {
+describe("full grant (FR-22: a surface granted every registered repository still reaches no repository outside the registry)", () => {
 	function fullEnv(): Record<string, string | undefined> {
 		const dirA = mkdtempSync(join(tmpdir(), "rw-a-"));
 		const dirB = mkdtempSync(join(tmpdir(), "rw-b-"));
@@ -96,19 +96,15 @@ describe("full grant (FR-22: the all-repos refusal names a caller granted only s
 		};
 	}
 
-	test("docs search passes for a fully granted surface; a partial grant and an anonymous caller still refuse", async () => {
+	test("boundary: docs search is refused to a fully granted surface, since the docs corpus is not limited to registered repositories", async () => {
 		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
-		expect(await full.scopedDocsRefusal("docs_search", SURFACE)).toBeNull();
-		expect(await full.scopedDocsRefusal("docs_search", null)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
-		const partial = new Substrate(loadConfig(scopedEnv()), { index: null, greptime: null });
-		expect(await partial.scopedDocsRefusal("docs_search", SURFACE)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+		expect(await full.scopedDocsRefusal("docs_search", SURFACE)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
 	});
 
-	test("an unnamed cross-repository read passes for a fully granted surface", async () => {
+	test("boundary: an unnamed cross-repository read is refused to a fully granted surface; a named granted one passes", async () => {
 		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
-		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, null, true)).toBeNull();
-		const partial = new Substrate(loadConfig(scopedEnv()), { index: null, greptime: null });
-		expect(await partial.scopedRepoRefusal("memory_recall", SURFACE, null, true)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, null, true)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, "owner/b", true)).toBeNull();
 	});
 });
 

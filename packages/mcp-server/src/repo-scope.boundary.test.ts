@@ -10,7 +10,7 @@ import { SQL } from "bun";
 import { CORPUS_PROTOCOL } from "@substrate/corpus";
 import { corpusProofReply, corpusStatusReply, type CorpusServiceDeps } from "./corpus/service.ts";
 import type { CorpusRootKeeper } from "./corpus/root.ts";
-import type { CorpusStatusSummary, CorpusStore } from "./corpus/store.ts";
+import { STATUS_MAX_REPOS, type CorpusStatusSummary, type CorpusStore } from "./corpus/store.ts";
 import { loadConfig } from "./config.ts";
 import { IndexStore } from "./index-store.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV, type RepoScope, repoScopeFromEnv } from "./repo-scope.ts";
@@ -203,21 +203,34 @@ describe("corpus (criterion 2: a credential cannot read another repository's cor
 		expect(reads.count).toBe(0);
 	});
 
-	test("a caller granted every registered repository passes the cross-repository status gate (FR-22)", async () => {
-		const repos = twoRepos();
-		const reads = { count: 0 };
-		const summary: CorpusStatusSummary = { total: 3, active: 2, tombstoned: 1, quarantined: 0, byRepo: [], byKind: [], byTier: [], lastIngestAt: null, newestChangeAt: null, manifestVersion: 7 };
+	describe("a caller granted every registered repository (FR-22)", () => {
+		const summaryOf = (byRepo: CorpusStatusSummary["byRepo"]): CorpusStatusSummary => ({ total: 3, active: 2, tombstoned: 1, quarantined: 0, byRepo, byKind: [], byTier: [], lastIngestAt: null, newestChangeAt: null, manifestVersion: 7 });
 		// A stub store with a known status: the gate passing is proven by the store's own answer coming back.
-		const deps = { ...corpusDeps(scopeOf(scopeEnv(repos, { omp: ["owner/a", "owner/b"] })), reads), store: { status: async () => summary } as unknown as CorpusStore };
-		expect(await corpusStatusReply(deps, "omp")).toEqual({ ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, total: 3, active: 2, tombstoned: 1, quarantined: 0, byRepo: [], byKind: [], byTier: [], lastIngestAt: null, lagSeconds: null, manifestVersion: 7 } });
+		const fullDeps = (summary: CorpusStatusSummary): CorpusServiceDeps => ({ ...corpusDeps(scopeOf(scopeEnv(twoRepos(), { omp: ["owner/a", "owner/b"] })), { count: 0 }), store: { status: async () => summary } as unknown as CorpusStore });
+
+		test("gets the status when every repository it counts is granted", async () => {
+			const byRepo = [{ repo: "owner/a", active: 1, tombstoned: 0 }, { repo: "owner/b", active: 1, tombstoned: 1 }];
+			expect(await corpusStatusReply(fullDeps(summaryOf(byRepo)), "omp")).toEqual({ ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, total: 3, active: 2, tombstoned: 1, quarantined: 0, byRepo, byKind: [], byTier: [], lastIngestAt: null, lagSeconds: null, manifestVersion: 7 } });
+		});
+
+		test("boundary: a status that counts a repository outside the grant is refused, naming none of them", async () => {
+			const reply = await corpusStatusReply(fullDeps(summaryOf([{ repo: "owner/a", active: 1, tombstoned: 0 }, { repo: "owner/c", active: 1, tombstoned: 0 }])), "omp");
+			expect(reply).toMatchObject({ ok: false, status: 403, body: { reason: "all-repos-not-granted" } });
+			expect(JSON.stringify(reply)).not.toContain("owner/");
+		});
+
+		test("boundary: a repository listing at its cap is refused, since it may have left an ungranted repository out", async () => {
+			const capped = Array.from({ length: STATUS_MAX_REPOS }, () => ({ repo: "owner/a", active: 1, tombstoned: 0 }));
+			expect(await corpusStatusReply(fullDeps(summaryOf(capped)), "omp")).toMatchObject({ ok: false, status: 403, body: { reason: "all-repos-not-granted" } });
+		});
 	});
 });
 
-describeLive("corpus status against a live manifest (FR-22: a fully granted caller sees the store's whole answer)", () => {
+describeLive("corpus status against a live manifest (FR-22: a repository outside the registry keeps a fully granted caller out)", () => {
 	const marker = `ut-boundary-${Date.now().toString(36)}`;
 	const repoA = `${marker}/a`;
 	const repoB = `${marker}/b`;
-	// A manifest repository outside the registry: an unfiltered view still lists it.
+	// A manifest repository outside the registry, so outside every grant: its name and counts must not reach the caller.
 	const unregistered = `${marker}/unregistered`;
 	let index: IndexStore;
 	let cleanup: SQL;
@@ -234,28 +247,19 @@ describeLive("corpus status against a live manifest (FR-22: a fully granted call
 		await index.close().catch(() => undefined);
 	});
 
-	test("a caller granted every registered repository gets the real store's status, every repository included, nothing filtered", async () => {
+	test("boundary: the real store's status counts an unregistered repository, so the fully granted caller is refused and shown none of it", async () => {
 		const store = index.corpusStore();
 		const record = (repo: string, path: string) =>
 			store.recordIngested({ repo, path, kind: "doc", tier: 1, sha256: "a".repeat(64), bytes: 12, source: "fs", commit: "abc1234", documentId: `doc-${repo}-${path}` });
 		await record(repoA, "README.md");
 		await record(repoB, "README.md");
-		await record(repoB, "gone.md");
-		await store.markTombstoned(repoB, "gone.md");
 		await record(unregistered, "README.md");
+		expect((await store.status()).byRepo.map((entry) => entry.repo)).toContain(unregistered);
 
-		const repos = twoRepos([repoA, repoB]);
-		const { newestChangeAt, ...summary } = await store.status();
-		const changedAt = Date.parse(defined(newestChangeAt, "the newest change"));
-		const deps: CorpusServiceDeps = { ...corpusDeps(scopeOf(scopeEnv(repos, { omp: [repoA, repoB] })), { count: 0 }), store, now: () => changedAt + 5_000 };
+		const deps: CorpusServiceDeps = { ...corpusDeps(scopeOf(scopeEnv(twoRepos([repoA, repoB]), { omp: [repoA, repoB] })), { count: 0 }), store };
 		const reply = await corpusStatusReply(deps, "omp");
 
-		expect(reply).toEqual({ ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, ...summary, lagSeconds: 5 } });
-		const ours = reply.ok ? reply.body.byRepo.filter((entry) => entry.repo.startsWith(`${marker}/`)) : [];
-		expect(ours).toEqual([
-			{ repo: repoA, active: 1, tombstoned: 0 },
-			{ repo: repoB, active: 1, tombstoned: 1 },
-			{ repo: unregistered, active: 1, tombstoned: 0 },
-		]);
+		expect(reply).toMatchObject({ ok: false, status: 403, body: { reason: "all-repos-not-granted" } });
+		expect(JSON.stringify(reply)).not.toContain(marker);
 	});
 });
