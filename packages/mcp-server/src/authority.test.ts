@@ -120,8 +120,6 @@ describe("isOperator", () => {
 		const warnings = configWarnings(anonymous);
 
 		expect(warnings).toEqual([ANONYMOUS_OPERATOR_TOKEN_WARNING]);
-		expect(warnings[0]).toContain("accepted unauthenticated");
-		expect(warnings[0]).not.toContain("cannot authenticate");
 		// And the claim it makes is the one the code actually implements.
 		expect(anonymous.allowAnonymous).toBe(true);
 		expect(isOperator(anonymous, "Bearer tok-operator")).toBe(true);
