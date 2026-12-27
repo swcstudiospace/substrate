@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import recordedDdl from "./databend-ddl.recorded.json";
 import { REDACTED } from "../packages/mcp-server/src/redact.ts";
 import { andaFormationDeadFromLine, andaFormationFromJournals, andaFormationQueueFromLine, andaFsmSnapshotFromHealth, andaFsmTransitionFromLine, andaRelationFromDocument, andaSalienceFromLine, andaSettlementFromPayload, bumpWarehouseGeneration, cacheKeyClassOf, cacheSnapshotRowsFromKeys, readAllPages, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRelationsSource, readCacheSnapshotSource, readDlqSource, readFsmTransitionJournalSource, readFormationQueueJournalSource, readSalienceJournalSource, syncDlqFromLine } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import {
+	DEDUPE_LIMIT,
+	INSERT_BATCH_ROWS,
 	PRUNE_TABLES,
 	WH_VIEWS,
 	andaDecisionWarehouseRow,
@@ -22,14 +24,15 @@ import {
 	buildInsertSqlBatches,
 	buildPruneSql,
 	buildSchemaSql,
+	buildStaleDeleteSql,
 	cacheSnapshotWarehouseRow,
 	contentHashOf,
 	databendCloudConfigFromEnv,
 	databendConfigFromEnv,
+	deleteStaleRows,
 	diffSchemaDdl,
-	schemaStatements,
-	staleKeys,
 	escapeSqlString,
+	schemaStatements,
 	eventWarehouseRow,
 	graphEdgeWarehouseRow,
 	graphStepWarehouseRow,
@@ -39,9 +42,12 @@ import {
 	parseToolCatalog,
 	phaseArtifactKind,
 	phaseStateWarehouseRow,
+	pruneSkipReason,
 	scrubCapped,
 	scrubWithCount,
 	shouldInsert,
+	staleKeys,
+	type SyncState,
 	toIsoTimestamp,
 	worstRecallAtK,
 } from "./databend-sync.ts";
@@ -929,5 +935,124 @@ describe("W5-F8 staleKeys (graph state-table mirror)", () => {
 	});
 	test("an empty warehouse has nothing stale", () => {
 		expect(staleKeys(new Set(["a"]), [])).toEqual([]);
+	});
+});
+
+describe("W5-F8/F11 pruneSkipReason (mirror completeness guard)", () => {
+	const never = async () => {
+		throw new Error("recheck must not run");
+	};
+	test("a single-page read that fills its limit may leave rows unread, so it never prunes", async () => {
+		expect(await pruneSkipReason(500, 500, never)).toBe("skipped:read-at-limit");
+		expect(await pruneSkipReason(0, 0, never)).toBe("skipped:read-at-limit");
+	});
+	test("a non-empty complete read prunes without a recheck", async () => {
+		expect(await pruneSkipReason(3, 500, never)).toBeNull();
+		expect(await pruneSkipReason(3, null, never)).toBeNull();
+	});
+	test("an empty read prunes only when a fresh read confirms the source is empty", async () => {
+		expect(await pruneSkipReason(0, null, async () => 1)).toBe("skipped:empty-read-unconfirmed");
+		expect(await pruneSkipReason(0, 500, async () => 1)).toBe("skipped:empty-read-unconfirmed");
+		expect(await pruneSkipReason(0, null, async () => 0)).toBeNull();
+	});
+	test("a failing recheck propagates instead of clearing the prune", async () => {
+		await expect(pruneSkipReason(0, null, async () => Promise.reject(new Error("pg down")))).rejects.toThrow("pg down");
+	});
+});
+
+describe("W5-F8 deleteStaleRows (warehouse mirror delete)", () => {
+	/** A fake Databend query API holding one key column: answers paged SELECTs, records every statement. */
+	function fakeDatabend(keys: readonly string[], failDelete: (index: number) => boolean = () => false) {
+		const statements: string[] = [];
+		let deletes = 0;
+		const fake = (async (_url: unknown, init?: RequestInit) => {
+			const body: unknown = JSON.parse(String(init?.body));
+			const sql = typeof body === "object" && body !== null && "sql" in body ? String(body.sql) : "";
+			statements.push(sql);
+			if (sql.startsWith("DELETE ")) {
+				if (failDelete(deletes++)) return new Response("boom", { status: 500 });
+				return Response.json({ state: "Succeeded", schema: [], data: [] });
+			}
+			const [, limit = "0", offset = "0"] = /LIMIT (\d+) OFFSET (\d+)$/.exec(sql) ?? [];
+			const [, column = ""] = /^SELECT DISTINCT (\w+) /.exec(sql) ?? [];
+			return Response.json({ state: "Succeeded", schema: [{ name: column }], data: keys.slice(Number(offset), Number(offset) + Number(limit)).map((key) => [key]) });
+		}) as unknown as typeof fetch;
+		return { statements, fake };
+	}
+	function stateFor(dlqDir: string, overrides: Partial<SyncState> = {}): SyncState {
+		return {
+			config: { url: "http://databend.invalid", user: "sync", password: "unused", database: "wh", timeoutMs: 5_000 },
+			dryRun: false,
+			ingestedAt: "2026-12-27T00:00:00.000Z",
+			dlqPath: join(dlqDir, "dlq.jsonl"),
+			totals: { seen: 0, written: 0, skipped: 0, failed: 0 },
+			details: {},
+			existingByTable: new Map(),
+			...overrides,
+		};
+	}
+	async function withFetch<T>(fake: typeof fetch, run: (dlqDir: string) => Promise<T>): Promise<T> {
+		const original = globalThis.fetch;
+		const dlqDir = mkdtempSync(join(tmpdir(), "databend-mirror-"));
+		globalThis.fetch = fake;
+		try {
+			return await run(dlqDir);
+		} finally {
+			globalThis.fetch = original;
+			rmSync(dlqDir, { recursive: true, force: true });
+		}
+	}
+
+	test("reads every warehouse key page, so a stale key past the first DEDUPE_LIMIT rows is still deleted", async () => {
+		const keys = Array.from({ length: DEDUPE_LIMIT + 1 }, (_, i) => `k${String(i).padStart(7, "0")}`);
+		const current = new Set(keys);
+		current.delete("k0000005");
+		current.delete(keys[DEDUPE_LIMIT] as string);
+		const { statements, fake } = fakeDatabend(keys);
+		const deleted = await withFetch(fake, (dir) => deleteStaleRows(stateFor(dir), "wh_graph_edges", "edge_id", current));
+		expect(deleted).toBe(2);
+		expect(statements).toEqual([
+			`SELECT DISTINCT edge_id FROM wh.wh_graph_edges ORDER BY edge_id LIMIT ${DEDUPE_LIMIT} OFFSET 0`,
+			`SELECT DISTINCT edge_id FROM wh.wh_graph_edges ORDER BY edge_id LIMIT ${DEDUPE_LIMIT} OFFSET ${DEDUPE_LIMIT}`,
+			`DELETE FROM wh.wh_graph_edges WHERE edge_id IN ('k0000005', '${keys[DEDUPE_LIMIT]}')`,
+		]);
+	});
+
+	test("escapes every key and batches the IN list at INSERT_BATCH_ROWS keys", async () => {
+		const hostile = ["it's", String.raw`C:\new`, "x') OR 1=1 --"];
+		const filler = Array.from({ length: INSERT_BATCH_ROWS - hostile.length + 1 }, (_, i) => `f${i}`);
+		const { statements, fake } = fakeDatabend([...hostile, ...filler]);
+		const state = await withFetch(fake, async (dir) => {
+			const s = stateFor(dir);
+			expect(await deleteStaleRows(s, "wh_graph_edges", "edge_id", new Set())).toBe(INSERT_BATCH_ROWS + 1);
+			return s;
+		});
+		const deletes = statements.filter((sql) => sql.startsWith("DELETE "));
+		expect(deletes).toEqual(buildStaleDeleteSql("wh.wh_graph_edges", "edge_id", [...hostile, ...filler]));
+		expect(deletes).toHaveLength(2);
+		expect(deletes[0]).toStartWith(String.raw`DELETE FROM wh.wh_graph_edges WHERE edge_id IN ('it\'s', 'C:\\new', 'x\') OR 1=1 --', 'f0'`);
+		expect(deletes[1]).toBe(`DELETE FROM wh.wh_graph_edges WHERE edge_id IN ('f${filler.length - 1}')`);
+		expect(state.totals.failed).toBe(0);
+	});
+
+	test("a failed delete batch is counted and DLQ'd, and the next batch still runs", async () => {
+		const keys = Array.from({ length: INSERT_BATCH_ROWS + 2 }, (_, i) => `s${i}`);
+		const { statements, fake } = fakeDatabend(keys, (index) => index === 0);
+		await withFetch(fake, async (dir) => {
+			const state = stateFor(dir);
+			expect(await deleteStaleRows(state, "wh_graph_steps", "step_id", new Set())).toBe(2);
+			expect(state.totals.failed).toBe(1);
+			expect(readFileSync(state.dlqPath, "utf8")).toContain("mirror delete failed");
+		});
+		expect(statements.filter((sql) => sql.startsWith("DELETE "))).toHaveLength(2);
+	});
+
+	test("a dry run or a run without Databend config sends nothing and deletes nothing", async () => {
+		const { statements, fake } = fakeDatabend(["a", "b"]);
+		await withFetch(fake, async (dir) => {
+			expect(await deleteStaleRows(stateFor(dir, { dryRun: true }), "wh_memory", "entry_id", new Set())).toBe(0);
+			expect(await deleteStaleRows(stateFor(dir, { config: null }), "wh_memory", "entry_id", new Set())).toBe(0);
+		});
+		expect(statements).toEqual([]);
 	});
 });

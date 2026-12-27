@@ -124,7 +124,7 @@ export interface DatabendConfig {
 	timeoutMs: number;
 }
 
-interface Totals {
+export interface Totals {
 	seen: number;
 	written: number;
 	skipped: number;
@@ -451,6 +451,29 @@ export function graphStepWarehouseRow(row: WarehouseRow, ingestedAt: string): Wa
  */
 export function staleKeys(current: ReadonlySet<string>, existing: readonly string[]): string[] {
 	return existing.filter((key) => !current.has(key));
+}
+
+/**
+ * Why a mirror prune must not run on this source read, or null when the read
+ * is provably complete. `limit` bounds a single-page read (memory): a full
+ * page may leave rows unread. An empty read would mark every warehouse key
+ * stale, so `recheck` (a fresh one-row source read) must confirm the source
+ * really is empty before a transient empty answer can wipe the table.
+ */
+export async function pruneSkipReason(read: number, limit: number | null, recheck: () => Promise<number>): Promise<string | null> {
+	if (limit !== null && read >= limit) return "skipped:read-at-limit";
+	if (read === 0 && (await recheck()) > 0) return "skipped:empty-read-unconfirmed";
+	return null;
+}
+
+/** The DELETE statements for one table's stale keys, INSERT_BATCH_ROWS keys per statement, each key escaped. Pure. */
+export function buildStaleDeleteSql(table: string, keyColumn: string, stale: readonly string[]): string[] {
+	const statements: string[] = [];
+	for (let i = 0; i < stale.length; i += INSERT_BATCH_ROWS) {
+		const list = stale.slice(i, i + INSERT_BATCH_ROWS).map((key) => `'${escapeSqlString(key)}'`).join(", ");
+		statements.push(`DELETE FROM ${table} WHERE ${keyColumn} IN (${list})`);
+	}
+	return statements;
 }
 
 /** The phase artifact kinds the phase-state source mirrors. */
@@ -1010,7 +1033,7 @@ async function ensureSchema(config: DatabendConfig): Promise<void> {
 // except the initial Databend reachability probe in main().
 // ---------------------------------------------------------------------------
 
-interface SyncState {
+export interface SyncState {
 	config: DatabendConfig | null;
 	dryRun: boolean;
 	ingestedAt: string;
@@ -1051,26 +1074,33 @@ async function loadExisting(state: SyncState, table: string): Promise<Set<string
 }
 
 /**
- * W5-F8 mirror pass for the two graph state tables: delete warehouse rows
- * whose natural key is absent from the source's current set, so the
- * warehouse stops answering for a graph the source no longer holds. Runs
- * only after a complete source read (readAllPages throws on a failed page,
- * and syncGraph's caller records the failure without reaching this pass).
- * Fail-open like the rest of the sync: a failed batch is DLQ'd and counted,
- * never fatal. Returns the number of rows deleted.
+ * Mirror pass for the warehouse state tables (W5-F8 graph, W5-F11 memory):
+ * delete warehouse rows whose natural key is absent from the source's
+ * current set. Callers run it only when pruneSkipReason clears the source
+ * read. Every distinct warehouse key is read, page by page, so no stale key
+ * hides past the first DEDUPE_LIMIT rows. Fail-open like the rest of the
+ * sync: a failed batch is DLQ'd and counted, never fatal. Returns the number
+ * of stale keys deleted.
  */
-async function deleteStaleRows(state: SyncState, table: string, keyColumn: string, current: ReadonlySet<string>): Promise<number> {
+export async function deleteStaleRows(state: SyncState, table: string, keyColumn: string, current: ReadonlySet<string>): Promise<number> {
 	if (!state.config || state.dryRun) return 0;
-	const rows = await queryDatabend(state.config, `SELECT ${keyColumn} FROM ${state.config.database}.${table} LIMIT ${DEDUPE_LIMIT}`);
-	const existing = rows.map((row) => row[keyColumn]).filter((key): key is string => typeof key === "string" && key !== "");
+	const qualified = `${state.config.database}.${table}`;
+	const existing: string[] = [];
+	for (let offset = 0; ; offset += DEDUPE_LIMIT) {
+		const rows = await queryDatabend(state.config, `SELECT DISTINCT ${keyColumn} FROM ${qualified} ORDER BY ${keyColumn} LIMIT ${DEDUPE_LIMIT} OFFSET ${offset}`);
+		for (const row of rows) {
+			const key = row[keyColumn];
+			if (typeof key === "string" && key !== "") existing.push(key);
+		}
+		if (rows.length < DEDUPE_LIMIT) break;
+	}
 	const stale = staleKeys(current, existing);
+	const statements = buildStaleDeleteSql(qualified, keyColumn, stale);
 	let deleted = 0;
-	for (let i = 0; i < stale.length; i += INSERT_BATCH_ROWS) {
-		const batch = stale.slice(i, i + INSERT_BATCH_ROWS);
-		const list = batch.map((key) => `'${escapeSqlString(key)}'`).join(", ");
+	for (let index = 0; index < statements.length; index++) {
 		try {
-			await queryDatabend(state.config, `DELETE FROM ${state.config.database}.${table} WHERE ${keyColumn} IN (${list})`);
-			deleted += batch.length;
+			await queryDatabend(state.config, statements[index] as string);
+			deleted += Math.min(INSERT_BATCH_ROWS, stale.length - index * INSERT_BATCH_ROWS);
 		} catch (cause) {
 			state.totals.failed++;
 			writeDlq(state, { source: "mirror", table, error: `mirror delete failed: ${errorText(cause)}` });
@@ -1319,11 +1349,12 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 	// but only when the read above is provably complete — the source read
 	// is bounded by options.limit, so a full page means the store may hold
 	// more than was read and pruning could delete live rows.
-	if (entries.length < options.limit) {
+	const memorySkip = await pruneSkipReason(entries.length, options.limit, async () => (await readMemorySource(pgUrl, 1)).length);
+	if (memorySkip === null) {
 		const prunedMemory = await deleteStaleRows(state, "wh_memory", "entry_id", new Set(memoryRows.map((row) => String(row.entry_id))));
 		if (prunedMemory > 0) state.details.memory_pruned = String(prunedMemory);
 	} else {
-		state.details.memory_prune = "skipped:read-at-limit";
+		state.details.memory_prune = memorySkip;
 	}
 
 	// Graph rows: title/status/surface/updated_at are mapped from the graph
@@ -1366,12 +1397,24 @@ async function syncGraph(state: SyncState, options: SyncOptions) {
 	state.totals.seen += stepRows.length;
 	await insertRows(state, "graph", "wh_graph_steps", stepRows);
 	// W5-F8: mirror the two state tables — prune warehouse rows whose keys
-	// the source no longer holds (see staleKeys). Event tables are never
+	// the source no longer holds (see staleKeys). readAllPages reads every
+	// page (a failed page throws before this pass); an empty read is
+	// rechecked before it may prune everything. Event tables are never
 	// pruned here; they are append-only by design.
-	const prunedEdges = await deleteStaleRows(state, "wh_graph_edges", "edge_id", new Set(edgeRows.map((row) => String(row.edge_id))));
-	const prunedSteps = await deleteStaleRows(state, "wh_graph_steps", "step_id", new Set(stepRows.map((row) => String(row.step_id))));
-	if (prunedEdges > 0) state.details.graph_edges_pruned = String(prunedEdges);
-	if (prunedSteps > 0) state.details.graph_steps_pruned = String(prunedSteps);
+	const edgesSkip = await pruneSkipReason(edgeRows.length, null, async () => (await readGraphEdgesSource(pgUrl, 1, 0)).length);
+	if (edgesSkip === null) {
+		const prunedEdges = await deleteStaleRows(state, "wh_graph_edges", "edge_id", new Set(edgeRows.map((row) => String(row.edge_id))));
+		if (prunedEdges > 0) state.details.graph_edges_pruned = String(prunedEdges);
+	} else {
+		state.details.graph_edges_prune = edgesSkip;
+	}
+	const stepsSkip = await pruneSkipReason(stepRows.length, null, async () => (await readGraphStepsSource(pgUrl, 1, 0)).length);
+	if (stepsSkip === null) {
+		const prunedSteps = await deleteStaleRows(state, "wh_graph_steps", "step_id", new Set(stepRows.map((row) => String(row.step_id))));
+		if (prunedSteps > 0) state.details.graph_steps_pruned = String(prunedSteps);
+	} else {
+		state.details.graph_steps_prune = stepsSkip;
+	}
 }
 
 async function syncEvents(state: SyncState, options: SyncOptions): Promise<void> {
