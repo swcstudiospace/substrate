@@ -58,7 +58,10 @@ export function laggingConsumers(snapshot: readonly ConsumerSnapshot[], threshol
 
 /** The default backlog at or above which a consumer counts as lagging. */
 export const CONSUMER_LAG_THRESHOLD = 500;
-/** One alert per consumer per cooldown window; the dedupe key carries the window. */
+/**
+ * One alert per consumer per cooldown. In process the cooldown runs from the last alert. The dedupe
+ * key carries the fixed window floor(now / cooldown) only to stop a duplicate across a restart.
+ */
 export const CONSUMER_LAG_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 /** The sweep cadence. */
 export const CONSUMER_LAG_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
@@ -94,9 +97,13 @@ export type ConsumerLagOutcome =
 	| { state: "checked"; consumers: number; lagging: number; alerted: number; failed: number };
 
 /**
- * One monitor: `check` is one pass. It remembers the last alert per consumer in memory for one
- * cooldown window, so a consumer alerts at most once per window: one that stays lagging re-alerts
- * once the window has passed, and one that flaps across the threshold stays quiet until then.
+ * One monitor: `check` is one pass. It remembers the last alert per consumer in memory and anchors
+ * the cooldown to it, so within one process a consumer alerts at most once per cooldown: one that
+ * stays lagging re-alerts once a full cooldown has passed since its last alert, and one that flaps
+ * across the threshold stays quiet until then. That memory dies with the process. After a restart
+ * only the outbox dedupe key holds, and its window is fixed (floor(now / cooldown)), not anchored to
+ * the last alert: a restart is suppressed only inside the same window, so an alert just before a
+ * window boundary and a restart just after it can alert twice within one cooldown.
  * A failed read rejects the pass. A failed enqueue is logged and counted in `failed`, and the
  * next pass retries it.
  */
