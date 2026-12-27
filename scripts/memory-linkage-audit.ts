@@ -9,7 +9,7 @@
  * after the instant are counted — the acceptance shape for new writes.
  */
 import { SQL } from "bun";
-import { LINKAGE_AUDIT_SQL, summarizeLinkage, type LinkageRow } from "../packages/mcp-server/src/memory-linkage-audit.ts";
+import { LINKAGE_AUDIT_SQL, scopeLinkageRows, summarizeLinkage, type RawLinkageRow } from "../packages/mcp-server/src/memory-linkage-audit.ts";
 
 const url = process.env.SUBSTRATE_PG_URL;
 if (!url) {
@@ -30,18 +30,11 @@ if (sinceAt >= 0) {
 
 const sql = new SQL(url);
 try {
-	const raw = (await sql.unsafe(LINKAGE_AUDIT_SQL)) as Array<Omit<LinkageRow, "created"> & { created: Date | string }>;
-	// A row whose `created` does not parse is named on stderr and kept (raw value) under any --since, so it stays visible.
-	const undated = new Set<string>();
-	const rows: LinkageRow[] = raw.map((row) => {
-		const at = new Date(row.created);
-		if (!Number.isNaN(at.getTime())) return { ...row, created: at.toISOString() };
-		process.stderr.write(`entry ${row.id}: created does not parse as a date\n`);
-		undated.add(row.id);
-		return { ...row, created: String(row.created) };
-	});
-	const scoped = since ? rows.filter((row) => undated.has(row.id) || row.created >= since) : rows;
-	const audit = summarizeLinkage(scoped);
+	const raw = (await sql.unsafe(LINKAGE_AUDIT_SQL)) as RawLinkageRow[];
+	// A row whose `created` is null or does not parse is named on stderr and kept under any --since, so it stays visible.
+	const { rows, undated } = scopeLinkageRows(raw, since);
+	for (const row of undated) process.stderr.write(`entry ${row.id}: created ${row.reason === "null" ? "is null" : "does not parse as a date"}\n`);
+	const audit = summarizeLinkage(rows);
 	process.stdout.write(`${JSON.stringify({ since: since ?? null, ...audit }, null, 2)}\n`);
 } finally {
 	await sql.close().catch(() => undefined);

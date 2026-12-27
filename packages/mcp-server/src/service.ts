@@ -7297,26 +7297,27 @@ export class Substrate {
 			// record, never the lesson body, every payload string redacted like the summary. A written
 			// (enforce) lesson trails the same way, with its entry id, since the lesson path bypasses
 			// writeMemoryWithLeg's own audit trail.
-			if (result.outcome === "shadow" || result.outcome === "written") {
-				const line = redact(
-					result.outcome === "shadow"
-						? `lesson shadow: would write ${result.would_write.subject} for lane ${surface}`
-						: `lesson written: ${result.entry_id} for lane ${surface}`,
-				);
-				if ((SURFACES as readonly string[]).includes(surface)) {
-					await this.emit({
-						surface: surface as Surface,
-						kind: "note",
-						summary: line,
-						graph_id: graphId,
-						payload: redactValue({
-							lesson: result.outcome,
-							...(result.outcome === "shadow"
-								? { subject: result.would_write.subject, supersedes: result.would_write.supersedes, admission: result.admission }
-								: { entry_id: result.entry_id, supersedes: result.supersedes, admission: result.admission }),
-						}),
-					}).catch(() => undefined);
-				}
+			// One narrowing on the outcome: only `shadow` carries `would_write`, only `written` carries `entry_id` (LessonResult).
+			const trail =
+				result.outcome === "shadow"
+					? {
+							line: `lesson shadow: would write ${result.would_write.subject} for lane ${surface}`,
+							detail: { lesson: result.outcome, subject: result.would_write.subject, supersedes: result.would_write.supersedes, admission: result.admission },
+						}
+					: result.outcome === "written"
+						? {
+								line: `lesson written: ${result.entry_id} for lane ${surface}`,
+								detail: { lesson: result.outcome, entry_id: result.entry_id, supersedes: result.supersedes, admission: result.admission },
+							}
+						: null;
+			if (trail !== null && (SURFACES as readonly string[]).includes(surface)) {
+				await this.emit({
+					surface: surface as Surface,
+					kind: "note",
+					summary: redact(trail.line),
+					graph_id: graphId,
+					payload: redactValue(trail.detail),
+				}).catch(() => undefined);
 			}
 		} catch {
 			process.stderr.write(`[substrate] lesson for lane ${surface}: failed\n`);

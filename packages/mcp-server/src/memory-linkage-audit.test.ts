@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { summarizeLinkage, type LinkageRow } from "./memory-linkage-audit.ts";
+import { scopeLinkageRows, summarizeLinkage, type LinkageRow, type RawLinkageRow } from "./memory-linkage-audit.ts";
 
 const row = (over: Partial<LinkageRow>): LinkageRow => ({
 	id: "e1",
@@ -26,5 +26,41 @@ describe("W5-F7 linkage audit classifier", () => {
 
 	test("an empty population audits clean", () => {
 		expect(summarizeLinkage([])).toEqual({ total: 0, linked: 0, unlinked: [] });
+	});
+});
+
+describe("W5-F7 linkage audit date scoping (--since)", () => {
+	const raw = (id: string, created: RawLinkageRow["created"]): RawLinkageRow => ({ ...row({ id }), created });
+	const since = "2026-12-27T00:00:00.000Z";
+
+	test("created is normalized to an ISO instant, and since compares instants, not spellings", () => {
+		const scoped = scopeLinkageRows(
+			[raw("before", "2026-12-26T23:59:59Z"), raw("at", "2026-12-27T00:00:00Z"), raw("offset", new Date("2026-12-27T01:00:00+01:00")), raw("after", "2026-12-27T00:00:01Z")],
+			since,
+		);
+		expect(scoped.rows.map((r) => [r.id, r.created])).toEqual([
+			["at", since],
+			["offset", since],
+			["after", "2026-12-27T00:00:01.000Z"],
+		]);
+		expect(scoped.undated).toEqual([]);
+	});
+
+	test("a null created is undated, named, and kept under since instead of reading as 1970", () => {
+		const scoped = scopeLinkageRows([raw("dated", "2026-12-28T00:00:00Z"), raw("nil", null), raw("junk", "not a date")], since);
+		expect(scoped.rows.map((r) => [r.id, r.created])).toEqual([
+			["dated", "2026-12-28T00:00:00.000Z"],
+			["nil", null],
+			["junk", "not a date"],
+		]);
+		expect(scoped.undated).toEqual([
+			{ id: "nil", reason: "null" },
+			{ id: "junk", reason: "unparseable" },
+		]);
+	});
+
+	test("without since every row is kept", () => {
+		const scoped = scopeLinkageRows([raw("old", "1999-01-01T00:00:00Z"), raw("nil", null)]);
+		expect(scoped.rows.map((r) => r.id)).toEqual(["old", "nil"]);
 	});
 });

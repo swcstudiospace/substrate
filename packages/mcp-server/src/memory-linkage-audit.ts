@@ -16,7 +16,8 @@ export interface LinkageRow {
 	scope: string;
 	kind: string;
 	writer: string;
-	created: string;
+	/** An ISO instant; the raw value (null when unset) for an undated row. */
+	created: string | null;
 	session_id: string | null;
 	graph_id: string | null;
 }
@@ -36,4 +37,34 @@ export const LINKAGE_AUDIT_SQL = `
 export function summarizeLinkage(rows: readonly LinkageRow[]): LinkageAudit {
 	const unlinked = rows.filter((row) => row.session_id === null || row.session_id.trim() === "");
 	return { total: rows.length, linked: rows.length - unlinked.length, unlinked };
+}
+
+/** A row as the store returns it: the driver may hand `created` back as a Date, a string, or null. */
+export type RawLinkageRow = Omit<LinkageRow, "created"> & { created: Date | string | null };
+
+export interface ScopedLinkage {
+	rows: LinkageRow[];
+	/** Rows whose `created` is null or does not parse: named, never read as an instant, and kept under any `since`. */
+	undated: Array<{ id: string; reason: "null" | "unparseable" }>;
+}
+
+/**
+ * Normalizes every `created` to an ISO instant, so `since` (an ISO instant from `toISOString`) compares instants rather than
+ * spellings, and keeps the rows created at or after `since`. A null `created` is undated like an unparseable one: `new Date(null)`
+ * would read it as 1970 and `since` would drop it unseen.
+ */
+export function scopeLinkageRows(raw: readonly RawLinkageRow[], since?: string): ScopedLinkage {
+	const undated: ScopedLinkage["undated"] = [];
+	const rows: LinkageRow[] = [];
+	for (const row of raw) {
+		const at = row.created === null ? null : new Date(row.created);
+		if (at !== null && !Number.isNaN(at.getTime())) {
+			const created = at.toISOString();
+			if (since === undefined || created >= since) rows.push({ ...row, created });
+			continue;
+		}
+		undated.push({ id: row.id, reason: at === null ? "null" : "unparseable" });
+		rows.push({ ...row, created: row.created === null ? null : String(row.created) });
+	}
+	return { rows, undated };
 }
