@@ -308,7 +308,8 @@ describe("the real MIGRATION_STEPS satisfy the contract", () => {
 		expect(step72?.sql).toContain("if exists (select 1 from causal_recall_items) then");
 		expect(step72?.sql).toContain("if exists (select 1 from retrieval_evals) then");
 		// The lock precedes each check and is held to commit, so no row can land between the check and the drop. That needs
-		// the do block and the drops in one transaction: migrate() wraps only steps whose `transactional` is not false.
+		// the do block and the drops in one transaction: migrate() wraps only steps whose `transactional` is not false, and
+		// index-store.migrate-harness.test.ts asserts migrate() sends step 72 as one unit inside one BEGIN..COMMIT.
 		expect(step72?.transactional).toBeUndefined();
 		expect(step72?.sql).toMatch(/lock table causal_recall_items in access exclusive mode;\s*if exists \(select 1 from causal_recall_items\) then/);
 		expect(step72?.sql).toMatch(/lock table retrieval_evals in access exclusive mode;\s*if exists \(select 1 from retrieval_evals\) then/);
