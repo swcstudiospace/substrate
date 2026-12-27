@@ -117,6 +117,20 @@ describe("createConsumerLagMonitor", () => {
 		broken = false;
 		expect(await monitor.check()).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 1, failed: 0 });
 	});
+
+	test("consumers whose names join to the same string alert independently", async () => {
+		const sent: Enqueued[] = [];
+		const monitor = createConsumerLagMonitor({
+			enabled: true,
+			readConsumers: async () => [snap({ stream: "A", consumer: "b:c", pending: 900 }), snap({ stream: "A:b", consumer: "c", pending: 800 })],
+			enqueue: async (message: Enqueued) => {
+				sent.push(message);
+				return true;
+			},
+		});
+		expect(await monitor.check()).toEqual({ state: "checked", consumers: 2, lagging: 2, alerted: 2, failed: 0 });
+		expect(new Set(sent.map((message) => message.dedupeKey)).size).toBe(2);
+	});
 });
 
 type FakeConsumer = { name: string; num_pending: number; num_ack_pending: number };
@@ -178,6 +192,17 @@ describe("jetStreamConsumerReader", () => {
 			},
 		});
 		await expect(read()).rejects.toThrow("CONNECTION_REFUSED");
+	});
+
+	test("a failed stream listing rejects the pass and still closes the connection", async () => {
+		const { listing, closed } = fakeListing({});
+		listing.streamNames = async function* () {
+			yield* [];
+			throw new Error("stream list timed out");
+		};
+		const read = jetStreamConsumerReader("nats://127.0.0.1:4222", { open: async () => listing });
+		await expect(read()).rejects.toThrow("stream list timed out");
+		expect(closed()).toBe(1);
 	});
 });
 

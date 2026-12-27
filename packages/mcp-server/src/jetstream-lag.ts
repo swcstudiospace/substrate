@@ -114,7 +114,8 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 			let alerted = 0;
 			let failed = 0;
 			for (const entry of lagging) {
-				const key = `${entry.stream}:${entry.consumer}`;
+				// JSON keeps the pair unambiguous: NATS names may contain ':', so a joined string could collide.
+				const key = JSON.stringify([entry.stream, entry.consumer]);
 				const last = lastAlertAt.get(key) ?? Number.NEGATIVE_INFINITY;
 				if (now - last < cooldownMs) continue;
 				if (deps.enqueue === null) continue;
@@ -122,7 +123,7 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 				let sent: boolean;
 				try {
 					sent = await deps.enqueue({
-						dedupeKey: `consumer-lag:${entry.stream}:${entry.consumer}:${window}`,
+						dedupeKey: `consumer-lag:${key}:${window}`,
 						subject: "fabric.alert.consumer-lag",
 						payload: {
 							stream: entry.stream,
@@ -136,7 +137,7 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 					});
 				} catch (error) {
 					failed += 1;
-					log(`[consumer-lag] alert for ${key} not enqueued: ${messageOf(error)}`);
+					log(`[consumer-lag] alert for ${entry.stream}:${entry.consumer} not enqueued: ${messageOf(error)}`);
 					continue;
 				}
 				if (!sent) continue;
@@ -222,7 +223,9 @@ async function openJetStreamListing(servers: string): Promise<ConsumerListing> {
 /**
  * The production reader: one short-lived connection per pass. Lists every stream's consumers through
  * the JetStream manager, and closes. A stream whose consumers cannot be listed is logged and skipped,
- * so one bad stream does not hide the others. A null URL (NATS off) reads as an empty census.
+ * so one bad stream does not hide the others. A failure listing the streams themselves leaves no
+ * census to report, so it rejects the pass (the connection still closes). A null URL (NATS off)
+ * reads as an empty census.
  */
 export function jetStreamConsumerReader(
 	servers: string | null,
