@@ -236,6 +236,8 @@ describe("deploy-release.sh", () => {
 	test("a release is readable by other users whatever umask the caller has", () => {
 		const h = harness();
 		stage(h.env, "v1", SHA1, true);
+		// The harness only names the root: every level checked below is one the script creates.
+		expect(existsSync(h.root)).toBe(false);
 
 		expect(spawnSync("bash", ["-c", 'umask 077 && exec "$0" "$@"', script, "v1"], { env: h.env, encoding: "utf8" }).status).toBe(0);
 
