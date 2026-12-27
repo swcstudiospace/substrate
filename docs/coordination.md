@@ -160,6 +160,15 @@ token can never authenticate, and is reported at boot rather than left to look
 configured. A value listed under two surfaces, or a variable naming no surface,
 refuses boot with exit 78 rather than silently re-attributing a token.
 
+**The live operator list, attributed (FR-23 census, 2026-12-27).** Each entry of
+`SUBSTRATE_OPERATOR_TOKENS` was matched by SHA-256 fingerprint against every element of every
+`SUBSTRATE_TOKEN_*` value — elements, not whole values: a surface variable holds a comma-separated
+rotation pair, and a whole-value comparison is what made three of the five entries look
+unattributable in the W2 forensic census. All five attribute to a named surface: the first element
+of the `claude-code` pair (fp `a496113eca`), `corpus` (fp `da2c2ff9ee`), both elements of the
+`muse` pair (fp `784c11e6f8`, fp `5d9abca0a6`), and `duet` (fp `41544adfef`). No entry was retired.
+A future census that finds an entry matching no surface element retires it in the same change.
+
 **No swarm surface is an operator.** A `swarm-*` token listed in
 `SUBSTRATE_OPERATOR_TOKENS` is still refused `force` (fail closed), and boot
 warns, naming the surface (never the token). The swarm runs agents unattended
