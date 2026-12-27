@@ -95,4 +95,38 @@ describe("createAndaWriteJournal", () => {
 		journal.record(event({ actor: "kept" }));
 		expect(rows.map((row) => row.writer)).toEqual(["kept"]);
 	});
+	test("skips non-mutating executeKip calls and journals mutating ones", () => {
+		const rows: AndaWriteJournalRow[] = [];
+		const journal = createAndaWriteJournal({ sink: { insertAndaWriteJournal: async (row) => void rows.push(row) } });
+		journal.record(event({ method: "executeKip", verb: "FIND" }));
+		journal.record(event({ method: "executeKip", verb: "DESCRIBE" }));
+		journal.record(event({ method: "executeKip", verb: "UPSERT" }));
+		expect(rows.map((row) => row.kind)).toEqual(["write"]);
+	});
+	test("drops events past the in-flight bound, reports once per saturation, and resumes once inserts drain", async () => {
+		const errors: unknown[] = [];
+		const pending: Array<() => void> = [];
+		let inserts = 0;
+		const journal = createAndaWriteJournal({
+			sink: {
+				insertAndaWriteJournal: () => {
+					inserts += 1;
+					const { promise, resolve } = Promise.withResolvers<void>();
+					pending.push(resolve);
+					return promise;
+				},
+			},
+			maxInFlight: 2,
+			onError: (cause) => void errors.push(cause),
+		});
+		for (let i = 0; i < 5; i += 1) journal.record(event({}));
+		expect(inserts).toBe(2);
+		expect(errors).toHaveLength(1);
+		for (const resolve of pending.splice(0)) resolve();
+		// One macrotask turn lets each insert's catch/finally chain settle, as the tests above do.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		journal.record(event({}));
+		expect(inserts).toBe(3);
+		expect(errors).toHaveLength(1);
+	});
 });

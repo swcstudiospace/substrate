@@ -75,7 +75,8 @@ export interface AndaClientConfig {
 	exactRead?: boolean;
 	/**
 	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
-	 * forget, maintain, executeKip) to this hook after it settles. The hook is observational only: it is
+	 * forget, maintain, executeKip) to this hook after it settles, including one that threw (reported with
+	 * the thrown cause's closed reason before the throw propagates). The hook is observational only: it is
 	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
 	 * never change a write's outcome. Absent, nothing is reported.
 	 */
@@ -94,7 +95,7 @@ export interface AndaWriteEvent {
 	verb: string | null;
 	/** True only for a `forget` dry run, which mutates nothing. */
 	dryRun: boolean;
-	/** `ok`, or the nexus's closed refusal reason. */
+	/** `ok`, or the nexus's closed refusal reason (a thrown attempt carries its cause's closed reason). */
 	outcome: string;
 	/** The nexus receipt id an observe issued; null otherwise. */
 	receiptId: string | null;
@@ -880,76 +881,47 @@ export function createAndaClient(
 		}
 	}
 
-	const journaledObserve = async (input: ObserveInput): Promise<NexusResult<ObserveReceipt>> => {
-		const answer = await observe(input);
-		reportWrite({
-			method: "observe",
-			space: input.space,
-			actor: input.actor,
-			idempotencyKey: input.idempotencyKey,
-			verb: null,
-			dryRun: false,
-			outcome: answer.ok ? "ok" : answer.reason,
-			receiptId: answer.ok ? answer.value.receiptId : null,
-		});
+	/**
+	 * Run one write and report it once it settles: a resolved answer reports `ok` or its refusal reason;
+	 * a rejection reports the thrown cause's closed reason, then rethrows unchanged.
+	 */
+	async function journaled<T>(
+		run: () => Promise<NexusResult<T>>,
+		facts: Omit<AndaWriteEvent, "outcome" | "receiptId">,
+		receiptOf: (value: T) => string | null = () => null,
+	): Promise<NexusResult<T>> {
+		let answer: NexusResult<T>;
+		try {
+			answer = await run();
+		} catch (cause) {
+			reportWrite({ ...facts, outcome: classify(cause), receiptId: null });
+			throw cause;
+		}
+		reportWrite({ ...facts, outcome: answer.ok ? "ok" : answer.reason, receiptId: answer.ok ? receiptOf(answer.value) : null });
 		return answer;
-	};
-	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> => {
-		const answer = await revise(input);
-		reportWrite({
-			method: "revise",
-			space: input.space,
-			actor: null,
-			idempotencyKey: input.idempotencyKey,
-			verb: null,
-			dryRun: false,
-			outcome: answer.ok ? "ok" : answer.reason,
-			receiptId: null,
-		});
-		return answer;
-	};
-	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> => {
-		const answer = await forget(input);
-		reportWrite({
-			method: "forget",
-			space: input.space,
-			actor: null,
-			idempotencyKey: null,
-			verb: null,
-			dryRun: input.dryRun,
-			outcome: answer.ok ? "ok" : answer.reason,
-			receiptId: null,
-		});
-		return answer;
-	};
-	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> => {
-		const answer = await maintain(space, scope);
-		reportWrite({
-			method: "maintain",
-			space,
-			actor: null,
-			idempotencyKey: null,
-			verb: null,
-			dryRun: false,
-			outcome: answer.ok ? "ok" : answer.reason,
-			receiptId: null,
-		});
-		return answer;
-	};
-	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
-		const answer = await executeKip(space, command, timeoutMs);
-		reportWrite({
+	}
+
+	const journaledObserve = async (input: ObserveInput): Promise<NexusResult<ObserveReceipt>> =>
+		journaled(
+			() => observe(input),
+			{ method: "observe", space: input.space, actor: input.actor, idempotencyKey: input.idempotencyKey, verb: null, dryRun: false },
+			(value) => value.receiptId,
+		);
+	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> =>
+		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null, dryRun: false });
+	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> =>
+		journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null, dryRun: input.dryRun });
+	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> =>
+		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null, dryRun: false });
+	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> =>
+		journaled(() => executeKip(space, command, timeoutMs), {
 			method: "executeKip",
 			space,
 			actor: null,
 			idempotencyKey: null,
 			verb: command.trim().split(/\s+/, 1)[0]?.toUpperCase() ?? "",
 			dryRun: false,
-			outcome: answer.ok ? "ok" : answer.reason,
-			receiptId: null,
 		});
-		return answer;
-	};
 
 	return {
 		configured: config !== null,
