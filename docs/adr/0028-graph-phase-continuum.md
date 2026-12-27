@@ -1,6 +1,6 @@
 # ADR 0028: the Graph Phase Continuum folds stored loop transitions through the estate phase machine
 
-- **Status:** Accepted (`SUBSTRATE_GPC` shadow live in production 2026-12-25; **enforce live 2026-12-27** under owner ruling FR-42, Forensic W4 — the kernel governs production)
+- **Status:** Accepted (`SUBSTRATE_GPC` `shadow` and `enforce` modes; owner ruling FR-42, Forensic W4, authorises `enforce`. Deployment state is not recorded or verified here)
 - **Date:** 2026-12-23
 - **Affects:** `packages/continuum-kernel` (vendored), `packages/mcp-server/src/gpc/**`, the `emit` and batch paths, the `graph_continuum` tool, fitness rule R4
 - **Narrows:** ADR 0025. XState may also live in the vendored kernel's `src/`, `test/` and `package.json` under `packages/continuum-kernel`. `packages/mcp-server` still imports no `xstate`: it drives the kernel through `createPhaseNode`.
@@ -53,9 +53,11 @@ the Databend ledger is down.
   under `enforce`, refuses further transitions.
 - Nodes are recorded after their transition is stored. A restart between the two leaves a node `lagging` until the
   graph's next transition or the next `graph_continuum` read.
-- One known context divergence from Cosmo's Elixir/Rust twin of the kernel is open at the enforce cutover: on
+- One known context divergence from Cosmo's Elixir/Rust twin of the kernel is open: on
   `GATE_REJECT` this kernel keeps the gate question (as SPEC 1.0.0 says), while the twin's `machine.ex` clears it.
-  Legality agrees on every (state, event) pair against a hand transcription of the twin's `phase.rs`; the twin itself
-  is not run in this repository. Substrate enforces with this kernel alone, so the divergence does not change what
+  Legality is checked only against a hand transcription of the twin's `phase.rs`, not against a run of the twin: this
+  kernel matches the transcription on every (state, event) pair, nothing checks the transcription mechanically, and the
+  twin itself is not run in this repository. Substrate enforces with this kernel alone, so the divergence does not change what
   enforce accepts or refuses, but anything comparing gate context across the two implementations will see it until
-  the Cosmo lane corrects the twin. `twin-equivalence.test.ts` pins this kernel's side.
+  the Cosmo lane corrects the twin. Gate-context parity is documented, not enforced: `twin-equivalence.test.ts` pins only
+  this kernel's side and cannot catch a change in the twin.
