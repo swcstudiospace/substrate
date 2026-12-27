@@ -475,6 +475,9 @@ export async function listBanks(
 export interface HindsightBankStats {
 	pending_operations: number | null;
 	failed_operations: number | null;
+	/** FR-27: memory units awaiting consolidation, and units marked permanently failed by it. */
+	pending_consolidation: number | null;
+	failed_consolidation: number | null;
 	last_write_at: string | null;
 }
 
@@ -504,9 +507,92 @@ export async function bankStats(
 		value: {
 			pending_operations: "pending_operations" in body ? numberOrNull(body.pending_operations) : null,
 			failed_operations: "failed_operations" in body ? numberOrNull(body.failed_operations) : null,
+			pending_consolidation: "pending_consolidation" in body ? numberOrNull(body.pending_consolidation) : null,
+			failed_consolidation: "failed_consolidation" in body ? numberOrNull(body.failed_consolidation) : null,
 			last_write_at: "last_memory_write_at" in body ? textOrNull(body.last_memory_write_at, 64) : null,
 		},
 	};
+}
+
+/**
+ * FR-27: POST {bank}/consolidation/recover — resets the units consolidation marked permanently
+ * failed so the next consolidation run picks them up. Answers the count it reset.
+ */
+export async function recoverConsolidation(
+	config: HindsightConfig,
+	bank: string,
+	fetchImpl: FetchLike = fetch,
+	timeoutMs = 8000,
+): Promise<HindsightResult<{ retried_count: number | null }>> {
+	const path = `${bankPath(bank)}/consolidation/recover`;
+	const sent = await send(config, "POST", path, {}, { fetchImpl, timeoutMs });
+	if (!sent.ok) return sent;
+	if (sent.value.status !== 200) {
+		return fail(statusKind(sent.value.status), errorMessage(`POST ${path}`, sent.value.status, sent.value.body), sent.value.status);
+	}
+	const body = sent.value.body;
+	return {
+		ok: true,
+		value: { retried_count: body !== null && typeof body === "object" && "retried_count" in body ? numberOrNull(body.retried_count) : null },
+	};
+}
+
+/** FR-27: POST {bank}/consolidate — triggers one consolidation run for the bank. */
+export async function triggerConsolidation(
+	config: HindsightConfig,
+	bank: string,
+	fetchImpl: FetchLike = fetch,
+	timeoutMs = 8000,
+): Promise<HindsightResult<{ status: number }>> {
+	const path = `${bankPath(bank)}/consolidate`;
+	const sent = await send(config, "POST", path, {}, { fetchImpl, timeoutMs });
+	if (!sent.ok) return sent;
+	if (sent.value.status !== 200 && sent.value.status !== 202) {
+		return fail(statusKind(sent.value.status), errorMessage(`POST ${path}`, sent.value.status, sent.value.body), sent.value.status);
+	}
+	return { ok: true, value: { status: sent.value.status } };
+}
+
+/** FR-27: the ids of a bank's failed async operations, newest first, capped at `limit`. */
+export async function listFailedOperationIds(
+	config: HindsightConfig,
+	bank: string,
+	fetchImpl: FetchLike = fetch,
+	options: { timeoutMs?: number; limit?: number } = {},
+): Promise<HindsightResult<string[]>> {
+	const limit = options.limit ?? 20;
+	const path = `${bankPath(bank)}/operations?status=failed&limit=${limit}`;
+	const got = await get(config, path, { authed: true, fetchImpl, timeoutMs: options.timeoutMs ?? 4000 });
+	if (!got.ok) return got;
+	if (got.value.status !== 200) {
+		return fail(statusKind(got.value.status), errorMessage(`GET ${path}`, got.value.status, got.value.body), got.value.status);
+	}
+	const body = got.value.body;
+	if (body === null || typeof body !== "object" || !("operations" in body) || !Array.isArray(body.operations)) {
+		return fail("invalid-response", `hindsight GET ${path}: unexpected response shape`, got.value.status);
+	}
+	const ids: string[] = [];
+	for (const op of body.operations) {
+		if (op !== null && typeof op === "object" && "id" in op && typeof op.id === "string") ids.push(op.id);
+	}
+	return { ok: true, value: ids };
+}
+
+/** FR-27: POST {bank}/operations/{id}/retry — re-queues one failed async operation. */
+export async function retryOperation(
+	config: HindsightConfig,
+	bank: string,
+	operationId: string,
+	fetchImpl: FetchLike = fetch,
+	timeoutMs = 8000,
+): Promise<HindsightResult<{ status: number }>> {
+	const path = `${bankPath(bank)}/operations/${encodeURIComponent(operationId)}/retry`;
+	const sent = await send(config, "POST", path, {}, { fetchImpl, timeoutMs });
+	if (!sent.ok) return sent;
+	if (sent.value.status !== 200 && sent.value.status !== 202) {
+		return fail(statusKind(sent.value.status), errorMessage(`POST ${path}`, sent.value.status, sent.value.body), sent.value.status);
+	}
+	return { ok: true, value: { status: sent.value.status } };
 }
 
 /** `GET {bank}/config`, read-only: the retain extraction mode the bank resolves to (null when the reply names none). */

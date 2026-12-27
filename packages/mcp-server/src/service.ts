@@ -335,6 +335,7 @@ import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSigne
 // phase-115m:begin
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
 import { ConsumerLagSweep, createConsumerLagMonitor, jetStreamConsumerReader, type ConsumerSnapshot } from "./jetstream-lag.ts";
+import { ConsolidationWatchSweep, createConsolidationWatch, type BankConsolidationState } from "./consolidation-watch.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
 import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
@@ -357,7 +358,7 @@ import {
 	type SessionRollbackDeps,
 } from "./session-rollback.ts";
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
-import { bankForSurface, hindsightBankPrefixFromEnv, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
+import { bankForSurface, bankStats, hindsightBankPrefixFromEnv, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, listFailedOperationIds, probeHealth, recallBank, recoverConsolidation, retryOperation, triggerConsolidation, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { LIGHTRAG_SNIPPET_CAP, lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
@@ -10195,6 +10196,7 @@ export class Substrate {
 	private divergenceSweep: DivergenceSweep | null = null;
 	private divergenceTimescale: TimescaleLedger | null = null;
 	private consumerLagSweep: ConsumerLagSweep | null = null;
+	private consolidationWatchSweep: ConsolidationWatchSweep | null = null;
 
 	/** v1.17 MF19: compares one anchored hour's Greptime, Timescale and devnet heads. Off unless SUBSTRATE_LEDGER_DIVERGENCE is on: then nothing is read or built. */
 	async checkLedgerDivergence(periodStartMs: number): Promise<DivergenceOutcome> {
@@ -10299,6 +10301,86 @@ export class Substrate {
 	async stopConsumerLagSweep(): Promise<void> {
 		const sweep = this.consumerLagSweep;
 		this.consumerLagSweep = null;
+		await sweep?.stop();
+	}
+
+	/**
+	 * FR-27: the Hindsight consolidation watch. Off unless SUBSTRATE_CONSOLIDATION_WATCH is on: then nothing is read or
+	 * built. `outbox` defaults to the service's outbox; an explicit null means unwired, and terminal failures are then
+	 * counted but not alerted. Throws when a sweep is already running: stop it first, so a second call's options are
+	 * never silently dropped.
+	 */
+	startConsolidationWatch(
+		options: {
+			timers?: TimerApi | undefined;
+			nowMs?: (() => number) | undefined;
+			outbox?: FabricOutbox | null | undefined;
+		} = {},
+	): boolean {
+		if (!this.config.fabricDataplane.consolidationWatch) return false;
+		if (this.consolidationWatchSweep !== null) throw new Error("consolidation watch already started: stop it before starting another");
+		const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
+		const monitor = createConsolidationWatch({
+			enabled: true,
+			readBanks: async () => {
+				const hindsight = hindsightFromEnv();
+				if (hindsight === null) return [];
+				const states: BankConsolidationState[] = [];
+				for (const bank of hindsightBanksFromEnv() ?? []) {
+					const stats = await bankStats(hindsight, bank, this.hindsightFetch);
+					if (!stats.ok) throw new Error(`consolidation watch: bank stats for ${bank} could not be read`);
+					const failedOperations = stats.value.failed_operations ?? 0;
+					let failedOperationIds: string[] = [];
+					if (failedOperations > 0) {
+						const ids = await listFailedOperationIds(hindsight, bank, this.hindsightFetch);
+						if (!ids.ok) throw new Error(`consolidation watch: failed operations for ${bank} could not be read`);
+						failedOperationIds = ids.value;
+					}
+					states.push({
+						bank,
+						failedUnits: stats.value.failed_consolidation ?? 0,
+						failedOperations,
+						failedOperationIds,
+						pendingUnits: stats.value.pending_consolidation ?? 0,
+					});
+				}
+				return states;
+			},
+			recover: async (bank) => {
+				const hindsight = hindsightFromEnv();
+				if (hindsight === null) throw new Error("consolidation watch: hindsight is not configured");
+				const result = await recoverConsolidation(hindsight, bank, this.hindsightFetch);
+				if (!result.ok) throw new Error(`consolidation watch: recover for ${bank} failed`);
+			},
+			consolidate: async (bank) => {
+				const hindsight = hindsightFromEnv();
+				if (hindsight === null) throw new Error("consolidation watch: hindsight is not configured");
+				const result = await triggerConsolidation(hindsight, bank, this.hindsightFetch);
+				if (!result.ok) throw new Error(`consolidation watch: consolidate for ${bank} failed`);
+			},
+			retryOperation: async (bank, operationId) => {
+				const hindsight = hindsightFromEnv();
+				if (hindsight === null) throw new Error("consolidation watch: hindsight is not configured");
+				const result = await retryOperation(hindsight, bank, operationId, this.hindsightFetch);
+				if (!result.ok) throw new Error(`consolidation watch: retry of operation ${operationId} for ${bank} failed`);
+			},
+			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
+			nowMs: options.nowMs,
+		});
+		this.consolidationWatchSweep = new ConsolidationWatchSweep({ check: () => monitor.check(), timers: options.timers });
+		return this.consolidationWatchSweep.start();
+	}
+
+	/** One consolidation watch pass, as the registered interval runs it. Never rejects; a no-op when no sweep was started. */
+	async runConsolidationWatch(): Promise<void> {
+		if (this.consolidationWatchSweep === null) return;
+		await this.consolidationWatchSweep.tick();
+	}
+
+	/** Stops the consolidation watch and resolves once a pass in flight has finished. */
+	async stopConsolidationWatch(): Promise<void> {
+		const sweep = this.consolidationWatchSweep;
+		this.consolidationWatchSweep = null;
 		await sweep?.stop();
 	}
 

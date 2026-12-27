@@ -210,6 +210,11 @@ if (substrate.startConsumerLagSweep()) {
 	process.stdout.write("[substrate] consumer lag alert: on\n");
 }
 
+// FR-27: the Hindsight consolidation watch. A no-op unless SUBSTRATE_CONSOLIDATION_WATCH is on.
+if (substrate.startConsolidationWatch()) {
+	process.stdout.write("[substrate] consolidation watch: on\n");
+}
+
 // Phase 78 (cross-layer): scheduler for reconcile wired via cross-layer-reconcile-run.ts + infra/vps
 // staged unit+timer (op gate: cp + enable --now). memory.forget pair complete. Repair via CLI noted
 // with op gate. (In-process like this one for frequent; daily external as designed.)
