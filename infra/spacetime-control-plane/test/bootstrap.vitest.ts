@@ -9,11 +9,6 @@ import { BinaryReader, ConnectionId, ProductType } from 'spacetimedb';
 import { createModuleTestHarness, TestAuth } from 'spacetimedb/server/test-utils';
 import spacetimedb, { bootstrapOwner, registerSession, revokeOperator } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
-import { claimBootstrapOwner } from '../src/bootstrap.js';
-
-// The test host has no environment, and spacetimedb/server/test-utils (2.19.0) exposes no public hook to install
-// one. Rather than stand in for the SDK's internals, the claim takes the BOOTSTRAP_OWNER value as an argument;
-// bootstrap_owner passes it `ctx.env.BOOTSTRAP_OWNER`, which the compiler checks against the declared schema.
 
 const harness = createModuleTestHarness(spacetimedb, moduleExports);
 const first = TestAuth.fromJwtPayload(JSON.stringify({ iss: 'https://issuer.test', sub: 'publisher' }), new ConnectionId(7n));
@@ -23,27 +18,32 @@ const asCaller = <T,>(auth: TestAuth, body: (ctx: Ctx) => T): T =>
   harness.withReducerTx(auth, body);
 const session = { session_id: 's1', principal: 'claude-seat', surface: 'kanbanos' };
 
-const bootstrapAs = (auth: TestAuth, named?: string) => asCaller(auth, (ctx) => claimBootstrapOwner(ctx, named));
+// The host decodes a call's arguments from the reducer's registered params before invoking it, and
+// `spacetime call <db> bootstrap_owner` sends an empty payload. Building the argument object the same way means a
+// reducer whose registered params differ fails here instead of being handed a hand-made object.
+const bootstrapDef = spacetimedb.moduleDef.reducers.find((reducer) => reducer.sourceName === 'bootstrapOwner');
+assert.ok(bootstrapDef);
+const noArgs = ProductType.makeDeserializer(bootstrapDef.params, spacetimedb.moduleDef.typespace)(
+  new BinaryReader(new Uint8Array()),
+);
 
-test('BOOTSTRAP_OWNER is declared as an optional string, and without a host environment bootstrap_owner admits nobody', () => {
+// The test host has no environment and spacetimedb/server/test-utils (2.19.0) exposes no hook to install one, so the
+// real bootstrap_owner reducer runs on the harness context with only `ctx.env` replaced by what the publisher
+// installed. An unset optional value reads as undefined, as the SDK's named access returns it.
+const bootstrapAs = (auth: TestAuth, named?: string) =>
+  asCaller(auth, (ctx) =>
+    bootstrapOwner(Object.create(ctx, { env: { value: { BOOTSTRAP_OWNER: named } } }) as Ctx, noArgs));
+
+test('BOOTSTRAP_OWNER is declared as an optional string, and while it is unset bootstrap_owner admits nobody', () => {
   assert.deepEqual(spacetimedb.moduleDef.environment, [{ name: 'BOOTSTRAP_OWNER', ty: { tag: 'String' }, optional: true }]);
-  // The host decodes a call's arguments from the reducer's registered params before invoking it, and
-  // `spacetime call <db> bootstrap_owner` sends an empty payload. Building the argument object the same way means a
-  // reducer whose registered params differ fails here instead of being handed a hand-made object.
-  const { reducers, typespace } = spacetimedb.moduleDef;
-  const def = reducers.find((reducer) => reducer.sourceName === 'bootstrapOwner');
-  assert.ok(def);
-  const args = ProductType.makeDeserializer(def.params, typespace)(new BinaryReader(new Uint8Array()));
-  // The reducer reaches the host environment (env_get), which this test host does not provide, so nobody is admitted.
-  assert.throws(() => asCaller(first, (ctx) => bootstrapOwner(ctx, args)), /env_get/);
+  assert.throws(() => bootstrapAs(first), /not the bootstrap owner/);
+  assert.throws(() => bootstrapAs(first, ''), /not the bootstrap owner/);
   assert.throws(() => asCaller(first, (ctx) => registerSession(ctx, session)), /not an operator/);
 });
 
 test('with an empty operator table only the publish-named identity can bootstrap, exactly once, and the owner stays', () => {
   const owner = asCaller(first, (ctx) => ctx.sender);
   assert.throws(() => asCaller(first, (ctx) => registerSession(ctx, session)), /not an operator/);
-  // Nothing installed at publish: nobody, not even the publisher, can claim the empty table.
-  assert.throws(() => bootstrapAs(first), /not the bootstrap owner/);
   // Installed the way a publisher might paste it: padded, 0x-prefixed, upper case.
   const named = ` 0x${owner.toHexString().toUpperCase()}\n`;
   // Another connected identity racing the publisher is refused while the table is still empty.
