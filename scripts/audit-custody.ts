@@ -57,6 +57,13 @@ export function listSegments(auditPath: string): SegmentInfo[] {
 }
 
 /** The last complete record's (seq, hash) of a chain file, read from its tail. */
+/** A JSON text parsed as a record: its fields stay unknown and every caller narrows them before use. A non-object parses to an empty record, so a caller's field checks refuse it exactly as they refuse a missing field. */
+function parseRecord(text: string): Record<string, unknown> {
+	const value: unknown = JSON.parse(text);
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+	return value as Record<string, unknown>;
+}
+
 export function readTip(path: string): ChainTip {
 	const size = statSync(path).size;
 	const window = Math.min(size, 1 << 20);
@@ -67,7 +74,7 @@ export function readTip(path: string): ChainTip {
 		const lines = buffer.toString("utf8").split("\n").filter((line) => line.trim().length > 0);
 		const last = lines.at(-1);
 		if (!last) throw new Error(`${path}: no record lines`);
-		const record = JSON.parse(last) as { seq?: unknown; hash?: unknown };
+		const record = parseRecord(last);
 		if (typeof record.seq !== "number" || typeof record.hash !== "string") throw new Error(`${path}: last record has no seq/hash`);
 		return { seq: record.seq, hash: record.hash };
 	} finally {
@@ -84,7 +91,7 @@ function readOpening(path: string): { seq: number; prev: string | null } | null 
 		const buffer = Buffer.alloc(window);
 		readSync(fd, buffer, 0, window, 0);
 		const first = buffer.toString("utf8").split("\n").find((line) => line.trim().length > 0);
-		const record = JSON.parse(first ?? "") as { seq?: unknown; prev?: unknown };
+		const record = parseRecord(first ?? "");
 		if (typeof record.seq !== "number" || (record.prev !== null && typeof record.prev !== "string")) return null;
 		return { seq: record.seq, prev: record.prev };
 	} catch {
@@ -97,7 +104,7 @@ function readOpening(path: string): { seq: number; prev: string | null } | null 
 
 /** The checkpoint's (seq, hash): the writer's own committed head. */
 export function readCheckpoint(auditPath: string): ChainTip {
-	const raw = JSON.parse(readFileSync(`${auditPath}.checkpoint`, "utf8")) as { seq?: unknown; hash?: unknown };
+	const raw = parseRecord(readFileSync(`${auditPath}.checkpoint`, "utf8"));
 	if (typeof raw.seq !== "number" || typeof raw.hash !== "string") throw new Error("checkpoint has no seq/hash");
 	return { seq: raw.seq, hash: raw.hash };
 }
@@ -128,6 +135,7 @@ export function databendAnchorStore(env: Record<string, string | undefined>): An
 			method: "POST",
 			headers: { "content-type": "application/json", authorization: auth },
 			body: JSON.stringify({ sql }),
+			signal: AbortSignal.timeout(30_000),
 		});
 		const body = (await response.json()) as { data?: unknown[][]; error?: { message?: string } | null };
 		if (body.error) throw new Error(`databend: ${body.error.message ?? "query failed"}`);
@@ -234,7 +242,7 @@ export function readRecordAt(auditPath: string, seq: number): ChainTip | null {
 				const text = line.toString("utf8");
 				if (!text.trim()) continue;
 				try {
-					const record = JSON.parse(text) as { seq?: unknown; hash?: unknown };
+					const record = parseRecord(text);
 					if (record.seq === seq && typeof record.hash === "string") return { seq, hash: record.hash };
 					if (typeof record.seq === "number" && record.seq < seq) return null;
 				} catch {

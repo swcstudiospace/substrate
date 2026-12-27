@@ -73,6 +73,91 @@ export interface AndaClientConfig {
 	timeoutMs: number;
 	/** `SUBSTRATE_ANDA_EXACT_READ`: absent or false, `exactRead` answers `not-configured` and sends nothing. */
 	exactRead?: boolean;
+	/**
+	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
+	 * forget (not a dry run), maintain, and every executeKip that is not a known read ({@link kipReadOnly})) to this hook after it settles, including one that threw (reported with
+	 * the thrown cause's closed reason before the throw propagates). The hook is observational only: it is
+	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
+	 * never change a write's outcome. Absent, nothing is reported.
+	 */
+	onWrite?: (event: AndaWriteEvent) => void;
+}
+
+/** One settled Nexus write attempt, as the client reports it to the FR-31b attribution hook. */
+export interface AndaWriteEvent {
+	method: "observe" | "revise" | "forget" | "maintain" | "executeKip";
+	space: string;
+	/** The observe input's actor; null for the methods whose inputs carry none. */
+	actor: string | null;
+	/** The idempotency key the write carried; null where the method has none. */
+	idempotencyKey: string | null;
+	/** The KIP verb ({@link kipVerb}) for `executeKip`, null when the command's verb cannot be read; null for the other methods. */
+	verb: string | null;
+	/** For `executeKip`, whether the command names a {@link KIP_WRITE_VERBS} verb as a bare word ({@link kipNamesWriteVerb}), whatever its leading verb; false for the other methods. */
+	namesWriteVerb: boolean;
+	/** `ok`, or the nexus's closed refusal reason (a thrown attempt carries its cause's closed reason). */
+	outcome: string;
+	/** The nexus receipt id an observe issued; null otherwise. */
+	receiptId: string | null;
+}
+
+/** KIP verbs that mutate a space: an `executeKip` event with one of these is a write; any other reported verb is unclassified. */
+export const KIP_WRITE_VERBS: ReadonlySet<string> = new Set(["UPSERT", "UPDATE", "DELETE", "DROP", "CREATE", "INSERT"]);
+
+/** KIP verbs that never mutate a space (KQL's FIND and the META verbs): a command led by one is a read unless it also names a {@link KIP_WRITE_VERBS} verb ({@link kipReadOnly}). */
+export const KIP_READ_VERBS: ReadonlySet<string> = new Set(["FIND", "DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"]);
+
+/**
+ * One lexical token of a raw KIP command, in order: a string literal, a comment, an identifier led by a
+ * `?`/`$` sigil or a `.` (a variable or an attribute path), a bare word, or any other single character.
+ * An unterminated string or block comment matches none of the first alternatives, so its opener is
+ * consumed alone and the rest of the command is still read as code.
+ */
+const KIP_TOKEN = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\/|[?$.]?\w+|[\s\S]/g;
+
+/**
+ * Whether one raw command names a {@link KIP_WRITE_VERBS} verb as a bare word anywhere in it, so a
+ * read-led command carrying a write statement still counts as a write. Words inside string literals
+ * and comments, and variables or attribute names that merely spell a verb (`?drop`, `.delete`), are
+ * not verbs and do not count.
+ */
+export function kipNamesWriteVerb(command: string): boolean {
+	for (const [token] of command.matchAll(KIP_TOKEN)) if (KIP_WRITE_VERBS.has(token.toUpperCase())) return true;
+	return false;
+}
+
+/**
+ * Whether one raw command is a known read: its leading {@link kipVerb} is a {@link KIP_READ_VERBS} verb
+ * and no {@link KIP_WRITE_VERBS} verb appears as a bare word anywhere in it ({@link kipNamesWriteVerb}),
+ * so a later mutating statement carried in the same command string is never classified as a read.
+ */
+export function kipReadOnly(command: string, verb: string | null): boolean {
+	return verb !== null && KIP_READ_VERBS.has(verb) && !kipNamesWriteVerb(command);
+}
+
+/**
+ * The leading verb of one raw KIP command, uppercased: the first alphabetic run after any leading
+ * whitespace, `//` line comments and `/* … *\/` block comments, so `UPSERT{ … }` or `DELETE(…)`
+ * without a space still classifies. Null when no verb can be read (an unterminated comment, or a
+ * prefix this reader does not know) — callers treat that as possibly mutating, never as a read.
+ */
+export function kipVerb(command: string): string | null {
+	let at = 0;
+	for (;;) {
+		while (at < command.length && /\s/.test(command.charAt(at))) at += 1;
+		if (command.startsWith("//", at)) {
+			const end = command.indexOf("\n", at);
+			if (end === -1) return null;
+			at = end + 1;
+		} else if (command.startsWith("/*", at)) {
+			const end = command.indexOf("*/", at + 2);
+			if (end === -1) return null;
+			at = end + 2;
+		} else break;
+	}
+	const word = /[A-Za-z]+/y;
+	word.lastIndex = at;
+	return word.exec(command)?.[0].toUpperCase() ?? null;
 }
 
 /** What the client has seen, for status surfaces. Names and numbers only. `operations` counts terminal
@@ -202,9 +287,7 @@ function firstFailure(results: KipOperationResult[]): NexusReason | null {
 function languageFor(command: string): KipLanguage {
 	const verb = (/^\s*([A-Za-z]+)/.exec(command)?.[1] ?? "").toUpperCase();
 	if (verb === "FIND") return "KQL";
-	if (["DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"].includes(verb)) {
-		return "META";
-	}
+	if (verb !== "" && KIP_READ_VERBS.has(verb)) return "META";
 	return "KML";
 }
 
@@ -517,7 +600,8 @@ export function createAndaClient(
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
 			if (!nonEmpty(command)) return { ok: false, reason: "input-refused" };
-			const sent = await executeOps(space, [{ language: languageFor(command), command }], {
+			const language = languageFor(command);
+			const sent = await executeOps(space, [{ language, command }], {
 				...(timeoutMs === undefined ? {} : { timeoutMs }),
 			});
 			if (!sent.ok) return sent;
@@ -845,17 +929,71 @@ export function createAndaClient(
 		}
 	}
 
+	/** FR-31b: report one settled write attempt to the attribution hook, when one is configured. */
+	function reportWrite(event: AndaWriteEvent): void {
+		if (config === null || config.onWrite === undefined) return;
+		try {
+			config.onWrite(event);
+		} catch {
+			// Observational only: a journaling failure never reaches the write's caller.
+		}
+	}
+
+	/**
+	 * Run one write and report it once it settles: a resolved answer reports `ok` or its refusal reason;
+	 * a rejection reports the thrown cause's closed reason, then rethrows unchanged.
+	 */
+	async function journaled<T>(
+		run: () => Promise<NexusResult<T>>,
+		facts: Omit<AndaWriteEvent, "outcome" | "receiptId">,
+		receiptOf: (value: T) => string | null = () => null,
+	): Promise<NexusResult<T>> {
+		let answer: NexusResult<T>;
+		try {
+			answer = await run();
+		} catch (cause) {
+			reportWrite({ ...facts, outcome: classify(cause), receiptId: null });
+			throw cause;
+		}
+		reportWrite({ ...facts, outcome: answer.ok ? "ok" : answer.reason, receiptId: answer.ok ? receiptOf(answer.value) : null });
+		return answer;
+	}
+
+	const journaledObserve = async (input: ObserveInput): Promise<NexusResult<ObserveReceipt>> =>
+		journaled(
+			() => observe(input),
+			{ method: "observe", space: input.space, actor: input.actor, idempotencyKey: input.idempotencyKey, verb: null, namesWriteVerb: false },
+			(value) => value.receiptId,
+		);
+	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> =>
+		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null, namesWriteVerb: false });
+	// Only a mutating call is journaled: a forget dry run and a known read (kipReadOnly: a FIND, DESCRIBE, …
+	// command naming no write verb anywhere) skip the event entirely, so non-mutating traffic builds nothing
+	// for the hook to discard. Every other executeKip — including one whose verb cannot be read at all, or a
+	// read-led command that also carries a write statement — is journaled, so a write the verb reader
+	// misclassifies still leaves a row (kind `write` when the command names a write verb anywhere, else `unclassified`).
+	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> =>
+		input.dryRun ? forget(input) : journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null, namesWriteVerb: false });
+	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> =>
+		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null, namesWriteVerb: false });
+	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
+		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
+		const verb = kipVerb(command);
+		if (kipReadOnly(command, verb)) return executeKip(space, command, timeoutMs);
+		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb, namesWriteVerb: kipNamesWriteVerb(command) });
+	};
+
 	return {
 		configured: config !== null,
 		health,
-		executeKip,
-		observe,
+		executeKip: journaledExecuteKip,
+		observe: journaledObserve,
 		recall,
-		revise,
-		forget,
+		revise: journaledRevise,
+		forget: journaledForget,
 		probe,
 		attention,
-		maintain,
+		maintain: journaledMaintain,
 		exportDigest,
 		exactRead,
 		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts } }),

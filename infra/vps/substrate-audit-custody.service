@@ -12,7 +12,7 @@ Wants=network-online.target
 # script (docs/mcp-audit.md), never the timer's.
 Type=oneshot
 TimeoutStartSec=15min
-WorkingDirectory=/data/opt/agent-substrate/current
+WorkingDirectory=/opt/agent-substrate/current
 ExecStart=/data/administrator/.local/share/reflex/bun/bin/bun scripts/audit-custody.ts anchor
 EnvironmentFile=/etc/substrate/substrate.env
 SyslogIdentifier=substrate-audit-custody

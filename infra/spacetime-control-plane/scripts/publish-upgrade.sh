@@ -54,24 +54,73 @@ seam_rows() {
 }
 
 # Canonicalise before comparing: the host returns schema elements in no stable order, so a raw
-# diff of two describe outputs can differ on identical modules. Only unordered collections (tables, reducers,
-# named types, indexes, ...) are sorted. Every other array keeps its order: product-type elements and sum-type
-# variants define the BSATN layout, and typespace.types is indexed by type ref.
+# diff of two describe outputs can differ on identical modules. Only unordered collections are sorted, matched by
+# exact key: the sections Types, Tables, Reducers, Procedures, Views, Schedules, LifeCycleReducers and
+# RowLevelSecurity, the table fields indexes, constraints and sequences, and the lists held by Typespace and
+# ExplicitNames. Every other array keeps its order: product-type elements and sum-type variants define the BSATN
+# layout. Typespace.types is indexed by type ref, so every integer type ref (a "Ref" type, a type definition's
+# "ty", a table's "product_type_ref") is first replaced by the scoped name the Types section gives that ref, or by
+# the referenced type itself when no name does; each typespace entry is tagged the same way, and only then sorted.
+# A ref under any other key stays an index and fails the comparison rather than passing it. A scoped name given to
+# two refs, a ref outside the typespace, an unnamed recursive type or a missing Typespace section exits non-zero.
 canon() {
   spacetime describe --json "$1" --server "$server" | python3 -c '
 import json, sys
-UNORDERED = {"tables", "reducers", "procedures", "views", "types", "indexes", "constraints", "sequences",
-             "misc_exports", "row_level_security", "environment"}
+doc = json.load(sys.stdin)
+sections = doc.get("sections") if isinstance(doc, dict) else None
+typespace = next((s["Typespace"] for s in sections or () if isinstance(s, dict) and "Typespace" in s), None)
+if not isinstance(typespace, dict) or not isinstance(typespace.get("types"), list):
+    sys.exit("describe output has no Typespace section")
+types = typespace["types"]
+def scoped(sn):
+    if isinstance(sn, dict):
+        return [list(sn.get("scope") or []), sn.get("source_name")]
+    return [[], sn]
+names, owner = {}, {}
+for s in sections:
+    for d in s.get("Types") or () if isinstance(s, dict) else ():
+        ref, full = d.get("ty"), scoped(d.get("source_name"))
+        if not isinstance(ref, int) or not 0 <= ref < len(types):
+            sys.exit(f"type {full} names no typespace entry")
+        if owner.setdefault(json.dumps(full), ref) != ref:
+            sys.exit(f"type name {full} names two typespace entries")
+        names.setdefault(ref, []).append(full)
+REF_KEYS = {"Ref", "ty", "product_type_ref"}
+anon = {}
+def ref_name(i):
+    if not 0 <= i < len(types):
+        sys.exit(f"type ref {i} is outside the typespace")
+    if i in names:
+        return {"ty_name": sorted(names[i], key=json.dumps)}
+    if i not in anon:
+        anon[i] = None
+        anon[i] = {"ty_anon": remap(types[i])}
+    elif anon[i] is None:
+        sys.exit(f"type ref {i} is recursive and has no name")
+    return anon[i]
+def remap(node):
+    if isinstance(node, dict):
+        return {k: ref_name(v) if k in REF_KEYS and type(v) is int else remap(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [remap(x) for x in node]
+    return node
+out = remap(doc)
+for s in out["sections"]:
+    if isinstance(s, dict) and "Typespace" in s:
+        s["Typespace"]["types"] = [{"ref": ref_name(i), "type": remap(t)} for i, t in enumerate(types)]
+UNORDERED = {"Types", "Tables", "Reducers", "Procedures", "Views", "Schedules", "LifeCycleReducers",
+             "RowLevelSecurity", "indexes", "constraints", "sequences"}
+UNORDERED_IN = {"Typespace", "ExplicitNames"}
 def canon(v, path=()):
     if isinstance(v, dict):
         return {k: canon(x, path + (k,)) for k, x in v.items()}
     if isinstance(v, list):
         items = [canon(x, path + ("[]",)) for x in v]
-        if path and path[-1] in UNORDERED and path[-2:] != ("typespace", "types"):
+        if path and (path[-1] in UNORDERED or (len(path) > 1 and path[-2] in UNORDERED_IN)):
             items.sort(key=lambda x: json.dumps(x, sort_keys=True))
         return items
     return v
-print(json.dumps(canon(json.load(sys.stdin)), sort_keys=True))
+print(json.dumps(canon(out), sort_keys=True))
 '
 }
 # The value of a single-row COUNT query: the data line under the table's dashed separator. Reading it there rather

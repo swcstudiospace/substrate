@@ -274,6 +274,7 @@ export const REGISTRY_EXEMPT: readonly { name: string; reason: string }[] = [
 	{ name: "XDG_RUNTIME_DIR", reason: "platform variable naming the per-user runtime directory" },
 	{ name: "XDG_STATE_HOME", reason: "platform variable naming the per-user state directory; the doc watch only reads it to build its default mirror and spool directories" },
 	{ name: "NOTIFY_SOCKET", reason: "set by systemd for a Type=notify unit; read by the watchdog, never configured" },
+	{ name: "INVOCATION_ID", reason: "set by systemd for every service invocation; the OpenWiki ingest reads it only to record whether a run was the service or a manual invocation in its publication log, never configured" },
 	{ name: "WATCHDOG_USEC", reason: "set by systemd from WatchdogSec; never configured" },
 	{ name: "WATCHDOG_PID", reason: "set by systemd; never configured" },
 	{ name: "SERVICE_RESULT", reason: "set by systemd on OnFailure units; read by substrate-alert, never configured" },
@@ -1316,6 +1317,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-117c:begin
 	{ name: "SUBSTRATE_LESSONS", kind: "mode", plane: "index", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: nothing is read or written; shadow distills and scores each lesson and records what would be written, writing nothing; enforce writes each lesson through the governed gate, superseding a standing lesson under the same subject instead of duplicating it (MF30)", readBy: "mcp-server/lessons.ts, mcp-server/config.ts", documented: false },
 	// phase-117c:end
+	{ name: "SUBSTRATE_ANDA_WRITE_JOURNAL", kind: "toggle", plane: "recall", default: "off", allowed: "on | off (1/0, true/false, yes/no; anything else is off)", unset: "off: no Nexus write is attributed; on: every settled Nexus write through the host Anda client is recorded to the Greptime anda_write_journal table (writer, surface, session, timestamp) for the FR-31b attribution census", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_ANDA_SLEEP", kind: "toggle", plane: "recall", default: "off", allowed: "on | off (1/0, true/false, yes/no; anything else is off)", unset: "off: no Anda sleep job is registered and no sleep settlement is requested; on: the host may register the F4 sleep job, which ticks every ten minutes, settles the due scope and records each decision to the Greptime anda_sleep_runs table", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_ANDA_BRIEF", kind: "toggle", plane: "brief", default: "off", allowed: "on | off (1/0, true/false, yes/no; anything else is off)", unset: "off: the brief is byte-identical to before and carries no Anda cognitive section; on: the brief composer renders the Anda cognitive section from the recall reader the host injects, within its token budget", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "RAILWAY_TOKEN", kind: "secret-ref", plane: "docs", default: "none", allowed: "Railway API token managing the project", unset: "Railway mutations stay stubbed; reads still report the plan", readBy: "mcp-server/config.ts", documented: true },
