@@ -81,8 +81,8 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 		telemetry_buckets: "step 51 is the downsampled telemetry bucket (F3), recomputed from the ledger; it is a derived aggregate, not archive data, and stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		ledger_forecast_snapshots: "step 51 is an advisory burn-rate forecast snapshot (F4), recomputed on demand and never gating admission; it is not archive data",
 		ordered_event_log: "step 52 is the ordered event hint log (F5); the ledger is the source of truth, so a lost hint only costs wake-up latency, and it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
-		causal_recall_items: "step 52 holds causal recall items (F6), each carrying its source and chain link; it is an operational log rebuilt by re-running recall, not archive data",
-		retrieval_evals: "step 52 holds retrieval evaluation rows (F7), recomputed by the eval harness; it is an operational log, not archive data",
+		causal_recall_items: "step 52 holds causal recall items (F6), each carrying its source and chain link; it is an operational log rebuilt by re-running recall, not archive data. Step 72 retires it (ADR 0031); the entry stays because step 52's immutable up and step 72's down still create it",
+		retrieval_evals: "step 52 holds retrieval evaluation rows (F7), recomputed by the eval harness; it is an operational log, not archive data. Step 72 retires it (ADR 0031); the entry stays because step 52's immutable up and step 72's down still create it",
 		contract_versions: "step 54 is the Loop Contract registry's version ledger (FSM Program SB-1, SPE-45202); versions are re-registered by the programs that own them (the seed is code) and every registration is mirrored as a note event in the ledger, so it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		contract_table_pins: "step 55 holds the per-project FSM table pins of the Loop Contract registry (SB-1); a pin is digest-verified against the artefact in the owning project's code and re-registered by re-running its registration, not restored from an archive, so it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		contract_guards: "step 56 holds the Loop Contract's shared guard catalogue (SB-1); the specs are declared in code (loop-guard-registry.ts) and re-put by the seed, so the table is a registry copy, not archive data, and stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
@@ -291,6 +291,17 @@ describe("the real MIGRATION_STEPS satisfy the contract", () => {
 		expect(step48[0]?.down).toBe("drop index if exists memory_forgotten_at_idx");
 		expect(step48[0]?.sql).toContain("create index concurrently if not exists memory_forgotten_at_idx on memory_entries (forgotten_at) where forgotten_at is not null");
 		expect(checkMigrationSteps(step48)).toEqual([]);
+	});
+
+	test("step 72 (retire F6/F7) drops both tables, and its down restores exactly step 52's DDL for them, so a rollback rebuilds the schema the archive hash was verified against", () => {
+		// Raw statements, whitespace collapsed: normalizedStatements blanks literals, which would hide a drifted check list.
+		const raw = (sql: string) => sql.split(";").map((statement) => statement.trim().replace(/\s+/g, " ")).filter((statement) => statement !== "");
+		const step52 = MIGRATION_STEPS.find((candidate) => candidate.version === 52);
+		const step72 = MIGRATION_STEPS.find((candidate) => candidate.version === 72);
+		expect(step72?.name).toBe("retire_f6_f7_tables");
+		expect(step72?.phase).toBe("contract");
+		expect(raw(step72?.sql ?? "")).toEqual(["drop table if exists causal_recall_items", "drop table if exists retrieval_evals"]);
+		expect(raw(step72?.down ?? "")).toEqual(raw(step52?.sql ?? "").filter((statement) => /\b(?:causal_recall_items|retrieval_evals)\b/.test(statement)));
 	});
 
 	test("the applied text of every step matches the committed digest fixture", () => {
