@@ -983,7 +983,7 @@ export async function auditToolCalls(
 			// and the alarm is how the operator learns it proceeded unaudited.
 			if (!appended.written) observability.onAuditUnwritten?.({ tool: call.tool, surface: context.surface });
 			observability.instruments.recordToolCall({ surface: context.surface, tool: label, decision: "allowed" });
-			recorded.push({ surface: context.surface, graph_id: context.graph_id });
+			recorded.push({ surface: context.surface, graph_id: context.graph_id, tool: call.tool });
 		} catch (cause) {
 			if (!(cause instanceof AuditUnavailableError)) throw cause;
 			const message = redact(cause.message);
@@ -1049,6 +1049,7 @@ export async function measureToolDispatch<T>(
 interface RecordedCall {
 	surface: string;
 	graph_id: string | null;
+	tool: string;
 }
 
 /**
@@ -1076,14 +1077,16 @@ async function batchNotDispatched(
 ): Promise<void> {
 	if (recorded.length === 0) return;
 
-	const byGraph = new Map<string | null, { surface: string; count: number }>();
+	const byGraph = new Map<string | null, { surface: string; count: number; tools: Set<string> }>();
 	for (const call of recorded) {
 		const group = byGraph.get(call.graph_id);
-		if (group) group.count++;
-		else byGraph.set(call.graph_id, { surface: call.surface, count: 1 });
+		if (group) {
+			group.count++;
+			group.tools.add(call.tool);
+		} else byGraph.set(call.graph_id, { surface: call.surface, count: 1, tools: new Set([call.tool]) });
 	}
 
-	for (const [graph_id, { surface, count }] of byGraph) {
+	for (const [graph_id, { surface, count, tools }] of byGraph) {
 		const written = await observability.audit
 			.append({
 				surface,
@@ -1099,7 +1102,9 @@ async function batchNotDispatched(
 			.then((appended) => appended.written)
 			.catch(() => false);
 		observability.instruments.recordAudit({ decision: "denied", written });
-		if (!written) observability.onAuditUnwritten?.({ tool: "batch", surface });
+		// The correction is itself a fail-open record (`mode: "fail-open"` above), so an unwritten one is
+		// alarmed like any other; the alarm names the calls it was correcting, not only the `batch` label.
+		if (!written) observability.onAuditUnwritten?.({ tool: `batch correction for ${[...tools].join(", ")}`, surface });
 	}
 }
 

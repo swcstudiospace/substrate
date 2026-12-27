@@ -69,5 +69,34 @@ describe("createAuditUnwrittenAlarm", () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		h.alarm.report({ tool: "memory_search", surface: "muse" });
 		expect(h.messages).toHaveLength(1);
+		h.advance(600_001);
+		h.alarm.report({ tool: "graph_get", surface: "muse" });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(h.messages).toHaveLength(2);
+		// The failed alert's own record and the one counted after it ride the next alarm.
+		expect((h.messages[1]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(2);
+	});
+
+	test("an enqueue that throws synchronously never throws out of report and keeps its count", async () => {
+		const messages: OutboxMessage[] = [];
+		let clock = 1_000_000;
+		let fail = true;
+		const alarm = createAuditUnwrittenAlarm({
+			enqueue: (message) => {
+				if (fail) throw new Error("transaction refused");
+				messages.push(message);
+				return Promise.resolve(true);
+			},
+			now: () => clock,
+			windowMs: 600_000,
+			stderr: () => undefined,
+		});
+		expect(() => alarm.report({ tool: "memory_search", surface: "muse" })).not.toThrow();
+		fail = false;
+		clock += 600_001;
+		alarm.report({ tool: "graph_get", surface: "muse" });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(messages).toHaveLength(1);
+		expect((messages[0]?.payload as { suppressed_since_last: number }).suppressed_since_last).toBe(1);
 	});
 });

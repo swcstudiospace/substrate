@@ -28,9 +28,10 @@ export interface AuditAlarm {
 
 /**
  * Build the alarm over an outbox enqueue (null when the fabric dataplane is off: the stderr line
- * still fires, so the failure is alarmed in the operator journal either way). An enqueue failure is
- * swallowed — the alarm must not become a second failure on the call path — and the window still
- * advances, so a dead outbox is retried at window rate, not call rate.
+ * still fires, so the failure is alarmed in the operator journal either way). An enqueue failure,
+ * synchronous or not, is swallowed — the alarm must not become a second failure on the call path —
+ * and the window still advances, so a dead outbox is retried at window rate, not call rate. The
+ * failed alert's count is kept: that record and the ones it carried ride the next window's alarm.
  */
 export function createAuditUnwrittenAlarm(deps: {
 	enqueue: ((message: OutboxMessage) => Promise<boolean>) | null;
@@ -60,7 +61,16 @@ export function createAuditUnwrittenAlarm(deps: {
 					subject: "fabric.alert.audit.unwritten",
 					payload: { tool: info.tool, surface: info.surface, suppressed_since_last: carried, window_ms: windowMs },
 				};
-				void deps.enqueue(message).catch(() => false);
+				// A failed enqueue (a rejection, or a throw before any promise exists) gives its count back:
+				// this record and the ones it carried ride the next alarm instead of being dropped.
+				const restore = () => {
+					suppressed += carried + 1;
+				};
+				try {
+					void deps.enqueue(message).catch(restore);
+				} catch {
+					restore();
+				}
 			}
 		},
 	};

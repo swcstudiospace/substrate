@@ -532,7 +532,7 @@ import { createDocFormation, type DocFormation, type DocFormationResult } from "
 import { settleLaneOutcome, type LaneClaim } from "./anda-playbook.ts";
 import type { DocReference, GraphEvent } from "./anda/graph-cognition.ts";
 import type { DocRefreshEvent } from "./planes/doc-refresh.ts";
-import type { FabricStore, Publish } from "./fabric-outbox.ts";
+import type { FabricStore, OutboxMessage, Publish } from "./fabric-outbox.ts";
 import type { LaneOutcome } from "./anda/session-cognition.ts";
 // phase-114b:end
 // phase-114c:begin
@@ -4728,6 +4728,16 @@ export class Substrate {
 
 	eventOutboxStats(): AnnounceStats & { enabled: boolean; wired: boolean } {
 		return { ...this.eventAnnounce, enabled: this.config.eventOutbox.enabled, wired: this.fabricOutbox !== null };
+	}
+
+	/**
+	 * FR-24b: an enqueue into this service's own fabric outbox, for the host's fail-open audit alarm, or null when the outbox
+	 * is not wired. Same gate and same connection pool as every other fabric announcement, so the alarm is on exactly when they are.
+	 */
+	fabricAlertEnqueue(): ((message: OutboxMessage) => Promise<boolean>) | null {
+		const outbox = this.fabricOutbox;
+		if (outbox === null) return null;
+		return (message) => outbox.transaction((tx) => outbox.enqueue(tx, message));
 	}
 
 	/**
