@@ -180,10 +180,14 @@ variable can hold a comma-separated rotation pair, and a whole-value comparison
 makes an attributed entry look unattributable. The census splits each variable
 with its own parser's delimiter as boot does (commas only for the operator
 list, commas and whitespace for surface values), so an operator entry with
-whitespace inside it is unattributed in the census exactly as it is at boot:
-fix its delimiter rather than retire it. An entry matching no surface
-element is retired in the same change, and that change's pull request records
-the census result: which surface each entry matched, or that it was retired,
+whitespace inside it is unattributed in the census exactly as it is at boot.
+That case has one exception to retirement: when every whitespace-separated part
+of such an entry matches a surface element, the intended tokens are clear, so
+replace the whitespace with commas rather than retire the entry. Every other
+entry matching no surface element, including a whitespace-containing entry
+with any part that matches none, is retired in the same change. That change's
+pull request records the census result: which surface each entry matched, had
+its delimiter fixed, or was retired,
 naming surfaces and never token values. This document does not hold census
 results.
 
