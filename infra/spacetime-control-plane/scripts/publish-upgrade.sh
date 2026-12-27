@@ -56,17 +56,16 @@ seam_rows() {
 # Canonicalise before comparing: the host returns schema elements in no stable order, so a raw
 # diff of two describe outputs can differ on identical modules. Only unordered collections (tables, reducers,
 # named types, indexes, ...) are sorted. Every other array keeps its order: product-type elements and sum-type
-# variants define the BSATN layout, and typespace.types is indexed by type ref.
+# variants define the BSATN layout. Typespace.types is indexed by type ref, so remap first replaces every
+# integer "ty" ref with the referenced type's source name (taken from the original, unsorted order); only after
+# that is typespace.types order-free and sorted like the other unordered collections.
 canon() {
   spacetime describe --json "$1" --server "$server" | python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
-secs = {}
-for s in doc["sections"]:
-    for k, v in s.items():
-        secs[k] = v
+typespace = next(s["Typespace"] for s in doc["sections"] if "Typespace" in s)
 names = []
-for t in secs["Typespace"]["types"]:
+for t in typespace["types"]:
     sn = t.get("source_name")
     names.append(sn.get("source_name") if isinstance(sn, dict) else sn)
 def remap(node):
@@ -86,16 +85,18 @@ def remap(node):
             items.sort(key=lambda x: list(x.values())[0]["canonical_name"])
         return items
     return node
-d = remap(doc)
-secs2 = {}
-for s in d["sections"]:
-    for k, v in s.items():
-        secs2[k] = v
-secs2["Typespace"]["types"] = sorted(secs2["Typespace"]["types"], key=lambda t: json.dumps(t.get("source_name"), sort_keys=True))
-for k in ("Types", "Tables", "Reducers", "Procedures"):
-    if isinstance(secs2.get(k), list):
-        secs2[k] = sorted(secs2[k], key=lambda x: json.dumps(x, sort_keys=True))
-print(json.dumps(d, sort_keys=True))
+UNORDERED = {"tables", "reducers", "procedures", "views", "types", "indexes", "constraints", "sequences",
+             "misc_exports", "row_level_security", "environment"}
+def canon(v, path=()):
+    if isinstance(v, dict):
+        return {k: canon(x, path + (k,)) for k, x in v.items()}
+    if isinstance(v, list):
+        items = [canon(x, path + ("[]",)) for x in v]
+        if path and path[-1].lower() in UNORDERED:
+            items.sort(key=lambda x: json.dumps(x, sort_keys=True))
+        return items
+    return v
+print(json.dumps(canon(remap(doc)), sort_keys=True))
 '
 }
 # The value of a single-row COUNT query: the data line under the table's dashed separator. Reading it there rather
