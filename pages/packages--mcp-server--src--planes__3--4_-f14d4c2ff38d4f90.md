@@ -43,6 +43,7 @@ This part of `packages/mcp-server/src/planes` implements the LightRAG bulk and s
 - `packages/mcp-server/src/anchor.ts`
 - `packages/mcp-server/src/anda-docs-producer.ts`
 - `packages/mcp-server/src/anda-docs.ts`
+- `packages/mcp-server/src/anda-write-journal.ts`
 - `packages/mcp-server/src/canary-golden-ports.ts`
 - `packages/mcp-server/src/canary-golden.ts`
 - `packages/mcp-server/src/cdc-relay.ts`
@@ -56,7 +57,6 @@ This part of `packages/mcp-server/src/planes` implements the LightRAG bulk and s
 - `packages/mcp-server/src/corpus/ingest.ts`
 - `packages/mcp-server/src/corpus/recall-suites.ts`
 - `packages/mcp-server/src/corpus/reconcile.ts`
-- `packages/mcp-server/src/corpus/service.ts`
 
 ## Files
 

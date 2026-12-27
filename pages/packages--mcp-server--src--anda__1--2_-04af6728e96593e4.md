@@ -41,6 +41,7 @@ This part of the codebase implements the Anda Cognitive Nexus integration: domai
 - `packages/mcp-server/src/anda-docs.ts`
 - `packages/mcp-server/src/anda-playbook.ts`
 - `packages/mcp-server/src/anda-sleep.ts`
+- `packages/mcp-server/src/anda-write-journal.ts`
 - `packages/mcp-server/src/brief.ts`
 - `packages/mcp-server/src/canary-golden-ports.ts`
 - `packages/mcp-server/src/canary-golden-set.ts`
@@ -56,7 +57,6 @@ This part of the codebase implements the Anda Cognitive Nexus integration: domai
 - `packages/mcp-server/src/lessons.ts`
 - `packages/mcp-server/src/memory-contradiction.ts`
 - `packages/mcp-server/src/memory-search.ts`
-- `packages/mcp-server/src/memory-space-registry.ts`
 
 ## Files
 
