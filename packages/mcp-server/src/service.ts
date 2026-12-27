@@ -399,6 +399,7 @@ import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.t
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 // phase-114a:begin
 import { ANDA_SLEEP_READ_DEADLINE_MS, INTERVAL_JOB_SCHEDULER, readAndaSleepInput, registerAndaSleepJob, type JobRegistration, type JobScheduler } from "./anda-sleep.ts";
+import { createAndaWriteJournal } from "./anda-write-journal.ts";
 import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
 import { formationQueueJournalPath } from "./anda/wiring.ts";
 // phase-114a:end
@@ -2822,8 +2823,25 @@ export class Substrate {
 		// wiring gates each feature's reach itself, so a feature promoted alone still has its client.
 		const andaConfig =
 			config.anda !== null && (config.anda.mode !== "off" || config.anda.recallMode !== "off" || config.anda.ledgerMode !== "off") ? config.anda : null;
+		// FR-31b: the write-attribution journal, built only when its flag is on. The sink resolves the
+		// Greptime client lazily (it is constructed after the Anda client), and a journal failure is
+		// reported on stderr, never reaching a write's caller.
+		const andaWriteJournal = config.andaWriteJournal
+			? createAndaWriteJournal({
+					sink: () => this.greptime,
+					onError: (cause) => process.stderr.write(`[substrate] anda write journal: ${redact(String(cause))}\n`),
+				})
+			: null;
 		this.andaClient = createAndaClient(
-			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs, exactRead: config.andaCognition.exactRead },
+			andaConfig === null
+				? null
+				: {
+						url: andaConfig.url,
+						...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}),
+						timeoutMs: andaConfig.timeoutMs,
+						exactRead: config.andaCognition.exactRead,
+						...(andaWriteJournal !== null ? { onWrite: (event) => andaWriteJournal.record(event) } : {}),
+					},
 			{ fetch: this.andaFetch },
 		);
 		// SUBSTRATE_ANDA_LEDGER_SUBMIT (MF18): the devnet decision submitter, built only when its mode is not off, so off

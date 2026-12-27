@@ -1,0 +1,91 @@
+import { describe, expect, test } from "bun:test";
+import { ANDA_JOURNAL_HOST_WRITER, andaWriteJournalRow, createAndaWriteJournal, eventKind, surfaceOfSpace } from "./anda-write-journal.ts";
+import type { AndaWriteJournalRow } from "./greptime.ts";
+import type { AndaWriteEvent } from "./planes/anda.ts";
+
+function event(partial: Partial<AndaWriteEvent>): AndaWriteEvent {
+	return {
+		method: "observe",
+		space: "sub-claude-code",
+		actor: null,
+		idempotencyKey: null,
+		verb: null,
+		dryRun: false,
+		outcome: "ok",
+		receiptId: null,
+		...partial,
+	};
+}
+
+describe("surfaceOfSpace", () => {
+	test("names the surface a space carries", () => {
+		expect(surfaceOfSpace("sub-claude-code")).toBe("claude-code");
+		expect(surfaceOfSpace("sub-shared")).toBe("shared");
+		expect(surfaceOfSpace("elsewhere")).toBe("elsewhere");
+	});
+});
+
+describe("eventKind", () => {
+	test("classifies the typed write methods as writes", () => {
+		expect(eventKind(event({ method: "observe" }))).toBe("write");
+		expect(eventKind(event({ method: "revise" }))).toBe("write");
+		expect(eventKind(event({ method: "maintain" }))).toBe("write");
+	});
+	test("classifies a forget dry run as a read and a real forget as a write", () => {
+		expect(eventKind(event({ method: "forget", dryRun: true }))).toBe("read");
+		expect(eventKind(event({ method: "forget", dryRun: false }))).toBe("write");
+	});
+	test("classifies executeKip by its verb", () => {
+		expect(eventKind(event({ method: "executeKip", verb: "UPSERT" }))).toBe("write");
+		expect(eventKind(event({ method: "executeKip", verb: "UPDATE" }))).toBe("write");
+		expect(eventKind(event({ method: "executeKip", verb: "FIND" }))).toBe("read");
+		expect(eventKind(event({ method: "executeKip", verb: "DESCRIBE" }))).toBe("read");
+	});
+});
+
+describe("andaWriteJournalRow", () => {
+	test("attributes an observe to its actor and carries the receipt", () => {
+		const row = andaWriteJournalRow(event({ actor: "claude-code", receiptId: "rcpt-1" }), "2026-12-27T00:00:00.000Z");
+		expect(row.writer).toBe("claude-code");
+		expect(row.surface).toBe("claude-code");
+		expect(row.receipt).toBe("rcpt-1");
+		expect(row.at).toBe("2026-12-27T00:00:00.000Z");
+	});
+	test("names the host as writer when the write carries no actor, and invents no session", () => {
+		const row = andaWriteJournalRow(event({ method: "revise", actor: null }), "2026-12-27T00:00:00.000Z");
+		expect(row.writer).toBe(ANDA_JOURNAL_HOST_WRITER);
+		expect(row.session).toBe("");
+	});
+});
+
+describe("createAndaWriteJournal", () => {
+	test("records rows through the sink", async () => {
+		const rows: AndaWriteJournalRow[] = [];
+		const journal = createAndaWriteJournal({
+			sink: { insertAndaWriteJournal: async (row) => void rows.push(row) },
+			now: () => Date.parse("2026-12-27T00:00:00.000Z"),
+		});
+		journal.record(event({ actor: "muse" }));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.writer).toBe("muse");
+	});
+	test("swallows a sink failure and reports it", async () => {
+		const errors: unknown[] = [];
+		const journal = createAndaWriteJournal({
+			sink: {
+				insertAndaWriteJournal: async () => {
+					throw new Error("greptime down");
+				},
+			},
+			onError: (cause) => void errors.push(cause),
+		});
+		expect(() => journal.record(event({}))).not.toThrow();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(errors).toHaveLength(1);
+	});
+	test("drops events while the sink is unavailable", async () => {
+		const journal = createAndaWriteJournal({ sink: () => null });
+		expect(() => journal.record(event({}))).not.toThrow();
+	});
+});

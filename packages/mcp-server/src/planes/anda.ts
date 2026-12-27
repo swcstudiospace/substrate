@@ -73,6 +73,31 @@ export interface AndaClientConfig {
 	timeoutMs: number;
 	/** `SUBSTRATE_ANDA_EXACT_READ`: absent or false, `exactRead` answers `not-configured` and sends nothing. */
 	exactRead?: boolean;
+	/**
+	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
+	 * forget, maintain, executeKip) to this hook after it settles. The hook is observational only: it is
+	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
+	 * never change a write's outcome. Absent, nothing is reported.
+	 */
+	onWrite?: (event: AndaWriteEvent) => void;
+}
+
+/** One settled Nexus write attempt, as the client reports it to the FR-31b attribution hook. */
+export interface AndaWriteEvent {
+	method: "observe" | "revise" | "forget" | "maintain" | "executeKip";
+	space: string;
+	/** The observe input's actor; null for the methods whose inputs carry none. */
+	actor: string | null;
+	/** The idempotency key the write carried; null where the method has none. */
+	idempotencyKey: string | null;
+	/** The KIP verb (first token, uppercased) for `executeKip`; null otherwise. */
+	verb: string | null;
+	/** True only for a `forget` dry run, which mutates nothing. */
+	dryRun: boolean;
+	/** `ok`, or the nexus's closed refusal reason. */
+	outcome: string;
+	/** The nexus receipt id an observe issued; null otherwise. */
+	receiptId: string | null;
 }
 
 /** What the client has seen, for status surfaces. Names and numbers only. `operations` counts terminal
@@ -845,17 +870,98 @@ export function createAndaClient(
 		}
 	}
 
+	/** FR-31b: report one settled write attempt to the attribution hook, when one is configured. */
+	function reportWrite(event: AndaWriteEvent): void {
+		if (config === null || config.onWrite === undefined) return;
+		try {
+			config.onWrite(event);
+		} catch {
+			// Observational only: a journaling failure never reaches the write's caller.
+		}
+	}
+
+	const journaledObserve = async (input: ObserveInput): Promise<NexusResult<ObserveReceipt>> => {
+		const answer = await observe(input);
+		reportWrite({
+			method: "observe",
+			space: input.space,
+			actor: input.actor,
+			idempotencyKey: input.idempotencyKey,
+			verb: null,
+			dryRun: false,
+			outcome: answer.ok ? "ok" : answer.reason,
+			receiptId: answer.ok ? answer.value.receiptId : null,
+		});
+		return answer;
+	};
+	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> => {
+		const answer = await revise(input);
+		reportWrite({
+			method: "revise",
+			space: input.space,
+			actor: null,
+			idempotencyKey: input.idempotencyKey,
+			verb: null,
+			dryRun: false,
+			outcome: answer.ok ? "ok" : answer.reason,
+			receiptId: null,
+		});
+		return answer;
+	};
+	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> => {
+		const answer = await forget(input);
+		reportWrite({
+			method: "forget",
+			space: input.space,
+			actor: null,
+			idempotencyKey: null,
+			verb: null,
+			dryRun: input.dryRun,
+			outcome: answer.ok ? "ok" : answer.reason,
+			receiptId: null,
+		});
+		return answer;
+	};
+	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> => {
+		const answer = await maintain(space, scope);
+		reportWrite({
+			method: "maintain",
+			space,
+			actor: null,
+			idempotencyKey: null,
+			verb: null,
+			dryRun: false,
+			outcome: answer.ok ? "ok" : answer.reason,
+			receiptId: null,
+		});
+		return answer;
+	};
+	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
+		const answer = await executeKip(space, command, timeoutMs);
+		reportWrite({
+			method: "executeKip",
+			space,
+			actor: null,
+			idempotencyKey: null,
+			verb: command.trim().split(/\s+/, 1)[0]?.toUpperCase() ?? "",
+			dryRun: false,
+			outcome: answer.ok ? "ok" : answer.reason,
+			receiptId: null,
+		});
+		return answer;
+	};
+
 	return {
 		configured: config !== null,
 		health,
-		executeKip,
-		observe,
+		executeKip: journaledExecuteKip,
+		observe: journaledObserve,
 		recall,
-		revise,
-		forget,
+		revise: journaledRevise,
+		forget: journaledForget,
 		probe,
 		attention,
-		maintain,
+		maintain: journaledMaintain,
 		exportDigest,
 		exactRead,
 		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts } }),
