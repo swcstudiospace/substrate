@@ -946,11 +946,15 @@ describe("W5-F8/F11 pruneSkipReason (mirror completeness guard)", () => {
 		expect(await pruneSkipReason(500, 500, never)).toBe("skipped:read-at-limit");
 		expect(await pruneSkipReason(0, 0, never)).toBe("skipped:read-at-limit");
 	});
-	test("a non-empty complete read prunes without a recheck", async () => {
-		expect(await pruneSkipReason(3, 500, never)).toBeNull();
-		expect(await pruneSkipReason(3, null, never)).toBeNull();
+	test("a non-empty read prunes only when it matches the unfiltered source count", async () => {
+		expect(await pruneSkipReason(3, 500, async () => 3)).toBeNull();
+		expect(await pruneSkipReason(3, null, async () => 3)).toBeNull();
 	});
-	test("an empty read prunes only when a fresh read confirms the source is empty", async () => {
+	test("a read smaller than the unfiltered source count (filtered or truncated) never prunes", async () => {
+		expect(await pruneSkipReason(3, null, async () => 5)).toBe("skipped:read-count-mismatch");
+		expect(await pruneSkipReason(3, 500, async () => 5)).toBe("skipped:read-count-mismatch");
+	});
+	test("an empty read prunes only when a fresh count confirms the source is empty", async () => {
 		expect(await pruneSkipReason(0, null, async () => 1)).toBe("skipped:empty-read-unconfirmed");
 		expect(await pruneSkipReason(0, 500, async () => 1)).toBe("skipped:empty-read-unconfirmed");
 		expect(await pruneSkipReason(0, null, async () => 0)).toBeNull();
@@ -961,8 +965,8 @@ describe("W5-F8/F11 pruneSkipReason (mirror completeness guard)", () => {
 });
 
 describe("W5-F8 deleteStaleRows (warehouse mirror delete)", () => {
-	/** A fake Databend query API holding one key column: answers paged SELECTs, records every statement. */
-	function fakeDatabend(keys: readonly string[], failDelete: (index: number) => boolean = () => false) {
+	/** A fake Databend query API holding one sorted key column: answers keyset-paged SELECTs, records every statement. */
+	function fakeDatabend(keys: readonly string[], failDelete: (index: number) => boolean = () => false, failSelect = false) {
 		const statements: string[] = [];
 		let deletes = 0;
 		const fake = (async (_url: unknown, init?: RequestInit) => {
@@ -973,9 +977,12 @@ describe("W5-F8 deleteStaleRows (warehouse mirror delete)", () => {
 				if (failDelete(deletes++)) return new Response("boom", { status: 500 });
 				return Response.json({ state: "Succeeded", schema: [], data: [] });
 			}
-			const [, limit = "0", offset = "0"] = /LIMIT (\d+) OFFSET (\d+)$/.exec(sql) ?? [];
+			if (failSelect) return new Response("boom", { status: 500 });
+			const [, limit = "0"] = /LIMIT (\d+)$/.exec(sql) ?? [];
 			const [, column = ""] = /^SELECT DISTINCT (\w+) /.exec(sql) ?? [];
-			return Response.json({ state: "Succeeded", schema: [{ name: column }], data: keys.slice(Number(offset), Number(offset) + Number(limit)).map((key) => [key]) });
+			const after = / > '([^']*)' /.exec(sql)?.[1];
+			const page = keys.filter((key) => after === undefined || key > after).slice(0, Number(limit));
+			return Response.json({ state: "Succeeded", schema: [{ name: column }], data: page.map((key) => [key]) });
 		}) as unknown as typeof fetch;
 		return { statements, fake };
 	}
@@ -1012,8 +1019,8 @@ describe("W5-F8 deleteStaleRows (warehouse mirror delete)", () => {
 		const deleted = await withFetch(fake, (dir) => deleteStaleRows(stateFor(dir), "wh_graph_edges", "edge_id", current));
 		expect(deleted).toBe(2);
 		expect(statements).toEqual([
-			`SELECT DISTINCT edge_id FROM wh.wh_graph_edges ORDER BY edge_id LIMIT ${DEDUPE_LIMIT} OFFSET 0`,
-			`SELECT DISTINCT edge_id FROM wh.wh_graph_edges ORDER BY edge_id LIMIT ${DEDUPE_LIMIT} OFFSET ${DEDUPE_LIMIT}`,
+			`SELECT DISTINCT edge_id FROM wh.wh_graph_edges ORDER BY edge_id LIMIT ${DEDUPE_LIMIT}`,
+			`SELECT DISTINCT edge_id FROM wh.wh_graph_edges WHERE edge_id > '${keys[DEDUPE_LIMIT - 1]}' ORDER BY edge_id LIMIT ${DEDUPE_LIMIT}`,
 			`DELETE FROM wh.wh_graph_edges WHERE edge_id IN ('k0000005', '${keys[DEDUPE_LIMIT]}')`,
 		]);
 	});
@@ -1045,6 +1052,17 @@ describe("W5-F8 deleteStaleRows (warehouse mirror delete)", () => {
 			expect(readFileSync(state.dlqPath, "utf8")).toContain("mirror delete failed");
 		});
 		expect(statements.filter((sql) => sql.startsWith("DELETE "))).toHaveLength(2);
+	});
+
+	test("a failed key read is counted and DLQ'd, deletes nothing, and does not throw", async () => {
+		const { statements, fake } = fakeDatabend(["a", "b"], () => false, true);
+		await withFetch(fake, async (dir) => {
+			const state = stateFor(dir);
+			expect(await deleteStaleRows(state, "wh_memory", "entry_id", new Set())).toBe(0);
+			expect(state.totals.failed).toBe(1);
+			expect(readFileSync(state.dlqPath, "utf8")).toContain("mirror key read failed");
+		});
+		expect(statements.filter((sql) => sql.startsWith("DELETE "))).toEqual([]);
 	});
 
 	test("a dry run or a run without Databend config sends nothing and deletes nothing", async () => {

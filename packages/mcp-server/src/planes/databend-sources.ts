@@ -159,6 +159,16 @@ export async function readGraphStepsSource(pgUrl: string, limit: number, offset 
 	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state FROM graph_steps ORDER BY graph_id, node_id, step LIMIT ${limit} OFFSET ${offset}`);
 }
 
+/**
+ * The unfiltered row count of one mirrored source table, the completeness
+ * check a warehouse mirror prune runs against its source read. The table is
+ * one of a fixed set, never caller text.
+ */
+export async function countSourceRows(pgUrl: string, table: "memory_entries" | "graph_edges" | "graph_steps"): Promise<number> {
+	const [row] = await pgSelect(pgUrl, `SELECT count(*) AS n FROM ${table}`);
+	return Number(row?.n);
+}
+
 /** One ledger statement over HTTP, rows back as objects keyed by column name. Errors are redacted and truncated. */
 async function ledgerQuery(env: LedgerEnvRecord, statement: string): Promise<Array<Record<string, unknown>>> {
 	const url = env.GREPTIME_URL?.trim().replace(/\/+$/, "");
