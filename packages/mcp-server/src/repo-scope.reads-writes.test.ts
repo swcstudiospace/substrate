@@ -86,6 +86,32 @@ describe("docs (criterion 2: the docs corpus spans every repository, so a scoped
 	});
 });
 
+describe("full grant (FR-22: the all-repos refusal names a caller granted only some of them)", () => {
+	function fullEnv(): Record<string, string | undefined> {
+		const dirA = mkdtempSync(join(tmpdir(), "rw-a-"));
+		const dirB = mkdtempSync(join(tmpdir(), "rw-b-"));
+		return {
+			[REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] }, "owner/b": { checkouts: [dirB], worktrees: [] } }),
+			[REPO_SCOPES_ENV]: JSON.stringify({ "claude-code": ["owner/a", "owner/b"] }),
+		};
+	}
+
+	test("docs search passes for a fully granted surface; a partial grant and an anonymous caller still refuse", async () => {
+		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
+		expect(await full.scopedDocsRefusal("docs_search", SURFACE)).toBeNull();
+		expect(await full.scopedDocsRefusal("docs_search", null)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+		const partial = new Substrate(loadConfig(scopedEnv()), { index: null, greptime: null });
+		expect(await partial.scopedDocsRefusal("docs_search", SURFACE)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+	});
+
+	test("an unnamed cross-repository read passes for a fully granted surface", async () => {
+		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
+		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, null, true)).toBeNull();
+		const partial = new Substrate(loadConfig(scopedEnv()), { index: null, greptime: null });
+		expect(await partial.scopedRepoRefusal("memory_recall", SURFACE, null, true)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+	});
+});
+
 describe("ledger reads (criterion 2: rows outside the grant are dropped before the reply)", () => {
 	test("boundary: a named repository outside the grant is refused, and the ledger is not queried", async () => {
 		const substrate = new Substrate(loadConfig(scopedEnv()), { index: null, greptime: null });

@@ -25,7 +25,7 @@ import type { AnchorVerifyPorts } from "../anchor-verify-deps.ts";
 import type { CorpusSettings } from "../config.ts";
 import type { LightragBulkPlane } from "../planes/lightrag-bulk.ts";
 import type { EventInput, Surface } from "../types.ts";
-import { authorizeRepo, grantedRepos, REPO_REFUSAL_MESSAGES, REPO_SCOPE_OFF, type RepoRefusalReason, type RepoScope } from "../repo-scope.ts";
+import { authorizeRepo, grantedRepos, isGrantedAllRepos, REPO_REFUSAL_MESSAGES, REPO_SCOPE_OFF, type RepoRefusalReason, type RepoScope } from "../repo-scope.ts";
 import { corpusAnchorStatus, type AnchorVerifier } from "./anchor.ts";
 import { corpusGate, ingestCorpus, type GateReason } from "./ingest.ts";
 import { planCorpus, planRepos } from "./plan.ts";
@@ -173,8 +173,9 @@ async function repoRefusalOf(deps: CorpusServiceDeps, surface: Surface | null, r
 }
 
 /** The doors that read every repository at once (status, reconcile): refused while scoping is on, because no single grant covers them. */
-function allReposRefusal(deps: CorpusServiceDeps): CorpusFailure | null {
-	return (deps.repoScope ?? REPO_SCOPE_OFF).enforced ? refusal(403, "all-repos-not-granted") : null;
+function allReposRefusal(deps: CorpusServiceDeps, surface: Surface | null): CorpusFailure | null {
+	const scope = deps.repoScope ?? REPO_SCOPE_OFF;
+	return scope.enforced && !isGrantedAllRepos(scope, surface) ? refusal(403, "all-repos-not-granted") : null;
 }
 
 /** `POST /corpus/plan`: what an ingest would add, change, update, rename or tombstone. Reads the manifest; writes nothing. */
@@ -246,7 +247,7 @@ function ageSeconds(at: string | null, now: number): number | null {
 export async function corpusStatusReply(deps: CorpusServiceDeps, surface: Surface | null): Promise<CorpusReply<CorpusStatusResponse>> {
 	const gated = gateOf(deps, surface, false);
 	if (gated !== null) return gated;
-	const wide = allReposRefusal(deps);
+	const wide = allReposRefusal(deps, surface);
 	if (wide !== null) return wide;
 	const store = deps.store;
 	if (store === null) return refusal(503, "corpus.index-unavailable");
@@ -267,7 +268,7 @@ export async function corpusStatusReply(deps: CorpusServiceDeps, surface: Surfac
 export async function corpusReconcileReply(deps: CorpusServiceDeps, raw: unknown, surface: Surface | null): Promise<CorpusReply<CorpusReconcileResponse>> {
 	const gated = gateOf(deps, surface, true);
 	if (gated !== null) return gated;
-	const wide = allReposRefusal(deps);
+	const wide = allReposRefusal(deps, surface);
 	if (wide !== null) return wide;
 	const parsed = parseReconcileRequest(raw);
 	if (!parsed.ok) return refusal(400, parsed.reason, parsed.detail);

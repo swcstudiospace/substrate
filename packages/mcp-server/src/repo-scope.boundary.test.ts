@@ -195,4 +195,14 @@ describe("corpus (criterion 2: a credential cannot read another repository's cor
 		expect(await corpusStatusReply(deps, "omp")).toMatchObject({ ok: false, status: 403, body: { reason: "all-repos-not-granted" } });
 		expect(reads.count).toBe(0);
 	});
+
+	test("a caller granted every registered repository passes the cross-repository status gate (FR-22)", async () => {
+		const repos = twoRepos();
+		const reads = { count: 0 };
+		const deps = corpusDeps(scopeOf(scopeEnv(repos, { omp: ["owner/a", "owner/b"] })), reads);
+		const reply = await corpusStatusReply(deps, "omp");
+		expect(reply).not.toMatchObject({ body: { reason: "all-repos-not-granted" } });
+		// The gate passed, so the reply is the store's own answer (the marker store has no status read: 503).
+		expect(reply.status).toBe(503);
+	});
 });

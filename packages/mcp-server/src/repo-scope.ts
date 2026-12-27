@@ -225,6 +225,21 @@ export function locateRepoPath(scope: RepoScope, path: string): { repo: string; 
 	return best;
 }
 
+/**
+ * Whether `surface` is granted every registered repository. A read that spans every repository is refused
+ * `all-repos-not-granted` only when this is false: the refusal's own reason is that the caller is granted only
+ * some of them, so a caller granted all of them is not refused. Anonymous callers hold no grants. Scoping off
+ * grants everything. An empty registry is granted in full by any named surface.
+ */
+export function isGrantedAllRepos(scope: RepoScope, surface: Surface | null): boolean {
+	if (!scope.enforced) return true;
+	if (surface === null) return false;
+	const grants = scope.grants.get(surface);
+	if (grants === undefined) return false;
+	for (const repo of scope.registry.keys()) if (!grants.has(repo)) return false;
+	return true;
+}
+
 /** Whether `surface` holds a grant for the canonical `repo`. Anonymous callers hold none. Scoping off grants everything. */
 export function isGranted(scope: RepoScope, surface: Surface | null, repo: string): boolean {
 	if (!scope.enforced) return true;
