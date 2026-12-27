@@ -500,7 +500,7 @@ import { episodicPayload, parseEpisodicEvents, episodesForGraph, episodesForSess
 import { parseRealmLeaseHints } from "./fabric/realm-leases.ts";
 import { capsuleExportEvent, exportCapsule, MAX_CAPSULE_RECORDS, type CapsuleOutput } from "./capsule.ts";
 import { toCapsuleRecord } from "./memory-record.ts";
-import { redact, redactKnown, type SkillDocExampleRule } from "./redact.ts";
+import { redact, redactKnown, redactValue, type SkillDocExampleRule } from "./redact.ts";
 import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type RetainOutboxStats } from "./retain-outbox.ts";
 // v1.17 phase 112 (fabric dataplane): the outbox store and the NATS plane. Off by default; see FabricDataplaneSettings.
 import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
@@ -7291,6 +7291,39 @@ export class Substrate {
 		try {
 			const result = await writeLaneLesson({ lane: surface, outcome: "done", summary, graphId, nodeId }, this.lessonDeps(this.index, mode));
 			if (result.outcome === "refused") process.stderr.write(`[substrate] lesson for lane ${surface}: refused (${result.reason})\n`);
+			// W5-F2: in shadow mode the lesson record existed only as this call's return value and was
+			// dropped here — nothing a reader could read back. Trail the decision on the event ledger
+			// like a memory write's verdict (auditMemoryWrite): the outcome and the MF24 admission
+			// record, never the lesson body, every payload string redacted like the summary. A written
+			// (enforce) lesson trails the same way, with its entry id, since the lesson path bypasses
+			// writeMemoryWithLeg's own audit trail.
+			// One narrowing on the outcome: only `shadow` carries `would_write`, only `written` carries `entry_id` (LessonResult).
+			const trail =
+				result.outcome === "shadow"
+					? {
+							line: `lesson shadow: would write ${result.would_write.subject} for lane ${surface}`,
+							detail: { lesson: result.outcome, subject: result.would_write.subject, supersedes: result.would_write.supersedes, admission: result.admission },
+						}
+					: result.outcome === "written"
+						? {
+								line: `lesson written: ${result.entry_id} for lane ${surface}`,
+								detail: { lesson: result.outcome, entry_id: result.entry_id, supersedes: result.supersedes, admission: result.admission },
+							}
+						: null;
+			if (trail !== null && (SURFACES as readonly string[]).includes(surface)) {
+				// The lesson is already decided: a trail failure, sync throw or async rejection, must not report it as failed.
+				try {
+					await this.emit({
+						surface: surface as Surface,
+						kind: "note",
+						summary: redact(trail.line),
+						graph_id: graphId,
+						payload: redactValue(trail.detail),
+					});
+				} catch {
+					// best-effort trail
+				}
+			}
 		} catch {
 			process.stderr.write(`[substrate] lesson for lane ${surface}: failed\n`);
 		}
