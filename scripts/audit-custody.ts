@@ -4,19 +4,22 @@
  * behind those anchors.
  *
  * Modes:
- *   anchor   Record the chain head (the checkpoint's seq + hash) and every closed segment's tip
- *            (its last record's seq + hash) in Databend `substrate_audit.audit_anchors`. Custody no
- *            longer rests on the one mutable directory: a head or a tip can be checked against a
- *            store the audit writer cannot rewrite.
+ *   anchor   Verify the on-disk chain first (the same chain check `verify` runs), then record the chain
+ *            head (the checkpoint's seq + hash) and every closed segment's tip (its last record's
+ *            seq + hash) in Databend `substrate_audit.audit_anchors`. Custody no longer rests on the
+ *            one mutable directory: a head or a tip can be checked against a store the audit writer
+ *            cannot rewrite. A chain that does not verify, or a head or tip that differs from its
+ *            existing anchor, is refused and nothing is anchored.
  *   verify   Verify the on-disk chain end to end (the audit package's own verdict, anchored to the
  *            checkpoint) and check the head and every closed segment's tip against their anchors.
  *            After a prune the chain opens past seq 1: its first record's `prev` must then equal
  *            the anchored tip of the record before it, which stands in for the genesis check.
  *   prune    Retention: keep the newest SUBSTRATE_AUDIT_RETENTION_SEGMENTS (default 8) closed
- *            segments. An older segment is deleted only after the next chain file is checked to open
- *            from its tip (seq tip+1, `prev` = the tip hash) and its tip is anchored and read back, so
- *            the anchored tip is the link the retained chain hangs from. A segment whose tip already
- *            has a different anchor is refused. `--dry-run` reports, never deletes.
+ *            segments. Prune verifies the chain first and writes no anchors: an older segment is
+ *            deleted only after the next chain file is checked to open from its tip (seq tip+1,
+ *            `prev` = the tip hash) and its tip matches the anchor an earlier `anchor` run recorded,
+ *            so the anchored tip is the link the retained chain hangs from. A segment whose tip has
+ *            no anchor, or a different one, is refused. `--dry-run` reports, never deletes.
  *
  * Environment: SUBSTRATE_AUDIT_PATH (default /var/lib/substrate/mcp-audit.jsonl),
  * DATABEND_URL (default http://127.0.0.1:18000), DATABEND_USER, DATABEND_PASSWORD.
@@ -169,19 +172,28 @@ function segmentTip(segment: SegmentInfo): ChainTip {
 	return tip;
 }
 
-/** Anchor the head and every segment tip that is not already anchored with the same hash. */
+/**
+ * Anchor the head and every segment tip that is not already anchored, after the on-disk chain verifies.
+ * A head or tip whose seq already has an anchor with another hash is refused: the store is the reference, never overwritten.
+ */
 export async function anchorChain(auditPath: string, store: AnchorStore, log: (line: string) => void): Promise<number> {
 	await store.ensureSchema();
+	const failures = await chainFailures(auditPath, store);
+	if (failures.length > 0) throw new Error(`refusing to anchor an unverified chain: ${failures.join("; ")}`);
 	let written = 0;
 	const head = readCheckpoint(auditPath);
-	if ((await store.anchorFor(head.seq)) !== head.hash) {
+	const headAnchor = await store.anchorFor(head.seq);
+	if (headAnchor !== null && headAnchor !== head.hash) throw new Error(`head seq ${head.seq} differs from its existing anchor; refusing to anchor`);
+	if (headAnchor === null) {
 		await store.putAnchor(head, "active");
 		written += 1;
 		log(`anchored head seq ${head.seq}`);
 	}
 	for (const segment of listSegments(auditPath)) {
 		const tip = segmentTip(segment);
-		if ((await store.anchorFor(tip.seq)) !== tip.hash) {
+		const anchored = await store.anchorFor(tip.seq);
+		if (anchored !== null && anchored !== tip.hash) throw new Error(`${segment.name}: tip differs from its existing anchor; refusing to anchor`);
+		if (anchored === null) {
 			await store.putAnchor(tip, segment.name);
 			written += 1;
 			log(`anchored segment ${segment.name} tip seq ${tip.seq}`);
@@ -237,11 +249,13 @@ export function readRecordAt(auditPath: string, seq: number): ChainTip | null {
 	}
 }
 
-/** Verify the on-disk chain and every anchor it should have. Returns the list of failures (empty = verified). */
-export async function verifyChain(auditPath: string, store: AnchorStore): Promise<string[]> {
+/**
+ * The on-disk chain's own failures: the audit package's verdict (anchored to the checkpoint) and, after a
+ * prune, the opening record's `prev` against the pruned tip's anchor. Empty = the chain verifies.
+ */
+async function chainFailures(auditPath: string, store: AnchorStore): Promise<string[]> {
 	const failures: string[] = [];
-	const segments = listSegments(auditPath);
-	const oldest = segments[0]?.path ?? auditPath;
+	const oldest = listSegments(auditPath)[0]?.path ?? auditPath;
 	const opening = existsSync(oldest) && statSync(oldest).size > 0 ? readOpening(oldest) : null;
 	// Retention pruned the chain's start: the walker cannot require genesis, so the pruned tip's anchor is the link checked instead.
 	const pruned = opening !== null && opening.seq > 1;
@@ -252,6 +266,13 @@ export async function verifyChain(auditPath: string, store: AnchorStore): Promis
 		if (link === null) failures.push(`chain opens at seq ${opening.seq} but the pruned tip at seq ${opening.seq - 1} has no anchor`);
 		else if (link !== opening.prev) failures.push(`chain opens at seq ${opening.seq} with a prev that differs from the pruned tip's anchor`);
 	}
+	return failures;
+}
+
+/** Verify the on-disk chain and every anchor it should have. Returns the list of failures (empty = verified). */
+export async function verifyChain(auditPath: string, store: AnchorStore): Promise<string[]> {
+	const failures = await chainFailures(auditPath, store);
+	const segments = listSegments(auditPath);
 	const head = readCheckpoint(auditPath);
 	const headAnchor = await store.latestAnchorAtOrBefore(head.seq);
 	if (headAnchor === null) {
@@ -271,9 +292,10 @@ export async function verifyChain(auditPath: string, store: AnchorStore): Promis
 }
 
 /**
- * Prune the segments retention leaves behind. Each is deleted only after the next chain file is checked
- * to open from its tip and its tip anchor is present and reads back with the segment's own tip hash;
- * anything else refuses and deletes nothing further.
+ * Prune the segments retention leaves behind. The chain must verify first, and each segment is deleted
+ * only after the next chain file is checked to open from its tip and its tip equals the anchor an earlier
+ * `anchor` run recorded. Prune never writes an anchor, so a tip that is not already anchored is refused
+ * along with one that differs; any refusal deletes nothing further.
  */
 export async function pruneSegments(
 	auditPath: string,
@@ -282,6 +304,8 @@ export async function pruneSegments(
 	dryRun: boolean,
 	log: (line: string) => void,
 ): Promise<number> {
+	const failures = await chainFailures(auditPath, store);
+	if (failures.length > 0) throw new Error(`refusing to prune an unverified chain: ${failures.join("; ")}`);
 	const segments = listSegments(auditPath);
 	const prunable = prunableSegments(segments, keep);
 	let pruned = 0;
@@ -293,12 +317,8 @@ export async function pruneSegments(
 			throw new Error(`${segment.name}: the next chain file does not open from this segment's tip; refusing to prune`);
 		}
 		const anchored = await store.anchorFor(tip.seq);
-		if (anchored !== null && anchored !== tip.hash) throw new Error(`${segment.name}: tip differs from its existing anchor; refusing to prune`);
-		if (anchored === null) {
-			await store.putAnchor(tip, segment.name);
-			if ((await store.anchorFor(tip.seq)) !== tip.hash) throw new Error(`${segment.name}: tip anchor did not read back; refusing to prune`);
-			log(`anchored segment ${segment.name} tip seq ${tip.seq} before pruning`);
-		}
+		if (anchored === null) throw new Error(`${segment.name}: tip seq ${tip.seq} has no anchor; run \`anchor\` first; refusing to prune`);
+		if (anchored !== tip.hash) throw new Error(`${segment.name}: tip differs from its existing anchor; refusing to prune`);
 		if (dryRun) {
 			log(`dry run: ${segment.name} would be pruned (tip seq ${tip.seq} anchored)`);
 			continue;

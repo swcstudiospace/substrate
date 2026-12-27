@@ -37,19 +37,24 @@ segment's tip — one chain, several files.
 
 Custody is `scripts/audit-custody.ts`, run daily by `substrate-audit-custody.timer`:
 
-- `anchor` writes the chain head (the checkpoint's seq + hash) and every closed segment's tip into
-  Databend (`substrate_audit.audit_anchors`), a store the audit writer cannot rewrite.
+- `anchor` first runs the same chain check as `verify` (the chain verdict, and after a prune the
+  opening link against the pruned tip's anchor), then writes the chain head (the checkpoint's
+  seq + hash) and every closed segment's tip into Databend (`substrate_audit.audit_anchors`), a
+  store the audit writer cannot rewrite. A chain that does not verify, or a head or tip that
+  differs from an anchor already recorded at its seq, is refused and nothing is anchored; an
+  existing anchor is never overwritten.
 - `verify` runs the chain verdict over everything on disk and checks the head and every segment
   tip against their anchors; any disagreement exits 1. After a prune the chain opens past
   `seq: 1`, so instead of the genesis check `verify` requires the oldest surviving record's `prev`
   to equal the anchored tip of the record before it; running `verify` after `prune` is safe.
 - `prune` enforces retention — the newest `SUBSTRATE_AUDIT_RETENTION_SEGMENTS` (default 8) closed
   segments stay; a value that is not a positive integer makes `prune` refuse rather than fall
-  back. An older segment is deleted only after the next chain file is checked to open from its
-  tip (`seq` one past it, `prev` equal to the tip hash) and the tip anchor is present and reads
-  back; a tip that differs from an existing anchor is refused. The anchor is the link the
-  retained chain hangs from. Pruning is invoked manually, never by the timer, until anchors have
-  a full retention cycle of history.
+  back. `prune` runs the chain check first and writes no anchors of its own: an older segment is
+  deleted only after the next chain file is checked to open from its tip (`seq` one past it,
+  `prev` equal to the tip hash) and the tip equals the anchor an earlier `anchor` run recorded. A
+  tip with no anchor, or a different one, is refused. The anchor is the link the retained chain
+  hangs from. Pruning is invoked manually, never by the timer, until anchors have a full
+  retention cycle of history.
 
 ## The sink
 
