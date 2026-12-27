@@ -110,6 +110,10 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 			if (!deps.enabled) return { state: "off" };
 			const snapshot = await deps.readConsumers();
 			const lagging = laggingConsumers(snapshot, threshold);
+			// Only the consumers lagging now keep an entry, so the map stays bounded by the current census:
+			// a consumer that recovers or is deleted is forgotten, and alerts again if it lags again.
+			const laggingKeys = new Set(lagging.map((entry) => JSON.stringify([entry.stream, entry.consumer])));
+			for (const key of lastAlertAt.keys()) if (!laggingKeys.has(key)) lastAlertAt.delete(key);
 			const now = nowMs();
 			let alerted = 0;
 			let failed = 0;
@@ -151,8 +155,9 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 
 /**
  * The periodic sweep, on the DivergenceSweep pattern: `start` registers one unref'd interval and
- * is idempotent; `stop` clears it. `tick` is one pass: single-flight, and it never rejects, so a
- * timer callback cannot throw into the scheduler. A failed pass writes one line to the log.
+ * is idempotent; `stop` clears it and resolves once a pass in flight has finished. `tick` is one
+ * pass: single-flight, and it never rejects, so a timer callback cannot throw into the scheduler.
+ * A failed pass writes one line to the log.
  */
 export class ConsumerLagSweep {
 	private readonly timers: TimerApi;
@@ -172,10 +177,12 @@ export class ConsumerLagSweep {
 		return true;
 	}
 
-	stop(): void {
-		if (this.handle === null) return;
-		this.timers.clearInterval(this.handle);
-		this.handle = null;
+	async stop(): Promise<void> {
+		if (this.handle !== null) {
+			this.timers.clearInterval(this.handle);
+			this.handle = null;
+		}
+		await this.pass;
 	}
 
 	tick(): Promise<void> {
@@ -222,10 +229,10 @@ async function openJetStreamListing(servers: string): Promise<ConsumerListing> {
 
 /**
  * The production reader: one short-lived connection per pass. Lists every stream's consumers through
- * the JetStream manager, and closes. A stream whose consumers cannot be listed is logged and skipped,
- * so one bad stream does not hide the others. A failure listing the streams themselves leaves no
- * census to report, so it rejects the pass (the connection still closes). A null URL (NATS off)
- * reads as an empty census.
+ * the JetStream manager, and closes. A stream whose consumers cannot be listed is logged and skipped
+ * whole (none of its consumers are reported, even those listed before the failure), so one bad stream
+ * does not hide the others. A failure listing the streams themselves leaves no census to report, so it
+ * rejects the pass (the connection still closes). A null URL (NATS off) reads as an empty census.
  */
 export function jetStreamConsumerReader(
 	servers: string | null,
@@ -239,13 +246,16 @@ export function jetStreamConsumerReader(
 		try {
 			const snapshot: ConsumerSnapshot[] = [];
 			for await (const stream of listing.streamNames()) {
+				const rows: ConsumerSnapshot[] = [];
 				try {
 					for await (const info of listing.consumers(stream)) {
-						snapshot.push({ stream, consumer: info.name, pending: info.num_pending, ackPending: info.num_ack_pending });
+						rows.push({ stream, consumer: info.name, pending: info.num_pending, ackPending: info.num_ack_pending });
 					}
 				} catch (error) {
 					log(`[consumer-lag] stream ${stream} skipped: consumers not listed: ${messageOf(error)}`);
+					continue;
 				}
+				snapshot.push(...rows);
 			}
 			return snapshot;
 		} finally {

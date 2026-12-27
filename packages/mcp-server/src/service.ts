@@ -10263,7 +10263,7 @@ export class Substrate {
 	/**
 	 * FR-15b: the consumer lag monitor. Off unless SUBSTRATE_CONSUMER_LAG_ALERT is on: then nothing is read or built. `outbox`
 	 * defaults to the service's outbox; an explicit null means unwired, and lagging consumers are then counted but not alerted.
-	 * `readConsumers` defaults to the JetStream reader over the configured NATS URL.
+	 * `readConsumers` defaults to the JetStream reader over the configured NATS URL; with SUBSTRATE_NATS off it dials nothing.
 	 */
 	startConsumerLagSweep(
 		options: {
@@ -10277,7 +10277,7 @@ export class Substrate {
 		const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
 		const monitor = createConsumerLagMonitor({
 			enabled: true,
-			readConsumers: options.readConsumers ?? jetStreamConsumerReader(this.config.fabricDataplane.natsUrl),
+			readConsumers: options.readConsumers ?? jetStreamConsumerReader(this.config.fabricDataplane.nats === "off" ? null : this.config.fabricDataplane.natsUrl),
 			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
 			nowMs: options.nowMs,
 		});
@@ -10291,10 +10291,11 @@ export class Substrate {
 		await this.consumerLagSweep.tick();
 	}
 
-	/** Stops the consumer lag sweep. Shutdown calls it. */
-	stopConsumerLagSweep(): void {
-		this.consumerLagSweep?.stop();
+	/** Stops the consumer lag sweep and resolves once a pass in flight has finished. Shutdown awaits it. */
+	async stopConsumerLagSweep(): Promise<void> {
+		const sweep = this.consumerLagSweep;
 		this.consumerLagSweep = null;
+		await sweep?.stop();
 	}
 
 	/** The per-chain breakers of two-chain verification: they outlive the per-call ports. */

@@ -131,21 +131,42 @@ describe("createConsumerLagMonitor", () => {
 		expect(await monitor.check()).toEqual({ state: "checked", consumers: 2, lagging: 2, alerted: 2, failed: 0 });
 		expect(new Set(sent.map((message) => message.dedupeKey)).size).toBe(2);
 	});
+
+	test("a consumer that recovers and lags again alerts again inside the cooldown window", async () => {
+		const sent: Enqueued[] = [];
+		let pending = 900;
+		const monitor = createConsumerLagMonitor({
+			enabled: true,
+			readConsumers: async () => [snap({ consumer: "flappy", pending })],
+			enqueue: async (message: Enqueued) => {
+				sent.push(message);
+				return true;
+			},
+			nowMs: () => 1_700_000_000_000,
+		});
+		expect(await monitor.check()).toMatchObject({ alerted: 1 });
+		pending = 10;
+		expect(await monitor.check()).toMatchObject({ lagging: 0, alerted: 0 });
+		pending = 900;
+		expect(await monitor.check()).toMatchObject({ lagging: 1, alerted: 1 });
+		expect(sent).toHaveLength(2);
+	});
 });
 
 type FakeConsumer = { name: string; num_pending: number; num_ack_pending: number };
 
-/** A listing over fixed streams; a stream mapped to an Error throws partway through its consumer list. */
-function fakeListing(streams: Record<string, FakeConsumer[] | Error>): { listing: ConsumerListing; closed: () => number } {
+/** A listing over fixed streams; an Error in a stream's list throws at that point, so a stream can fail partway through. */
+function fakeListing(streams: Record<string, Array<FakeConsumer | Error>>): { listing: ConsumerListing; closed: () => number } {
 	let closes = 0;
 	const listing: ConsumerListing = {
 		async *streamNames() {
 			yield* Object.keys(streams);
 		},
 		async *consumers(stream) {
-			const entry = streams[stream];
-			if (entry instanceof Error) throw entry;
-			yield* entry ?? [];
+			for (const entry of streams[stream] ?? []) {
+				if (entry instanceof Error) throw entry;
+				yield entry;
+			}
 		},
 		close: async () => {
 			closes += 1;
@@ -167,11 +188,11 @@ describe("jetStreamConsumerReader", () => {
 		expect(opens).toBe(0);
 	});
 
-	test("one stream that cannot be listed is logged and skipped; the others are still read; the connection closes", async () => {
+	test("a stream that fails partway through is logged and skipped whole; the others are still read; the connection closes", async () => {
 		const lines: string[] = [];
 		const { listing, closed } = fakeListing({
 			A: [{ name: "a1", num_pending: 5, num_ack_pending: 2 }],
-			BROKEN: new Error("consumer list timed out"),
+			BROKEN: [{ name: "b1", num_pending: 900, num_ack_pending: 0 }, new Error("consumer list timed out")],
 			C: [{ name: "c1", num_pending: 600, num_ack_pending: 0 }],
 		});
 		const read = jetStreamConsumerReader("nats://127.0.0.1:4222", { open: async () => listing, log: (line) => lines.push(line) });
@@ -228,16 +249,39 @@ function recordingTimers(): { timers: TimerApi; registered: number[]; unrefs: ()
 }
 
 describe("ConsumerLagSweep", () => {
-	test("start registers one unref'd interval and is idempotent; stop clears it", () => {
+	test("start registers one unref'd interval and is idempotent; stop clears it", async () => {
 		const { timers, registered, unrefs, cleared } = recordingTimers();
 		const sweep = new ConsumerLagSweep({ check: async () => undefined, timers });
 		expect(sweep.start()).toBe(true);
 		expect(sweep.start()).toBe(true);
 		expect(registered).toEqual([CONSUMER_LAG_SWEEP_INTERVAL_MS]);
 		expect(unrefs()).toBe(1);
-		sweep.stop();
-		sweep.stop();
+		await sweep.stop();
+		await sweep.stop();
 		expect(cleared).toHaveLength(1);
+	});
+
+	test("stop resolves only after the pass in flight has finished", async () => {
+		const gate = Promise.withResolvers<void>();
+		let finished = false;
+		const sweep = new ConsumerLagSweep({
+			check: async () => {
+				await gate.promise;
+				finished = true;
+			},
+			timers: recordingTimers().timers,
+		});
+		sweep.start();
+		void sweep.tick();
+		let settled = false;
+		const stopped = sweep.stop().then(() => {
+			settled = true;
+		});
+		for (let i = 0; i < 5; i += 1) await Promise.resolve();
+		expect(settled).toBe(false);
+		gate.resolve();
+		await stopped;
+		expect(finished).toBe(true);
 	});
 
 	test("tick is single-flight: an overlapping tick joins the running pass", async () => {
@@ -309,7 +353,7 @@ describe("consumer lag sweep at the service seam", () => {
 		const rows = store.outboxRows();
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.subject).toBe("fabric.alert.consumer-lag");
-		substrate.stopConsumerLagSweep();
+		await substrate.stopConsumerLagSweep();
 		expect(cleared).toHaveLength(1);
 	});
 
@@ -320,6 +364,6 @@ describe("consumer lag sweep at the service seam", () => {
 		substrate.startConsumerLagSweep({ timers, nowMs: () => NOW, outbox: null, readConsumers: lagging });
 		await substrate.runConsumerLagSweep();
 		expect(store.outboxRows()).toEqual([]);
-		substrate.stopConsumerLagSweep();
+		await substrate.stopConsumerLagSweep();
 	});
 });

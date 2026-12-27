@@ -311,7 +311,8 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		// phase-115m:begin
 		void substrate.stopLedgerDivergenceSweep().catch(() => process.stderr.write("[substrate] ledger divergence sweep: the Timescale ledger did not close\n"));
 		// phase-115m:end
-		substrate.stopConsumerLagSweep();
+		// The timer is cleared now; a pass in flight (a read or an enqueue) is awaited inside the bound below.
+		const consumerLagStopped = substrate.stopConsumerLagSweep();
 		// The weekly refresh timer is cleared with the others; a pass in flight is awaited in the bound below.
 		mentalModelRefresh?.stop();
 		// phase-113c:begin
@@ -367,6 +368,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 					recallStopped,
 					planningStopped,
 					steeringStopped,
+					consumerLagStopped,
 					substrate.stopFabricDataplane(),
 				]),
 				Bun.sleep(SHUTDOWN_FLUSH_MS),
