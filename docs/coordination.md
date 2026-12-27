@@ -155,11 +155,13 @@ credential could have signed a handoff as any agent it cared to name. Operator
 authority is an attribute of a surface token, so a forced release is always
 attributable to whoever used it. Each `SUBSTRATE_TOKEN_*` variable holds a
 list, so the operator value is one entry among a surface's others. Boot
-compares those entries, never whole values. How each variable is split into
-entries is defined by `packages/mcp-server/src/config.ts`, which is the
-authority on it; the operator list and surface values are not split alike, so
-an operator entry that matches no surface element there never grants `force`
-and boot reports it as not a surface token.
+compares those entries, never whole values. The two kinds of variable split
+differently: a `SUBSTRATE_TOKEN_*` value splits on commas and whitespace, while
+`SUBSTRATE_OPERATOR_TOKENS` splits on commas only; both trim each entry and drop
+empty ones (`packages/mcp-server/src/config.ts` is the authority on this). So an
+operator entry with whitespace inside it stays one entry, whitespace and all,
+matches no surface element, never grants `force`, and boot reports it as not a
+surface token.
 An operator token that is not also a surface
 token can never authenticate, and is reported at boot rather than left to look
 configured. An entry listed under two surfaces — even as one element of each
@@ -173,19 +175,24 @@ value — elements, not whole values, the same granularity boot uses: a surface
 variable can hold a comma-separated rotation pair, and a whole-value comparison
 makes an attributed entry look unattributable. The census splits each variable
 with the parser boot uses in `config.ts`, so an entry unattributed at boot is
-unattributed in the census. One case has an exception to retirement: an
-operator entry with whitespace inside it, when every whitespace-separated part
-matches an element of a non-`swarm-*` surface, and the repository owner
-approves in a comment on the census pull request that each of those surfaces
-was meant to hold operator authority. Then replace the whitespace with commas
-rather than retire the entry. A part matching a `swarm-*` surface rules the
-exception out and the entry is retired, since no swarm surface is an operator
-(below). A surface match
-alone shows only that the parts are live tokens, not that the operator role
-was meant for them, and the fix grants `force` that boot refuses today, so
-without the owner's approving comment the entry is retired. Every other entry
-matching no surface element, including a whitespace-containing entry with any
-part that matches none, is retired in the same change. That change's pull
+unattributed in the census. Each operator entry then has exactly one outcome:
+
+- **Matches a surface element:** kept unchanged.
+- **Has whitespace inside it, every whitespace-separated part matches an
+  element of a non-`swarm-*` surface, and the repository owner approves in a
+  comment on the census pull request that each of those surfaces was meant to
+  hold operator authority:** kept, with the whitespace replaced by commas. Each
+  part becomes its own entry and gains the `force` that boot refuses the
+  whitespace-joined entry today.
+- **Same, but without the owner's approving comment:** retired. A surface match
+  shows only that the parts are live tokens, not that the operator role was
+  meant for them.
+- **Has whitespace inside it and any part matches a `swarm-*` surface:**
+  retired, since no swarm surface is an operator (below).
+- **Has whitespace inside it and any part matches no surface element:** retired.
+- **Any other entry matching no surface element:** retired.
+
+Retirements and delimiter fixes go in the same change. That change's pull
 request records the census result: which surface each entry matched, had its
 delimiter fixed (linking the owner's approving comment), or was retired,
 naming surfaces and never token values. This document does not hold census
