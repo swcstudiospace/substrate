@@ -105,6 +105,8 @@ describe("isOperator", () => {
 		// a surface — so it would look configured and do nothing.
 		const stranded = loadConfig({ SUBSTRATE_TOKEN_HERMES: HERMES_TOKEN, SUBSTRATE_OPERATOR_TOKENS: NOWHERE_TOKEN });
 		expect(configWarnings(stranded)).toEqual([STRANDED_OPERATOR_TOKEN_WARNING]);
+		// Keyed on the constant, but its meaning is pinned too: this warning must say the token is dead.
+		expect(STRANDED_OPERATOR_TOKEN_WARNING).toContain("cannot authenticate");
 		expect(isOperator(stranded, `Bearer ${NOWHERE_TOKEN}`)).toBe(false);
 
 		expect(configWarnings(loadConfig(TOKENS))).toEqual([]);
@@ -120,6 +122,9 @@ describe("isOperator", () => {
 		const warnings = configWarnings(anonymous);
 
 		expect(warnings).toEqual([ANONYMOUS_OPERATOR_TOKEN_WARNING]);
+		// Keyed on the constant, but its meaning is pinned too: it says nothing is gated, never that the token is dead.
+		expect(ANONYMOUS_OPERATOR_TOKEN_WARNING).toContain("unauthenticated");
+		expect(ANONYMOUS_OPERATOR_TOKEN_WARNING).not.toContain("cannot authenticate");
 		// And the claim it makes is the one the code actually implements.
 		expect(anonymous.allowAnonymous).toBe(true);
 		expect(isOperator(anonymous, "Bearer tok-operator")).toBe(true);
@@ -504,10 +509,17 @@ describe("a surface token variable holds a list", () => {
 		for (const token of tokens.keys()) expect(tokens.get(token)).toBe("cursor");
 	});
 
-	test("a repeat under one variable is silently one entry", () => {
-		const tokens = tokenConfig({ SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-c1" });
+	test("a repeat under one variable is silently one entry, not a conflict, and boot loads it", () => {
+		const tokens = tokenConfig({ SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-c1\ntok-c1" });
 		expect(tokens.size).toBe(1);
 		expect(tokens.get("tok-c1")).toBe("cursor");
+		const config = loadConfig({
+			SUBSTRATE_TOKEN_CURSOR: `${OPERATOR_TOKEN}, ${OPERATOR_TOKEN}`,
+			SUBSTRATE_OPERATOR_TOKENS: OPERATOR_TOKEN,
+		});
+		expect(surfaceForToken(config, `Bearer ${OPERATOR_TOKEN}`)).toBe("cursor");
+		expect(isOperator(config, `Bearer ${OPERATOR_TOKEN}`)).toBe(true);
+		expect(configWarnings(config)).toEqual([]);
 	});
 
 	test("one value under two surfaces throws naming both variables, never the value", () => {

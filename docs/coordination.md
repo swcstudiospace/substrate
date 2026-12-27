@@ -172,7 +172,10 @@ operator entry — or a variable naming no surface, refuses boot with exit 78
 rather than silently re-attributing a token. A repeat inside one variable is
 one entry, not a conflict.
 
-**Attributing the operator list (FR-23 census).** A census matches each entry of
+**Attributing the operator list (FR-23 census).** This is an operator procedure
+for a one-off clean-up change, not shipped behaviour: no code in this repository
+classifies operator entries, and boot does only what the paragraph above says.
+A census matches each entry of
 `SUBSTRATE_OPERATOR_TOKENS` against every element of every `SUBSTRATE_TOKEN_*`
 value — elements, not whole values, the same granularity boot uses: a surface
 variable can hold a comma-separated rotation pair, and a whole-value comparison
