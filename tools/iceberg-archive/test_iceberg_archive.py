@@ -170,3 +170,30 @@ def test_redact_rows_receipt_counts_without_values():
     assert receipt["redacted_rows"] == 1
     assert receipt["redactions"] >= 1
     assert "sk-" not in json.dumps(receipt)
+
+
+# ---------------- retention selection (FR-10) ----------------
+
+import iceberg_retention as ir
+
+
+def _snap(sid, ts):
+    from types import SimpleNamespace
+    return SimpleNamespace(snapshot_id=sid, timestamp_ms=ts)
+
+
+def test_select_expired_keeps_newest_regardless_of_age():
+    snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
+    assert ir.select_expired(snaps, set(), older_than_ms=1000, keep_last=1) == [2, 1] or sorted(ir.select_expired(snaps, set(), older_than_ms=1000, keep_last=1)) == [1, 2]
+
+
+def test_select_expired_respects_cutoff():
+    snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
+    assert sorted(ir.select_expired(snaps, set(), older_than_ms=250, keep_last=1)) == [1, 2]
+    assert ir.select_expired(snaps, set(), older_than_ms=150, keep_last=1) == [1]
+    assert ir.select_expired(snaps, set(), older_than_ms=50, keep_last=1) == []
+
+
+def test_select_expired_never_expires_ref_heads():
+    snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
+    assert ir.select_expired(snaps, {1}, older_than_ms=1000, keep_last=1) == [2]

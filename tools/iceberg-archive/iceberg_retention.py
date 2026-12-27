@@ -16,9 +16,10 @@ lifecycle rules recorded in the README):
     result with before/after snapshot counts per table.
   * Expiry goes through table.maintenance.expire_snapshots() (pyiceberg
     >= 0.10; the venv pins 0.11.1, which has no Table-level method), so
-    the catalog stays the single writer path; files the expired snapshots
-    alone referenced
-    are deleted by the catalog's FileIO under the scoped S3 identity.
+    the catalog stays the single writer path. Note: pyiceberg expiry is
+    a metadata operation — snapshots leave the table history; physical
+    deletion of files only an expired snapshot referenced is the engine
+    orphan-cleanup leg and is NOT claimed here.
 
 Modes: run | show. Exit 0 on success, 1 on failure; a leaf job like the
 archive writer — failures stall nothing upstream and the next timer run
