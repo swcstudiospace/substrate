@@ -10,10 +10,11 @@
  *
  *   bun scripts/openwiki-ingest.ts [--dry-run] [--force]
  */
-import { appendFileSync, chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, fchmodSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { userInfo } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { dirname, join, resolve } from "node:path";
+import { dlopen, FFIType, read } from "bun:ffi";
 import { redact } from "../packages/mcp-server/src/redact.ts"; // a backstop only: stagedPath() is what keeps secret files out
 
 const MAX_FILE_BYTES = 1_048_576;
@@ -367,64 +368,74 @@ function writeState(path: string, state: State): void {
 	renameSync(`${path}.tmp`, path);
 }
 
-/** The state directory's lock file: held by a run that may publish, from the leftover removal to its outcome. */
+/**
+ * The state directory's lock file. It stays in place: the lock is `flock(2)` on it, held by a run that
+ * may publish from the leftover removal to its outcome. The kernel drops it when the holder exits or
+ * is killed, so a crashed run's lock needs no breaking and a recycled pid holds nothing.
+ */
 const LOCK_NAME = "ingest.lock";
-/** An unparseable lock (a holder still writing it, or garbage) younger than this is held; an older one is broken. */
-const LOCK_UNREADABLE_STALE_MS = 60_000;
+/** Linux `flock(2)` operations: `LOCK_EX | LOCK_NB` fails instead of waiting, with `EAGAIN` while the lock is held. */
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const EAGAIN = 11;
 
-function processAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return error instanceof Error && "code" in error && error.code === "EPERM"; // no permission to signal means the process exists
-	}
+let libc: { flock: (fd: number, operation: number) => number; errno: () => number } | undefined;
+
+function flockLib(): NonNullable<typeof libc> {
+	if (libc) return libc;
+	const lib = dlopen("libc.so.6", {
+		flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+		__errno_location: { args: [], returns: FFIType.ptr },
+	});
+	libc = {
+		flock: (fd, operation) => lib.symbols.flock(fd, operation),
+		errno: () => {
+			const loc = lib.symbols.__errno_location();
+			return loc === null ? 0 : read.i32(loc, 0);
+		},
+	};
+	return libc;
 }
 
 /**
- * Exclusive ownership of the state directory: `ingest.lock` created exclusively (`wx`) with the
- * holder's pid. A lock whose pid is not alive (a crashed run) is broken; a live one is never, and
- * this run is told who holds it. Release removes the file only while it still holds this run's text.
+ * Exclusive ownership of the state directory: `flock(2)` on `ingest.lock`. The holder writes its pid
+ * into the file only to name itself to a run that finds the lock busy; the pid decides nothing.
+ * Release empties the file while still holding the lock, then closes the descriptor, which drops it.
+ * The file is never removed: unlinking it would let a run locking the old file and a run locking a
+ * new one both hold the state directory.
  */
-function lockStateDir(stateDir: string): { release: () => void } | { holder: string } {
+export function lockStateDir(stateDir: string): { release: () => void } | { holder: string } {
 	const path = join(stateDir, LOCK_NAME);
-	const mine = `${process.pid} ${crypto.randomUUID()}\n`;
-	for (let attempt = 0; attempt < 3; attempt += 1) {
+	const lib = flockLib();
+	const fd = openSync(path, "a+", 0o600);
+	if (lib.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+		const err = lib.errno();
+		closeSync(fd);
+		if (err !== EAGAIN) throw new Error(`could not lock ${path} (errno ${err})`);
+		let pid = Number.NaN;
 		try {
-			writeFileSync(path, mine, { flag: "wx", mode: 0o600 });
-			return {
-				release: () => {
-					try {
-						if (readFileSync(path, "utf8") === mine) rmSync(path);
-					} catch {
-						// Already gone: nothing to release.
-					}
-				},
-			};
-		} catch (error) {
-			if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-		}
-		let held: string;
-		let ageMs: number;
-		try {
-			held = readFileSync(path, "utf8");
-			ageMs = Date.now() - statSync(path).mtimeMs;
+			pid = Number.parseInt(readFileSync(path, "utf8"), 10);
 		} catch {
-			continue; // released between the failed create and this read
+			// Unreadable: the holder is named generically.
 		}
-		const pid = Number.parseInt(held, 10);
-		if (Number.isSafeInteger(pid) && pid > 0) {
-			if (processAlive(pid)) return { holder: `pid ${pid}` };
-		} else if (ageMs < LOCK_UNREADABLE_STALE_MS) {
-			return { holder: "another run" };
-		}
-		try {
-			if (readFileSync(path, "utf8") === held) rmSync(path); // break only the very lock judged stale
-		} catch {
-			// Taken or removed by another run meanwhile: the next create decides.
-		}
+		return { holder: Number.isSafeInteger(pid) && pid > 0 ? `pid ${pid}` : "another run" };
 	}
-	return { holder: "another run" };
+	try {
+		ftruncateSync(fd, 0);
+		writeSync(fd, `${process.pid}\n`);
+	} catch (error) {
+		closeSync(fd);
+		throw error;
+	}
+	return {
+		release: () => {
+			try {
+				ftruncateSync(fd, 0); // while still held, so a busy run never names a holder that already left
+			} finally {
+				closeSync(fd);
+			}
+		},
+	};
 }
 
 /**

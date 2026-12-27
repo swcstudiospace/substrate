@@ -60,15 +60,18 @@ Every run records itself in `publications.jsonl` in the state directory — who 
 how (the systemd service or a manual invocation), what (the head sha and, for a publishing run, the
 staged file count), when, and from which tree (the state directory and the server path). A run that
 stages a tree writes its `staged` record **before** OpenWiki is asked to generate, and fails without
-publishing if that record cannot be written: no publication is ever unlogged. A run that publishes
-nothing (up-to-date, busy, failed, dry run) writes only its `outcome` record; a run that stops on an
-error records the outcome `failed`. A dry run whose log cannot be written warns and carries on.
+publishing if that record cannot be written: no publication is ever unlogged. A run that stops before
+staging (up-to-date, busy, failed, dry run) writes only its `outcome` record; a run that stops on an
+error records the outcome `failed`, after its `staged` record when it had already staged. A dry run
+whose log cannot be written warns and carries on.
 
 The state directory is the worktree, and its retention rule is: it holds exactly `mirror.git/`,
-`source/`, `state.json`, `publications.jsonl` and, while a run that may publish is active, its lock
-`ingest.lock`. Such a run takes that lock (created exclusively, holding its pid) before it touches
-`source.next/` or `source/`; a second run that finds a live holder stops as `busy`, and a lock whose
-pid is no longer alive is broken. A crashed run's `source.next/` leftover is removed by the next run
+`source/`, `state.json`, `publications.jsonl` and the run lock `ingest.lock`. A run that may publish
+holds an exclusive `flock(2)` on that file before it touches `source.next/` or `source/`, and writes
+its pid there while it holds it; a second run that finds the lock held stops as `busy` and names that
+pid. The kernel drops the lock when its holder exits or is killed, so a crashed run's lock needs no
+breaking, and a pid left in the file (even one reused by another process) holds nothing; the file
+itself stays. A crashed run's `source.next/` leftover is removed by the next run
 that is not a dry run, once it holds the lock (a dry run changes nothing there and names it as a
 stray); any other entry, a crashed state write's `state.json.tmp` included, is a stray — it is named
 in that run's log records (`strays`) for the census to act on, never silently kept and never deleted

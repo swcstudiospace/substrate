@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ingest, stagedPath } from "./openwiki-ingest.ts";
+import { ingest, lockStateDir, stagedPath } from "./openwiki-ingest.ts";
 
 describe("exclusion rules", () => {
 	test("secrets, env files, node_modules and hidden paths are never staged", () => {
@@ -212,22 +212,27 @@ describe("watermark", () => {
 		expect(lines[0].strays.sort()).toEqual(["mystery.txt", "state.json.tmp"]);
 	});
 
-	test("a run that finds a live lock stops as busy and leaves the other run's staging tree alone", async () => {
+	test("a run that finds the lock held stops as busy and leaves the other run's staging tree alone", async () => {
 		commit("src/a.ts", "export const a = 1;\n");
 		const stateDir = join(root, "state");
 		mkdirSync(join(stateDir, "source.next"), { recursive: true });
 		writeFileSync(join(stateDir, "source.next", "partial.ts"), "partial\n");
-		writeFileSync(join(stateDir, "ingest.lock"), `${process.pid} other-run\n`); // this test process: alive
+		const other = lockStateDir(stateDir); // held as another run holds it: flock on its own descriptor
+		if ("holder" in other) throw new Error(`the lock should be free, not held by ${other.holder}`);
 		const wiki = fakeWiki("Completed");
-		expect(await ingest(env, {}, wiki.deps)).toBe("busy");
+		try {
+			expect(await ingest(env, {}, wiki.deps)).toBe("busy");
+		} finally {
+			other.release();
+		}
 		expect(readFileSync(join(stateDir, "source.next", "partial.ts"), "utf8")).toBe("partial\n");
-		expect(readFileSync(join(stateDir, "ingest.lock"), "utf8")).toBe(`${process.pid} other-run\n`);
 		expect(wiki.generations).toEqual([]);
 
-		writeFileSync(join(stateDir, "ingest.lock"), "2147483646 crashed-run\n"); // no such pid: a crashed holder's lock is broken
+		// A crashed holder whose pid now belongs to a live process: the pid decides nothing, the lock is free.
+		writeFileSync(join(stateDir, "ingest.lock"), `${process.pid}\n`);
 		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
 		expect(existsSync(join(stateDir, "source.next"))).toBe(false);
-		expect(existsSync(join(stateDir, "ingest.lock"))).toBe(false);
+		expect(readFileSync(join(stateDir, "ingest.lock"), "utf8")).toBe(""); // released: kept in place, emptied
 	});
 
 	test("an existing publication log with broader permissions is narrowed to owner-only on append", async () => {
