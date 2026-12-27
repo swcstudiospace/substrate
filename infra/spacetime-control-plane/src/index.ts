@@ -27,7 +27,8 @@
  * queued/claimed/running/hitl_wait/completed/failed/cancelled); a parity test
  * holds these reducers to the same transition table.
  *
- * Module version: 0.2.0. NOT published: publishing is the owner's step (README).
+ * Module version: 0.2.0. FR-28 (2026-12-27): the cp_seam_request ref column is appended
+ * with a default so the operator-gated module migrates the live SF-019 schema in place.
  */
 import { table, t, schema, SenderError, Headers, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
 
@@ -119,14 +120,18 @@ const cpSeamRequest = table(
     kind: t.string(),
     /** JSON body the drain procedure delivers to the plane bridge. */
     payload: t.string(),
-    /** What the request serves ("steering:<id>", "hitl:<dispatch>"), so a superseded one is never sent; "" otherwise. */
-    ref: t.string(),
     /** pending | dispatched | done | failed */
     state: t.string().index(),
     attempts: t.u32(),
     last_error: t.string(),
     created_at: t.timestamp(),
     updated_at: t.timestamp(),
+    /**
+     * What the request serves ("steering:<id>", "hitl:<dispatch>"), so a superseded one is never sent; "" otherwise.
+     * Declared last with a default: the pre-FR-28 live table has no ref column, and appending it
+     * (rather than inserting it mid-table) is what makes the publish an automatic migration.
+     */
+    ref: t.string().default(''),
   },
 );
 
@@ -170,6 +175,16 @@ function requireOwner(ctx: Pick<Ctx, 'db' | 'sender'>) {
 }
 
 export const init = spacetimedb.init((ctx) => {
+  ctx.db.cpOperator.insert({ identity: ctx.sender, label: 'owner', is_owner: true });
+});
+
+/** Upgrade bootstrap: init does not re-run when a new module version is published over an
+ * existing database, so an upgraded database lands with an empty operator table and every
+ * reducer refusing. The first caller of this reducer while the table is empty becomes
+ * the owner; the publisher calls it in the same step as the publish. Once any operator
+ * exists it can never succeed again. */
+export const bootstrapOwner = spacetimedb.reducer({}, (ctx) => {
+  if ([...ctx.db.cpOperator.iter()].length > 0) throw new SenderError('operators already exist');
   ctx.db.cpOperator.insert({ identity: ctx.sender, label: 'owner', is_owner: true });
 });
 

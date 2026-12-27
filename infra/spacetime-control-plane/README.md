@@ -15,7 +15,9 @@ The tests run the real reducers on SpacetimeDB's in-memory test host; nothing co
 
 SpacetimeDB lets any client that can reach a database call its reducers, so the module checks `ctx.sender`:
 
-- `init` records the publishing identity as the owner.
+- `init` records the publishing identity as the owner. On an upgrade publish `init` does not
+  re-run, so the publisher calls `bootstrap_owner` in the same step: the first caller while the
+  operator table is empty becomes the owner, and the reducer is inert forever after.
 - Every reducer and the drain procedure require an operator. The owner grants and revokes operators with
   `grant_operator` / `revoke_operator`.
 - Only the owner sets the bridge URL (`set_bridge_url`, https only) and the bridge token (`set_bridge_token`, at
@@ -32,10 +34,16 @@ failed delivery goes back to `pending` with exponential backoff; a claim older t
 five attempts the row is `failed` with the last error. Kinds are fixed: `plane.publish`, `ledger.append`,
 `anchor.submit`, `thread.project`, `hitl.question`.
 
-## Before publishing
+## Publishing
 
-Publishing is the owner's step: `spacetime login`, then `spacetime publish <name> --server maincloud` from this
-directory. One point to settle first:
+FR-28 (2026-12-27) published this module over the live SF-019 database (`substrate-control-plane`,
+Maincloud): the migration rehearsal on a scratch database proved the schema delta is automatic
+once `cp_seam_request.ref` is appended with a default (it is declared last in the table for that
+reason), the tables flip public -> private with all rows preserved, and `bootstrap_owner` seeds
+the owner in the same step. Republication is the same two commands: `spacetime publish
+substrate-control-plane --server maincloud --yes=all` from this directory, then `spacetime call
+substrate-control-plane bootstrap_owner --server maincloud` if the operator table is empty.
+One point remains open:
 
 1. **Reachability.** A procedure on SpacetimeDB Cloud cannot reach a private-network bridge. Either the bridge gets a
    public, authenticated HTTPS endpoint, or delivery is turned around: a self-hosted operator client subscribes,
