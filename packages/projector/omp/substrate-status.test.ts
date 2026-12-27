@@ -640,6 +640,7 @@ describe("plane roster", () => {
 			anda: { configured: true, ok: false, version: null, breaker: { state: "closed" }, lastErrorAt: null, lifecycle: "connecting" },
 		});
 		expect(busStatus(state, 1_000).planes).toEqual({ total: 5, up: 1, down: 1, off: 0, unknown: 3 });
+		expect(busStatus(state, 1_000).planesDown).toBe(1);
 	});
 
 	test("without a roster, a databend or anda failure is down and an unconfigured one is off", () => {

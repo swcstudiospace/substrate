@@ -82,10 +82,11 @@ Fields:
 - `omp`: `{ req, emit, tool }` for surface omp, or `null`.
 - `coverage`: `{ observed, known }` over the known clients, with `observed <= known`,
   or `null` when the known clients are unavailable. Unregistered surfaces are not counted.
-- `planesDown`: `planes.down`, or `null`. Kept from v1 for a bar that reads no counts.
+- `planesDown`: `planes.down`, or `null`. Kept from v1 for a bar that reads no counts. It counts only planes that are
+  down: a plane that is unconfigured or never probed no longer counts.
 - `planes`: `{ total, up, down, off, unknown }`, or `null`. Counted from `/healthz`
-  `planeRoster`, which lists all 14 planes. A server without it gives only `planes`,
-  `databend` and `anda`, so `total` is then at most 7. `off` is not configured;
+  `planeRoster`, which lists all 14 planes. For a server without it, the counts come from the `planes`,
+  `databend` and `anda` blocks, so `total` can be lower. `off` is not configured;
   `unknown` is configured but never observed. `null` when the server reports no plane.
 - `updatedAt`: the local `HH:MM` of the last good poll (of the failed poll on
   `access-denied`), or `""`.
