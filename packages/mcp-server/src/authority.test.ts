@@ -100,6 +100,14 @@ describe("isOperator", () => {
 		expect(configWarnings(config)).toContain(STRANDED_OPERATOR_TOKEN_WARNING);
 	});
 
+	test("a repeated operator entry is one entry, not a conflict, and still grants force", () => {
+		const config = loadConfig({ ...TOKENS, SUBSTRATE_OPERATOR_TOKENS: `${OPERATOR_TOKEN}, ${OPERATOR_TOKEN},${OPERATOR_TOKEN}` });
+		expect([...config.operatorTokens]).toEqual([OPERATOR_TOKEN]);
+		expect(isOperator(config, `Bearer ${OPERATOR_TOKEN}`)).toBe(true);
+		expect(surfaceForToken(config, `Bearer ${OPERATOR_TOKEN}`)).toBe("cursor");
+		expect(configWarnings(config)).toEqual([]);
+	});
+
 	test("an operator token that names no surface is reported at boot, not left silent", () => {
 		// It could never authenticate — the HTTP surface requires a token that names
 		// a surface — so it would look configured and do nothing.
