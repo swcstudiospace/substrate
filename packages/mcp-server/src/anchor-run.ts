@@ -16,7 +16,7 @@
  * the record. An unreachable broker never stops an anchor.
  */
 import { createEvmRpc, createRpc, execFileRunner, isClosed } from "@substrate/ledger";
-import { ANCHOR_USAGE, UsageError, parseAnchorArgs, runAnchorJob } from "./anchor.ts";
+import { ANCHOR_USAGE, UsageError, parseAnchorArgs, runAnchorJob, runOnAnchorPlane, startAnchorPlane } from "./anchor.ts";
 import type { AnchorCliOptions } from "./anchor.ts";
 import { loadConfig } from "./config.ts";
 import { EVM_RPC_TIMEOUT_MS, runEvmAnchorJob } from "./evm-anchor.ts";
@@ -56,31 +56,30 @@ const greptime = new GreptimeClient(config.greptime);
 const substrate = new Substrate(config, { greptime });
 const rpc = createRpc({ url: rpcUrl, timeoutMs: RPC_TIMEOUT_MS, attempts: RPC_ATTEMPTS, backoffMs: RPC_BACKOFF_MS });
 
-const { nats, natsUrl } = config.fabricDataplane;
-const plane = flags.dryRun === true ? null : await startNatsPlane({ mode: nats, servers: natsUrl }).catch(() => null);
-if (plane === null && nats !== "off" && flags.dryRun !== true) process.stderr.write("[anchor] NATS unreachable: anchoring without fabric events\n");
+const plane = await startAnchorPlane(config.fabricDataplane, flags.dryRun === true, startNatsPlane);
+if (plane === null && config.fabricDataplane.nats !== "off" && flags.dryRun !== true) process.stderr.write("[anchor] NATS unreachable: anchoring without fabric events\n");
 
 let result: Awaited<ReturnType<typeof runAnchorJob>>;
 try {
-	result = await runAnchorJob({
-		greptime,
-		substrate,
-		runner: execFileRunner,
-		rpc,
-		env: { rpcUrl, keypairPath, pubkey, cli },
-		options: flags,
-		// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
-		onAnchored: async () => {
-			await substrate.exportMemoryCapsule();
-		},
-		...(plane !== null ? { publish: (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }) } : {}),
-	});
+	result = await runOnAnchorPlane(plane, (publish) =>
+		runAnchorJob({
+			greptime,
+			substrate,
+			runner: execFileRunner,
+			rpc,
+			env: { rpcUrl, keypairPath, pubkey, cli },
+			options: flags,
+			// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
+			onAnchored: async () => {
+				await substrate.exportMemoryCapsule();
+			},
+			...(publish !== undefined ? { publish } : {}),
+		}),
+	);
 } catch {
-	await plane?.close().catch(() => undefined);
 	process.stderr.write("[anchor] job failed before completing\n");
 	process.exit(1);
 }
-await plane?.close().catch(() => undefined);
 // Chain B (SUBSTRATE_EVM_ANCHOR) follows chain A's rows. Its outcome never changes the exit code.
 const evm = config.evmAnchor;
 if (evm !== null && flags.dryRun !== true) {
