@@ -61,12 +61,14 @@ how (the systemd service or a manual invocation), what (the head sha and, for a 
 staged file count), when, and from which tree (the state directory and the server path). A run that
 stages a tree writes its `staged` record **before** OpenWiki is asked to generate, and fails without
 publishing if that record cannot be written: no publication is ever unlogged. A run that publishes
-nothing (up-to-date, busy, failed, dry run) writes only its `outcome` record.
+nothing (up-to-date, busy, failed, dry run) writes only its `outcome` record; a run that stops on an
+error records the outcome `failed`. A dry run whose log cannot be written warns and carries on.
 
 The state directory is the worktree, and its retention rule is: it holds exactly `mirror.git/`,
 `source/`, `state.json` and `publications.jsonl`. A crashed run's `source.next/` leftover is removed
-by the next run; any other entry is a stray — it is named in that run's log records (`strays`) for
-the census to act on, never silently kept and never deleted unseen.
+by the next run that is not a dry run (a dry run changes nothing there and names it as a stray); any
+other entry, a crashed state write's `state.json.tmp` included, is a stray — it is named in that
+run's log records (`strays`) for the census to act on, never silently kept and never deleted unseen.
 
 ## Variables
 
