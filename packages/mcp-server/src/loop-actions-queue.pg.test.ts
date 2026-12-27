@@ -63,6 +63,18 @@ describeLive("the work-order queue against a live index", () => {
 		expect(read?.opened_at).toBe(order.opened_at);
 	});
 
+	test.each(["silent_round", "non_converge"] as const)("the migrated table accepts a %s order", async (kind) => {
+		const { order } = await queue.open({
+			order_id: `${MARKER}-${kind}`,
+			repo: "swcstudiospace/OmpOS",
+			ref: { kind: "pull_request", number: 71 },
+			task: "Review escalation.",
+			trigger: { kind },
+			requester: "system",
+		});
+		expect((await queue.get(order.order_id))?.trigger_kind).toBe(kind);
+	});
+
 	test("two drainers racing one order: exactly one claim lands", async () => {
 		const { order } = await openOrder("race");
 		const other = index.actionsQueue();

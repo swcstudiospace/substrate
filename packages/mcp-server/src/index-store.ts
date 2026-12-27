@@ -1729,6 +1729,17 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				primary key (from_bank, to_bank, kind)
 			)`,
 	},
+	// The review host's two escalation kinds: `silent_round` (no review verdict arrived) and `non_converge` (two or more
+	// rounds below 5/5). Widens step 63's check constraint in one statement, so no write ever sees the column unchecked;
+	// every stored row already satisfies the wider set, and an older release writes only values inside it.
+	// `down` restores the narrow set and is refused while a row holds either new kind.
+	{
+		version: 72,
+		name: "actions_work_orders_trigger_kinds_widened",
+		phase: "expand",
+		down: `alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons'))`,
+		sql: `alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons', 'silent_round', 'non_converge'))`,
+	},
 	// FR-06 / ADR 0031: step 52's F6 causal recall items and F7 retrieval evaluations never gained a writer or a
 	// reader (zero insert paths in the tree, zero rows in production at the 2026-12-27 census) and are retired so
 	// the DDL stops looking alive. F5's ordered_event_log is NOT retired: the planning steering store writes it
@@ -1739,7 +1750,7 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	// begin, the do block, both drops and the ledger insert, then commit, on one reserved connection), and raises before
 	// either drop when either table holds a row, so the drop never destroys data the down cannot restore.
 	{
-		version: 72,
+		version: 73,
 		name: "retire_f6_f7_tables",
 		phase: "contract",
 		down: `
@@ -1767,13 +1778,13 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				if to_regclass('causal_recall_items') is not null then
 					lock table causal_recall_items in access exclusive mode;
 					if exists (select 1 from causal_recall_items) then
-						raise exception 'causal_recall_items holds rows; step 72 (retire_f6_f7_tables) is refused because its drop would destroy them (see docs/adr/0031-f6-f7-retirement.md)';
+						raise exception 'causal_recall_items holds rows; step 73 (retire_f6_f7_tables) is refused because its drop would destroy them (see docs/adr/0031-f6-f7-retirement.md)';
 					end if;
 				end if;
 				if to_regclass('retrieval_evals') is not null then
 					lock table retrieval_evals in access exclusive mode;
 					if exists (select 1 from retrieval_evals) then
-						raise exception 'retrieval_evals holds rows; step 72 (retire_f6_f7_tables) is refused because its drop would destroy them (see docs/adr/0031-f6-f7-retirement.md)';
+						raise exception 'retrieval_evals holds rows; step 73 (retire_f6_f7_tables) is refused because its drop would destroy them (see docs/adr/0031-f6-f7-retirement.md)';
 					end if;
 				end if;
 			end

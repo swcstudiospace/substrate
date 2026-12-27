@@ -12,6 +12,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { METRIC, findCounter, sumCounter } from "@substrate/observability";
+import * as clientRegistry from "./client-registry.ts";
 import { loadConfig, type SubstrateConfig } from "./config.ts";
 import { createDesktopDriver } from "./desktop/driver.ts";
 import { createObservability, type Observability } from "./observe.ts";
@@ -227,6 +228,21 @@ describe("GET /slo lists the per-plane objectives", () => {
 });
 
 describe("GET /metrics", () => {
+	test("names the registered clients, and omits the key when the registry cannot be read", async () => {
+		const harness = await start();
+		const read = async () => (await (await fetch(`${harness.base}/metrics`)).json()) as { clients?: string[] };
+
+		// The reader's own tests cover the filtering; this checks what the route does with its answer.
+		const registered = spyOn(clientRegistry, "registeredClients").mockReturnValue(["omp", "pi"]);
+		try {
+			expect((await read()).clients).toEqual(["omp", "pi"]);
+			registered.mockReturnValue(null);
+			expect(await read()).not.toHaveProperty("clients");
+		} finally {
+			registered.mockRestore();
+		}
+	});
+
 	test("serves the snapshot the SLOs are computed from, with no collector configured", async () => {
 		const harness = await start();
 		await fetch(`${harness.base}/brief`, { method: "POST", headers: JSON_HEADERS, body: "{}" });

@@ -640,7 +640,8 @@ const STEPS_ADDED_SINCE_REFERENCE: Readonly<Record<number, string>> = {
 	39: "planning_page_hashes",
 	40: "worktrees_changed_files",
 	41: "worktrees_repo_lower_seen_idx",
-	72: "retire_f6_f7_tables",
+	72: "actions_work_orders_trigger_kinds_widened",
+	73: "retire_f6_f7_tables",
 };
 /** The highest `MIGRATION_STEPS` version when the pin above was written (commit 9aec7a1). */
 const LAST_STEP_AT_PIN = 32;
@@ -655,8 +656,8 @@ function nonAdditiveStatements(step: Pick<MigrationStep, "sql">): string[] {
 	return normalizedStatements(step.sql).filter((statement) => !isAdditiveStatement(statement));
 }
 
-/** The tables ADR 0031's step 72 retires: the only drops the additive rule exempts. */
-const RETIRED_BY_STEP_72: ReadonlySet<string> = new Set(["causal_recall_items", "retrieval_evals"]);
+/** The tables ADR 0031's step 73 retires: the only drops the additive rule exempts. */
+const RETIRED_BY_STEP_73: ReadonlySet<string> = new Set(["causal_recall_items", "retrieval_evals"]);
 const DROP_TABLE = /^drop table (?:if exists )?([\w.]+(?: ?, ?[\w.]+)*)(?: (?:cascade|restrict))?$/;
 
 /** The tables a normalised `drop table` statement drops (`public.` stripped), or `null` when it is not one. */
@@ -665,10 +666,10 @@ function droppedTables(statement: string): string[] | null {
 	return match ? (match[1] ?? "").split(",").map((name) => name.trim().replace(/^public\./, "")) : null;
 }
 
-/** True when `statement` drops only tables step 72 retires, however the statement is formatted. */
+/** True when `statement` drops only tables step 73 retires, however the statement is formatted. */
 function dropsOnlyRetiredTables(statement: string): boolean {
 	const tables = droppedTables(statement);
-	return tables?.every((table) => RETIRED_BY_STEP_72.has(table)) ?? false;
+	return tables?.every((table) => RETIRED_BY_STEP_73.has(table)) ?? false;
 }
 
 /** Steps whose name is not written in backticks in `runbook`. */
@@ -689,28 +690,32 @@ describe("index (Postgres) migration steps added since the 9231f43 reference rel
 		for (const step of stepsSinceReference(MIGRATION_STEPS)) {
 			// Step 48's only non-additive statement is its fail-closed guard: a do block that raises when the index is invalid, and drops nothing. Any other statement still fails the rule.
 			// Step 70's only other statement installs pgvector for its own new table (opt-in): an older release never calls it.
-			// Step 72 is the ADR 0031 retirement (FR-06): a contract step whose statements drop step 52's
+			// Step 72 widens a check constraint to a superset: every write an older release makes still satisfies it. Only
+			// this exact SQL is exempt, so changing the kinds comes back to this list.
+			const step72Sql = "alter table actions_work_orders drop constraint if exists actions_work_orders_trigger_kind_check, add constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons', 'silent_round', 'non_converge'))";
+			// Step 73 is the ADR 0031 retirement (FR-06): a contract step whose statements drop step 52's
 			// causal_recall_items and retrieval_evals. No release, this one or 9231f43, reads or writes either
 			// table (zero insert paths, zero rows at the 2026-12-27 census), so an older release running
 			// against the post-retirement schema is unaffected; the step's down recreates both tables. Its do block
 			// is a fail-closed guard like step 48's: it raises before either drop when either table holds a row.
 			const notAdditive = nonAdditiveStatements(step).filter(
 				(statement) =>
-					!((step.version === 48 || step.version === 72) && statement.toLowerCase().startsWith("do $$")) &&
+					!((step.version === 48 || step.version === 73) && statement.toLowerCase().startsWith("do $$")) &&
 					!(step.version === 70 && statement === "create extension if not exists vector") &&
-					!(step.version === 72 && dropsOnlyRetiredTables(statement)),
+					!(step.version === 72 && step.sql === step72Sql) &&
+					!(step.version === 73 && dropsOnlyRetiredTables(statement)),
 			);
 			expect({ step: step.version, name: step.name, notAdditive }).toEqual({ step: step.version, name: step.name, notAdditive: [] });
 		}
 	});
 
-	test("step 72 drops exactly the tables ADR 0031 retires, and nothing else", () => {
+	test("step 73 drops exactly the tables ADR 0031 retires, and nothing else", () => {
 		const step = defined(
-			MIGRATION_STEPS.find((candidate) => candidate.version === 72),
-			"step 72",
+			MIGRATION_STEPS.find((candidate) => candidate.version === 73),
+			"step 73",
 		);
 		const dropped = normalizedStatements(step.sql).flatMap((statement) => droppedTables(statement) ?? []);
-		expect([...dropped].sort()).toEqual([...RETIRED_BY_STEP_72].sort());
+		expect([...dropped].sort()).toEqual([...RETIRED_BY_STEP_73].sort());
 	});
 
 	test("every step added since is named in docs/runbooks/rollback-compat.md", () => {

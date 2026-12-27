@@ -38,13 +38,18 @@ export interface ContractAllowlists {
 	destructive: Readonly<Record<number, string>>;
 	/** Table name -> why it is not in `ARCHIVE_TABLES`. */
 	tables: Readonly<Record<string, string>>;
+	/**
+	 * Version -> why the step may replace a check constraint. In a listed step, a one-statement swap of a named constraint
+	 * is accepted as idempotent, and `down` may swap back a constraint the `up` swaps.
+	 */
+	checkSwaps?: Readonly<Record<number, string>>;
 }
 
 /**
  * The exceptions for the real steps.
  *
  * - `idempotence`: steps 48 and 72 (see `REAL_ALLOWLISTS.idempotence`). Every other step's statements are `create … if not exists` or `add column if not exists`.
- * - `destructive`: step 72 (see `REAL_ALLOWLISTS.destructive`), the ADR 0031 contract step that drops step 52's F6/F7
+ * - `destructive`: step 73 (see `REAL_ALLOWLISTS.destructive`), the ADR 0031 contract step that drops step 52's F6/F7
  *   tables behind an emptiness guard. The other destructive statement in the migrator, `drop index if exists
  *   memory_reviews_hash_idx`, lives in `IndexStore.migrate()` itself and is deliberately not a ledgered step.
  * - `tables`: `schema_migrations` is the ledger `migrate()` creates for itself (it is not a step, listed so a step that
@@ -56,10 +61,13 @@ export interface ContractAllowlists {
 export const REAL_ALLOWLISTS: ContractAllowlists = {
 	idempotence: {
 		48: "a non-transactional step whose do block only checks memory_forgotten_at_idx and raises when it is INVALID; the classifier does not read do blocks, and the build is create … if not exists, so a re-run is safe",
-		72: "the do block only checks that causal_recall_items and retrieval_evals are empty (or absent) and raises otherwise; the classifier does not read do blocks, and the drops are drop table if exists, so a re-run is safe",
+		73: "the do block only checks that causal_recall_items and retrieval_evals are empty (or absent) and raises otherwise; the classifier does not read do blocks, and the drops are drop table if exists, so a re-run is safe",
 	},
 	destructive: {
-		72: "FR-06 / ADR 0031 retires step 52's F6 causal_recall_items and F7 retrieval_evals: a contract step whose up drops both (zero writers, zero readers, zero rows at the 2026-12-27 census) behind a do block that refuses the drop if either holds a row, and whose down recreates them exactly as step 52 defined them, so the drop is reversible and loses no data",
+		73: "FR-06 / ADR 0031 retires step 52's F6 causal_recall_items and F7 retrieval_evals: a contract step whose up drops both (zero writers, zero readers, zero rows at the 2026-12-27 census) behind a do block that refuses the drop if either holds a row, and whose down recreates them exactly as step 52 defined them, so the drop is reversible and loses no data",
+	},
+	checkSwaps: {
+		72: "widens step 63's trigger_kind check to a superset: every stored row and every write of an older release still satisfies it",
 	},
 	tables: {
 		schema_migrations: "the migration ledger that IndexStore.migrate() creates itself; it is not archive data",
@@ -83,8 +91,8 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 		telemetry_buckets: "step 51 is the downsampled telemetry bucket (F3), recomputed from the ledger; it is a derived aggregate, not archive data, and stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		ledger_forecast_snapshots: "step 51 is an advisory burn-rate forecast snapshot (F4), recomputed on demand and never gating admission; it is not archive data",
 		ordered_event_log: "step 52 is the ordered event hint log (F5); the ledger is the source of truth, so a lost hint only costs wake-up latency, and it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
-		causal_recall_items: "step 52 holds causal recall items (F6), each carrying its source and chain link; it is an operational log rebuilt by re-running recall, not archive data. Step 72 retires it (ADR 0031); the entry stays because step 52's immutable up and step 72's down still create it",
-		retrieval_evals: "step 52 holds retrieval evaluation rows (F7), recomputed by the eval harness; it is an operational log, not archive data. Step 72 retires it (ADR 0031); the entry stays because step 52's immutable up and step 72's down still create it",
+		causal_recall_items: "step 52 holds causal recall items (F6), each carrying its source and chain link; it is an operational log rebuilt by re-running recall, not archive data. Step 73 retires it (ADR 0031); the entry stays because step 52's immutable up and step 73's down still create it",
+		retrieval_evals: "step 52 holds retrieval evaluation rows (F7), recomputed by the eval harness; it is an operational log, not archive data. Step 73 retires it (ADR 0031); the entry stays because step 52's immutable up and step 73's down still create it",
 		contract_versions: "step 54 is the Loop Contract registry's version ledger (FSM Program SB-1, SPE-45202); versions are re-registered by the programs that own them (the seed is code) and every registration is mirrored as a note event in the ledger, so it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		contract_table_pins: "step 55 holds the per-project FSM table pins of the Loop Contract registry (SB-1); a pin is digest-verified against the artefact in the owning project's code and re-registered by re-running its registration, not restored from an archive, so it stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
 		contract_guards: "step 56 holds the Loop Contract's shared guard catalogue (SB-1); the specs are declared in code (loop-guard-registry.ts) and re-put by the seed, so the table is a registry copy, not archive data, and stays outside the archive's closed table list (adding a table changes the schema hash every earlier archive was verified against)",
@@ -120,6 +128,15 @@ const DESTRUCTIVE: ReadonlyArray<{ label: string; pattern: RegExp }> = [
 const IDEMPOTENT_OTHER =
 	/^(?:create (?:extension|schema|sequence) if not exists [\w.]+|drop (?:table|index|view|sequence) if exists [\w.]+|alter table [\w.]+ drop column if exists [\w.]+)$/;
 
+/** `alter table T drop constraint if exists C, add constraint C check (…)`: atomic, and running it twice leaves the same schema. */
+const CHECK_SWAP = /^alter table ([\w.]+) drop constraint if exists (\w+), add constraint \2 check \(.*\)$/;
+
+/** `table.constraint` for a check swap, else undefined. */
+function swappedCheck(statement: string): string | undefined {
+	const swap = CHECK_SWAP.exec(statement);
+	return swap ? `${swap[1]}.${swap[2]}` : undefined;
+}
+
 const DROP_TABLE = /^drop table if exists ([\w.]+)$/;
 const DROP_INDEX = /^drop index if exists ([\w.]+)$/;
 const DROP_COLUMN = /^alter table ([\w.]+) drop column if exists ([\w.]+)$/;
@@ -153,10 +170,13 @@ export function checkMigrationSteps(
 		const upStatements = normalizedStatements(step.sql);
 		if (upStatements.length === 0) violations.push(`${at}: has no statements`);
 
+		const swapsAllowed = allow.checkSwaps?.[step.version] !== undefined;
+		const swapped = swapsAllowed ? upStatements.map(swappedCheck).filter((name) => name !== undefined) : [];
+
 		// (a) idempotence
 		if (allow.idempotence[step.version] === undefined) {
 			for (const statement of upStatements) {
-				if (!isIdempotentStatement(statement)) violations.push(`${at}: statement is not idempotent: ${snippet(statement)}`);
+				if (!isIdempotentStatement(statement) && !(swapsAllowed && swappedCheck(statement) !== undefined)) violations.push(`${at}: statement is not idempotent: ${snippet(statement)}`);
 			}
 		}
 
@@ -197,6 +217,8 @@ export function checkMigrationSteps(
 					if (!isAdditiveStatement(statement)) violations.push(`${at}: a contract step's down must only restore (create … if not exists): ${snippet(statement)}`);
 					continue;
 				}
+				const swap = swappedCheck(statement);
+				if (swap !== undefined && swapped.includes(swap)) continue;
 				const table = DROP_TABLE.exec(statement);
 				const index = DROP_INDEX.exec(statement);
 				const column = DROP_COLUMN.exec(statement);
@@ -295,25 +317,25 @@ describe("the real MIGRATION_STEPS satisfy the contract", () => {
 		expect(checkMigrationSteps(step48)).toEqual([]);
 	});
 
-	test("step 72 (retire F6/F7) refuses to drop a table that holds rows, drops both tables, and its down restores exactly step 52's DDL for them, so a rollback rebuilds the schema the archive hash was verified against", () => {
+	test("step 73 (retire F6/F7) refuses to drop a table that holds rows, drops both tables, and its down restores exactly step 52's DDL for them, so a rollback rebuilds the schema the archive hash was verified against", () => {
 		// Raw statements, whitespace collapsed: normalizedStatements blanks literals, which would hide a drifted check list.
 		const raw = (sql: string) => sql.split(";").map((statement) => statement.trim().replace(/\s+/g, " ")).filter((statement) => statement !== "");
 		const step52 = MIGRATION_STEPS.find((candidate) => candidate.version === 52);
-		const step72 = MIGRATION_STEPS.find((candidate) => candidate.version === 72);
-		expect(step72?.name).toBe("retire_f6_f7_tables");
-		expect(step72?.phase).toBe("contract");
-		const up = normalizedStatements(step72?.sql ?? "");
+		const step73 = MIGRATION_STEPS.find((candidate) => candidate.version === 73);
+		expect(step73?.name).toBe("retire_f6_f7_tables");
+		expect(step73?.phase).toBe("contract");
+		const up = normalizedStatements(step73?.sql ?? "");
 		expect(up.findIndex((statement) => statement.startsWith("do $$"))).toBe(0);
 		expect(up.slice(1)).toEqual(["drop table if exists causal_recall_items", "drop table if exists retrieval_evals"]);
-		expect(step72?.sql).toContain("if exists (select 1 from causal_recall_items) then");
-		expect(step72?.sql).toContain("if exists (select 1 from retrieval_evals) then");
+		expect(step73?.sql).toContain("if exists (select 1 from causal_recall_items) then");
+		expect(step73?.sql).toContain("if exists (select 1 from retrieval_evals) then");
 		// The lock precedes each check and is held to commit, so no row can land between the check and the drop. That needs
 		// the do block and the drops in one transaction: migrate() wraps only steps whose `transactional` is not false, and
-		// index-store.migrate-harness.test.ts asserts migrate() sends step 72 as one unit inside one BEGIN..COMMIT.
-		expect(step72?.transactional).toBeUndefined();
-		expect(step72?.sql).toMatch(/lock table causal_recall_items in access exclusive mode;\s*if exists \(select 1 from causal_recall_items\) then/);
-		expect(step72?.sql).toMatch(/lock table retrieval_evals in access exclusive mode;\s*if exists \(select 1 from retrieval_evals\) then/);
-		expect(raw(step72?.down ?? "")).toEqual(raw(step52?.sql ?? "").filter((statement) => /\b(?:causal_recall_items|retrieval_evals)\b/.test(statement)));
+		// index-store.migrate-harness.test.ts asserts migrate() sends step 73 as one unit inside one BEGIN..COMMIT.
+		expect(step73?.transactional).toBeUndefined();
+		expect(step73?.sql).toMatch(/lock table causal_recall_items in access exclusive mode;\s*if exists \(select 1 from causal_recall_items\) then/);
+		expect(step73?.sql).toMatch(/lock table retrieval_evals in access exclusive mode;\s*if exists \(select 1 from retrieval_evals\) then/);
+		expect(raw(step73?.down ?? "")).toEqual(raw(step52?.sql ?? "").filter((statement) => /\b(?:causal_recall_items|retrieval_evals)\b/.test(statement)));
 	});
 
 	test("the applied text of every step matches the committed digest fixture", () => {
@@ -404,6 +426,21 @@ describe("rule (a): idempotence", () => {
 	test("an allowlisted version is exempt from this rule only", () => {
 		const allow: ContractAllowlists = { idempotence: { 1: "one-off, reviewed" }, destructive: {}, tables: { a: "synthetic" } };
 		expect(checkMigrationSteps([step(1, "create table a (id int)")], allow)).toEqual([]);
+	});
+
+	test("a check swap is idempotent only in a listed step, and its down may swap back only that constraint", () => {
+		const swap = "alter table a drop constraint if exists c, add constraint c check (k in (1, 2))";
+		const listed: ContractAllowlists = { ...allowTables("a"), checkSwaps: { 40: "widens a check" } };
+		const widen = step(40, swap, { phase: "expand", down: "alter table a drop constraint if exists c, add constraint c check (k in (1))" });
+		expect(checkMigrationSteps([widen], listed)).toEqual([]);
+		expect(checkMigrationSteps([widen], allowTables("a"))).not.toEqual([]);
+
+		const otherDown = step(40, swap, { phase: "expand", down: "alter table a drop constraint if exists d, add constraint d check (k > 0)" });
+		expect(checkMigrationSteps([otherDown], listed)).toEqual([expect.stringContaining("down is not a drop of an object this step creates")]);
+
+		// Dropping one constraint and adding another is not a swap.
+		const crossed = step(1, "alter table a drop constraint if exists c, add constraint d check (k > 0)");
+		expect(checkMigrationSteps([crossed], { ...allowTables("a"), checkSwaps: { 1: "not a swap" } })).toEqual([expect.stringContaining("statement is not idempotent")]);
 	});
 
 	test("an allowlist entry without a reason is itself a violation", () => {

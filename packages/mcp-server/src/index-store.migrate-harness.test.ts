@@ -397,27 +397,27 @@ describe("IndexStore.migrate() against a fake connection", () => {
 		expect(ledger.has(48)).toBe(true);
 	});
 
-	test("step 72 (retire F6/F7) runs its do block and both drops as one unit inside one BEGIN..COMMIT with its ledger insert, so the ACCESS EXCLUSIVE locks its do block takes are held until the drops commit", async () => {
-		const step72 = STEP_BY_VERSION.get(72);
-		expect(transactional(72)).toBe(true);
-		// The whole `sql` (lock, check and raise in the do block, then both drops) is one recorded unit: `ddl 72` is only
+	test("step 73 (retire F6/F7) runs its do block and both drops as one unit inside one BEGIN..COMMIT with its ledger insert, so the ACCESS EXCLUSIVE locks its do block takes are held until the drops commit", async () => {
+		const step73 = STEP_BY_VERSION.get(73);
+		expect(transactional(73)).toBe(true);
+		// The whole `sql` (lock, check and raise in the do block, then both drops) is one recorded unit: `ddl 73` is only
 		// recorded for that exact text, sent in a single call.
-		expect(migrationStatements(step72?.sql ?? "")).toHaveLength(3);
-		expect(DDL_VERSION.get(squash(step72?.sql ?? ""))).toBe(72);
-		const { store, events, ledger } = fakeIndex({ applied: ALL.filter((version) => version !== 72) });
+		expect(migrationStatements(step73?.sql ?? "")).toHaveLength(3);
+		expect(DDL_VERSION.get(squash(step73?.sql ?? ""))).toBe(73);
+		const { store, events, ledger } = fakeIndex({ applied: ALL.filter((version) => version !== 73) });
 		await store.migrate();
-		const at = events.indexOf("check 72");
-		expect(events.slice(at, at + 5)).toEqual(["check 72", "begin", "ddl 72", "ledger 72", "commit"]);
-		expect(events.filter((event) => event === "ddl 72")).toHaveLength(1);
-		expect(ledger.has(72)).toBe(true);
+		const at = events.indexOf("check 73");
+		expect(events.slice(at, at + 5)).toEqual(["check 73", "begin", "ddl 73", "ledger 73", "commit"]);
+		expect(events.filter((event) => event === "ddl 73")).toHaveLength(1);
+		expect(ledger.has(73)).toBe(true);
 
 		// The do block raising (a table holds a row) rolls the whole step back: no drop commits and no ledger row is written.
-		const refused = fakeIndex({ applied: ALL.filter((version) => version !== 72), failDdlAt: 72 });
-		await expect(refused.store.migrate()).rejects.toThrow("boom at step 72");
-		const refusedAt = refused.events.indexOf("check 72");
-		expect(refused.events.slice(refusedAt, refusedAt + 5)).toEqual(["check 72", "begin", "ddl 72", "rollback", "unlock"]);
-		expect(refused.events).not.toContain("ledger 72");
-		expect(refused.ledger.has(72)).toBe(false);
+		const refused = fakeIndex({ applied: ALL.filter((version) => version !== 73), failDdlAt: 73 });
+		await expect(refused.store.migrate()).rejects.toThrow("boom at step 73");
+		const refusedAt = refused.events.indexOf("check 73");
+		expect(refused.events.slice(refusedAt, refusedAt + 5)).toEqual(["check 73", "begin", "ddl 73", "rollback", "unlock"]);
+		expect(refused.events).not.toContain("ledger 73");
+		expect(refused.ledger.has(73)).toBe(false);
 	});
 
 	test("a failing step 48 has no BEGIN or ROLLBACK, writes no ledger row, rethrows, and still releases the lock", async () => {
