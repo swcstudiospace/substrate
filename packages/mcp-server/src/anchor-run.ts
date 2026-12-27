@@ -80,7 +80,6 @@ try {
 	process.stderr.write("[anchor] job failed before completing\n");
 	process.exit(1);
 }
-await plane?.close().catch(() => undefined);
 // Chain B (SUBSTRATE_EVM_ANCHOR) follows chain A's rows. Its outcome never changes the exit code.
 const evm = config.evmAnchor;
 if (evm !== null && flags.dryRun !== true) {
