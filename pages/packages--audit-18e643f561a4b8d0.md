@@ -37,6 +37,7 @@ Check that any change to record fields preserves the hash input in `recordHash`,
 
 ## Used by
 
+- `scripts/audit-custody.ts`
 - `scripts/audit-verify.ts`
 - `scripts/desktop-smoke.ts`
 
