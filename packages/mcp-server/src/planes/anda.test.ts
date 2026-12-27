@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import type { PlaneFetch } from "@substrate/observability";
 import { AndaFake } from "../anda-fake.ts";
 import { createAndaClient, kipVerb, type AndaWriteEvent } from "./anda.ts";
+import { eventKind } from "../anda-write-journal.ts";
 
 const KEY = "anda-bearer-key-1";
 const SPACE = "sub-test";
@@ -482,11 +483,11 @@ describe("write attribution hook (FR-31b)", () => {
 		await anda.executeKip(SPACE, "// a note\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
 		await anda.executeKip(SPACE, "-- unknown prefix\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
 		await anda.executeKip(SPACE, "FIND(?c) WHERE { ?c {type: \"Event\"} }\nDELETE CONCEPT ?c DETACH WHERE { ?c {type: \"Event\"} }");
-		expect(events.map((event) => [event.method, event.verb])).toEqual([
-			["executeKip", "UPSERT"],
-			["executeKip", "UPSERT"],
-			["executeKip", null],
-			["executeKip", "FIND"],
+		expect(events.map((event) => [event.method, event.verb, eventKind(event)])).toEqual([
+			["executeKip", "UPSERT", "write"],
+			["executeKip", "UPSERT", "write"],
+			["executeKip", null, "write"],
+			["executeKip", "FIND", "write"],
 		]);
 		expect(fake.requests).toHaveLength(7);
 	});

@@ -93,6 +93,8 @@ export interface AndaWriteEvent {
 	idempotencyKey: string | null;
 	/** The KIP verb ({@link kipVerb}) for `executeKip`, null when the command's verb cannot be read; null for the other methods. */
 	verb: string | null;
+	/** For `executeKip`, whether the command names a {@link KIP_WRITE_VERBS} verb anywhere ({@link kipNamesWriteVerb}), whatever its leading verb; false for the other methods. */
+	namesWriteVerb: boolean;
 	/** `ok`, or the nexus's closed refusal reason (a thrown attempt carries its cause's closed reason). */
 	outcome: string;
 	/** The nexus receipt id an observe issued; null otherwise. */
@@ -108,6 +110,11 @@ export const KIP_READ_VERBS: ReadonlySet<string> = new Set(["FIND", "DESCRIBE", 
 /** Any {@link KIP_WRITE_VERBS} verb as a whole word, anywhere in a command. */
 const KIP_WRITE_WORD = new RegExp(`\\b(?:${[...KIP_WRITE_VERBS].join("|")})\\b`, "i");
 
+/** Whether one raw command names a {@link KIP_WRITE_VERBS} verb as a whole word anywhere in it, so a read-led command carrying a write statement still counts as a write. */
+export function kipNamesWriteVerb(command: string): boolean {
+	return KIP_WRITE_WORD.test(command);
+}
+
 /**
  * Whether one raw command is a known read: its leading {@link kipVerb} is a {@link KIP_READ_VERBS} verb
  * and no {@link KIP_WRITE_VERBS} verb appears anywhere in it, so a later mutating statement carried in
@@ -115,7 +122,7 @@ const KIP_WRITE_WORD = new RegExp(`\\b(?:${[...KIP_WRITE_VERBS].join("|")})\\b`,
  * The check errs towards a write: a read whose text merely names a write verb is journaled too.
  */
 export function kipReadOnly(command: string, verb: string | null): boolean {
-	return verb !== null && KIP_READ_VERBS.has(verb) && !KIP_WRITE_WORD.test(command);
+	return verb !== null && KIP_READ_VERBS.has(verb) && !kipNamesWriteVerb(command);
 }
 
 /**
@@ -945,25 +952,25 @@ export function createAndaClient(
 	const journaledObserve = async (input: ObserveInput): Promise<NexusResult<ObserveReceipt>> =>
 		journaled(
 			() => observe(input),
-			{ method: "observe", space: input.space, actor: input.actor, idempotencyKey: input.idempotencyKey, verb: null },
+			{ method: "observe", space: input.space, actor: input.actor, idempotencyKey: input.idempotencyKey, verb: null, namesWriteVerb: false },
 			(value) => value.receiptId,
 		);
 	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> =>
-		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null });
+		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null, namesWriteVerb: false });
 	// Only a mutating call is journaled: a forget dry run and a known read (kipReadOnly: a FIND, DESCRIBE, …
 	// command naming no write verb anywhere) skip the event entirely, so non-mutating traffic builds nothing
 	// for the hook to discard. Every other executeKip — including one whose verb cannot be read at all, or a
 	// read-led command that also carries a write statement — is journaled, so a write the verb reader
-	// misclassifies still leaves a row (kind `unclassified` unless a write verb).
+	// misclassifies still leaves a row (kind `write` when the command names a write verb anywhere, else `unclassified`).
 	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> =>
-		input.dryRun ? forget(input) : journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null });
+		input.dryRun ? forget(input) : journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null, namesWriteVerb: false });
 	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> =>
-		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null });
+		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null, namesWriteVerb: false });
 	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
 		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
 		const verb = kipVerb(command);
 		if (kipReadOnly(command, verb)) return executeKip(space, command, timeoutMs);
-		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb });
+		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb, namesWriteVerb: kipNamesWriteVerb(command) });
 	};
 
 	return {

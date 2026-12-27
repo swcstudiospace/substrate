@@ -10,6 +10,7 @@ function event(partial: Partial<AndaWriteEvent>): AndaWriteEvent {
 		actor: null,
 		idempotencyKey: null,
 		verb: null,
+		namesWriteVerb: false,
 		outcome: "ok",
 		receiptId: null,
 		...partial,
@@ -36,6 +37,10 @@ describe("eventKind", () => {
 		expect(eventKind(event({ method: "executeKip", verb: "UPDATE" }))).toBe("write");
 		expect(eventKind(event({ method: "executeKip", verb: "BOGUS" }))).toBe("unclassified");
 		expect(eventKind(event({ method: "executeKip", verb: null }))).toBe("unclassified");
+	});
+	test("classifies a read-led executeKip that also carries a write statement as a write", () => {
+		expect(eventKind(event({ method: "executeKip", verb: "FIND", namesWriteVerb: true }))).toBe("write");
+		expect(eventKind(event({ method: "executeKip", verb: null, namesWriteVerb: true }))).toBe("write");
 	});
 });
 
@@ -120,6 +125,16 @@ describe("createAndaWriteJournal", () => {
 		at = Date.parse("2026-12-27T00:00:00.000Z");
 		journal.record(event({}));
 		expect(inserts).toBe(1);
+	});
+	test("never throws when a sink returns a non-promise value", () => {
+		const errors: unknown[] = [];
+		const journal = createAndaWriteJournal({
+			sink: { insertAndaWriteJournal: (() => undefined) as unknown as () => Promise<void> },
+			onError: (cause) => void errors.push(cause),
+		});
+		expect(() => journal.record(event({}))).not.toThrow();
+		expect(() => journal.record(event({}))).not.toThrow();
+		expect(errors).toEqual([]);
 	});
 	test("drops events while the sink is unavailable", async () => {
 		const rows: AndaWriteJournalRow[] = [];

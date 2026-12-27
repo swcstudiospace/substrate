@@ -27,7 +27,8 @@
  * table while attributing no accretion. Every other `executeKip`, including a read-led command that also
  * carries a write statement,
  * is journaled, so a write is never lost to a verb the client cannot read: its row's kind is `write`
- * for a {@link KIP_WRITE_VERBS} verb and `unclassified` otherwise (an unknown verb, or none readable).
+ * when the command names a {@link KIP_WRITE_VERBS} verb anywhere (whatever its leading verb) and
+ * `unclassified` otherwise (an unknown verb, or none readable, naming no write verb).
  */
 import type { AndaWriteJournalRow, GreptimeClient } from "./greptime.ts";
 import { spaceForSurface } from "./anda/port.ts";
@@ -51,9 +52,9 @@ export function surfaceOfSpace(space: string): string {
 	return space.startsWith("sub-") ? space.slice("sub-".length) : space;
 }
 
-/** A row's kind: `write` for a mutating method or a {@link KIP_WRITE_VERBS} executeKip; `unclassified` for any other executeKip the client reported. */
+/** A row's kind: `write` for a mutating method or an executeKip naming a {@link KIP_WRITE_VERBS} verb (leading or anywhere in the command); `unclassified` for any other executeKip the client reported. */
 export function eventKind(event: AndaWriteEvent): "write" | "unclassified" {
-	if (event.method === "executeKip") return event.verb !== null && KIP_WRITE_VERBS.has(event.verb) ? "write" : "unclassified";
+	if (event.method === "executeKip") return event.namesWriteVerb || (event.verb !== null && KIP_WRITE_VERBS.has(event.verb)) ? "write" : "unclassified";
 	return "write";
 }
 
@@ -138,7 +139,7 @@ export function createAndaWriteJournal(deps: {
 				return;
 			}
 			inFlight += 1;
-			void insert
+			void Promise.resolve(insert)
 				.then(() => {
 					failing = false;
 				}, fail)
