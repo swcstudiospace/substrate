@@ -3578,6 +3578,27 @@ export function isReviewToken(config: SubstrateConfig, token: string | undefined
 	return trimmed.length > 0 && configuredMatch(config.memoryReviewTokens, trimmed) !== undefined;
 }
 
+/** The boot warning for an operator token that names no surface; exported so tests key on it, not its wording. */
+export const STRANDED_OPERATOR_TOKEN_WARNING =
+	"an operator token is not also a SUBSTRATE_TOKEN_* surface token, so it cannot authenticate at all; " +
+	"operator authority is an attribute of a surface token";
+
+/** The boot warning for operator tokens with no surface tokens at all; exported so tests key on it, not its wording. */
+export const ANONYMOUS_OPERATOR_TOKEN_WARNING =
+	"operator tokens are set but no SUBSTRATE_TOKEN_* surface token is, so every caller is accepted " +
+	"unauthenticated and attributed by its own payload. The operator tokens do work — they gate a forced " +
+	"release — but nothing else is gated at all.";
+
+/**
+ * The boot warning for an operator entry with whitespace inside it (F-43); exported so tests key on it, not its wording.
+ * Such an entry grants `force` to none of its parts, and replacing the whitespace with commas grants each part `force`:
+ * a privilege expansion that needs the owner's approval under the FR-23 census in `docs/coordination.md`.
+ */
+export const WHITESPACE_OPERATOR_ENTRY_WARNING =
+	"SUBSTRATE_OPERATOR_TOKENS holds an entry with whitespace inside it; it is one entry and grants `force` to none of " +
+	"its parts. Do not replace the whitespace with commas to fix it: that grants `force` to each part, which needs the " +
+	"repository owner's approval under the FR-23 census in docs/coordination.md. Until then, remove the entry or leave it.";
+
 /**
  * Configuration that will not do what the operator intended, reported at boot.
  *
@@ -3640,20 +3661,18 @@ export function configWarnings(config: SubstrateConfig): string[] {
 	}
 	if (config.operatorTokens.size === 0) return warnings;
 
+	// Before the anonymous early return, so every deployment hears it. Named by variable, never by token.
+	if ([...config.operatorTokens].some((token) => /\s/.test(token))) {
+		warnings.push(WHITESPACE_OPERATOR_ENTRY_WARNING);
+	}
+
 	if (config.allowAnonymous && config.tokens.size === 0) {
-		warnings.push(
-			"operator tokens are set but no SUBSTRATE_TOKEN_* surface token is, so every caller is accepted " +
-				"unauthenticated and attributed by its own payload. The operator tokens do work — they gate a forced " +
-				"release — but nothing else is gated at all.",
-		);
+		warnings.push(ANONYMOUS_OPERATOR_TOKEN_WARNING);
 		return warnings;
 	}
 
 	if ([...config.operatorTokens].some((token) => !config.tokens.has(token))) {
-		warnings.push(
-			"an operator token is not also a SUBSTRATE_TOKEN_* surface token, so it cannot authenticate at all; " +
-				"operator authority is an attribute of a surface token",
-		);
+		warnings.push(STRANDED_OPERATOR_TOKEN_WARNING);
 	}
 
 	// Named by surface, never by token: the warning goes to a log.
