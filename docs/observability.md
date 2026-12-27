@@ -226,8 +226,7 @@ plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 | `up` | the last observation succeeded |
 
 The first five planes read the same result as `planes`. `tei`, `anda` and
-`databend` are probed by `/healthz` itself, only when configured; a probe past 2 s
-(TEI asks its members one after the other) counts as failed. `/healthz`
+`databend` are probed by `/healthz` itself, only when configured, and `/healthz`
 reuses each verdict for 30 s (the fabric keeps its own 2 s window): `up` or
 `down` follows that probe, an open breaker is `down`, and `anda` with its mode
 off is not probed and reads `unknown`. A
