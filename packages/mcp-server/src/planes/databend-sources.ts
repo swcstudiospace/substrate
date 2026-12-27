@@ -101,12 +101,16 @@ function isRecordRow(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Run one fixed SELECT against Postgres via Bun SQL and return plain rows. The statement is built by this module only. */
+/** Run one fixed SELECT against Postgres via Bun SQL and return plain rows. The statement is built by this module only. The client is single-connection and always closed: a default Bun SQL pool opens 10 connections per client, and an unclosed client per call accumulated enough idle connections inside one warehouse sync pass to exhaust Postgres (max_connections) before the pass's later reads — the failure surfaced as the graph leg's "too many clients already" (W5-F8). */
 async function pgSelect(pgUrl: string, statement: string): Promise<DatabendSourceRow[]> {
-	const sql = new SQL(pgUrl);
-	const result: unknown = await sql.unsafe(statement);
-	if (!Array.isArray(result)) return [];
-	return toSourceRows(result.filter(isRecordRow));
+	const sql = new SQL(pgUrl, { max: 1 });
+	try {
+		const result: unknown = await sql.unsafe(statement);
+		if (!Array.isArray(result)) return [];
+		return toSourceRows(result.filter(isRecordRow));
+	} finally {
+		await sql.close({ timeout: 1 }).catch(() => undefined);
+	}
 }
 
 /**
