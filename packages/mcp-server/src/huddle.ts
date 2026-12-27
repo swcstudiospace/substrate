@@ -11,6 +11,7 @@
  * Pure: reading, writing and delivering are the service's.
  */
 import { createPhaseNode } from "@continuum/kernel";
+import type { SurfaceWake, WakeReceipt } from "./room-wake.ts";
 
 export type HuddleMode = "off" | "on";
 
@@ -23,6 +24,10 @@ export const HUDDLE_OPENED_ACTION = "huddle.opened";
 export const HUDDLE_TURN_ACTION = "huddle.turn";
 export const HUDDLE_HELD_ACTION = "huddle.held";
 export const HUDDLE_CLOSED_ACTION = "huddle.closed";
+/** Whom a delivered question (turn 0) or turn woke, and why not the others. */
+export const HUDDLE_WAKE_ACTION = "huddle.wake";
+/** The most wake receipts a huddle answers, newest first. */
+export const HUDDLE_WAKES_MAX = 20;
 
 export const HUDDLE_MINUTES_DEFAULT = 30;
 export const HUDDLE_MINUTES_MAX = 240;
@@ -42,6 +47,8 @@ export function huddleSession(graphId: string): string {
 
 export type HeldReason = "deadline" | "turn-limit";
 
+export type HuddleWake = WakeReceipt & { turn: number; at: string };
+
 export interface Huddle {
 	huddle_id: string;
 	graph_id: string;
@@ -60,6 +67,10 @@ export interface Huddle {
 	closed_by: string | null;
 	/** The id of the note that closed it, the source its summary is kept under; null while open. */
 	closed_event: string | null;
+	/** The latest receipt's count of woken sessions; absent when there is no receipt or it does not know. */
+	woken?: number;
+	/** The newest {@link HUDDLE_WAKES_MAX} wake receipts, newest first. */
+	wakes: HuddleWake[];
 }
 
 /** A ledger note as the fold reads it. */
@@ -70,7 +81,7 @@ export interface HuddleNote {
 
 const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 
-function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state" | "held_reason" | "closed_by" | "closed_event"> | null {
+function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state" | "held_reason" | "closed_by" | "closed_event" | "woken" | "wakes"> | null {
 	const id = text(payload["huddle_id"]);
 	const graph = text(payload["graph_id"]);
 	const by = text(payload["opened_by"]);
@@ -83,6 +94,11 @@ function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state
 	const names = participants.filter((name): name is string => typeof name === "string");
 	if (!names.includes(by)) return null;
 	return { huddle_id: id, graph_id: graph, opened_by: by, participants: names, opened_at: at, deadline_at: deadline, max_turns: max, room_thread: text(payload["room_thread"]) };
+}
+
+function wake({ turn, at, woken, surfaces }: Record<string, unknown>): HuddleWake | null {
+	if (typeof turn !== "number" || typeof at !== "string" || !Array.isArray(surfaces)) return null;
+	return { turn, at, ...(typeof woken === "number" ? { woken } : {}), surfaces: surfaces as SurfaceWake[] };
 }
 
 /**
@@ -117,6 +133,14 @@ export function foldHuddle(notes: readonly HuddleNote[]): Huddle | null {
 		node.send({ type: "LAND", at, evidenceRef: `event:${openedEvent}` });
 	}
 	const state = node.state();
+	// By turn, so a note stored twice is one receipt.
+	const byTurn = new Map<number, HuddleWake>();
+	for (const note of of(HUDDLE_WAKE_ACTION)) {
+		const receipt = note.payload === undefined ? null : wake(note.payload);
+		if (receipt !== null) byTurn.set(receipt.turn, receipt);
+	}
+	const wakes = [...byTurn.values()].sort((a, b) => b.turn - a.turn).slice(0, HUDDLE_WAKES_MAX);
+	const woken = wakes[0]?.woken;
 	return {
 		...found,
 		// By number, so a note stored twice is one turn.
@@ -125,6 +149,8 @@ export function foldHuddle(notes: readonly HuddleNote[]): Huddle | null {
 		held_reason: heldReason,
 		closed_by: state === "landed" ? text(closed?.payload?.["closed_by"]) : null,
 		closed_event: state === "landed" ? (closed?.id ?? null) : null,
+		...(woken === undefined ? {} : { woken }),
+		wakes,
 	};
 }
 

@@ -34,7 +34,7 @@ sent to. An unregistered Graph ID's room is open to every surface in `SUBSTRATE_
 ## Waking the recipient
 
 A post is read with `room_read`. With `SUBSTRATE_PLANNING_STEERING` and `SUBSTRATE_STEERING_MESSAGING` on, a delivered post also queues a notice to the
-recipient's live sessions, which they see at their next boundary. The reply's `woken` says how many sessions hold an unread notice. It is absent when
+recipient's live sessions, which they see at their next boundary. The reply's `woken` says how many sessions seen in the last 15 minutes hold an unread notice. It is absent when
 messaging is off, and when queuing took longer than 2 seconds (no more notices are then queued). An agent that was not noticed sees a message when it next looks.
 
 - **Wordless.** The service writes the whole notice from the Graph ID and the sender's surface name. Nothing the sender typed goes through the queue.
@@ -44,7 +44,7 @@ messaging is off, and when queuing took longer than 2 seconds (no more notices a
   records it), and only surfaces that are granted that repository and may read the task's scope. The sender must be granted the repository too. A task
   with no recorded repository wakes nobody.
 - **Limits.** The notice is an agent-authored `annotate`, so the sender must be in the steering agent principals, and the queue's hazard filter, rate
-  limits and audit apply. One post notices at most 8 sessions, the most recently updated first, and a session that has neither acknowledged nor
+  limits and audit apply. One post notices at most 8 sessions, the most recently seen first, and a session that has neither acknowledged nor
   marked read the last notice from the same sender about the same task gets no second one. The notice names both the inbox and the room.
 - **Never blocks the post.** The reply waits at most 2 seconds for the notices. If nobody can be woken the message is still delivered. What was queued or refused is recorded as `room.wake` on the ledger.
 
@@ -93,6 +93,12 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
   closer's own words, not as something the others agreed.
 - **Record.** The huddle's moves are notes on the chain `huddle:<graph_id>` and hold no words. The words are room posts, recorded and scoped as
   [below](#what-leaves-this-host). It is not written as `loop.transition`, so it does not appear in the task's loop views or in `graph_continuum`.
+- **Wake receipt.** With agent messaging on, a live session counts as woken only if it holds an unread notice and was seen (opened, moved or
+  heartbeat) in the last 15 minutes; an older one still gets the notice. The delivered question and each delivered turn are noted with a receipt
+  (`huddle.wake`). `huddle_open` and `huddle_say` answer `woken` and `surfaces`; `huddle_status` answers the latest `woken` and the newest 20
+  `wakes`, newest first (turn 0 is the question). A guest is shown none of this. Each `surfaces` entry has `surface`, `woken`, `queued` (older
+  sessions that only hold the notice) and, when none was woken, a `reason`: `no_repo`, `no_live_session`, `stale`, `not_granted`, `refused`
+  (`detail` is the queue's code), `messaging_off`, `budget` or `error`. `woken` is absent when it is not known (`messaging_off`, `budget`).
 - **Failures.** A move is noted before anything is sent; if the ledger does not store it, nothing is sent. A turn Delta then fails to deliver still
   counts. A question that could not be delivered leaves the huddle open (`delivered: false`) for its opener to close. `huddle_close` reports the surfaces the summary did not reach (`missed`) and what became of the memory write (`memory`: `kept`, or the
   write's outcome). The surface that closed it may call `huddle_close` again to send the summary and write the memory once more, so a send that
