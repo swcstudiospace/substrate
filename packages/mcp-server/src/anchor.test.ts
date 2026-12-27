@@ -24,7 +24,7 @@ import {
 	type AnchorEnv,
 	type ChainMember,
 } from "./anchor.ts";
-import type { FabricDataplaneSettings } from "./config.ts";
+import { type FabricDataplaneSettings, loadFabricDataplaneSettings } from "./config.ts";
 import { headRecordsFromLeaves } from "./event.ts";
 import type { NewAnchor } from "./greptime.ts";
 import { NatsPlane, type NatsPort } from "./planes/nats.ts";
@@ -1311,20 +1311,10 @@ describe("fabric envelopes (XFD-66)", () => {
 });
 
 describe("FR-17: anchor plane options carry the configured stream", () => {
-	const settings = (over: Partial<FabricDataplaneSettings>): FabricDataplaneSettings =>
-		({
-			nats: "shadow",
-			natsUrl: "nats://127.0.0.1:4222",
-			natsStreamMaxBytes: null,
-			natsStream: null,
-			fabricOutbox: false,
-			fabricConsumer: false,
-			subjectRegistryFile: null,
-			ledgerArchiveGate: false,
-			ledgerArchiveBucket: null,
-			ledgerArchivePrefix: "",
-			...over,
-		}) as FabricDataplaneSettings;
+	const settings = (over: Partial<FabricDataplaneSettings>): FabricDataplaneSettings => ({
+		...loadFabricDataplaneSettings({ SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:4222" }),
+		...over,
+	});
 
 	test("the operator-named stream and its byte cap reach startNatsPlane", () => {
 		const options = anchorPlaneOptions(settings({ natsStream: "CONTINUUM_MACHINES", natsStreamMaxBytes: 1_073_741_824 }));
