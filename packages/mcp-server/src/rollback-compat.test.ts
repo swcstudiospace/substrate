@@ -668,7 +668,7 @@ function droppedTables(statement: string): string[] | null {
 /** True when `statement` drops only tables step 72 retires, however the statement is formatted. */
 function dropsOnlyRetiredTables(statement: string): boolean {
 	const tables = droppedTables(statement);
-	return tables !== null && tables.every((table) => RETIRED_BY_STEP_72.has(table));
+	return tables?.every((table) => RETIRED_BY_STEP_72.has(table)) ?? false;
 }
 
 /** Steps whose name is not written in backticks in `runbook`. */
