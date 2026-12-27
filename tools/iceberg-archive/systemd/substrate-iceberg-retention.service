@@ -1,0 +1,16 @@
+[Unit]
+Description=Iceberg archive retention — snapshot expiry per the FR-10 policy (substrate-iceberg-archive tools)
+After=network.target docker.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/substrate/substrate-iceberg.env
+ExecStart=/data/opt/substrate-iceberg-archive/venv/bin/python /data/opt/substrate-iceberg-archive/current/tools/iceberg-archive/iceberg_retention.py run
+TimeoutStartSec=600
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

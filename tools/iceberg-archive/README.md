@@ -83,3 +83,62 @@ units from `systemd/` installed to `/etc/systemd/system/`.
 the delta computation, event payloads, HPUB framing, endpoint parsing
 and settings validation. Live behaviour is proven by live runs (see the
 W5 record), not by mocks.
+
+## Access control (FR-08, W7)
+
+- The spike's S3 identity is the scoped MinIO user
+  `substrate-iceberg-archive` (policy `substrate-iceberg-warehouse`:
+  list/get/put/delete on the `warehouse` bucket only). The archive job
+  and the spike REST catalog both connect with it; the MinIO root
+  credential appears in no application config (it lives only in the
+  MinIO container's own bootstrap env).
+- The REST catalog is the Apache fixture image, which enforces **no**
+  authentication: it answers unauthenticated and bogus-bearer requests
+  alike (proven live, W7 record). Its port is bound to loopback +
+  tailnet only, and its SQLite catalog file is owner-only on the host.
+  Putting the catalog behind real authentication means replacing the
+  fixture with a real catalog — the estate already runs Apache Polaris
+  (continuum stack) and ADR 0026 names Cloudflare R2 Data Catalog for
+  the production archive; either is a cutover decision, not a fixture
+  setting. Until then the catalog-auth leg of FR-08 stays open on
+  record.
+
+## Redaction (FR-09, W7)
+
+`iceberg_archive.py` redacts the `detail` column of every delta row
+before append (estate secret shapes: PEM/private blocks, AWS keys,
+provider tokens, bearer tokens, credential assignments). Each batch's
+redaction receipt — counts and rule names, never values — rides the
+snapshot properties (`archive.redaction.*`) and the commit event's
+`redaction` field.
+
+Rows archived before W7 are rewritten by the one-time remediation,
+`iceberg_archive.py remediate` (run once on the host with the unit's
+environment and `substrate-iceberg-archive.timer` stopped, so no append
+lands mid-rewrite): it overwrites every archived row whose
+`detail` still carries a secret shape with its redacted form, expires
+every snapshot that predates the rewrite, and deletes the manifest
+lists, manifests and data files only those snapshots referenced, so the
+unredacted data files leave the bucket. It refuses to start while any
+branch or tag other than `main` pins a snapshot, checks the row count is
+unchanged, and a rerun after it completes rewrites nothing. FR-09 covers
+existing rows once it has run; its JSON result is the receipt.
+
+## Retention (FR-10, W7)
+
+- Snapshot expiry: `substrate-iceberg-retention.timer` (daily) runs
+  `iceberg_retention.py run`: snapshots older than **30 days** expire,
+  the newest **10** are always kept (`ICEBERG_RETENTION_MAX_AGE_DAYS` /
+  `ICEBERG_RETENTION_KEEP_LAST` override). The policy is also stamped
+  on the table as `history.expire.*` properties. pyiceberg expiry
+  removes snapshots from table history (metadata); physical deletion
+  of files only an expired snapshot referenced is the engine
+  orphan-cleanup leg and is not claimed.
+- Bucket lifecycle (MinIO, read back Enabled on every archive bucket):
+  `warehouse` and `wave-evidence` carry a 7-day expiry on the `tmp/`
+  scratch prefix plus zombie delete-marker expiry; `build-artefacts`
+  carries its pre-existing 30-day expiry. (This host's mc has no
+  abort-incomplete-multipart rule flag; that rule is not claimed.)
+  Live data objects are never lifecycle-expired — Iceberg snapshot
+  expiry owns snapshot removal, so a lifecycle rule can never orphan
+  a live snapshot.
