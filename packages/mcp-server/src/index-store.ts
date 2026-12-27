@@ -1735,8 +1735,9 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	// in the same transaction as planning_steering_audit. The down recreates both tables exactly as step 52
 	// defined them. The census is a point-in-time fact, so the up fails closed like step 48: its do block takes an
 	// ACCESS EXCLUSIVE lock on each table before checking it, so no insert can land between the check and the drop
-	// (the lock is held until the step's transaction commits), and raises before either drop when either table holds
-	// a row, so the drop never destroys data the down cannot restore.
+	// (the lock is held until the step's transaction commits: the step leaves `transactional` unset, so migrate() sends
+	// begin, the do block, both drops and the ledger insert, then commit, on one reserved connection), and raises before
+	// either drop when either table holds a row, so the drop never destroys data the down cannot restore.
 	{
 		version: 72,
 		name: "retire_f6_f7_tables",
