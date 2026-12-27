@@ -640,6 +640,7 @@ const STEPS_ADDED_SINCE_REFERENCE: Readonly<Record<number, string>> = {
 	39: "planning_page_hashes",
 	40: "worktrees_changed_files",
 	41: "worktrees_repo_lower_seen_idx",
+	72: "retire_f6_f7_tables",
 };
 /** The highest `MIGRATION_STEPS` version when the pin above was written (commit 9aec7a1). */
 const LAST_STEP_AT_PIN = 32;
@@ -672,8 +673,15 @@ describe("index (Postgres) migration steps added since the 9231f43 reference rel
 		for (const step of stepsSinceReference(MIGRATION_STEPS)) {
 			// Step 48's only non-additive statement is its fail-closed guard: a do block that raises when the index is invalid, and drops nothing. Any other statement still fails the rule.
 			// Step 70's only other statement installs pgvector for its own new table (opt-in): an older release never calls it.
+			// Step 72 is the ADR 0031 retirement (FR-06): a contract step whose statements drop step 52's
+			// causal_recall_items and retrieval_evals. No release, this one or 9231f43, reads or writes either
+			// table (zero insert paths, zero rows at the 2026-12-27 census), so an older release running
+			// against the post-retirement schema is unaffected; the step's down recreates both tables.
 			const notAdditive = nonAdditiveStatements(step).filter(
-				(statement) => !(step.version === 48 && statement.toLowerCase().startsWith("do $$")) && !(step.version === 70 && statement === "create extension if not exists vector"),
+				(statement) =>
+					!(step.version === 48 && statement.toLowerCase().startsWith("do $$")) &&
+					!(step.version === 70 && statement === "create extension if not exists vector") &&
+					!(step.version === 72 && (statement === "drop table if exists causal_recall_items" || statement === "drop table if exists retrieval_evals")),
 			);
 			expect({ step: step.version, name: step.name, notAdditive }).toEqual({ step: step.version, name: step.name, notAdditive: [] });
 		}
