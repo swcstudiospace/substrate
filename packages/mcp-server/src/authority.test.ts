@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { ConfigError, configWarnings, isOperator, loadConfig, surfaceForToken, swarmTokenWarnings, tokenConfig, tokenEnvName } from "./config.ts";
+import { ConfigError, configWarnings, isOperator, isOperatorFor, loadConfig, readOperatorScopes, surfaceForToken, swarmTokenWarnings, tokenConfig, tokenEnvName } from "./config.ts";
 import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp.ts";
 import { createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
@@ -49,6 +49,38 @@ const TOKENS = {
 	SUBSTRATE_TOKEN_CURSOR: OPERATOR_TOKEN,
 	SUBSTRATE_OPERATOR_TOKENS: OPERATOR_TOKEN,
 };
+
+describe("operator scopes (FR-19)", () => {
+	test("readOperatorScopes parses surface=ops entries and drops malformed ones", () => {
+		const scopes = readOperatorScopes("corpus=corpus_ingest,corpus_status; muse = repo_scope_status ;bad;=x;empty=");
+		expect([...(scopes.get("corpus") ?? [])].sort()).toEqual(["corpus_ingest", "corpus_status"]);
+		expect([...(scopes.get("muse") ?? [])]).toEqual(["repo_scope_status"]);
+		expect(scopes.has("bad")).toBe(false);
+		expect(scopes.has("empty")).toBe(false);
+	});
+
+	test("an unscoped operator holds authority for every operation", () => {
+		const config = loadConfig(TOKENS);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, "corpus_ingest")).toBe(true);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, "repo_scope_status")).toBe(true);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, undefined)).toBe(true);
+	});
+
+	test("a scoped operator holds authority only for its named operations", () => {
+		const config = loadConfig({ ...TOKENS, SUBSTRATE_OPERATOR_SCOPES: "cursor=corpus_ingest" });
+		expect(isOperator(config, `Bearer ${OPERATOR_TOKEN}`)).toBe(true);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, "corpus_ingest")).toBe(true);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, "repo_scope_status")).toBe(false);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, undefined)).toBe(false);
+		// A non-operator is refused under any scope statement.
+		expect(isOperatorFor(config, `Bearer ${HERMES_TOKEN}`, "corpus_ingest")).toBe(false);
+	});
+
+	test("a scope for a non-operator surface warns at boot", () => {
+		const config = loadConfig({ ...TOKENS, SUBSTRATE_OPERATOR_SCOPES: "hermes=corpus_ingest" });
+		expect(configWarnings(config).some((warning) => warning.includes("SUBSTRATE_OPERATOR_SCOPES scopes hermes"))).toBe(true);
+	});
+});
 
 describe("isOperator", () => {
 	test("a surface token is not an operator token", () => {

@@ -65,6 +65,8 @@ import {
 import {
 	anonymousBridge,
 	isOperator,
+	isOperatorFor,
+	operatorScopeFor,
 	surfaceForToken,
 	tokenedSurfaces,
 	unmappedBearer,
@@ -979,6 +981,7 @@ export function createHttpServer(
 			"/drift": "coord_drift_scan", "/verify": "memory_verify", "/evidence": "evidence", "/docs/search": "docs_search",
 			"/docs/ingest": "docs_ingest", "/docs/feedback": "docs_feedback", "/docs/lightrag/query": "docs_lightrag_query",
 			"/corpus/ingest": "corpus_ingest", "/corpus/reflect": "corpus_ingest",
+			"/corpus/reconcile": "corpus_ingest",
 			"/corpus/status": "corpus_status", "/corpus/plan": "corpus_status", "/corpus/neardup": "corpus_status", "/corpus/gaps": "corpus_status", "/corpus/root": "corpus_status", "/corpus/proof": "corpus_status", "/corpus/anchor": "corpus_status",
 			"/skills/propose": "skills_propose", "/skills/approve": "skills_approve", "/skills": "skills_list",
 			"/session/context": "session_context", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
@@ -989,11 +992,14 @@ export function createHttpServer(
 		const fabricOperation = fabricExempt ? undefined
 			: fabricPath.startsWith("/insights/") ? "insight_run"
 			: REST_FABRIC_OPS[fabricPath] ?? `rest:${fabricPath}`;
+		// FR-19: a scoped operator surface (SUBSTRATE_OPERATOR_SCOPES) holds operator
+		// authority on this route only when the route's operation is in its scope.
+		const operatorForRoute = fabricOperation === undefined ? legacyOperator : isOperatorFor(config, authorization, fabricOperation);
 		const fabric = resolveFabricAuth({
 			config: config.fabric,
 			authorization,
 			legacySurface,
-			legacyIsOperator: legacyOperator,
+			legacyIsOperator: operatorForRoute,
 			view: startedFabricViewCache(config.fabric)?.current() ?? null,
 			nowUnix: Math.floor(Date.now() / 1000),
 			...(fabricOperation !== undefined ? { operation: fabricOperation } : {}),
@@ -1038,7 +1044,9 @@ export function createHttpServer(
 		// from this and never from an argument.
 		const caller: McpCaller = {
 			surface,
-			isOperator: fabric.isOperator,
+			// FR-19: a scoped operator credential's authority names REST operations; on the
+			// MCP surface it is a plain surface token and no tool inherits operator from it.
+			isOperator: fabric.isOperator && operatorScopeFor(config, surface) === undefined,
 			...(fabric.attribution ? { fabric: fabric.attribution } : {}),
 			// Only while the bridge is on. A bare local run keeps the MCP defaults.
 			...(anonymousBridge(config) ? { tokenedSurfaces: new Set([...tokenedSurfaces(config), ...(surface !== null ? [surface] : [])]) } : {}),

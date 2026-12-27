@@ -755,6 +755,14 @@ export interface SubstrateConfig {
 	 */
 	operatorTokens: Set<string>;
 	/**
+	 * Per-surface operator scopes (FR-19), from `SUBSTRATE_OPERATOR_SCOPES`
+	 * (`surface=op1,op2;...`). An operator surface with no entry holds operator
+	 * authority for every operation; a scoped surface holds it only for the named
+	 * operations — the corpus credential is the first: it may ingest, and nothing
+	 * else an operator can do. Keyed by surface name.
+	 */
+	operatorScopes: Map<string, Set<string>>;
+	/**
 	 * The Identity & Capability Fabric middleware (Identity Fabric W2):
 	 * per-surface modes (`SUBSTRATE_FABRIC_MODE_<SURFACE>`), the pinned
 	 * root fingerprint, the fabricd URL and the operator-class
@@ -2051,6 +2059,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 				.map((token) => token.trim())
 				.filter((token) => token.length > 0),
 		),
+		operatorScopes: readOperatorScopes(env.SUBSTRATE_OPERATOR_SCOPES),
 		allowDeduplicatingLedger: /^(1|true|yes)$/i.test(env.SUBSTRATE_ALLOW_DEDUPLICATING_LEDGER?.trim() ?? ""),
 		memoryReviewTokens: readReviewTokens(env.SUBSTRATE_MEMORY_REVIEW_TOKENS),
 		memoryGrants: parseGrants(env.SUBSTRATE_MEMORY_GRANTS, (message) =>
@@ -3516,6 +3525,38 @@ export function surfaceForToken(config: SubstrateConfig, authorization: string |
  * an operator either. Refusing both here, rather than trusting the list, fails
  * closed on a misconfiguration that `configWarnings` reports at boot.
  */
+/** Parse `SUBSTRATE_OPERATOR_SCOPES`: `surface=op1,op2;surface2=op3`. Malformed entries are dropped, never fatal. */
+export function readOperatorScopes(raw: string | undefined): Map<string, Set<string>> {
+	const scopes = new Map<string, Set<string>>();
+	for (const entry of (raw ?? "").split(";")) {
+		const eq = entry.indexOf("=");
+		if (eq <= 0) continue;
+		const surface = entry.slice(0, eq).trim();
+		const operations = new Set(entry.slice(eq + 1).split(",").map((op) => op.trim()).filter((op) => op.length > 0));
+		if (surface.length > 0 && operations.size > 0) scopes.set(surface, operations);
+	}
+	return scopes;
+}
+
+/** The operator scope configured for a surface, or undefined when the surface's operator authority is unscoped. */
+export function operatorScopeFor(config: SubstrateConfig, surface: string | null): Set<string> | undefined {
+	return surface === null ? undefined : config.operatorScopes.get(surface);
+}
+
+/**
+ * Operator authority for one operation (FR-19). An unscoped operator surface
+ * keeps authority for every operation, exactly as {@link isOperator} has always
+ * answered; a scoped surface holds it only for its named operations, and for
+ * nothing else — a scoped credential presented for an unmapped route (operation
+ * undefined) is not an operator there either.
+ */
+export function isOperatorFor(config: SubstrateConfig, authorization: string | null, operation: string | undefined): boolean {
+	if (!isOperator(config, authorization)) return false;
+	const scope = operatorScopeFor(config, surfaceForToken(config, authorization));
+	if (scope === undefined) return true;
+	return operation !== undefined && scope.has(operation);
+}
+
 export function isOperator(config: SubstrateConfig, authorization: string | null): boolean {
 	// A bare local run — no surface tokens at all — is its own operator. The bridge
 	// is not that run: tokens exist, so an untokened caller must not become one
@@ -3635,6 +3676,15 @@ export function configWarnings(config: SubstrateConfig): string[] {
 				"but rotate it to a longer one",
 		);
 	}
+	for (const surface of config.operatorScopes.keys()) {
+		if (!operatorSurfaces(config).has(surface as Surface)) {
+			warnings.push(
+				`SUBSTRATE_OPERATOR_SCOPES scopes ${surface}, which is not an operator surface; the scope does nothing ` +
+					"until that surface's token is also listed in SUBSTRATE_OPERATOR_TOKENS.",
+			);
+		}
+	}
+
 	if (config.operatorTokens.size === 0) return warnings;
 
 	if (config.allowAnonymous && config.tokens.size === 0) {
