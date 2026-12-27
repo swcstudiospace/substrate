@@ -203,8 +203,8 @@ fits it, in this order.
    element of exactly one non-`swarm-*` surface, and the repository owner
    approves in a comment on the census pull request that each of those
    surfaces was meant to hold operator authority:** kept, with the whitespace
-   replaced by commas. Each part becomes its own entry and gains the `force`
-   that boot refuses the whitespace-joined entry today.
+   replaced by commas. Each part becomes its own entry and gains `force`; the
+   whitespace-joined entry today does not match a surface element or grant `force`.
 4. **Same as 3, but without the owner's approving comment:** retired. A surface
    match shows only that the parts are live tokens, not that the operator role
    was meant for them.

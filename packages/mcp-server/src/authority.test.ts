@@ -530,6 +530,13 @@ describe("a surface token variable holds a list", () => {
 		expect(() => loadConfig(env)).toThrow(ConfigError);
 	});
 
+	test("one value under two surfaces still throws when the operator list names it, whole or as one whitespace-separated part", () => {
+		const surfaces = { SUBSTRATE_TOKEN_HERMES: "tok-h1, tok-both", SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-both" };
+		for (const operators of ["tok-both", "tok-c1 tok-both"]) {
+			expect(() => loadConfig({ ...surfaces, SUBSTRATE_OPERATOR_TOKENS: operators })).toThrow(ConfigError);
+		}
+	});
+
 	test("a variable naming no surface throws naming it", () => {
 		let thrown: unknown;
 		try {
