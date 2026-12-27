@@ -220,6 +220,15 @@ part, the surface that gains `force` it did not have before), or was retired,
 naming surfaces and never token values. This document does not hold census
 results.
 
+The owner's approval in rule 3 is enforced by nothing but this procedure: no
+code, boot check, or CI check verifies that the comment exists, so boot grants
+`force` to every operator entry that matches a non-`swarm-*` surface element
+whether or not anyone approved it. The reviewer
+of the census pull request is the gate: before approving, they open each linked
+comment, confirm it is the repository owner's and names every part's surface,
+and record in their review the link to each comment they checked. A delimiter
+fix without that reviewer-recorded reference is treated as rule 4 and retired.
+
 **No swarm surface is an operator.** A `swarm-*` token listed in
 `SUBSTRATE_OPERATOR_TOKENS` is still refused `force` (fail closed), and boot
 warns, naming the surface (never the token). The swarm runs agents unattended
