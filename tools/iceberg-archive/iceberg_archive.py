@@ -90,7 +90,31 @@ DEFAULTS = {
     "DATABEND_URL": "http://127.0.0.1:18000",
     "DATABEND_SOURCE": "kanbanos_bridge.continuum_receipts",
     "DATABEND_CATALOG_TABLE": "spike_cat.archive.ledger_receipts",
+    # FR-08: OAuth2 client credential ("<client-id>:<client-secret>") for an
+    # authenticated REST catalog (Apache Polaris). Empty keeps the legacy
+    # unauthenticated fixture behaviour. When set, ICEBERG_REST_URI must be
+    # https:// (plain http:// is accepted only for a loopback host), so the
+    # client secret never crosses the network in cleartext.
+    "ICEBERG_OAUTH_CREDENTIAL": "",
+    # The Polaris scope the OAuth2 token is requested for, as
+    # "PRINCIPAL_ROLE:<role>": name the one principal role the archive job
+    # needs. Required with ICEBERG_OAUTH_CREDENTIAL; PRINCIPAL_ROLE:ALL is
+    # refused so a leaked credential cannot reach every role.
+    "ICEBERG_OAUTH_SCOPE": "",
 }
+
+
+SECRET_ENV = ["S3_SECRET_ACCESS_KEY", "DATABEND_PASSWORD", "ICEBERG_OAUTH_CREDENTIAL"]
+
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+# Secrets shorter than this are redacted only as standalone tokens; see
+# scrub_secrets.
+SHORT_SECRET_LEN = 8
+
+# A Polaris principal role name: letters, digits, '_', '-' and '.' only, so
+# no comma, quote, space or other separator can widen the OAuth scope.
+ROLE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 def parse_settings(env: dict) -> tuple[dict | None, str | None]:
@@ -102,7 +126,58 @@ def parse_settings(env: dict) -> tuple[dict | None, str | None]:
         if not env.get(key):
             return None, f"missing required env var: {key}"
         settings[key] = env[key]
+    credential = settings["ICEBERG_OAUTH_CREDENTIAL"].strip()
+    settings["ICEBERG_OAUTH_CREDENTIAL"] = credential
+    if credential:
+        client_id, sep, client_secret = credential.partition(":")
+        if not (sep and client_id and client_secret):
+            return None, "malformed env var: ICEBERG_OAUTH_CREDENTIAL (expected <client-id>:<client-secret>)"
+        uri = urlparse(settings["ICEBERG_REST_URI"])
+        if uri.scheme != "https" and not (uri.scheme == "http" and uri.hostname in LOOPBACK_HOSTS):
+            return None, "insecure env var: ICEBERG_REST_URI must be https:// when ICEBERG_OAUTH_CREDENTIAL is set"
+        scope = settings["ICEBERG_OAUTH_SCOPE"].strip()
+        role = scope.partition("PRINCIPAL_ROLE:")[2] if scope.startswith("PRINCIPAL_ROLE:") else ""
+        if not ROLE_NAME.fullmatch(role) or role == "ALL":
+            return None, "invalid env var: ICEBERG_OAUTH_SCOPE (expected PRINCIPAL_ROLE:<role>, not ALL, when ICEBERG_OAUTH_CREDENTIAL is set)"
+        settings["ICEBERG_OAUTH_SCOPE"] = scope
     return settings, None
+
+
+def scrub_secrets(value, settings: dict):
+    """Replace every secret setting value in each string inside value.
+
+    Secrets are the SECRET_ENV values, the OAuth client secret and any
+    password or token carried in NATS_URL; the URL itself is not secret.
+    value may be a string or a JSON-shaped dict/list; only string values are
+    rewritten, never dict keys or other structure. main() applies this to the
+    result before serializing, so results, catalog and broker messages and
+    exception text all leave the job redacted. A secret shorter than
+    SHORT_SECRET_LEN is redacted only where it stands alone, not inside a
+    longer run of letters and digits, so a short password such as "ok" does
+    not rewrite "book"; longer secrets are redacted wherever they occur.
+    Every string value is scrubbed, not only error text, because a secret
+    can reach any field (catalog and broker messages are copied into the
+    result). The accepted trade-off is over-redaction: a legitimate value
+    that equals a short secret, such as a status "ok" when the password is
+    "ok", is also printed as "[REDACTED]". That loses output detail but
+    never leaks a secret.
+    """
+    if isinstance(value, dict):
+        return {k: scrub_secrets(v, settings) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_secrets(v, settings) for v in value]
+    if not isinstance(value, str):
+        return value
+    secrets = [settings.get(key, "") for key in SECRET_ENV]
+    secrets.append(settings.get("ICEBERG_OAUTH_CREDENTIAL", "").partition(":")[2])
+    nats = nats_endpoint_from_url(settings.get("NATS_URL", "")) or {}
+    secrets += [nats.get("password", ""), nats.get("token", "")]
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        if len(secret) >= SHORT_SECRET_LEN:
+            value = value.replace(secret, "[REDACTED]")
+        else:
+            value = re.sub(rf"(?<![A-Za-z0-9]){re.escape(secret)}(?![A-Za-z0-9])", "[REDACTED]", value)
+    return value
 
 
 # --------------------------------------------------------------------------
@@ -259,22 +334,40 @@ def redaction_properties(receipt: dict) -> dict:
 # parts of this module — and its tests — need only the stdlib)
 # --------------------------------------------------------------------------
 
+def catalog_props(settings: dict) -> dict:
+    """The pyiceberg REST catalog properties for these settings.
+
+    With ICEBERG_OAUTH_CREDENTIAL set (FR-08, Apache Polaris), the catalog
+    authenticates with the OAuth2 client-credentials grant and declines
+    credential vending: the client sends X-Iceberg-Access-Delegation: none,
+    so it presents its own scoped S3 credentials (above) instead of asking
+    the catalog to mint some. parse_settings has already required an
+    https:// ICEBERG_REST_URI (or a loopback http:// one) for that case.
+    Without it, the legacy fixture catalog is used unauthenticated, exactly
+    as before.
+    """
+    props = {
+        "type": "rest",
+        "uri": settings["ICEBERG_REST_URI"],
+        "warehouse": settings["ICEBERG_WAREHOUSE"],
+        "s3.endpoint": settings["S3_ENDPOINT"],
+        "s3.access-key-id": settings["S3_ACCESS_KEY_ID"],
+        "s3.secret-access-key": settings["S3_SECRET_ACCESS_KEY"],
+        "s3.region": settings["S3_REGION"],
+        "s3.path-style-access": "true",
+    }
+    credential = settings.get("ICEBERG_OAUTH_CREDENTIAL", "")
+    if credential:
+        props["credential"] = credential
+        props["scope"] = settings["ICEBERG_OAUTH_SCOPE"]
+        props["header.X-Iceberg-Access-Delegation"] = "none"
+    return props
+
+
 def load_table(settings: dict):
     from pyiceberg.catalog import load_catalog
 
-    catalog = load_catalog(
-        "rest_backend",
-        **{
-            "type": "rest",
-            "uri": settings["ICEBERG_REST_URI"],
-            "warehouse": settings["ICEBERG_WAREHOUSE"],
-            "s3.endpoint": settings["S3_ENDPOINT"],
-            "s3.access-key-id": settings["S3_ACCESS_KEY_ID"],
-            "s3.secret-access-key": settings["S3_SECRET_ACCESS_KEY"],
-            "s3.region": settings["S3_REGION"],
-            "s3.path-style-access": "true",
-        },
-    )
+    catalog = load_catalog("rest_backend", **catalog_props(settings))
     return catalog.load_table(settings["ICEBERG_TABLE"])
 
 
@@ -615,9 +708,8 @@ def main(argv: list[str]) -> int:
     try:
         result = {"run": run, "verify": verify, "health": health, "remediate": remediate}[args.mode](settings)
     except Exception as exc:  # leaf job: structured failure, nothing upstream changes
-        print(json.dumps({"ok": False, "mode": args.mode, "error": f"{type(exc).__name__}: {exc}"}))
-        return 1
-    print(json.dumps(result))
+        result = {"ok": False, "mode": args.mode, "error": f"{type(exc).__name__}: {exc}"}
+    print(json.dumps(scrub_secrets(result, settings)))
     return 0 if result.get("ok") else 1
 
 

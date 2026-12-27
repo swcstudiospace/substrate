@@ -1,19 +1,19 @@
 {
-  "briefHash": "7631a116277f3cec3d9e3808f9f2e19523c09e1da4fbbb35958d4e5e8ef93b08",
+  "briefHash": "e66fc6d4e5aba9d71f753fef2740fc9ba47893709dbf3aaf2c09bd43ef9d7a3c",
   "verdict": {
-    "briefHash": "7631a116277f3cec3d9e3808f9f2e19523c09e1da4fbbb35958d4e5e8ef93b08",
+    "briefHash": "e66fc6d4e5aba9d71f753fef2740fc9ba47893709dbf3aaf2c09bd43ef9d7a3c",
     "repo": "swcstudiospace/substrate",
-    "pr": 532,
-    "headSha": "fad3fcee842390b635293bc31af94cb28b923b27",
+    "pr": 573,
+    "headSha": "c1e9b77ff66f13acbb1e41796e24cecb67bfad45",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,12 +22,36 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 573,
+        "headSha": "c1e9b77ff66f13acbb1e41796e24cecb67bfad45",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "infra/spacetime-control-plane/scripts/publish-upgrade.sh",
+          "lineStart": 62,
+          "side": "RIGHT"
+        },
+        "title": "The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries have no source_name, so they all map to {\"ty_name\": null}. Two different anonym",
+        "body": "The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries have no source_name, so they all map to {\"ty_name\": null}. Two different anonymous types with different layouts then canonicalise to the same value, and the seam comparison can report no change when a field's underlying BSATN layout has changed.\n\nChain: 1) An upgrade changes a field's type ref from one anonymous typespace entry to another anonymous entry with a different layout. 2) remap() turns both refs into {\"ty_name\": null}. 3) After canonicalisation the two describe outputs compare equal. 4) The seam check passes an upgrade that breaks the BSATN layout for existing data.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"No deterministic finding corroborates this; the claim rests on reading the diff alone.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "1 parts across 6 files"
+        "detail": "1 parts across 1 files"
       },
       {
         "stage": "ember",
@@ -42,7 +66,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +76,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (1 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +185,17 @@
         }
       ]
     },
-    "synthesisAt": 1798161609976,
-    "signature": "669242ec9bec6c23097c2c07d9a28ef40d9ed51f46ae07fe2a59a479a1c4cbe1"
+    "synthesisAt": 1798367944621,
+    "signature": "9790aa75864bca6903c43ee45837782e19afdaacd49d8cade708ed0d2dd9fe4c"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -181,13 +205,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 2,
+    "openMajors": 3,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,21 +229,26 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (1 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|security|The remap step names every integer type ref by its referenced typespace entry's source_name. Anonymous typespace entries"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda-steering.service.test.ts|test-quality|EmptySteeringSql fakes push the event unconditionally and always return true, unlike the port contract (repeat/conflict ",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|Bun adapter does not verify the event row matches the audit row (eventId/kind/surface/graphId/seq/occurredAt vs row fiel",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|parseOrderedEventId accepts ids never produced by orderedEventOf: leading-zero lengths (steering:03:d-1:queued parses sa"
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|Type names are taken from `source_name` with no uniqueness check. Two types with the same source name in different scope",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|`remap` only rewrites refs in the shape `{\"ty\": int}` and in dicts that also contain `source_name`. Any other integer ty",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|correctness|`remap` sorts any list whose items all contain `source_name`, not only the unordered collections. Product-type elements ",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|pattern-consistency|The `UNORDERED` membership check now uses `path[-1].lower()`. This makes matching case-insensitive and sorts any key who",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|runtime|`typespace = next(s[\"Typespace\"] for s in doc[\"sections\"] if \"Typespace\" in s)` has no default, so a describe output wit",
+      "infra/spacetime-control-plane/scripts/publish-upgrade.sh|security|The new remap()/sort logic in canon() can make the upgrade seam check treat schema changes that alter BSATN layout as eq"
     ]
   },
   "perLens": [
@@ -246,9 +275,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -260,7 +289,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-532-fad3fcee8423",
+    "runId": "ci-swcstudiospace/substrate-573-c1e9b77ff66f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -27,9 +27,11 @@
  * queued/claimed/running/hitl_wait/completed/failed/cancelled); a parity test
  * holds these reducers to the same transition table.
  *
- * Module version: 0.2.0. NOT published: publishing is the owner's step (README).
+ * Module version: 0.3.0. FR-28 (2026-12-27): cp_seam_request.ref is appended with a default,
+ * BOOTSTRAP_OWNER and bootstrap_owner seed the owner on an upgrade publish over the live SF-019 schema.
  */
 import { table, t, schema, SenderError, Headers, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
+import { claimBootstrapOwner } from './bootstrap.js';
 
 // ---------------------------------------------------------------------------
 // Tables (control plane only — references and hashes, never payloads/vectors)
@@ -119,14 +121,21 @@ const cpSeamRequest = table(
     kind: t.string(),
     /** JSON body the drain procedure delivers to the plane bridge. */
     payload: t.string(),
-    /** What the request serves ("steering:<id>", "hitl:<dispatch>"), so a superseded one is never sent; "" otherwise. */
-    ref: t.string(),
     /** pending | dispatched | done | failed */
     state: t.string().index(),
     attempts: t.u32(),
     last_error: t.string(),
     created_at: t.timestamp(),
     updated_at: t.timestamp(),
+    /**
+     * What the request serves ("steering:<id>", "hitl:<dispatch>"), so a superseded one is never sent; "" otherwise.
+     * Declared last with a default: appending a defaulted column is the shape SpacetimeDB documents for an
+     * automatic migration, but only from a live table without ref. Earlier sources in this repository declared ref
+     * mid-row and the repository does not record which one runs live, so scripts/publish-upgrade.sh checks that the
+     * live table has the pre-ref columns, publishes over a scratch copy of the live module, and publishes over the
+     * live database only once every seam row survived there.
+     */
+    ref: t.string().default(''),
   },
 );
 
@@ -137,15 +146,21 @@ const cpOperator = table(
 
 const cpConfig = table({ name: 'cp_config' }, { key: t.string().primaryKey(), value: t.string() });
 
-const spacetimedb = schema({
-  cpOperator,
-  cpConfig,
-  cpSession,
-  cpDispatch,
-  cpSteeringCommand,
-  cpConnectorBinding,
-  cpSeamRequest,
-});
+const spacetimedb = schema(
+  {
+    cpOperator,
+    cpConfig,
+    cpSession,
+    cpDispatch,
+    cpSteeringCommand,
+    cpConnectorBinding,
+    cpSeamRequest,
+  },
+  {
+    // Installed only through publishing, so only the publisher can name who bootstrap_owner admits.
+    env: { BOOTSTRAP_OWNER: t.string().optional() },
+  },
+);
 export default spacetimedb;
 
 // ---------------------------------------------------------------------------
@@ -154,10 +169,11 @@ export default spacetimedb;
 // SpacetimeDB lets any client call any reducer or procedure unless the module
 // checks ctx.sender. Every one here requires an operator identity. The owner
 // (whoever publishes, recorded by init) manages operators and the bridge URL.
-// Tables are private; operators read what they act on through the views.
+// Tables are private; operators read what they act on through the views. The presence readers run
+// as the database owner, which SpacetimeDB lets read private tables with `spacetime sql`.
 // ---------------------------------------------------------------------------
 
-type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
+export type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
 
 function requireOperator(ctx: Pick<Ctx, 'db' | 'sender'>) {
   const operator = ctx.db.cpOperator.identity.find(ctx.sender);
@@ -172,6 +188,12 @@ function requireOwner(ctx: Pick<Ctx, 'db' | 'sender'>) {
 export const init = spacetimedb.init((ctx) => {
   ctx.db.cpOperator.insert({ identity: ctx.sender, label: 'owner', is_owner: true });
 });
+
+/** Upgrade bootstrap: init does not re-run when a new module version is published over an
+ * existing database, so an upgraded database lands with an empty operator table and every
+ * reducer refusing. claimBootstrapOwner admits only the identity the publisher named in the
+ * BOOTSTRAP_OWNER environment value. */
+export const bootstrapOwner = spacetimedb.reducer({}, (ctx) => claimBootstrapOwner(ctx, ctx.env.BOOTSTRAP_OWNER));
 
 export const grantOperator = spacetimedb.reducer(
   { identity: t.identity(), label: t.string() },
