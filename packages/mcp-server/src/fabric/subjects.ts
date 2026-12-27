@@ -56,6 +56,7 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 	{ subject: "fabric.anda.decision.ledgered", class: "derived", legacy: false, summary: "a decision was read back from devnet" },
 	{ subject: "fabric.anda.decision.failed", class: "derived", legacy: false, summary: "a decision could not be confirmed on devnet, with a closed reason" },
 	{ subject: "fabric.alert.anchor.gap", class: "derived", legacy: false, summary: "the ledger's anchor gap, counts only" },
+	{ subject: "fabric.alert.audit.unwritten", class: "derived", legacy: false, summary: "an audit record could not be written, counts only" },
 	{ subject: "fabric.alert.consumer.lag", class: "derived", legacy: false, summary: "a JetStream consumer lag alert, counts only" },
 	{ subject: "fabric.alert.consolidation.failed", class: "derived", legacy: false, summary: "a Hindsight consolidation terminal failure alert, counts only" },
 	{ subject: "fabric.alert.anomaly", class: "derived", legacy: true, summary: "an EWMA anomaly alert, counts only" },
@@ -67,7 +68,7 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 ];
 
 /** The current static registry's version. Bump it with any change to {@link FABRIC_SUBJECTS}. */
-export const FABRIC_SUBJECTS_VERSION = 2;
+export const FABRIC_SUBJECTS_VERSION = 3;
 
 /** A token of a literal subject: no whitespace, no wildcard, not empty. */
 function literalTokens(subject: string): boolean {
