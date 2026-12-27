@@ -5,7 +5,7 @@
  */
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { ConnectionId } from 'spacetimedb';
+import { BinaryReader, ConnectionId, ProductType } from 'spacetimedb';
 import { createModuleTestHarness, TestAuth } from 'spacetimedb/server/test-utils';
 import spacetimedb, { bootstrapOwner, registerSession, revokeOperator } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
@@ -27,7 +27,15 @@ const bootstrapAs = (auth: TestAuth, named?: string) => asCaller(auth, (ctx) => 
 
 test('BOOTSTRAP_OWNER is declared as an optional string, and without a host environment bootstrap_owner admits nobody', () => {
   assert.deepEqual(spacetimedb.moduleDef.environment, [{ name: 'BOOTSTRAP_OWNER', ty: { tag: 'String' }, optional: true }]);
-  assert.throws(() => asCaller(first, (ctx) => bootstrapOwner(ctx, {})));
+  // The host decodes a call's arguments from the reducer's registered params before invoking it, and
+  // `spacetime call <db> bootstrap_owner` sends an empty payload. Building the argument object the same way means a
+  // reducer whose registered params differ fails here instead of being handed a hand-made object.
+  const { reducers, typespace } = spacetimedb.moduleDef;
+  const def = reducers.find((reducer) => reducer.sourceName === 'bootstrapOwner');
+  assert.ok(def);
+  const args = ProductType.makeDeserializer(def.params, typespace)(new BinaryReader(new Uint8Array()));
+  // The reducer reaches the host environment (env_get), which this test host does not provide, so nobody is admitted.
+  assert.throws(() => asCaller(first, (ctx) => bootstrapOwner(ctx, args)), /env_get/);
   assert.throws(() => asCaller(first, (ctx) => registerSession(ctx, session)), /not an operator/);
 });
 

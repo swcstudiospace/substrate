@@ -47,7 +47,12 @@ if ! diff <(spacetime describe --json "$live" --server "$server") \
   exit 1
 fi
 before=$(seam_rows "$scratch")
-grep -q '[0-9]' <<<"$before" || { echo "$scratch holds no cp_seam_request row to carry; nothing published" >&2; exit 1; }
+# Count the rows rather than scan the output for a digit: a header, notice or error line can carry one too.
+# The value is the single data line under the table's dashed separator.
+count=$(spacetime sql "$scratch" 'SELECT COUNT(*) AS n FROM cp_seam_request' --server "$server" |
+  awk 'below { gsub(/[[:space:]]/, ""); print; exit } /^[[:space:]]*-+[[:space:]]*$/ { below = 1 }')
+[[ $count =~ ^[0-9]+$ ]] && [ "$count" -gt 0 ] ||
+  { echo "$scratch holds no cp_seam_request row to carry; nothing published" >&2; exit 1; }
 
 spacetime publish "$scratch" --server "$server" "${publish_args[@]}"
 if [ "$(seam_rows "$scratch")" != "$before" ]; then
