@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ingest, stagedPath } from "./openwiki-ingest.ts";
+import { ingest, lockStateDir, stagedPath } from "./openwiki-ingest.ts";
 
 describe("exclusion rules", () => {
 	test("secrets, env files, node_modules and hidden paths are never staged", () => {
@@ -180,6 +180,103 @@ describe("watermark", () => {
 		expect(existsSync(join(source, "src", "b.ts"))).toBe(true);
 	});
 
+	test("records each publication in the state directory log, and only outcomes for a non-publishing run", async () => {
+		commit("src/a.ts", "export const a = 1;\n");
+		const wiki = fakeWiki("Completed");
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		const lines = readFileSync(join(root, "state", "publications.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		expect(lines.map((line) => line.phase)).toEqual(["staged", "outcome"]);
+		expect(lines[0].stagedFiles).toBeGreaterThan(0);
+		expect(lines[0].tree).toBe(join(root, "state"));
+		expect(typeof lines[0].actor).toBe("string");
+		expect(lines[0].actor.length).toBeGreaterThan(0);
+		expect(lines[1].outcome).toBe("ingested");
+		expect(await ingest(env, {}, wiki.deps)).toBe("up-to-date");
+		const after = readFileSync(join(root, "state", "publications.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		expect(after).toHaveLength(3);
+		expect(after[2].phase).toBe("outcome");
+		expect(after[2].outcome).toBe("up-to-date");
+	});
+
+	test("removes a crashed run staging leftover and names other strays in the log", async () => {
+		commit("src/a.ts", "export const a = 1;\n");
+		const stateDir = join(root, "state");
+		mkdirSync(join(stateDir, "source.next"), { recursive: true });
+		writeFileSync(join(stateDir, "source.next", "partial.ts"), "partial\n");
+		writeFileSync(join(stateDir, "mystery.txt"), "stray\n");
+		writeFileSync(join(stateDir, "state.json.tmp"), "{}\n");
+		const wiki = fakeWiki("Completed");
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		expect(existsSync(join(stateDir, "source.next"))).toBe(false);
+		const lines = readFileSync(join(stateDir, "publications.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		expect(lines[0].strays.sort()).toEqual(["mystery.txt", "state.json.tmp"]);
+	});
+
+	test("a run that finds the lock held stops as busy and leaves the other run's staging tree alone", async () => {
+		commit("src/a.ts", "export const a = 1;\n");
+		const stateDir = join(root, "state");
+		mkdirSync(join(stateDir, "source.next"), { recursive: true });
+		writeFileSync(join(stateDir, "source.next", "partial.ts"), "partial\n");
+		const other = lockStateDir(stateDir); // held as another run holds it: flock on its own descriptor
+		if ("holder" in other) throw new Error(`the lock should be free, not held by ${other.holder}`);
+		const wiki = fakeWiki("Completed");
+		try {
+			expect(await ingest(env, {}, wiki.deps)).toBe("busy");
+		} finally {
+			other.release();
+		}
+		expect(readFileSync(join(stateDir, "source.next", "partial.ts"), "utf8")).toBe("partial\n");
+		expect(wiki.generations).toEqual([]);
+
+		// A crashed holder whose pid now belongs to a live process: the pid decides nothing, the lock is free.
+		writeFileSync(join(stateDir, "ingest.lock"), `${process.pid}\n`);
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		expect(existsSync(join(stateDir, "source.next"))).toBe(false);
+		expect(readFileSync(join(stateDir, "ingest.lock"), "utf8")).toBe(""); // released: kept in place, emptied
+	});
+
+	test("an existing publication log with broader permissions is narrowed to owner-only on append", async () => {
+		commit("src/a.ts", "export const a = 1;\n");
+		const stateDir = join(root, "state");
+		mkdirSync(stateDir, { recursive: true });
+		writeFileSync(join(stateDir, "publications.jsonl"), "");
+		chmodSync(join(stateDir, "publications.jsonl"), 0o644);
+		expect(await ingest(env, {}, fakeWiki("Completed").deps)).toBe("ingested");
+		expect(statSync(join(stateDir, "publications.jsonl")).mode & 0o777).toBe(0o600);
+	});
+
+	test("a dry run records its outcome, leaves a staging leftover in place, and survives an unwritable log", async () => {
+		const head = commit("a.md", "a\n");
+		const stateDir = join(root, "state");
+		mkdirSync(join(stateDir, "source.next"), { recursive: true });
+		expect(await ingest(env, { dryRun: true })).toBe("dry-run");
+		expect(existsSync(join(stateDir, "source.next"))).toBe(true);
+		const [line] = readFileSync(join(stateDir, "publications.jsonl"), "utf8").trim().split("\n").map((entry) => JSON.parse(entry));
+		expect(line).toMatchObject({ phase: "outcome", outcome: "dry-run", sha: head, strays: ["source.next"] });
+
+		rmSync(join(stateDir, "publications.jsonl"));
+		mkdirSync(join(stateDir, "publications.jsonl")); // appending to a directory fails, whoever runs the test
+		const logged: string[] = [];
+		expect(await ingest(env, { dryRun: true }, { log: (entry) => logged.push(entry) })).toBe("dry-run");
+		expect(logged.at(-1)).toBe("warning: the publication log could not be written");
+	});
+
+	test("a publication whose staged record cannot be written is refused and leaves the watermark unchanged", async () => {
+		const first = commit("a.md", "a\n");
+		const wiki = fakeWiki("Completed");
+		expect(await ingest(env, {}, wiki.deps)).toBe("ingested");
+		commit("b.md", "b\n");
+		const publications = join(root, "state", "publications.jsonl");
+		rmSync(publications);
+		mkdirSync(publications); // appending to a directory fails, whoever runs the test
+		const logged: string[] = [];
+
+		await expect(ingest(env, {}, { ...wiki.deps, log: (entry) => logged.push(entry) })).rejects.toThrow();
+		expect(wiki.generations).toEqual(["submit-local"]);
+		expect(watermark()).toEqual({ sha: first });
+		expect(logged.at(-1)).toBe("warning: the publication log could not be written");
+	});
+
 	test("an unreachable server and a failed generation leave the watermark unchanged", async () => {
 		const first = commit("a.md", "a\n");
 		const wiki = fakeWiki("Completed");
@@ -225,13 +322,15 @@ describe("watermark", () => {
 		expect(wiki.generations).toEqual(["submit-local", "submit-local", "regenerate"]);
 	});
 
-	test("a refused submission is reported and records no pending generation", async () => {
+	test("a refused submission is reported, records its failed outcome, and records no pending generation", async () => {
 		commit("a.md", "a\n");
 		const wiki = fakeWiki("Completed");
 		wiki.refuse = true;
 
 		await expect(ingest(env, {}, wiki.deps)).rejects.toThrow("path not allowed");
 		expect(existsSync(join(root, "state", "state.json"))).toBe(false);
+		const lines = readFileSync(join(root, "state", "publications.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		expect(lines.map((line) => [line.phase, line.outcome])).toEqual([["staged", undefined], ["outcome", "failed"]]);
 	});
 
 	test("a dry run lists only what staging would write", async () => {

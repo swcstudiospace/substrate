@@ -274,6 +274,7 @@ export const REGISTRY_EXEMPT: readonly { name: string; reason: string }[] = [
 	{ name: "XDG_RUNTIME_DIR", reason: "platform variable naming the per-user runtime directory" },
 	{ name: "XDG_STATE_HOME", reason: "platform variable naming the per-user state directory; the doc watch only reads it to build its default mirror and spool directories" },
 	{ name: "NOTIFY_SOCKET", reason: "set by systemd for a Type=notify unit; read by the watchdog, never configured" },
+	{ name: "INVOCATION_ID", reason: "set by systemd for every service invocation; the OpenWiki ingest reads it only to record whether a run was the service or a manual invocation in its publication log, never configured" },
 	{ name: "WATCHDOG_USEC", reason: "set by systemd from WatchdogSec; never configured" },
 	{ name: "WATCHDOG_PID", reason: "set by systemd; never configured" },
 	{ name: "SERVICE_RESULT", reason: "set by systemd on OnFailure units; read by substrate-alert, never configured" },

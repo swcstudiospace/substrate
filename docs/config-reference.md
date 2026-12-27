@@ -827,6 +827,7 @@ Read or touched by the code but not Agent Substrate settings; `flag-registry.tes
 | `XDG_RUNTIME_DIR` | platform variable naming the per-user runtime directory |
 | `XDG_STATE_HOME` | platform variable naming the per-user state directory; the doc watch only reads it to build its default mirror and spool directories |
 | `NOTIFY_SOCKET` | set by systemd for a Type=notify unit; read by the watchdog, never configured |
+| `INVOCATION_ID` | set by systemd for every service invocation; the OpenWiki ingest reads it only to record whether a run was the service or a manual invocation in its publication log, never configured |
 | `WATCHDOG_USEC` | set by systemd from WatchdogSec; never configured |
 | `WATCHDOG_PID` | set by systemd; never configured |
 | `SERVICE_RESULT` | set by systemd on OnFailure units; read by substrate-alert, never configured |
