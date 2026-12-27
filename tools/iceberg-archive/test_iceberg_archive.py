@@ -247,7 +247,16 @@ def test_catalog_props_whitespace_credential_stays_unauthenticated():
 
 def test_parse_settings_requires_narrow_oauth_scope():
     env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret")
-    for scope in ("", "PRINCIPAL_ROLE:ALL", "PRINCIPAL_ROLE:", "archive_writer"):
+    for scope in (
+        "",
+        "PRINCIPAL_ROLE:ALL",
+        "PRINCIPAL_ROLE:",
+        "archive_writer",
+        "PRINCIPAL_ROLE:archive writer",
+        "PRINCIPAL_ROLE:archive_writer,ALL",
+        'PRINCIPAL_ROLE:archive"writer',
+        "PRINCIPAL_ROLE:archive'writer",
+    ):
         settings, error = ia.parse_settings(dict(env, ICEBERG_OAUTH_SCOPE=scope))
         assert settings is None
         assert "ICEBERG_OAUTH_SCOPE" in error

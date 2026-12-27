@@ -108,6 +108,10 @@ SECRET_ENV = ["S3_SECRET_ACCESS_KEY", "DATABEND_PASSWORD", "NATS_URL", "ICEBERG_
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
+# A Polaris principal role name: letters, digits, '_', '-' and '.' only, so
+# no comma, quote, space or other separator can widen the OAuth scope.
+ROLE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+
 
 def parse_settings(env: dict) -> tuple[dict | None, str | None]:
     settings = dict(DEFAULTS)
@@ -129,7 +133,7 @@ def parse_settings(env: dict) -> tuple[dict | None, str | None]:
             return None, "insecure env var: ICEBERG_REST_URI must be https:// when ICEBERG_OAUTH_CREDENTIAL is set"
         scope = settings["ICEBERG_OAUTH_SCOPE"].strip()
         role = scope.partition("PRINCIPAL_ROLE:")[2] if scope.startswith("PRINCIPAL_ROLE:") else ""
-        if not role or role == "ALL" or " " in role:
+        if not ROLE_NAME.fullmatch(role) or role == "ALL":
             return None, "invalid env var: ICEBERG_OAUTH_SCOPE (expected PRINCIPAL_ROLE:<role>, not ALL, when ICEBERG_OAUTH_CREDENTIAL is set)"
         settings["ICEBERG_OAUTH_SCOPE"] = scope
     return settings, None
