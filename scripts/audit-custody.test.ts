@@ -28,7 +28,9 @@ function fakeStore(): AnchorStore & { anchors: Map<number, string> } {
 		async latestAnchorAtOrBefore(seq: number) {
 			let best: number | null = null;
 			for (const key of anchors.keys()) if (key <= seq && (best === null || key > best)) best = key;
-			return best === null ? null : { seq: best, hash: anchors.get(best)! };
+			if (best === null) return null;
+			const hash = anchors.get(best);
+			return hash === undefined ? null : { seq: best, hash };
 		},
 		async putAnchor(tip, _segment) {
 			anchors.set(tip.seq, tip.hash);
@@ -52,7 +54,9 @@ describe("listSegments + readTip", () => {
 		segment(21, 30);
 		const segments = listSegments(auditPath);
 		expect(segments.map((s) => s.firstSeq)).toEqual([1, 11, 21]);
-		expect(readTip(segments[0]!.path)).toEqual({ seq: 10, hash: "hash-10" });
+		const first = segments[0];
+		if (first === undefined) throw new Error("expected a first segment");
+		expect(readTip(first.path)).toEqual({ seq: 10, hash: "hash-10" });
 		expect(readTip(auditPath)).toEqual({ seq: 32, hash: "hash-32" });
 	});
 });
