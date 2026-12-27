@@ -25,13 +25,13 @@ import type { AnchorVerifyPorts } from "../anchor-verify-deps.ts";
 import type { CorpusSettings } from "../config.ts";
 import type { LightragBulkPlane } from "../planes/lightrag-bulk.ts";
 import type { EventInput, Surface } from "../types.ts";
-import { authorizeRepo, grantedRepos, REPO_REFUSAL_MESSAGES, REPO_SCOPE_OFF, type RepoRefusalReason, type RepoScope } from "../repo-scope.ts";
+import { authorizeRepo, grantedRepos, isGranted, isGrantedAllRepos, REPO_REFUSAL_MESSAGES, REPO_SCOPE_OFF, scopeRepoId, type RepoRefusalReason, type RepoScope } from "../repo-scope.ts";
 import { corpusAnchorStatus, type AnchorVerifier } from "./anchor.ts";
 import { corpusGate, ingestCorpus, type GateReason } from "./ingest.ts";
 import { planCorpus, planRepos } from "./plan.ts";
 import { reconcileCorpus } from "./reconcile.ts";
 import { grantRootOf, inclusionOf, repositoryTreeOf, type CorpusRootKeeper } from "./root.ts";
-import type { CorpusStore } from "./store.ts";
+import { STATUS_MAX_REPOS, type CorpusStatusSummary, type CorpusStore } from "./store.ts";
 import { parseIngestRequest, parsePlanRequest, parseReconcileRequest, type RequestRefusal } from "./validate.ts";
 
 /** Every reason a corpus door refuses: the gates, the request refusals, an index or plane or embedding service that does not answer, and the proof lookups. Closed. */
@@ -172,9 +172,16 @@ async function repoRefusalOf(deps: CorpusServiceDeps, surface: Surface | null, r
 	return null;
 }
 
-/** The doors that read every repository at once (status, reconcile): refused while scoping is on, because no single grant covers them. */
-function allReposRefusal(deps: CorpusServiceDeps): CorpusFailure | null {
-	return (deps.repoScope ?? REPO_SCOPE_OFF).enforced ? refusal(403, "all-repos-not-granted") : null;
+/**
+ * Whether a scoped caller may see a status whose repository listing is `byRepo` (FR-22). The totals and the kind and tier groupings
+ * count every row, so a status that counts one repository outside the caller's grant (one never registered included) is refused
+ * whole rather than shown. A listing at its cap may have left repositories out, so it cannot show the grant covers them and is
+ * refused too. Scoping off passes.
+ */
+function statusInGrant(byRepo: CorpusStatusSummary["byRepo"], scope: RepoScope, surface: Surface | null): boolean {
+	if (!scope.enforced) return true;
+	if (byRepo.length >= STATUS_MAX_REPOS) return false;
+	return byRepo.every((entry) => isGranted(scope, surface, scopeRepoId(entry.repo)));
 }
 
 /** `POST /corpus/plan`: what an ingest would add, change, update, rename or tombstone. Reads the manifest; writes nothing. */
@@ -242,16 +249,21 @@ function ageSeconds(at: string | null, now: number): number | null {
 	return Number.isFinite(ms) ? Math.max(0, Math.round((now - ms) / 1000)) : null;
 }
 
-/** `GET /corpus/status`: the manifest's counts, and `lagSeconds`, the age of its newest write. */
+/**
+ * `GET /corpus/status`: the manifest's counts, and `lagSeconds`, the age of its newest write. While scoping is on, a caller granted
+ * only some registered repositories is refused before the manifest is read, and a status that counts a repository outside the
+ * caller's grant is refused after it: the counts cannot be split by repository, so they are shown only when every one is granted.
+ */
 export async function corpusStatusReply(deps: CorpusServiceDeps, surface: Surface | null): Promise<CorpusReply<CorpusStatusResponse>> {
 	const gated = gateOf(deps, surface, false);
 	if (gated !== null) return gated;
-	const wide = allReposRefusal(deps);
-	if (wide !== null) return wide;
+	const scope = deps.repoScope ?? REPO_SCOPE_OFF;
+	if (scope.enforced && !isGrantedAllRepos(scope, surface)) return refusal(403, "all-repos-not-granted");
 	const store = deps.store;
 	if (store === null) return refusal(503, "corpus.index-unavailable");
 	try {
 		const { newestChangeAt, ...summary } = await store.status();
+		if (!statusInGrant(summary.byRepo, scope, surface)) return refusal(403, "all-repos-not-granted");
 		return { ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, ...summary, lagSeconds: ageSeconds(newestChangeAt, (deps.now ?? Date.now)()) } };
 	} catch {
 		return refusal(503, "corpus.index-unavailable");
@@ -262,13 +274,13 @@ export async function corpusStatusReply(deps: CorpusServiceDeps, surface: Surfac
  * `POST /corpus/reconcile`: compares the manifest's active rows with the docs plane and reports the drift. A dry run
  * (`execute` false or absent) reads the plane's document listing and the manifest and changes nothing; `execute` marks the
  * rows whose plane document is gone as removed (the next plan offers them as `add`) and deletes the `corpus:` documents no
- * row owns. Needs the plane like the ingest does, and shares its lock.
+ * row owns. Needs the plane like the ingest does, and shares its lock. It reads and writes every repository, plane documents no
+ * row owns included, so it is refused while scoping is on: no grant can be shown to cover them.
  */
 export async function corpusReconcileReply(deps: CorpusServiceDeps, raw: unknown, surface: Surface | null): Promise<CorpusReply<CorpusReconcileResponse>> {
 	const gated = gateOf(deps, surface, true);
 	if (gated !== null) return gated;
-	const wide = allReposRefusal(deps);
-	if (wide !== null) return wide;
+	if ((deps.repoScope ?? REPO_SCOPE_OFF).enforced) return refusal(403, "all-repos-not-granted");
 	const parsed = parseReconcileRequest(raw);
 	if (!parsed.ok) return refusal(400, parsed.reason, parsed.detail);
 	const { store, plane } = deps;
