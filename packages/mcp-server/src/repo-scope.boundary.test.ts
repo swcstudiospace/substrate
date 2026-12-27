@@ -2,19 +2,25 @@
  * Phase 72 boundary tests at the doors: the service (worktree list and drift, shared by REST and MCP) and the corpus replies.
  * Two repositories, one credential granted only the first. Each test names the boundary it proves.
  */
-import { describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SQL } from "bun";
 import { CORPUS_PROTOCOL } from "@substrate/corpus";
 import { corpusProofReply, corpusStatusReply, type CorpusServiceDeps } from "./corpus/service.ts";
 import type { CorpusRootKeeper } from "./corpus/root.ts";
 import type { CorpusStatusSummary, CorpusStore } from "./corpus/store.ts";
 import { loadConfig } from "./config.ts";
+import { IndexStore } from "./index-store.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV, type RepoScope, repoScopeFromEnv } from "./repo-scope.ts";
 import { Substrate } from "./service.ts";
+import { defined } from "./test-support.ts";
 import { MemoryWorktreeRegistry } from "./worktree-registry-fake.ts";
 import type { ReportedWorktree, WorktreeListQuery } from "./worktree-registry.ts";
+
+const PG_URL = process.env.SUBSTRATE_TEST_PG_URL?.trim();
+const describeLive = PG_URL ? describe : describe.skip;
 
 
 interface Two {
@@ -24,8 +30,8 @@ interface Two {
 	registry: string;
 }
 
-/** `owner/a` and `owner/b`, each with a checkout that carries a `.git` entry so it reads as a checkout. */
-function twoRepos(): Two {
+/** Two repositories (`owner/a` and `owner/b` unless named), each with a checkout that carries a `.git` entry so it reads as a checkout. */
+function twoRepos(names: readonly [string, string] = ["owner/a", "owner/b"]): Two {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "repo-boundary-")));
 	const make = (name: string) => {
 		const checkout = join(root, name, "checkout");
@@ -36,8 +42,8 @@ function twoRepos(): Two {
 	const a = make("a");
 	const b = make("b");
 	const registry = JSON.stringify({
-		"owner/a": { checkouts: [a], worktrees: [join(root, "a", "worktrees")] },
-		"owner/b": { checkouts: [b], worktrees: [join(root, "b", "worktrees")] },
+		[names[0]]: { checkouts: [a], worktrees: [join(root, "a", "worktrees")] },
+		[names[1]]: { checkouts: [b], worktrees: [join(root, "b", "worktrees")] },
 	});
 	return { root, a, b, registry };
 }
@@ -153,26 +159,26 @@ describe("drift scan (criterion 1 at the API: a repository outside the grant is 
 	});
 });
 
-describe("corpus (criterion 2: a credential cannot read another repository's corpus)", () => {
-	function corpusDeps(scope: RepoScope, reads: { count: number }): CorpusServiceDeps {
-		return {
-			settings: { enabled: true, concurrency: 1, batchDocs: 20, batchBytes: 1_000_000, freshMaxAgeS: 0 },
-			vmGuest: false,
-			// A refused door never reaches the manifest, so the store is only a presence marker for the gate.
-			store: {} as CorpusStore,
-			plane: null,
-			emit: async () => undefined,
-			roots: {
-				read: async () => {
-					reads.count += 1;
-					return { ok: false };
-				},
-			} as unknown as CorpusRootKeeper,
-			anchor: { ports: () => ({}) as never },
-			repoScope: scope,
-		};
-	}
+function corpusDeps(scope: RepoScope, reads: { count: number }): CorpusServiceDeps {
+	return {
+		settings: { enabled: true, concurrency: 1, batchDocs: 20, batchBytes: 1_000_000, freshMaxAgeS: 0 },
+		vmGuest: false,
+		// A refused door never reaches the manifest, so the store is only a presence marker for the gate.
+		store: {} as CorpusStore,
+		plane: null,
+		emit: async () => undefined,
+		roots: {
+			read: async () => {
+				reads.count += 1;
+				return { ok: false };
+			},
+		} as unknown as CorpusRootKeeper,
+		anchor: { ports: () => ({}) as never },
+		repoScope: scope,
+	};
+}
 
+describe("corpus (criterion 2: a credential cannot read another repository's corpus)", () => {
 	test("boundary: the proof of another repository's document is refused before the corpus tree is read", async () => {
 		const repos = twoRepos();
 		const reads = { count: 0 };
@@ -204,5 +210,52 @@ describe("corpus (criterion 2: a credential cannot read another repository's cor
 		// A stub store with a known status: the gate passing is proven by the store's own answer coming back.
 		const deps = { ...corpusDeps(scopeOf(scopeEnv(repos, { omp: ["owner/a", "owner/b"] })), reads), store: { status: async () => summary } as unknown as CorpusStore };
 		expect(await corpusStatusReply(deps, "omp")).toEqual({ ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, total: 3, active: 2, tombstoned: 1, quarantined: 0, byRepo: [], byKind: [], byTier: [], lastIngestAt: null, lagSeconds: null, manifestVersion: 7 } });
+	});
+});
+
+describeLive("corpus status against a live manifest (FR-22: a fully granted caller sees the store's whole answer)", () => {
+	const marker = `ut-boundary-${Date.now().toString(36)}`;
+	const repoA = `${marker}/a`;
+	const repoB = `${marker}/b`;
+	// A manifest repository outside the registry: an unfiltered view still lists it.
+	const unregistered = `${marker}/unregistered`;
+	let index: IndexStore;
+	let cleanup: SQL;
+
+	beforeAll(async () => {
+		index = new IndexStore(defined(PG_URL, "SUBSTRATE_TEST_PG_URL"));
+		await index.migrate();
+		cleanup = new SQL(defined(PG_URL, "SUBSTRATE_TEST_PG_URL"));
+	});
+
+	afterAll(async () => {
+		await cleanup`delete from corpus_documents where repo like ${`${marker}/%`}`.catch(() => undefined);
+		await cleanup.close().catch(() => undefined);
+		await index.close().catch(() => undefined);
+	});
+
+	test("a caller granted every registered repository gets the real store's status, every repository included, nothing filtered", async () => {
+		const store = index.corpusStore();
+		const record = (repo: string, path: string) =>
+			store.recordIngested({ repo, path, kind: "doc", tier: 1, sha256: "a".repeat(64), bytes: 12, source: "fs", commit: "abc1234", documentId: `doc-${repo}-${path}` });
+		await record(repoA, "README.md");
+		await record(repoB, "README.md");
+		await record(repoB, "gone.md");
+		await store.markTombstoned(repoB, "gone.md");
+		await record(unregistered, "README.md");
+
+		const repos = twoRepos([repoA, repoB]);
+		const { newestChangeAt, ...summary } = await store.status();
+		const changedAt = Date.parse(defined(newestChangeAt, "the newest change"));
+		const deps: CorpusServiceDeps = { ...corpusDeps(scopeOf(scopeEnv(repos, { omp: [repoA, repoB] })), { count: 0 }), store, now: () => changedAt + 5_000 };
+		const reply = await corpusStatusReply(deps, "omp");
+
+		expect(reply).toEqual({ ok: true, status: 200, body: { protocol: CORPUS_PROTOCOL, ...summary, lagSeconds: 5 } });
+		const ours = reply.ok ? reply.body.byRepo.filter((entry) => entry.repo.startsWith(`${marker}/`)) : [];
+		expect(ours).toEqual([
+			{ repo: repoA, active: 1, tombstoned: 0 },
+			{ repo: repoB, active: 1, tombstoned: 1 },
+			{ repo: unregistered, active: 1, tombstoned: 0 },
+		]);
 	});
 });
