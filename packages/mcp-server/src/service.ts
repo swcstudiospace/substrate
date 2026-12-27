@@ -335,7 +335,7 @@ import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSigne
 // phase-115m:begin
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
 import { ConsumerLagSweep, createConsumerLagMonitor, jetStreamConsumerReader, type ConsumerSnapshot } from "./jetstream-lag.ts";
-import { ConsolidationWatchSweep, createConsolidationWatch, type BankConsolidationState } from "./consolidation-watch.ts";
+import { ConsolidationWatchSweep, createConsolidationWatch } from "./consolidation-watch.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
 import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
@@ -10322,29 +10322,26 @@ export class Substrate {
 		const outbox = options.outbox === undefined ? this.fabricOutbox : options.outbox;
 		const monitor = createConsolidationWatch({
 			enabled: true,
-			readBanks: async () => {
+			listBanks: async () => (hindsightFromEnv() === null ? [] : (hindsightBanksFromEnv() ?? [])),
+			readBank: async (bank) => {
 				const hindsight = hindsightFromEnv();
-				if (hindsight === null) return [];
-				const states: BankConsolidationState[] = [];
-				for (const bank of hindsightBanksFromEnv() ?? []) {
-					const stats = await bankStats(hindsight, bank, this.hindsightFetch);
-					if (!stats.ok) throw new Error(`consolidation watch: bank stats for ${bank} could not be read`);
-					const failedOperations = stats.value.failed_operations ?? 0;
-					let failedOperationIds: string[] = [];
-					if (failedOperations > 0) {
-						const ids = await listFailedOperationIds(hindsight, bank, this.hindsightFetch);
-						if (!ids.ok) throw new Error(`consolidation watch: failed operations for ${bank} could not be read`);
-						failedOperationIds = ids.value;
-					}
-					states.push({
-						bank,
-						failedUnits: stats.value.failed_consolidation ?? 0,
-						failedOperations,
-						failedOperationIds,
-						pendingUnits: stats.value.pending_consolidation ?? 0,
-					});
+				if (hindsight === null) throw new Error("consolidation watch: hindsight is not configured");
+				const stats = await bankStats(hindsight, bank, this.hindsightFetch);
+				if (!stats.ok) throw new Error(`consolidation watch: bank stats for ${bank} could not be read`);
+				const failedOperations = stats.value.failed_operations ?? 0;
+				let failedOperationIds: string[] = [];
+				if (failedOperations > 0) {
+					const ids = await listFailedOperationIds(hindsight, bank, this.hindsightFetch);
+					if (!ids.ok) throw new Error(`consolidation watch: failed operations for ${bank} could not be read`);
+					failedOperationIds = ids.value;
 				}
-				return states;
+				return {
+					bank,
+					failedUnits: stats.value.failed_consolidation ?? 0,
+					failedOperations,
+					failedOperationIds,
+					pendingUnits: stats.value.pending_consolidation ?? 0,
+				};
 			},
 			recover: async (bank) => {
 				const hindsight = hindsightFromEnv();

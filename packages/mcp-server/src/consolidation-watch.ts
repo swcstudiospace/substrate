@@ -10,12 +10,16 @@
  * failure class. This watch is the noticing, on the FR-15b pattern:
  *
  * - A sweep reads each configured bank's consolidation state (failed units, failed operations,
- *   pending units) through the Hindsight plane's stats and operations reads.
+ *   pending units) through the Hindsight plane's stats and operations reads, one bank at a time:
+ *   a bank whose read fails is counted and logged, keeps its open episode, and does not stop the
+ *   sweep from checking the rest.
  * - A bank with failures gets bounded recovery: failed operations are re-queued through the
  *   operations retry endpoint, and failed units are reset through the consolidation recover
  *   endpoint and re-run through the consolidate endpoint. At most CONSOLIDATION_WATCH_MAX_ATTEMPTS
  *   recovery rounds per failure episode, separated by a doubling backoff, so a bank whose
- *   consolidation is broken is not hammered and a transient failure heals on the first round.
+ *   consolidation is broken is not hammered and a transient failure heals on the first round. A
+ *   round whose retry, recover or consolidate call throws still consumes one attempt, so a bank
+ *   whose recovery endpoint keeps failing reaches the terminal alert instead of retrying forever.
  * - A bank whose failures survive the last round is terminal for this episode: one
  *   `fabric.alert.consolidation.failed` alert per episode goes through the fabric outbox, counts
  *   only (bank names can name surfaces, so they stay in the log line beside the alert and out of
@@ -68,14 +72,16 @@ export type ConsolidationWatchOutcome =
 			recovered: number;
 			/** Terminal alerts enqueued in this pass. */
 			alerted: number;
-			/** Recovery actions or alert enqueues that themselves failed in this pass. */
+			/** Bank reads, recovery actions or alert enqueues that themselves failed in this pass. */
 			failed: number;
 	  };
 
 export interface ConsolidationWatchDeps {
 	enabled: boolean;
-	/** The current consolidation state of every configured bank. */
-	readBanks: () => Promise<BankConsolidationState[]>;
+	/** The configured banks to check. */
+	listBanks: () => Promise<string[]>;
+	/** One bank's current consolidation state; a throw is counted for that bank and the sweep moves on. */
+	readBank: (bank: string) => Promise<BankConsolidationState>;
 	/** Resets a bank's permanently failed units so the next consolidation run picks them up. */
 	recover: (bank: string) => Promise<void>;
 	/** Triggers a consolidation run for a bank. */
@@ -127,14 +133,22 @@ export function createConsolidationWatch(deps: ConsolidationWatchDeps): { check(
 	return {
 		async check(): Promise<ConsolidationWatchOutcome> {
 			if (!deps.enabled) return { state: "off" };
-			const states = await deps.readBanks();
+			const banks = await deps.listBanks();
 			const now = nowMs();
 			let recovered = 0;
 			let alerted = 0;
 			let failed = 0;
 			const failingBanks = new Set<string>();
 
-			for (const state of states) {
+			for (const bank of banks) {
+				let state: BankConsolidationState;
+				try {
+					state = await deps.readBank(bank);
+				} catch (error) {
+					failed += 1;
+					log(`[consolidation-watch] consolidation state for ${bank} could not be read: ${messageOf(error)}`);
+					continue;
+				}
 				const failures = state.failedUnits + state.failedOperations;
 				if (failures === 0) {
 					episodes.delete(state.bank);
@@ -155,22 +169,21 @@ export function createConsolidationWatch(deps: ConsolidationWatchDeps): { check(
 				if (now < episode.nextAt) continue;
 
 				if (episode.attempts < maxAttempts) {
+					episode.attempts += 1;
+					episode.nextAt = now + baseBackoffMs * 2 ** (episode.attempts - 1);
 					try {
 						for (const operationId of state.failedOperationIds) await deps.retryOperation(state.bank, operationId);
 						if (state.failedUnits > 0) {
 							await deps.recover(state.bank);
 							await deps.consolidate(state.bank);
 						}
-						episode.attempts += 1;
-						episode.nextAt = now + baseBackoffMs * 2 ** (episode.attempts - 1);
 						recovered += 1;
 						log(
 							`[consolidation-watch] recovery round ${episode.attempts}/${maxAttempts} for ${state.bank}: ${state.failedUnits} failed units, ${state.failedOperations} failed operations`,
 						);
 					} catch (error) {
 						failed += 1;
-						episode.nextAt = now + baseBackoffMs;
-						log(`[consolidation-watch] recovery for ${state.bank} failed: ${messageOf(error)}`);
+						log(`[consolidation-watch] recovery round ${episode.attempts}/${maxAttempts} for ${state.bank} failed: ${messageOf(error)}`);
 					}
 					continue;
 				}
@@ -204,7 +217,7 @@ export function createConsolidationWatch(deps: ConsolidationWatchDeps): { check(
 				}
 			}
 
-			return { state: "checked", banks: states.length, failing: failingBanks.size, recovered, alerted, failed };
+			return { state: "checked", banks: banks.length, failing: failingBanks.size, recovered, alerted, failed };
 		},
 	};
 }

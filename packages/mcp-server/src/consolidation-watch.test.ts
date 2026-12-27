@@ -16,9 +16,15 @@ function harness(states: BankConsolidationState[] | (() => BankConsolidationStat
 	const calls: string[] = [];
 	const enqueued: Enqueued[] = [];
 	let now = 1_000_000_000;
+	const current = typeof states === "function" ? states : () => states;
 	const deps: ConsolidationWatchDeps = {
 		enabled: true,
-		readBanks: async () => (typeof states === "function" ? states() : states),
+		listBanks: async () => current().map((s) => s.bank),
+		readBank: async (bank) => {
+			const found = current().find((s) => s.bank === bank);
+			if (found === undefined) throw new Error(`no state for ${bank}`);
+			return found;
+		},
 		recover: async (bank) => {
 			calls.push(`recover:${bank}`);
 		},
@@ -146,5 +152,41 @@ describe("createConsolidationWatch", () => {
 		const watch = createConsolidationWatch(h.deps);
 		const outcome = await watch.check();
 		expect(outcome).toMatchObject({ state: "checked", failing: 1, recovered: 0, failed: 1 });
+	});
+
+	test("a recovery that keeps failing consumes the attempt budget and reaches the terminal alert", async () => {
+		const h = harness([state({ failedUnits: 3 })]);
+		let recoverCalls = 0;
+		h.deps.recover = async () => {
+			recoverCalls += 1;
+			throw new Error("hindsight unavailable");
+		};
+		const watch = createConsolidationWatch(h.deps);
+		await watch.check();
+		h.advance(10 * MIN + 1);
+		await watch.check();
+		h.advance(20 * MIN + 1);
+		const third = await watch.check();
+		expect(third).toMatchObject({ recovered: 0, failed: 1, alerted: 0 });
+		expect(recoverCalls).toBe(3);
+		h.advance(40 * MIN + 1);
+		const terminal = await watch.check();
+		expect(terminal).toMatchObject({ failing: 1, recovered: 0, alerted: 1 });
+		expect(recoverCalls).toBe(3);
+		expect(h.enqueued).toHaveLength(1);
+		expect((h.enqueued[0] as Enqueued).payload).toMatchObject({ failed_units: 3, attempts: 3 });
+	});
+
+	test("one unreadable bank is counted and does not stop the other banks from being checked", async () => {
+		const h = harness([state({ bank: "sub-down" }), state({ bank: "sub-broken", failedUnits: 2 })]);
+		const readBank = h.deps.readBank;
+		h.deps.readBank = async (bank) => {
+			if (bank === "sub-down") throw new Error("stats unavailable");
+			return readBank(bank);
+		};
+		const watch = createConsolidationWatch(h.deps);
+		const outcome = await watch.check();
+		expect(outcome).toMatchObject({ state: "checked", banks: 2, failing: 1, recovered: 1, failed: 1 });
+		expect(h.calls).toEqual(["recover:sub-broken", "consolidate:sub-broken"]);
 	});
 });
