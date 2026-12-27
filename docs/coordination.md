@@ -155,12 +155,11 @@ credential could have signed a handoff as any agent it cared to name. Operator
 authority is an attribute of a surface token, so a forced release is always
 attributable to whoever used it. Each `SUBSTRATE_TOKEN_*` variable holds a
 comma-separated list, so the operator value is one entry among a surface's
-others. Boot compares those entries, never whole values. The parse is in
-`packages/mcp-server/src/config.ts`: `tokenConfig` splits each
-`SUBSTRATE_TOKEN_*` value with `split(/[\s,]+/)` (commas and whitespace), and
-the `operatorTokens` field of `loadConfig` splits `SUBSTRATE_OPERATOR_TOKENS`
-with `split(",")` (commas only). Both trim each entry, drop empty ones and
-check each entry on its own. The delimiters differ, so the same text can parse
+others. Boot compares those entries, never whole values. The parse lives in
+`packages/mcp-server/src/config.ts`: each `SUBSTRATE_TOKEN_*` value is split
+on commas and whitespace, while `SUBSTRATE_OPERATOR_TOKENS` is split on commas
+only. Both trim each entry, drop empty ones and check each entry on its own;
+that file is the authority on the delimiters. They differ, so the same text can parse
 differently: an operator entry with whitespace inside it (`a b`) stays one
 entry, while a surface value holding that text yields two elements, `a` and
 `b`. Such an operator entry matches no surface element, so it never grants
