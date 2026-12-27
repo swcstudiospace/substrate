@@ -112,11 +112,17 @@ redaction receipt — counts and rule names, never values — rides the
 snapshot properties (`archive.redaction.*`) and the commit event's
 `redaction` field.
 
-Known gap: redaction applies only to rows appended from W7 on. Rows
-archived before W7 keep their original `detail` text in the warehouse
-until a one-time remediation rewrites them (Iceberg overwrite of the
-redacted rows, then snapshot expiry so the old data files are deleted);
-until that runs, FR-09 holds for new rows only.
+Rows archived before W7 are rewritten by the one-time remediation,
+`iceberg_archive.py remediate` (run once on the host with the unit's
+environment and `substrate-iceberg-archive.timer` stopped, so no append
+lands mid-rewrite): it overwrites every archived row whose
+`detail` still carries a secret shape with its redacted form, expires
+every snapshot that predates the rewrite, and deletes the manifest
+lists, manifests and data files only those snapshots referenced, so the
+unredacted data files leave the bucket. It refuses to start while any
+branch or tag other than `main` pins a snapshot, checks the row count is
+unchanged, and a rerun after it completes rewrites nothing. FR-09 covers
+existing rows once it has run; its JSON result is the receipt.
 
 ## Retention (FR-10, W7)
 

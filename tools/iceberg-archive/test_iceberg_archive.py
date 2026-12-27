@@ -172,6 +172,19 @@ def test_redact_rows_receipt_counts_without_values():
     assert "sk-" not in json.dumps(receipt)
 
 
+def test_remediation_rows_selects_only_rows_redaction_changes():
+    clean = row("r1")
+    leaked = row("r2")
+    leaked[ia.DETAIL_INDEX] = "token=sk-abcdefghijklmnopqrstuv"
+    done = row("r3")
+    done[ia.DETAIL_INDEX] = "password=[REDACTED]"
+    stale, receipt = ia.remediation_rows([clean, leaked, done])
+    assert [r[0] for r in stale] == ["r2"]
+    assert "sk-" not in stale[0][ia.DETAIL_INDEX]
+    assert receipt["redacted_rows"] == 1
+    assert ia.remediation_rows([done] + stale) == ([], {"redacted_rows": 0, "redactions": 0, "rules": {}})
+
+
 # ---------------- retention selection (FR-10) ----------------
 
 import iceberg_retention as ir
@@ -184,7 +197,7 @@ def _snap(sid, ts):
 
 def test_select_expired_keeps_newest_regardless_of_age():
     snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
-    assert ir.select_expired(snaps, set(), older_than_ms=1000, keep_last=1) == [2, 1] or sorted(ir.select_expired(snaps, set(), older_than_ms=1000, keep_last=1)) == [1, 2]
+    assert ir.select_expired(snaps, set(), older_than_ms=1000, keep_last=1) == [2, 1]
 
 
 def test_select_expired_respects_cutoff():
