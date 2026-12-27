@@ -500,7 +500,7 @@ import { episodicPayload, parseEpisodicEvents, episodesForGraph, episodesForSess
 import { parseRealmLeaseHints } from "./fabric/realm-leases.ts";
 import { capsuleExportEvent, exportCapsule, MAX_CAPSULE_RECORDS, type CapsuleOutput } from "./capsule.ts";
 import { toCapsuleRecord } from "./memory-record.ts";
-import { redact, redactKnown, type SkillDocExampleRule } from "./redact.ts";
+import { redact, redactKnown, redactValue, type SkillDocExampleRule } from "./redact.ts";
 import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type RetainOutboxStats } from "./retain-outbox.ts";
 // v1.17 phase 112 (fabric dataplane): the outbox store and the NATS plane. Off by default; see FabricDataplaneSettings.
 import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
@@ -7294,8 +7294,9 @@ export class Substrate {
 			// W5-F2: in shadow mode the lesson record existed only as this call's return value and was
 			// dropped here — nothing a reader could read back. Trail the decision on the event ledger
 			// like a memory write's verdict (auditMemoryWrite): the outcome and the MF24 admission
-			// record, never the lesson body. A written (enforce) lesson trails the same way, with its
-			// entry id, since the lesson path bypasses writeMemoryWithLeg's own audit trail.
+			// record, never the lesson body, every payload string redacted like the summary. A written
+			// (enforce) lesson trails the same way, with its entry id, since the lesson path bypasses
+			// writeMemoryWithLeg's own audit trail.
 			if (result.outcome === "shadow" || result.outcome === "written") {
 				const line = redact(
 					result.outcome === "shadow"
@@ -7308,12 +7309,12 @@ export class Substrate {
 						kind: "note",
 						summary: line,
 						graph_id: graphId,
-						payload: {
+						payload: redactValue({
 							lesson: result.outcome,
 							...(result.outcome === "shadow"
 								? { subject: result.would_write.subject, supersedes: result.would_write.supersedes, admission: result.admission }
 								: { entry_id: result.entry_id, supersedes: result.supersedes, admission: result.admission }),
-						},
+						}),
 					}).catch(() => undefined);
 				}
 			}

@@ -17,13 +17,30 @@ if (!url) {
 	process.exit(2);
 }
 const sinceAt = process.argv.indexOf("--since");
-const since = sinceAt >= 0 ? process.argv[sinceAt + 1] : undefined;
+let since: string | undefined;
+if (sinceAt >= 0) {
+	// Normalized so the string comparison below matches instants, not spellings (`…00Z` vs `…00.000Z`).
+	const parsed = Date.parse(process.argv[sinceAt + 1] ?? "");
+	if (Number.isNaN(parsed)) {
+		process.stderr.write("--since needs an ISO instant\n");
+		process.exit(2);
+	}
+	since = new Date(parsed).toISOString();
+}
 
 const sql = new SQL(url);
 try {
 	const raw = (await sql.unsafe(LINKAGE_AUDIT_SQL)) as Array<Omit<LinkageRow, "created"> & { created: Date | string }>;
-	const rows: LinkageRow[] = raw.map((row) => ({ ...row, created: new Date(row.created).toISOString() }));
-	const scoped = since ? rows.filter((row) => row.created >= since) : rows;
+	// A row whose `created` does not parse is named on stderr and kept (raw value) under any --since, so it stays visible.
+	const undated = new Set<string>();
+	const rows: LinkageRow[] = raw.map((row) => {
+		const at = new Date(row.created);
+		if (!Number.isNaN(at.getTime())) return { ...row, created: at.toISOString() };
+		process.stderr.write(`entry ${row.id}: created does not parse as a date\n`);
+		undated.add(row.id);
+		return { ...row, created: String(row.created) };
+	});
+	const scoped = since ? rows.filter((row) => undated.has(row.id) || row.created >= since) : rows;
 	const audit = summarizeLinkage(scoped);
 	process.stdout.write(`${JSON.stringify({ since: since ?? null, ...audit }, null, 2)}\n`);
 } finally {
