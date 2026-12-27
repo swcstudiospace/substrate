@@ -41,8 +41,21 @@ seam_rows() {
     --server "$server" | sort
 }
 
-if ! diff <(spacetime describe --json "$live" --server "$server") \
-  <(spacetime describe --json "$scratch" --server "$server") >/dev/null; then
+# Canonicalise before comparing: the host returns schema elements in no stable order, so a raw
+# diff of two describe outputs can differ on identical modules.
+canon() {
+  spacetime describe --json "$1" --server "$server" | python3 -c '
+import json, sys
+def canon(v):
+    if isinstance(v, dict):
+        return {k: canon(x) for k, x in sorted(v.items())}
+    if isinstance(v, list):
+        return sorted((canon(x) for x in v), key=lambda x: json.dumps(x, sort_keys=True))
+    return v
+print(json.dumps(canon(json.load(sys.stdin)), sort_keys=True))
+'
+}
+if ! diff <(canon "$live") <(canon "$scratch") >/dev/null; then
   echo "$scratch does not run the module that $live runs; nothing published" >&2
   exit 1
 fi
