@@ -306,8 +306,8 @@ def test_main_scrubs_secrets_from_successful_results(monkeypatch, capsys):
 def test_main_scrub_keeps_json_and_nats_address_intact(monkeypatch, capsys):
     env = dict(FULL_ENV, DATABEND_PASSWORD="ok", NATS_URL="nats://archiver:natspw@127.0.0.1:4222")
     monkeypatch.setattr(os, "environ", env)
-    detail = "server nats://archiver:natspw@127.0.0.1:4222 said ok"
+    detail = "server nats://archiver:natspw@127.0.0.1:4222 said ok to book"
     monkeypatch.setattr(ia, "verify", lambda settings: {"ok": True, "detail": detail})
     assert ia.main(["verify"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out == {"ok": True, "detail": "server nats://archiver:[REDACTED]@127.0.0.1:4222 said [REDACTED]"}
+    assert out == {"ok": True, "detail": "server nats://archiver:[REDACTED]@127.0.0.1:4222 said [REDACTED] to book"}

@@ -108,6 +108,10 @@ SECRET_ENV = ["S3_SECRET_ACCESS_KEY", "DATABEND_PASSWORD", "ICEBERG_OAUTH_CREDEN
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
+# Secrets shorter than this are redacted only as standalone tokens; see
+# scrub_secrets.
+SHORT_SECRET_LEN = 8
+
 # A Polaris principal role name: letters, digits, '_', '-' and '.' only, so
 # no comma, quote, space or other separator can widen the OAuth scope.
 ROLE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
@@ -147,7 +151,10 @@ def scrub_secrets(value, settings: dict):
     value may be a string or a JSON-shaped dict/list; only string values are
     rewritten, never dict keys or other structure. main() applies this to the
     result before serializing, so results, catalog and broker messages and
-    exception text all leave the job redacted.
+    exception text all leave the job redacted. A secret shorter than
+    SHORT_SECRET_LEN is redacted only where it stands alone, not inside a
+    longer run of letters and digits, so a short password such as "ok" does
+    not rewrite "book"; longer secrets are redacted wherever they occur.
     """
     if isinstance(value, dict):
         return {k: scrub_secrets(v, settings) for k, v in value.items()}
@@ -160,7 +167,10 @@ def scrub_secrets(value, settings: dict):
     nats = nats_endpoint_from_url(settings.get("NATS_URL", "")) or {}
     secrets += [nats.get("password", ""), nats.get("token", "")]
     for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
-        value = value.replace(secret, "[REDACTED]")
+        if len(secret) >= SHORT_SECRET_LEN:
+            value = value.replace(secret, "[REDACTED]")
+        else:
+            value = re.sub(rf"(?<![A-Za-z0-9]){re.escape(secret)}(?![A-Za-z0-9])", "[REDACTED]", value)
     return value
 
 
