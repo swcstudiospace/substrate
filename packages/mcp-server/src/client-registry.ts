@@ -12,9 +12,11 @@ const REGISTRY_URL = new URL("../../../infra/identity/clients.json", import.meta
 /** The sorted unique surfaces that are neither `not-installed` nor `dormant*`. */
 export function readClientSurfaces(path: string | URL): string[] | null {
 	try {
-		const { clients } = JSON.parse(readFileSync(path, "utf8")) as { clients: Array<{ surface: unknown; state: unknown }> };
+		const registry: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (typeof registry !== "object" || registry === null || !("clients" in registry) || !Array.isArray(registry.clients)) return null;
 		const surfaces = new Set<string>();
-		for (const { surface, state } of clients) {
+		for (const entry of registry.clients) {
+			const { surface, state } = entry ?? {};
 			if (typeof surface !== "string" || typeof state !== "string") return null;
 			if (state !== "not-installed" && !state.startsWith("dormant")) surfaces.add(surface);
 		}
