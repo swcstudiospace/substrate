@@ -3507,24 +3507,6 @@ export function surfaceForToken(config: SubstrateConfig, authorization: string |
 	return match === undefined ? null : config.tokens.get(match) ?? null;
 }
 
-/**
- * Whether this request may take a node off its holder.
- *
- * On a bare local run — no surface tokens at all — the caller is the machine's
- * owner and the answer is yes; there is nobody else to protect the lease from.
- * Once tokens exist, including while the anonymous bridge is on, an ordinary
- * surface token is not enough: the token must also be listed as an operator's,
- * because a forced release is exactly the thing one agent must not be able to
- * do to another. An untokened caller on the bridge is not an operator either.
- *
- * A swarm surface's token is never an operator, listed or not. The swarm runs
- * agents unattended against each other's nodes, so a listed swarm token would be
- * one agent able to evict any other, which is the advisory lease again. The
- * `substrate` host-job surface is held by unattended host jobs (anchor,
- * skills-sync, dispatcher) under the same threat model, so its token is never
- * an operator either. Refusing both here, rather than trusting the list, fails
- * closed on a misconfiguration that `configWarnings` reports at boot.
- */
 /** Parse `SUBSTRATE_OPERATOR_SCOPES`: `surface=op1,op2;surface2=op3`. Malformed entries are dropped, never fatal. */
 export function readOperatorScopes(raw: string | undefined): Map<string, Set<string>> {
 	const scopes = new Map<string, Set<string>>();
@@ -3557,6 +3539,24 @@ export function isOperatorFor(config: SubstrateConfig, authorization: string | n
 	return operation !== undefined && scope.has(operation);
 }
 
+/**
+ * Whether this request may take a node off its holder.
+ *
+ * On a bare local run — no surface tokens at all — the caller is the machine's
+ * owner and the answer is yes; there is nobody else to protect the lease from.
+ * Once tokens exist, including while the anonymous bridge is on, an ordinary
+ * surface token is not enough: the token must also be listed as an operator's,
+ * because a forced release is exactly the thing one agent must not be able to
+ * do to another. An untokened caller on the bridge is not an operator either.
+ *
+ * A swarm surface's token is never an operator, listed or not. The swarm runs
+ * agents unattended against each other's nodes, so a listed swarm token would be
+ * one agent able to evict any other, which is the advisory lease again. The
+ * `substrate` host-job surface is held by unattended host jobs (anchor,
+ * skills-sync, dispatcher) under the same threat model, so its token is never
+ * an operator either. Refusing both here, rather than trusting the list, fails
+ * closed on a misconfiguration that `configWarnings` reports at boot.
+ */
 export function isOperator(config: SubstrateConfig, authorization: string | null): boolean {
 	// A bare local run — no surface tokens at all — is its own operator. The bridge
 	// is not that run: tokens exist, so an untokened caller must not become one

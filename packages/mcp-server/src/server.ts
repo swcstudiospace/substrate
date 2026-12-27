@@ -64,7 +64,6 @@ import {
 } from "@substrate/observability";
 import {
 	anonymousBridge,
-	isOperator,
 	isOperatorFor,
 	operatorScopeFor,
 	surfaceForToken,
@@ -962,7 +961,6 @@ export function createHttpServer(
 		}
 		const authorization = effectiveAuthorization(config.superset, req.method, url.pathname, req.headers.authorization);
 		const legacySurface: Surface | null = surfaceForToken(config, authorization);
-		const legacyOperator = isOperator(config, authorization);
 		// The Identity Fabric branch (fabric-auth.ts, W2-DESIGN §8): a second
 		// credential system resolved beside the legacy one, per-surface by
 		// SUBSTRATE_FABRIC_MODE_<SURFACE>. With every mode off — the shipped
@@ -993,8 +991,9 @@ export function createHttpServer(
 			: fabricPath.startsWith("/insights/") ? "insight_run"
 			: REST_FABRIC_OPS[fabricPath] ?? `rest:${fabricPath}`;
 		// FR-19: a scoped operator surface (SUBSTRATE_OPERATOR_SCOPES) holds operator
-		// authority on this route only when the route's operation is in its scope.
-		const operatorForRoute = fabricOperation === undefined ? legacyOperator : isOperatorFor(config, authorization, fabricOperation);
+		// authority on this route only when the route's operation is in its scope;
+		// on an exempt route (no operation) a scoped surface is not an operator.
+		const operatorForRoute = isOperatorFor(config, authorization, fabricOperation);
 		const fabric = resolveFabricAuth({
 			config: config.fabric,
 			authorization,

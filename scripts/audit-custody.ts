@@ -237,7 +237,8 @@ if (import.meta.main) {
 		process.exit(2);
 	}
 	const auditPath = process.env.SUBSTRATE_AUDIT_PATH ?? "/var/lib/substrate/mcp-audit.jsonl";
-	const keep = Number(process.env.SUBSTRATE_AUDIT_RETENTION_SEGMENTS ?? "8");
+	const rawKeep = process.env.SUBSTRATE_AUDIT_RETENTION_SEGMENTS?.trim() ?? "";
+	const keep = rawKeep === "" ? 8 : Number(rawKeep);
 	const store = databendAnchorStore(process.env);
 	const log = (line: string): void => console.log(line);
 	try {
@@ -252,7 +253,11 @@ if (import.meta.main) {
 			}
 			console.log("audit custody: chain verified against its off-plane anchors");
 		} else {
-			const pruned = await pruneSegments(auditPath, store, Number.isInteger(keep) && keep > 0 ? keep : 8, dryRun, log);
+			if (!Number.isInteger(keep) || keep <= 0) {
+				console.error(`audit custody: SUBSTRATE_AUDIT_RETENTION_SEGMENTS must be a positive integer, got ${JSON.stringify(rawKeep)}; refusing to prune`);
+				process.exit(2);
+			}
+			const pruned = await pruneSegments(auditPath, store, keep, dryRun, log);
 			console.log(`audit custody: ${dryRun ? "would prune" : "pruned"} ${pruned} segment(s)`);
 		}
 	} catch (error) {
