@@ -147,9 +147,9 @@ describe("docs search with tandem OFF", () => {
 				expect(Object.keys(read?.args ?? {}).sort()).toEqual(TODAYS_KEY_PARTS);
 				expect(w.redis.keysOf("docs-search")).toEqual([cacheKey("docs-search", "omp", "0", read?.args)]);
 
-				// Stored, so the same question is answered from the cache.
+				// Stored, so the same question is answered from the cache, marked as such.
 				const second = await w.substrate.searchDocs({ question: QUESTION }, "omp");
-				expect(second).toEqual(first);
+				expect(second).toEqual({ ...first, cached: true });
 				expect(w.lightrag.queries).toHaveLength(1);
 			}
 		});
