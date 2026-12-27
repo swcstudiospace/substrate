@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PlaneFetch } from "@substrate/observability";
 import { AndaFake } from "../anda-fake.ts";
-import { createAndaClient, type AndaWriteEvent } from "./anda.ts";
+import { createAndaClient, kipVerb, type AndaWriteEvent } from "./anda.ts";
 
 const KEY = "anda-bearer-key-1";
 const SPACE = "sub-test";
@@ -469,17 +469,32 @@ describe("exact read (MF16)", () => {
 });
 
 describe("write attribution hook (FR-31b)", () => {
-	test("executeKip reports only mutating verbs; reads reach the nexus without an event", async () => {
+	test("executeKip reports every command but a known read; reads reach the nexus without an event", async () => {
 		const fake = new AndaFake();
 		fake.provision(SPACE);
 		const events: AndaWriteEvent[] = [];
 		const anda = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000, onWrite: (event) => void events.push(event) }, { fetch: fake.fetch });
 		await anda.executeKip(SPACE, "DESCRIBE PRIMER");
 		await anda.executeKip(SPACE, "  find(?c) WHERE { ?c {type: \"Event\"} }");
+		await anda.executeKip(SPACE, "// a note\n/* and a block */ FIND(?c) WHERE { ?c {type: \"Event\"} }");
 		expect(events).toEqual([]);
 		await anda.executeKip(SPACE, "UPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
-		expect(events.map((event) => [event.method, event.verb])).toEqual([["executeKip", "UPSERT"]]);
-		expect(fake.requests).toHaveLength(3);
+		await anda.executeKip(SPACE, "// a note\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		await anda.executeKip(SPACE, "-- unknown prefix\nUPSERT { CONCEPT ?c { {type: \"Event\", name: \"e\"} } }");
+		expect(events.map((event) => [event.method, event.verb])).toEqual([
+			["executeKip", "UPSERT"],
+			["executeKip", "UPSERT"],
+			["executeKip", null],
+		]);
+		expect(fake.requests).toHaveLength(6);
+	});
+
+	test("kipVerb skips leading whitespace and comments, and reads no verb past a prefix it does not know", () => {
+		expect(kipVerb("UPSERT{ }")).toBe("UPSERT");
+		expect(kipVerb("  /* c */\n// d\n delete(?x)")).toBe("DELETE");
+		expect(kipVerb("/* unterminated UPSERT")).toBeNull();
+		expect(kipVerb("// only a comment")).toBeNull();
+		expect(kipVerb("# UPSERT")).toBeNull();
 	});
 
 	test("a forget dry run reaches the nexus without an event; a real forget reports one", async () => {

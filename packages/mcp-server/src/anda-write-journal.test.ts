@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ANDA_JOURNAL_HOST_WRITER, ANDA_JOURNAL_UNBOUND_WRITER, andaWriteJournalRow, createAndaWriteJournal, eventKind, surfaceOfSpace } from "./anda-write-journal.ts";
+import { ANDA_JOURNAL_HOST_WRITER, ANDA_JOURNAL_MAX_ACTOR_LENGTH, ANDA_JOURNAL_UNBOUND_WRITER, andaWriteJournalRow, createAndaWriteJournal, eventKind, surfaceOfSpace, writerOf } from "./anda-write-journal.ts";
 import type { AndaWriteJournalRow } from "./greptime.ts";
 import type { AndaWriteEvent } from "./planes/anda.ts";
 
@@ -31,11 +31,11 @@ describe("eventKind", () => {
 		expect(eventKind(event({ method: "forget" }))).toBe("write");
 		expect(eventKind(event({ method: "maintain" }))).toBe("write");
 	});
-	test("classifies executeKip by its verb", () => {
+	test("classifies executeKip by its verb: a write verb is a write, any other reported verb or none is unclassified", () => {
 		expect(eventKind(event({ method: "executeKip", verb: "UPSERT" }))).toBe("write");
 		expect(eventKind(event({ method: "executeKip", verb: "UPDATE" }))).toBe("write");
-		expect(eventKind(event({ method: "executeKip", verb: "FIND" }))).toBe("read");
-		expect(eventKind(event({ method: "executeKip", verb: "DESCRIBE" }))).toBe("read");
+		expect(eventKind(event({ method: "executeKip", verb: "BOGUS" }))).toBe("unclassified");
+		expect(eventKind(event({ method: "executeKip", verb: null }))).toBe("unclassified");
 	});
 });
 
@@ -59,6 +59,12 @@ describe("andaWriteJournalRow", () => {
 		expect(andaWriteJournalRow(event({ space: "sub-Claude Code", actor: "Claude Code" }), at).writer).toBe(ANDA_JOURNAL_UNBOUND_WRITER);
 		const oversized = "a".repeat(10_000);
 		expect(andaWriteJournalRow(event({ space: `sub-${oversized}`, actor: oversized }), at).writer).toBe(ANDA_JOURNAL_UNBOUND_WRITER);
+	});
+	test("bounds the actor itself: one past the surface-name bound is unbound, one at it is kept", () => {
+		const atBound = "a".repeat(ANDA_JOURNAL_MAX_ACTOR_LENGTH);
+		expect(writerOf(event({ space: `sub-${atBound}`, actor: atBound }))).toBe(atBound);
+		const pastBound = `${atBound}a`;
+		expect(writerOf(event({ space: `sub-${pastBound}`, actor: pastBound }))).toBe(ANDA_JOURNAL_UNBOUND_WRITER);
 	});
 });
 

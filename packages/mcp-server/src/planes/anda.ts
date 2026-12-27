@@ -75,7 +75,7 @@ export interface AndaClientConfig {
 	exactRead?: boolean;
 	/**
 	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
-	 * forget (not a dry run), maintain, and executeKip with a {@link KIP_WRITE_VERBS} verb) to this hook after it settles, including one that threw (reported with
+	 * forget (not a dry run), maintain, and every executeKip whose verb is not a {@link KIP_READ_VERBS} verb) to this hook after it settles, including one that threw (reported with
 	 * the thrown cause's closed reason before the throw propagates). The hook is observational only: it is
 	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
 	 * never change a write's outcome. Absent, nothing is reported.
@@ -91,7 +91,7 @@ export interface AndaWriteEvent {
 	actor: string | null;
 	/** The idempotency key the write carried; null where the method has none. */
 	idempotencyKey: string | null;
-	/** The KIP verb (first token, uppercased) for `executeKip`; null otherwise. */
+	/** The KIP verb ({@link kipVerb}) for `executeKip`, null when the command's verb cannot be read; null for the other methods. */
 	verb: string | null;
 	/** `ok`, or the nexus's closed refusal reason (a thrown attempt carries its cause's closed reason). */
 	outcome: string;
@@ -99,8 +99,36 @@ export interface AndaWriteEvent {
 	receiptId: string | null;
 }
 
-/** KIP verbs that mutate a space: the only `executeKip` calls reported to {@link AndaClientConfig.onWrite}. */
+/** KIP verbs that mutate a space: an `executeKip` event with one of these is a write; any other reported verb is unclassified. */
 export const KIP_WRITE_VERBS: ReadonlySet<string> = new Set(["UPSERT", "UPDATE", "DELETE", "DROP", "CREATE", "INSERT"]);
+
+/** KIP verbs that never mutate a space (KQL's FIND and the META verbs): the only `executeKip` calls not reported to {@link AndaClientConfig.onWrite}. */
+export const KIP_READ_VERBS: ReadonlySet<string> = new Set(["FIND", "DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"]);
+
+/**
+ * The leading verb of one raw KIP command, uppercased: the first alphabetic run after any leading
+ * whitespace, `//` line comments and `/* … *\/` block comments, so `UPSERT{ … }` or `DELETE(…)`
+ * without a space still classifies. Null when no verb can be read (an unterminated comment, or a
+ * prefix this reader does not know) — callers treat that as possibly mutating, never as a read.
+ */
+export function kipVerb(command: string): string | null {
+	let at = 0;
+	for (;;) {
+		while (at < command.length && /\s/.test(command.charAt(at))) at += 1;
+		if (command.startsWith("//", at)) {
+			const end = command.indexOf("\n", at);
+			if (end === -1) return null;
+			at = end + 1;
+		} else if (command.startsWith("/*", at)) {
+			const end = command.indexOf("*/", at + 2);
+			if (end === -1) return null;
+			at = end + 2;
+		} else break;
+	}
+	const word = /[A-Za-z]+/y;
+	word.lastIndex = at;
+	return word.exec(command)?.[0].toUpperCase() ?? null;
+}
 
 /** What the client has seen, for status surfaces. Names and numbers only. `operations` counts terminal
  * operation-machine outcomes (accepted transitions only) by the closed `OperationState` vocabulary:
@@ -227,11 +255,9 @@ function firstFailure(results: KipOperationResult[]): NexusReason | null {
 
 /** The declared language for one raw command, from its leading verb; the parsed command stays authoritative server-side. */
 function languageFor(command: string): KipLanguage {
-	const verb = (/^\s*([A-Za-z]+)/.exec(command)?.[1] ?? "").toUpperCase();
+	const verb = kipVerb(command);
 	if (verb === "FIND") return "KQL";
-	if (["DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"].includes(verb)) {
-		return "META";
-	}
+	if (verb !== null && KIP_READ_VERBS.has(verb)) return "META";
 	return "KML";
 }
 
@@ -911,16 +937,17 @@ export function createAndaClient(
 	const journaledRevise = async (input: ReviseInput): Promise<NexusResult<{ revised: boolean }>> =>
 		journaled(() => revise(input), { method: "revise", space: input.space, actor: null, idempotencyKey: input.idempotencyKey, verb: null });
 	// Only a mutating call is journaled: a forget dry run and a read verb (FIND, DESCRIBE, …) skip the
-	// event entirely, so non-mutating traffic builds nothing for the hook to discard.
+	// event entirely, so non-mutating traffic builds nothing for the hook to discard. An executeKip whose
+	// verb is not a known read — including one whose verb cannot be read at all — is journaled, so a
+	// write the verb reader misclassifies still leaves a row (kind `unclassified` unless a write verb).
 	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> =>
 		input.dryRun ? forget(input) : journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null });
 	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> =>
 		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null });
 	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
 		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
-		// The verb is the leading alphabetic run, so `UPSERT{ … }` or `DELETE(…)` without a space still classifies.
-		const verb = /^[A-Za-z]+/.exec(command.trimStart())?.[0].toUpperCase() ?? "";
-		if (!KIP_WRITE_VERBS.has(verb)) return executeKip(space, command, timeoutMs);
+		const verb = kipVerb(command);
+		if (verb !== null && KIP_READ_VERBS.has(verb)) return executeKip(space, command, timeoutMs);
 		return journaled(() => executeKip(space, command, timeoutMs), { method: "executeKip", space, actor: null, idempotencyKey: null, verb });
 	};
 

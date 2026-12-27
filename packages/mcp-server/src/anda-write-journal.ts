@@ -15,14 +15,17 @@
  * What the journal can and cannot attribute, honestly: `observe` inputs carry an actor, but the actor
  * is caller-supplied, not authenticated. The space is what the host binds to the authenticated surface
  * (`spaceForSurface`), so an observe row names its actor as writer only when that actor is the surface
- * its space was resolved for; any other actor — a mismatch, a malformed name, or one past the surface
- * name's 64-character bound — is journaled as {@link ANDA_JOURNAL_UNBOUND_WRITER}, never copied in, so
- * no caller can attribute a row to another writer or inflate the row with its actor. The other write methods' inputs carry no actor and no session — the port contract
+ * its space was resolved for; any other actor — a mismatch, a malformed name, or one past
+ * {@link ANDA_JOURNAL_MAX_ACTOR_LENGTH} (checked here, not left to `spaceForSurface`) — is journaled as
+ * {@link ANDA_JOURNAL_UNBOUND_WRITER}, never copied in, so no caller can attribute a row to another
+ * writer or inflate the row with its actor. The other write methods' inputs carry no actor and no session — the port contract
  * has neither — so their rows name the host (`substrate-host`) as writer and leave the session empty
  * rather than inventing one. The surface is read from the space (`sub-<surface>`); the shared space
- * names the surface `shared`. Non-mutating calls are not journaled at all — the client reports neither a
- * `forget` dry run nor a non-mutating KIP verb (FIND, DESCRIBE, …) through `executeKip`, only
- * {@link KIP_WRITE_VERBS} — since read traffic would dominate the table while attributing no accretion.
+ * names the surface `shared`. Known reads are not journaled at all — the client reports neither a
+ * `forget` dry run nor an `executeKip` whose verb is a `KIP_READ_VERBS` verb (FIND, DESCRIBE, …) —
+ * since read traffic would dominate the table while attributing no accretion. Every other `executeKip`
+ * is journaled, so a write is never lost to a verb the client cannot read: its row's kind is `write`
+ * for a {@link KIP_WRITE_VERBS} verb and `unclassified` otherwise (an unknown verb, or none readable).
  */
 import type { AndaWriteJournalRow, GreptimeClient } from "./greptime.ts";
 import { spaceForSurface } from "./anda/port.ts";
@@ -37,21 +40,25 @@ export const ANDA_JOURNAL_UNBOUND_WRITER = "unbound";
 /** The most journal inserts pending at once; an event past the bound is dropped, never queued. */
 export const ANDA_JOURNAL_MAX_IN_FLIGHT = 64;
 
+/** The longest actor that may be journaled as writer: the surface-name bound (`spaceForSurface` admits 1–64 characters). */
+export const ANDA_JOURNAL_MAX_ACTOR_LENGTH = 64;
+
 /** The surface a space names: `sub-<surface>` names the surface; the shared space names `shared`; any other space names itself. */
 export function surfaceOfSpace(space: string): string {
 	if (space === "sub-shared") return "shared";
 	return space.startsWith("sub-") ? space.slice("sub-".length) : space;
 }
 
-/** Whether one client event is a mutating write (an `executeKip` event whose verb is not a {@link KIP_WRITE_VERBS} verb is a read). */
-export function eventKind(event: AndaWriteEvent): "write" | "read" {
-	if (event.method === "executeKip") return event.verb !== null && KIP_WRITE_VERBS.has(event.verb) ? "write" : "read";
+/** A row's kind: `write` for a mutating method or a {@link KIP_WRITE_VERBS} executeKip; `unclassified` for any other executeKip the client reported. */
+export function eventKind(event: AndaWriteEvent): "write" | "unclassified" {
+	if (event.method === "executeKip") return event.verb !== null && KIP_WRITE_VERBS.has(event.verb) ? "write" : "unclassified";
 	return "write";
 }
 
-/** The writer one event is attributed to: its actor only where the actor is the surface its space is bound to. */
+/** The writer one event is attributed to: its actor only where the actor, within the surface-name bound, is the surface its space is bound to. */
 export function writerOf(event: AndaWriteEvent): string {
 	if (event.actor === null || event.actor === "") return ANDA_JOURNAL_HOST_WRITER;
+	if (event.actor.length > ANDA_JOURNAL_MAX_ACTOR_LENGTH) return ANDA_JOURNAL_UNBOUND_WRITER;
 	return spaceForSurface(event.actor) === event.space ? event.actor : ANDA_JOURNAL_UNBOUND_WRITER;
 }
 

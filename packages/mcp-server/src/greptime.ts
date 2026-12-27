@@ -659,8 +659,8 @@ export interface AndaWriteJournalRow {
 	/** The port method: `observe`, `revise`, `forget`, `maintain` or `executeKip`. */
 	method: string;
 	space: string;
-	/** `write` for a mutating call, `read` for a non-mutating executeKip verb. */
-	kind: "write" | "read";
+	/** `write` for a mutating call (an executeKip with a write verb included); `unclassified` for an executeKip whose verb is neither a known read nor a known write. */
+	kind: "write" | "unclassified";
 	/** `ok`, or the nexus's closed refusal reason. */
 	outcome: string;
 	/** The nexus receipt id where the write issued one; null otherwise. */
