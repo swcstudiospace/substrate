@@ -56,7 +56,7 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 	{ subject: "fabric.anda.decision.ledgered", class: "derived", legacy: false, summary: "a decision was read back from devnet" },
 	{ subject: "fabric.anda.decision.failed", class: "derived", legacy: false, summary: "a decision could not be confirmed on devnet, with a closed reason" },
 	{ subject: "fabric.alert.anchor.gap", class: "derived", legacy: false, summary: "the ledger's anchor gap, counts only" },
-	{ subject: "fabric.alert.consumer.lag", class: "derived", legacy: false, summary: "a JetStream consumer lag alert: stream and consumer names with backlog counts" },
+	{ subject: "fabric.alert.consumer.lag", class: "derived", legacy: false, summary: "a JetStream consumer lag alert, counts only" },
 	{ subject: "fabric.alert.anomaly", class: "derived", legacy: true, summary: "an EWMA anomaly alert, counts only" },
 	{ subject: "fabric.alert.ledger", class: "derived", legacy: true, summary: "a ledger divergence alert, counts only" },
 	{ subject: "fabric.alert.recall", class: "derived", legacy: true, summary: "a golden-recall canary alert, counts only" },

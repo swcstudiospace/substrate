@@ -49,8 +49,9 @@ describe("createConsumerLagMonitor", () => {
 		expect(reads).toBe(0);
 	});
 
-	test("alerts once per consumer per cooldown window, with the lag in the payload", async () => {
+	test("alerts once per consumer per cooldown window, with counts only in the alert and the names in the local log", async () => {
 		const sent: Enqueued[] = [];
+		const lines: string[] = [];
 		let now = 1_700_000_000_000;
 		const monitor = createConsumerLagMonitor({
 			enabled: true,
@@ -60,12 +61,17 @@ describe("createConsumerLagMonitor", () => {
 				return true;
 			},
 			nowMs: () => now,
+			log: (line) => lines.push(line),
 		});
 		const first = await monitor.check();
 		expect(first).toEqual({ state: "checked", consumers: 1, lagging: 1, alerted: 1, failed: 0 });
 		expect(sent).toHaveLength(1);
 		expect(sent[0]?.subject).toBe("fabric.alert.consumer.lag");
-		expect(sent[0]?.payload).toMatchObject({ backlog: 784, pending: 700, unacked: 84 });
+		expect(sent[0]?.payload).toEqual({ backlog: 784, pending: 700, unacked: 84, threshold: 500, at: new Date(now).toISOString() });
+		// The dedupe key travels with the message, so it must not carry the names either.
+		expect(sent[0]?.dedupeKey).not.toContain("KANBANOS_BRIDGE");
+		expect(sent[0]?.dedupeKey).not.toContain("dead-proof");
+		expect(lines).toEqual(["[consumer-lag] alert enqueued for KANBANOS_BRIDGE:dead-proof: backlog 784 (threshold 500)"]);
 		// Same window: no second alert.
 		const second = await monitor.check();
 		expect(second.state === "checked" ? second.alerted : -1).toBe(0);
@@ -227,6 +233,25 @@ describe("jetStreamConsumerReader", () => {
 		};
 		const read = jetStreamConsumerReader("nats://127.0.0.1:4222", { open: async () => listing });
 		await expect(read()).rejects.toThrow("stream list timed out");
+		expect(closed()).toBe(1);
+	});
+
+	test("a consumer list that never settles is cut off at the deadline: its stream is skipped, the others are read", async () => {
+		const lines: string[] = [];
+		const { listing, closed } = fakeListing({ HUNG: [], C: [{ name: "c1", num_pending: 600, num_ack_pending: 0 }] });
+		const consumers = listing.consumers;
+		listing.consumers = (stream) => (stream === "HUNG" ? { [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }) } : consumers(stream));
+		const read = jetStreamConsumerReader("nats://127.0.0.1:4222", { open: async () => listing, log: (line) => lines.push(line), listTimeoutMs: 20 });
+		expect(await read()).toEqual([{ stream: "C", consumer: "c1", pending: 600, ackPending: 0 }]);
+		expect(lines).toEqual(["[consumer-lag] stream HUNG skipped: consumers not listed: consumer list exceeded its 20ms deadline"]);
+		expect(closed()).toBe(1);
+	});
+
+	test("a stream list that never settles rejects the pass at the deadline and still closes the connection", async () => {
+		const { listing, closed } = fakeListing({});
+		listing.streamNames = () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }) });
+		const read = jetStreamConsumerReader("nats://127.0.0.1:4222", { open: async () => listing, listTimeoutMs: 20 });
+		await expect(read()).rejects.toThrow("stream list exceeded its 20ms deadline");
 		expect(closed()).toBe(1);
 	});
 });

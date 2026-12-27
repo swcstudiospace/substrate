@@ -9,6 +9,9 @@
  * enqueues one `fabric.alert.consumer.lag` alert per lagging consumer per cooldown window
  * through the fabric outbox — the same alert path FR-18 proved for `fabric.alert.ledger`, so the
  * alert lands wherever fabric alerts are watched (the Space plane via the fabric forwarder).
+ * Like every other `fabric.alert.*`, the alert carries counts only: stream and consumer names
+ * can name hosts and sessions, so they stay on this host, in the log line written beside each
+ * alert, and the dedupe key carries only a hash of them.
  *
  * A consumer's backlog is the work it has not finished: messages waiting for it (num_pending)
  * plus messages delivered but not yet acked (num_ack_pending). Both are the server's counts over the
@@ -23,6 +26,7 @@
  * Off unless SUBSTRATE_CONSUMER_LAG_ALERT is on: then nothing is read and nothing is enqueued.
  */
 
+import { createHash } from "node:crypto";
 import { connect } from "@nats-io/transport-node";
 import { jetstreamManager, type ConsumerInfo } from "@nats-io/jetstream";
 import type { OutboxMessage } from "./fabric-outbox.ts";
@@ -67,8 +71,13 @@ export const CONSUMER_LAG_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 export const CONSUMER_LAG_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 /** The bound on the reader's dial, so an unreachable server fails the pass instead of stalling it. */
 export const CONSUMER_LAG_CONNECT_TIMEOUT_MS = 5_000;
+/**
+ * The bound on each list call (one step of the stream list or of a stream's consumer list). A call that
+ * never settles would otherwise hang the pass, and with it the single-flight sweep, until a restart.
+ */
+export const CONSUMER_LAG_LIST_TIMEOUT_MS = 10_000;
 
-/** Where the monitor's failure lines go: stderr unless a test injects a sink. */
+/** Where the monitor's lines go: stderr unless a test injects a sink. */
 export type LogLine = (line: string) => void;
 
 function stderrLine(line: string): void {
@@ -106,7 +115,8 @@ export type ConsumerLagOutcome =
  * window boundary and a restart just after it can alert twice within one cooldown.
  * A failed read rejects the pass. A failed enqueue is logged and counted in `failed`, and the
  * next pass retries it. An enqueue the outbox rejects as a duplicate is skipped for the rest of
- * its dedupe window.
+ * its dedupe window. Each enqueued alert writes one log line naming its stream and consumer; the
+ * alert itself carries counts only.
  */
 export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Promise<ConsumerLagOutcome> } {
 	const threshold = deps.threshold ?? CONSUMER_LAG_THRESHOLD;
@@ -135,11 +145,9 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 				let sent: boolean;
 				try {
 					sent = await deps.enqueue({
-						dedupeKey: `consumer-lag:${key}:${window}`,
+						dedupeKey: `consumer-lag:${createHash("sha256").update(key).digest("hex")}:${window}`,
 						subject: "fabric.alert.consumer.lag",
 						payload: {
-							stream: entry.stream,
-							consumer: entry.consumer,
 							backlog: entry.backlog,
 							pending: entry.pending,
 							unacked: entry.ackPending,
@@ -161,6 +169,7 @@ export function createConsumerLagMonitor(deps: ConsumerLagDeps): { check(): Prom
 				}
 				lastAlertAt.set(key, now);
 				alerted += 1;
+				log(`[consumer-lag] alert enqueued for ${entry.stream}:${entry.consumer}: backlog ${entry.backlog} (threshold ${threshold})`);
 			}
 			return { state: "checked", consumers: snapshot.length, lagging: lagging.length, alerted, failed };
 		},
@@ -241,28 +250,62 @@ async function openJetStreamListing(servers: string): Promise<ConsumerListing> {
 	}
 }
 
+/** Rejects with a timeout once `ms` has passed. The loser is not cancelled; the pass closes its connection. */
+function withDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+	const { promise, resolve, reject } = Promise.withResolvers<T>();
+	const timer = setTimeout(() => reject(new Error(`${what} exceeded its ${ms}ms deadline`)), ms);
+	work.then(
+		(value) => {
+			clearTimeout(timer);
+			resolve(value);
+		},
+		(cause: unknown) => {
+			clearTimeout(timer);
+			reject(cause);
+		},
+	);
+	return promise;
+}
+
+/** Iterates `source`, bounding each step by `ms`: a step that does not settle in time throws. */
+async function* bounded<T>(source: AsyncIterable<T>, ms: number, what: string): AsyncGenerator<T> {
+	const iterator = source[Symbol.asyncIterator]();
+	while (true) {
+		const step = await withDeadline(iterator.next(), ms, what);
+		if (step.done === true) return;
+		yield step.value;
+	}
+}
+
 /**
  * The production reader: one short-lived connection per pass. Lists every stream's consumers through
- * the JetStream manager, and closes. A stream whose consumers cannot be listed is logged and skipped
+ * the JetStream manager, and closes. Each list step is bounded by `listTimeoutMs`
+ * (CONSUMER_LAG_LIST_TIMEOUT_MS), so a call that never settles fails like any other listing error.
+ * A stream whose consumers cannot be listed is logged and skipped
  * whole (none of its consumers are reported, even those listed before the failure), so one bad stream
  * does not hide the others. A failure listing the streams themselves leaves no census to report, so it
  * rejects the pass (the connection still closes). A null URL (NATS off) reads as an empty census.
  */
 export function jetStreamConsumerReader(
 	servers: string | null,
-	deps: { open?: ((servers: string) => Promise<ConsumerListing>) | undefined; log?: LogLine | undefined } = {},
+	deps: {
+		open?: ((servers: string) => Promise<ConsumerListing>) | undefined;
+		log?: LogLine | undefined;
+		listTimeoutMs?: number | undefined;
+	} = {},
 ): () => Promise<ConsumerSnapshot[]> {
 	const open = deps.open ?? openJetStreamListing;
 	const log = deps.log ?? stderrLine;
+	const listTimeoutMs = deps.listTimeoutMs ?? CONSUMER_LAG_LIST_TIMEOUT_MS;
 	return async () => {
 		if (servers === null) return [];
 		const listing = await open(servers);
 		try {
 			const snapshot: ConsumerSnapshot[] = [];
-			for await (const stream of listing.streamNames()) {
+			for await (const stream of bounded(listing.streamNames(), listTimeoutMs, "stream list")) {
 				const rows: ConsumerSnapshot[] = [];
 				try {
-					for await (const info of listing.consumers(stream)) {
+					for await (const info of bounded(listing.consumers(stream), listTimeoutMs, "consumer list")) {
 						rows.push({ stream, consumer: info.name, pending: info.num_pending, ackPending: info.num_ack_pending });
 					}
 				} catch (error) {
