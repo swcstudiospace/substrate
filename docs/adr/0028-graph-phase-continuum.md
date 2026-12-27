@@ -1,6 +1,6 @@
 # ADR 0028: the Graph Phase Continuum folds stored loop transitions through the estate phase machine
 
-- **Status:** Accepted (`SUBSTRATE_GPC` off by default; not deployed)
+- **Status:** Accepted (`SUBSTRATE_GPC` shadow live in production 2026-12-25; **enforce live 2026-12-27** under owner ruling FR-42, Forensic W4 — the kernel governs production)
 - **Date:** 2026-12-23
 - **Affects:** `packages/continuum-kernel` (vendored), `packages/mcp-server/src/gpc/**`, the `emit` and batch paths, the `graph_continuum` tool, fitness rule R4
 - **Narrows:** ADR 0025. XState may also live inside `packages/continuum-kernel`. `packages/mcp-server` still imports no `xstate`: it drives the kernel through `createPhaseNode`.

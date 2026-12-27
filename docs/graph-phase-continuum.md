@@ -17,6 +17,8 @@ The JetStream record needs `SUBSTRATE_NATS` set to `shadow` or `enforce`; withou
 Run `shadow` first and read `graph_continuum` for the graphs you care about: its `refusals` are exactly what
 `enforce` would reject.
 
+Production runs **enforce** since 2026-12-27 (owner ruling FR-42, Forensic W4); shadow ran from 2026-12-25.
+
 ## Reading a graph
 
 `graph_continuum { graph_id }` answers one entry per node:

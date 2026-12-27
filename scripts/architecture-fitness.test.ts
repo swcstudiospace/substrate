@@ -13,9 +13,10 @@
  *     call in the same file with `AbortSignal.timeout`, `AbortController`, or
  *     `withDeadline`. Pass-through wrappers whose caller supplies the bound are
  *     listed with their reason.
- * R4  `xstate` (and `@xstate/*`) is UI-only (ADR 0025, XFD-51/XFD-58): any
- *     statically known import outside a future `packages/ui/**` package
- *     fails in any JS/TS source (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/
+ * R4  `xstate` (and `@xstate/*`) is confined to its two homes (ADR 0025,
+ *     XFD-51/XFD-58, as narrowed by ADR 0028 for the vendored continuum
+ *     kernel): any statically known import outside `packages/ui/**` and
+ *     `packages/continuum-kernel/**` fails in any JS/TS source (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/
  *     `.mjs`/`.cjs`/`.d.ts`, test files included) anywhere in the tree —
  *     `packages/`, `scripts/`, `tools/`, the repo root, any other
  *     top-level package, and hidden (dot-prefixed) directories — except
@@ -26,7 +27,7 @@
  *     `overrides`, `pnpm.overrides`, `resolutions`, `catalog`, `catalogs`,
  *     `workspaces.catalog(s)`) of any `package.json` in the tree, or in
  *     `catalog`/`catalogs`/`overrides` of any `pnpm-workspace.yaml`,
- *     outside `packages/ui/`. Statically known covers
+ *     outside the two homes. Statically known covers
  *     literal/concatenated/template specifiers, specifiers held by an
  *     in-scope `const` or never-reassigned `let`/`var`, unshadowed
  *     `require` (including `const`/`let` aliases of it), and direct
@@ -35,8 +36,8 @@
  *     through another module is not tracked). It does not cover
  *     parameter-derived, reassigned, or otherwise computed/member-expression
  *     specifiers, so R4 is a gate on statically resolvable forms, not a
- *     proof against deliberately obfuscated dynamic loading. The allowlist
- *     is empty: no UI package exists yet, so the count is zero.
+ *     proof against deliberately obfuscated dynamic loading. Outside the
+ *     two homes the count is zero: no UI package exists yet.
  *
  * R5  A plane implementation file lives in `packages/mcp-server/src/planes/`.
  *     "Plane implementation" is anchored to the `DataPlane` contract in

@@ -43,6 +43,15 @@ describe("foldNode", () => {
 		expect(result.state).toBe("active");
 	});
 
+	test("a GSPL block resumes back into the work it blocked (FR-46)", () => {
+		const result = fold([t(1, "PHASE_QUEUED", "PHASE_EXECUTING"), t(2, "PHASE_EXECUTING", "PHASE_BLOCKED"), t(3, "PHASE_BLOCKED", "PHASE_EXECUTING")]);
+		expect(events(result)).toEqual(["ACTIVATE", "BLOCK", "RESUME"]);
+		expect(result.records[1]).toMatchObject({ event: "BLOCK", to_state: "held", origin: "active" });
+		expect(result.state).toBe("active");
+		expect(result.hold_origin).toBeNull();
+		expect(result.refusals).toEqual([]);
+	});
+
 	test("a held node remembers where it came from", () => {
 		const result = fold([t(1, "PHASE_QUEUED", "PHASE_DISCUSSED"), t(2, "PHASE_DISCUSSED", "PHASE_BLOCKED")]);
 		expect(result).toMatchObject({ state: "held", hold_origin: "active" });

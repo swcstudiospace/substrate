@@ -44,3 +44,41 @@ test('an unclaimed dispatch cannot start or complete', () => {
   a.send({ type: 'COMPLETE', summary: 'nope' });
   assert.equal(a.getSnapshot().value, 'queued');
 });
+
+test('V-13: hitl_wait is exitable only by answer, fail or cancel — never by complete', () => {
+  const a = start();
+  a.send({ type: 'CLAIM', by: 'seat-3' });
+  a.send({ type: 'START' });
+  a.send({ type: 'HITL_ASK', question: 'Proceed?' });
+  a.send({ type: 'COMPLETE', summary: 'skipping the answer' });
+  assert.equal(a.getSnapshot().value, 'hitl_wait');
+  a.send({ type: 'FAIL', reason: 'no answer forthcoming' });
+  assert.equal(a.getSnapshot().value, 'failed');
+});
+
+test('V-13: a second claim never overwrites the first claimant', () => {
+  const a = start();
+  a.send({ type: 'CLAIM', by: 'seat-1' });
+  a.send({ type: 'CLAIM', by: 'seat-2' });
+  assert.equal(a.getSnapshot().value, 'claimed');
+  assert.equal(a.getSnapshot().context.claimedBy, 'seat-1');
+});
+
+test('V-13: terminal states are absorbing', () => {
+  const a = start();
+  a.send({ type: 'CLAIM', by: 'seat-1' });
+  a.send({ type: 'START' });
+  a.send({ type: 'COMPLETE', summary: 'done' });
+  const late = [
+    { type: 'CLAIM', by: 'seat-9' },
+    { type: 'START' },
+    { type: 'FAIL', reason: 'late' },
+    { type: 'CANCEL' },
+    { type: 'HITL_ASK', question: 'late?' },
+  ] as const;
+  for (const ev of late) {
+    a.send(ev);
+    assert.equal(a.getSnapshot().value, 'completed');
+  }
+  assert.equal(a.getSnapshot().context.outcome, 'done');
+});
