@@ -155,6 +155,12 @@ def scrub_secrets(value, settings: dict):
     SHORT_SECRET_LEN is redacted only where it stands alone, not inside a
     longer run of letters and digits, so a short password such as "ok" does
     not rewrite "book"; longer secrets are redacted wherever they occur.
+    Every string value is scrubbed, not only error text, because a secret
+    can reach any field (catalog and broker messages are copied into the
+    result). The accepted trade-off is over-redaction: a legitimate value
+    that equals a short secret, such as a status "ok" when the password is
+    "ok", is also printed as "[REDACTED]". That loses output detail but
+    never leaks a secret.
     """
     if isinstance(value, dict):
         return {k: scrub_secrets(v, settings) for k, v in value.items()}
