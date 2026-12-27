@@ -97,6 +97,9 @@ DEFAULTS = {
 }
 
 
+SECRET_ENV = ["S3_SECRET_ACCESS_KEY", "DATABEND_PASSWORD", "NATS_URL", "ICEBERG_OAUTH_CREDENTIAL"]
+
+
 def parse_settings(env: dict) -> tuple[dict | None, str | None]:
     settings = dict(DEFAULTS)
     for key in DEFAULTS:
@@ -106,7 +109,22 @@ def parse_settings(env: dict) -> tuple[dict | None, str | None]:
         if not env.get(key):
             return None, f"missing required env var: {key}"
         settings[key] = env[key]
+    credential = settings["ICEBERG_OAUTH_CREDENTIAL"].strip()
+    settings["ICEBERG_OAUTH_CREDENTIAL"] = credential
+    if credential:
+        client_id, sep, client_secret = credential.partition(":")
+        if not (sep and client_id and client_secret):
+            return None, "malformed env var: ICEBERG_OAUTH_CREDENTIAL (expected <client-id>:<client-secret>)"
     return settings, None
+
+
+def scrub_secrets(text: str, settings: dict) -> str:
+    """Replace every secret setting value (and the OAuth client secret) in text."""
+    values = [settings.get(key, "") for key in SECRET_ENV]
+    values.append(settings.get("ICEBERG_OAUTH_CREDENTIAL", "").partition(":")[2])
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        text = text.replace(value, "[REDACTED]")
+    return text
 
 
 # --------------------------------------------------------------------------
@@ -283,7 +301,7 @@ def catalog_props(settings: dict) -> dict:
         "s3.region": settings["S3_REGION"],
         "s3.path-style-access": "true",
     }
-    credential = settings.get("ICEBERG_OAUTH_CREDENTIAL", "").strip()
+    credential = settings.get("ICEBERG_OAUTH_CREDENTIAL", "")
     if credential:
         props["credential"] = credential
         props["scope"] = "PRINCIPAL_ROLE:ALL"
@@ -635,7 +653,8 @@ def main(argv: list[str]) -> int:
     try:
         result = {"run": run, "verify": verify, "health": health, "remediate": remediate}[args.mode](settings)
     except Exception as exc:  # leaf job: structured failure, nothing upstream changes
-        print(json.dumps({"ok": False, "mode": args.mode, "error": f"{type(exc).__name__}: {exc}"}))
+        error = scrub_secrets(f"{type(exc).__name__}: {exc}", settings)
+        print(json.dumps({"ok": False, "mode": args.mode, "error": error}))
         return 1
     print(json.dumps(result))
     return 0 if result.get("ok") else 1

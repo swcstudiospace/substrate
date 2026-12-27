@@ -215,7 +215,7 @@ def test_select_expired_never_expires_ref_heads():
 # ---------------- catalog auth (FR-08, Polaris) ----------------
 
 def test_catalog_props_unauthenticated_by_default():
-    settings, _ = ia.parse_settings(FULL_ENV)
+    settings, _ = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL=""))
     props = ia.catalog_props(settings)
     assert "credential" not in props
     assert props["uri"] == "http://127.0.0.1:18184"
@@ -234,3 +234,26 @@ def test_catalog_props_oauth_when_credential_set():
     assert props["scope"] == "PRINCIPAL_ROLE:ALL"
     assert props["header.X-Iceberg-Access-Delegation"] == "none"
     assert props["warehouse"] == "substrate-archive"
+
+
+def test_catalog_props_whitespace_credential_stays_unauthenticated():
+    settings, error = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="   "))
+    assert error is None
+    props = ia.catalog_props(settings)
+    assert "credential" not in props
+    assert "scope" not in props
+
+
+def test_parse_settings_rejects_malformed_credential_without_echoing_it():
+    for bad in ("bare-secret-value", ":bare-secret-value", "client-id:"):
+        settings, error = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL=bad))
+        assert settings is None
+        assert "ICEBERG_OAUTH_CREDENTIAL" in error
+        assert "bare-secret-value" not in error
+
+
+def test_scrub_secrets_removes_oauth_client_secret_from_errors():
+    settings, _ = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:s3cr3t-value"))
+    text = ia.scrub_secrets("OAuthError: bad credential client-id:s3cr3t-value", settings)
+    assert "s3cr3t-value" not in text
+    assert "[REDACTED]" in text

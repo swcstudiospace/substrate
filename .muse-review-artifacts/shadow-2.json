@@ -1,19 +1,19 @@
 {
-  "briefHash": "7631a116277f3cec3d9e3808f9f2e19523c09e1da4fbbb35958d4e5e8ef93b08",
+  "briefHash": "379dcb15f9331ae614b3c9788f167befe61127526b4b1db2a54f6efb8fe2bc28",
   "verdict": {
-    "briefHash": "7631a116277f3cec3d9e3808f9f2e19523c09e1da4fbbb35958d4e5e8ef93b08",
+    "briefHash": "379dcb15f9331ae614b3c9788f167befe61127526b4b1db2a54f6efb8fe2bc28",
     "repo": "swcstudiospace/substrate",
-    "pr": 532,
-    "headSha": "fad3fcee842390b635293bc31af94cb28b923b27",
+    "pr": 570,
+    "headSha": "85b62128df1da508bf9209b3d78af07723db43cd",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,12 +22,36 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 570,
+        "headSha": "85b62128df1da508bf9209b3d78af07723db43cd",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "tools/iceberg-archive/iceberg_archive.py",
+          "lineStart": 280,
+          "side": "RIGHT"
+        },
+        "title": "The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses https. The default ICEBERG_REST_URI is plain http, so a deployment that sets a crede",
+        "body": "The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses https. The default ICEBERG_REST_URI is plain http, so a deployment that sets a credential but keeps an http URI would send the client-id/secret pair in cleartext. The scope is also set to the broad PRINCIPAL_ROLE:ALL, which increases what a stolen credential can reach.\n\nChain: 1) Operator sets ICEBERG_OAUTH_CREDENTIAL and points ICEBERG_REST_URI at an http:// endpoint, which is the default pattern. 2) catalog_props() adds credential and scope to the pyiceberg REST catalog properties with no scheme check. 3) The OAuth2 client-credentials token exchange sends client-id:client-secret over the network unencrypted. 4) An on-path attacker on a non-loopback network reads the secret and uses it to obtain a PRINCIPAL_ROLE:ALL token against the Polaris catalog.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the diff's own DEFAULTS use an http:// URI and the new code adds no https enforcement for the credential path. No deterministic finding corroborates this.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "1 parts across 6 files"
+        "detail": "1 parts across 2 files"
       },
       {
         "stage": "ember",
@@ -42,7 +66,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +76,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 1 match(es) on added lines (2 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +185,17 @@
         }
       ]
     },
-    "synthesisAt": 1798161609976,
-    "signature": "669242ec9bec6c23097c2c07d9a28ef40d9ed51f46ae07fe2a59a479a1c4cbe1"
+    "synthesisAt": 1798365651092,
+    "signature": "091dc08abc8ba4ebb8feb97e529f823bd4f7331a2a806288f917685321fa3a36"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -181,13 +205,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 2,
-    "openNits": 0,
-    "minorDeduction": 1,
+    "openMinors": 3,
+    "openNits": 1,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,21 +229,25 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 1 match(es) on added lines (2 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "tools/iceberg-archive/iceberg_archive.py|security|The new ICEBERG_OAUTH_CREDENTIAL client secret is passed to the catalog client with no check that the REST URI uses http"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda-steering.service.test.ts|test-quality|EmptySteeringSql fakes push the event unconditionally and always return true, unlike the port contract (repeat/conflict ",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|Bun adapter does not verify the event row matches the audit row (eventId/kind/surface/graphId/seq/occurredAt vs row fiel",
-      "packages/mcp-server/src/planning/steering-store.ts|correctness|parseOrderedEventId accepts ids never produced by orderedEventOf: leading-zero lengths (steering:03:d-1:queued parses sa"
+      "tools/iceberg-archive/iceberg_archive.py|correctness|The credential is not validated. A value without a ':' separator (for example a bare secret) is passed straight to the O",
+      "tools/iceberg-archive/iceberg_archive.py|security|ICEBERG_OAUTH_CREDENTIAL is a client secret, but the diff does not show it being excluded from any logging, error messag",
+      "tools/iceberg-archive/iceberg_archive.py|security|The OAuth2 client secret (ICEBERG_OAUTH_CREDENTIAL) is sent to ICEBERG_REST_URI with no check that the URI uses https. T",
+      "tools/iceberg-archive/test_iceberg_archive.py|test-quality|No test covers a whitespace-only credential. The code strips the value, so ' ' should yield the unauthenticated path, bu",
+      "tools/iceberg-archive/test_iceberg_archive.py|test-quality|The default-unauthenticated test depends on the process environment being free of ICEBERG_OAUTH_CREDENTIAL. If parse_set"
     ]
   },
   "perLens": [
@@ -246,9 +274,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -260,7 +288,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-532-fad3fcee8423",
+    "runId": "ci-swcstudiospace/substrate-570-85b62128df1d",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
