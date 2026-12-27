@@ -46,13 +46,10 @@ describe("W5-F7 linkage audit date scoping (--since)", () => {
 		expect(scoped.undated).toEqual([]);
 	});
 
-	test("a null created is undated, named, and kept under since instead of reading as 1970", () => {
+	test("a null or unparseable created is undated, named, and left out of the since count instead of reading as 1970", () => {
 		const scoped = scopeLinkageRows([raw("dated", "2026-12-28T00:00:00Z"), raw("nil", null), raw("junk", "not a date")], since);
-		expect(scoped.rows.map((r) => [r.id, r.created])).toEqual([
-			["dated", "2026-12-28T00:00:00.000Z"],
-			["nil", null],
-			["junk", "not a date"],
-		]);
+		expect(scoped.rows.map((r) => [r.id, r.created])).toEqual([["dated", "2026-12-28T00:00:00.000Z"]]);
+		expect(summarizeLinkage(scoped.rows).total).toBe(1);
 		expect(scoped.undated).toEqual([
 			{ id: "nil", reason: "null" },
 			{ id: "junk", reason: "unparseable" },

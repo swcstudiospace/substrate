@@ -31,7 +31,7 @@ if (sinceAt >= 0) {
 const sql = new SQL(url);
 try {
 	const raw = (await sql.unsafe(LINKAGE_AUDIT_SQL)) as RawLinkageRow[];
-	// A row whose `created` is null or does not parse is named on stderr and kept under any --since, so it stays visible.
+	// A row whose `created` is null or does not parse is named on stderr; under --since it is not counted, since it cannot be shown to fall after the instant.
 	const { rows, undated } = scopeLinkageRows(raw, since);
 	for (const row of undated) process.stderr.write(`entry ${row.id}: created ${row.reason === "null" ? "is null" : "does not parse as a date"}\n`);
 	const audit = summarizeLinkage(rows);

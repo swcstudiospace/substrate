@@ -44,14 +44,15 @@ export type RawLinkageRow = Omit<LinkageRow, "created"> & { created: Date | stri
 
 export interface ScopedLinkage {
 	rows: LinkageRow[];
-	/** Rows whose `created` is null or does not parse: named, never read as an instant, and kept under any `since`. */
+	/** Rows whose `created` is null or does not parse: named, never read as an instant, kept without `since` and excluded under one. */
 	undated: Array<{ id: string; reason: "null" | "unparseable" }>;
 }
 
 /**
  * Normalizes every `created` to an ISO instant, so `since` (an ISO instant from `toISOString`) compares instants rather than
  * spellings, and keeps the rows created at or after `since`. A null `created` is undated like an unparseable one: `new Date(null)`
- * would read it as 1970 and `since` would drop it unseen.
+ * would read it as 1970. An undated row is always named in `undated`; it is counted only without `since`, because it cannot be
+ * shown to fall at or after the instant.
  */
 export function scopeLinkageRows(raw: readonly RawLinkageRow[], since?: string): ScopedLinkage {
 	const undated: ScopedLinkage["undated"] = [];
@@ -64,7 +65,7 @@ export function scopeLinkageRows(raw: readonly RawLinkageRow[], since?: string):
 			continue;
 		}
 		undated.push({ id: row.id, reason: at === null ? "null" : "unparseable" });
-		rows.push({ ...row, created: row.created === null ? null : String(row.created) });
+		if (since === undefined) rows.push({ ...row, created: row.created === null ? null : String(row.created) });
 	}
 	return { rows, undated };
 }
