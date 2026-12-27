@@ -10281,6 +10281,8 @@ export class Substrate {
 			enabled: true,
 			readConsumers: options.readConsumers ?? jetStreamConsumerReader(this.config.fabricDataplane.nats === "off" ? null : this.config.fabricDataplane.natsUrl),
 			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
+			threshold: this.config.fabricDataplane.consumerLagThreshold,
+			cooldownMs: this.config.fabricDataplane.consumerLagCooldownMs,
 			nowMs: options.nowMs,
 		});
 		this.consumerLagSweep = new ConsumerLagSweep({ check: () => monitor.check(), timers: options.timers });
