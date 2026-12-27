@@ -80,11 +80,23 @@ count_rows() {
   spacetime sql "$1" "$2" --server "$server" |
     awk 'below { gsub(/[[:space:]]/, ""); print; exit } /^[[:space:]]*-+[[:space:]]*$/ { below = 1 }'
 }
-# The column names of a table, in row order: the header line above the dashed (+-joined) separator.
+# The column names of a table, in row order: the header line above the first dashed (+-joined) separator. The
+# `spacetime sql` table layout is not a stable contract, so the parse fails closed: it prints nothing and fails unless
+# the header splits on | into as many plain column names as the separator has +-joined segments.
 seam_columns() {
   spacetime sql "$1" 'SELECT * FROM cp_seam_request' --server "$server" |
-    awk '!found && /^[-+[:space:]]+$/ && /-/ { gsub(/[[:space:]]/, "", prev); gsub(/\|/, " ", prev); print prev; found = 1 }
-         { prev = $0 }'
+    awk 'found { next }
+         /^[-+[:space:]]+$/ && /-/ {
+           found = 1
+           sep = $0; gsub(/[[:space:]]/, "", sep)
+           head = prev; gsub(/[[:space:]]/, "", head)
+           n = split(head, names, "|")
+           if (n == 0 || n != split(sep, dashes, "+")) next
+           for (i = 1; i <= n; i++) if (names[i] !~ /^[A-Za-z_][A-Za-z0-9_]*$/) next
+           gsub(/\|/, " ", head); print head; ok = 1; next
+         }
+         { prev = $0 }
+         END { exit !ok }'
 }
 # Seed the owner with bootstrap_owner if the database has none, then require the publishing identity to be it.
 ensure_owner() {
@@ -98,7 +110,8 @@ ensure_owner() {
 pre_ref='request_id kind payload state attempts last_error created_at updated_at'
 # Recovery: a live table that already ends in ref means an earlier run published over it and stopped at the live
 # owner step. Nothing is published again; only the live owner is seeded and checked.
-if [ "$(seam_columns "$live")" = "$pre_ref ref" ]; then
+live_columns=$(seam_columns "$live") || { echo "could not read the cp_seam_request columns of $live; nothing published" >&2; exit 1; }
+if [ "$live_columns" = "$pre_ref ref" ]; then
   ensure_owner "$live"
   echo "$live already has the ref column; publish skipped, owner verified" >&2
   exit 0
@@ -115,7 +128,7 @@ count=$(count_rows "$scratch" 'SELECT COUNT(*) AS n FROM cp_seam_request')
 # The repository has carried module sources with ref declared mid-row, so the layout is checked here rather than
 # assumed, on the live table itself as well as on the scratch copy, before anything is published.
 for db in "$live" "$scratch"; do
-  columns=$(seam_columns "$db")
+  columns=$(seam_columns "$db") || { echo "could not read the cp_seam_request columns of $db; nothing published" >&2; exit 1; }
   [ "$columns" = "$pre_ref" ] || {
     echo "the cp_seam_request columns of $db are '$columns', not the pre-ref '$pre_ref'; nothing published" >&2
     exit 1

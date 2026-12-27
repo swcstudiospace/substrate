@@ -30,6 +30,8 @@ const noArgs = ProductType.makeDeserializer(bootstrapDef.params, spacetimedb.mod
 // The test host stubs every host syscall, env_get included, and exposes no hook to install an environment. Only
 // env_get is replaced, by the value store a publish installs: bootstrap_owner then reads BOOTSTRAP_OWNER through the
 // SDK's own ctx.env, as on a published database. An unset value reads as null, as the host returns it.
+// The specifier names the syscall version this SDK imports; if an SDK upgrade moves env_get to another version the
+// mock no longer applies, which the probe below turns into a failure instead of tests run against the stub.
 const installed = vi.hoisted(() => new Map<string, string>());
 vi.mock('spacetime:sys@2.2', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -40,6 +42,12 @@ const bootstrapAs = (auth: TestAuth, named?: string) => {
   if (named !== undefined) installed.set('BOOTSTRAP_OWNER', named);
   return asCaller(auth, (ctx) => bootstrapOwner(ctx, noArgs));
 };
+
+// The mock reached the SDK: a value installed here is what ctx.env reads inside a reducer, and an unset one is absent.
+installed.set('BOOTSTRAP_OWNER', 'mock-probe');
+assert.equal(asCaller(first, (ctx) => ctx.env.BOOTSTRAP_OWNER), 'mock-probe', 'the env_get mock did not take effect');
+installed.clear();
+assert.equal(asCaller(first, (ctx) => ctx.env.BOOTSTRAP_OWNER), undefined, 'the env_get mock did not take effect');
 
 test('BOOTSTRAP_OWNER is declared as an optional string, and while it is unset bootstrap_owner admits nobody', () => {
   assert.deepEqual(spacetimedb.moduleDef.environment, [{ name: 'BOOTSTRAP_OWNER', ty: { tag: 'String' }, optional: true }]);
