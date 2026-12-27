@@ -12,6 +12,7 @@ import {
 	HUDDLE_HELD_ACTION,
 	HUDDLE_OPENED_ACTION,
 	HUDDLE_TURN_ACTION,
+	HUDDLE_WAKE_ACTION,
 	huddleAsOf,
 	huddleCount,
 	type HuddleNote,
@@ -19,6 +20,9 @@ import {
 	parseHuddleMode,
 } from "./huddle.ts";
 import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
+import type { IndexStore } from "./index-store.ts";
+import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
+import { STEERING_AGENT_PRINCIPALS_ENV } from "./planning/steering.ts";
 import { ROOM_POST_ACTION } from "./room-record.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
@@ -96,7 +100,7 @@ describe("running a huddle", () => {
 				if (faults.post) return { status: 502, body: { ok: false, error: "delta-rooms-failed", reason: "unavailable" } };
 				await Bun.sleep(1);
 				posts.push({ from, to, words, wake });
-				return { status: 200, body: { ok: true, woken: wake.length } };
+				return { status: 200, body: { ok: true, woken: wake.length }, receipt: { woken: wake.length, surfaces: wake.map((surface) => ({ surface, woken: 1 })) } };
 			},
 			thread: async () => "th-room",
 			remember: async (_graph, _surface, _id, summary) => {
@@ -123,6 +127,26 @@ describe("running a huddle", () => {
 		expect(h.posts).toHaveLength(1);
 	});
 
+	test("the question and each turn leave a receipt, and status answers the newest twenty", async () => {
+		const h = harness();
+		await h.open({ turns: 40 });
+		for (let turn = 1; turn <= 21; turn++) await h.say("muse", "a");
+		const { huddle } = (await h.runner.status(GRAPH, "omp")).body as { huddle: { woken: number; wakes: Array<{ turn: number }> } };
+		expect(huddle.woken).toBe(2);
+		expect(huddle.wakes.map((wake) => wake.turn)).toEqual(Array.from({ length: 20 }, (_, n) => 21 - n));
+	});
+
+	test("a guest is told nothing of who was woken", async () => {
+		const h = harness();
+		const opened = await h.open({ surface: "guest-01" });
+		expect(opened.body).toMatchObject({ ok: true, delivered: true });
+		expect(opened.body).not.toHaveProperty("surfaces");
+		expect((await h.say("guest-01", "c")).body).not.toHaveProperty("woken");
+		const status = async (surface: string) => (await h.runner.status(GRAPH, surface)).body["huddle"];
+		expect(await status("guest-01")).not.toHaveProperty("wakes");
+		expect(await status("omp")).toHaveProperty("wakes");
+	});
+
 	test("turns are taken one at a time, numbered in order, and stop at the limit", async () => {
 		const h = harness();
 		await h.open();
@@ -141,7 +165,7 @@ describe("running a huddle", () => {
 		await h.open();
 		h.tick(30 * MINUTE);
 		expect(await h.say("muse", "late")).toMatchObject({ status: 409, body: { reason: "deadline" } });
-		expect(((await h.runner.status(GRAPH)).body["huddle"] as { state: string }).state).toBe("held");
+		expect(((await h.runner.status(GRAPH, "omp")).body["huddle"] as { state: string }).state).toBe("held");
 		expect((await h.close("muse")).body).toMatchObject({ ok: true, state: "landed", thread_id: "th-room", missed: [], memory: "kept" });
 		expect(h.memories[0]).toContain("after it was held (deadline)");
 		expect(h.memories[0]).toContain("we ship Friday");
@@ -164,7 +188,7 @@ describe("running a huddle", () => {
 		await h.open();
 		h.tick(30 * MINUTE);
 		expect((await h.close("claude-code")).body).toMatchObject({ state: "landed" });
-		expect(h.notes.map((note) => note.payload?.["action"])).toEqual([HUDDLE_OPENED_ACTION, HUDDLE_HELD_ACTION, HUDDLE_CLOSED_ACTION]);
+		expect(h.notes.map((note) => note.payload?.["action"])).toEqual([HUDDLE_OPENED_ACTION, HUDDLE_WAKE_ACTION, HUDDLE_HELD_ACTION, HUDDLE_CLOSED_ACTION]);
 		expect(h.memories[0]).toContain("in claude-code's own words");
 	});
 
@@ -183,7 +207,7 @@ describe("running a huddle", () => {
 		await h.open();
 		h.tick(31 * MINUTE);
 		expect((await h.open()).body).toMatchObject({ huddle_id: "hd-2" });
-		expect(h.notes.map((note) => note.payload?.["action"])).toEqual([HUDDLE_OPENED_ACTION, HUDDLE_HELD_ACTION, HUDDLE_OPENED_ACTION]);
+		expect(h.notes.map((note) => note.payload?.["action"])).toEqual([HUDDLE_OPENED_ACTION, HUDDLE_WAKE_ACTION, HUDDLE_HELD_ACTION, HUDDLE_OPENED_ACTION, HUDDLE_WAKE_ACTION]);
 		expect(await h.say("muse", "old", "hd-1")).toMatchObject({ status: 404 });
 	});
 
@@ -193,7 +217,7 @@ describe("running a huddle", () => {
 		expect(await h.say("grok-bot", "hi")).toMatchObject({ status: 403, body: { error: "huddle-not-participant" } });
 		expect(await h.say("muse", "hi", "hd-9")).toMatchObject({ status: 404 });
 		h.faults.read = true;
-		for (const reply of [await h.say("muse", "hi"), await h.close("omp"), await h.open(), await h.runner.status(GRAPH)]) expect(reply).toMatchObject({ status: 503, body: { error: "huddle-unreadable" } });
+		for (const reply of [await h.say("muse", "hi"), await h.close("omp"), await h.open(), await h.runner.status(GRAPH, "omp")]) expect(reply).toMatchObject({ status: 503, body: { error: "huddle-unreadable" } });
 		h.faults.read = false;
 		h.faults.write = true;
 		expect(await h.say("muse", "hi")).toMatchObject({ status: 503, body: { error: "huddle-unrecorded" } });
@@ -230,6 +254,20 @@ describe("the huddle tools", () => {
 		expect((await open({ surfaces: ["cursor"] })).status).toBe(403);
 		expect((await live.substrate.huddleStatus(null, { graph_id: GRAPH })).status).toBe(401);
 		expect(live.delta.calls).toHaveLength(0);
+	});
+
+	test("the reply and status say whom the question and each turn woke, and why not the others", async () => {
+		const config = loadConfig({ ...env, SUBSTRATE_PLANNING_STEERING: "on", [STEERING_AGENT_PRINCIPALS_ENV]: "omp,muse", SUBSTRATE_STEERING_MESSAGING: "on" });
+		const liveSessions = createTestLiveSessionAuthority({ nowMs: AT });
+		await issueLiveSession(liveSessions, { caller: { surface: "muse", isOperator: false }, repoId: "acme/app" });
+		const index = { getGraph: async () => ({ repo: "acme/app", nodes: [] }) } as unknown as IndexStore;
+		const substrate = new Substrate(config, { index, greptime: new FakeLedger() as unknown as GreptimeClient, steering: { history: { append: async () => undefined }, liveSessions, nowMs: () => AT }, deltaRun: fakeDelta().run });
+		const surfaces = [{ surface: "muse", woken: 1 }, { surface: "grok-bot", woken: 0, reason: "no_live_session" }];
+		const opened = await substrate.huddleOpen("omp", { graph_id: GRAPH, question: "q", surfaces: ["muse", "grok-bot"] });
+		expect(opened.body).toMatchObject({ woken: 1, surfaces });
+		const said = await substrate.huddleSay("muse", { graph_id: GRAPH, huddle_id: opened.body["huddle_id"], text: "a" });
+		expect(said.body).toMatchObject({ turn: 1, woken: 0, surfaces: [{ surface: "omp", woken: 0, reason: "no_live_session" }, { surface: "grok-bot", woken: 0, reason: "no_live_session" }] });
+		expect((await substrate.huddleStatus("muse", { graph_id: GRAPH })).body["huddle"]).toMatchObject({ woken: 0, wakes: [{ turn: 1, woken: 0 }, { turn: 0, woken: 1, surfaces }] });
 	});
 
 	test("a participant whose read grant is withdrawn after the opening gets no summary", async () => {
@@ -273,7 +311,7 @@ describe("the huddle tools", () => {
 		expect((closed.body as { memory: string }).memory).toBe("denied");
 		expect((await after.huddleStatus("muse", { graph_id: GRAPH })).body["huddle"]).toMatchObject({ state: "landed", turns: 1, closed_by: "omp" });
 		const notes = ledger.events.filter((event) => event.session_id === huddleSession(GRAPH));
-		expect(notes.map((event) => event.payload["action"])).toEqual([HUDDLE_OPENED_ACTION, HUDDLE_TURN_ACTION, HUDDLE_CLOSED_ACTION]);
+		expect(notes.map((event) => event.payload["action"])).toEqual([HUDDLE_OPENED_ACTION, HUDDLE_WAKE_ACTION, HUDDLE_TURN_ACTION, HUDDLE_WAKE_ACTION, HUDDLE_CLOSED_ACTION]);
 		expect(JSON.stringify(notes)).not.toContain("parser");
 		expect(ledger.byAction(ROOM_POST_ACTION)).toHaveLength(3);
 	});

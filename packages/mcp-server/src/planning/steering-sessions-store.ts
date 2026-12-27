@@ -85,6 +85,8 @@ export interface LiveSessionMetadata {
 	state: SteeringSessionState;
 	updated_at: string;
 	expires_at: string;
+	/** The last issue, owner transition or heartbeat. Answered only to a listing that asks for it with `seen`. */
+	last_seen_at?: string;
 }
 export interface LiveSessionFailure {
 	ok: false;
@@ -116,7 +118,7 @@ export interface LiveSessionAuthority {
 	heartbeat(access: LiveSessionAccess): Promise<LiveSessionResult>;
 	close(access: LiveSessionAccess): Promise<LiveSessionCloseResult>;
 	listVisible(caller: LiveSessionCaller, query: LiveSessionListQuery): Promise<LiveSessionListResult>;
-	listMetadata(query: LiveSessionListQuery & { repoId: string }): Promise<LiveSessionListResult>;
+	listMetadata(query: LiveSessionListQuery & { repoId: string; seen?: boolean }): Promise<LiveSessionListResult>;
 }
 
 const LIVE_ID = /^ls_[a-f0-9]{64}$/;
@@ -154,7 +156,7 @@ function snapshotOf(row: Record<string, unknown>): LiveSessionSnapshot {
 	return { session: stored.session, ownerSurface: stored.surface, issuedAt, expiresAt };
 }
 
-function metadataOf(row: Record<string, unknown>): LiveSessionMetadata {
+function metadataOf(row: Record<string, unknown>, seen = false): LiveSessionMetadata {
 	const surface = String(row.owner_surface);
 	const state = String(row.state);
 	if (!isSurface(surface) || !isState(state) || !LIVE_ID.test(String(row.session_id))) throw new Error("invalid live metadata row");
@@ -162,6 +164,7 @@ function metadataOf(row: Record<string, unknown>): LiveSessionMetadata {
 		session_id: String(row.session_id), surface, repo_id: String(row.repo_id), state,
 		updated_at: new Date(row.updated_at as string | Date).toISOString(),
 		expires_at: new Date(row.expires_at as string | Date).toISOString(),
+		...(seen ? { last_seen_at: new Date(row.last_seen_at as string | Date).toISOString() } : {}),
 	};
 }
 
@@ -235,7 +238,7 @@ export function bunLiveSessionAuthority(
 		return { row, snapshot: snapshotOf(row), now };
 	}
 
-	async function listing(caller: LiveSessionCaller | null, query: LiveSessionListQuery): Promise<LiveSessionListResult> {
+	async function listing(caller: LiveSessionCaller | null, query: LiveSessionListQuery & { seen?: boolean }): Promise<LiveSessionListResult> {
 		try {
 			if (!validLease) return unavailable();
 			if (caller !== null && (caller.surface === null || !isSurface(caller.surface))) return notFound();
@@ -244,14 +247,14 @@ export function bunLiveSessionAuthority(
 			if (repo === "") return unavailable();
 			// All predicates precede LIMIT. SQL selects only the public columns, even for operators.
 			const rows: Array<Record<string, unknown>> = await sql`
-				select session_id, owner_surface, repo_id, state, updated_at, expires_at
+				select session_id, owner_surface, repo_id, state, updated_at, expires_at, last_seen_at
 				from live_session_bindings
 				where closed_at is null and expires_at > clock_timestamp()
 					and (${caller === null || caller.isOperator} or owner_surface = ${caller?.surface ?? ""})
 					and (${repo}::text is null or repo_id = ${repo})
 					and (${query.cursor ?? null}::text is null or session_id > ${query.cursor ?? null})
 				order by session_id asc limit ${query.limit + 1}`;
-			const sessions = rows.slice(0, query.limit).map(metadataOf);
+			const sessions = rows.slice(0, query.limit).map((row) => metadataOf(row, query.seen));
 			const nextCursor = rows.length > query.limit ? sessions.at(-1)?.session_id : undefined;
 			return { ok: true, sessions, ...(nextCursor === undefined ? {} : { nextCursor }) };
 		} catch {

@@ -16,7 +16,7 @@ import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/liv
 import { STEERING_AGENT_PRINCIPALS_ENV } from "./planning/steering.ts";
 import type { LiveSessionAuthority } from "./planning/steering-sessions-store.ts";
 import { ROOM_MESSAGE_ACTION, RoomRecorder } from "./room-record.ts";
-import { ROOM_WAKE_SESSIONS_MAX, roomNotice, roomWakeTargets } from "./room-wake.ts";
+import { ROOM_WAKE_FRESH_MS, ROOM_WAKE_SESSIONS_MAX, roomNotice, roomWakeTargets } from "./room-wake.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
 
@@ -573,6 +573,7 @@ describe("waking a room's recipients", () => {
 	const env = { SUBSTRATE_DELTA_ROOMS: "on", SUBSTRATE_DELTA_ORG: "org_1", SUBSTRATE_DELTA_SURFACES: "omp,muse,claude-code", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "omp", SUBSTRATE_STEERING_MESSAGING: "on" };
 
 	async function harness(over: Record<string, string> = {}, repo: string | null = "acme/app") {
+		let now = NOW;
 		const authority = createTestLiveSessionAuthority({ nowMs: NOW });
 		const issue = (surface: "omp" | "muse" | "grok-bot", repoId = "acme/app") => issueLiveSession(authority, { caller: { surface, isOperator: false }, repoId });
 		const own = await issue("omp");
@@ -582,9 +583,9 @@ describe("waking a room's recipients", () => {
 		const ledger = new FakeLedger();
 		const delta = fakeDelta();
 		const index = { getGraph: async () => ({ repo, nodes: [] }) } as unknown as IndexStore;
-		const substrate = new Substrate(loadConfig({ ...env, ...over }), { index, greptime: ledger as unknown as GreptimeClient, steering: { history: { append: async () => undefined }, liveSessions: authority, nowMs: () => NOW }, deltaRun: delta.run });
+		const substrate = new Substrate(loadConfig({ ...env, ...over }), { index, greptime: ledger as unknown as GreptimeClient, steering: { history: { append: async () => undefined }, liveSessions: authority, nowMs: () => now }, deltaRun: delta.run });
 		const queued = (sessionId: string) => substrate.steering.inbox?.queuedFor(sessionId).map(({ record }) => record.directive) ?? [];
-		return { substrate, ledger, delta, own, peer, elsewhere, outsider, queued };
+		return { substrate, ledger, delta, authority, own, peer, elsewhere, outsider, queued, tick: (ms: number) => (now += ms) };
 	}
 
 	test("a post queues one wordless notice on the recipient's session in the task's repository, and nowhere else", async () => {
@@ -622,10 +623,23 @@ describe("waking a room's recipients", () => {
 		expect(h.ledger.byAction("room.wake")[0]?.payload).toMatchObject({ sessions: [], refused: ["agent-author-refused"] });
 	});
 
-	test("a task with no recorded repository wakes nobody", async () => {
-		const h = await harness({}, null);
+	test("a task with no recorded repository wakes nobody, and the receipt says so", async () => {
+		const h = await harness({ SUBSTRATE_HUDDLE: "on" }, null);
 		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).body).toMatchObject({ ok: true, woken: 0 });
+		expect((await h.substrate.huddleOpen("omp", { graph_id: GRAPH, question: "q", surfaces: ["muse"] })).body).toMatchObject({ woken: 0, surfaces: [{ surface: "muse", woken: 0, reason: "no_repo" }] });
 		expect(h.queued(h.peer.sessionId)).toEqual([]);
+	});
+
+	test("a session not seen for fifteen minutes holds the notice but is not counted until it heartbeats", async () => {
+		const h = await harness({ SUBSTRATE_HUDDLE: "on" });
+		h.tick(ROOM_WAKE_FRESH_MS + 1);
+		h.authority.advance(ROOM_WAKE_FRESH_MS + 1);
+		const opened = await h.substrate.huddleOpen("omp", { graph_id: GRAPH, question: "q", surfaces: ["muse"] });
+		expect(opened.body).toMatchObject({ woken: 0, surfaces: [{ surface: "muse", woken: 0, queued: 1, reason: "stale" }] });
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
+		await h.authority.heartbeat(h.peer.access);
+		expect((await h.substrate.huddleSay("omp", { graph_id: GRAPH, huddle_id: opened.body["huddle_id"], text: "t" })).body).toMatchObject({ woken: 1, surfaces: [{ surface: "muse", woken: 1 }] });
+		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
 	});
 
 	test("with agent messaging off the reply has no woken and nothing is queued", async () => {
@@ -654,7 +668,11 @@ describe("waking a room's recipients", () => {
 		const h = await harness();
 		const registry = h.substrate.liveSessions as LiveSessionAuthority;
 		const whole = registry.listMetadata.bind(registry);
-		registry.listMetadata = async (query) => (query.cursor === undefined ? { ok: true, sessions: [], nextCursor: "next" } : whole({ repoId: query.repoId, limit: query.limit }));
+		registry.listMetadata = async (query) => {
+			if (query.cursor === undefined) return { ok: true, sessions: [], nextCursor: "next" };
+			const { cursor: _, ...rest } = query;
+			return whole(rest);
+		};
 		expect((await h.substrate.roomPost("omp", { graph_id: GRAPH, to: "muse", text: "x" })).body).toMatchObject({ woken: 1 });
 	});
 
