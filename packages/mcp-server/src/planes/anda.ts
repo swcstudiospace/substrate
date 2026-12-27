@@ -93,7 +93,7 @@ export interface AndaWriteEvent {
 	idempotencyKey: string | null;
 	/** The KIP verb ({@link kipVerb}) for `executeKip`, null when the command's verb cannot be read; null for the other methods. */
 	verb: string | null;
-	/** For `executeKip`, whether the command names a {@link KIP_WRITE_VERBS} verb anywhere ({@link kipNamesWriteVerb}), whatever its leading verb; false for the other methods. */
+	/** For `executeKip`, whether the command names a {@link KIP_WRITE_VERBS} verb as a bare word ({@link kipNamesWriteVerb}), whatever its leading verb; false for the other methods. */
 	namesWriteVerb: boolean;
 	/** `ok`, or the nexus's closed refusal reason (a thrown attempt carries its cause's closed reason). */
 	outcome: string;
@@ -107,19 +107,29 @@ export const KIP_WRITE_VERBS: ReadonlySet<string> = new Set(["UPSERT", "UPDATE",
 /** KIP verbs that never mutate a space (KQL's FIND and the META verbs): a command led by one is a read unless it also names a {@link KIP_WRITE_VERBS} verb ({@link kipReadOnly}). */
 export const KIP_READ_VERBS: ReadonlySet<string> = new Set(["FIND", "DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"]);
 
-/** Any {@link KIP_WRITE_VERBS} verb as a whole word, anywhere in a command. */
-const KIP_WRITE_WORD = new RegExp(`\\b(?:${[...KIP_WRITE_VERBS].join("|")})\\b`, "i");
+/**
+ * One lexical token of a raw KIP command, in order: a string literal, a comment, an identifier led by a
+ * `?`/`$` sigil or a `.` (a variable or an attribute path), a bare word, or any other single character.
+ * An unterminated string or block comment matches none of the first alternatives, so its opener is
+ * consumed alone and the rest of the command is still read as code.
+ */
+const KIP_TOKEN = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\/|[?$.]?\w+|[\s\S]/g;
 
-/** Whether one raw command names a {@link KIP_WRITE_VERBS} verb as a whole word anywhere in it, so a read-led command carrying a write statement still counts as a write. */
+/**
+ * Whether one raw command names a {@link KIP_WRITE_VERBS} verb as a bare word anywhere in it, so a
+ * read-led command carrying a write statement still counts as a write. Words inside string literals
+ * and comments, and variables or attribute names that merely spell a verb (`?drop`, `.delete`), are
+ * not verbs and do not count.
+ */
 export function kipNamesWriteVerb(command: string): boolean {
-	return KIP_WRITE_WORD.test(command);
+	for (const [token] of command.matchAll(KIP_TOKEN)) if (KIP_WRITE_VERBS.has(token.toUpperCase())) return true;
+	return false;
 }
 
 /**
  * Whether one raw command is a known read: its leading {@link kipVerb} is a {@link KIP_READ_VERBS} verb
- * and no {@link KIP_WRITE_VERBS} verb appears anywhere in it, so a later mutating statement carried in
- * the same command string (or a write verb the reader cannot place) is never classified as a read.
- * The check errs towards a write: a read whose text merely names a write verb is journaled too.
+ * and no {@link KIP_WRITE_VERBS} verb appears as a bare word anywhere in it ({@link kipNamesWriteVerb}),
+ * so a later mutating statement carried in the same command string is never classified as a read.
  */
 export function kipReadOnly(command: string, verb: string | null): boolean {
 	return verb !== null && KIP_READ_VERBS.has(verb) && !kipNamesWriteVerb(command);

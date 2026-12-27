@@ -23,11 +23,11 @@
  * rather than inventing one. The surface is read from the space (`sub-<surface>`); the shared space
  * names the surface `shared`. Known reads are not journaled at all — the client reports neither a
  * `forget` dry run nor an `executeKip` led by a `KIP_READ_VERBS` verb (FIND, DESCRIBE, …) that names no
- * `KIP_WRITE_VERBS` verb anywhere in its text (`kipReadOnly`) — since read traffic would dominate the
+ * `KIP_WRITE_VERBS` verb as a bare word in its text, outside string literals, comments and identifiers (`kipReadOnly`) — since read traffic would dominate the
  * table while attributing no accretion. Every other `executeKip`, including a read-led command that also
  * carries a write statement,
  * is journaled, so a write is never lost to a verb the client cannot read: its row's kind is `write`
- * when the command names a {@link KIP_WRITE_VERBS} verb anywhere (whatever its leading verb) and
+ * when the command names a {@link KIP_WRITE_VERBS} verb as a bare word (whatever its leading verb) and
  * `unclassified` otherwise (an unknown verb, or none readable, naming no write verb).
  */
 import type { AndaWriteJournalRow, GreptimeClient } from "./greptime.ts";

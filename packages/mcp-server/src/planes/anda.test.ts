@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PlaneFetch } from "@substrate/observability";
 import { AndaFake } from "../anda-fake.ts";
-import { createAndaClient, kipVerb, type AndaWriteEvent } from "./anda.ts";
+import { createAndaClient, kipNamesWriteVerb, kipVerb, type AndaWriteEvent } from "./anda.ts";
 import { eventKind } from "../anda-write-journal.ts";
 
 const KEY = "anda-bearer-key-1";
@@ -498,6 +498,15 @@ describe("write attribution hook (FR-31b)", () => {
 		expect(kipVerb("/* unterminated UPSERT")).toBeNull();
 		expect(kipVerb("// only a comment")).toBeNull();
 		expect(kipVerb("# UPSERT")).toBeNull();
+	});
+
+	test("kipNamesWriteVerb counts bare write verbs only, not ones inside strings, comments or identifiers", () => {
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "drop"} }')).toBe(false);
+		expect(kipNamesWriteVerb("FIND(?c) WHERE { ?c {name: 'it\\'s a delete'} }")).toBe(false);
+		expect(kipNamesWriteVerb("FIND(?drop) WHERE { ?drop.attributes.update {type: \"Event\"} }")).toBe(false);
+		expect(kipNamesWriteVerb("// DELETE later\nFIND(?c) /* UPSERT */ WHERE { ?c {drop_count: 1} }")).toBe(false);
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "x"} }\ndelete CONCEPT ?c DETACH')).toBe(true);
+		expect(kipNamesWriteVerb('FIND(?c) WHERE { ?c {name: "unterminated} } DROP')).toBe(true);
 	});
 
 	test("the declared language reads only the command's first word, as before the hook, with or without it", async () => {
