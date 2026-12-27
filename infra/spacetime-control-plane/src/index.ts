@@ -129,9 +129,11 @@ const cpSeamRequest = table(
     updated_at: t.timestamp(),
     /**
      * What the request serves ("steering:<id>", "hitl:<dispatch>"), so a superseded one is never sent; "" otherwise.
-     * Declared last with a default: the pre-FR-28 live table has no ref column, and appending it with a default
-     * is the shape SpacetimeDB documents for an automatic migration. scripts/publish-upgrade.sh publishes over a
-     * scratch copy of the live module first and over the live database only once every seam row survived there.
+     * Declared last with a default: appending a defaulted column is the shape SpacetimeDB documents for an
+     * automatic migration, but only from a live table without ref. Earlier sources in this repository declared ref
+     * mid-row and the repository does not record which one runs live, so scripts/publish-upgrade.sh checks that the
+     * live table has the pre-ref columns, publishes over a scratch copy of the live module, and publishes over the
+     * live database only once every seam row survived there.
      */
     ref: t.string().default(''),
   },

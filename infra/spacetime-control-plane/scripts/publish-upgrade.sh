@@ -4,7 +4,8 @@
 #   scripts/publish-upgrade.sh <live-db> <scratch-db> [--server <server>] [-- <publish args>]
 #
 # <scratch-db> must already run the module version that is live (the same `spacetime describe --json` output as
-# <live-db>) and hold at least one cp_seam_request row. The script publishes this module over the scratch database,
+# <live-db>) and hold at least one cp_seam_request row, in the pre-ref column layout (checked, not assumed). The script
+# publishes this module over the scratch database,
 # checks that every seam row survived and reads ref, seeds the owner there with bootstrap_owner, and only then
 # publishes over <live-db> with the same arguments and seeds the live owner the same way. It fails unless each
 # database ends with the logged-in (publishing) identity as its owner, so a wrong or missing BOOTSTRAP_OWNER stops it
@@ -40,7 +41,8 @@ for arg in ${publish_args[@]+"${publish_args[@]}"}; do
 done
 [ "$live" != "$scratch" ] || { echo "the scratch database must not be the live one" >&2; exit 2; }
 # The publishing identity: the one bootstrap_owner must admit, and the one the presence mirror runs as.
-me=$(spacetime login show | grep -oiE '\b[0-9a-f]{64}\b' | head -n1 | tr 'A-F' 'a-f')
+# Maximal hex runs, kept only at exactly 64 digits: BSD grep does not reliably support \b, so no word boundary.
+me=$(spacetime login show | grep -oiE '[0-9a-f]{64,}' | awk 'length($0) == 64' | head -n1 | tr 'A-F' 'a-f')
 [ -n "$me" ] || { echo "no identity in \`spacetime login show\`; run \`spacetime login\` first" >&2; exit 2; }
 
 seam_rows() {
@@ -75,6 +77,12 @@ count_rows() {
   spacetime sql "$1" "$2" --server "$server" |
     awk 'below { gsub(/[[:space:]]/, ""); print; exit } /^[[:space:]]*-+[[:space:]]*$/ { below = 1 }'
 }
+# The column names of a table, in row order: the header line above the dashed (+-joined) separator.
+seam_columns() {
+  spacetime sql "$1" 'SELECT * FROM cp_seam_request' --server "$server" |
+    awk '!found && /^[-+[:space:]]+$/ && /-/ { gsub(/[[:space:]]/, "", prev); gsub(/\|/, " ", prev); print prev; found = 1 }
+         { prev = $0 }'
+}
 # Seed the owner with bootstrap_owner if the database has none, then require the publishing identity to be it.
 ensure_owner() {
   local owners mine
@@ -92,6 +100,15 @@ before=$(seam_rows "$scratch")
 count=$(count_rows "$scratch" 'SELECT COUNT(*) AS n FROM cp_seam_request')
 [[ $count =~ ^[0-9]+$ ]] && [ "$count" -gt 0 ] ||
   { echo "$scratch holds no cp_seam_request row to carry; nothing published" >&2; exit 1; }
+# This module appends ref after the pre-ref columns, which is an automatic migration only from that exact layout.
+# The repository has carried module sources with ref declared mid-row, so the live layout is checked here rather
+# than assumed: the describe comparison above makes the scratch layout the live one, and the scratch table has rows.
+pre_ref='request_id kind payload state attempts last_error created_at updated_at'
+columns=$(seam_columns "$scratch")
+[ "$columns" = "$pre_ref" ] || {
+  echo "the live cp_seam_request columns are '$columns', not the pre-ref '$pre_ref'; nothing published" >&2
+  exit 1
+}
 
 spacetime publish "$scratch" --server "$server" ${publish_args[@]+"${publish_args[@]}"}
 if [ "$(seam_rows "$scratch")" != "$before" ]; then

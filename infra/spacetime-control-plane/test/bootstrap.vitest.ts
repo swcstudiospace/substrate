@@ -3,7 +3,7 @@
  * pre-FR-28 module lands with an empty operator table. Only the identity named in the publish-time
  * BOOTSTRAP_OWNER value becomes the owner; after that the reducer is inert and the allowlist governs.
  */
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { BinaryReader, ConnectionId, ProductType } from 'spacetimedb';
 import { createModuleTestHarness, TestAuth } from 'spacetimedb/server/test-utils';
@@ -27,12 +27,19 @@ const noArgs = ProductType.makeDeserializer(bootstrapDef.params, spacetimedb.mod
   new BinaryReader(new Uint8Array()),
 );
 
-// The test host has no environment and spacetimedb/server/test-utils (2.19.0) exposes no hook to install one, so the
-// real bootstrap_owner reducer runs on the harness context with only `ctx.env` replaced by what the publisher
-// installed. An unset optional value reads as undefined, as the SDK's named access returns it.
-const bootstrapAs = (auth: TestAuth, named?: string) =>
-  asCaller(auth, (ctx) =>
-    bootstrapOwner(Object.create(ctx, { env: { value: { BOOTSTRAP_OWNER: named } } }) as Ctx, noArgs));
+// The test host stubs every host syscall, env_get included, and exposes no hook to install an environment. Only
+// env_get is replaced, by the value store a publish installs: bootstrap_owner then reads BOOTSTRAP_OWNER through the
+// SDK's own ctx.env, as on a published database. An unset value reads as null, as the host returns it.
+const installed = vi.hoisted(() => new Map<string, string>());
+vi.mock('spacetime:sys@2.2', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  env_get: (key: string) => installed.get(key) ?? null,
+}));
+const bootstrapAs = (auth: TestAuth, named?: string) => {
+  installed.clear();
+  if (named !== undefined) installed.set('BOOTSTRAP_OWNER', named);
+  return asCaller(auth, (ctx) => bootstrapOwner(ctx, noArgs));
+};
 
 test('BOOTSTRAP_OWNER is declared as an optional string, and while it is unset bootstrap_owner admits nobody', () => {
   assert.deepEqual(spacetimedb.moduleDef.environment, [{ name: 'BOOTSTRAP_OWNER', ty: { tag: 'String' }, optional: true }]);
@@ -57,18 +64,20 @@ test('with an empty operator table only the publish-named identity can bootstrap
   assert.throws(() => bootstrapAs(first, named), /operators already exist/);
 });
 
-test('the upgrade keeps the live pre-FR-28 cp_seam_request columns in place and appends ref with an empty default', () => {
+// This pins only this module's side of the migration. Whether the live table really has the pre-ref layout is not
+// recorded here (earlier sources declared ref mid-row); scripts/publish-upgrade.sh checks it before publishing.
+test('cp_seam_request keeps the pre-ref columns in place and appends ref with an empty default', () => {
   const { tables, typespace } = spacetimedb.moduleDef;
   const seam = tables.find((table) => table.sourceName === 'cpSeamRequest');
   assert.ok(seam);
   const row = typespace.types[seam.productTypeRef];
   assert.equal(row?.tag, 'Product');
-  const live = ['request_id', 'kind', 'payload', 'state', 'attempts', 'last_error', 'created_at', 'updated_at'];
-  assert.deepEqual(row.value.elements.map((column) => column.name), [...live, 'ref']);
-  // BSATN for '': a zero u32 length, so rows migrated from the live table read ref as ''.
+  const preRef = ['request_id', 'kind', 'payload', 'state', 'attempts', 'last_error', 'created_at', 'updated_at'];
+  assert.deepEqual(row.value.elements.map((column) => column.name), [...preRef, 'ref']);
+  // BSATN for '': a zero u32 length, so rows migrated from a pre-ref table read ref as ''.
   assert.deepEqual(
     seam.defaultValues.map(({ colId, value }) => ({ colId, value: [...value] })),
-    [{ colId: live.length, value: [0, 0, 0, 0] }],
+    [{ colId: preRef.length, value: [0, 0, 0, 0] }],
   );
   // No table is opened to clients that are not operators.
   assert.deepEqual(tables.filter((table) => table.tableAccess.tag !== 'Private').map((table) => table.sourceName), []);

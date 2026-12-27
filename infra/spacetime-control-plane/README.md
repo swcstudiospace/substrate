@@ -53,6 +53,9 @@ SpacetimeDB documents as an automatic migration), not the host's migration. So t
   `cp_seam_request` row. The script refuses a scratch database whose `spacetime describe --json` differs from the
   live one's. Only unordered collections (tables, reducers, indexes and the like) are compared as sets; column and
   variant order is compared as is, because it is the row encoding.
+- The live `cp_seam_request` must have the pre-ref columns (`request_id` through `updated_at`, no `ref`). Earlier
+  sources here declared `ref` mid-row, and the repository does not record which one runs live, so the script reads
+  the column order and refuses any other layout before publishing anything.
 - Install the publisher's identity (hex, as `spacetime login show` prints it) as `BOOTSTRAP_OWNER` through the
   publish args, and run the script logged in as that identity.
 - `scripts/publish-upgrade.sh substrate-control-plane <scratch> -- <publish args>` publishes 0.3.0 over the scratch
