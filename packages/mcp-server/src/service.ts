@@ -7291,6 +7291,32 @@ export class Substrate {
 		try {
 			const result = await writeLaneLesson({ lane: surface, outcome: "done", summary, graphId, nodeId }, this.lessonDeps(this.index, mode));
 			if (result.outcome === "refused") process.stderr.write(`[substrate] lesson for lane ${surface}: refused (${result.reason})\n`);
+			// W5-F2: in shadow mode the lesson record existed only as this call's return value and was
+			// dropped here — nothing a reader could read back. Trail the decision on the event ledger
+			// like a memory write's verdict (auditMemoryWrite): the outcome and the MF24 admission
+			// record, never the lesson body. A written (enforce) lesson trails the same way, with its
+			// entry id, since the lesson path bypasses writeMemoryWithLeg's own audit trail.
+			if (result.outcome === "shadow" || result.outcome === "written") {
+				const line = redact(
+					result.outcome === "shadow"
+						? `lesson shadow: would write ${result.would_write.subject} for lane ${surface}`
+						: `lesson written: ${result.entry_id} for lane ${surface}`,
+				);
+				if ((SURFACES as readonly string[]).includes(surface)) {
+					await this.emit({
+						surface: surface as Surface,
+						kind: "note",
+						summary: line,
+						graph_id: graphId,
+						payload: {
+							lesson: result.outcome,
+							...(result.outcome === "shadow"
+								? { subject: result.would_write.subject, supersedes: result.would_write.supersedes, admission: result.admission }
+								: { entry_id: result.entry_id, supersedes: result.supersedes, admission: result.admission }),
+						},
+					}).catch(() => undefined);
+				}
+			}
 		} catch {
 			process.stderr.write(`[substrate] lesson for lane ${surface}: failed\n`);
 		}
