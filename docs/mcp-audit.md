@@ -28,6 +28,25 @@ Both chains use the **same digest construction** — sha256 over canonical JSON 
 shared fixtures. That gives one verifier's reasoning to the other without a runtime
 dependency either way, which would be a cycle: `mcp-server` depends on `audit`.
 
+## Custody: rotation, anchoring, retention (FR-24a)
+
+Rotation is the log's own: with `SUBSTRATE_AUDIT_ROLLOVER_BYTES` set (production: 32 MiB, a segment
+every few days at current growth), the active file rolls into closed segments named
+`<path>.<firstSeq>-<lastSeq>.jsonl`, each segment's first record chaining `prev` to the closed
+segment's tip — one chain, several files.
+
+Custody is `scripts/audit-custody.ts`, run daily by `substrate-audit-custody.timer`:
+
+- `anchor` writes the chain head (the checkpoint's seq + hash) and every closed segment's tip into
+  Databend (`substrate_audit.audit_anchors`), a store the audit writer cannot rewrite.
+- `verify` runs the chain verdict over everything on disk and checks the head and every segment
+  tip against their anchors; any disagreement exits 1.
+- `prune` enforces retention — the newest `SUBSTRATE_AUDIT_RETENTION_SEGMENTS` (default 8) closed
+  segments stay; an older segment is deleted only after its tip anchor is present and reads back,
+  because the next segment's first record chains to that tip hash: the anchor is the link the
+  retained chain hangs from. Pruning is invoked manually, never by the timer, until anchors have
+  a full retention cycle of history.
+
 ## The sink
 
 One JSON object per line, opened `O_APPEND`, **single writer**. `substrate-mcp` is

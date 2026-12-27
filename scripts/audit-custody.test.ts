@@ -1,0 +1,100 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { anchorChain, listSegments, prunableSegments, pruneSegments, readTip, type AnchorStore } from "./audit-custody.ts";
+
+let root: string;
+let auditPath: string;
+
+function record(seq: number): string {
+	return `${JSON.stringify({ seq, hash: `hash-${seq}`, prev: seq === 1 ? "genesis" : `hash-${seq - 1}` })}\n`;
+}
+
+function segment(first: number, last: number): void {
+	let body = "";
+	for (let seq = first; seq <= last; seq += 1) body += record(seq);
+	writeFileSync(join(root, `mcp-audit.jsonl.${first}-${last}.jsonl`), body);
+}
+
+function fakeStore(): AnchorStore & { anchors: Map<number, string> } {
+	const anchors = new Map<number, string>();
+	return {
+		anchors,
+		async ensureSchema() {},
+		async anchorFor(seq: number) {
+			return anchors.get(seq) ?? null;
+		},
+		async latestAnchorAtOrBefore(seq: number) {
+			let best: number | null = null;
+			for (const key of anchors.keys()) if (key <= seq && (best === null || key > best)) best = key;
+			return best === null ? null : { seq: best, hash: anchors.get(best)! };
+		},
+		async putAnchor(tip, _segment) {
+			anchors.set(tip.seq, tip.hash);
+		},
+	};
+}
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "audit-custody-"));
+	auditPath = join(root, "mcp-audit.jsonl");
+	writeFileSync(auditPath, record(31) + record(32));
+	writeFileSync(`${auditPath}.checkpoint`, `${JSON.stringify({ seq: 32, hash: "hash-32", ts: "2026-12-27T00:00:00.000Z" })}\n`);
+});
+
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+describe("listSegments + readTip", () => {
+	test("lists closed segments in sequence order and reads their tips", () => {
+		segment(11, 20);
+		segment(1, 10);
+		segment(21, 30);
+		const segments = listSegments(auditPath);
+		expect(segments.map((s) => s.firstSeq)).toEqual([1, 11, 21]);
+		expect(readTip(segments[0]!.path)).toEqual({ seq: 10, hash: "hash-10" });
+		expect(readTip(auditPath)).toEqual({ seq: 32, hash: "hash-32" });
+	});
+});
+
+describe("anchorChain", () => {
+	test("anchors the head and every segment tip, once each", async () => {
+		segment(1, 10);
+		segment(11, 20);
+		const store = fakeStore();
+		const written = await anchorChain(auditPath, store, () => {});
+		expect(written).toBe(3);
+		expect(store.anchors.get(32)).toBe("hash-32");
+		expect(store.anchors.get(10)).toBe("hash-10");
+		expect(await anchorChain(auditPath, store, () => {})).toBe(0);
+	});
+});
+
+describe("pruneSegments", () => {
+	test("keeps the newest N and prunes the rest behind their anchors", async () => {
+		segment(1, 10);
+		segment(11, 20);
+		segment(21, 30);
+		const store = fakeStore();
+		const pruned = await pruneSegments(auditPath, store, 2, false, () => {});
+		expect(pruned).toBe(1);
+		expect(existsSync(join(root, "mcp-audit.jsonl.1-10.jsonl"))).toBe(false);
+		expect(store.anchors.get(10)).toBe("hash-10");
+		expect(listSegments(auditPath).map((s) => s.firstSeq)).toEqual([11, 21]);
+	});
+
+	test("a dry run reports and deletes nothing", async () => {
+		segment(1, 10);
+		segment(11, 20);
+		const store = fakeStore();
+		const lines: string[] = [];
+		await pruneSegments(auditPath, store, 1, true, (line) => lines.push(line));
+		expect(existsSync(join(root, "mcp-audit.jsonl.1-10.jsonl"))).toBe(true);
+		expect(lines.some((line) => line.includes("would be pruned"))).toBe(true);
+	});
+
+	test("prunableSegments is empty at or under the bound", () => {
+		segment(1, 10);
+		expect(prunableSegments(listSegments(auditPath), 8)).toEqual([]);
+	});
+});
