@@ -18,6 +18,8 @@ import {
 	anchorPlaneOptions,
 	parseAnchorArgs,
 	runAnchorJob,
+	startAnchorPlane,
+	type AnchorPlaneOptions,
 	type AnchorDeps,
 	type AnchorEnv,
 	type ChainMember,
@@ -1336,5 +1338,27 @@ describe("FR-17: anchor plane options carry the configured stream", () => {
 		const options = anchorPlaneOptions(settings({}));
 		expect(options.stream).toBeUndefined();
 		expect(options.streamMaxBytes).toBeUndefined();
+	});
+
+	test("the entry's plane start receives the operator-named stream", async () => {
+		const calls: AnchorPlaneOptions[] = [];
+		const plane = await startAnchorPlane(settings({ natsStream: "CONTINUUM_MACHINES" }), false, async (options) => {
+			calls.push(options);
+			return "plane";
+		});
+		expect(plane).toBe("plane");
+		expect(calls.map((options) => options.stream)).toEqual(["CONTINUUM_MACHINES"]);
+	});
+
+	test("a dry run never starts the plane, and a rejected start falls back to no plane", async () => {
+		let starts = 0;
+		const start = async (): Promise<string> => {
+			starts += 1;
+			throw new Error("connect refused");
+		};
+		expect(await startAnchorPlane(settings({}), true, start)).toBeNull();
+		expect(starts).toBe(0);
+		expect(await startAnchorPlane(settings({}), false, start)).toBeNull();
+		expect(starts).toBe(1);
 	});
 });

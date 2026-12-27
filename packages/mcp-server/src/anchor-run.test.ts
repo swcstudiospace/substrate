@@ -128,10 +128,8 @@ describe("anchor-run entry process boundary", () => {
 		}
 	}, 30_000);
 
-	test("a rejected NATS start falls back to anchoring without fabric events, and a rejected close never masks the job code", () => {
+	test("a rejected close never masks the job code", () => {
 		const source = readFileSync(ANCHOR_RUN, "utf8");
-		expect(source).toContain("await startNatsPlane(planeOptions).catch(() => null)");
-		expect(source).toContain("anchorPlaneOptions(config.fabricDataplane)");
 		expect(source).not.toContain("await plane?.close();");
 		expect(source.match(/await plane\?\.close\(\)\.catch\(\(\) => undefined\);/g)).toHaveLength(2);
 	});

@@ -103,10 +103,14 @@ export type AnchorFabricPayload = {
 /** Publishes one envelope. The entry point backs it with the NATS plane; absent (SUBSTRATE_NATS off) the job publishes nothing. */
 export type AnchorPublish = (subject: string, payload: AnchorFabricPayload, dedupeKey: string) => Promise<{ ok: boolean }>;
 
-/**
- * The dedupe key is the hour root. A failure carries a `failed:` prefix because consumers apply a key once, for good: with the bare
- * root on both, an hour that failed and anchored on the next tick would have its `sent` dropped as a repeat of its `failed`.
- */
+/** The options `anchor-run.ts` hands `startNatsPlane`. */
+export interface AnchorPlaneOptions {
+	mode: FabricDataplaneSettings["nats"];
+	servers: string | null;
+	stream?: string | undefined;
+	streamMaxBytes?: number | undefined;
+}
+
 /**
  * FR-17: the options `anchor-run.ts` hands `startNatsPlane`, built from the fabric dataplane settings.
  *
@@ -115,12 +119,7 @@ export type AnchorPublish = (subject: string, payload: AnchorFabricPayload, dedu
  * template stream, the connect failed, and every hourly run anchored without its fabric events
  * ("NATS unreachable: anchoring without fabric events").
  */
-export function anchorPlaneOptions(settings: FabricDataplaneSettings): {
-	mode: FabricDataplaneSettings["nats"];
-	servers: string | null;
-	stream?: string | undefined;
-	streamMaxBytes?: number | undefined;
-} {
+export function anchorPlaneOptions(settings: FabricDataplaneSettings): AnchorPlaneOptions {
 	return {
 		mode: settings.nats,
 		servers: settings.natsUrl,
@@ -129,6 +128,23 @@ export function anchorPlaneOptions(settings: FabricDataplaneSettings): {
 	};
 }
 
+/**
+ * Starts the job's plane through `start` (`startNatsPlane` in `anchor-run.ts`) with `anchorPlaneOptions(settings)`. A dry run
+ * starts nothing, and a rejected start resolves null: an unreachable broker never stops an anchor.
+ */
+export async function startAnchorPlane<P>(
+	settings: FabricDataplaneSettings,
+	dryRun: boolean,
+	start: (options: AnchorPlaneOptions) => Promise<P | null>,
+): Promise<P | null> {
+	if (dryRun) return null;
+	return start(anchorPlaneOptions(settings)).catch(() => null);
+}
+
+/**
+ * The dedupe key is the hour root. A failure carries a `failed:` prefix because consumers apply a key once, for good: with the bare
+ * root on both, an hour that failed and anchored on the next tick would have its `sent` dropped as a repeat of its `failed`.
+ */
 export function anchorDedupeKey(outcome: "sent" | "failed", payload: AnchorFabricPayload): string {
 	const key = payload.root ?? payload.hour;
 	return outcome === "sent" ? key : `failed:${key}`;
