@@ -226,9 +226,10 @@ plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 | `up` | the last observation succeeded |
 
 The first five planes read the same result as `planes`. `tei`, `anda` and
-`databend` are probed by `/healthz` itself, only when configured (one probe per
-2 s, shared with the fabric): `up` or `down` follows that probe, an open breaker
-is `down`, and `anda` with its mode off is not probed and reads `unknown`. A
+`databend` are probed by `/healthz` itself, only when configured, and `/healthz`
+reuses each verdict for 30 s (the fabric keeps its own 2 s window): `up` or
+`down` follows that probe, an open breaker is `down`, and `anda` with its mode
+off is not probed and reads `unknown`. A
 breaker failure count below the threshold does not make a plane `down`. The rest
 report what earlier traffic left behind, so a plane nothing has called yet reads
 `unknown`. The server never opens the Iceberg
