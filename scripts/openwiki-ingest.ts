@@ -10,9 +10,11 @@
  *
  *   bun scripts/openwiki-ingest.ts [--dry-run] [--force]
  */
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, fchmodSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { userInfo } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { dirname, join, resolve } from "node:path";
+import { cc, FFIType } from "bun:ffi";
 import { redact } from "../packages/mcp-server/src/redact.ts"; // a backstop only: stagedPath() is what keeps secret files out
 
 const MAX_FILE_BYTES = 1_048_576;
@@ -367,6 +369,65 @@ function writeState(path: string, state: State): void {
 }
 
 /**
+ * The state directory's lock file. It stays in place: the lock is `flock(2)` on it, held by a run that
+ * may publish from the leftover removal to its outcome. The kernel drops it when the holder exits or
+ * is killed, so a crashed run's lock needs no breaking and a recycled pid holds nothing.
+ */
+const LOCK_NAME = "ingest.lock";
+
+let tryLock: ((fd: number) => number) | undefined;
+
+/** `flock(fd, LOCK_EX | LOCK_NB)` with its errno taken in the same native call: openwiki-lock.c. Linux (glibc or musl) or macOS. */
+function lockFn(): (fd: number) => number {
+	if (!tryLock) {
+		const { symbols } = cc({ source: join(import.meta.dir, "openwiki-lock.c"), symbols: { try_lock: { args: [FFIType.i32], returns: FFIType.i32 } } });
+		tryLock = (fd) => symbols.try_lock(fd);
+	}
+	return tryLock;
+}
+
+/**
+ * Exclusive ownership of the state directory: `flock(2)` on `ingest.lock`. The holder writes its pid
+ * into the file only to name itself to a run that finds the lock busy; the pid decides nothing.
+ * Release empties the file while still holding the lock, then closes the descriptor, which drops it.
+ * The file is never removed: unlinking it would let a run locking the old file and a run locking a
+ * new one both hold the state directory.
+ */
+export function lockStateDir(stateDir: string): { release: () => void } | { holder: string } {
+	const path = join(stateDir, LOCK_NAME);
+	const lock = lockFn();
+	const fd = openSync(path, "a+", 0o600);
+	const err = lock(fd);
+	if (err !== 0) {
+		closeSync(fd);
+		if (err !== -1) throw new Error(`could not lock ${path} (errno ${err})`);
+		let pid = Number.NaN;
+		try {
+			pid = Number.parseInt(readFileSync(path, "utf8"), 10);
+		} catch {
+			// Unreadable: the holder is named generically.
+		}
+		return { holder: Number.isSafeInteger(pid) && pid > 0 ? `pid ${pid}` : "another run" };
+	}
+	try {
+		ftruncateSync(fd, 0);
+		writeSync(fd, `${process.pid}\n`);
+	} catch (error) {
+		closeSync(fd);
+		throw error;
+	}
+	return {
+		release: () => {
+			try {
+				ftruncateSync(fd, 0); // while still held, so a busy run never names a holder that already left
+			} finally {
+				closeSync(fd);
+			}
+		},
+	};
+}
+
+/**
  * Fold what OpenWiki says about the pending generation into the state. Only Completed advances the
  * watermark and only Failed blocks a retry; a vanished or unknown registration is generated again.
  */
@@ -387,61 +448,127 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 		return "off";
 	}
 	const config = loadConfig(env, options.dryRun === true);
+	// FR-33: every run is recorded in the state directory's publication log (who, what, when, from
+	// which tree), and the worktree is held to its retention rule: the state directory holds exactly
+	// the mirror, the staging tree, the watermark, the run lock and this log. A crashed run's staging
+	// leftover (`source.next`) is removed by a run that may publish, once it holds the lock (a dry run
+	// changes nothing and names it instead); any other stray is named in the log line, never silently kept.
+	const publicationsPath = join(config.stateDir, "publications.jsonl");
+	const actor = (() => {
+		try {
+			return userInfo().username || "unknown";
+		} catch {
+			return "unknown";
+		}
+	})();
+	const invocation = env.INVOCATION_ID ? "service" : "manual";
+	const knownResidents = new Set(["mirror.git", "source", "state.json", "publications.jsonl", LOCK_NAME]);
+	let strays = existsSync(config.stateDir) ? readdirSync(config.stateDir).filter((name) => !knownResidents.has(name)) : [];
+	const recordPublication = (phase: "staged" | "outcome", extra: Record<string, unknown>): void => {
+		const fd = openSync(publicationsPath, "a", 0o600);
+		try {
+			fchmodSync(fd, 0o600); // the open mode applies only on creation; an existing log is narrowed on every append
+			appendFileSync(
+				fd,
+				`${JSON.stringify({ at: new Date().toISOString(), actor, invocation, phase, sha: head, tree: config.stateDir, serverPath: config.serverPath, ...(strays.length > 0 ? { strays } : {}), ...extra })}\n`,
+			);
+		} finally {
+			closeSync(fd);
+		}
+	};
 	// A dry run fetches into the same mirror, so it too needs a writable state directory.
 	const { mirror, head } = syncMirror(config);
 	if (options.dryRun) {
 		for (const file of stageable(mirror, head)) log(file.path);
 		log(`dry run: ${head} would be staged from the files above`);
+		try {
+			recordPublication("outcome", { outcome: "dry-run" });
+		} catch {
+			// A dry run publishes nothing; an unwritable log is reported, not fatal.
+			log("warning: the publication log could not be written");
+		}
 		return "dry-run";
 	}
-
-	const statePath = join(config.stateDir, "state.json");
-	let state = readState(statePath);
-	// Decided without asking OpenWiki, so a wiki rebuilt by hand is still recorded only by --force.
-	const failedEarlier = (): boolean => {
-		if (force || state.failedSha !== head) return false; // by design a failed head waits for --force (docs/openwiki.md)
-		log(`generation of ${head} failed earlier; fix OpenWiki, then run with --force`);
-		return true;
-	};
-	if (!state.pendingSha && failedEarlier()) return "failed";
-
-	const wiki = await connect(config, deps.fetch ?? fetch);
-	let repo = await wiki.find();
-	// `polls` status reads, the first immediate, so the sleeps stay within SUBSTRATE_OPENWIKI_WAIT_S.
-	// After generate() that first read cannot be the previous run's Completed: regenerate commits Pending before it answers.
-	const waitForGeneration = async (): Promise<WikiRepo | undefined> => {
-		let current = await wiki.find();
-		for (let reads = 1; busy(current) && reads < config.polls; reads += 1) {
-			await sleep(POLL_MS);
-			current = await wiki.find();
+	// Every later return or throw is an outcome of a real run: record it (best-effort) on the way out.
+	// The staged line below is the fail-closed one: a publication that cannot be recorded does not happen.
+	const finish = (outcome: Outcome): Outcome => {
+		try {
+			recordPublication("outcome", { outcome });
+		} catch {
+			log("warning: the publication log could not be written");
 		}
-		return current;
+		return outcome;
 	};
 
-	if (state.pendingSha) {
-		if (busy(repo)) repo = await waitForGeneration();
-		state = settle(state, repo);
-		writeState(statePath, state);
-		if (state.pendingSha) return "pending";
-		// If main moved while that generation ran, fall through and generate the new head.
-		if (!force && state.sha === head && repo?.status === "Completed") return "ingested"; // the finished generation was this head
-		if (failedEarlier()) return "failed";
-	} else if (busy(repo)) {
-		log("OpenWiki is already generating this repository; the next run tries again");
-		return "busy";
-	}
-	// The watermark alone is not enough: OpenWiki may have lost the wiki since (deleted, reset, failed rebuild).
-	if (!force && state.sha === head && repo?.status === "Completed") return "up-to-date";
+	let lock: { release: () => void } | undefined;
+	try {
+		// Exclusive ownership first: the leftover removal and stage() rewrite source.next and source/,
+		// which a concurrent run (a manual one beside the service) may be staging at this moment.
+		const taken = lockStateDir(config.stateDir);
+		if ("holder" in taken) {
+			log(`another ingest run (${taken.holder}) holds ${join(config.stateDir, LOCK_NAME)}; the next run tries again`);
+			return finish("busy");
+		}
+		lock = taken;
+		rmSync(join(config.stateDir, "source.next"), { recursive: true, force: true });
+		strays = strays.filter((name) => name !== "source.next");
+		const statePath = join(config.stateDir, "state.json");
+		let state = readState(statePath);
+		// Decided without asking OpenWiki, so a wiki rebuilt by hand is still recorded only by --force.
+		const failedEarlier = (): boolean => {
+			if (force || state.failedSha !== head) return false; // by design a failed head waits for --force (docs/openwiki.md)
+			log(`generation of ${head} failed earlier; fix OpenWiki, then run with --force`);
+			return true;
+		};
+		if (!state.pendingSha && failedEarlier()) return finish("failed");
 
-	const staged = stage(config, mirror, head);
-	log(`staged ${staged} files of ${head}`);
-	await wiki.generate(repo);
-	state = { sha: state.sha, pendingSha: head };
-	writeState(statePath, state);
-	state = settle(state, await waitForGeneration());
-	writeState(statePath, state);
-	if (state.pendingSha) return "pending";
-	return state.sha === head ? "ingested" : "failed";
+		const wiki = await connect(config, deps.fetch ?? fetch);
+		let repo = await wiki.find();
+		// `polls` status reads, the first immediate, so the sleeps stay within SUBSTRATE_OPENWIKI_WAIT_S.
+		// After generate() that first read cannot be the previous run's Completed: regenerate commits Pending before it answers.
+		const waitForGeneration = async (): Promise<WikiRepo | undefined> => {
+			let current = await wiki.find();
+			for (let reads = 1; busy(current) && reads < config.polls; reads += 1) {
+				await sleep(POLL_MS);
+				current = await wiki.find();
+			}
+			return current;
+		};
+
+		if (state.pendingSha) {
+			if (busy(repo)) repo = await waitForGeneration();
+			state = settle(state, repo);
+			writeState(statePath, state);
+			if (state.pendingSha) return finish("pending");
+			// If main moved while that generation ran, fall through and generate the new head.
+			if (!force && state.sha === head && repo?.status === "Completed") return finish("ingested"); // the finished generation was this head
+			if (failedEarlier()) return finish("failed");
+		} else if (busy(repo)) {
+			log("OpenWiki is already generating this repository; the next run tries again");
+			return finish("busy");
+		}
+		// The watermark alone is not enough: OpenWiki may have lost the wiki since (deleted, reset, failed rebuild).
+		if (!force && state.sha === head && repo?.status === "Completed") return finish("up-to-date");
+
+		const staged = stage(config, mirror, head);
+		log(`staged ${staged} files of ${head}`);
+		// Fail-closed (FR-33): the publication is recorded before OpenWiki is asked to generate. If the
+		// record cannot be written the run fails here, the watermark untouched, and nothing is published
+		// unlogged.
+		recordPublication("staged", { stagedFiles: staged });
+		await wiki.generate(repo);
+		state = { sha: state.sha, pendingSha: head };
+		writeState(statePath, state);
+		state = settle(state, await waitForGeneration());
+		writeState(statePath, state);
+		if (state.pendingSha) return finish("pending");
+		return finish(state.sha === head ? "ingested" : "failed");
+	} catch (error) {
+		finish("failed"); // a run that throws (unreachable, refused, unwritable) still records its outcome
+		throw error;
+	} finally {
+		lock?.release();
+	}
 }
 
 if (import.meta.main) {
