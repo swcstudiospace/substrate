@@ -156,6 +156,17 @@ describe("docs search with tandem OFF", () => {
 	});
 });
 
+describe("docs search cache labels", () => {
+	test("a reply joined from a concurrent load is not cached; a later replay is", async () => {
+		const w = docsWorld({});
+		const [first, joined] = await Promise.all([w.substrate.searchDocs({ question: QUESTION }, "omp"), w.substrate.searchDocs({ question: QUESTION }, "omp")]);
+		expect(w.lightrag.queries).toHaveLength(1);
+		expect(first.cached).toBeUndefined();
+		expect(joined.cached).toBeUndefined();
+		expect((await w.substrate.searchDocs({ question: QUESTION }, "omp")).cached).toBe(true);
+	});
+});
+
 describe("docs search with tandem ON", () => {
 	test("Hindsight is asked too: hits are merged with their origin, the tandem note is carried, and the cache key moves", async () => {
 		await withHindsight("sub-omp", async () => {

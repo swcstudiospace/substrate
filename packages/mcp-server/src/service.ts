@@ -14171,9 +14171,8 @@ export class Substrate {
 		await this.hydrateDocsSeen();
 		const pins = pinsByName(this.docsVersions, names, this.config.docsBackend);
 		const degradedDatasets = isSyncLive(this.docsSkillsSync) && !this.docsSkillsRefreshFailed ? [] : ["agent-skills"];
-		let fresh = false;
+		let fromStore = false;
 		const load = (): Promise<SearchReply> => {
-			fresh = true;
 			noteLoaded();
 			return searchDocs(
 				{
@@ -14228,6 +14227,9 @@ export class Substrate {
 				generations: [DOCS_GENERATION_KEY],
 				load,
 				store: searchReplyStorable,
+				onStoredHit: () => {
+					fromStore = true;
+				},
 			});
 		// An empty question and an unconfigured selected backend are answered (degraded)
 		// without touching the cache: there is nothing to key on. A half-open probe also skips it: the probe must
@@ -14236,8 +14238,8 @@ export class Substrate {
 		// Hindsight on the cooling path, so LightRAG is not asked.
 		const configured = this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
 		const answer = prepared !== undefined || typeof input.steering === "string" || question.trim().length === 0 || !configured || input.probe === true ? await load() : await cached();
-		// An unstorable reply this caller did not load was shared by a concurrent load, not read from the cache.
-		const served: SearchReply = !fresh && searchReplyStorable(answer) ? { ...answer, cached: true } : answer;
+		// A reply joined from a concurrent load is as fresh as one this request computed, so only a stored one says `cached`.
+		const served: SearchReply = fromStore ? { ...answer, cached: true } : answer;
 		// The re-rank reads the answer after the cache, per call, so the stored answer never carries it and a manifest change shows at once.
 		const reflected = await this.reflectAnswer(served);
 		const chunks = reflected.reply;
@@ -14277,7 +14279,8 @@ export class Substrate {
 	private recordRetrieval(surface: Surface, question: string, reply: SearchReply, shadow: ShadowNote | null): void {
 		if (!this.config.docsReflect.telemetry || question.trim().length === 0) return;
 		try {
-			this.retrievalRecorder.record(retrievalRowOf({ surface, question, backend: reply.backend, reply, shadow }));
+			// A search no backend answered stays attributed to the configured one, so its failure rate can be read.
+			this.retrievalRecorder.record(retrievalRowOf({ surface, question, backend: reply.backend === "none" ? this.config.docsBackend : reply.backend, reply, shadow }));
 		} catch (cause) {
 			process.stderr.write(`[substrate] docs telemetry: retrieval row not built — ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}\n`);
 		}
