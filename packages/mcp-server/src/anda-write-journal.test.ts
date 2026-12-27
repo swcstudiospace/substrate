@@ -110,7 +110,7 @@ describe("createAndaWriteJournal", () => {
 		let inserts = 0;
 		let at = Number.NaN;
 		const journal = createAndaWriteJournal({
-			sink: { insertAndaWriteJournal: async () => void (inserts += 1) },
+			sink: { insertAndaWriteJournal: async () => { inserts += 1; } },
 			now: () => at,
 			maxInFlight: 1,
 			onError: (cause) => void errors.push(cause),
