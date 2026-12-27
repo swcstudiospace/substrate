@@ -1,0 +1,41 @@
+# ADR 0031: The F6/F7 tables are retired; F5's ordered event log stays, wired to the steering audit
+
+- **Status:** Accepted (executed by migration step 72 in the same change)
+- **Date:** 2026-12-27
+- **Deciders:** Substrate Data Forensic programme, Wave 7 item FR-06 (SUBSTRATE-127), on the per-table census below
+
+## Context
+
+Migration step 52 (`eventlog_causal_retrieval`) created three append-only tables as one family: `ordered_event_log`
+(F5), `causal_recall_items` (F6) and `retrieval_evals` (F7). The W2 forensic census (FR-06) found the family
+DDL-only: no insert paths, no rows — a dead surface that looks alive. FR-06 requires every table to either receive
+live inserts from a named writer or be retired by ADR.
+
+The Wave 7 re-census (2026-12-27, code at f94f7cc4 + the W7 merges, production TimescaleDB) found the family has
+split since W2:
+
+| Table | Insert path | Readers | Live rows | Verdict |
+|---|---|---|---|---|
+| `ordered_event_log` (F5) | Yes — the planning steering store writes it in the same transaction as `planning_steering_audit` (`planning/steering-store.ts`, the steering audit path) | The steering audit trail | 2 (real steering events, 2026-12-25) | **Wired. Stays.** |
+| `causal_recall_items` (F6) | None anywhere in the tree | None | 0 | **Retired.** |
+| `retrieval_evals` (F7) | None anywhere in the tree | None | 0 | **Retired.** |
+
+No design consumer for F6 or F7 exists in code: nothing writes them, nothing reads them, and the functions they were
+named for are served by other machinery — causal recall by the Hindsight banks and the memory planes, retrieval
+evaluation by the recall canary and its ledger events. Keeping their DDL would keep the dead surface looking alive,
+which is the defect FR-06 names.
+
+## Decision
+
+1. **F5 stays.** `ordered_event_log` is a live, wired table whose writer is the steering audit path; it is not part
+   of this retirement. Its archive classification (a hint log outside the archive's closed table list) is unchanged.
+2. **F6 and F7 are retired.** Migration step 72 drops `causal_recall_items` and `retrieval_evals`. Both held zero
+   rows at the census, so the drop destroys no data. Step 72's `down` recreates both tables exactly as step 52
+   defined them, so a rollback restores the (empty) surface without loss.
+3. **No replacement is built.** If causal-recall items or retrieval evaluations ever gain a real consumer, they
+   return as a new migration with a named writer in the same change — never as DDL ahead of a writer again.
+
+## Consequences
+
+- The index schema loses two empty tables; the migrate-contract classification map drops their entries with them.
+- A future reader of step 52 should read it with this ADR: its family of three is a family of one since step 72.

@@ -1729,6 +1729,38 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				primary key (from_bank, to_bank, kind)
 			)`,
 	},
+	// FR-06 / ADR 0031: step 52's F6 causal recall items and F7 retrieval evaluations never gained a writer or a
+	// reader (zero insert paths in the tree, zero rows in production at the 2026-12-27 census) and are retired so
+	// the DDL stops looking alive. F5's ordered_event_log is NOT retired: the planning steering store writes it
+	// in the same transaction as planning_steering_audit. The down recreates both tables exactly as step 52
+	// defined them; both were empty, so neither direction loses data.
+	{
+		version: 72,
+		name: "retire_f6_f7_tables",
+		phase: "contract",
+		down: `
+			create table if not exists causal_recall_items (
+				item_id     text primary key,
+				source      text not null,
+				chain_link  text not null,
+				bank        text not null,
+				graph_id    text not null,
+				created_at  timestamptz not null
+			);
+			create table if not exists retrieval_evals (
+				query_id     text primary key,
+				mode         text not null check (mode in ('naive', 'hybrid')),
+				recall_at_5  double precision not null,
+				cited        boolean not null,
+				latency_ms   integer not null,
+				evaluated_at timestamptz not null
+			);
+			create index if not exists causal_recall_items_graph_created_idx on causal_recall_items (graph_id, created_at);
+			create index if not exists retrieval_evals_mode_eval_idx on retrieval_evals (mode, evaluated_at desc)`,
+		sql: `
+			drop table if exists causal_recall_items;
+			drop table if exists retrieval_evals`,
+	},
  ];
 
 /** `memory_banks.readers` travels as a JSON array both ways (`array_to_json` out, `jsonb_array_elements_text` in). */

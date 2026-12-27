@@ -56,7 +56,9 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 	idempotence: {
 		48: "a non-transactional step whose do block only checks memory_forgotten_at_idx and raises when it is INVALID; the classifier does not read do blocks, and the build is create … if not exists, so a re-run is safe",
 	},
-	destructive: {},
+	destructive: {
+		72: "FR-06 / ADR 0031 retires step 52's F6 causal_recall_items and F7 retrieval_evals: a contract step whose up drops both (zero writers, zero readers, zero rows at the 2026-12-27 census) and whose down recreates them exactly as step 52 defined them, so the drop is reversible and loses no data",
+	},
 	tables: {
 		schema_migrations: "the migration ledger that IndexStore.migrate() creates itself; it is not archive data",
 		recall_issued: "step 67 holds the recall ids the fan-out answered, to the writer each was answered to; the feedback write checks it. A recall is re-issued by the next query, not restored from an archive, and adding a table changes the schema hash every earlier archive was verified against",
