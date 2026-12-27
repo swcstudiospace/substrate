@@ -18,7 +18,21 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { ConfigError, configWarnings, isOperator, loadConfig, surfaceForToken, swarmTokenWarnings, tokenConfig, tokenEnvName } from "./config.ts";
+import {
+	ANONYMOUS_OPERATOR_TOKEN_WARNING,
+	ConfigError,
+	configWarnings,
+	isOperator,
+	isOperatorFor,
+	loadConfig,
+	readOperatorScopes,
+	STRANDED_OPERATOR_TOKEN_WARNING,
+	surfaceForToken,
+	swarmTokenWarnings,
+	tokenConfig,
+	tokenEnvName,
+	WHITESPACE_OPERATOR_ENTRY_WARNING,
+} from "./config.ts";
 import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp.ts";
 import { createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
@@ -50,6 +64,38 @@ const TOKENS = {
 	SUBSTRATE_OPERATOR_TOKENS: OPERATOR_TOKEN,
 };
 
+describe("operator scopes (FR-19)", () => {
+	test("readOperatorScopes parses surface=ops entries and drops malformed ones", () => {
+		const scopes = readOperatorScopes("corpus=corpus_ingest,corpus_status; muse = repo_scope_status ;bad;=x;empty=");
+		expect([...(scopes.get("corpus") ?? [])].sort()).toEqual(["corpus_ingest", "corpus_status"]);
+		expect([...(scopes.get("muse") ?? [])]).toEqual(["repo_scope_status"]);
+		expect(scopes.has("bad")).toBe(false);
+		expect(scopes.has("empty")).toBe(false);
+	});
+
+	test("an unscoped operator holds authority for every operation", () => {
+		const config = loadConfig(TOKENS);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, "corpus_ingest")).toBe(true);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, "repo_scope_status")).toBe(true);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, undefined)).toBe(true);
+	});
+
+	test("a scoped operator holds authority only for its named operations", () => {
+		const config = loadConfig({ ...TOKENS, SUBSTRATE_OPERATOR_SCOPES: "cursor=corpus_ingest" });
+		expect(isOperator(config, `Bearer ${OPERATOR_TOKEN}`)).toBe(true);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, "corpus_ingest")).toBe(true);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, "repo_scope_status")).toBe(false);
+		expect(isOperatorFor(config, `Bearer ${OPERATOR_TOKEN}`, undefined)).toBe(false);
+		// A non-operator is refused under any scope statement.
+		expect(isOperatorFor(config, `Bearer ${HERMES_TOKEN}`, "corpus_ingest")).toBe(false);
+	});
+
+	test("a scope for a non-operator surface warns at boot", () => {
+		const config = loadConfig({ ...TOKENS, SUBSTRATE_OPERATOR_SCOPES: "hermes=corpus_ingest" });
+		expect(configWarnings(config).some((warning) => warning.includes("SUBSTRATE_OPERATOR_SCOPES scopes hermes"))).toBe(true);
+	});
+});
+
 describe("isOperator", () => {
 	test("a surface token is not an operator token", () => {
 		const config = loadConfig(TOKENS);
@@ -77,12 +123,39 @@ describe("isOperator", () => {
 		expect(isOperator(config, "Bearer tok-d")).toBe(false);
 	});
 
+	test("operator entries split on commas only: a whitespace-joined entry stays one entry and grants no force", () => {
+		const config = loadConfig({
+			...TOKENS,
+			SUBSTRATE_TOKEN_CURSOR: "tok-a",
+			SUBSTRATE_TOKEN_MUSE: "tok-b",
+			SUBSTRATE_OPERATOR_TOKENS: "tok-a tok-b",
+		});
+		expect([...config.operatorTokens]).toEqual(["tok-a tok-b"]);
+		for (const token of ["tok-a", "tok-b"]) expect(isOperator(config, `Bearer ${token}`)).toBe(false);
+		expect(configWarnings(config)).toContain(STRANDED_OPERATOR_TOKEN_WARNING);
+		// F-43: flagged at boot, so a delimiter "fix" that grants each part `force` is not made silently.
+		expect(configWarnings(config)).toContain(WHITESPACE_OPERATOR_ENTRY_WARNING);
+		expect(configWarnings(loadConfig({ SUBSTRATE_OPERATOR_TOKENS: "tok-a tok-b" }))).toContain(WHITESPACE_OPERATOR_ENTRY_WARNING);
+		expect(configWarnings(loadConfig({ ...TOKENS, SUBSTRATE_OPERATOR_TOKENS: OPERATOR_TOKEN }))).not.toContain(
+			WHITESPACE_OPERATOR_ENTRY_WARNING,
+		);
+	});
+
+	test("a repeated operator entry is one entry, not a conflict, and still grants force", () => {
+		const config = loadConfig({ ...TOKENS, SUBSTRATE_OPERATOR_TOKENS: `${OPERATOR_TOKEN}, ${OPERATOR_TOKEN},${OPERATOR_TOKEN}` });
+		expect([...config.operatorTokens]).toEqual([OPERATOR_TOKEN]);
+		expect(isOperator(config, `Bearer ${OPERATOR_TOKEN}`)).toBe(true);
+		expect(surfaceForToken(config, `Bearer ${OPERATOR_TOKEN}`)).toBe("cursor");
+		expect(configWarnings(config)).toEqual([]);
+	});
+
 	test("an operator token that names no surface is reported at boot, not left silent", () => {
 		// It could never authenticate — the HTTP surface requires a token that names
 		// a surface — so it would look configured and do nothing.
 		const stranded = loadConfig({ SUBSTRATE_TOKEN_HERMES: HERMES_TOKEN, SUBSTRATE_OPERATOR_TOKENS: NOWHERE_TOKEN });
-		expect(configWarnings(stranded)).toHaveLength(1);
-		expect(configWarnings(stranded)[0]).toContain("cannot authenticate");
+		expect(configWarnings(stranded)).toEqual([STRANDED_OPERATOR_TOKEN_WARNING]);
+		// Keyed on the constant, but its meaning is pinned too: this warning must say the token is dead.
+		expect(STRANDED_OPERATOR_TOKEN_WARNING).toContain("cannot authenticate");
 		expect(isOperator(stranded, `Bearer ${NOWHERE_TOKEN}`)).toBe(false);
 
 		expect(configWarnings(loadConfig(TOKENS))).toEqual([]);
@@ -97,9 +170,10 @@ describe("isOperator", () => {
 		const anonymous = loadConfig({ SUBSTRATE_OPERATOR_TOKENS: "tok-operator" });
 		const warnings = configWarnings(anonymous);
 
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain("accepted unauthenticated");
-		expect(warnings[0]).not.toContain("cannot authenticate");
+		expect(warnings).toEqual([ANONYMOUS_OPERATOR_TOKEN_WARNING]);
+		// Keyed on the constant, but its meaning is pinned too: it says nothing is gated, never that the token is dead.
+		expect(ANONYMOUS_OPERATOR_TOKEN_WARNING).toContain("unauthenticated");
+		expect(ANONYMOUS_OPERATOR_TOKEN_WARNING).not.toContain("cannot authenticate");
 		// And the claim it makes is the one the code actually implements.
 		expect(anonymous.allowAnonymous).toBe(true);
 		expect(isOperator(anonymous, "Bearer tok-operator")).toBe(true);
@@ -484,10 +558,17 @@ describe("a surface token variable holds a list", () => {
 		for (const token of tokens.keys()) expect(tokens.get(token)).toBe("cursor");
 	});
 
-	test("a repeat under one variable is silently one entry", () => {
-		const tokens = tokenConfig({ SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-c1" });
+	test("a repeat under one variable is silently one entry, not a conflict, and boot loads it", () => {
+		const tokens = tokenConfig({ SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-c1\ntok-c1" });
 		expect(tokens.size).toBe(1);
 		expect(tokens.get("tok-c1")).toBe("cursor");
+		const config = loadConfig({
+			SUBSTRATE_TOKEN_CURSOR: `${OPERATOR_TOKEN}, ${OPERATOR_TOKEN}`,
+			SUBSTRATE_OPERATOR_TOKENS: OPERATOR_TOKEN,
+		});
+		expect(surfaceForToken(config, `Bearer ${OPERATOR_TOKEN}`)).toBe("cursor");
+		expect(isOperator(config, `Bearer ${OPERATOR_TOKEN}`)).toBe(true);
+		expect(configWarnings(config)).toEqual([]);
 	});
 
 	test("one value under two surfaces throws naming both variables, never the value", () => {
@@ -504,6 +585,37 @@ describe("a surface token variable holds a list", () => {
 		expect(message).toContain("SUBSTRATE_TOKEN_CURSOR");
 		expect(message).not.toContain("tok-both");
 		expect(() => loadConfig(env)).toThrow(ConfigError);
+	});
+
+	test("a token under two surfaces throws whatever the operator list holds", () => {
+		const surfaces = { SUBSTRATE_TOKEN_HERMES: "tok-h1, tok-both", SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-both" };
+		for (const operators of ["tok-both", "tok-c1 tok-both"]) {
+			let thrown: unknown;
+			try {
+				loadConfig({ ...surfaces, SUBSTRATE_OPERATOR_TOKENS: operators });
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toBeInstanceOf(ConfigError);
+			const message = (thrown as ConfigError).message;
+			expect(message).toContain("SUBSTRATE_TOKEN_HERMES");
+			expect(message).toContain("SUBSTRATE_TOKEN_CURSOR");
+			expect(message).not.toContain("tok-both");
+		}
+	});
+
+	test("an operator entry, whole or whitespace-joined, never creates a conflict itself", () => {
+		const oneSurface = { SUBSTRATE_TOKEN_HERMES: "tok-h1", SUBSTRATE_TOKEN_CURSOR: "tok-c1, tok-both" };
+		for (const operators of ["tok-both", "tok-c1 tok-both"]) {
+			expect(() => loadConfig({ ...oneSurface, SUBSTRATE_OPERATOR_TOKENS: operators })).not.toThrow();
+		}
+		const split = { SUBSTRATE_TOKEN_HERMES: "tok-h1", SUBSTRATE_TOKEN_CURSOR: "tok-c1" };
+		expect(() => loadConfig({ ...split, SUBSTRATE_OPERATOR_TOKENS: "tok-h1 tok-c1" })).not.toThrow();
+		const whole = loadConfig({ ...oneSurface, SUBSTRATE_OPERATOR_TOKENS: "tok-both" });
+		expect(isOperator(whole, "Bearer tok-both")).toBe(true);
+		const joined = loadConfig({ ...oneSurface, SUBSTRATE_OPERATOR_TOKENS: "tok-c1 tok-both" });
+		expect([...joined.operatorTokens]).toEqual(["tok-c1 tok-both"]);
+		for (const token of ["tok-c1", "tok-both"]) expect(isOperator(joined, `Bearer ${token}`)).toBe(false);
 	});
 
 	test("a variable naming no surface throws naming it", () => {

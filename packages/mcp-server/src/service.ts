@@ -399,6 +399,7 @@ import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.t
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 // phase-114a:begin
 import { ANDA_SLEEP_READ_DEADLINE_MS, INTERVAL_JOB_SCHEDULER, readAndaSleepInput, registerAndaSleepJob, type JobRegistration, type JobScheduler } from "./anda-sleep.ts";
+import { createAndaWriteJournal } from "./anda-write-journal.ts";
 import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
 import { formationQueueJournalPath } from "./anda/wiring.ts";
 // phase-114a:end
@@ -2822,8 +2823,34 @@ export class Substrate {
 		// wiring gates each feature's reach itself, so a feature promoted alone still has its client.
 		const andaConfig =
 			config.anda !== null && (config.anda.mode !== "off" || config.anda.recallMode !== "off" || config.anda.ledgerMode !== "off") ? config.anda : null;
+		// FR-31b: the write-attribution journal, built only when its flag is on, over the Greptime client
+		// constructed above. A journal failure is reported on stderr, never reaching a write's caller, and
+		// a journal with no Greptime to write to, or no Anda client to record writes from, is reported once
+		// here at boot rather than staying silently inert.
+		const andaWriteJournal = config.andaWriteJournal
+			? createAndaWriteJournal({
+					sink: this.greptime,
+					onError: (cause) => process.stderr.write(`[substrate] anda write journal: ${redact(String(cause))}\n`),
+				})
+			: null;
+		if (andaWriteJournal !== null && this.greptime === null) {
+			process.stderr.write("[substrate] anda write journal: SUBSTRATE_ANDA_WRITE_JOURNAL is on but Greptime is not configured (GREPTIME_URL unset); every write event is dropped\n");
+		}
+		if (andaWriteJournal !== null && andaConfig === null) {
+			process.stderr.write(
+				"[substrate] anda write journal: SUBSTRATE_ANDA_WRITE_JOURNAL is on but the Anda client is not configured (no ANDA_NEXUS_URL or ANDA_BRAIN_URL, or every Anda mode off); no write event is recorded\n",
+			);
+		}
 		this.andaClient = createAndaClient(
-			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs, exactRead: config.andaCognition.exactRead },
+			andaConfig === null
+				? null
+				: {
+						url: andaConfig.url,
+						...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}),
+						timeoutMs: andaConfig.timeoutMs,
+						exactRead: config.andaCognition.exactRead,
+						...(andaWriteJournal !== null ? { onWrite: (event) => andaWriteJournal.record(event) } : {}),
+					},
 			{ fetch: this.andaFetch },
 		);
 		// SUBSTRATE_ANDA_LEDGER_SUBMIT (MF18): the devnet decision submitter, built only when its mode is not off, so off

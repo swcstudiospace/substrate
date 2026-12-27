@@ -2068,6 +2068,19 @@ describe("anchors", () => {
 	});
 });
 
+describe("insertAndaWriteJournal", () => {
+	test("writes a null receipt as SQL NULL and a present one quoted", async () => {
+		const row = { at: "2026-12-27T00:00:00.000Z", writer: "substrate-host", surface: "claude-code", session: "", method: "revise", space: "sub-claude-code", kind: "write" as const, outcome: "ok" as const, receipt: null };
+		const absent = stubFetch();
+		await new GreptimeClient(config).insertAndaWriteJournal(row);
+		expect(insertStatement(absent.sql)).toMatch(/'ok', NULL\)$/);
+
+		const present = stubFetch();
+		await new GreptimeClient(config).insertAndaWriteJournal({ ...row, receipt: "rcpt-1" });
+		expect(insertStatement(present.sql)).toMatch(/'ok', 'rcpt-1'\)$/);
+	});
+});
+
 describe("graphIngest", () => {
 	const G = "ut-mz3k1q-8a1f2c3d";
 	const H10 = Date.UTC(2026, 8, 26, 10);

@@ -1,0 +1,35 @@
+[Unit]
+Description=Agent Substrate audit custody: anchor the MCP audit chain head and segment tips in Databend (FR-24a)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-mcp.service
+Wants=network-online.target
+
+[Service]
+# One pass: verify the audit chain (checkpoint and closed segments), then write any unanchored
+# head/tip into Databend substrate_audit.audit_anchors. Read-only on the chain; the only write is
+# the Databend anchor row; an unverified chain or a tip that differs from its anchor exits 1 and
+# anchors nothing. `verify` against the anchors and pruning are separate manual invocations of the same
+# script (docs/mcp-audit.md), never the timer's.
+Type=oneshot
+TimeoutStartSec=15min
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/data/administrator/.local/share/reflex/bun/bin/bun scripts/audit-custody.ts anchor
+EnvironmentFile=/etc/substrate/substrate.env
+SyslogIdentifier=substrate-audit-custody
+Slice=substrate.slice
+Nice=15
+CPUQuota=25%
+MemoryMax=1G
+TasksMax=64
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/substrate
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

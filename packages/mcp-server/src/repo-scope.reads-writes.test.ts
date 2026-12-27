@@ -86,6 +86,28 @@ describe("docs (criterion 2: the docs corpus spans every repository, so a scoped
 	});
 });
 
+describe("full grant (FR-22: a surface granted every registered repository still reaches no repository outside the registry)", () => {
+	function fullEnv(): Record<string, string | undefined> {
+		const dirA = mkdtempSync(join(tmpdir(), "rw-a-"));
+		const dirB = mkdtempSync(join(tmpdir(), "rw-b-"));
+		return {
+			[REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] }, "owner/b": { checkouts: [dirB], worktrees: [] } }),
+			[REPO_SCOPES_ENV]: JSON.stringify({ "claude-code": ["owner/a", "owner/b"] }),
+		};
+	}
+
+	test("boundary: docs search is refused to a fully granted surface, since the docs corpus is not limited to registered repositories", async () => {
+		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
+		expect(await full.scopedDocsRefusal("docs_search", SURFACE)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+	});
+
+	test("boundary: an unnamed cross-repository read is refused to a fully granted surface; a named granted one passes", async () => {
+		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
+		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, null, true)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, "owner/b", true)).toBeNull();
+	});
+});
+
 describe("ledger reads (criterion 2: rows outside the grant are dropped before the reply)", () => {
 	test("boundary: a named repository outside the grant is refused, and the ledger is not queried", async () => {
 		const substrate = new Substrate(loadConfig(scopedEnv()), { index: null, greptime: null });

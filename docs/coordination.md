@@ -154,11 +154,85 @@ identity, and each of those falls back to the request body — so an operator
 credential could have signed a handoff as any agent it cared to name. Operator
 authority is an attribute of a surface token, so a forced release is always
 attributable to whoever used it. Each `SUBSTRATE_TOKEN_*` variable holds a
-comma-separated list, so the operator value is one entry among a surface's
-others. An operator token that is not also a surface
+list, so the operator value is one entry among a surface's others. Boot
+compares those entries, never whole values. The two kinds of variable split
+differently: a `SUBSTRATE_TOKEN_*` value splits on commas and whitespace, while
+`SUBSTRATE_OPERATOR_TOKENS` splits on commas only. The exact rules live in
+`tokenConfig` and `loadConfig` in `packages/mcp-server/src/config.ts`, which is
+the authority on this, and `src/authority.test.ts` in that package pins them. So an
+operator entry with whitespace inside it stays one entry, whitespace and all,
+matches no surface element, never grants `force`, and boot reports it as not a
+surface token. Boot also warns, naming the variable and never a token, that the
+entry has whitespace inside it and that replacing the whitespace with commas
+grants `force` to each part, which needs the owner's approval under the census
+below.
+An operator token that is not also a surface
 token can never authenticate, and is reported at boot rather than left to look
-configured. A value listed under two surfaces, or a variable naming no surface,
-refuses boot with exit 78 rather than silently re-attributing a token.
+configured. A token value listed under two surfaces — even as one element of
+each surface's list, and whether or not it also appears in
+`SUBSTRATE_OPERATOR_TOKENS`, whole or as one whitespace-separated part of an
+operator entry — or a variable naming no surface, refuses boot with exit 78
+rather than silently re-attributing a token. A repeat inside one variable is
+one entry, not a conflict.
+
+**Attributing the operator list (FR-23 census).** This is an operator procedure
+for a one-off clean-up change, not shipped behaviour: no code in this repository
+classifies operator entries, and boot does only what the paragraph above says.
+A census matches each entry of
+`SUBSTRATE_OPERATOR_TOKENS` against every element of every `SUBSTRATE_TOKEN_*`
+value — elements, not whole values, the same granularity boot uses: a surface
+variable can hold a comma-separated rotation pair, and a whole-value comparison
+makes an attributed entry look unattributable. The census takes both splits
+from the code rather than re-implementing them: it runs `tokenConfig` on the
+`SUBSTRATE_TOKEN_*` values and takes `operatorTokens` from `loadConfig` for
+`SUBSTRATE_OPERATOR_TOKENS`, so an entry unattributed at boot is unattributed
+in the census even if the splitting rules change. The census runs only on a
+configuration that `tokenConfig` accepts: while any token value is listed under
+two surfaces, boot refuses (above) and the census reports that conflict, naming
+the variables, and classifies nothing until it is resolved. So every token
+value — a whole operator entry or one whitespace-separated part of one —
+matches at most one surface.
+Each operator entry then has exactly one outcome: the first rule below that
+fits it, in this order.
+
+1. **Matches an element of a `swarm-*` surface, whole or in any
+   whitespace-separated part:** retired, since no swarm surface is an operator
+   and boot refuses it `force` (below). This rule wins over every rule after
+   it.
+2. **Has no whitespace inside it and matches an element of a non-`swarm-*`
+   surface:** kept unchanged.
+3. **Has whitespace inside it, each whitespace-separated part matches an
+   element of exactly one non-`swarm-*` surface, and the repository owner
+   approves in a comment on the census pull request that each of those
+   surfaces was meant to hold operator authority and that each part gains
+   `force` it does not have today:** kept, with the whitespace replaced by
+   commas. This is a privilege expansion, not a cosmetic delimiter change: the
+   whitespace-joined entry today matches no surface element and grants `force`
+   to none of its parts, and after the fix each part is its own entry and
+   gains `force`.
+4. **Same as 3, but without the owner's approving comment:** retired. A surface
+   match shows only that the parts are live tokens, not that the operator role
+   was meant for them.
+5. **Any other entry** — including one with whitespace inside it where any part
+   matches no surface element: retired.
+
+Retirements and delimiter fixes go in the same change. That change's pull
+request records the census result: which surface each entry matched, had its
+delimiter fixed (linking the owner's approving comment and stating, for each
+part, the surface that gains `force` it did not have before), or was retired,
+naming surfaces and never token values. This document does not hold census
+results.
+
+The owner's approval in rule 3 is enforced by nothing but this procedure: no
+code, boot check, or CI check verifies that the comment exists, so boot grants
+`force` to every operator entry that matches a non-`swarm-*` surface element
+whether or not anyone approved it. Boot flags a whitespace-joined entry while it
+is still in the list (above), but once its delimiter is fixed nothing tells an
+approved fix from an unapproved one. The reviewer
+of the census pull request is the gate: before approving, they open each linked
+comment, confirm it is the repository owner's and names every part's surface,
+and record in their review the link to each comment they checked. A delimiter
+fix without that reviewer-recorded reference is treated as rule 4 and retired.
 
 **No swarm surface is an operator.** A `swarm-*` token listed in
 `SUBSTRATE_OPERATOR_TOKENS` is still refused `force` (fail closed), and boot

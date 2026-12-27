@@ -755,6 +755,14 @@ export interface SubstrateConfig {
 	 */
 	operatorTokens: Set<string>;
 	/**
+	 * Per-surface operator scopes (FR-19), from `SUBSTRATE_OPERATOR_SCOPES`
+	 * (`surface=op1,op2;...`). An operator surface with no entry holds operator
+	 * authority for every operation; a scoped surface holds it only for the named
+	 * operations — the corpus credential is the first: it may ingest, and nothing
+	 * else an operator can do. Keyed by surface name.
+	 */
+	operatorScopes: Map<string, Set<string>>;
+	/**
 	 * The Identity & Capability Fabric middleware (Identity Fabric W2):
 	 * per-surface modes (`SUBSTRATE_FABRIC_MODE_<SURFACE>`), the pinned
 	 * root fingerprint, the fabricd URL and the operator-class
@@ -1406,6 +1414,8 @@ subgraphLibrary: boolean;
 	briefSessions: boolean;
 	/** `SUBSTRATE_ANDA_SLEEP` (MF12): on lets the host register the Anda sleep job; off (the default) registers none. */
 	andaSleep: boolean;
+	/** `SUBSTRATE_ANDA_WRITE_JOURNAL` (FR-31b): on attributes every settled Nexus write to the Greptime `anda_write_journal`; off (the default) reports none. */
+	andaWriteJournal: boolean;
 	/** `SUBSTRATE_ANDA_BRIEF` (MF13): on lets the brief composer render the Anda cognitive section; off (the default) leaves the brief byte-identical. */
 	andaBrief: boolean;
 	/** `SUBSTRATE_SESSION_SNAPSHOT` (phase 103, F4): on serves the read-only `session_snapshot` digest. Off by default: the tool refuses with `session-snapshot.disabled` and reads nothing. */
@@ -2051,6 +2061,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 				.map((token) => token.trim())
 				.filter((token) => token.length > 0),
 		),
+		operatorScopes: readOperatorScopes(env.SUBSTRATE_OPERATOR_SCOPES),
 		allowDeduplicatingLedger: /^(1|true|yes)$/i.test(env.SUBSTRATE_ALLOW_DEDUPLICATING_LEDGER?.trim() ?? ""),
 		memoryReviewTokens: readReviewTokens(env.SUBSTRATE_MEMORY_REVIEW_TOKENS),
 		memoryGrants: parseGrants(env.SUBSTRATE_MEMORY_GRANTS, (message) =>
@@ -2403,6 +2414,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		steeringWaitMaxMs: boundedInt(env.SUBSTRATE_STEERING_WAIT_MAX_MS, 30_000, 1_000, 120_000),
 		briefSessions: toggleOn(env.SUBSTRATE_BRIEF_SESSIONS),
 		andaSleep: toggleOn(env.SUBSTRATE_ANDA_SLEEP),
+		andaWriteJournal: toggleOn(env.SUBSTRATE_ANDA_WRITE_JOURNAL),
 		andaBrief: toggleOn(env.SUBSTRATE_ANDA_BRIEF),
 		sessionSnapshot: toggleOn(env.SUBSTRATE_SESSION_SNAPSHOT),
 		// Phase 58 (live steering): the acknowledgement deadline and the expiry sweep interval. Environment only; a bad value is a typed result.
@@ -3498,6 +3510,38 @@ export function surfaceForToken(config: SubstrateConfig, authorization: string |
 	return match === undefined ? null : config.tokens.get(match) ?? null;
 }
 
+/** Parse `SUBSTRATE_OPERATOR_SCOPES`: `surface=op1,op2;surface2=op3`. Malformed entries are dropped, never fatal. */
+export function readOperatorScopes(raw: string | undefined): Map<string, Set<string>> {
+	const scopes = new Map<string, Set<string>>();
+	for (const entry of (raw ?? "").split(";")) {
+		const eq = entry.indexOf("=");
+		if (eq <= 0) continue;
+		const surface = entry.slice(0, eq).trim();
+		const operations = new Set(entry.slice(eq + 1).split(",").map((op) => op.trim()).filter((op) => op.length > 0));
+		if (surface.length > 0 && operations.size > 0) scopes.set(surface, operations);
+	}
+	return scopes;
+}
+
+/** The operator scope configured for a surface, or undefined when the surface's operator authority is unscoped. */
+export function operatorScopeFor(config: SubstrateConfig, surface: string | null): Set<string> | undefined {
+	return surface === null ? undefined : config.operatorScopes.get(surface);
+}
+
+/**
+ * Operator authority for one operation (FR-19). An unscoped operator surface
+ * keeps authority for every operation, exactly as {@link isOperator} has always
+ * answered; a scoped surface holds it only for its named operations, and for
+ * nothing else — a scoped credential presented for an unmapped route (operation
+ * undefined) is not an operator there either.
+ */
+export function isOperatorFor(config: SubstrateConfig, authorization: string | null, operation: string | undefined): boolean {
+	if (!isOperator(config, authorization)) return false;
+	const scope = operatorScopeFor(config, surfaceForToken(config, authorization));
+	if (scope === undefined) return true;
+	return operation !== undefined && scope.has(operation);
+}
+
 /**
  * Whether this request may take a node off its holder.
  *
@@ -3575,6 +3619,27 @@ export function isReviewToken(config: SubstrateConfig, token: string | undefined
 	return trimmed.length > 0 && configuredMatch(config.memoryReviewTokens, trimmed) !== undefined;
 }
 
+/** The boot warning for an operator token that names no surface; exported so tests key on it, not its wording. */
+export const STRANDED_OPERATOR_TOKEN_WARNING =
+	"an operator token is not also a SUBSTRATE_TOKEN_* surface token, so it cannot authenticate at all; " +
+	"operator authority is an attribute of a surface token";
+
+/** The boot warning for operator tokens with no surface tokens at all; exported so tests key on it, not its wording. */
+export const ANONYMOUS_OPERATOR_TOKEN_WARNING =
+	"operator tokens are set but no SUBSTRATE_TOKEN_* surface token is, so every caller is accepted " +
+	"unauthenticated and attributed by its own payload. The operator tokens do work — they gate a forced " +
+	"release — but nothing else is gated at all.";
+
+/**
+ * The boot warning for an operator entry with whitespace inside it (F-43); exported so tests key on it, not its wording.
+ * Such an entry grants `force` to none of its parts, and replacing the whitespace with commas grants each part `force`:
+ * a privilege expansion that needs the owner's approval under the FR-23 census in `docs/coordination.md`.
+ */
+export const WHITESPACE_OPERATOR_ENTRY_WARNING =
+	"SUBSTRATE_OPERATOR_TOKENS holds an entry with whitespace inside it; it is one entry and grants `force` to none of " +
+	"its parts. Do not replace the whitespace with commas to fix it: that grants `force` to each part, which needs the " +
+	"repository owner's approval under the FR-23 census in docs/coordination.md. Until then, remove the entry or leave it.";
+
 /**
  * Configuration that will not do what the operator intended, reported at boot.
  *
@@ -3635,22 +3700,29 @@ export function configWarnings(config: SubstrateConfig): string[] {
 				"but rotate it to a longer one",
 		);
 	}
+	for (const surface of config.operatorScopes.keys()) {
+		if (!operatorSurfaces(config).has(surface as Surface)) {
+			warnings.push(
+				`SUBSTRATE_OPERATOR_SCOPES scopes ${surface}, which is not an operator surface; the scope does nothing ` +
+					"until that surface's token is also listed in SUBSTRATE_OPERATOR_TOKENS.",
+			);
+		}
+	}
+
 	if (config.operatorTokens.size === 0) return warnings;
 
+	// Before the anonymous early return, so every deployment hears it. Named by variable, never by token.
+	if ([...config.operatorTokens].some((token) => /\s/.test(token))) {
+		warnings.push(WHITESPACE_OPERATOR_ENTRY_WARNING);
+	}
+
 	if (config.allowAnonymous && config.tokens.size === 0) {
-		warnings.push(
-			"operator tokens are set but no SUBSTRATE_TOKEN_* surface token is, so every caller is accepted " +
-				"unauthenticated and attributed by its own payload. The operator tokens do work — they gate a forced " +
-				"release — but nothing else is gated at all.",
-		);
+		warnings.push(ANONYMOUS_OPERATOR_TOKEN_WARNING);
 		return warnings;
 	}
 
 	if ([...config.operatorTokens].some((token) => !config.tokens.has(token))) {
-		warnings.push(
-			"an operator token is not also a SUBSTRATE_TOKEN_* surface token, so it cannot authenticate at all; " +
-				"operator authority is an attribute of a surface token",
-		);
+		warnings.push(STRANDED_OPERATOR_TOKEN_WARNING);
 	}
 
 	// Named by surface, never by token: the warning goes to a log.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Anchor the MCP audit chain head daily (substrate-audit-custody.service; FR-24a)
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+Unit=substrate-audit-custody.service
+
+[Install]
+WantedBy=timers.target
