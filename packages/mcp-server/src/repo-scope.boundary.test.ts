@@ -233,7 +233,7 @@ describeLive("corpus status against a live manifest (FR-22: a repository outside
 	// A manifest repository outside the registry, so outside every grant: its name and counts must not reach the caller.
 	const unregistered = `${marker}/unregistered`;
 	let index: IndexStore;
-	let cleanup: SQL;
+	let cleanup: SQL | undefined;
 
 	beforeAll(async () => {
 		index = new IndexStore(defined(PG_URL, "SUBSTRATE_TEST_PG_URL"));
@@ -242,8 +242,11 @@ describeLive("corpus status against a live manifest (FR-22: a repository outside
 	});
 
 	afterAll(async () => {
-		await cleanup`delete from corpus_documents where repo like ${`${marker}/%`}`.catch(() => undefined);
-		await cleanup.close().catch(() => undefined);
+		// beforeAll may fail before `cleanup` is assigned; skip its teardown then so the real failure is reported.
+		if (cleanup !== undefined) {
+			await cleanup`delete from corpus_documents where repo like ${`${marker}/%`}`.catch(() => undefined);
+			await cleanup.close().catch(() => undefined);
+		}
 		await index.close().catch(() => undefined);
 	});
 
