@@ -210,3 +210,104 @@ def test_select_expired_respects_cutoff():
 def test_select_expired_never_expires_ref_heads():
     snaps = [_snap(1, 100), _snap(2, 200), _snap(3, 300)]
     assert ir.select_expired(snaps, {1}, older_than_ms=1000, keep_last=1) == [2]
+
+
+# ---------------- catalog auth (FR-08, Polaris) ----------------
+
+def test_catalog_props_unauthenticated_by_default():
+    settings, _ = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL=""))
+    props = ia.catalog_props(settings)
+    assert "credential" not in props
+    assert props["uri"] == "http://127.0.0.1:18184"
+
+
+def test_catalog_props_oauth_when_credential_set():
+    env = dict(
+        FULL_ENV,
+        ICEBERG_REST_URI="http://127.0.0.1:18181/api/catalog",
+        ICEBERG_WAREHOUSE="substrate-archive",
+        ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret",
+        ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive_writer",
+    )
+    settings, _ = ia.parse_settings(env)
+    props = ia.catalog_props(settings)
+    assert props["credential"] == "client-id:client-secret"
+    assert props["scope"] == "PRINCIPAL_ROLE:archive_writer"
+    assert props["header.X-Iceberg-Access-Delegation"] == "none"
+    assert props["warehouse"] == "substrate-archive"
+
+
+def test_catalog_props_whitespace_credential_stays_unauthenticated():
+    settings, error = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="   "))
+    assert error is None
+    props = ia.catalog_props(settings)
+    assert "credential" not in props
+    assert "scope" not in props
+
+
+def test_parse_settings_requires_narrow_oauth_scope():
+    env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret")
+    for scope in (
+        "",
+        "PRINCIPAL_ROLE:ALL",
+        "PRINCIPAL_ROLE:",
+        "archive_writer",
+        "PRINCIPAL_ROLE:archive writer",
+        "PRINCIPAL_ROLE:archive_writer,ALL",
+        'PRINCIPAL_ROLE:archive"writer',
+        "PRINCIPAL_ROLE:archive'writer",
+    ):
+        settings, error = ia.parse_settings(dict(env, ICEBERG_OAUTH_SCOPE=scope))
+        assert settings is None
+        assert "ICEBERG_OAUTH_SCOPE" in error
+        assert "client-secret" not in error
+
+
+def test_parse_settings_rejects_malformed_credential_without_echoing_it():
+    for bad in ("bare-secret-value", ":bare-secret-value", "client-id:"):
+        settings, error = ia.parse_settings(dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL=bad))
+        assert settings is None
+        assert "ICEBERG_OAUTH_CREDENTIAL" in error
+        assert "bare-secret-value" not in error
+
+
+def test_parse_settings_rejects_credential_over_remote_plain_http():
+    env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret", ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive_writer")
+    for uri in ("http://polaris.example:8181/api/catalog", "ftp://127.0.0.1/api/catalog"):
+        settings, error = ia.parse_settings(dict(env, ICEBERG_REST_URI=uri))
+        assert settings is None
+        assert "ICEBERG_REST_URI" in error
+        assert "client-secret" not in error
+    for uri in ("https://polaris.example/api/catalog", "http://localhost:18181/api/catalog"):
+        settings, error = ia.parse_settings(dict(env, ICEBERG_REST_URI=uri))
+        assert error is None
+        assert settings["ICEBERG_REST_URI"] == uri
+
+
+def test_scrub_secrets_removes_oauth_client_secret_from_errors():
+    settings, _ = ia.parse_settings(
+        dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:s3cr3t-value", ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive_writer")
+    )
+    text = ia.scrub_secrets("OAuthError: bad credential client-id:s3cr3t-value", settings)
+    assert "s3cr3t-value" not in text
+    assert "[REDACTED]" in text
+
+
+def test_main_scrubs_secrets_from_successful_results(monkeypatch, capsys):
+    env = dict(FULL_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:s3cr3t-value", ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive_writer")
+    monkeypatch.setattr(os, "environ", env)
+    monkeypatch.setattr(ia, "verify", lambda settings: {"ok": True, "detail": "catalog said client-id:s3cr3t-value"})
+    assert ia.main(["verify"]) == 0
+    out = capsys.readouterr().out
+    assert "s3cr3t-value" not in out
+    assert "[REDACTED]" in out
+
+
+def test_main_scrub_keeps_json_and_nats_address_intact(monkeypatch, capsys):
+    env = dict(FULL_ENV, DATABEND_PASSWORD="ok", NATS_URL="nats://archiver:natspw@127.0.0.1:4222")
+    monkeypatch.setattr(os, "environ", env)
+    detail = "server nats://archiver:natspw@127.0.0.1:4222 said ok to book"
+    monkeypatch.setattr(ia, "verify", lambda settings: {"ok": True, "detail": detail})
+    assert ia.main(["verify"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"ok": True, "detail": "server nats://archiver:[REDACTED]@127.0.0.1:4222 said [REDACTED] to book"}
