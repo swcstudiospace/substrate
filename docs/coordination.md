@@ -156,9 +156,10 @@ authority is an attribute of a surface token, so a forced release is always
 attributable to whoever used it. Each `SUBSTRATE_TOKEN_*` variable holds a
 list, so the operator value is one entry among a surface's others. Boot
 compares those entries, never whole values. The two kinds of variable split
-differently: a `SUBSTRATE_TOKEN_*` value splits on commas and whitespace, while
-`SUBSTRATE_OPERATOR_TOKENS` splits on commas only; both trim each entry and drop
-empty ones (`packages/mcp-server/src/config.ts` is the authority on this). So an
+differently: `tokenConfig` in `packages/mcp-server/src/config.ts` splits a
+`SUBSTRATE_TOKEN_*` value on `/[\s,]+/` (commas and whitespace), while
+`loadConfig` there splits `SUBSTRATE_OPERATOR_TOKENS` on `","` only; both trim
+each entry and drop empty ones (that file is the authority on this). So an
 operator entry with whitespace inside it stays one entry, whitespace and all,
 matches no surface element, never grants `force`, and boot reports it as not a
 surface token.
@@ -174,10 +175,14 @@ one entry, not a conflict.
 value — elements, not whole values, the same granularity boot uses: a surface
 variable can hold a comma-separated rotation pair, and a whole-value comparison
 makes an attributed entry look unattributable. The census splits each variable
-with the parser boot uses in `config.ts`, so an entry unattributed at boot is
-unattributed in the census. Each operator entry then has exactly one outcome:
+exactly as boot does — `SUBSTRATE_TOKEN_*` values through `tokenConfig`,
+`SUBSTRATE_OPERATOR_TOKENS` on commas as `loadConfig` does — so an entry
+unattributed at boot is unattributed in the census. Each operator entry then
+has exactly one outcome:
 
-- **Matches a surface element:** kept unchanged.
+- **Matches an element of a non-`swarm-*` surface:** kept unchanged.
+- **Matches an element of a `swarm-*` surface:** retired, since no swarm
+  surface is an operator and boot refuses it `force` (below).
 - **Has whitespace inside it, every whitespace-separated part matches an
   element of a non-`swarm-*` surface, and the repository owner approves in a
   comment on the census pull request that each of those surfaces was meant to
