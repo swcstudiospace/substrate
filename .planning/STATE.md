@@ -29,6 +29,12 @@ progress:
 | v1.19 (129–138) | On `main`; audit `gaps_found`, not completed | 14 gaps (phases 132, 135, 136, 137), 18 parked features; phases 130–133, 135 and 137 not deployed; HITL Q2–Q6 and Q8; cloud-account items merged since (#522), audit not re-run | `v1.19-MILESTONE-AUDIT.md`; `phases/129-*` to `138-*` VERIFICATION.md |
 | v1.20 (139–144 and programme) | Phases 139–143 and the programme merged; not verified; 144 open | Operator steps (deploy, switches, sign-ins, live checks); #477 and #481; HC-52, HC-53 | ROADMAP, "v1.20"; `milestones/v1.20-huddle-continuum.md` |
 
+## Phase 165 (v1.23, catalogue delivery waves) — built 2026-12-28
+
+All 200 catalogued data plane features are on `main` behind `SUBSTRATE_DATAPLANE` (default off): engine,
+12 surfaces, server hooks and client halves. Unit and scratch-Postgres verified; not live-verified.
+Operator steps and evidence: `phases/165-catalogue-delivery-waves/165-01-SUMMARY.md`.
+
 ## Phase 145 (v1.21, runners-upgrade W4) — delivered 2026-12-28
 
 Degraded legs announce themselves: PR #583 merged as `ce04ef39`, deployed as

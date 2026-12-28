@@ -32,3 +32,18 @@ record.
 - The mirror can lag or miss rows. It is for watching, never for deciding.
 - Redacted intent, file paths and message text leave the host when the flag is on; leave it off where residency forbids that.
 - Rollback: set the flag to `off` and restart. The hosted database can be deleted with no loss.
+
+## Amendment: the control-plane module's live steering layer
+
+The data plane's steering features (ADR 0033, CF-STEERING-01, 04, 05, 15, 16) need more than a mirror, on the
+`infra/spacetime-control-plane` database, not the live board. The board above stays write-only.
+
+1. **Publish.** With `SUBSTRATE_SPACETIME_CONTROL=write` or `readwrite` the server publishes live directive rows,
+   liveness verdicts and tail entries as a writer identity that may do only that. Rows carry ids, hashes and redacted
+   summaries, never directive bodies or tool arguments.
+2. **Opt-in reads.** Only `readwrite` lets the server read, and only steering command metadata (to show one lifecycle)
+   and session last-seen times (one of the liveness sources). The default, `off`, neither writes nor reads.
+3. **Reads never authorise.** Postgres and the ledger stay the record. A failed or disabled read is reported as an
+   unmapped command or a missing liveness source.
+4. **Export.** Changes made in that module leave through its seam outbox to the durable stores, claimed by an exporter
+   that runs apart from the server.

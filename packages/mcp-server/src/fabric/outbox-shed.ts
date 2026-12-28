@@ -51,12 +51,15 @@ export interface OutboxShedGateOptions {
 	resumeRows?: number;
 	/** The subject registry, or a reader for one that can change (XFD-10's snapshot). A reader must be an O(1) reference return (the service closure returns `SubjectRegistryCache.view().entries`, which is the frozen snapshot array or the static array, never a clone or a scan); the gate calls it once per `admits()` and once per `authoritativeDepthFromCounts()`. */
 	registry?: readonly SubjectEntry[] | (() => readonly SubjectEntry[]);
+	/** Consumer-lag admission (CF-EVENTS-08) for a derived subject the gate itself admits; false defers its publish. */
+	optional?: (subject: string) => boolean;
 }
 
 export class OutboxShedGate {
 	private readonly thresholdRows: number;
 	private readonly resumeRows: number;
 	private readonly registry: () => readonly SubjectEntry[];
+	private readonly optional: ((subject: string) => boolean) | undefined;
 	private depth: number | null = null;
 	private authoritativeDepth: number | null = null;
 	private depthShedding = false;
@@ -80,6 +83,7 @@ export class OutboxShedGate {
 		}
 		const registry = options.registry ?? FABRIC_SUBJECTS;
 		this.registry = typeof registry === "function" ? registry : () => registry;
+		this.optional = options.optional;
 	}
 
 	/**
@@ -171,8 +175,10 @@ export class OutboxShedGate {
 
 	/** Whether a publish to `subject` goes ahead now. Authoritative subjects always do. */
 	admits(subject: string): boolean {
-		if (this.cause() === null) return true;
-		return subjectClass(subject, this.registry()) === "authoritative";
+		const calm = this.cause() === null;
+		if (calm && this.optional === undefined) return true;
+		if (subjectClass(subject, this.registry()) === "authoritative") return true;
+		return calm && this.optional?.(subject) !== false;
 	}
 
 	/**

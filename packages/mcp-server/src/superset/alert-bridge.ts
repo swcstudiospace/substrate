@@ -44,6 +44,8 @@ export class SupersetAlertBridge {
 	constructor(
 		private readonly plane: () => Pick<NatsPlane, "publish"> | null,
 		private readonly now: () => number = Date.now,
+		/** Consumer-lag admission (CF-EVENTS-08); a refused alert is left for Superset to send again. */
+		private readonly admit: (subject: string) => boolean = () => true,
 	) {}
 
 	/** Handles one delivery. Never rejects. */
@@ -70,6 +72,7 @@ export class SupersetAlertBridge {
 			const current = this.seen.get(digest);
 			if (current !== undefined && current !== earlier) return (await current.sent) ? "repeat" : "not-published";
 		}
+		if (!this.admit(SUPERSET_ALERT_SUBJECT)) return "not-published";
 		const firstMs = earlier?.atMs ?? atMs;
 		// The key carries the window of the first delivery of this alert: retries of a failed
 		// publish reuse it, but a genuinely new identical alert a window later gets a new key

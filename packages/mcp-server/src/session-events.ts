@@ -446,13 +446,13 @@ export function parseRefusedPayload(value: unknown): RefusedPayload {
 
 /**
  * Validate any of the three payloads by its `action`. A payload read back from the ledger carries the
- * reserved `_ik` as its last key when it was written under an idempotency mode; pass `stored: true` to
- * drop it. A writer's payload never carries it (the ledger strips it), so it stays refused by default.
+ * reserved `_ik` when it was written under an idempotency mode, and `substrate_writer` when the server
+ * stamped its writer; pass `stored: true` to drop them. A writer's payload never carries it (the ledger strips it), so it stays refused by default.
  */
 export function parseSessionEventPayload(value: unknown, options: { stored?: boolean } = {}): SessionEventPayload {
 	let rec = asRecord(value, "payload");
-	if (options.stored && Object.hasOwn(rec, "_ik")) {
-		const { _ik: _dropped, ...rest } = rec;
+	if (options.stored) {
+		const { _ik: _key, substrate_writer: _writer, ...rest } = rec;
 		rec = rest;
 	}
 	switch (rec["action"]) {

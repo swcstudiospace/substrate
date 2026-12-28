@@ -2,7 +2,7 @@
 
 Design for milestone v1.23. The decision record is [ADR 0033](../adr/0033-continuum-dataplane-v2.md).
 
-This is a design, not a description of a running system. Its pilot code lands in substrate #652, swcstudiospace/ultrathink#696 and swcstudiospace/swarm#268. "Live", "dark" and "retired" come from code and repository records; no host was checked while writing these pages. Anything marked **Design** or **Proposed** is not built.
+This is a design, not a description of a running system; the phase 165 feature catalogue is implemented (behind `SUBSTRATE_DATAPLANE`, default off). Its pilot code lands in substrate #652, swcstudiospace/ultrathink#696 and swcstudiospace/swarm#268. "Live", "dark" and "retired" come from code and repository records; no host was checked while writing these pages. Anything marked **Design** or **Proposed** is not built.
 
 | Page | Contents |
 |---|---|

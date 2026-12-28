@@ -288,13 +288,13 @@ function stringField(value: unknown, path: string, pattern: RegExp, what: string
 
 /**
  * Validate a `anchor.reanchor` payload. Throws `ReanchorEventError`; returns a fresh object in
- * declared key order. A payload read back from the ledger may carry the reserved `_ik`; pass
- * `stored: true` to drop it.
+ * declared key order. A payload read back from the ledger may carry the reserved `_ik` and the server's
+ * `substrate_writer`; pass `stored: true` to drop them.
  */
 export function parseReanchorPayload(input: unknown, options: { stored?: boolean } = {}): ReanchorPayload {
 	let value = input;
-	if (options.stored && isPlainObject(value) && Object.hasOwn(value, "_ik")) {
-		const { _ik: _dropped, ...rest } = value;
+	if (options.stored && isPlainObject(value)) {
+		const { _ik: _key, substrate_writer: _writer, ...rest } = value;
 		value = rest;
 	}
 	if (!isPlainObject(value)) throw new ReanchorEventError("not_object", "payload", "must be a JSON object");

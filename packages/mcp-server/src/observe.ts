@@ -76,6 +76,7 @@ import { readFileSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import type { SubstrateConfig } from "./config.ts";
+import { METRIC_CARDINALITY } from "./dataplane/features/observability/cardinality.ts";
 import { registerMetricsHistoryMetrics } from "./metrics-history.ts";
 import { redact } from "./redact.ts";
 import { INSIGHT_ROUTE, routeKey } from "./insights/route.ts";
@@ -343,6 +344,8 @@ export function createObservability(
 	const restored = read.checkpoint;
 	const bootWarnings: string[] = read.warning === null ? [] : [read.warning];
 	const instruments = new SubstrateInstruments(new MetricRegistry(restored ? Date.parse(restored.since) : Date.now()));
+	// CF-OBSERVABILITY-12: every counter and histogram observation passes the series budgets before it is emitted.
+	instruments.registry.labelGuard = METRIC_CARDINALITY.guard;
 	// uplift-4 S6: registered before the seed below so a checkpoint restores the drop counter; with the history off it does not exist.
 	if (config.metricsHistory.enabled) registerMetricsHistoryMetrics(instruments.registry);
 	if (restored) {
@@ -843,6 +846,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"context_append",
 	"context_window",
+	"dataplane_describe",
+	"dataplane_get",
+	"dataplane_act",
+	"dataplane_query",
 	"session_snapshot",
 	"worktree_list",
 	// F37 (SPE-51555): semantic phase retrieval.

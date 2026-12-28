@@ -279,7 +279,7 @@ async function emitWritten(
 			cluster: "devnet",
 			adopted,
 		},
-	});
+	}, { writer: "server" });
 }
 
 /**
@@ -307,7 +307,7 @@ async function emitFailed(
 		summary: `anchor failed for hour ${periodStartIso.slice(0, 13)}: ${reason}`,
 		session_id: anchorSession(periodStartIso),
 		payload: { action: "anchor", runtime: "anchor", period_start: periodStartIso, reason },
-	});
+	}, { writer: "server" });
 	return note?.stored === true;
 }
 

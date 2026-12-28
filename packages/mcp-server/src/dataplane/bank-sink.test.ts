@@ -91,6 +91,23 @@ describe("the bank sink", () => {
 		expect(sink.counts()).toMatchObject({ retained: 2, dropped: 7 });
 	});
 
+	test("a bank that refuses admission receives nothing", async () => {
+		const { fake, sink } = setup({ admit: async (bank, kind) => !(bank === "sub-topic-ct2-tools" && kind === "tool.call") });
+		sink.event(receiptEvent());
+		await sink.idle();
+		expect(fake.retains.map((retain) => retain.bank)).toEqual(["sub-topic-ct2-substrate"]);
+		expect(await sink.missing([receiptEvent()])).toBe(0);
+	});
+
+	test("a replay retains what was never sent, and shadow replays nothing", async () => {
+		const { fake, sink } = setup();
+		expect(await sink.missing([receiptEvent()])).toBe(2);
+		expect(await sink.replay([receiptEvent()])).toEqual({ retained: 2, failed: 0, shed: 0 });
+		expect(await sink.missing([receiptEvent()])).toBe(0);
+		expect(fake.banks.get("sub-topic-ct2-tools")?.memories.length).toBe(1);
+		expect(await setup({ mode: "shadow" }).sink.replay([receiptEvent()])).toBeNull();
+	});
+
 	test("a failing plane is counted and never thrown", async () => {
 		const { fake, sink } = setup();
 		fake.failRetainWith = 500;

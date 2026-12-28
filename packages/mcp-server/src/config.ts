@@ -12,6 +12,7 @@ import type { BankTopologyMode } from "./memory-banks.ts";
 import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
 import { ConfigError } from "./config-error.ts";
+import { FEATURE_SURFACES, type FeatureSurface } from "./dataplane/catalogue/spec.ts";
 /** `loadConfig` refuses with this; `scripts/deploy-preflight.ts` reads it from the release's `config.ts`. */
 export { ConfigError };
 import {
@@ -29,6 +30,7 @@ import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { loadSupersetSettings, type SupersetSettings } from "./planes/superset.ts";
 import { loadSpacetimeSettings, type SpacetimeSettings } from "./planes/spacetime.ts";
+import { loadSpacetimeControlSettings, type SpacetimeControlSettings } from "./planes/spacetime-control.ts";
 import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
 import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -1296,6 +1298,8 @@ subgraphLibrary: boolean;
 	superset: SupersetSettings | null;
 	/** The SpacetimeDB live board mirror (ADR 0030); null while `SUBSTRATE_SPACETIME` is off. */
 	spacetime: SpacetimeSettings | null;
+	/** The control-plane module's live steering layer (ADR 0030 amendment); null while `SUBSTRATE_SPACETIME_CONTROL` is off. */
+	spacetimeControl: SpacetimeControlSettings | null;
 	/** The hosted read copies (v1.19 phase 131): the index copy and the warehouse twin. Both off by default. */
 	cloudPlanes: CloudPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
@@ -1414,6 +1418,8 @@ subgraphLibrary: boolean;
 	steeringSessionsTable: boolean;
 	/** `SUBSTRATE_TOOL_RECEIPTS`: on lets `migrate()` create `tool_call_receipts` (step 74) and each tool receipt event write one row. Off by default. */
 	toolReceipts: boolean;
+	/** `SUBSTRATE_DATAPLANE` and `SUBSTRATE_DATAPLANE_SURFACES`: the data plane feature engine (ADR 0033). Off by default. */
+	dataplane: DataplaneSettings;
 	/** `SUBSTRATE_CONTEXT_WINDOW`: the per-session context window (`context-window/`). Off by default. */
 	contextWindow: boolean;
 	/** `SUBSTRATE_BANK_TREE`: retain events and memory writes into the ct2 bank tree; `shadow` only counts. Off by default. */
@@ -1808,6 +1814,33 @@ function crewPhaseRequiresOrRefuse(env: Record<string, string | undefined>): Map
 	return parsed.value;
 }
 // phase-F34:end
+
+export interface DataplaneSettings {
+	/** On registers the dataplane_* tools, runs the engine's observers and sweeps, and applies migration 75. */
+	readonly enabled: boolean;
+	/** The catalogue surfaces whose features are on; null is every surface. */
+	readonly surfaces: ReadonlySet<FeatureSurface> | null;
+	/** Surfaces whose CI and runner results features act on, beside operators' and the server's own. */
+	readonly runners: ReadonlySet<Surface>;
+}
+
+/** `SUBSTRATE_DATAPLANE_SURFACES`: comma separated catalogue surfaces. Unset or blank is all; an unknown name refuses boot. */
+function dataplaneSurfacesOrRefuse(raw: string | undefined): ReadonlySet<FeatureSurface> | null {
+	const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
+	if (names.length === 0) return null;
+	const known = (name: string): name is FeatureSurface => Object.hasOwn(FEATURE_SURFACES, name);
+	const surfaces = names.filter(known);
+	if (surfaces.length !== names.length) throw new ConfigError(`SUBSTRATE_DATAPLANE_SURFACES names an unknown surface; use ${Object.keys(FEATURE_SURFACES).join(", ")}, or unset it for all`);
+	return new Set(surfaces);
+}
+
+/** `SUBSTRATE_DATAPLANE_RUNNERS`: comma separated surfaces. An unknown, guest or `substrate` name refuses boot. */
+function dataplaneRunnersOrRefuse(raw: string | undefined): ReadonlySet<Surface> {
+	const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
+	const runners = SURFACES.filter((surface) => surface !== "substrate" && !isGuestSurface(surface) && names.includes(surface));
+	if (runners.length !== new Set(names).size) throw new ConfigError("SUBSTRATE_DATAPLANE_RUNNERS names a surface that cannot be a runner; use surface names other than substrate and guests, or unset it");
+	return new Set(runners);
+}
 
 function guestTenantsOrRefuse(env: Record<string, string | undefined>): GuestTenants {
 	const parsed = parseGuestTenants(env);
@@ -2299,6 +2332,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
 		superset: loadSupersetSettingsForBoot(env),
 		spacetime: loadSpacetimeSettingsForBoot(env),
+		spacetimeControl: loadSpacetimeControlSettingsForBoot(env),
 		cloudPlanes: loadCloudPlaneSettingsForBoot(env, dbEndpoints.cloudSuffixes),
 		recallEnhance: loadRecallEnhanceSettingsForBoot(env),
 		cognition: loadCognitionSettingsForBoot(env),
@@ -2415,6 +2449,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// MF21 memory receipts: off unless an `envFlag` on spelling.
 		memoryReceipts: envFlag(env.SUBSTRATE_MEMORY_RECEIPTS),
 		toolReceipts: envFlag(env.SUBSTRATE_TOOL_RECEIPTS),
+		dataplane: { enabled: envFlag(env.SUBSTRATE_DATAPLANE), surfaces: dataplaneSurfacesOrRefuse(env.SUBSTRATE_DATAPLANE_SURFACES), runners: dataplaneRunnersOrRefuse(env.SUBSTRATE_DATAPLANE_RUNNERS) },
 		contextWindow: envFlag(env.SUBSTRATE_CONTEXT_WINDOW),
 		bankTree: bankTopologyMode(env.SUBSTRATE_BANK_TREE),
 		recallAnchorProof: envFlag(env.SUBSTRATE_RECALL_ANCHOR_PROOF),
@@ -2801,6 +2836,15 @@ function loadExtraPlaneSettingsForBoot(env: Record<string, string | undefined>):
 function loadSpacetimeSettingsForBoot(env: Record<string, string | undefined>): SpacetimeSettings | null {
 	try {
 		return loadSpacetimeSettings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+function loadSpacetimeControlSettingsForBoot(env: Record<string, string | undefined>): SpacetimeControlSettings | null {
+	try {
+		return loadSpacetimeControlSettings(env);
 	} catch (cause) {
 		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
 		throw cause;

@@ -1,6 +1,6 @@
 # Phase 165: Catalogue delivery waves
 
-Milestone v1.23 Continuum data plane v2. Wave 4. Run scope: designed only, not built this run.
+Milestone v1.23 Continuum data plane v2. Wave 4. Run scope: all 200 built (owner, 2026-12-28); see 165-01-PLAN.md and 165-01-SUMMARY.md.
 
 ## Goal
 
@@ -78,7 +78,7 @@ phase 156, phase 157, phase 158, phase 160, phase 161, phase 162
 
 ## Out of scope
 
-- Delivering all 200 features in this run
+- Turning the data plane on in production without the owner's switches
 
 ## Rules
 

@@ -315,6 +315,7 @@ export const REALM_FEATURES = [
 			"paused->running when resume is acknowledged",
 			"running->terminating when a stop directive arrives",
 			"paused->terminating when a stop directive arrives",
+			"pausing->terminating when a stop directive arrives",
 			"terminating->exited when the process group is reaped",
 			"running->exited when the command returns",
 			"running->lost when the daemon restarts and cannot adopt it",
@@ -519,6 +520,8 @@ export const REALM_FEATURES = [
 		transitions: [
 			"recorded->irreversible when no compensator is registered",
 			"recorded->pending_undo when a rollback reaches the call",
+			"recorded->undone when the call changed nothing",
+			"irreversible->undone when the call changed nothing",
 			"pending_undo->undoing when the owner approves",
 			"undoing->undone when the compensator confirms",
 			"undoing->undo_failed when the compensator errors",

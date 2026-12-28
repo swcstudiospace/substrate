@@ -839,7 +839,7 @@ export const SWARM_FEATURES = [
 		problem: "Admission and project fairness are computed per host, so one project can take every provider slot across the fleet.",
 		types: ["SwarmShare", "SwarmAdmissionTicket"],
 		states: ["waiting", "granted", "refused", "returned"],
-		transitions: ["waiting->granted when the project is under its weighted share", "waiting->refused when the hard ceiling is reached", "granted->returned when the task ends or the ticket expires", "refused->waiting when capacity frees"],
+		transitions: ["waiting->granted when the project is under its weighted share", "waiting->refused when the hard ceiling is reached", "granted->returned when the task ends or the ticket expires", "refused->waiting when capacity frees", "waiting->returned when the ticket expires unserved", "refused->returned when the ticket expires unserved"],
 		store: "postgres:swarm_admission_tickets",
 		derived: ["dragonfly:swarm:share:{provider}", "greptime:metrics"],
 		idempotencyKey: "ticketId",

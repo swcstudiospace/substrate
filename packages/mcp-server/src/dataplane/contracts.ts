@@ -90,6 +90,28 @@ export function receiptId(surface: string, sessionId: string, callId: string): s
 
 export const argsDigest = (args: unknown): string => sha256Hex(canonicalJson(args ?? null));
 
+/** The `payload.action` of the event a client reports its receipt counters with (CF-LEDGER-15). */
+export const SPOOL_MANIFEST_ACTION = "ledger.spool.manifest";
+
+/** The tip a client and the server each compute over the last receipt of a session. */
+export const spoolTip = (callId: string, argsDigest: string): string => sha256Hex(JSON.stringify([callId, argsDigest]));
+
+/** Tools known to change nothing, and the steering calls a paused session answers with. */
+const READ_ONLY_TOOLS = new Set([
+	"read", "grep", "glob", "ls", "list", "find", "cat", "view", "search", "read_file", "read_many_files", "list_dir", "list_directory", "list_files",
+	"grep_search", "file_search", "codebase_search", "search_files", "notebookread", "toolsearch", "web_search", "websearch", "web_fetch", "webfetch",
+	"wait", "bashoutput", "taskoutput", "job_output", "askuserquestion", "status",
+	"steering_list", "steering_acknowledge", "steering_wait", "steering_mark_read", "steering_receipts", "steering_session_heartbeat",
+	"memory_recall", "memory_brief", "docs_search", "events_query", "dataplane_get", "dataplane_query", "presence_who", "room_read", "inbox_read",
+	"kb_search", "lessons_read", "lessons_search", "skills_list", "skills_read", "checkpoint_list", "claude_delegation_result",
+]);
+
+/** Whether a pause gate holds a tool back: every tool not known to be read-only. An MCP tool is judged by its own name. */
+export function mutatingTool(tool: string): boolean {
+	const own = tool.startsWith("mcp__") ? tool.slice(tool.lastIndexOf("__") + 2) : tool;
+	return !READ_ONLY_TOOLS.has(own.replace(/^_+/, "").toLowerCase());
+}
+
 export function argsKeys(args: unknown): string[] {
 	if (args === null || typeof args !== "object" || Array.isArray(args)) return [];
 	return Object.keys(args).sort().slice(0, CAPTURE_LIMITS.argsKeys).map((key) => key.slice(0, CAPTURE_LIMITS.key));

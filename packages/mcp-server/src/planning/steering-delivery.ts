@@ -23,7 +23,7 @@
 import { redact } from "../redact.ts";
 import type { EventInput } from "../types.ts";
 import type { PlanningTimerHandle, PlanningTimers } from "./observer.ts";
-import type { SteeringDirective, SteeringExpiryReport, SteeringInbox, SteeringOutcome, SteeringPriority } from "./steering.ts";
+import type { SteeringAckReason, SteeringDirective, SteeringExpiryReport, SteeringInbox, SteeringOutcome, SteeringPriority } from "./steering.ts";
 import type { LiveSessionAccess } from "./steering-sessions-store.ts";
 import type { SteeringWriteResult } from "./steering-tools.ts";
 
@@ -56,11 +56,11 @@ export interface SteeringNotice {
 }
 
 /**
- * The notice for one session, or null when nothing is queued for it. A read: it changes nothing in the inbox. `nowMs` is the
+ * The notice for one session, or null when nothing is queued for it; a directive in `held` (CF-STEERING-13) is not delivered. A read: it changes nothing in the inbox. `nowMs` is the
  * caller's clock, so the age is the caller's to inject.
  */
-export function steeringNoticeFor(inbox: SteeringInbox, sessionId: string, nowMs: number): SteeringNotice | null {
-	const queued = inbox.recordsFor(sessionId).filter((record) => record.state === "queued");
+export function steeringNoticeFor(inbox: SteeringInbox, sessionId: string, nowMs: number, held?: ReadonlySet<string>): SteeringNotice | null {
+	const queued = inbox.recordsFor(sessionId).filter((record) => record.state === "queued" && held?.has(record.directive.id) !== true);
 	if (queued.length === 0) return null;
 	return {
 		count: queued.length,
@@ -91,7 +91,7 @@ export type SessionStateName = (typeof SESSION_STATE_NAMES)[number];
  *
  * `CONTEXT_REFRESH` returns to `ACTIVE` by the live session machine's own rules; this function never asks for `ACTIVE` or `RESUMED`.
  */
-export function sessionStateForAcknowledgement(ack: { action: SteeringDirective["action"]; outcome: SteeringOutcome; reason?: "timeout" | null }): SessionStateName | null {
+export function sessionStateForAcknowledgement(ack: { action: SteeringDirective["action"]; outcome: SteeringOutcome; reason?: SteeringAckReason | null }): SessionStateName | null {
 	if (ack.outcome !== "applied") return null;
 	switch (ack.action) {
 		case "pause":

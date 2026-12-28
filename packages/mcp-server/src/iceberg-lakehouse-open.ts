@@ -20,6 +20,30 @@ export interface LakehouseSeams {
 	readonly fetchImpl?: typeof fetch | undefined;
 	readonly now?: (() => number) | undefined;
 	readonly ledger?: HoursReader | undefined;
+	readonly list?: ObjectLister | undefined;
+}
+
+/** Every object under a prefix of the lakehouse bucket. Rejects rather than answer a partial listing. */
+export type ObjectLister = (prefix: string) => Promise<{ readonly key: string; readonly bytes: number }[]>;
+
+/** The most pages of 1,000 keys one listing reads; a longer prefix rejects. */
+const MAX_LIST_PAGES = 1_000;
+
+function bucketLister(client: Bun.S3Client): ObjectLister {
+	return async (prefix) => {
+		const objects: { key: string; bytes: number }[] = [];
+		let startAfter: string | undefined;
+		for (let page = 0; page < MAX_LIST_PAGES; page++) {
+			const answer = await client.list({ prefix, maxKeys: 1_000, ...(startAfter === undefined ? {} : { startAfter }) });
+			const contents = answer.contents ?? [];
+			for (const object of contents) objects.push({ key: object.key, bytes: object.size ?? 0 });
+			if (answer.isTruncated !== true) return objects;
+			const last = contents.at(-1)?.key;
+			if (last === undefined) throw new Error("the lakehouse bucket answered a truncated listing with no key to continue from");
+			startAfter = last;
+		}
+		throw new Error("the lakehouse prefix holds more objects than one listing reads");
+	};
 }
 
 /** The one ledger read `write-hours` makes: the anchored hours of a window. */
@@ -48,6 +72,10 @@ export interface OpenedLakehouse {
 	readonly commit: boolean;
 	readonly lake: Lakehouse;
 	readonly archive: PeriodArchivePorts;
+	/** The bucket the tables live in: what orphan collection deletes from. */
+	readonly store: S3Like;
+	/** Null when the bucket client was injected without a lister. */
+	readonly list: ObjectLister | null;
 }
 
 /**
@@ -69,7 +97,14 @@ export function openLakehouse(env: Record<string, string | undefined>, seams: La
 	const tokens = polaris === null ? null : new PolarisTokenSource({ catalogUrl: settings.catalogUrl, clientId: polaris.clientId, clientSecret: polaris.clientSecret, scope: polaris.scope, fetchImpl: seams.fetchImpl });
 	const catalog = seams.catalog ?? createRestCatalog({ url: settings.catalogUrl, warehouse: settings.warehouse, ...(tokens !== null ? { tokenProvider: () => tokens.token() } : { token: r2?.apiToken ?? undefined }), fetchImpl: seams.fetchImpl });
 	const prefix = normalizePrefix(ledgerArchivePrefix);
+	let list = seams.list ?? null;
+	if (list === null && seams.store === undefined) {
+		if (polaris !== null) list = bucketLister(new Bun.S3Client({ endpoint: polaris.s3Endpoint, bucket, accessKeyId: polaris.s3AccessKeyId, secretAccessKey: polaris.s3SecretAccessKey, region: polaris.s3Region }));
+		else if (r2 !== null) list = bucketLister(new Bun.S3Client({ endpoint: r2.endpoint, bucket, ...(r2.icebergKeys ?? { accessKeyId: r2.accessKeyId, secretAccessKey: r2.secretAccessKey }), region: "auto" }));
+	}
 	return {
+		store,
+		list,
 		commit: settings.mode === "enforce",
 		lake: new Lakehouse({ catalog, store, bucket, now: seams.now ?? Date.now }),
 		archive: {

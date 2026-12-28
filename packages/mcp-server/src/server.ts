@@ -1346,7 +1346,7 @@ export function createHttpServer(
 						surface: attribution.surface,
 					} as Parameters<Substrate["emit"]>[0],
 					{
-						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1", gate: true }),
+						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1", gate: true, ...(surface === null ? {} : { writer: surface }) }),
 						writers: loopFanoutStubWriters,
 					},
 				);
@@ -2475,7 +2475,7 @@ export function createHttpServer(
 					sendJson(res, contextScope.status, contextScope.body);
 					return;
 				}
-				sendJson(res, 200, await substrate.sessionContext(parsed.value));
+				sendJson(res, 200, await substrate.sessionContext(parsed.value, undefined, surface));
 				return;
 			}
 

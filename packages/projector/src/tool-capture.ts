@@ -3,10 +3,10 @@
  * and the bounded, fail-open POST /events that reports it. Arguments and results never leave the
  * host: only the digest and top-level key names of the arguments do.
  *
- * Off unless `SUBSTRATE_CAPTURE_TOOLS` is on. See docs/tool-capture.md.
+ * With `SUBSTRATE_DATAPLANE` on as well, a receipt carries the call's position and trace carrier (see
+ * dataplane/session.ts). Off unless `SUBSTRATE_CAPTURE_TOOLS` is on. See docs/tool-capture.md.
  */
 import { execFile } from "node:child_process";
-import { resolveBearer } from "../../cli/src/token.ts";
 import {
 	argsDigest,
 	argsKeys,
@@ -18,9 +18,8 @@ import {
 } from "../../mcp-server/src/dataplane/contracts.ts";
 import { envFlag } from "../../mcp-server/src/env-flag.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
-
-export type Env = Record<string, string | undefined>;
-export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+import { type Env, type FetchLike, type Link, postEvent } from "./dataplane/client.ts";
+import { afterReceipt, type ReceiptStamp } from "./dataplane/session.ts";
 
 export interface FinishedToolCall {
 	surface: string;
@@ -33,6 +32,10 @@ export interface FinishedToolCall {
 	startedAt: number;
 	durationMs: number;
 	repo?: string | undefined;
+	/** The call's place in the session, from `issueCall`, while the data plane hooks are on. */
+	stamp?: ReceiptStamp | undefined;
+	/** The result, read on the host only (recall ids and hit ids); it is never sent. */
+	result?: unknown;
 }
 
 interface ToolReceiptEvent {
@@ -42,15 +45,36 @@ interface ToolReceiptEvent {
 	session_id: string;
 	repo?: string;
 	summary: string;
-	payload: ToolCallCapture & { action: typeof TOOL_RECEIPT_ACTION };
+	trace_id?: string;
+	span_id?: string;
+	payload: ToolCallCapture & {
+		action: typeof TOOL_RECEIPT_ACTION;
+		call_seq?: number;
+		seq?: number;
+		traceparent?: string;
+		previous_session_id?: string;
+	};
 }
 
-const DEFAULT_URL = "http://127.0.0.1:7410";
-const POST_TIMEOUT_MS = 1500;
 const REPO_TIMEOUT_MS = 500;
 
 export function captureEnabled(env: Env): boolean {
 	return envFlag(env.SUBSTRATE_CAPTURE_TOOLS);
+}
+
+function stamped({ stamp }: FinishedToolCall): Pick<ToolReceiptEvent, "trace_id" | "span_id"> & { payload: Partial<ToolReceiptEvent["payload"]> } {
+	if (stamp === undefined) return { payload: {} };
+	// `00-<trace>-<span>-<flags>`, as `ensureTrace` formats it.
+	const [, traceId, spanId] = stamp.traceparent?.split("-") ?? [];
+	return {
+		...(traceId === undefined || spanId === undefined ? {} : { trace_id: traceId, span_id: spanId }),
+		payload: {
+			call_seq: stamp.seq,
+			seq: stamp.seq,
+			...(stamp.traceparent === undefined ? {} : { traceparent: stamp.traceparent }),
+			...(stamp.previousSessionId === undefined ? {} : { previous_session_id: stamp.previousSessionId }),
+		},
+	};
 }
 
 function receiptEvent(call: FinishedToolCall): ToolReceiptEvent {
@@ -60,6 +84,7 @@ function receiptEvent(call: FinishedToolCall): ToolReceiptEvent {
 	const summary = redact(`${tool} ${call.outcome} in ${durationMs} ms${keys.length > 0 ? ` (args: ${keys.join(", ")})` : ""}`)
 		.replace(/\s+/g, " ")
 		.slice(0, CAPTURE_LIMITS.summary);
+	const { payload: extra, ...trace } = stamped(call);
 	return {
 		surface: call.surface,
 		kind: "tool.call",
@@ -67,6 +92,7 @@ function receiptEvent(call: FinishedToolCall): ToolReceiptEvent {
 		session_id: call.sessionId,
 		...(call.repo === undefined ? {} : { repo: call.repo }),
 		summary,
+		...trace,
 		payload: {
 			action: TOOL_RECEIPT_ACTION,
 			call_id: call.callId.slice(0, CAPTURE_LIMITS.id),
@@ -74,9 +100,10 @@ function receiptEvent(call: FinishedToolCall): ToolReceiptEvent {
 			outcome: call.outcome,
 			started_at: new Date(call.startedAt).toISOString(),
 			duration_ms: durationMs,
-			args_digest: argsDigest(call.args),
+			args_digest: call.stamp?.argsDigest ?? argsDigest(call.args),
 			args_keys: keys,
 			summary,
+			...extra,
 		},
 	};
 }
@@ -84,15 +111,11 @@ function receiptEvent(call: FinishedToolCall): ToolReceiptEvent {
 /** Reports one call. Never throws; false when the substrate did not accept it. */
 export async function reportToolCall(call: FinishedToolCall, env: Env, fetchImpl: FetchLike = fetch): Promise<boolean> {
 	try {
-		const token = resolveBearer(call.surface, env);
-		const base = (env.SUBSTRATE_URL?.trim() || DEFAULT_URL).replace(/\/+$/, "");
-		const response = await fetchImpl(`${base}/events`, {
-			method: "POST",
-			headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
-			body: JSON.stringify(receiptEvent(call)),
-			signal: AbortSignal.timeout(POST_TIMEOUT_MS),
-		});
-		return response.ok;
+		const link: Link = { surface: call.surface, env, fetchImpl };
+		const event = receiptEvent(call);
+		const sent = await postEvent(link, { ...event });
+		if (sent.ok && call.stamp !== undefined) await afterReceipt(link, call.sessionId, call.stamp, { tool: event.payload.tool, result: call.result }, sent.id);
+		return sent.ok;
 	} catch {
 		return false;
 	}

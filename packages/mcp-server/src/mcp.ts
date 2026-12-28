@@ -61,6 +61,9 @@ import { ragMachine, withLightragNotice } from "./rag-machine.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
 import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISABLED_MESSAGE } from "./session-context.ts";
 import { contextWindowFor, registerContextWindowTools } from "./context-window/tool.ts";
+import { registerDataplaneTools } from "./dataplane/engine/tools.ts";
+import { contentionFor, deliverableDirectives } from "./dataplane/hooks/steering.ts";
+import { gateDataplaneCalls } from "./dataplane/hooks/tool-dispatch.ts";
 import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_DISABLED_MESSAGE } from "./session-snapshot.ts";
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
@@ -138,6 +141,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	// grants. Legacy/shadow callers carry no attribution and are unaffected.
 	if (fabricAttribution !== undefined) gateFabricTools(server, fabricAttribution.operations);
 	const liveCaller = { surface: callerSurface, isOperator, fabric: fabricAttribution };
+	// ADR 0033: quarantine, contract, idempotency and deadline checks on every tool registered below.
+	if (substrate.dataplane !== null) gateDataplaneCalls(server, substrate.dataplane, callerSurface ?? "unattributed");
 	const liveOptions = (args: unknown, sessionBinding?: string) => ({ caller: liveCaller, sessionBinding, preparedLiveDispatch: context?.preparedLiveDispatch, invocationArgs: args });
 	const liveReply = async (run: () => Promise<unknown>) => {
 		try { const result = await run(); return result !== null && typeof result === "object" && "status" in result && result.status === "refused" ? { ...json(result), isError: true } : json(result); }
@@ -191,6 +196,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				age_s: z.number().int().nonnegative().optional().describe("seconds since the served brief was composed; present only when it was served stale"),
 				trace_id: z.string().describe("fresh per-answer trace id, `tr_` + 26 `[0-9a-z]`; the `X-Substrate-Trace` header on REST"),
 				past_trace_ids: z.array(z.string()).describe("the chain this answer links into: your `past_trace_ids` plus your `last_trace_id`, bounded to the last 5; empty on a fresh chain"),
+				...(substrate.dataplane === null
+					? {}
+					: { completeness: z.object({ state: z.enum(["COMPLETE", "PARTIAL"]), missingPlanes: z.array(z.object({ plane: z.string(), reason: z.enum(["down", "skipped", "timeout"]) })) }).optional().describe("which planes this brief lacks, and why") }),
 			},
 		},
 		async (args) => {
@@ -239,6 +247,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					state: detail.state,
 					surface: briefSurface,
 					failed_sources: detail.failed,
+					...(detail.completeness === undefined ? {} : { completeness: detail.completeness }),
 					snapshot_at: detail.snapshotAt,
 					profile: detail.profile,
 					...(detail.ageS !== undefined ? { age_s: detail.ageS } : {}),
@@ -282,7 +291,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (!parsed.ok) return refusal(parsed.error);
 			const contextScope = await substrate.scopedRepoRefusal("session_context", callerSurface, parsed.value.repoId, true);
 			if (contextScope !== null) return { ...json(contextScope.body), isError: true };
-			return json(await substrate.sessionContext(parsed.value));
+			return json(await substrate.sessionContext(parsed.value, undefined, callerSurface));
 		},
 	);
 
@@ -923,7 +932,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				// phase-F23:end
 				surface: attribution.surface,
 				// phase-G13:begin
-			}, { gate: true });
+			}, { gate: true, ...(callerSurface === null ? {} : { writer: callerSurface }) });
 			// phase-G13:end
 			return json({
 				id: event.id,
@@ -992,7 +1001,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					if (fenced.refusal !== undefined) return { ...json({ ok: false, stored: false, failed_index: index, ...fenced.refusal }), isError: true };
 					prepared.push({ ...rest, ...(fenced.stamp === undefined ? {} : { payload: { ...(rest.payload ?? {}), lease_fence: fenced.stamp } }), surface: attribution.surface });
 				}
-				const result = await substrate.emitBatch(prepared, args.batch_key);
+				const result = await substrate.emitBatch(prepared, args.batch_key, callerSurface === null ? {} : { writer: callerSurface });
 				return result.ok ? json(result) : { ...json(result), isError: true };
 			},
 		);
@@ -2107,7 +2116,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		substrate.index?.htilBus({
 			emit: async (record) => {
 				// phase-F19:begin
-				await substrate.emit(htilEventInput(surface, record));
+				await substrate.emit(htilEventInput(surface, record), callerSurface === null ? {} : { writer: callerSurface });
 				// phase-F19:end
 			},
 		});
@@ -2898,7 +2907,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async (args) => {
 			const writeGate = await substrate.scopedWriteRefusal("graph_register", callerSurface, { repo: args.repo, graph_id: args.graph_id });
 			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
-			return json(await substrate.registerGraph({ ...args, surface: args.surface ?? callerSurface }));
+			// The first registrant owns the graph; only an operator may name another surface.
+			return json(await substrate.registerGraph({ ...args, surface: isOperator ? (args.surface ?? callerSurface) : (callerSurface ?? args.surface) }));
 		},
 	);
 
@@ -2973,9 +2983,15 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					),
 				ttl_seconds: ttlSchema,
 				surface: surfaceSchema.optional(),
+				...(substrate.dataplane === null
+					? {}
+					: {
+							plan_host: z.string().max(100).optional().describe("the host running this plan, once it was handed over"),
+							plan_fence: z.number().int().min(0).optional().describe("that host's plan fence"),
+						}),
 			},
 		},
-		async ({ graph_id, node_id, session_id, ttl_seconds, surface }) => {
+		async ({ graph_id, node_id, session_id, ttl_seconds, surface, plan_host, plan_fence }) => {
 			const attribution = claimAttribution(callerSurface, surface);
 			if ("refused" in attribution) return refusal(attribution.refused);
 			// A null caller skips the holder's check inside the lease, which is right
@@ -2991,7 +3007,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const leaseGate = await substrate.scopedGraphRefusal("graph_claim", callerSurface, graph_id);
 			if (leaseGate !== null) return { ...json(leaseGate.body), isError: true };
 			return json(
-				await substrate.claimNode(graph_id, node_id, attribution.surface, session_id, callerSurface, ttl_seconds),
+				await substrate.claimNode(graph_id, node_id, attribution.surface, session_id, callerSurface, ttl_seconds, { host: plan_host, fence: plan_fence }),
 			);
 		},
 	);
@@ -3650,8 +3666,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },
 		},
 		async (args) => {
-			const reply = await substrate.roomPost(callerSurface, args);
-			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+			const reply = await substrate.roomPostTool(callerSurface, args);
+			// 202: the outbox holds the post and retries it.
+			return reply.status < 300 ? json(reply.body) : { ...json(reply.body), isError: true };
 		},
 	);
 
@@ -3713,7 +3730,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			inputSchema: { graph_id: roomGraph, huddle_id: huddleId, text: z.string().describe("At most 3600 characters.") },
 			annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },
 		},
-		async (args) => huddleReply(await substrate.huddleSay(callerSurface, args)),
+		async (args) => huddleReply(await substrate.huddleSayTool(callerSurface, args)),
 	);
 
 	server.registerTool(
@@ -5066,7 +5083,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				annotations: { readOnlyHint: true },
 			},
 			async (args) => {
-				const listed = await listSteering(steering, steeringCaller, args, context?.preparedLiveDispatch);
+				const answered = await listSteering(steering, steeringCaller, args, context?.preparedLiveDispatch);
+				const listed =
+					answered.status === "listed"
+						? { ...answered, directives: deliverableDirectives(answered.directives, await contentionFor(substrate.dataplane, answered.target_session_id), (directive) => directive.state === "queued") }
+						: answered;
 				return listed.status === "listed" || listed.status === "not-configured" ? json(listed) : { ...json(listed), isError: true };
 			},
 		);
@@ -5195,6 +5216,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	// insights:end
 
 	registerContextWindowTools(server, contextWindowFor(substrate.config), callerSurface);
+
+	// ADR 0033: registered only while SUBSTRATE_DATAPLANE is on.
+	if (substrate.dataplane !== null) registerDataplaneTools(server, substrate.dataplane, { surface: callerSurface, isOperator });
 
 	// Keep this call last: it removes every tool a guest may not use, so whatever is registered above is covered.
 	if (isGuestSurface(callerSurface)) confineGuestTools(server, substrate, substrate.config.guests, callerSurface);

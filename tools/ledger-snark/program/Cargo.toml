@@ -1,0 +1,21 @@
+[package]
+name = "ledger-snark-verifier"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+groth16-solana = "0.3"
+solana-program = "2.2"
+
+[build-dependencies]
+groth16-solana = { version = "0.3", features = ["circom-vk"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
+
+# Not part of any enclosing workspace.
+[workspace]

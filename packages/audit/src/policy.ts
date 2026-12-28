@@ -66,6 +66,10 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	"corpus_ingest",
 	// Phase 74: a cross-repo fan-out writes branches in two or more repositories, so it is recorded before it runs.
 	"cross_repo_fanout",
+	// ADR 0033: a move of a data plane record is shared state other agents act on.
+	"dataplane_act",
+	// Some feature queries create and move records (a detection pass, a reservation), so a query is recorded before it runs, like an act.
+	"dataplane_query",
 	// insights: a read, but one door to every insight, including those over operator-only sources (skill lend grants, as
 	// `skill_lend_status`), so it is recorded before it runs.
 	"insight_run",
@@ -203,6 +207,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// The context window is derived and expiring, and both calls sit inside a turn: an unwritable audit file must not fail it.
 	"context_append",
 	"context_window",
+	// ADR 0033: the data plane reads move nothing.
+	"dataplane_describe",
+	"dataplane_get",
 	// Phase 68 (FLEET-02): the worktree registry read, as an MCP tool and the `GET /worktrees` route under one name. Inspection only.
 	"worktree_list",
 	// Phase 83 (E1): the live-session registry read. Inspection only, and a failed read degrades to last-known instead of refusing.

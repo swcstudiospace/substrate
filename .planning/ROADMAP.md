@@ -1679,7 +1679,7 @@ Ultrathink charts of 162; nothing is verified yet.
 - [ ] Phase 162: [Statecharts and actors](phases/162-statecharts-actors/CONTEXT.md)
 - [ ] Phase 163: [SpacetimeDB live state](phases/163-spacetimedb-live-state/CONTEXT.md)
 - [ ] Phase 164: [Lakehouse, analytics and tracing](phases/164-lakehouse-analytics-tracing/CONTEXT.md)
-- [ ] Phase 165: [Catalogue delivery waves](phases/165-catalogue-delivery-waves/CONTEXT.md)
+- [ ] Phase 165: [Catalogue delivery waves](phases/165-catalogue-delivery-waves/CONTEXT.md) (all 200 built behind `SUBSTRATE_DATAPLANE`, off; not live-verified: [165-01-SUMMARY](phases/165-catalogue-delivery-waves/165-01-SUMMARY.md))
 
 ## Progress
 

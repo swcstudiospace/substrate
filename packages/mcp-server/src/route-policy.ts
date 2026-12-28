@@ -72,6 +72,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	session_context: GATED("scopedRepoRefusal: the named repository must be granted"),
 	context_append: GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
 	context_window: GLOBAL("reads only the caller's own surface and session context window; it names no repository"),
+	dataplane_describe: GLOBAL("the data plane's feature descriptions and input schemas; they hold no repository data"),
+	dataplane_get: GATED("FeatureEngine.get and list: a record's repository, and a repository named by the filter, must be granted; a listing is narrowed to granted repositories"),
+	dataplane_act: GATED("FeatureEngine.create and act: the record's repository must be granted before anything runs"),
+	dataplane_query: GATED("FeatureEngine.query: a repository the input names must be granted, and records and events are narrowed to granted repositories"),
 	events_emit: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
 	// phase-G16:begin
 	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),
