@@ -14459,12 +14459,12 @@ export class Substrate {
 		// Hindsight on the cooling path, so LightRAG is not asked.
 		const configured = this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
 		const loadedReply = prepared !== undefined || typeof input.steering === "string" || question.trim().length === 0 || !configured || input.probe === true ? await load() : await cached();
-		// A reply stored before `degraded` became required has no flag: only healthy answers were stored, so absence means `false`
-		// (inferred `true` only when the stored shape itself shows the backend did not serve it whole).
+		// A reply stored before `degraded` became required has no flag: infer it from every shape that shows the
+		// backend did not serve it whole, so a cached lexical-only/fallback reply is not masked as healthy.
 		const answer: SearchReply =
 			typeof loadedReply.degraded === "boolean"
 				? loadedReply
-				: { ...loadedReply, degraded: loadedReply.backend === "none" || loadedReply.fallback !== undefined || (loadedReply.degraded_datasets?.length ?? 0) > 0 };
+				: { ...loadedReply, degraded: loadedReply.fallback !== undefined || loadedReply.backend === "none" || loadedReply.backend === "hindsight" || loadedReply.reason !== undefined || (loadedReply.degraded_datasets?.length ?? 0) > 0 };
 		// A reply joined from a concurrent load is as fresh as one this request computed, so only a stored one says `cached`.
 		const served: SearchReply = fromStore ? { ...answer, cached: true } : answer;
 		// The re-rank reads the answer after the cache, per call, so the stored answer never carries it and a manifest change shows at once.
@@ -18128,7 +18128,9 @@ export class Substrate {
 		if (this.docsLast === null) { const ready = this.docsBackendReady(); return { backend, state: ready ? "unknown" : "off", degraded: !ready }; }
 		const { degraded, ...last } = this.docsLast;
 		const ready = this.docsBackendReady();
-		return { backend, state: !ready ? "off" : degraded ? "degraded" : "ok", degraded: degraded || !ready, ...last };
+		// `off` is reported without the stale last search: its `served_by`/`reason`/`at` would misdescribe a backend that is not set up.
+		if (!ready) return { backend, state: "off", degraded: true };
+		return { ...last, backend, state: degraded ? "degraded" : "ok", degraded };
 	}
 
 	/**

@@ -470,10 +470,10 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		ragResultCache.delete(key);
 		return undefined;
 	}
-	// A reply cached before `degraded` became required has no flag: only healthy LightRAG answers were
-	// stored, so its absence means `false` (a fallback answer, never stored, would mean `true`).
+	// A reply cached before `degraded` became required has no flag: infer it from every degraded shape
+	// (fallback, none/hindsight backend, or a reason such as a partial answer), matching `searchDocs`.
 	if (typeof entry.result.degraded === "boolean") return entry.result;
-	return { ...entry.result, degraded: entry.result.fallback !== undefined || entry.result.backend === "none" || entry.result.backend === "hindsight" };
+	return { ...entry.result, degraded: entry.result.fallback !== undefined || entry.result.backend === "none" || entry.result.backend === "hindsight" || entry.result.reason !== undefined };
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
@@ -3713,7 +3713,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		"docs_search",
 		{
 			title: "Search the docs datasets",
-			description: "Search shared documentation. Historical session_id is attribution only. Private live directions, notices and event context require explicit steering_session_id and session_binding. Private results are never shared-cache entries.",
+			description: "Search shared documentation. Historical session_id is attribution only. Private live directions, notices and event context require explicit steering_session_id and session_binding. Private results are never shared-cache entries. The reply always carries `degraded: boolean` (`false` when the configured backend served the whole answer).",
 			inputSchema: DOCS_SEARCH_INPUT,
 			annotations: { readOnlyHint: true },
 		},
@@ -4580,7 +4580,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"augment the query (STEERING) and relations bias toward directory-rooted planning paths. " +
 				"Retries with exponential backoff; a failing plane degrades gracefully to Hindsight recall " +
 				"(`fallback: \"hindsight\"`) without changing Hindsight. Read-only. Replies are idempotent " +
-				"under `idempotency_key`. A LightRAG-served reply is replayed for five minutes; a degraded or fallback reply is never replayed. The reply carries the RAG machine snapshot and the untrusted-text notice.",
+				"under `idempotency_key`. A LightRAG-served reply is replayed for five minutes; a degraded or fallback reply is never replayed. The reply carries the RAG machine snapshot and the untrusted-text notice, and always carries `degraded: boolean` (`false` when the named backend served whole).",
 			inputSchema: {
 				question: z.string().describe("The docs question, in your words."),
 				mode: z.enum(["naive", "local", "global", "hybrid", "mix"]).optional().describe("LightRAG query mode; omitted means the mode a leading /mix or /hybrid in the question names, else the deployment default (SUBSTRATE_LIGHTRAG_QUERY_MODE, hybrid when unset)."),

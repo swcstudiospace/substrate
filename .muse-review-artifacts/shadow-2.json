@@ -1,10 +1,10 @@
 {
-  "briefHash": "e483592da6a25cafa9a8d8f3c6ee394fd4e4434cd9ea9c8067ec1e01bc4ce73d",
+  "briefHash": "0493897c796a448f268d2c12f24fa8a3837dbd1184274d94eb7e8e0d14c8ae23",
   "verdict": {
-    "briefHash": "e483592da6a25cafa9a8d8f3c6ee394fd4e4434cd9ea9c8067ec1e01bc4ce73d",
+    "briefHash": "0493897c796a448f268d2c12f24fa8a3837dbd1184274d94eb7e8e0d14c8ae23",
     "repo": "swcstudiospace/substrate",
-    "pr": 580,
-    "headSha": "5fb9cf477cb9a355df276d6601514bd9dc8bbe56",
+    "pr": 583,
+    "headSha": "5719eae2692998702420da9ef6d68f0b59083bd2",
     "round": 2,
     "score": {
       "score": 4,
@@ -27,7 +27,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 10 files"
+        "detail": "4 parts across 19 files"
       },
       {
         "stage": "ember",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1798418051917,
-    "signature": "b887aa070f38b243c0aaf59ff3ea08ff78ca84aa30fe979e284194b9549d4e5d"
+    "synthesisAt": 1798422486697,
+    "signature": "bc379b19f12e7494f30cbc338a5c0cc7fc1704124d9f306321c7d61d70c2ff45"
   },
   "panelScore": {
     "score": 4,
@@ -181,10 +181,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 2,
     "openMinors": 2,
     "openNits": 0,
     "minorDeduction": 1,
@@ -205,7 +205,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
@@ -217,8 +217,10 @@
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/huddle-run.ts|correctness|On post failure this error reply omits woken/turned_by even though the turn note was already recorded and counts toward ",
-      "packages/mcp-server/src/huddle-run.ts|correctness|On the delivered:false path (post returns non-200) a non-guest opener gets no woken/turned_by, contradicting the new con"
+      "packages/mcp-server/src/docs-search.ts|runtime|Breaking wire change: SearchReply.degraded and RagLightragResult.degraded change from absent-when-healthy to false-when-",
+      "packages/mcp-server/src/mcp.ts|correctness|getCachedRagResult migration checks backend==hindsight/none/fallback but RagLightragResult cached before this change cou",
+      "packages/mcp-server/src/service.ts|correctness|Service cache-rehydration inference in searchDocs degrades a stored healthy reply incorrectly for lexical-only and other",
+      "packages/mcp-server/src/service.ts|correctness|docsHealth() returns degraded: !ready when docsLast===null (off=>true, unknown=>false) but when docsLast!==null returns "
     ]
   },
   "perLens": [
@@ -259,7 +261,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-580-5fb9cf477cb9",
+    "runId": "ci-swcstudiospace/substrate-583-5719eae26929",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
