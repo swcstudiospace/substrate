@@ -1569,8 +1569,19 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 				reply.backend === "none" ||
 				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 			const degraded = implied || reply.degraded === true;
-			if (reply.degraded !== degraded)
-				value = { ...reply, degraded, ...(Array.isArray(reply.chunks) ? { chunks: [...reply.chunks] } : {}) };
+			// F-77: always clone the nested arrays and their entries on this path, not only
+			// chunks when the flag flips — a holder mutating a returned `degraded_datasets`
+			// (or chunk) entry must never reach the object the envelope parsed.
+			value = {
+				...reply,
+				degraded,
+				...(Array.isArray(reply.chunks)
+					? { chunks: reply.chunks.map((chunk) => (chunk !== null && typeof chunk === "object" ? { ...(chunk as object) } : chunk)) }
+					: {}),
+				...(Array.isArray(reply.degraded_datasets)
+					? { degraded_datasets: reply.degraded_datasets.map((entry) => ({ ...(entry as { dataset: string; reason: string }) })) }
+					: {}),
+			};
 		}
 		if (!validated && !shapeOk(klass, value)) return { ok: false };
 		return { ok: true, value: value as T };

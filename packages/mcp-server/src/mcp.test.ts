@@ -13,7 +13,7 @@ import { ReadThroughCache, type CacheRedis } from "./cache.ts";
 import { ActionsQueue, InMemoryActionsQueueDriver } from "./loop-actions-queue.ts";
 import { loadConfig } from "./config.ts";
 import type { EventQuery } from "./greptime.ts";
-import { createMcpServer, ingestRefusalIsGate, ragMachine, resetRagMachine } from "./mcp.ts";
+import { createMcpServer, getCachedRagResult, ingestRefusalIsGate, ragMachine, resetRagMachine, setCachedRagResult } from "./mcp.ts";
 import { Substrate } from "./service.ts";
 import { memoryDocIndexStore, type DocIndexStore } from "./docs-index/store.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
@@ -25,6 +25,36 @@ import { withoutHindsightEnv } from "./test-support.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { ProposeFailed, ProposeRefused, type ProposeOptions, type ProposeResult, type SkillProposer } from "./skills/propose.ts";
 import type { SubstrateEvent, Surface } from "./types.ts";
+
+describe("the LightRAG replay cache (F-80)", () => {
+	test("set/get clone nested chunks, graph and state: holder mutation does not persist", () => {
+		const result = {
+			backend: "index" as const,
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1 }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "closed" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		};
+		setCachedRagResult("f80-test-key", result);
+		result.chunks[0]!.title = "mutated-at-store";
+		result.chunks.push({ content: "x", title: "x", sourceUrl: "x", score: 0 });
+		result.graph.entities = 99;
+		result.state.consecutiveFailures = 99;
+		const first = getCachedRagResult("f80-test-key");
+		expect(first?.chunks).toHaveLength(1);
+		expect(first?.chunks[0]?.title).toBe("t");
+		expect(first?.graph.entities).toBe(1);
+		expect(first?.state.consecutiveFailures).toBe(0);
+		first!.chunks[0]!.title = "mutated-at-read";
+		first!.graph.relations = 99;
+		first!.state.consecutiveSuccesses = 99;
+		const second = getCachedRagResult("f80-test-key");
+		expect(second?.chunks[0]?.title).toBe("t");
+		expect(second?.graph.relations).toBe(2);
+		expect(second?.state.consecutiveSuccesses).toBe(1);
+		expect(second?.chunks[0]).not.toBe(first?.chunks[0]);
+	});
+});
 
 /** A ledger stub recording what was appended and what was asked of it. */
 function ledger(rows: Array<Record<string, unknown>> = []) {

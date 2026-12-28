@@ -134,10 +134,11 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 	// F-52: an absent flag is the legacy healthy shape, but a present non-boolean (e.g. "true"
 	// from a proxy/other server) must reject, never coerce to healthy.
 	if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") throw new Error("docs/search reply degraded must be a boolean");
-	// F-56/F-68: a malformed `degraded_datasets` entry (e.g. `{dataset: 1}`) is fail-closed degraded,
-	// mirroring `withInferredDegraded` on the serving path (which evicts/refetches) rather than a
-	// golden-canary hard throw: strip the malformed field and score the reply as degraded.
-	const malformedDatasets =
+	// F-78: a malformed `degraded_datasets` entry (e.g. `{dataset: 1}`) is a corrupt server
+	// payload, not merely a degraded reply: fail loudly like the non-boolean `degraded` case
+	// above, instead of stripping the whole field (valid diagnostics included) and scoring
+	// a masked reply. The serving path rejects/evicts such an entry and refetches.
+	if (
 		reply.degraded_datasets !== undefined &&
 		(!Array.isArray(reply.degraded_datasets) ||
 			!reply.degraded_datasets.every(
@@ -147,13 +148,13 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 					!Array.isArray(entry) &&
 					typeof entry.dataset === "string" &&
 					typeof entry.reason === "string",
-			));
-	const implied =
-		malformedDatasets || reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+			))
+	)
+		throw new Error("docs/search reply degraded_datasets must be an array of {dataset, reason} strings");
+	const implied = reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
-	if (reply.degraded === degraded && !malformedDatasets) return reply;
-	const { degraded_datasets: _malformed, ...rest } = reply;
-	return malformedDatasets ? { ...rest, degraded } : { ...reply, degraded };
+	if (reply.degraded === degraded) return reply;
+	return { ...reply, degraded };
 }
 
 export interface GoldenScore {

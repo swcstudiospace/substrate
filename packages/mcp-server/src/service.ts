@@ -18122,9 +18122,10 @@ export class Substrate {
 		const backend = this.config.docsBackend;
 		const ready = this.docsBackendReady();
 		const last = this.docsLast;
-		// Phase 145 plan §3, as amended by review F-44/F-45: `off` (backend not set up) ⇒ `true`, still carrying
+		// Phase 145 plan §3, as amended by review F-44/F-45/F-79: `off` (backend not set up) ⇒ `true`, still carrying
 		// the last search's served_by/reason/at when one ran; `unknown` (no search yet, backend ready) ⇒
-		// `degraded` absent — not-yet-known must not read as affirmatively healthy. Otherwise the last flag.
+		// `degraded: true` — always present as a boolean, and not-yet-known must not read as affirmatively
+		// healthy (the `unknown` state still distinguishes it from a known degradation). Otherwise the last flag.
 		if (!ready) {
 			if (last === null) return { backend, state: "off", degraded: true };
 			// `docsLast.reason` is already classified (`docsReasonClass` at write time); pick fields
@@ -18138,7 +18139,7 @@ export class Substrate {
 				...(last.at !== undefined ? { at: last.at } : {}),
 			};
 		}
-		if (last === null) return { backend, state: "unknown" };
+		if (last === null) return { backend, state: "unknown", degraded: true };
 		const { degraded: _lastDegraded, ...rest } = last;
 		return { ...rest, backend, state: last.degraded ? "degraded" : "ok", degraded: last.degraded };
 	}
@@ -19136,8 +19137,8 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
-	/** Phase 145 plan §3 as amended (F-44/F-45): `true` while `off` or when the last search was not served whole; `false` after a whole answer; absent while `unknown` (no search yet — not-yet-known is not healthy). While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
-	degraded?: boolean;
+	/** Phase 145 plan §3 as amended (F-44/F-45/F-79): always present. `true` while `off`, while `unknown` (no search yet — not-yet-known is not healthy; `state` distinguishes it), or when the last search was not served whole; `false` after a whole answer. While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
+	degraded: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;
 	at?: string;

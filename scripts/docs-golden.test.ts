@@ -228,11 +228,12 @@ describe("the CLI", () => {
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: "true" })).toThrow("degraded must be a boolean");
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: 1 })).toThrow("degraded must be a boolean");
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: null })).toThrow("degraded must be a boolean");
-		// F-56/F-68: malformed `degraded_datasets` entries are fail-closed degraded (field stripped),
-		// mirroring `withInferredDegraded`, not a hard throw.
-		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: 1, reason: "boom" }] })).toMatchObject({ degraded: true });
-		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d" }] }).degraded_datasets).toBeUndefined();
-		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [null] }).degraded).toBe(true);
+		// F-78: malformed `degraded_datasets` entries fail loudly like a non-boolean `degraded`,
+		// never stripped-and-scored as merely degraded (valid entries would be lost with it).
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: 1, reason: "boom" }] })).toThrow("degraded_datasets");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d" }] })).toThrow("degraded_datasets");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [null] })).toThrow("degraded_datasets");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }, { dataset: 1, reason: "x" }] })).toThrow("degraded_datasets");
 	});
 
 	test("parses its three modes and nothing else", () => {

@@ -2284,6 +2284,26 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(await cache.peek<Reply>("docs-search", "cursor", goodDatasets)).toMatchObject({ degraded: true, backend: "index" });
 	});
 
+	test("docs-search rehydration clones degraded_datasets entries: holder mutation does not persist (F-77)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const args = { repo: "acme/app", q: "clone-datasets" };
+		await cache.put(
+			"docs-search",
+			"cursor",
+			args,
+			{ chunks: [{ title: "t" }], untrusted: "notice", backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }] },
+			300,
+		);
+		type Reply = { chunks: Array<{ title: string }>; untrusted: string; backend: string; degraded: boolean; degraded_datasets: Array<{ dataset: string; reason: string }> };
+		const first = await cache.peek<Reply>("docs-search", "cursor", args);
+		first?.degraded_datasets[0]?.reason = "mutated";
+		first?.chunks[0] && (first.chunks[0].title = "mutated");
+		const second = await cache.peek<Reply>("docs-search", "cursor", args);
+		expect(second?.degraded_datasets[0]?.reason).toBe("boom");
+		expect(second?.chunks[0]?.title).toBe("t");
+		expect(second?.degraded_datasets[0]).not.toBe(first?.degraded_datasets[0]);
+	});
+
 	test("the warehouse class carries the 300s ceiling, its gen key and its key builder", () => {
 		expect(CACHE_CLASSES as readonly string[]).toContain("warehouse");
 		expect(CACHE_TTL.warehouse).toBe(300);

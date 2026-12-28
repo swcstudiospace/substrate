@@ -463,6 +463,16 @@ const RAG_RESULT_TTL_MS = 5 * 60_000;
 const RAG_RESULT_CAP = 200;
 const ragResultCache = new Map<string, { result: RagLightragResult; expiresAt: number }>();
 
+/** Deep-enough copy for the replay cache (F-80): nested `chunks` entries, `graph` and `state` are cloned so a holder mutating any of them cannot reach the cached entry (and vice versa at the store boundary). */
+function cloneRagResult(result: RagLightragResult): RagLightragResult {
+	return {
+		...result,
+		chunks: Array.isArray(result.chunks) ? result.chunks.map((chunk) => (chunk !== null && typeof chunk === "object" ? { ...chunk } : chunk)) : result.chunks,
+		graph: result.graph !== null && typeof result.graph === "object" ? { ...result.graph } : result.graph,
+		state: result.state !== null && typeof result.state === "object" ? { ...result.state } : result.state,
+	};
+}
+
 export function getCachedRagResult(key: string): RagLightragResult | undefined {
 	const entry = ragResultCache.get(key);
 	if (entry === undefined) return undefined;
@@ -470,10 +480,10 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		ragResultCache.delete(key);
 		return undefined;
 	}
-	// F-51/F-66: `setCachedRagResult` is the store boundary, so a corrected entry here is only a
+	// F-51/F-66/F-80: `setCachedRagResult` is the store boundary, so a corrected entry here is only a
 	// defensive fix for a holder-mutated entry. Write the correction back (and evict a now-degraded
-	// entry) so future cache reads are sound; this cannot retroactively fix a reference a holder
-	// already received, so set/get copy the top level and holders cannot mutate the entry.
+	// entry) so future cache reads are sound; set/get clone nested chunks/graph/state, so holders
+	// cannot mutate the entry through a returned (or stored) reference.
 	const corrected = withInferredDegraded(entry.result);
 	if (corrected !== entry.result) {
 		if (corrected.degraded === true || corrected.fallback !== undefined) {
@@ -482,7 +492,7 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		}
 		entry.result = corrected;
 	}
-	return { ...entry.result };
+	return cloneRagResult(entry.result);
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
@@ -495,7 +505,7 @@ export function setCachedRagResult(key: string, result: RagLightragResult): void
 		const oldest = ragResultCache.keys().next();
 		if (!oldest.done) ragResultCache.delete(oldest.value);
 	}
-	ragResultCache.set(key, { result: { ...result }, expiresAt: Date.now() + RAG_RESULT_TTL_MS });
+	ragResultCache.set(key, { result: cloneRagResult(result), expiresAt: Date.now() + RAG_RESULT_TTL_MS });
 }
 
 /**
