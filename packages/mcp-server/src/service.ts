@@ -18720,8 +18720,10 @@ function icebergCatalogProbe(env: Record<string, string | undefined>, fetchImpl:
 		const { catalogUrl, warehouse } = loadIcebergSettings(env);
 		if (catalogUrl === null) throw new Error("SUBSTRATE_ICEBERG_CATALOG_URL is unset");
 		const polaris = loadPolarisSettings(env);
-		const tokens = polaris === null ? null : new PolarisTokenSource({ catalogUrl, clientId: polaris.clientId, clientSecret: polaris.clientSecret, scope: polaris.scope, fetchImpl });
-		const catalog = createRestCatalog({ url: catalogUrl, warehouse, ...(tokens !== null ? { tokenProvider: () => tokens.token() } : { token: loadFabricDataplaneSettings(env).r2?.apiToken ?? undefined }), fetchImpl });
+		// Every call `/healthz` makes ends at its bound, not at the client's 30 s: a hung catalog leaves nothing behind.
+		const probeFetch = ((input: string | URL | Request, init?: RequestInit) => (fetchImpl ?? fetch)(input, { ...init, signal: AbortSignal.timeout(HEALTH_PROBE_MS) })) as typeof fetch;
+		const tokens = polaris === null ? null : new PolarisTokenSource({ catalogUrl, clientId: polaris.clientId, clientSecret: polaris.clientSecret, scope: polaris.scope, fetchImpl: probeFetch });
+		const catalog = createRestCatalog({ url: catalogUrl, warehouse, ...(tokens !== null ? { tokenProvider: () => tokens.token() } : { token: loadFabricDataplaneSettings(env).r2?.apiToken ?? undefined }), fetchImpl: probeFetch });
 		return () =>
 			catalog.probe().catch((error: unknown) => {
 				// Only a refused token is worth minting again; an outage must not add a mint to every probe.
