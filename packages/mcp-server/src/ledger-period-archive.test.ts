@@ -690,4 +690,32 @@ describe("computed chain verification (D7)", () => {
 		expect(outcome.refusal.code).toBe("event_hash_mismatch");
 		expect(outcome.refusal.message).toContain("breaks the hash chain");
 	});
+
+	test("a rewritten null-prev event is bound only by the live anchor: the ruled limitation, and its catch", async () => {
+		// The D7 trade-off, asserted rather than smoothed: with no stored prevs, a mid-period rewrite that
+		// recomputes the event's hash and re-seals the manifest is indistinguishable from the honest
+		// archive to verifyPeriod alone. The live full-set anchor is what binds it; restorePeriod
+		// deliberately has no live ledger to ask (the module header's design), so the catch lives there.
+		const first = unchained(2, "s-1", 0);
+		const second = unchained(2, "s-2", 1);
+		const honest = [first[0] as SubstrateEvent, second[0] as SubstrateEvent, first[1] as SubstrateEvent, second[1] as SubstrateEvent];
+		const { ports, objects } = harness(honest);
+		expect((await exportPeriod(ports, PERIOD)).ok).toBe(true);
+
+		const target = first[1] as SubstrateEvent;
+		const { hash: _oldHash, ...rewrittenRest } = { ...target, summary: "rewritten" };
+		const rewritten = { ...target, summary: "rewritten", hash: eventHash(rewrittenRest) };
+		const forged = honest.map((event) => (event.id === target.id ? rewritten : event));
+		const digest = await ports.blobs.put(enc.encode(forged.map((event) => canonicalJson(event)).join("\n") + "\n"));
+		const manifest = await readManifest(objects);
+		manifest.sha256 = digest;
+		// chain_head is left as exported: the rewritten event is not the period's last and no stored prev names it.
+		await objects.write(manifestKey(PERIOD), enc.encode(canonicalJson(manifest)));
+
+		expect((await verifyPeriod(ports, PERIOD)).ok).toBe(true);
+		const anchored = await verifyPeriod(ports, PERIOD, { liveHead: true });
+		expect(anchored.ok).toBe(false);
+		if (anchored.ok) throw new Error("unreachable");
+		expect(anchored.refusal.code).toBe("live_mismatch");
+	});
 });

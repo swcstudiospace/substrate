@@ -227,7 +227,8 @@ function firstHashMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | 
  * `wh_v_ledger_chain` (planes/databend.ts) derives each event's expected prev as the hash of the previous
  * event in its session in `(ts, event_id)` order. This check therefore recomputes that chain over the
  * archive's `(ts, id)` order and treats a stored `prev` as advisory evidence against it: an absent `prev`
- * is not a break, but a present one that disagrees with the computed prev is. The first event of a session
+ * is not a break, but a present one that disagrees with the computed prev is (owner ruling D7,
+ * 2026-12-29: verify against the computed chain; stored prevs are not backfilled). The first event of a session
  * in the archive may reach outside the archive, so its `prev` is unchecked; the `(ts, id)` order itself is
  * still checked exactly. What this cannot catch is a rewrite of events whose stored prevs are absent,
  * re-sealed with recomputed hashes and a fresh manifest; the TTL path's live full-set anchor
