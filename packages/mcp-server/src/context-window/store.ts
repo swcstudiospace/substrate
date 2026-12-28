@@ -19,15 +19,12 @@ interface Session {
 }
 
 export class MemoryContextStore implements ContextStore {
-	private readonly owners = new Map<string, { surface: string; expiresAt: number }>();
 	private readonly sessions = new Map<string, Session>();
 
 	constructor(private readonly now: () => number = Date.now) {}
 
 	async append(scope: Scope, item: ContextItem): Promise<AppendOutcome> {
-		if (this.foreign(scope)) return "foreign";
 		const expiresAt = this.now() + WINDOW_TTL_S * 1000;
-		this.owners.set(scope.sessionId, { surface: scope.surface, expiresAt });
 		let session = this.live(scope);
 		if (session === undefined) {
 			session = { items: { pinned: [], steering: [], recall: [], output: [] }, ids: new Set(), expiresAt };
@@ -42,15 +39,9 @@ export class MemoryContextStore implements ContextStore {
 		return "stored";
 	}
 
-	async read(scope: Scope): Promise<ContextItem[] | "foreign"> {
-		if (this.foreign(scope)) return "foreign";
+	async read(scope: Scope): Promise<ContextItem[]> {
 		const session = this.live(scope);
 		return session === undefined ? [] : ITEM_KINDS.flatMap((kind) => session.items[kind]);
-	}
-
-	private foreign(scope: Scope): boolean {
-		const owner = this.owners.get(scope.sessionId);
-		return owner !== undefined && owner.expiresAt > this.now() && owner.surface !== scope.surface;
 	}
 
 	private live(scope: Scope): Session | undefined {

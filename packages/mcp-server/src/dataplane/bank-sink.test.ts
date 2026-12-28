@@ -69,6 +69,21 @@ describe("the bank sink", () => {
 		expect(fake.requests).toEqual([]);
 	});
 
+	test("what only some surfaces may read is not copied into the shared tree", async () => {
+		const { fake, sink } = setup({ restricted: (scope) => scope === "repo:acme/secret" });
+		sink.memory(memoryEntry({ scope: "agent:omp", repo: "acme/app" }), "omp");
+		sink.memory(memoryEntry({ id: "mem_2", scope: "repo:acme/secret" }), "omp");
+		await sink.idle();
+		expect(fake.requests).toEqual([]);
+		expect(sink.counts().refused).toBe(2);
+	});
+
+	test("enforce without a configured plane counts what it loses", () => {
+		const { sink } = setup({ config: () => null });
+		sink.memory(memoryEntry(), "omp");
+		expect(sink.counts()).toMatchObject({ routed: 3, dropped: 3 });
+	});
+
 	test("a full queue drops and counts", async () => {
 		const { sink } = setup({ capacity: 1, concurrency: 1 });
 		for (const id of ["mem_1", "mem_2", "mem_3"]) sink.memory(memoryEntry({ id }), "omp");

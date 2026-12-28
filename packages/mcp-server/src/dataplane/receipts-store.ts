@@ -11,31 +11,49 @@ export interface ToolReceiptStore {
 	insert(receipt: ToolCallReceipt): Promise<void>;
 }
 
+/** How long a failed hypertable conversion waits before an insert tries it again. */
+const PARTITION_RETRY_MS = 60_000;
+
 export class PostgresToolReceiptStore implements ToolReceiptStore {
 	private partitioned: Promise<unknown> | undefined;
+	private retryAt = 0;
 
 	constructor(private readonly sql: SQL) {}
 
-	/** Turns the table into a hypertable once per store where TimescaleDB is installed; on failure it stays a plain table. */
+	/**
+	 * Turns the table into a hypertable once per store where TimescaleDB is installed; on failure it stays a plain table
+	 * until a later insert retries.
+	 */
 	private partition(): Promise<unknown> {
-		this.partitioned ??= this.sql.unsafe(TOOL_RECEIPTS_HYPERTABLE_SQL).catch((cause: unknown) => {
-			process.stderr.write(`[substrate] tool_call_receipts stays a plain table: ${redact(String(cause))}\n`);
+		if (this.partitioned !== undefined && (this.retryAt === 0 || Date.now() < this.retryAt)) return this.partitioned;
+		const first = this.partitioned === undefined;
+		this.retryAt = 0;
+		this.partitioned = this.sql.unsafe(TOOL_RECEIPTS_HYPERTABLE_SQL).catch((cause: unknown) => {
+			this.retryAt = Date.now() + PARTITION_RETRY_MS;
+			if (first) process.stderr.write(`[substrate] tool_call_receipts stays a plain table: ${redact(String(cause))}\n`);
 		});
 		return this.partitioned;
 	}
 
-	/** Idempotent by receipt id: the primary key must hold the time column, so a replay with another time is excluded here. */
+	/**
+	 * Idempotent by receipt id. The primary key must hold the time column, so it cannot exclude a replay with another
+	 * time: a transaction lock on the receipt id orders the writers, and each looks for the row after it holds the lock.
+	 */
 	async insert(r: ToolCallReceipt): Promise<void> {
 		await this.partition();
-		await this.sql`
-			insert into tool_call_receipts (receipt_id, call_id, tool, member, outcome, started_at, duration_ms, args_digest, args_keys,
-				result_digest, summary, surface, session_id, repo, graph_id, node_id, event_id, event_hash)
-			select ${r.receipt_id}::text, ${r.call_id}::text, ${r.tool}::text, ${r.member}::text, ${r.outcome}::text, ${r.started_at}::timestamptz,
-				${r.duration_ms}::double precision, ${r.args_digest}::text, array(select jsonb_array_elements_text(${JSON.stringify(r.args_keys)}::text::jsonb)),
-				${r.result_digest ?? null}::text, ${r.summary ?? null}::text, ${r.surface}::text, ${r.session_id}::text, ${r.repo}::text,
-				${r.graph_id}::text, ${r.node_id}::text, ${r.event_id}::text, ${r.event_hash}::text
-			where not exists (select 1 from tool_call_receipts where receipt_id = ${r.receipt_id}::text)
-			on conflict do nothing`;
+		// Read committed, whatever the database's default: the insert's snapshot must be newer than the lock.
+		await this.sql.begin("isolation level read committed", async (tx: SQL) => {
+			await tx`select pg_advisory_xact_lock(hashtextextended(${`tool-receipt:${r.receipt_id}`}::text, 0))`;
+			await tx`
+				insert into tool_call_receipts (receipt_id, call_id, tool, member, outcome, started_at, duration_ms, args_digest, args_keys,
+					result_digest, summary, surface, session_id, repo, graph_id, node_id, event_id, event_hash)
+				select ${r.receipt_id}::text, ${r.call_id}::text, ${r.tool}::text, ${r.member}::text, ${r.outcome}::text, ${r.started_at}::timestamptz,
+					${r.duration_ms}::double precision, ${r.args_digest}::text, array(select jsonb_array_elements_text(${JSON.stringify(r.args_keys)}::text::jsonb)),
+					${r.result_digest ?? null}::text, ${r.summary ?? null}::text, ${r.surface}::text, ${r.session_id}::text, ${r.repo}::text,
+					${r.graph_id}::text, ${r.node_id}::text, ${r.event_id}::text, ${r.event_hash}::text
+				where not exists (select 1 from tool_call_receipts where receipt_id = ${r.receipt_id}::text)
+				on conflict do nothing`;
+		});
 	}
 }
 
@@ -60,8 +78,9 @@ export class ReceiptWriter {
 			this.tally.dropped += 1;
 			return;
 		}
-		const write = this.store
-			.insert(receipt)
+		// Started from a resolved promise, so a store that throws synchronously is counted like a rejection.
+		const write = Promise.resolve()
+			.then(() => this.store.insert(receipt))
 			.then(
 				() => {
 					this.tally.written += 1;

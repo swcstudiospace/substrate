@@ -10,7 +10,6 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { bunRedis } from "../cache.ts";
 import type { SubstrateConfig } from "../config.ts";
-import { envFlag } from "../env-flag.ts";
 import { json, surfaceClaimRefusal } from "../mcp-attribution.ts";
 import { redact } from "../redact.ts";
 import { SURFACES, type Surface } from "../types.ts";
@@ -72,10 +71,17 @@ export class ContextWindow {
 		const kind = input.kind ?? "output";
 		const clean = redact(input.text);
 		const truncated = clean.length > MAX_ITEM_CHARS;
+		const text = truncated ? clean.slice(0, MAX_ITEM_CHARS) : clean;
+		// The default id follows the stored text. A supplied id that redaction would rewrite is hashed instead, so the
+		// secret is not stored and two such ids stay distinct.
+		const id =
+			input.id !== undefined && redact(input.id) === input.id
+				? input.id
+				: createHash("sha256").update(input.id ?? `${kind}\n${text}`).digest("hex").slice(0, 32);
 		const item: ContextItem = {
-			id: input.id === undefined ? createHash("sha256").update(`${kind}\n${clean}`).digest("hex").slice(0, 32) : redact(input.id),
+			id,
 			kind,
-			text: truncated ? clean.slice(0, MAX_ITEM_CHARS) : clean,
+			text,
 			at: this.now(),
 			truncated,
 		};
@@ -87,7 +93,6 @@ export class ContextWindow {
 				warn(cause);
 			}
 		}
-		if (outcome === "foreign") return FOREIGN;
 		return { ok: true, id: item.id, stored: outcome === "stored", duplicate: outcome === "duplicate", truncated, degraded: outcome === null };
 	}
 
@@ -98,7 +103,6 @@ export class ContextWindow {
 		if (this.store !== null) {
 			try {
 				const items = await this.store.read({ surface, sessionId: input.session_id });
-				if (items === "foreign") return FOREIGN;
 				return { ok: true, degraded: false, ...assemble(items, budget) };
 			} catch (cause) {
 				warn(cause);
@@ -116,8 +120,6 @@ export class ContextWindow {
 	}
 }
 
-const FOREIGN: Refused = { ok: false, reason: "context-window.foreign-session", error: "this session id belongs to another surface" };
-
 const WARN_INTERVAL_MS = 60_000;
 let warnedAt = 0;
 
@@ -134,7 +136,7 @@ const instances = new WeakMap<SubstrateConfig, ContextWindow>();
 export function contextWindowFor(config: SubstrateConfig): ContextWindow {
 	let instance = instances.get(config);
 	if (instance === undefined) {
-		const enabled = envFlag(process.env.SUBSTRATE_CONTEXT_WINDOW);
+		const enabled = config.contextWindow;
 		const store =
 			enabled && config.dragonflyUrl !== undefined && config.dragonflyRefused === null
 				? new DragonflyContextStore(bunRedis(config.dragonflyUrl, { connectTimeoutMs: config.cacheConnectTimeoutMs, commandTimeoutMs: config.cacheCommandTimeoutMs }))

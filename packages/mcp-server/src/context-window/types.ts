@@ -23,12 +23,14 @@ export interface Scope {
 	sessionId: string;
 }
 
-/** `foreign`: another surface already holds this session id; nothing was written or read. */
-export type AppendOutcome = "stored" | "duplicate" | "foreign";
+export type AppendOutcome = "stored" | "duplicate";
 
-/** Both methods throw when the backing store cannot answer; the caller reports a degraded window. */
+/**
+ * A window is addressed by surface and session id together, so the same session id under two surfaces names two
+ * windows. Both methods throw when the backing store cannot answer; the caller reports a degraded window.
+ */
 export interface ContextStore {
 	append(scope: Scope, item: ContextItem): Promise<AppendOutcome>;
 	/** Items grouped by kind in {@link ITEM_KINDS} order, each kind oldest first. */
-	read(scope: Scope): Promise<ContextItem[] | "foreign">;
+	read(scope: Scope): Promise<ContextItem[]>;
 }

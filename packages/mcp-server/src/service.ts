@@ -2226,6 +2226,15 @@ export class Substrate {
 						fetchImpl: this.hindsightFetch,
 						vmGuest: config.vmGuest,
 						retainTimeoutMs: config.hindsightBudgets.retainTimeoutMs,
+						// The tree banks are readable by every surface, so only a source every surface may read goes in.
+						restricted: (scope, repo) => {
+							const registry = this.memoryScopeState().registry;
+							// A ledger event names no memory scope, so it may repeat what any registered scope holds.
+							if (scope === null) return this.config.repoScope.enforced || registry.size > 0;
+							const canonical = canonicalMemoryScope(scope);
+							if (canonical !== null && registry.has(canonical)) return true;
+							return this.config.repoScope.enforced && (repo !== null || canonical?.startsWith("repo:") === true || canonical?.startsWith("graph:") === true);
+						},
 					});
 		this.corpusSeam = stores?.corpus ?? null;
 		this.planningHashSeam = stores?.planningHashes ?? null;
@@ -7999,6 +8008,9 @@ export class Substrate {
 			const andaLeft = deadline - Date.now();
 			if (andaLeft > 0) await Promise.race([this.andaWiring.drainFormation().catch(() => undefined), Bun.sleep(andaLeft)]);
 		}
+		// The ct2 copies of accepted writes are queued in memory only, so a stop waits for them inside the same bound.
+		const bankLeft = deadline - Date.now();
+		if (this.bankSink !== null && bankLeft > 0) await Promise.race([this.bankSink.idle(), Bun.sleep(bankLeft)]);
 		if (options.abandon === true) this.stopRetainDrain();
 		if (options.abandon === true) this.stopAndaDrain();
 		// phase-114a:begin

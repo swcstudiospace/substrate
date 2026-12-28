@@ -2,7 +2,8 @@
  * Retains ledger events into their ct2 leaf banks, and accepted memory writes into their leaf, its area and the top
  * bank (`SUBSTRATE_BANK_TREE`). Derived and
  * fail-open: nothing here blocks or fails a request. `shadow` only counts; `enforce` retains through a bounded queue
- * that drops and counts what does not fit. Content the redactor would change never leaves.
+ * that drops and counts what does not fit. Content the redactor would change never leaves, and neither does anything
+ * only some surfaces may read: the tree banks are readable by every surface.
  */
 import { retainDocumentId, retainJoinKeys } from "../memory-retain.ts";
 import { ensureBank, forgetEnsuredBank, retainMemories, type FetchLike, type HindsightConfig, type RetainItem } from "../planes/hindsight.ts";
@@ -23,6 +24,11 @@ export interface BankSinkOptions {
 	fetchImpl?: FetchLike;
 	/** A guest instance never sends bytes to the plane. */
 	vmGuest?: boolean;
+	/**
+	 * Whether a source is readable by only some surfaces; a null scope is a ledger event. An `agent:` memory is always
+	 * withheld.
+	 */
+	restricted?: (scope: string | null, repo: string | null) => boolean;
 	/** The most retains waiting at once. */
 	capacity?: number;
 	concurrency?: number;
@@ -34,7 +40,9 @@ export interface BankSinkCounts {
 	routed: number;
 	retained: number;
 	failed: number;
+	/** Bank retains routed under `enforce` and not queued: the queue was full or Hindsight is not configured. */
 	dropped: number;
+	/** Items withheld whole: the redactor would change them, or not every surface may read their source. */
 	refused: number;
 }
 
@@ -56,6 +64,10 @@ export class BankSink {
 	event(event: SubstrateEvent): void {
 		const leaves = routeEvent(event);
 		if (leaves.length === 0) return;
+		if (this.options.restricted?.(null, event.repo) === true) {
+			this.withhold(event.surface);
+			return;
+		}
 		const capture = captureOf(event);
 		const action = event.action ?? event.payload["action"];
 		const content =
@@ -86,6 +98,10 @@ export class BankSink {
 	}
 
 	memory(entry: MemoryEntry, writer: string): void {
+		if (entry.scope.trim().toLowerCase().startsWith("agent:") || this.options.restricted?.(entry.scope, entry.repo ?? null) === true) {
+			this.withhold(writer);
+			return;
+		}
 		const leaf = routeMemory(entry);
 		const metadata: Record<string, string> = {
 			surface: writer,
@@ -118,9 +134,18 @@ export class BankSink {
 		return new Promise((resolve) => this.waiters.push(resolve));
 	}
 
+	/** A guest's item is nobody's to count. */
+	private silent(surface: string): boolean {
+		return this.options.vmGuest === true || isGuestSurface(surface);
+	}
+
+	private withhold(surface: string): void {
+		if (!this.silent(surface)) this.tally.refused += 1;
+	}
+
 	/** `leaf` tags every copy of a promoted item; null tags each copy with its own bank, itself a leaf. */
 	private route(banks: readonly BankKey[], leaf: BankKey | null, surface: string, item: Omit<RetainItem, "tags">): void {
-		if (this.options.vmGuest === true || isGuestSurface(surface)) return;
+		if (this.silent(surface)) return;
 		if ([item.content, ...Object.values(item.metadata ?? {})].some((text) => redact(text) !== text)) {
 			this.tally.refused += 1;
 			return;
@@ -128,7 +153,10 @@ export class BankSink {
 		this.tally.routed += banks.length;
 		if (this.options.mode !== "enforce") return;
 		const config = this.options.config();
-		if (config === null) return;
+		if (config === null) {
+			this.tally.dropped += banks.length;
+			return;
+		}
 		for (const target of banks) {
 			const bank = treeBankName(this.options.prefix, target);
 			const key = `${bank}/${item.document_id}`;

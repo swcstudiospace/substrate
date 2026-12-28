@@ -26,8 +26,9 @@ Install the extension with
 
 ## Access
 
-Both need an authenticated surface and act as that surface only. The first surface to append under a session
-id holds it until the window expires; another surface is refused with `context-window.foreign-session`.
+Both need an authenticated surface and act as that surface only. A window belongs to the surface and session id
+together: another surface using the same session id gets its own, separate window. Guest surfaces get neither
+the tools nor the route.
 
 ## Bounds and failure
 

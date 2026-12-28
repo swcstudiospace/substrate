@@ -30,14 +30,43 @@ describe("context window", () => {
 		expect(texts(await windowOf(service))).toEqual(["first"]);
 	});
 
-	test("another surface, an anonymous caller and a claimed surface are refused", async () => {
+	test("another surface cannot read, write or claim a window; anonymous and claimed surfaces are refused", async () => {
 		const service = new ContextWindow(true, new MemoryContextStore());
-		await service.append("omp", { session_id: "s-1", text: "mine" });
-		expect(await service.window("cursor", { session_id: "s-1" })).toMatchObject({ ok: false, reason: "context-window.foreign-session" });
-		expect(await service.append("cursor", { session_id: "s-1", text: "theirs" })).toMatchObject({ ok: false, reason: "context-window.foreign-session" });
+		// Using the session id first does not take it from its owner.
+		await service.append("cursor", { session_id: "s-1", kind: "pinned", text: "theirs" });
+		expect(await service.append("omp", { session_id: "s-1", text: "mine" })).toMatchObject({ ok: true, stored: true });
+		expect(texts(await windowOf(service))).toEqual(["mine"]);
+		expect(texts(await windowOf(service, "cursor"))).toEqual(["theirs"]);
 		expect(await service.window("cursor", { session_id: "s-1", surface: "omp" })).toMatchObject({ ok: false, reason: "context-window.foreign-surface" });
 		expect(await service.window(null, { session_id: "s-1" })).toMatchObject({ ok: false, reason: "context-window.unauthenticated" });
-		expect(texts(await windowOf(service))).toEqual(["mine"]);
+	});
+
+	test("ids are the caller's, and a default id follows the stored text", async () => {
+		const service = new ContextWindow(true, new MemoryContextStore());
+		const append = (text: string, id?: string) => service.append("omp", { session_id: "s-1", text, ...(id === undefined ? {} : { id }) });
+		const token = (fill: string) => `ghp_${fill.repeat(36)}`;
+		expect(await append("a", token("a"))).toMatchObject({ stored: true });
+		const second = await append("b", token("b"));
+		expect(second).toMatchObject({ stored: true });
+		expect(JSON.stringify(second)).not.toContain(token("b"));
+		expect(await append("c", "1700000000:abc")).toMatchObject({ id: "1700000000:abc" });
+		const long = "y ".repeat(MAX_ITEM_CHARS);
+		expect(await append(`${long}one`)).toMatchObject({ stored: true });
+		expect(await append(`${long}two`)).toMatchObject({ duplicate: true });
+	});
+
+	test("the Dragonfly store maps script replies and skips a malformed entry", async () => {
+		const stored = { id: "a", kind: "output", text: "old", at: 1, truncated: false } as const;
+		const newer = { ...stored, id: "b", text: "new", at: 2 };
+		const entry = (value: unknown) => ["1-0", ["i", JSON.stringify(value)]];
+		const scope = { surface: "omp", sessionId: "s-1" } as const;
+		const answering = (reply: unknown) => new DragonflyContextStore({ eval: () => Promise.resolve(reply) });
+		expect(await answering(0).append(scope, stored)).toBe("stored");
+		expect(await answering(1).append(scope, stored)).toBe("duplicate");
+		await expect(answering(null).append(scope, stored)).rejects.toThrow("unexpected reply");
+		// Streams arrive in kind order, each newest first.
+		expect(await answering([[], [], [], [entry(newer), entry({ id: 1 }), entry(stored)]]).read(scope)).toEqual([stored, newer]);
+		await expect(answering(0).read(scope)).rejects.toThrow("unexpected reply");
 	});
 
 	test("secrets are redacted before storage and an oversize chunk is cut and marked", async () => {
@@ -86,7 +115,9 @@ describe("context window", () => {
 		const own = await omp.callTool({ name: "context_window", arguments: { session_id: "s-1" } });
 		expect(JSON.stringify(own.content)).toContain("pinned fact");
 		const cursor = await connect("cursor");
-		const foreign = await cursor.callTool({ name: "context_window", arguments: { session_id: "s-1" } });
+		const other = await cursor.callTool({ name: "context_window", arguments: { session_id: "s-1" } });
+		expect(JSON.stringify(other.content)).not.toContain("pinned fact");
+		const foreign = await cursor.callTool({ name: "context_window", arguments: { session_id: "s-1", surface: "omp" } });
 		expect(foreign.isError).toBe(true);
 		expect(JSON.stringify(foreign.content)).not.toContain("pinned fact");
 	});

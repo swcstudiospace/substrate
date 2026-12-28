@@ -16,7 +16,7 @@ export type ToolOutcome = (typeof TOOL_OUTCOMES)[number];
 export const TOOL_RECEIPT_ACTION = "tool.receipt";
 
 /** Bounds on what a harness may report; a capture over any of them is refused. */
-export const CAPTURE_LIMITS = { id: 200, tool: 200, summary: 1000, argsKeys: 64, key: 100 } as const;
+export const CAPTURE_LIMITS = { id: 200, tool: 200, summary: 1000, argsKeys: 64, key: 100, durationMs: 7 * 24 * 60 * 60 * 1000 } as const;
 
 /** What a harness reports about one tool call. Arguments and results stay on the host: only digests and key names leave it. */
 export interface ToolCallCapture {
@@ -34,7 +34,7 @@ export interface ToolCallCapture {
 	summary?: string;
 }
 
-/** A capture after the server stamped identity and ledger position. */
+/** A capture after the server stamped identity and ledger position. Still the caller's report: no harness signs it, so it does not prove the call happened or ended as stated. */
 export interface ToolCallReceipt extends ToolCallCapture {
 	v: 1;
 	receipt_id: string;
@@ -49,12 +49,13 @@ export interface ToolCallReceipt extends ToolCallCapture {
 	event_hash: string;
 }
 
+/** Every prefix ends on a name boundary, so a look-alike server (`mcp__gsdx`) is not attributed to a member. */
 const MEMBER_PREFIXES: ReadonlyArray<readonly [ContinuumMember, readonly string[]]> = [
-	["substrate", ["mcp__substrate__", "mcp__plugin_substrate_", "substrate_"]],
-	["ultrathink", ["mcp__ultrathink", "mcp__plugin_ultrathink", "ultrathink_"]],
+	["substrate", ["mcp__substrate__", "mcp__plugin_substrate_", "mcp__plugin_ultrathink_substrate__", "substrate_"]],
+	["ultrathink", ["mcp__ultrathink_", "mcp__ultrathink-", "mcp__plugin_ultrathink_", "mcp__plugin_ultrathink-", "ultrathink_"]],
 	["swarm", ["mcp__swarm__", "mcp__agent-swarm__", "mcp__plugin_swarm_", "mcp__plugin_agent-swarm_", "swarm_"]],
 	["realm", ["mcp__realm__", "mcp__agent-realm__", "mcp__plugin_agent-realm_", "realm_"]],
-	["core", ["mcp__gsd", "mcp__core__", "gsd_", "gsd-"]],
+	["core", ["mcp__gsd_", "mcp__gsd-", "mcp__core__", "gsd_", "gsd-"]],
 ];
 
 /** The toolkit member a tool belongs to, or null for a harness's own tool. */
@@ -75,7 +76,7 @@ export function normalizeToolName(tool: string, input: unknown): string {
 	if (typeof command !== "string") return tool;
 	const [head = "", sub = ""] = command.trimStart().split(/\s+/, 2);
 	if (/^mcp__[a-z0-9_-]+$/i.test(head)) return head;
-	const server = /^mcp-([a-z0-9_]+)$/i.exec(head)?.[1];
+	const server = /^mcp-([a-z0-9_-]+)$/i.exec(head)?.[1];
 	if (server === undefined) return tool;
 	return /^[a-z][a-z0-9_-]*$/i.test(sub) ? `mcp__${server}__${sub.replaceAll("-", "_")}` : `mcp__${server}__`;
 }
@@ -106,7 +107,7 @@ export function parseToolCallCapture(payload: Record<string, unknown>): ParsedCa
 	if (!isBounded(tool, CAPTURE_LIMITS.tool)) return { ok: false, problem: "tool" };
 	if (!(TOOL_OUTCOMES as readonly unknown[]).includes(outcome)) return { ok: false, problem: "outcome" };
 	if (typeof started_at !== "string" || Number.isNaN(Date.parse(started_at))) return { ok: false, problem: "started_at" };
-	if (typeof duration_ms !== "number" || !Number.isFinite(duration_ms) || duration_ms < 0) return { ok: false, problem: "duration_ms" };
+	if (typeof duration_ms !== "number" || !Number.isFinite(duration_ms) || duration_ms < 0 || duration_ms > CAPTURE_LIMITS.durationMs) return { ok: false, problem: "duration_ms" };
 	if (typeof args_digest !== "string" || !DIGEST.test(args_digest)) return { ok: false, problem: "args_digest" };
 	if (!Array.isArray(args_keys) || args_keys.length > CAPTURE_LIMITS.argsKeys || !args_keys.every((key): key is string => isBounded(key, CAPTURE_LIMITS.key))) {
 		return { ok: false, problem: "args_keys" };

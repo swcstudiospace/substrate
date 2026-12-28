@@ -81,7 +81,7 @@ bun run hindsight:bank-tree apply
 
 - `off` (default): nothing is retained into the tree.
 - `shadow`: counts what would be retained.
-- `enforce`: retains in the background. A full queue drops and counts. Content the redactor would change is refused, and guest surfaces and guest instances send nothing.
+- `enforce`: retains in the background. A full queue drops and counts. Content the redactor would change is refused, and guest surfaces and guest instances send nothing. The tree banks are readable by every surface, so what only some surfaces may read is refused too: an `agent:` memory; a memory in a scope registered in `SUBSTRATE_MEMORY_SCOPE_REGISTRY`; with any scope registered, every ledger event; and with repository scope enforced, every ledger event and every memory that names a repository or a graph.
 
 | Source | Banks |
 | --- | --- |
@@ -91,4 +91,4 @@ bun run hindsight:bank-tree apply
 
 ### Tool receipts: `SUBSTRATE_TOOL_RECEIPTS`
 
-When on, each ledgered `tool.call` event with `payload.action: "tool.receipt"` also writes one row to `tool_call_receipts` (a TimescaleDB hypertable where the extension is installed). Arguments and results are stored as digests and key names only. A failed write never fails the event.
+When on, each ledgered `tool.call` event with `payload.action: "tool.receipt"` also writes one row to `tool_call_receipts` (a TimescaleDB hypertable where the extension is installed). Arguments and results are stored as digests and key names only. A failed write never fails the event. A receipt is the caller's report: no harness signs it, so it does not prove that the call happened or ended as stated.

@@ -63,11 +63,18 @@ export function register(pi: OmpPi, deps: CaptureDeps = {}): void {
 				return;
 			}
 			let repo: Promise<string | undefined> | undefined;
-			if (ctx.cwd) {
-				repo = repos.get(ctx.cwd);
+			const { cwd } = ctx;
+			if (cwd) {
+				repo = repos.get(cwd);
 				if (repo === undefined) {
-					repo = repoFor(ctx.cwd).catch(() => undefined);
-					repos.set(ctx.cwd, repo);
+					// Only a found repository stays cached: a transient git failure is retried on the next call.
+					repo = repoFor(cwd)
+						.catch(() => undefined)
+						.then((slug) => {
+							if (slug === undefined) repos.delete(cwd);
+							return slug;
+						});
+					repos.set(cwd, repo);
 				}
 			}
 			const task: Promise<void> = (async () => {

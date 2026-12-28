@@ -16,6 +16,9 @@ import { resolveBearer, type FetchLike, type OmpContext } from "./substrate-skil
 export const MAX_IN_FLIGHT = 4;
 /** Longest text sent; the server accepts no more. */
 export const MAX_SEND_CHARS = 200_000;
+/** The server's bounds on an append; a request outside them is refused. */
+const MAX_ID_CHARS = 200;
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,199}$/;
 
 export interface MessageEndEvent {
 	message?: { role?: unknown; content?: unknown; timestamp?: unknown };
@@ -50,6 +53,7 @@ export function assistantText(message: MessageEndEvent["message"]): string {
 export function createContextHandler(opts: HandlerOptions): (event: MessageEndEvent, ctx?: OmpContext) => void {
 	const endpoint = `${opts.url.replace(/\/+$/, "")}/context/append`;
 	let inFlight = 0;
+	let warned = false;
 
 	async function send(bearer: string, body: string): Promise<void> {
 		inFlight++;
@@ -75,11 +79,16 @@ export function createContextHandler(opts: HandlerOptions): (event: MessageEndEv
 			if (text === "") return;
 			const sessionId = ctx?.sessionManager?.getSessionId?.();
 			if (typeof sessionId !== "string" || sessionId === "") return;
+			if (!SESSION_ID.test(sessionId)) {
+				if (!warned) console.warn("[substrate-context] nothing is kept: the server does not accept this session id");
+				warned = true;
+				return;
+			}
 			const bearer = opts.bearer ?? resolveBearer();
 			if (bearer === null) return;
 			const hash = createHash("sha256").update(text).digest("hex").slice(0, 32);
 			const at = event.message?.timestamp;
-			const id = typeof at === "number" || typeof at === "string" ? `${at}:${hash}` : hash;
+			const id = typeof at === "number" || typeof at === "string" ? `${String(at).slice(0, MAX_ID_CHARS - hash.length - 1)}:${hash}` : hash;
 			void send(bearer, JSON.stringify({ session_id: sessionId, kind: "output", id, text }));
 		} catch {
 			// Never fail Omp's message handling.

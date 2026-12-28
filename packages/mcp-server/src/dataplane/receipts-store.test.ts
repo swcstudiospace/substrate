@@ -5,7 +5,7 @@ import { IndexStore } from "../index-store.ts";
 import type { ToolCallReceipt } from "./contracts.ts";
 import { receiptEvent } from "./fixtures.testkit.ts";
 import { buildToolCallReceipt } from "./receipts.ts";
-import { ReceiptWriter } from "./receipts-store.ts";
+import { PostgresToolReceiptStore, ReceiptWriter } from "./receipts-store.ts";
 
 const receipt = buildToolCallReceipt(receiptEvent()) as ToolCallReceipt;
 
@@ -36,6 +36,52 @@ describe("the receipt writer", () => {
 		} finally {
 			stderr.mockRestore();
 		}
+	});
+});
+
+/**
+ * The statements the store sends, as Postgres would run them under read committed: an insert sees what was committed
+ * when it started, and an advisory lock is held to the end of its transaction.
+ */
+function fakeSql(): { sql: SQL; rows: { receipt_id: unknown; started_at: unknown }[] } {
+	const rows: { receipt_id: unknown; started_at: unknown }[] = [];
+	const locks = new Map<unknown, Promise<void>>();
+	const sql = {
+		unsafe: async () => [],
+		begin: async (_options: string, work: (tx: unknown) => Promise<void>) => {
+			const held: Array<() => void> = [];
+			const writes: typeof rows = [];
+			const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+				if (strings.join("?").includes("pg_advisory_xact_lock")) {
+					const before = locks.get(values[0]);
+					const lock = Promise.withResolvers<void>();
+					locks.set(values[0], lock.promise);
+					await before;
+					held.push(lock.resolve);
+					return [];
+				}
+				const exists = rows.some((row) => row.receipt_id === values[0]);
+				await Bun.sleep(1);
+				if (!exists) writes.push({ receipt_id: values[0], started_at: values[5] });
+				return [];
+			};
+			try {
+				await work(tx);
+				rows.push(...writes);
+			} finally {
+				for (const release of held) release();
+			}
+		},
+	};
+	return { sql: sql as unknown as SQL, rows };
+}
+
+describe("the Postgres receipt store", () => {
+	test("two concurrent captures of one call with different times make one row", async () => {
+		const { sql, rows } = fakeSql();
+		const store = new PostgresToolReceiptStore(sql);
+		await Promise.all([store.insert(receipt), store.insert({ ...receipt, started_at: "2026-12-28T11:00:00.000Z" })]);
+		expect(rows.length).toBe(1);
 	});
 });
 

@@ -56,7 +56,7 @@ export function captureEnabled(env: Env): boolean {
 function receiptEvent(call: FinishedToolCall): ToolReceiptEvent {
 	const tool = redact(normalizeToolName(call.tool, call.args)).slice(0, CAPTURE_LIMITS.tool);
 	const keys = argsKeys(call.args).map((key) => redact(key).slice(0, CAPTURE_LIMITS.key));
-	const durationMs = Math.max(0, Math.round(call.durationMs));
+	const durationMs = Math.min(CAPTURE_LIMITS.durationMs, Math.max(0, Math.round(call.durationMs)));
 	const summary = redact(`${tool} ${call.outcome} in ${durationMs} ms${keys.length > 0 ? ` (args: ${keys.join(", ")})` : ""}`)
 		.replace(/\s+/g, " ")
 		.slice(0, CAPTURE_LIMITS.summary);
@@ -98,12 +98,20 @@ export async function reportToolCall(call: FinishedToolCall, env: Env, fetchImpl
 	}
 }
 
+/** A network remote (URL or scp-like `host:path`); a local path or `file:` URL is not one, so no directory name leaves the host. */
+const NETWORK_REMOTE = /^(?:(?:https?|ssh|git):\/\/[^/]+\/|(?:[^/@]+@)?[^/:]{2,}:(?!\/\/))(?:.*\/)?([^/]+\/[^/]+?)(?:\.git)?\/?$/;
+
+/** `owner/name` of a git remote URL, or undefined when it does not name a hosted repository. */
+export function repoSlug(remote: string): string | undefined {
+	return NETWORK_REMOTE.exec(remote.trim())?.[1];
+}
+
 /** `owner/name` of the origin remote of `cwd`, or undefined. Never rejects. */
 export function repoOf(cwd: string): Promise<string | undefined> {
 	const { promise, resolve } = Promise.withResolvers<string | undefined>();
 	try {
 		execFile("git", ["-C", cwd, "remote", "get-url", "origin"], { timeout: REPO_TIMEOUT_MS }, (error, stdout) => {
-			resolve(error ? undefined : /[:/]([^/:]+\/[^/]+?)(?:\.git)?$/.exec(stdout.trim())?.[1]);
+			resolve(error ? undefined : repoSlug(stdout));
 		});
 	} catch {
 		resolve(undefined);

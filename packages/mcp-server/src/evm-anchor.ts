@@ -28,6 +28,7 @@ import {
 } from "@substrate/ledger";
 import type { AnchorQuorum } from "./anchor-quorum.ts";
 import type { CheckpointVerifyStatus } from "./checkpoint-verify.ts";
+import { envFlag } from "./env-flag.ts";
 import { INGEST_LAG_MS, type EvmAnchorRow, type GreptimeClient } from "./greptime.ts";
 import type { PlaneBreaker } from "./planes/plane-kit.ts";
 import { redact } from "./redact.ts";
@@ -73,7 +74,7 @@ export async function guardChain<T>(breaker: PlaneBreaker, work: () => Promise<T
 
 /** The warning for a `SUBSTRATE_EVM_ANCHOR` value that is neither an on nor an off spelling; the value is never echoed. */
 export function evmToggleWarning(raw: string | undefined): string | null {
-	if (/^(|0|1|true|false|yes|no|on|off)$/i.test(raw?.trim() ?? "")) return null;
+	if (envFlag(raw) || /^(|0|false|no|off)$/i.test(raw?.trim() ?? "")) return null;
 	return "SUBSTRATE_EVM_ANCHOR is not a recognised value (on|1|true|yes or off|0|false|no): chain B anchoring is off";
 }
 
@@ -157,7 +158,14 @@ export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 		const rows = new Map((await ledger.evmAnchorsBetween(now - EVM_LOOKBACK_MS, now, config.chainId)).map((row) => [row.period_start, row]));
 		const todo = hours.filter((hour) => (rows.get(hour.period_start)?.block_number ?? null) === null).slice(0, EVM_MAX_HOURS_PER_RUN);
 		if (todo.length === 0) return result;
-		await guardChain(breaker, () => assertEvmChain(rpc, { chainId: config.chainId, genesisHash }));
+		// Read first, then judge: an unreadable endpoint is retried by the next run, the wrong chain is refused.
+		const chainId = await guardChain(breaker, () => rpc.chainId());
+		const seenGenesis = await guardChain(breaker, () => rpc.genesisHash());
+		try {
+			await assertEvmChain({ chainId: async () => chainId, genesisHash: async () => seenGenesis }, { chainId: config.chainId, genesisHash });
+		} catch (cause) {
+			return refuse(describe(cause));
+		}
 
 		let signerChecked = false;
 		for (const hour of todo) {
@@ -208,8 +216,16 @@ export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 				}
 			}
 			if (!signerChecked) {
-				const shown = await guardChain(breaker, () => deps.runner(castAddressArgv(signer)));
-				if (shown.code !== 0 || shown.stdout.trim().toLowerCase() !== address) return fail("the keystore's address is not SUBSTRATE_EVM_ANCHOR_ADDRESS");
+				// Local only (no RPC): a missing cast, an unreadable keystore or another address fails the same way every run.
+				let argv: string[];
+				try {
+					argv = castAddressArgv(signer);
+				} catch (cause) {
+					return refuse(describe(cause));
+				}
+				const shown = await guardChain(breaker, () => deps.runner(argv));
+				if (shown.code !== 0) return refuse(`cast could not read the keystore's address (exit ${String(shown.code)})`);
+				if (shown.stdout.trim().toLowerCase() !== address) return refuse("the keystore's address is not SUBSTRATE_EVM_ANCHOR_ADDRESS");
 				signerChecked = true;
 			}
 			const memo = hour.memo;

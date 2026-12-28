@@ -34,6 +34,14 @@ async function main(): Promise<number> {
 			const parsed = parseBankName(name, config.bankPrefix);
 			return "problem" in parsed || parsed.surface === null ? [] : [parsed.surface];
 		});
+	const unknown = surfaces.filter((surface) => {
+		const parsed = parseBankName(`${config.bankPrefix}${surface}`, config.bankPrefix);
+		return "problem" in parsed || parsed.surface !== surface;
+	});
+	if (unknown.length > 0) {
+		process.stderr.write(`unknown surface in --surfaces: ${redact(unknown.join(", "))}\n`);
+		return 2;
+	}
 	const topology = process.env.HINDSIGHT_BANK_TOPOLOGY?.trim().toLowerCase();
 	const url = process.env.SUBSTRATE_PG_URL?.trim();
 	const store = url ? new IndexStore(url) : null;

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { type OmpPi, register } from "../omp/substrate-capture.ts";
 import { runHook } from "./tool-capture-hook.ts";
-import type { FetchLike } from "./tool-capture.ts";
+import { type FetchLike, repoSlug } from "./tool-capture.ts";
 
 const ENV = { SUBSTRATE_CAPTURE_TOOLS: "on", SUBSTRATE_TOKEN: "t0", SUBSTRATE_URL: "http://substrate.test/" };
 const SECRET = "hunter2-do-not-send";
@@ -21,11 +21,11 @@ function recorder(respond: () => Promise<Response> = async () => new Response("{
 	return { sent, fetchImpl };
 }
 
-function ompHarness(env: Record<string, string>, fetchImpl: FetchLike) {
+function ompHarness(env: Record<string, string>, fetchImpl: FetchLike, repoFor: (cwd: string) => Promise<string | undefined> = async () => "acme/widgets") {
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	let clock = Date.parse("2026-01-02T03:04:05.000Z");
 	const pi = { on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => void handlers.set(name, handler) };
-	register(pi as unknown as OmpPi, { env, fetchImpl, now: () => clock, repoFor: async () => "acme/widgets" });
+	register(pi as unknown as OmpPi, { env, fetchImpl, now: () => clock, repoFor });
 	const ctx = { cwd: "/work", sessionManager: { getSessionId: () => "session-1" } };
 	return {
 		async call(isError = false): Promise<unknown> {
@@ -72,6 +72,28 @@ describe("omp tool capture", () => {
 		});
 		expect(await ompHarness(ENV, fetchImpl).call(true)).toBeUndefined();
 		expect(sent[0]?.body.payload.outcome).toBe("error");
+	});
+});
+
+describe("repository of a remote", () => {
+	test.each([
+		["git@github.com:acme/widgets.git", "acme/widgets"],
+		["https://x-access-token:t0@github.com/acme/widgets", "acme/widgets"],
+		["ssh://git@host.test:22/group/acme/widgets.git/", "acme/widgets"],
+		["file:///home/user/secret-repo", undefined],
+		["/home/user/secret-repo", undefined],
+		["../secret-repo", undefined],
+	])("%s", (remote, slug) => {
+		expect(repoSlug(remote)).toBe(slug);
+	});
+
+	test("a failed lookup is retried on the next call", async () => {
+		const { sent, fetchImpl } = recorder();
+		const slugs = [undefined, "acme/widgets"];
+		const harness = ompHarness(ENV, fetchImpl, async () => slugs.shift());
+		await harness.call();
+		await harness.call();
+		expect(sent.map((request) => request.body.repo)).toEqual([undefined, "acme/widgets"]);
 	});
 });
 
