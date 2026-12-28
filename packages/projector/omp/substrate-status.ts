@@ -491,7 +491,7 @@ export function applySnapshot(state: State, snapshot: Snapshot, at: number): voi
  * refresh returns that same promise, so every caller sees the result of the poll already running.
  */
 export function refresh(state: State, deps: ProbeDeps = {}): Promise<void> {
-	if (state.inFlight) return state.inFlight;
+	if (state.inFlight !== null) return state.inFlight;
 	const now = deps.now ?? Date.now;
 	state.lastPollAt = now();
 	const task = (async (): Promise<void> => {

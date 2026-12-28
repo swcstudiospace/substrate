@@ -19,10 +19,11 @@ launch; the packet, not the prompt, is the replayable record of what was dispatc
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping
+from typing import Any, Literal, cast
 
 from . import launcher, sessions, worktree
 from .host import HostRefused
@@ -66,7 +67,7 @@ MARKERS: dict[str, str] = {
     "already-running": "a session for this issue is already running; not launching a second one",
 }
 
-LaunchFn = Callable[[Candidate, dict], Launched]
+LaunchFn = Callable[[Candidate, dict[str, Any]], Launched]
 # U3: the injected pre-launch step (handoff.make_prelaunch); None launches as before.
 PrelaunchFn = Callable[..., None]
 Log = Callable[[str], None]
@@ -82,7 +83,7 @@ class Decision:
     candidate: Candidate
     reason: str
     marker: str | None = None
-    found: dict | None = None
+    found: dict[str, Any] | None = None
 
 
 def _env_switch(env_file: Path, environ: Mapping[str, str], key: str) -> bool:
@@ -267,7 +268,7 @@ def emit_transition(
                 "actor": "substrate-dispatcher",
                 "evidence_refs": [],
                 "idempotency_key": f"dispatch:{graph_id}:{node_id}:{time.time_ns()}"[-128:],
-                "wall_ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                "wall_ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                 "seq": last_seq + 1,
                 "schema_version": "1",
                 "hold_reason": reason,
@@ -289,7 +290,7 @@ def _safe_node(graph_id: str, node_id: str) -> bool:
 
 
 def emit_stormbreak(
-    mcp: Any, *, breached: list[str], identifier: str, found: dict | None, log: Log
+    mcp: Any, *, breached: list[str], identifier: str, found: dict[str, Any] | None, log: Log
 ) -> None:
     """The storm-breaker tripped: one warning naming the breached burn SLOs (U4).
 
@@ -321,7 +322,7 @@ def emit_stormbreak(
     _emit(mcp, arguments, log)
 
 
-def _lease_is_held(found: dict) -> bool:
+def _lease_is_held(found: dict[str, Any]) -> bool:
     """True when graph_find's public lease view says the node is currently held.
 
     A stored ``claimed_by`` outlives its lease when no reaper clears it, so a
@@ -332,13 +333,13 @@ def _lease_is_held(found: dict) -> bool:
     lease = found.get("lease")
     if not isinstance(lease, dict):
         return True
-    return lease.get("state", "held") == "held"
+    return bool(lease.get("state", "held") == "held")
 
 
 def decide(
     candidate: Candidate,
     *,
-    found: dict | None,
+    found: dict[str, Any] | None,
     active_issue_ids: set[str],
     capacity_left: int,
     held: Mapping[str, Any] | set[str] | frozenset[str] = frozenset(),
@@ -561,7 +562,7 @@ def _comment_once(linear: Any, candidate: Candidate, marker: str, **fields: str)
 
 
 def _maybe_emit_failed(
-    mcp: Any, candidate: Candidate, found: dict | None, marker: str, log: Log
+    mcp: Any, candidate: Candidate, found: dict[str, Any] | None, marker: str, log: Log
 ) -> None:
     """A freshly posted marker comment earns its ``dispatch.failed`` event — except retries."""
     if marker in EVENT_RETRYABLE_MARKERS:
@@ -573,7 +574,7 @@ def _maybe_emit_failed(
     )
 
 
-def validate_ids(candidate: Candidate, found: dict) -> None:
+def validate_ids(candidate: Candidate, found: dict[str, Any]) -> None:
     """Raise InvalidIds for any id launcher.render_prompt would refuse, using its own patterns."""
     identifier, node_id = candidate.identifier, found.get("node_id")
     graph_id, repo = found.get("graph_id"), found.get("repo")
@@ -582,7 +583,8 @@ def validate_ids(candidate: Candidate, found: dict) -> None:
     if not isinstance(node_id, str) or not launcher.NODE_ID_RE.fullmatch(node_id):
         raise InvalidIds(f"invalid node id {node_id!r}")
     try:
-        worktree.validate_graph_id(graph_id)
+        # cast only: validate_graph_id itself refuses a missing or non-string id.
+        worktree.validate_graph_id(cast("str", graph_id))
     except WorktreeRefused as refused:
         raise InvalidIds(refused.reason) from None
     if not isinstance(repo, str) or not worktree.REPO_SLUG_RE.fullmatch(repo):
@@ -590,7 +592,7 @@ def validate_ids(candidate: Candidate, found: dict) -> None:
 
 
 def _launch_recorded(
-    registry: sessions.SessionRegistry, launch_fn: LaunchFn, candidate: Candidate, found: dict,
+    registry: sessions.SessionRegistry, launch_fn: LaunchFn, candidate: Candidate, found: dict[str, Any],
     prior_claims: frozenset[str],
 ) -> Launched:
     """Launch with the record on disk first, so a dispatcher that dies inside the launch still
@@ -642,7 +644,7 @@ def make_launch_fn(
     launch.
     """
 
-    def launch_fn(candidate: Candidate, found: dict) -> Launched:
+    def launch_fn(candidate: Candidate, found: dict[str, Any]) -> Launched:
         validate_ids(candidate, found)
         repo_path = checkout(found["repo"])
         path = ensure(repo_path, found["graph_id"], found["branch"])

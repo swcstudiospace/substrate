@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -12,15 +13,20 @@ _LINEAR_URL_ENV = "SUBSTRATE_LINEAR_URL"  # rehearsal seam: names the API origin
 LINEAR_API_BASE = os.environ.get(_LINEAR_URL_ENV) or "https://api.linear.app"
 LINEAR_GQL_PATH = "/graphql"
 DISPATCH_PREFIX = "dispatch:"
+# 50 issues a page; the bound stops a cursor that never ends.
+MAX_CANDIDATE_PAGES = 10
+logger = logging.getLogger(__name__)
 
 # D-10 poll: unstarted issues carrying a dispatch:* label (verified valid, 02-RESEARCH.md Q1).
 DISPATCH_QUERY = """
-query DispatchCandidates {
+query DispatchCandidates($after: String) {
   issues(
     first: 50
+    after: $after
     filter: { labels: { name: { startsWith: "dispatch:" } }, state: { type: { eq: "unstarted" } } }
   ) {
     nodes { id identifier team { id key } labels { nodes { id name } } }
+    pageInfo { hasNextPage endCursor }
   }
 }
 """
@@ -110,6 +116,8 @@ class LinearClient:
             body = resp.json()
         except ValueError:
             raise LinearApiError(f"Linear returned non-JSON: {resp.text[:200]}") from None
+        if not isinstance(body, dict):
+            raise LinearApiError(f"Linear response is not an object: {resp.text[:200]}")
         if body.get("errors"):
             messages = [str(e.get("message", e)) for e in body["errors"] if isinstance(e, dict)]
             raise LinearApiError(f"Linear GraphQL errors: {'; '.join(messages)[:200]}")
@@ -120,28 +128,17 @@ class LinearClient:
 
     def dispatch_candidates(self) -> list[Candidate]:
         """One Candidate per dispatch:<surface> label on each unstarted issue."""
-        data = self.graphql(DISPATCH_QUERY)
         out: list[Candidate] = []
-        for issue in data["issues"]["nodes"]:
-            team = issue.get("team") or {}
-            for label in (issue.get("labels") or {}).get("nodes") or []:
-                name = label.get("name") or ""
-                if not name.startswith(DISPATCH_PREFIX):
-                    continue
-                surface = name[len(DISPATCH_PREFIX):]
-                if not surface:
-                    continue
-                out.append(
-                    Candidate(
-                        issue_id=issue["id"],
-                        identifier=issue["identifier"],
-                        team_id=team.get("id", ""),
-                        team_key=team.get("key", ""),
-                        surface=surface,
-                        dispatch_label_id=label["id"],
-                        dispatch_label=name,
-                    )
-                )
+        cursor: str | None = None
+        for _ in range(MAX_CANDIDATE_PAGES):
+            issues = self.graphql(DISPATCH_QUERY, {"after": cursor} if cursor else None)["issues"]
+            for issue in issues["nodes"]:
+                out.extend(_candidates(issue))
+            page = issues.get("pageInfo") or {}
+            cursor = page.get("endCursor")
+            if not page.get("hasNextPage") or not cursor:
+                return out
+        logger.warning("more than %d pages of dispatch candidates; the rest wait", MAX_CANDIDATE_PAGES)
         return out
 
     def comment_bodies(self, issue_id: str) -> list[str]:
@@ -164,3 +161,28 @@ class LinearClient:
         )
         if not (data.get("issueUpdate") or {}).get("success"):
             raise LinearApiError(f"issueUpdate (remove label) failed for {issue_id}")
+
+
+def _candidates(issue: dict[str, Any]) -> list[Candidate]:
+    """One Candidate per non-empty dispatch:<surface> label of one polled issue."""
+    out: list[Candidate] = []
+    team = issue.get("team") or {}
+    for label in (issue.get("labels") or {}).get("nodes") or []:
+        name = label.get("name") or ""
+        if not name.startswith(DISPATCH_PREFIX):
+            continue
+        surface = name[len(DISPATCH_PREFIX):]
+        if not surface:
+            continue
+        out.append(
+            Candidate(
+                issue_id=issue["id"],
+                identifier=issue["identifier"],
+                team_id=team.get("id", ""),
+                team_key=team.get("key", ""),
+                surface=surface,
+                dispatch_label_id=label["id"],
+                dispatch_label=name,
+            )
+        )
+    return out

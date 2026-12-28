@@ -338,6 +338,44 @@ describe("json_parse_casts", () => {
 	});
 });
 
+describe("oversized_files", () => {
+	test("counts a source file only past 1500 lines, with or without a final newline", () => {
+		expect(counted("oversized_files", "const a = 1;\n".repeat(1500))).toBe(0);
+		expect(counted("oversized_files", "const a = 1;\n".repeat(1501))).toBe(1);
+		expect(counted("oversized_files", `${"// x\n".repeat(1500)}const b = 2;`)).toBe(1);
+		expect(counted("oversized_files", `${"// x\n".repeat(1499)}const b = 2;`)).toBe(0);
+	});
+
+	test("a long test file is not counted", () => {
+		expect(counted("oversized_files", "const a = 1;\n".repeat(2000), "packages/demo/src/a.test.ts")).toBe(0);
+	});
+});
+
+describe("test_skips", () => {
+	const path = "packages/demo/src/a.test.ts";
+
+	test("counts skip and only on test, it and describe, chained forms included", () => {
+		expect(counted("test_skips", 'test.skip("a", f); it.only("b", f); describe.skip("c", f);', path)).toBe(3);
+		expect(counted("test_skips", 'test.only.each(rows)("a", f); it.each(rows).skip("b", f); describe.concurrent.only("c", f);', path)).toBe(3);
+		expect(counted("test_skips", "const run = live ? test : test.skip;", path)).toBe(1);
+	});
+
+	test("ignores conditional skips, other objects, comments, strings and source files", () => {
+		expect(counted("test_skips", 'test.skipIf(a)("a", f); rows.skip(1); query.only();', path)).toBe(0);
+		expect(counted("test_skips", '// test.skip("a")\nconst s = "it.only(1)";', path)).toBe(0);
+		expect(counted("test_skips", 'test.skip("a", f);')).toBe(0);
+	});
+
+	test("skips in test files gate the source counters while other test counters do not", () => {
+		const root = fixture({
+			"packages/demo/src/a.test.ts": 'const a: any = 1;\ntest.only("a", f);\n',
+			"infra/demo/test/b.vitest.ts": 'it.skip("b", f);\n',
+		});
+		expect(scan(root).source).toEqual({ ...emptyCounterSet(), test_skips: 2 });
+		expect(scan(root, { includeTests: true }).source).toEqual(scan(root).source);
+	});
+});
+
 describe("pre-check and comment collection", () => {
 	test("a file with no counter substring counts zero", () => {
 		expect(countFile(SOURCE_PATH, "const a = 1;\nexport { a };\n")).toEqual(emptyCounterSet());
@@ -369,12 +407,13 @@ describe("scan", () => {
 		"packages/demo/dist/out.ts": "const a: any = 1;\n",
 		"packages/demo/src/notes.md": "const a: any = 1;\n",
 		"scripts/tool.ts": "const a = b as unknown as C;\nprocess.exit(1);\n",
+		"infra/demo/src/b.ts": "const b: any = 1;\n",
 		"elsewhere/x.ts": "const a: any = 1;\n",
 	};
 
 	test("skips test files, node_modules, dist and non-ts files by default", () => {
 		const counters = scan(fixture(files));
-		expect(counters.source.explicit_any).toBe(1);
+		expect(counters.source.explicit_any).toBe(2);
 		expect(counters.source.console_calls).toBe(1);
 		expect(counters.source.as_unknown_as).toBe(1);
 		expect(counters.source.process_exit_non_entrypoint).toBe(0);

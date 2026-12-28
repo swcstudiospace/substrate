@@ -532,7 +532,7 @@ export class EventSpool {
 	 * Never throws.
 	 */
 	drain(deliver: (entry: SpoolEntry) => Promise<SpoolDelivery>, options: { budgetMs: number; all?: boolean }): Promise<SpoolDrainReport> {
-		if (this.draining) return this.draining;
+		if (this.draining !== null) return this.draining;
 		this.draining = this.runDrain(deliver, options.budgetMs, options.all === true)
 			.catch((): SpoolDrainReport => ({ delivered: 0, refused: 0, retried: 0, skipped: 0, dropped: 0, held: "error", budgetExhausted: false, remaining: 0, readFailed: false, writeFailed: false, pendingUnsaved: false }))
 			.finally(() => {

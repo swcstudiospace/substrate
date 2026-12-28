@@ -22,8 +22,9 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Callable, Mapping, TextIO
+from typing import Any, TextIO
 
 from .dispatch import LaunchFn, Log, make_launch_fn, tick
 from .handoff import make_prelaunch
@@ -118,8 +119,8 @@ def run_loop(
                 break
             sleep(POLL_INTERVAL_SECONDS)
     finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
+        for number, handler in previous.items():
+            signal.signal(number, handler)
     if stop.is_set():
         log(f"stop signal received; exiting after {ran} iteration(s)")
     return ran

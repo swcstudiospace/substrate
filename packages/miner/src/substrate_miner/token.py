@@ -17,11 +17,11 @@ from __future__ import annotations
 import os
 import re
 import stat
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping
 
 #: Token-file variable naming one file (the herdr precedent, D20-05).
-TOKEN_FILE_VAR = "SUBSTRATE_TOKEN_FILE"
+TOKEN_FILE_VAR = "SUBSTRATE_TOKEN_FILE"  # noqa: S105 - a variable name, not a secret
 #: Direct single-token variable.
 DIRECT_VAR = "SUBSTRATE_TOKEN"
 #: Tokens-dir override variable.
