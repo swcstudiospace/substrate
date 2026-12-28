@@ -237,7 +237,8 @@ describe("the CLI", () => {
 		// F-107: a missing backend is tolerated (bare `{degraded, chunks}` replies score/print);
 		// a present non-string/unknown backend rejects loudly, never scored healthy.
 		expect(normalizeScoredReply({ chunks: [] }).degraded).toBe(false);
-		expect(normalizeScoredReply({ chunks: [], degraded: false })).toBe(normalizeScoredReply({ chunks: [], degraded: false }));
+		const bareReply = { chunks: [], degraded: false };
+		expect(normalizeScoredReply(bareReply)).toBe(bareReply);
 		expect(() => normalizeScoredReply({ chunks: [], backend: 123 })).toThrow("backend");
 		expect(() => normalizeScoredReply({ chunks: [], backend: "bogus" })).toThrow("backend");
 	});

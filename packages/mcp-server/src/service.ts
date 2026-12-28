@@ -14459,7 +14459,10 @@ export class Substrate {
 		// Hindsight on the cooling path, so LightRAG is not asked.
 		const configured = this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
 		const loadedReply = prepared !== undefined || typeof input.steering === "string" || question.trim().length === 0 || !configured || input.probe === true ? await load() : await cached();
-		const answer: SearchReply = withInferredDegraded(loadedReply);
+		// Fresh plane replies already carry their `degraded` flag (a tandem timeout/failed
+		// supplementary Hindsight leg does not degrade a primary-served answer); only a
+		// stored/legacy reply is rehydrated here (`parseEnvelope` already does the same).
+		const answer: SearchReply = fromStore ? withInferredDegraded(loadedReply) : loadedReply;
 		// A reply joined from a concurrent load is as fresh as one this request computed, so only a stored one says `cached`.
 		const served: SearchReply = fromStore ? { ...answer, cached: true } : answer;
 		// The re-rank reads the answer after the cache, per call, so the stored answer never carries it and a manifest change shows at once.
