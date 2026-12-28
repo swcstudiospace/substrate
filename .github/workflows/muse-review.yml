@@ -10,7 +10,8 @@
 # identical edits in every caller repo.
 #
 # Mechanics follow the W1 reference workflow in ultrathink (the CI driver
-# src/ship/muse-ci.ts: review, fix loop (no round cap), verdict check run, GitHub
+# src/ship/muse-ci.ts: review, fix loop (hard round cap, cumulative per pull request:
+# ULTRATHINK_REVIEW_MAX_ROUNDS, default 10), verdict check run, GitHub
 # auto-merge), which supersedes the pre-W1 blueprint step list in two named
 # ways: the driver's write grants (contents: write for fix pushes, checks:
 # write for the verdict, pull-requests: write for merge arming) sit at job
@@ -70,7 +71,7 @@ jobs:
     env:
       # Pinned reviewer source: a 40-hex commit of swcstudiospace/ultrathink
       # whose src/ship/muse-ci.ts grades this repository. Never a branch.
-      REVIEWER_REF: "4a62074d14a5822a172cb0db327a977a82c6218f"
+      REVIEWER_REF: "aa65293ccc1069cd371b7158a594ee31d0d3ed46"
       # Three-bot hierarchy driver (ultrathink PRs #499+#500, merged 2026-12-10,
       # live-proven on PR #500): Muse > Qwen > OpenRouter on any failure.
     steps:
