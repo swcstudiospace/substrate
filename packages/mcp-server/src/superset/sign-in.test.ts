@@ -1,7 +1,8 @@
 /** The two HTTP Basic sign-ins of the Superset routes, over a real socket: off by default, and each good for one route only. */
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, test } from "bun:test";
-import { ConfigError, loadConfig } from "../config.ts";
+import { loadConfig } from "../config.ts";
+import { ConfigError } from "../config-error.ts";
 import { createObservability } from "../observe.ts";
 import { createHttpServer } from "../server.ts";
 import { Substrate } from "../service.ts";

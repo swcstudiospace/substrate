@@ -8,7 +8,7 @@ import { SQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { FabricConsumer } from "./fabric-consumer.ts";
 import { MemoryFabricStore, PostgresFabricStore } from "./fabric-outbox.ts";
-import { MIGRATION_STEPS, migrationStatements } from "./index-store.ts";
+import { MIGRATION_STEPS, migrationStatements } from "./index-migrations.ts";
 import { REDACTED } from "./redact.ts";
 
 const clock = (): number => 5_000;

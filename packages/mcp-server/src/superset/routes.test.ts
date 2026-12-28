@@ -2,7 +2,8 @@
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, test } from "bun:test";
 import { FABRIC_OUTBOX_DEPTH_METRIC, PLANE_BREAKER_METRIC } from "@substrate/observability";
-import { ConfigError, loadConfig } from "../config.ts";
+import { loadConfig } from "../config.ts";
+import { ConfigError } from "../config-error.ts";
 import { createObservability } from "../observe.ts";
 import { createHttpServer } from "../server.ts";
 import { Substrate } from "../service.ts";

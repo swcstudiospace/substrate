@@ -1,0 +1,201 @@
+/**
+ * The MCP door: `POST /mcp` over streamable HTTP, one stateless server and transport per request.
+ */
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
+import { randomUUID } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { type Admission, admitBatch, budgetRefusal } from "./admission.ts";
+import { type LiveCallFailure, LiveSessionBoundaryError, type PreparedLiveDispatch } from "./planning/steering-tools.ts";
+import { ZodError } from "zod";
+import { type McpCaller, createMcpServer } from "./mcp.ts";
+import { type Observability, auditRefusal, auditToolCalls, measureToolDispatch, toolCallsIn } from "./observe.ts";
+import { toolDeclaration } from "./route-policy.ts";
+import { refusalDigest } from "./repo-scope.ts";
+import type { Substrate } from "./service.ts";
+import { isGuestSurface } from "./types.ts";
+import { guestMcpRefusal } from "./guest-tenants.ts";
+import { DOCS_MAX_BODY_BYTES, auditRest, readBody, rememberClaim, send, sendBudgetRefusal, sendJson, stderrCause } from "./http-io.ts";
+
+/** A live batch that failed before any call ran, as its caller reads it: the arguments it could not parse, or an internal fault under its correlation id. */
+type LiveBatchFault = { error: "invalid arguments"; problem: string } | { error: "internal error"; correlation_id: string };
+function liveBatchRefusal(body: unknown, refusal: LiveCallFailure | LiveBatchFault): unknown {
+	const elements = Array.isArray(body) ? body : [body];
+	const replies = elements.flatMap((element: unknown) => {
+		const message = element !== null && typeof element === "object" ? element as Record<string, unknown> : {};
+		if (!Object.hasOwn(message, "id")) return [];
+		const params = message.params !== null && typeof message.params === "object" ? message.params as Record<string, unknown> : {};
+		const args = params.arguments !== null && typeof params.arguments === "object" ? params.arguments as Record<string, unknown> : {};
+		const live = typeof params.name === "string" && (["docs_steering_session", "steering_session_heartbeat", "steering_session_close", "steering_queue", "steering_acknowledge", "steering_list"].includes(params.name) || (["docs_search", "memory_brief"].includes(params.name) && args.steering_session_id !== undefined));
+		return [live
+			? { jsonrpc: "2.0", id: message.id ?? null, result: { content: [{ type: "text", text: JSON.stringify(refusal, null, 2) }], isError: true } }
+			: { jsonrpc: "2.0", id: message.id ?? null, error: { code: -32000, message: "batch not dispatched", data: { code: "batch-not-dispatched" } } }];
+	});
+	return Array.isArray(body) ? replies : replies[0];
+}
+
+/**
+ * Answers a live batch whose preparation or audit threw. A boundary refusal and an invalid argument list are tool errors the
+ * caller can act on. Any other throw is a dependency failure: it is logged under a correlation id and answered the same way,
+ * so the caller gets a reply rather than a crashed request.
+ */
+function sendLiveFault(res: ServerResponse, body: unknown, cause: unknown): void {
+	if (cause instanceof LiveSessionBoundaryError) {
+		sendLiveRefusal(res, liveBatchRefusal(body, cause.refusal));
+		return;
+	}
+	if (cause instanceof ZodError) {
+		const problem = cause.issues.map((issue) => `${issue.path.map(String).join(".") || "arguments"}: ${issue.message}`).join("; ");
+		sendLiveRefusal(res, liveBatchRefusal(body, { error: "invalid arguments", problem }));
+		return;
+	}
+	const correlationId = randomUUID();
+	process.stderr.write(`[substrate] POST /mcp correlation=${correlationId}: ${stderrCause(cause)}\n`);
+	sendLiveRefusal(res, liveBatchRefusal(body, { error: "internal error", correlation_id: correlationId }));
+}
+
+/** Runs one live step of an MCP batch. A throw is answered by `sendLiveFault`; `undefined` tells the caller it was answered. */
+async function settleLiveStep<T>(res: ServerResponse, body: unknown, step: () => Promise<T>): Promise<T | undefined> {
+	try {
+		return await step();
+	} catch (cause) {
+		sendLiveFault(res, body, cause);
+		return undefined;
+	}
+}
+
+/** A live batch's answer: `202` when no call expects a reply, otherwise its JSON-RPC replies at `200`. */
+function sendLiveRefusal(res: ServerResponse, answer: unknown, headers: Record<string, string> = {}): void {
+	if (answer === undefined || (Array.isArray(answer) && answer.length === 0)) {
+		res.writeHead(202).end();
+		return;
+	}
+	send(res, 200, JSON.stringify(answer), "application/json", headers);
+}
+
+/**
+ * The SDK's Node transport in stateless mode (no session id generator), behind the `Transport` interface.
+ *
+ * The SDK declares that transport's three callbacks as accessors typed `T | undefined`, which the interface's
+ * optional fields refuse under `exactOptionalPropertyTypes`. This holds the callbacks as plain optional fields
+ * and forwards each callback and each call to the SDK transport one for one, so the wire behaviour is the SDK's.
+ */
+class StatelessHttpTransport implements Transport {
+	onclose?: () => void;
+	onerror?: (error: Error) => void;
+	onmessage?: <T extends JSONRPCMessage>(message: T, extra?: MessageExtraInfo) => void;
+	readonly inner = new StreamableHTTPServerTransport({});
+
+	constructor() {
+		this.inner.onclose = () => this.onclose?.();
+		this.inner.onerror = (error) => this.onerror?.(error);
+		this.inner.onmessage = (message, extra) => this.onmessage?.(message, extra);
+	}
+
+	start(): Promise<void> {
+		return this.inner.start();
+	}
+
+	send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
+		return this.inner.send(message, options);
+	}
+
+	close(): Promise<void> {
+		return this.inner.close();
+	}
+}
+
+/**
+ * Stateless MCP: a fresh server and transport per request. The substrate holds
+ * no per-session state of its own — everything it knows lives in Postgres and
+ * Greptime — so there is nothing for a long-lived session to protect.
+ *
+ * The audit gate runs here, between reading the body and connecting the transport.
+ * Putting it in front of the dispatcher rather than inside each tool is what makes
+ * "a fail-closed tool cannot run unaudited" structural instead of a rule every
+ * future tool has to remember — the same reasoning as `assertAppendOnly` living in
+ * the ledger client rather than at each call site.
+ */
+export async function handleMcp(
+	req: IncomingMessage,
+	res: ServerResponse,
+	substrate: Substrate,
+	caller: McpCaller,
+	observability: Observability,
+	claim: { surface: string },
+	admission: Admission,
+): Promise<void> {
+	if (req.method !== "POST") {
+		// Stateless mode has no server-initiated stream to attach to.
+		res.writeHead(405, { allow: "POST" }).end();
+		return;
+	}
+	// Refused on the declared size before a byte of the body is read. `readBody`'s cap still holds for a body
+	// that declares less than it sends.
+	const declared = Number(req.headers["content-length"] ?? 0);
+	if (declared > DOCS_MAX_BODY_BYTES) {
+		send(res, 413, JSON.stringify({ error: `request body is over ${DOCS_MAX_BODY_BYTES} bytes` }), "application/json", { connection: "close" });
+		return;
+	}
+	const raw = await readBody(req, DOCS_MAX_BODY_BYTES);
+	const body: unknown = raw ? JSON.parse(raw) : undefined;
+	rememberClaim(claim, body);
+
+	// uplift-3 N3: the batch is costed here, where its members are known — one
+	// token per `tools/call` of each member's class — and refused whole before
+	// any member runs and before the audit, which records actions, not refusals.
+	// One request token alone would let a batch of fifty calls cost one.
+	const calls = toolCallsIn(body);
+	// Refused before admission and the audit, and with a reply that says why: the registry alone would answer "not found".
+	if (isGuestSurface(caller.surface)) {
+		const answer = guestMcpRefusal(body);
+		if (answer !== undefined) {
+			sendLiveRefusal(res, answer);
+			return;
+		}
+	}
+	// Phase 72, default deny: under scoping a tool no declaration names is refused before any member of the batch runs.
+	if (substrate.config.repoScope.enforced) {
+		for (const call of calls) {
+			if (toolDeclaration(call.tool) === undefined) {
+				if (caller.surface === null) await auditRest(observability, null, "not-declared-for-scope", { tool_sha256: refusalDigest(call.tool) });
+				const refusal = await substrate.refuseUndeclared(call.tool, caller.surface);
+				sendJson(res, refusal.status, refusal.body);
+				return;
+			}
+		}
+	}
+	const refused = await admitBatch(admission, caller.surface, calls);
+	if (refused !== null) {
+		sendBudgetRefusal(res, refused, budgetRefusal(body, refused));
+		return;
+	}
+
+	const prepared = await settleLiveStep(res, body, () => substrate.prepareLiveBatch(caller, calls));
+	if (prepared === undefined) return;
+	if (!prepared.ok) {
+		const retry: Record<string, string> = prepared.refusal.status === "refused" && prepared.refusal.error.code === "principal-rate-limited" ? { "retry-after": String(prepared.refusal.error.retry_after_s) } : {};
+		sendLiveRefusal(res, liveBatchRefusal(body, prepared.refusal), retry);
+		return;
+	}
+	let preparedLiveDispatch: PreparedLiveDispatch | undefined;
+	if (prepared.live) {
+		const batch = prepared.batch;
+		const audited = await settleLiveStep(res, body, () => substrate.auditPreparedBatch(batch, calls, "mcp"));
+		if (audited === undefined) return;
+		if (!audited.ok) { sendJson(res, 200, auditRefusal(body, audited.denials)); return; }
+		preparedLiveDispatch = audited.dispatch;
+	} else {
+		const { denials } = await auditToolCalls(observability, caller.surface, calls);
+		if (denials.size > 0) { sendJson(res, 200, auditRefusal(body, denials)); return; }
+	}
+	const server = createMcpServer(substrate, caller, { preparedLiveDispatch });
+	const transport = new StatelessHttpTransport();
+	res.on("close", () => {
+		void transport.close();
+		void server.close();
+	});
+	await server.connect(transport);
+	await measureToolDispatch(observability, caller.surface, calls, () => transport.inner.handleRequest(req, res, body));
+}

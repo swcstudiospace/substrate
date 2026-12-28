@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
-import { type LinkedMemoryEntry, Substrate } from "./service.ts";
+import { Substrate } from "./service.ts";
+import type { LinkedMemoryEntry } from "./service/memory-search-request.ts";
 
 function scopedEnv(): Record<string, string | undefined> {
 	const dirA = mkdtempSync(join(tmpdir(), "rw-a-"));

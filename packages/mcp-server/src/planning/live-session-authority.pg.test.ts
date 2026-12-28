@@ -1,7 +1,8 @@
 import { SQL, type TransactionSQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { IndexStore, MIGRATION_STEPS } from "../index-store.ts";
+import { MIGRATION_STEPS } from "../index-migrations.ts";
+import { IndexStore } from "../index-store.ts";
 import { defined } from "../test-support.ts";
 import { bunLiveSessionAuthority, EXPIRY_PASS_LIMIT, type LiveSessionAuthority, type LiveSessionCaller } from "./steering-sessions-store.ts";
 import { issueLiveSession } from "./live-session.test-support.ts";

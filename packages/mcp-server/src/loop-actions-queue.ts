@@ -11,7 +11,7 @@
  * every text a write would store, and lifecycle records reported
  * through an injected emitter — this module stays store-pure; the MCP
  * layer owns the emit wiring. The index table (`actions_work_orders`,
- * `index-store.ts` migration step 63) is the queue's truth; the emitted
+ * `index-migrations.ts` migration step 63) is the queue's truth; the emitted
  * events are its routing mirror, folded client-side by a drainer that
  * discovers orders through `events_query` on the queue session.
  *
@@ -332,7 +332,7 @@ const ORDER_SELECT = `order_id, engine, repo, ref_kind, ref_number, head_sha, ta
 
 /**
  * The production driver over the `actions_work_orders` table created by
- * `index-store.ts` migration step 63 (plain Postgres, no hypertable —
+ * `index-migrations.ts` migration step 63 (plain Postgres, no hypertable —
  * ADR 0004). Accepts a Bun `SQL` handle — borrowed from the index
  * store's pool in production (`IndexStore.actionsQueue()`), or one
  * built from a URL by {@link PostgresActionsQueueDriver.fromUrl}. A

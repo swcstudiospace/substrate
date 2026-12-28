@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { migrationDigests, stepDigest } from "../../../scripts/migration-digests.ts";
 import { loadConfig } from "./config.ts";
-import { MIGRATION_STEPS, type MigrationStep } from "./index-store.ts";
+import { MIGRATION_STEPS, type MigrationStep } from "./index-migrations.ts";
 import { createMcpServer } from "./mcp.ts";
 import {
 	analyzeMigrationHealth,

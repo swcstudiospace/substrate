@@ -6,7 +6,7 @@
  * (`loop-workbook-registry.ts`, SPE-43456).
  *
  * Plain Postgres (ADR 0004): no hypertable, no Timescale policy; the four
- * tables are created by `index-store.ts` migration steps 54–57, not by this
+ * tables are created by `index-migrations.ts` migration steps 54–57, not by this
  * module. Artefacts are immutable once written: a version is never edited,
  * a guard's spec under one contract major never changes (a changed guard is
  * a new major's business), a mapping's target under one major never moves.
@@ -351,7 +351,7 @@ const corpusFromSql = (row: SqlRow): ContractCorpusRow => ({
 
 /**
  * The production driver over the `contract_*` tables created by
- * `index-store.ts` migration steps 54–57 (plain Postgres, no hypertable).
+ * `index-migrations.ts` migration steps 54–57 (plain Postgres, no hypertable).
  * Accepts a Bun `SQL` handle — borrowed from the index store's pool in
  * production (`IndexStore.contractRegistry()`), or one built from a URL
  * by {@link PostgresContractRegistryDriver.fromUrl}. A borrowed handle is

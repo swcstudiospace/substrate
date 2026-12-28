@@ -43,7 +43,8 @@ import {
 	type BucketState,
 } from "./admission.ts";
 import type { CacheRedis, ScriptOutcome } from "./cache.ts";
-import { ConfigError, DEFAULT_BUDGETS, loadAdmissionSettings, loadConfig } from "./config.ts";
+import { DEFAULT_BUDGETS, loadAdmissionSettings, loadConfig } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
 import { defined } from "./test-support.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
 import { LiveSessionBoundary, type LiveSessionInvocation } from "./planning/steering-tools.ts";

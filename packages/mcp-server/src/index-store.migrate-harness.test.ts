@@ -15,16 +15,14 @@
  */
 import type { SQL } from "bun";
 import { describe, expect, test } from "bun:test";
+import { MIGRATION_STEPS, applicableMigrationSteps, migrationStatements } from "./index-migrations.ts";
+import { PLANNING_HASH_TABLE_REPAIR } from "./index-store.ts";
 import {
 	INDEX_MIGRATE_LOCK_TIMEOUT_MS,
 	INDEX_MIGRATE_DDL_LOCK_TIMEOUT_MS,
 	INDEX_MIGRATE_STATEMENT_TIMEOUT_MS,
 	IndexStore,
-	MIGRATION_STEPS,
-	PLANNING_HASH_TABLE_REPAIR,
-	applicableMigrationSteps,
 	indexMigrateLockKey,
-	migrationStatements,
 } from "./index-store.ts";
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();

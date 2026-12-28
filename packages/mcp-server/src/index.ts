@@ -16,7 +16,6 @@
 import { existsSync, statSync } from "node:fs";
 import { gatedFetch } from "@substrate/observability";
 import {
-	ConfigError,
 	configWarnings,
 	contextualRecallConfigWarnings,
 	desktopConfigWarnings,
@@ -33,6 +32,7 @@ import {
 	swarmTokenWarnings,
 	bootFabricDataplane,
 } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
 import type { SubstrateConfig } from "./config.ts";
 import { briefProfileConfigWarnings } from "./brief-profile.ts";
 import { planningConfigWarnings } from "./planning/config.ts";

@@ -17,7 +17,8 @@
  * Exit codes: 0 done or off, 1 a refusal, a mismatch or a failed drill, 2 usage or configuration, 3 a service did not answer.
  */
 import { writeFileSync } from "node:fs";
-import { ConfigError, databendFromEnv } from "../packages/mcp-server/src/config.ts";
+import { databendFromEnv } from "../packages/mcp-server/src/config.ts";
+import { ConfigError } from "../packages/mcp-server/src/config-error.ts";
 import { chainParity, type DrillReport, exportRecallDay, ledgerPeriodsPort, restoreDrill, writePeriod } from "../packages/mcp-server/src/iceberg-lakehouse.ts";
 import { type LakehouseSeams, openHours, openLakehouse } from "../packages/mcp-server/src/iceberg-lakehouse-open.ts";
 import { dayStartMs } from "../packages/mcp-server/src/ledger-period-archive.ts";

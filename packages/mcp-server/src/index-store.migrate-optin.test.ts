@@ -4,7 +4,8 @@
  * `migrate()` runs its ledger loop against it.
  */
 import { describe, expect, test } from "bun:test";
-import { IndexStore, MIGRATION_STEPS, applicableMigrationSteps, type MigrationOptIns } from "./index-store.ts";
+import { MIGRATION_STEPS, applicableMigrationSteps, type MigrationOptIns } from "./index-migrations.ts";
+import { IndexStore } from "./index-store.ts";
 
 const STEERING_AUDIT_DDL = "create table if not exists planning_steering_audit";
 const STEERING_REASON_DDL = "add column if not exists reason text";

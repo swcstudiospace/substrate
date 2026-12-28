@@ -44,7 +44,7 @@ import { createVersionStore, recordTrigger, recordVersion, type VersionStore } f
 import { loadIngestRecords, saveIngestRecords, type IngestRecord } from "./docs-ingest.ts";
 import { RetainOutbox, type RetainOutboxEntry } from "./retain-outbox.ts";
 import { Substrate } from "./service.ts";
-import { MIGRATION_STEPS, type MigrationStep } from "./index-store.ts";
+import { MIGRATION_STEPS, type MigrationStep } from "./index-migrations.ts";
 import { defined } from "./test-support.ts";
 
 const FIXTURES = join(import.meta.dir, "../../../fixtures/rollback-9231f43");

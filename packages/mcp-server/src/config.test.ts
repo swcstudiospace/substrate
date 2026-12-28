@@ -19,7 +19,6 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	ConfigError,
 	DEFAULT_SKILLS_GH,
 	DEFAULT_SKILLS_REMOTE_URL,
 	DEFAULT_SKILLS_REPO,
@@ -31,12 +30,13 @@ import {
 	isOperator,
 	assertGreptimeEnforceBoot,
 	loadConfig,
-	loadLedgerSettings,
 	parseRedisUrl,
 	railwayHostingFromEnv,
 	surfaceForToken,
 	teiFromEnv,
 } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
+import { loadLedgerSettings } from "./ledger-settings.ts";
 
 // Generated for each run, so no token-shaped literal sits in the repository.
 const HERMES_TOKEN = `hermes-${randomUUID()}`;

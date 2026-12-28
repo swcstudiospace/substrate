@@ -5,7 +5,7 @@ import { eventHash, InvalidEventError, normalizeEvent } from "./event.ts";
 import { buildGraphHeads } from "./anchor.ts";
 import { GreptimeClient, INGEST_LAG_MS, IngestNotRecorded, MAX_QUERY_LIMIT, type EventQuery } from "./greptime.ts";
 import { REDACTED, redact } from "./redact.ts";
-import { leaseSnapshot } from "./index-store.ts";
+import { leaseSnapshot } from "./index-row-mappers.ts";
 import { decideRelease, type ClaimAction } from "./lease.ts";
 import { EVENT_SOURCES } from "./event-sources.ts";
 import { createEventBus, MAX_HINT_BYTES, type EventBus, type EventBusClient, type EventHint } from "./event-bus.ts";

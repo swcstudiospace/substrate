@@ -15,7 +15,7 @@
  * Exit codes: 0 no digest drift, 1 digest drift, 2 usage error.
  */
 import { SQL } from "bun";
-import { MIGRATION_STEPS } from "../../mcp-server/src/index-store.ts";
+import { MIGRATION_STEPS } from "../../mcp-server/src/index-migrations.ts";
 import { analyzeMigrationHealth, formatMigrationHealth, readMigrationDigests } from "../../mcp-server/src/migration-health.ts";
 
 export const MIGRATION_HEALTH_USAGE =

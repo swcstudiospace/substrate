@@ -20,7 +20,6 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import {
 	ANONYMOUS_OPERATOR_TOKEN_WARNING,
-	ConfigError,
 	configWarnings,
 	isOperator,
 	isOperatorFor,
@@ -33,7 +32,8 @@ import {
 	tokenEnvName,
 	WHITESPACE_OPERATOR_ENTRY_WARNING,
 } from "./config.ts";
-import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp.ts";
+import { ConfigError } from "./config-error.ts";
+import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp-attribution.ts";
 import { createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
 import { Substrate } from "./service.ts";

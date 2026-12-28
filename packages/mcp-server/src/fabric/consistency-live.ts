@@ -27,7 +27,7 @@ import type { Lakehouse } from "../planes/iceberg.ts";
 import type { LightragBulkPlane } from "../planes/lightrag-bulk.ts";
 import type { QdrantPlane } from "../planes/qdrant.ts";
 import { RECALL_EVENTS_TABLE } from "../recall-telemetry.ts";
-import { rowToEvent } from "../service.ts";
+import { rowToEvent } from "../service/event-query.ts";
 import type { TimescaleLedger } from "../timescale-ledger.ts";
 import { MEMORY_KINDS, type MemoryEntry, type SubstrateEvent } from "../types.ts";
 import { collectionNameForBank, ensureBankCollections } from "../vector-collections.ts";

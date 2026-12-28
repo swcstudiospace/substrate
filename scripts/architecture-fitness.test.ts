@@ -1025,7 +1025,7 @@ describe("architecture fitness", () => {
 			"packages/cli/src/index.ts -> ../../mcp-server/src/blob-store.ts",
 			"packages/cli/src/lessons.ts -> ../../mcp-server/src/lesson-content.ts",
 			"packages/cli/src/lessons.ts -> ../../mcp-server/src/redact.ts",
-			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/index-store.ts",
+			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/index-migrations.ts",
 			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/migration-health.ts",
 			"packages/cli/src/session/checkpoint.ts -> ../../../mcp-server/src/session-events.ts",
 			"packages/cli/src/session/client.ts -> ../../../mcp-server/src/redact.ts",
