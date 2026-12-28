@@ -11,14 +11,15 @@
  * Pure: reading, writing and delivering are the service's.
  */
 import { createPhaseNode } from "@continuum/kernel";
+import { envFlag } from "./env-flag.ts";
 import type { SurfaceWake, WakeReceipt } from "./room-wake.ts";
 import { isGuestSurface } from "./types.ts";
 
 export type HuddleMode = "off" | "on";
 
-/** `SUBSTRATE_HUDDLE`: off unless `on` (case- and space-insensitive). */
+/** `SUBSTRATE_HUDDLE`: off unless `1`, `true`, `yes` or `on` (case- and space-insensitive). */
 export function parseHuddleMode(raw: string | undefined): HuddleMode {
-	return raw?.trim().toLowerCase() === "on" ? "on" : "off";
+	return envFlag(raw) ? "on" : "off";
 }
 
 export const HUDDLE_OPENED_ACTION = "huddle.opened";

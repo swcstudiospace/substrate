@@ -19,10 +19,11 @@
  * devnet anchor has ever been sent) and returns the corrected record per
  * hour, naming every hour it had to correct.
  *
- * The flag parses like `config.ts`'s `toggleOn`: `1`, `true`, `yes` or
+ * The flag parses like `envFlag`: `1`, `true`, `yes` or
  * `on`, any case; anything else (unset included) is off.
  */
 
+import { envFlag } from "./env-flag.ts";
 import type { LoopAnchorRecord } from "./loop-notary.ts";
 
 /** The switch that enables loop anchor submission; default off. */
@@ -51,11 +52,6 @@ export interface AnchorSubmitResult {
 	dryRun: boolean;
 }
 
-/** A switch that is on for `on`, `1`, `true` or `yes` (any case); anything else, unset included, is off. */
-function toggleOn(raw: string | undefined): boolean {
-	return /^(1|true|yes|on)$/i.test(raw?.trim() ?? "");
-}
-
 /**
  * Submit one gate batch's anchor record. Flag off or `dryRun` → no
  * submitter call, `{ dryRun: true }`. Flag on → one submission of the
@@ -65,7 +61,7 @@ function toggleOn(raw: string | undefined): boolean {
  */
 export async function submitAnchorBatch(input: SubmitAnchorBatchInput): Promise<AnchorSubmitResult> {
 	const env = input.env ?? process.env;
-	if (input.dryRun || !toggleOn(env[LOOP_ANCHOR_FLAG])) return { dryRun: true };
+	if (input.dryRun || !envFlag(env[LOOP_ANCHOR_FLAG])) return { dryRun: true };
 	try {
 		const { signature } = await input.submitter(input.record.rootHex);
 		return { signature, dryRun: false };

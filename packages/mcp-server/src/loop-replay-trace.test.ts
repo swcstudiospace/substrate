@@ -65,8 +65,10 @@ describe("checkCheckpoint", () => {
 });
 
 describe("settings", () => {
-	test("off unless exactly on", () => {
+	test("on for 1, true, yes or on; anything else is off", () => {
 		expect(loopReplayFromEnv(" ON ")).toBe(true);
-		expect(loopReplayFromEnv("1")).toBe(false);
+		expect(loopReplayFromEnv("1")).toBe(true);
+		expect(loopReplayFromEnv("enabled")).toBe(false);
+		expect(loopReplayFromEnv("2")).toBe(false);
 	});
 });

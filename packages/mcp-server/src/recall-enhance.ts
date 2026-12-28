@@ -10,6 +10,7 @@
  * - NF15 {@link explainOrder}: per-source contribution and rank-change attribution that sums to the served order.
  */
 import { normalizeRecallText } from "./anda/wiring.ts";
+import { envFlag } from "./env-flag.ts";
 import { type PlaneMode, parsePlaneMode } from "./planes/plane-kit.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -30,17 +31,15 @@ export interface RecallEnhanceSettings {
 	explain: boolean;
 }
 
-const on = (raw: string | undefined): boolean => (raw?.trim().toLowerCase() ?? "") === "on";
-
 /** Throws `PlaneConfigError` naming `SUBSTRATE_RECALL_HYBRID` for a bad mode. Every toggle defaults off. */
 export function loadRecallEnhanceSettings(env: Record<string, string | undefined>): RecallEnhanceSettings {
 	return {
 		hybrid: parsePlaneMode("SUBSTRATE_RECALL_HYBRID", env.SUBSTRATE_RECALL_HYBRID),
-		rerank: on(env.SUBSTRATE_RECALL_RERANK),
-		expand: on(env.SUBSTRATE_RECALL_EXPAND),
-		semanticCache: on(env.SUBSTRATE_RECALL_SEMANTIC_CACHE),
-		negative: on(env.SUBSTRATE_RECALL_NEGATIVE),
-		explain: on(env.SUBSTRATE_RECALL_EXPLAIN),
+		rerank: envFlag(env.SUBSTRATE_RECALL_RERANK),
+		expand: envFlag(env.SUBSTRATE_RECALL_EXPAND),
+		semanticCache: envFlag(env.SUBSTRATE_RECALL_SEMANTIC_CACHE),
+		negative: envFlag(env.SUBSTRATE_RECALL_NEGATIVE),
+		explain: envFlag(env.SUBSTRATE_RECALL_EXPLAIN),
 	};
 }
 

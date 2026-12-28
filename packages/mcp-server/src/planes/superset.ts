@@ -6,6 +6,7 @@
  * Off (`SUBSTRATE_SUPERSET` unset or anything but `on`) constructs nothing and sends nothing. On needs a URL, a user and a
  * password: boot refuses otherwise, naming the variable and never its value.
  */
+import { envFlag } from "../env-flag.ts";
 import { PlaneArgumentError, PlaneConfigError, PlaneCore, parsePlaneUrl, type PlaneBreakerSettings, type PlaneCallObserver, type PlaneCallResult } from "./plane-kit.ts";
 
 export interface SupersetSettings {
@@ -21,7 +22,7 @@ export interface SupersetSettings {
 
 /** The settings, or null while the flag is off. Throws {@link PlaneConfigError} naming the variable only. */
 export function loadSupersetSettings(env: Record<string, string | undefined>): SupersetSettings | null {
-	if (env.SUBSTRATE_SUPERSET?.trim().toLowerCase() !== "on") return null;
+	if (!envFlag(env.SUBSTRATE_SUPERSET)) return null;
 	// Credentials are used verbatim: a password (or user) with leading/trailing whitespace is
 	// a different credential, and trimming it like a toggle would silently present the wrong one.
 	const username = env.SUBSTRATE_SUPERSET_USER ?? "";
@@ -31,7 +32,7 @@ export function loadSupersetSettings(env: Record<string, string | undefined>): S
 	const webhookSecret = env.SUBSTRATE_SUPERSET_WEBHOOK_SECRET ?? "";
 	// It travels in the userinfo of a URL, so only characters that need no escaping there.
 	if (webhookSecret !== "" && !WEBHOOK_SECRET.test(webhookSecret)) throw new PlaneConfigError("SUBSTRATE_SUPERSET_WEBHOOK_SECRET must be 32 to 128 letters, digits, - or _");
-	const browserSignIn = env.SUBSTRATE_SUPERSET_BROWSER_SIGNIN?.trim().toLowerCase() === "on";
+	const browserSignIn = envFlag(env.SUBSTRATE_SUPERSET_BROWSER_SIGNIN);
 	return {
 		url: parsePlaneUrl("SUBSTRATE_SUPERSET_URL", env.SUBSTRATE_SUPERSET_URL),
 		username,

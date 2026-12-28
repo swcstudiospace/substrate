@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { merkleRootHex, type GraphHeadRecord } from "@substrate/ledger";
 import { z } from "zod";
+import { envFlag } from "./env-flag.ts";
 import { redact, redactValue } from "./redact.ts";
 // phase-G5:begin
 import { withSeq } from "./event-seq.ts";
@@ -31,9 +32,9 @@ export function canonicalJson(value: unknown): string {
 /** Payload key stamped at ingest when typed-field promotion ran; readers derive typed fields only when it is present, so pre-promotion rows hash and read exactly as before. */
 export const TYPED_FIELDS_MARKER = "_typed_v2";
 
-/** `SUBSTRATE_EVENT_TYPED_FIELDS`: `on` enables typed-field promotion at ingest; anything else is off. */
+/** `SUBSTRATE_EVENT_TYPED_FIELDS`: a truthy switch (1, true, yes, on) enables typed-field promotion at ingest; anything else is off. */
 export function eventTypedFieldsFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export interface TypedEventFields {

@@ -15,6 +15,7 @@ import { userInfo } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { dirname, join, resolve } from "node:path";
 import { cc, FFIType } from "bun:ffi";
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 import { redact } from "../packages/mcp-server/src/redact.ts"; // a backstop only: stagedPath() is what keeps secret files out
 
 const MAX_FILE_BYTES = 1_048_576;
@@ -441,8 +442,8 @@ export async function ingest(env: NodeJS.ProcessEnv, options: { force?: boolean;
 	const log = deps.log ?? (() => {}); // silent unless the caller listens; the CLI passes console.log
 	const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
 	const force = options.force === true;
-	// Like the other toggles: any case or padding of "on"; everything else, "true" and "1" included, is off.
-	const enabled = env.SUBSTRATE_OPENWIKI?.trim().toLowerCase() === "on";
+	// Like the other toggles: 1, true, yes or on in any case or padding.
+	const enabled = envFlag(env.SUBSTRATE_OPENWIKI);
 	if (!enabled) {
 		log("openwiki ingest is off (SUBSTRATE_OPENWIKI=on enables it)");
 		return "off";

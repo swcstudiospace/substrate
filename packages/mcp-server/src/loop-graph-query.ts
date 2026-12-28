@@ -22,6 +22,7 @@
  * only: never event payloads, lease ids, or content.
  */
 
+import { envFlag } from "./env-flag.ts";
 import { LOOP_PHASES, parseLoopTransition, type LoopTransitionEvent, type ParseLoopTransitionResult } from "./loop-event.ts";
 import type { Frontier, FrontierGraph } from "../../graph/src/frontier.ts";
 import { cacheFrontier, readFrontierCache, type CacheLike } from "./loop-hotstate.ts";
@@ -320,9 +321,9 @@ function prefixWatermark(events: LoopTransitionEvent[], projected: Map<string, s
 	return watermark;
 }
 
-/** `SUBSTRATE_LOOP_CACHE=on` (case- and space-insensitive) enables the frontier-hint cache; anything else is off. */
+/** `SUBSTRATE_LOOP_CACHE` (1, true, yes or on; any case, trimmed) enables the frontier-hint cache; anything else is off. */
 function isLoopCacheEnabled(): boolean {
-	return (process.env.SUBSTRATE_LOOP_CACHE?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(process.env.SUBSTRATE_LOOP_CACHE);
 }
 
 /** The truth frontier as `loop-truth` reads it: the sibling's `Frontier` itself, or its ready ids when it answered otherwise. */

@@ -5,9 +5,10 @@ const NOW = Date.parse("2026-12-20T00:00:00.000Z");
 const DAY = 86_400_000;
 
 describe("retentionFromEnv", () => {
-	test("off unless exactly on; the default window is 90 days and a per-kind override wins", () => {
+	test("off unless on/1/true/yes; the default window is 90 days and a per-kind override wins", () => {
 		expect(retentionFromEnv({}).enabled).toBe(false);
-		expect(retentionFromEnv({ SUBSTRATE_RETENTION_PLAN: "true" }).enabled).toBe(false);
+		expect(retentionFromEnv({ SUBSTRATE_RETENTION_PLAN: "true" }).enabled).toBe(true);
+		expect(retentionFromEnv({ SUBSTRATE_RETENTION_PLAN: "enabled" }).enabled).toBe(false);
 		const policy = retentionFromEnv({ SUBSTRATE_RETENTION_PLAN: " ON ", SUBSTRATE_RETENTION_PLAN_DAYS: "30", SUBSTRATE_RETENTION_PLAN_KINDS: '{"tool.call": 7}' });
 		expect(policy).toMatchObject({ enabled: true, defaultDays: 30, perKind: { "tool.call": 7 }, problems: [] });
 		expect(windowDaysFor(policy, "tool.call")).toBe(7);

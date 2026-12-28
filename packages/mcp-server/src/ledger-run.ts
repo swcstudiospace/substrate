@@ -32,6 +32,7 @@
  */
 import { merkleRootHex } from "@substrate/ledger";
 import { loadConfig } from "./config.ts";
+import { envFlag } from "./env-flag.ts";
 import { GreptimeClient } from "./greptime.ts";
 import {
 	ArchiveRefused,
@@ -156,7 +157,7 @@ const releaseSha = releaseShaOf(process.cwd());
 const floorRaw = process.env.SUBSTRATE_DEPLOY_MIN_FREE_GB?.trim() ?? "";
 const minFreeGb = /^\d{1,4}$/.test(floorRaw) ? Number(floorRaw) : undefined;
 // A deliberate local test on a one-disk machine; the unit never sets it.
-const allowRootfs = /^(1|true|yes)$/i.test(process.env.SUBSTRATE_LEDGER_ARCHIVE_ALLOW_ROOTFS?.trim() ?? "");
+const allowRootfs = envFlag(process.env.SUBSTRATE_LEDGER_ARCHIVE_ALLOW_ROOTFS);
 const emitNote = (input: EventInput): Promise<NoteOutcome> => substrate.emit(input);
 let code = 0;
 // Days archived earlier whose note the ledger refused: sent again before

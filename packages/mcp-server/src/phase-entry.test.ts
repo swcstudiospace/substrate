@@ -10,9 +10,12 @@ describe("parsePhaseEntryInput", () => {
 		for (const bad of [{ node_id: "x" }, { graph_id: "ut-1" }, { graph_id: "bad id", node_id: "x" }, { graph_id: "ut-1", node_id: "has space" }, { graph_id: "ut-1", node_id: "x", limit: 0 }, { graph_id: "ut-1", node_id: "x", limit: 21 }, { graph_id: "ut-1", node_id: "x", limit: 2.5 }]) expect(parsePhaseEntryInput(bad as never).ok).toBe(false);
 	});
 
-	test("only on enables", () => {
+	test("on, 1, true and yes enable; anything else is off", () => {
 		expect(phaseEntryFromEnv(" On ")).toBe(true);
-		expect(phaseEntryFromEnv("1")).toBe(false);
+		expect(phaseEntryFromEnv("1")).toBe(true);
+		expect(phaseEntryFromEnv("true")).toBe(true);
+		expect(phaseEntryFromEnv("onn")).toBe(false);
+		expect(phaseEntryFromEnv("2")).toBe(false);
 		expect(phaseEntryFromEnv(undefined)).toBe(false);
 	});
 });

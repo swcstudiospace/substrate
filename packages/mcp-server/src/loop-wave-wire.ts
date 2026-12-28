@@ -14,6 +14,7 @@
  * The flag parses like `config.ts`'s `toggleOn`: `1`, `true`, `yes` or `on`,
  * any case; anything else (unset included) is off.
  */
+import { envFlag } from "./env-flag.ts";
 import { planWaves, type WaveEdge, type WaveNode } from "./loop-wave-plan.ts";
 
 export type { WaveEdge, WaveNode };
@@ -21,7 +22,7 @@ export type { WaveEdge, WaveNode };
 
 /** Whether gated wave planning is enabled under `env`, parsing like `config.ts`'s `toggleOn`: `1`, `true`, `yes` or `on`, any case; anything else (unset included) is off. */
 export function isLoopWavesEnabled(env: Record<string, string | undefined> = process.env): boolean {
-	return /^(1|true|yes|on)$/i.test(env.SUBSTRATE_LOOP_WAVES?.trim() ?? "");
+	return envFlag(env.SUBSTRATE_LOOP_WAVES);
 }
 
 /** What `planWavesGated` needs from its caller. */
