@@ -18122,8 +18122,11 @@ export class Substrate {
 		const backend = this.config.docsBackend;
 		const ready = this.docsBackendReady();
 		const last = this.docsLast;
-		const degradedNow = !ready || (last?.degraded ?? false);
-		if (last === null) return { backend, state: ready ? "unknown" : "off", degraded: degradedNow };
+		// `degraded` is an alert only in the `degraded` state: `off` (backend not set up) and `unknown`
+		// (no search yet) report `false`, so `/healthz` consumers branching on `state` never also see an
+		// alert for a backend that was never expected to serve (F-23).
+		const degradedNow = ready && (last?.degraded ?? false);
+		if (last === null) return { backend, state: ready ? "unknown" : "off", degraded: false };
 		const { degraded: _lastDegraded, ...rest } = last;
 		// `off` keeps the last search's `served_by`/`reason`/`at`, as before Phase 145: dropping them would remove fields `/healthz` consumers already read.
 		return { ...rest, backend, state: !ready ? "off" : degradedNow ? "degraded" : "ok", degraded: degradedNow };
@@ -19122,7 +19125,7 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
-	/** Always present (Phase 145): `true` whenever the last docs search was not served whole by the configured backend (or the backend is off). */
+	/** Always present (Phase 145/F-23): `true` only when the last search was not served whole by the configured backend; `false` while `off`/`unknown`, so it never alerts on its own. */
 	degraded: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;

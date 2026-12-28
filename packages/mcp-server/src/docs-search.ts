@@ -203,9 +203,12 @@ export interface SearchReply {
 }
 
 /**
- * The single rehydration of `degraded` for a reply stored before it became required: fallbacks, a
- * `none`/`hindsight` backend, or any `degraded_datasets` imply degradation; `reason` alone does not, as
- * degraded replies were never stored. Replies already carrying a boolean pass through unchanged.
+ * The single rehydration of `degraded` for a reply stored before it became required. Only the routing
+ * fields `searchReplyStorable` also keys on imply degradation: an explicit `fallback` marker, or any
+ * `degraded_datasets`. The `backend` name alone does not — a stored reply was storable (hence healthy)
+ * whatever backend named it, and a `none`/`hindsight` shape omitting the flag (test fixtures, tandem-off
+ * empties) must not flip false→true and change storable/health semantics. Genuine fallback replies carry
+ * `fallback`/`degraded: true` from their constructor. Replies already carrying a boolean pass through.
  */
 export function withInferredDegraded<
 	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined },
@@ -213,7 +216,7 @@ export function withInferredDegraded<
 	if (typeof reply.degraded === "boolean") return reply as T & { degraded: boolean };
 	return {
 		...reply,
-		degraded: reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0,
+		degraded: reply.fallback !== undefined || (reply.degraded_datasets?.length ?? 0) > 0,
 	};
 }
 
