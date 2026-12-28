@@ -80,7 +80,7 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, docIndexEnabled, isReviewToken, operatorSurfaces, type DocsBackend, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, docIndexEnabled, isReviewToken, loadFabricDataplaneSettings, operatorSurfaces, type DocsBackend, type LightragConfig, type SubstrateConfig } from "./config.ts";
 import { classifyEndpoint, hasEndpointTarget, type DbPlane } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
@@ -389,6 +389,8 @@ import { R2Counters } from "./r2.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { createSupersetPort, SupersetPlane, type SupersetPort } from "./planes/superset.ts";
+import { loadPolarisSettings, PolarisTokenSource } from "./iceberg-lakehouse-polaris.ts";
+import { createRestCatalog, IcebergError, loadIcebergSettings } from "./planes/iceberg.ts";
 import { type SpacetimeFetch, SpacetimePlane } from "./planes/spacetime.ts";
 import { SupersetAlertBridge } from "./superset/alert-bridge.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
@@ -1793,8 +1795,10 @@ export class Substrate {
 	private natsPlane: NatsPlane | null = null;
 	/** True once `startFabricDataplane` dialled NATS and got no connection: the roster's "down" as against "never tried". */
 	private natsUnreachable = false;
-	/** `SUBSTRATE_ICEBERG` is not off. The server never opens the catalog, so this is all it knows about that plane. */
-	private readonly icebergConfigured = parsePlaneMode("SUBSTRATE_ICEBERG", process.env.SUBSTRATE_ICEBERG) !== "off";
+	/** `SUBSTRATE_ICEBERG` is not off. */
+	private readonly icebergConfigured: boolean;
+	/** The catalog's configuration call, for `/healthz` only: the server reads and writes no table. Null while the plane is off. */
+	private readonly icebergProbe: (() => Promise<void>) | null;
 	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
 	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
 	private subjectRegistry: SubjectRegistryCache | null = null;
@@ -2043,6 +2047,9 @@ export class Substrate {
 			/** Tests inject the `fetch` under the SpacetimeDB live board mirror. */
 			spacetimeFetch?: SpacetimeFetch;
 			// phase-120a:end
+			/** Tests inject the Iceberg settings in place of the process environment, and the `fetch` under the catalog probe. */
+			icebergEnv?: Record<string, string | undefined>;
+			icebergFetch?: typeof fetch;
 			// phase-114b:begin
 			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
 			docFormationStore?: FabricStore;
@@ -2384,6 +2391,9 @@ export class Substrate {
 		// phase-114b:end
 		this.extraPlanes = stores?.extraPlanes ?? null;
 		this.superset = config.superset === null ? null : new SupersetPlane({ port: stores?.supersetPort ?? createSupersetPort(config.superset), observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
+		const icebergEnv = stores?.icebergEnv ?? process.env;
+		this.icebergConfigured = parsePlaneMode("SUBSTRATE_ICEBERG", icebergEnv.SUBSTRATE_ICEBERG) !== "off";
+		this.icebergProbe = this.icebergConfigured ? icebergCatalogProbe(icebergEnv, stores?.icebergFetch) : null;
 		this.spacetime = config.spacetime === null ? null : new SpacetimePlane({ settings: config.spacetime, fetch: stores?.spacetimeFetch, observe: (sample) => this.observer.fabricPlaneCall?.(sample), audit: this.auditCloudCall });
 		// phase-120a:begin
 		// v1.18 phase 120 (NF10-NF15): built only when a recall intelligence switch is on; otherwise null and the memory search is unchanged.
@@ -17491,10 +17501,11 @@ export class Substrate {
 	 *
 	 * `planes` (uplift-2 R2) is report-only: one row per data plane with its
 	 * reachability (`null` when the plane is not configured), its breaker and
-	 * when it last failed. Hindsight, LightRAG, TEI, Anda and Databend get one
-	 * `HEALTH_PROBE_MS`-bounded probe each, only when configured. `/healthz`
-	 * reuses the last three's verdict for `HEALTHZ_PROBE_WINDOW_MS`, so polling it
-	 * adds at most two failures a minute to each of their breakers.
+	 * when it last failed. Hindsight, LightRAG, TEI, Anda, Databend, ClickHouse,
+	 * Superset and Iceberg get one `HEALTH_PROBE_MS`-bounded probe each, only when
+	 * configured. `/healthz` reuses the verdicts from TEI on for
+	 * `HEALTHZ_PROBE_WINDOW_MS`, so polling it adds at most two failures a minute
+	 * to each of their breakers.
 	 *
 	 * The cache is never pinged. `capacity.index` is the index's own size report,
 	 * raced against the same bound and `null` when it does not answer in time.
@@ -17648,20 +17659,21 @@ export class Substrate {
 	}
 
 	/**
-	 * `/healthz.planeRoster`: every data plane, from `health()`'s probes and what the process already holds (never a call of its own).
+	 * `/healthz.planeRoster`: every data plane, from `health()`'s probes; NATS alone is read from what the process already holds.
 	 * `/healthz` is unauthenticated, so a row carries the name, the state and the breaker state's name, nothing else.
 	 */
-	private planeRoster(ok: Record<PlaneName, boolean | null>, probed: Record<AuxPlaneName, boolean | null>): PlaneRosterEntry[] {
+	private planeRoster(ok: Record<PlaneName, boolean | null>, probed: Record<LazyPlaneName, boolean | null>): PlaneRosterEntry[] {
 		const configured = this.planesConfigured();
-		// The planes in `planes`, and the three this request probes: off when unconfigured, down on an open breaker or a
-		// failed probe. A failure count below the breaker's threshold does not make a plane down.
-		const verdict = (name: PlaneName | AuxPlaneName, isConfigured: boolean, answered: boolean | null): PlaneRosterEntry => {
+		// Every probed plane: off when unconfigured, down on an open breaker or a failed probe. A failure count below the
+		// breaker's threshold does not make a plane down.
+		const row = (name: PlaneRosterName, isConfigured: boolean, answered: boolean | null, breaker: BreakerState | undefined): PlaneRosterEntry => {
 			if (!isConfigured) return { name, state: "off" };
-			const breaker = this.planes.gate(name).breaker?.state();
 			const state = breaker === "open" || answered === false ? "down" : answered === true ? "up" : "unknown";
 			return { name, state, ...(breaker !== undefined ? { breaker } : {}) };
 		};
-		// The planes with their own breaker. No snapshot means never started: off by configuration, or nothing observed yet.
+		const verdict = (name: PlaneName | AuxPlaneName, isConfigured: boolean, answered: boolean | null): PlaneRosterEntry =>
+			row(name, isConfigured, answered, isConfigured ? this.planes.gate(name).breaker?.state() : undefined);
+		// NATS is not probed: no snapshot means never started, off by configuration or nothing observed yet.
 		const own = (name: PlaneRosterName, snapshot: Pick<PlaneSnapshot, "breaker" | "lastCall"> | null | undefined, isConfigured: boolean): PlaneRosterEntry => {
 			if (!snapshot) return { name, state: isConfigured ? "unknown" : "off" };
 			const { breaker, lastCall } = snapshot;
@@ -17679,9 +17691,9 @@ export class Substrate {
 			verdict("anda", this.andaClient.configured, probed.anda),
 			verdict("databend", this.databendClient.configured, probed.databend),
 			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
-			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
-			own("superset", this.superset?.snapshot(), this.superset !== null),
-			{ name: "iceberg", state: this.icebergConfigured ? "unknown" : "off" },
+			row("clickhouse", extraPlanes.clickhouse.mode !== "off", probed.clickhouse, this.extraPlanes?.clickhouse?.snapshot().breaker),
+			row("superset", this.superset !== null, probed.superset, this.superset?.snapshot().breaker),
+			row("iceberg", this.icebergConfigured, probed.iceberg, undefined),
 		];
 	}
 
@@ -18297,16 +18309,16 @@ export class Substrate {
 
 
 	/** The lazy planes' verdicts as `/healthz` last asked them, and when. */
-	private healthzLazyShare: { at: number; verdicts: Promise<Record<AuxPlaneName, boolean | null>> } | null = null;
+	private healthzLazyShare: { at: number; verdicts: Promise<Record<LazyPlaneName, boolean | null>> } | null = null;
 
-	/** TEI, Anda and Databend for `/healthz`, reused for `HEALTHZ_PROBE_WINDOW_MS`; the fabric keeps its own window. */
-	private healthzLazyProbes(): Promise<Record<AuxPlaneName, boolean | null>> {
+	/** TEI, Anda, Databend, ClickHouse, Superset and Iceberg for `/healthz`, reused for `HEALTHZ_PROBE_WINDOW_MS`; the fabric keeps its own window. */
+	private healthzLazyProbes(): Promise<Record<LazyPlaneName, boolean | null>> {
 		const now = Date.now();
 		const share = this.healthzLazyShare;
 		if (share !== null && now - share.at >= 0 && now - share.at < HEALTHZ_PROBE_WINDOW_MS) return share.verdicts;
-		// Past the bound, or on a rejection, a probe has failed; an unconfigured one answers `null` at once. The bound
-		// also covers the TEI router, which asks its members one after the other. `/healthz` is unauthenticated, so the
-		// reuse caps what an outside caller can add to these breakers at two failures a minute.
+		// Past the bound, or on a rejection, a probe has failed; an unconfigured one answers `null` at once. `/healthz` is
+		// unauthenticated, so the reuse caps what an outside caller can add to these breakers at two failures a minute,
+		// and the calls it can cause.
 		const within = (probe: Promise<boolean | null>): Promise<boolean | null> =>
 			bounded(
 				() => probe.then((ok) => ({ ok }), () => ({ ok: false })),
@@ -18316,7 +18328,11 @@ export class Substrate {
 			within(this.teiProbe(FABRIC_HEALTH_WINDOW_MS)),
 			within(this.andaProbe(FABRIC_HEALTH_WINDOW_MS)),
 			within(this.databendProbe(FABRIC_HEALTH_WINDOW_MS)),
-		]).then(([tei, anda, databend]) => ({ tei, anda, databend }));
+			// Null for a configured ClickHouse whose plane `startExtraPlanes` has not built: nothing to ask.
+			within(this.extraPlanes?.clickhouse?.probe().then((answer) => answer.ok) ?? Promise.resolve(null)),
+			within(this.superset?.probe().then((answer) => answer.ok) ?? Promise.resolve(null)),
+			within(this.icebergProbe?.().then(() => true) ?? Promise.resolve(null)),
+		]).then(([tei, anda, databend, clickhouse, superset, iceberg]) => ({ tei, anda, databend, clickhouse, superset, iceberg }));
 		this.healthzLazyShare = { at: now, verdicts };
 		return verdicts;
 	}
@@ -18333,7 +18349,7 @@ export class Substrate {
 		const now = Date.now();
 		const share = this.teiProbeShare;
 		if (share !== null && now - share.at >= 0 && now - share.at < windowMs) return share.probe;
-		const probe = this.teiClient.probe(HEALTH_PROBE_MS).then(
+		const probe = this.teiClient.probe(TEI_PROBE_MS).then(
 			(answer) => answer.ok,
 			() => false,
 		);
@@ -18605,6 +18621,8 @@ export interface LedgerJobs {
 
 /** The bound on every per-plane probe `/healthz` makes. */
 export const HEALTH_PROBE_MS = 1000;
+/** Each TEI member's deadline, under the `/healthz` bound: a standby that times out still leaves the router time to answer for a healthy member. */
+const TEI_PROBE_MS = HEALTH_PROBE_MS * 0.75;
 /** How long `/healthz` reuses a lazy plane's verdict: a failed probe counts on the plane's breaker, so polls stay sparse. */
 export const HEALTHZ_PROBE_WINDOW_MS = 30_000;
 
@@ -18677,7 +18695,10 @@ export interface SubstrateHealth {
 	stateFreshness: StateFreshnessReading;
 }
 
-export type PlaneRosterName = PlaneName | AuxPlaneName | "nats" | "clickhouse" | "superset" | "iceberg";
+/** The planes `/healthz` probes on its own shared window. */
+type LazyPlaneName = AuxPlaneName | "clickhouse" | "superset" | "iceberg";
+
+export type PlaneRosterName = PlaneName | LazyPlaneName | "nats";
 
 /**
  * One `/healthz.planeRoster` row. `off`: not configured or disabled. `unknown`: configured, nothing observed yet. `down`:
@@ -18688,6 +18709,32 @@ export interface PlaneRosterEntry {
 	state: "up" | "down" | "off" | "unknown";
 	/** The breaker state's name; absent for a plane that is off, was never started, or has no breaker. */
 	breaker?: BreakerState;
+}
+
+/**
+ * The Iceberg catalog's configuration call, authorised as the lakehouse opener authorises it: a Polaris client credential
+ * (one token source, so a token is reused until it nears expiry), else the R2 API token. A bad setting fails every probe.
+ */
+function icebergCatalogProbe(env: Record<string, string | undefined>, fetchImpl: typeof fetch | undefined): () => Promise<void> {
+	try {
+		const { catalogUrl, warehouse } = loadIcebergSettings(env);
+		if (catalogUrl === null) throw new Error("SUBSTRATE_ICEBERG_CATALOG_URL is unset");
+		const polaris = loadPolarisSettings(env);
+		// Every call `/healthz` makes ends at its bound, not at the client's 30 s: a hung catalog leaves nothing behind.
+		const probeFetch = ((input: string | URL | Request, init?: RequestInit) => (fetchImpl ?? fetch)(input, { ...init, signal: AbortSignal.timeout(HEALTH_PROBE_MS) })) as typeof fetch;
+		const tokens = polaris === null ? null : new PolarisTokenSource({ catalogUrl, clientId: polaris.clientId, clientSecret: polaris.clientSecret, scope: polaris.scope, fetchImpl: probeFetch });
+		const catalog = createRestCatalog({ url: catalogUrl, warehouse, ...(tokens !== null ? { tokenProvider: () => tokens.token() } : { token: loadFabricDataplaneSettings(env).r2?.apiToken ?? undefined }), fetchImpl: probeFetch });
+		return () =>
+			catalog.probe().catch((error: unknown) => {
+				// Only a refused token is worth minting again; an outage must not add a mint to every probe.
+				if (error instanceof IcebergError && (error.status === 401 || error.status === 403)) tokens?.invalidate();
+				throw error;
+			});
+	} catch (error) {
+		// Settings errors name the variable only.
+		process.stderr.write(`[substrate] iceberg: the catalog cannot be probed: ${error instanceof Error ? error.message : "bad settings"}\n`);
+		return () => Promise.reject(error);
+	}
 }
 
 /** `/healthz.eventBus` (phase 50): the bus's counters since boot; `{ enabled: false }` while `SUBSTRATE_EVENT_BUS` is off. */

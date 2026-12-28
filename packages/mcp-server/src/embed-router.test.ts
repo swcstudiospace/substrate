@@ -212,6 +212,60 @@ describe("probe and the read surfaces", () => {
 		expect(await routerOf(local, tailnet).probe()).toEqual({ ok: false, reason: "timeout" });
 	});
 
+	test("probe asks every member at once, so an unreachable standby costs one deadline, not two", async () => {
+		const local = fakePlane();
+		const tailnet = fakePlane();
+		const primary = Promise.withResolvers<Verdict>();
+		const standby = Promise.withResolvers<Verdict>();
+		const asked: string[] = [];
+		local.client = {
+			...local.client,
+			probe: () => {
+				asked.push("local");
+				return primary.promise;
+			},
+		};
+		tailnet.client = {
+			...tailnet.client,
+			probe: () => {
+				asked.push("tailnet");
+				return standby.promise;
+			},
+		};
+		const router = routerOf(local, tailnet);
+		const answer = router.probe();
+		expect(asked).toEqual(["local", "tailnet"]);
+		primary.resolve({ ok: true });
+		standby.resolve({ ok: false, reason: "timeout" });
+		expect(await answer).toEqual({ ok: true });
+		expect(router.planesSnapshot()[1]).toMatchObject({ state: "down", reason: "timeout" });
+	});
+
+	test("probe waits past a failed primary for a slower ok standby", async () => {
+		const local = fakePlane();
+		local.setProbe({ ok: false, reason: "unavailable" });
+		const tailnet = fakePlane();
+		const standby = Promise.withResolvers<Verdict>();
+		tailnet.client = { ...tailnet.client, probe: () => standby.promise };
+		const router = routerOf(local, tailnet);
+		const answer = router.probe();
+		standby.resolve({ ok: true });
+		expect(await answer).toEqual({ ok: true });
+		expect(router.planesSnapshot()[0]).toMatchObject({ state: "down", reason: "unavailable" });
+		expect(router.planesSnapshot()[1]).toMatchObject({ state: "up" });
+	});
+
+	test("probe with every plane down answers the first member's reason even when it settles last", async () => {
+		const local = fakePlane();
+		const primary = Promise.withResolvers<Verdict>();
+		local.client = { ...local.client, probe: () => primary.promise };
+		const tailnet = fakePlane();
+		tailnet.setProbe({ ok: false, reason: "unavailable" });
+		const answer = routerOf(local, tailnet).probe();
+		primary.resolve({ ok: false, reason: "timeout" });
+		expect(await answer).toEqual({ ok: false, reason: "timeout" });
+	});
+
 	test("info falls over on a plane-level failure and answers from the peer", async () => {
 		const local = fakePlane();
 		local.client = {

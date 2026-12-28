@@ -339,27 +339,24 @@ export function createEmbedRouter(deps: EmbedRouterDeps): EmbedRouter {
 	const healthCall = (timeoutMs?: number): Promise<TeiHealthResult> => attempt((client) => client.health(timeoutMs));
 
 	/**
-	 * Probes every configured member and refreshes each one's health
-	 * from its own verdict; ok when embedding can be relied on from at
-	 * least one plane. With nothing configured, the first member's own
-	 * answer stands (`not-configured`).
+	 * Probes every configured member concurrently, so an unreachable peer
+	 * costs one deadline and not one on top of the others, and refreshes
+	 * each one's health from its own verdict; ok when embedding can be
+	 * relied on from at least one plane. With nothing configured, the
+	 * first member's own answer stands (`not-configured`).
 	 */
 	async function probe(timeoutMs?: number): Promise<{ ok: true } | { ok: false; reason: TeiReason }> {
 		const configured = deps.members.filter((member) => member.client.configured);
 		if (configured.length === 0) return (deps.members[0] as EmbedRouterMember).client.probe(timeoutMs);
-		let firstFailure: { ok: false; reason: TeiReason } | null = null;
-		let anyOk = false;
-		for (const member of configured) {
-			const result = await member.client.probe(timeoutMs);
-			if (result.ok) {
-				markUp(member);
-				anyOk = true;
-			} else {
-				markDown(member, result.reason);
-				if (firstFailure === null) firstFailure = result;
-			}
-		}
-		return anyOk ? { ok: true } : (firstFailure ?? { ok: false, reason: "not-configured" });
+		const verdicts = await Promise.all(
+			configured.map(async (member) => {
+				const result = await member.client.probe(timeoutMs);
+				if (result.ok) markUp(member);
+				else markDown(member, result.reason);
+				return result;
+			}),
+		);
+		return verdicts.some((verdict) => verdict.ok) ? { ok: true } : (verdicts[0] as (typeof verdicts)[number]);
 	}
 
 	function snapshot(): TeiSnapshot {

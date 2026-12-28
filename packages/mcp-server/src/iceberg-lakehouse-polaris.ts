@@ -107,6 +107,11 @@ export class PolarisTokenSource {
 		return this.#minting;
 	}
 
+	/** Forgets the cached token, so the next call mints one: a restarted catalog refuses the tokens it issued before. */
+	invalidate(): void {
+		this.#cached = null;
+	}
+
 	async #mint(): Promise<string> {
 		const form = new URLSearchParams({ grant_type: "client_credentials", client_id: this.#clientId, client_secret: this.#clientSecret });
 		if (this.#scope !== null) form.set("scope", this.#scope);

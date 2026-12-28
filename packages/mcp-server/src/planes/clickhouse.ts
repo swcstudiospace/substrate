@@ -287,8 +287,9 @@ export function createClickHousePort(url: string, auth: { user?: string | undefi
 			const text = (await response.text()).trim();
 			return text === "" ? [] : text.split("\n").map((line) => asRow(JSON.parse(line) as unknown));
 		},
+		// A query, not `/ping`: ClickHouse answers `/ping` without checking the credentials.
 		async probe() {
-			await ok(await http(`${url}/ping`, { headers }));
+			await ok(await http(`${url}/?query=${encodeURIComponent("SELECT 1")}`, { headers }));
 		},
 		async close() {},
 	};

@@ -202,8 +202,11 @@ first command); `breaker` is `null` when `SUBSTRATE_BREAKER=0`. Hindsight and
 LightRAG are probed once each, bounded to 1 s, only when configured; the index is
 pinged with the same bound and asked for its size (`capacity.index`, `null` when
 it does not answer in time); the cache is never pinged. TEI, Anda and Databend are
-probed the same way for `planeRoster`. A TEI probe reads `/health`, then `/info`
-when `/health` answers, so it records at most one failure.
+probed the same way for `planeRoster`, and so are ClickHouse, Superset and the
+Iceberg catalog. A TEI probe reads `/health`, then `/info` when `/health` answers,
+so it records at most one failure per member. Each member has 750 ms, inside the
+1 s bound, so a standby that does not answer does not mark TEI down while another
+member does.
 
 `docs` reports how the last docs search in this process was served, without a
 probe of its own:
@@ -219,16 +222,17 @@ set up), `unknown` (no search since boot), `ok` or `degraded`. `served_by` is
 unauthenticated (the full reason is in the search reply). Answers read from the cache do not change it, and it never changes
 the status code.
 
-`planeRoster` lists all 14 data planes, always in this order: `greptime`, `index`,
-`cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `qdrant`,
-`redpanda`, `clickhouse`, `superset`, `iceberg`. A row is `{ "name", "state" }`
+`planeRoster` lists all 12 data planes, always in this order: `greptime`, `index`,
+`cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`,
+`clickhouse`, `superset`, `iceberg` (`qdrant` and `redpanda` are retired and have
+no row). A row is `{ "name", "state" }`
 plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 
 ```json
 "planeRoster": [
   { "name": "greptime", "state": "up", "breaker": "closed" },
   { "name": "lightrag", "state": "down", "breaker": "open" },
-  { "name": "qdrant", "state": "off" }
+  { "name": "nats", "state": "off" }
 ]
 ```
 
@@ -245,10 +249,10 @@ reuses each verdict for 30 s (the fabric keeps its own 2 s window): `up` or
 `down` follows that probe, and an open breaker is `down`. `anda` with every mode
 off reads `off`; with only a recall or ledger mode on it is not probed and reads
 `unknown`. A breaker failure count below the threshold does not make a plane
-`down`. The rest report what earlier traffic left behind, so a plane nothing has
-called yet reads `unknown`. The server never opens the Iceberg catalog, so
-`iceberg` is only ever `off` or `unknown`. A row carries no URL, host or error
-text.
+`down`. `clickhouse`, `superset` and `iceberg` are probed when `/healthz` is read,
+only when configured, and read `up` or `down` from that probe. `nats` reports what
+earlier traffic left behind, so it reads `unknown` until something has called it.
+A row carries no URL, host or error text.
 
 ## Brief headers and the memoised `/healthz` (uplift-2 R1)
 

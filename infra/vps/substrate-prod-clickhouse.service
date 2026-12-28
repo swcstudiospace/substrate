@@ -1,0 +1,46 @@
+# substrate-prod-clickhouse.service — STAGED ONLY (TEXT ONLY, do NOT systemctl install).
+#
+# Install/restart is OPERATOR-GATED: staging means this file exists in the repo; installing means the
+# operator copies it to /etc/systemd/system and restarts. It records the flags of the live container.
+#
+# ClickHouse recall telemetry plane (SUBSTRATE_CLICKHOUSE, docs/runbooks/clickhouse-telemetry.md): the HTTP
+# interface on 127.0.0.1:28123 only. Image: clickhouse/clickhouse-server:25.8, pinned by digest.
+#
+# User: the image creates `substrate` (and removes `default`) from the password file on the
+# substrate-prod-clickhouse-secret volume, so no secret is written here. The server env file carries the
+# same value as SUBSTRATE_CLICKHOUSE_PASSWORD. Before the first start the operator creates the file
+# (mode 0600) from that value:
+#   docker run -i --rm -v substrate-prod-clickhouse-secret:/run/substrate-secret --entrypoint sh <image> -c 'umask 077; cat > /run/substrate-secret/password'
+# The first ExecStartPre refuses to start without it: the image would otherwise create the user with an
+# empty password.
+#
+# Memory: 2GiB limit, 4GiB memory-swap. The server reads the cgroup limit and caps itself at 0.9 of it
+# (max_server_memory_usage 1932735283), so no server config file is mounted.
+[Unit]
+Description=Agent Substrate — prod ClickHouse telemetry service (substrate-prod-clickhouse)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=docker.service network-online.target
+Wants=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# The doctor's release invariant (scripts/doctor-units.ts + doctor-runtime.ts): every substrate unit
+# declares the release working directory, its env file and its slice, even though a container launch
+# needs none of them. The env file is referenced, never read by this repo.
+WorkingDirectory=/opt/agent-substrate/current
+EnvironmentFile=/etc/substrate/substrate.env
+ExecStartPre=/usr/bin/docker run --rm -v substrate-prod-clickhouse-secret:/run/substrate-secret:ro --entrypoint test clickhouse/clickhouse-server@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77 -s /run/substrate-secret/password
+ExecStartPre=-/usr/bin/docker rm -f substrate-prod-clickhouse
+ExecStart=/usr/bin/docker run --name substrate-prod-clickhouse --restart unless-stopped --memory 2147483648 --memory-swap 4294967296 --ulimit nofile=262144:262144 --health-cmd "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok" --health-interval 10s --health-timeout 5s --health-retries 20 -p 127.0.0.1:28123:8123 -v substrate-prod-clickhouse-data:/var/lib/clickhouse -v substrate-prod-clickhouse-secret:/run/substrate-secret:ro --env CLICKHOUSE_USER=substrate --env CLICKHOUSE_PASSWORD_FILE=/run/substrate-secret/password clickhouse/clickhouse-server@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
+ExecStop=/usr/bin/docker stop substrate-prod-clickhouse
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+StandardOutput=journal
+Slice=substrate.slice
+StandardError=journal
+SyslogIdentifier=substrate-prod-clickhouse
+
+[Install]
+WantedBy=multi-user.target
