@@ -277,3 +277,45 @@ describe("review-fix hardening", () => {
 		expect(result.error).toBe("Error");
 	});
 });
+
+describe("review round 2 hardening", () => {
+	test("concurrent records on one store do not fork the chain", async () => {
+		const store = new InMemoryVerifierChainStore();
+		const receipts = await Promise.all(Array.from({ length: 8 }, (_, i) => recordVerifiedCall(store, input({ name: `tool_${i}` }))));
+		expect(receipts.map((r) => r.seq).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+		expect(await verifyVerifierChain(store)).toEqual({ verdict: "verified", count: 8 });
+	});
+	test("a travelling skill id is refused", () => {
+		const sha = "0".repeat(64);
+		expect(parseSkillEntry({ id: "../evil", path: "../evil/SKILL.json", bytes: 1, sha256: sha })).toBeNull();
+		expect(parseSkillEntry({ id: "a/b", path: "a/b/SKILL.json", bytes: 1, sha256: sha })).toBeNull();
+	});
+	test("a __proto__ typed member survives descriptor parsing", () => {
+		const descriptor = parseToolDescriptor({ name: "t", class: "read", decision: "allow", types: { ["__proto__"]: "string" } });
+		expect(descriptor).not.toBeNull();
+		expect(Object.hasOwn(descriptor?.types as object, "__proto__")).toBe(true);
+	});
+	test("a damaged JSONL chain verifies as a named break, not a throw", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w6-verifier-"));
+		try {
+			const path = join(dir, "chain.jsonl");
+			const store = new JsonlVerifierChainStore(path);
+			await recordVerifiedCall(store, input());
+			const { appendFileSync } = await import("node:fs");
+			appendFileSync(path, "not json at all\n", "utf8");
+			expect(await verifyVerifierChain(store)).toEqual({ verdict: "broken", at_seq: 0, reason: "malformed" });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+	test("canonicaliseJson refuses class instances and Maps, accepts parsed values", () => {
+		expect(() => canonicaliseJson(new Date(0))).toThrow();
+		expect(() => canonicaliseJson(new Map())).toThrow();
+		expect(canonicaliseJson(parseEnvelope('{"a":[1,2]}'))).toBe('{"a":[1,2]}');
+	});
+	test("a non-zero number token that underflows to 0 is refused", () => {
+		expect(() => parseEnvelope('{"a":1e-1000}')).toThrow(EnvelopeParseError);
+		expect(parseEnvelope('{"a":0}')).toEqual({ a: 0 });
+		expect(parseEnvelope('{"a":1e3}')).toEqual({ a: 1000 });
+	});
+});

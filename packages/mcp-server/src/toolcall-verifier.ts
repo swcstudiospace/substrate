@@ -73,7 +73,9 @@ export function isLabel(value: unknown, max: number): value is string {
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+	const proto: unknown = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
 }
 
 /** Set a member without ever touching a prototype: `__proto__` becomes an own data property. */
@@ -178,12 +180,16 @@ export function parseEnvelope(text: string): unknown {
 			at++;
 		}
 	}
+	const numberRe = /-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y;
 	function parseNumber(): number {
-		const match = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/.exec(text.slice(at));
+		numberRe.lastIndex = at;
+		const match = numberRe.exec(text);
 		if (match === null) throw new EnvelopeParseError("bad number", at);
 		at += match[0].length;
 		const value = Number(match[0]);
 		if (!Number.isFinite(value)) fail("number out of range");
+		// A non-zero token that underflows to 0 would canonicalise as 0, colliding with a true 0: refuse it.
+		if (value === 0 && /[1-9]/.test(match[0])) fail("number underflows to 0");
 		return value;
 	}
 	function parseValue(depth: number): unknown {
@@ -367,7 +373,7 @@ export function parseToolDescriptor(value: unknown): ToolDescriptor | null {
 		for (const [name, kind] of Object.entries(value.types)) {
 			if (!isLabel(name, MAX_TOOL_NAME)) return null;
 			if (typeof kind !== "string" || !EXPECTED_KINDS.includes(kind)) return null;
-			types[name] = kind as ExpectedKind;
+			setMember(types, name, kind as ExpectedKind);
 		}
 	}
 	return { name: value.name, class: value.class as ToolClass, decision: value.decision as ToolDecision, required, types };
@@ -419,10 +425,17 @@ export interface SkillManifestEntry {
 	sha256: string;
 }
 
-/** The manifest entry made of these values, if it is valid — else null. */
+/**
+ * The manifest entry made of these values, if it is valid — else null.
+ * One deliberate hardening past the kernel's label rule: an id carrying a
+ * path segment (`/`, `\`, or a `.`/`..` segment) is refused, because the
+ * entry's path is built from the id and a travelling id would name a file
+ * outside the skill's own directory. The twin errs fail-closed here.
+ */
 export function parseSkillEntry(value: unknown): SkillManifestEntry | null {
 	if (!isPlainObject(value)) return null;
 	if (!isLabel(value.id, MAX_SKILL_ID)) return null;
+	if (value.id.includes("/") || value.id.includes("\\") || value.id === "." || value.id === "..") return null;
 	if (typeof value.path !== "string" || value.path !== `${value.id}/SKILL.json`) return null;
 	if (typeof value.bytes !== "number" || !Number.isInteger(value.bytes) || value.bytes < 0 || value.bytes > 0xffffffff) return null;
 	if (typeof value.sha256 !== "string" || !SHA256_HEX.test(value.sha256)) return null;
@@ -570,7 +583,20 @@ export interface RecordCallInput {
 }
 
 function entryHashOf(entry: Omit<VerifierChainEntry, "entry_hash">): string {
-	return hashOfValue(entry);
+	// The hash covers exactly the receipt's nine fields, named — never a
+	// spread of whatever a store handed back, whose extra members (an
+	// undefined, a BigInt) could make the hash itself throw.
+	return hashOfValue({
+		seq: entry.seq,
+		prev_hash: entry.prev_hash,
+		principal: entry.principal,
+		kind: entry.kind,
+		name: entry.name,
+		decision: entry.decision,
+		call_hash: entry.call_hash,
+		response_hash: entry.response_hash,
+		recorded_at: entry.recorded_at,
+	});
 }
 
 function deriveChain(entries: VerifierChainEntry[]): ChainVerification {
@@ -580,9 +606,8 @@ function deriveChain(entries: VerifierChainEntry[]): ChainVerification {
 		if (!isChainEntry(entry)) return { verdict: "broken", at_seq: seq, reason: "malformed" };
 		if (entry.seq !== seq) return { verdict: "broken", at_seq: seq, reason: "seq-gap" };
 		if (entry.prev_hash !== prevHash) return { verdict: "broken", at_seq: seq, reason: "prev-mismatch" };
-		const { entry_hash, ...rest } = entry;
-		if (entryHashOf(rest) !== entry_hash) return { verdict: "broken", at_seq: seq, reason: "hash-mismatch" };
-		prevHash = entry_hash;
+		if (entryHashOf(entry) !== entry.entry_hash) return { verdict: "broken", at_seq: seq, reason: "hash-mismatch" };
+		prevHash = entry.entry_hash;
 	}
 	return { verdict: "verified", count: entries.length };
 }
@@ -595,7 +620,22 @@ function deriveChain(entries: VerifierChainEntry[]): ChainVerification {
  * and the wiring below answers that `failed`: a call whose receipt did not
  * land is never silently unrecorded where the wiring is on.
  */
+const recordTails = new WeakMap<VerifierChainStore, Promise<unknown>>();
+
 export async function recordVerifiedCall(store: VerifierChainStore, input: RecordCallInput): Promise<VerifierChainEntry> {
+	// Serialised per store: the read-derive-append below spans awaits, and
+	// two calls racing on one store would otherwise read the same head and
+	// fork the chain. One writer per store per process, by construction.
+	const tail = recordTails.get(store) ?? Promise.resolve();
+	const run = tail.then(() => recordVerifiedCallOnce(store, input));
+	recordTails.set(
+		store,
+		run.catch(() => {}),
+	);
+	return run;
+}
+
+async function recordVerifiedCallOnce(store: VerifierChainStore, input: RecordCallInput): Promise<VerifierChainEntry> {
 	const existing = await store.list();
 	const prior = deriveChain(existing);
 	if (prior.verdict === "broken") {
@@ -638,7 +678,15 @@ export interface ExpectedHead {
  * chain, or one ending at a different hash, is `head-mismatch`.
  */
 export async function verifyVerifierChain(store: VerifierChainStore, expectedHead?: ExpectedHead): Promise<ChainVerification> {
-	const entries = await store.list();
+	let entries: VerifierChainEntry[];
+	try {
+		entries = await store.list();
+	} catch (err) {
+		// A store that cannot be read as a chain (a damaged JSONL line, say)
+		// is a broken chain with a named verdict, not an exception.
+		if (err instanceof ChainStoreError) return { verdict: "broken", at_seq: 0, reason: "malformed" };
+		throw err;
+	}
 	const derived = deriveChain(entries);
 	if (derived.verdict === "broken") return derived;
 	if (expectedHead !== undefined) {
