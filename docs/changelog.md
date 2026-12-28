@@ -4,6 +4,10 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-28
 
+### claude-mem bridge service finds the user's tokens
+
+- `claude-mem-service.ts install` names `~/.config/substrate/tokens` in the env file when it exists and no token is named, so a fresh install can write without a hand edit.
+
 ### claude-mem bridge: withhold what cannot be judged; name the owner to install
 
 - An observation type that is not plain ASCII after folding, or longer than 500 characters, is withheld along with its session's summary.

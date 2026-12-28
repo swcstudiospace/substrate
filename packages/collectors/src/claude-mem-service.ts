@@ -105,6 +105,15 @@ export function mergeEnv(existing: string, ours: string): string {
 	return [...kept, ...ours.split("\n").filter(Boolean), ""].join("\n");
 }
 
+/**
+ * A user service does not see the shell's environment, and the collector's built-in tokens folder is under `/etc`.
+ * So the user's own tokens folder is named in the env file, unless the operator already said where a token is.
+ */
+export function withTokensDir(existing: string, ours: string, tokensDir: string | null): string {
+	const said = /^\s*SUBSTRATE_TOKEN(S_DIR|_FILE)?=/m.test(existing);
+	return said || tokensDir === null ? ours : `${ours}${envLine("SUBSTRATE_TOKENS_DIR", tokensDir)}\n`;
+}
+
 export function renderService(discovery: Discovery, options: ServiceOptions): ServiceFiles {
 	const map = discovery.projects.map(({ name, repo }) => `${name}=${repo}`).join(",");
 	if (!map) throw new Error("no project to forward: no folder here has a github.com origin");
@@ -213,7 +222,9 @@ function main(): number {
 	}
 	mkdirSync(join(config, "substrate"), { recursive: true, mode: 0o700 });
 	mkdirSync(join(config, "systemd", "user"), { recursive: true });
-	writeFile(envPath, mergeEnv(existsSync(envPath) ? readFileSync(envPath, "utf8") : "", files.env));
+	const existing = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
+	const tokensDir = join(config, "substrate", "tokens");
+	writeFile(envPath, mergeEnv(existing, withTokensDir(existing, files.env, existsSync(tokensDir) ? tokensDir : null)));
 	writeFile(unitPath, files.unit);
 	process.stdout.write(`wrote ${envPath}\nwrote ${unitPath}\n`);
 	const steps = enable

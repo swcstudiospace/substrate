@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyProfile, checkProfile, profileFrom, type Profile, SILENCE_WINDOW_MS, wantedSettings } from "./claude-mem-profile.ts";
-import { discoverProjects, mergeEnv, ownedBy, renderService, repoFromOrigin } from "./claude-mem-service.ts";
+import { discoverProjects, mergeEnv, ownedBy, renderService, withTokensDir, repoFromOrigin } from "./claude-mem-service.ts";
 
 const NOW = Date.parse("2026-12-28T06:00:00.000Z");
 const profile: Profile = { llmUrl: "http://model.test/v1", llmModel: "distil:latest" };
@@ -185,6 +185,15 @@ describe("the bridge service", () => {
 		const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "claude-mem-service.ts"), "install", "--repos", dataDir], { env: { ...process.env, HOME: dataDir } });
 		expect(result.exitCode).toBe(2);
 		expect(result.stderr.toString()).toContain("--owner");
+	});
+
+	test("names the user's tokens folder unless the operator already said where a token is", () => {
+		const ours = 'SUBSTRATE_STATE_DIR="/s"\n';
+		expect(withTokensDir("", ours, "/home/u/.config/substrate/tokens")).toBe(`${ours}SUBSTRATE_TOKENS_DIR="/home/u/.config/substrate/tokens"\n`);
+		for (const existing of ['SUBSTRATE_TOKENS_DIR="/elsewhere"', 'SUBSTRATE_TOKEN_FILE="/f"', "SUBSTRATE_TOKEN=x"]) {
+			expect(withTokensDir(existing, ours, "/t")).toBe(ours);
+		}
+		expect(withTokensDir("", ours, null)).toBe(ours);
 	});
 
 	test("refuses an empty map and a path systemd would split", () => {
