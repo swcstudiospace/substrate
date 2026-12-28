@@ -1084,12 +1084,15 @@ async function searchDocsPlane(deps: SearchDeps, question: string, surface: Surf
 			...(tandem !== undefined ? { tandem } : {}),
 		},
 	});
+	const degradedDatasets =
+		lexicalReason === undefined ? undefined : readable.map((dataset) => ({ dataset: dataset.name, reason: lexicalReason }));
 	return {
 		chunks,
 		untrusted: UNTRUSTED_DOCS_NOTICE,
 		backend,
-		degraded: lexicalReason !== undefined,
-		...(lexicalReason !== undefined ? { reason: lexicalReason, degraded_datasets: readable.map((dataset) => ({ dataset: dataset.name, reason: lexicalReason })) } : {}),
+		// F-50: derive from both signals so `degraded_datasets` can never ride a healthy reply.
+		degraded: lexicalReason !== undefined || (degradedDatasets?.length ?? 0) > 0,
+		...(lexicalReason !== undefined ? { reason: lexicalReason, degraded_datasets: degradedDatasets } : {}),
 		...(graph !== undefined ? { graph } : {}),
 		...(tandem !== undefined ? { tandem } : {}),
 	};

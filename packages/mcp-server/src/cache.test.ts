@@ -2261,6 +2261,29 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(await cache.peek<Reply>("docs-search", "cursor", hindsight)).toMatchObject({ degraded: false, backend: "hindsight" });
 	});
 
+	test("docs-search malformed degradation fields are rejected, not rehydrated-and-served (F-53)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const badFallback = { repo: "acme/app", q: "bad-fallback" };
+		const badDatasets = { repo: "acme/app", q: "bad-datasets" };
+		const badDegraded = { repo: "acme/app", q: "bad-degraded" };
+		const goodDatasets = { repo: "acme/app", q: "good-datasets" };
+		await cache.put("docs-search", "cursor", badFallback, { chunks: [], untrusted: "notice", backend: "index", fallback: null }, 300);
+		await cache.put("docs-search", "cursor", badDatasets, { chunks: [], untrusted: "notice", backend: "index", degraded_datasets: [{ dataset: 1 }] }, 300);
+		await cache.put("docs-search", "cursor", badDegraded, { chunks: [], untrusted: "notice", backend: "index", degraded: "true" }, 300);
+		await cache.put(
+			"docs-search",
+			"cursor",
+			goodDatasets,
+			{ chunks: [], untrusted: "notice", backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }] },
+			300,
+		);
+		type Reply = { chunks: unknown[]; untrusted: string; backend: string; degraded: boolean };
+		expect(await cache.peek<Reply>("docs-search", "cursor", badFallback)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badDatasets)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badDegraded)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", goodDatasets)).toMatchObject({ degraded: true, backend: "index" });
+	});
+
 	test("the warehouse class carries the 300s ceiling, its gen key and its key builder", () => {
 		expect(CACHE_CLASSES as readonly string[]).toContain("warehouse");
 		expect(CACHE_TTL.warehouse).toBe(300);

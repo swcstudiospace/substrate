@@ -1475,8 +1475,25 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 	}
 	if (klass === "docs-search") {
 		if (!value || typeof value !== "object") return false;
-		const reply = value as { chunks?: unknown; untrusted?: unknown };
-		return Array.isArray(reply.chunks) && typeof reply.untrusted === "string";
+		const reply = value as { chunks?: unknown; untrusted?: unknown; degraded?: unknown; fallback?: unknown; degraded_datasets?: unknown };
+		if (!Array.isArray(reply.chunks) || typeof reply.untrusted !== "string") return false;
+		// F-53: strict degradation fields, so a malformed legacy/corrupt entry is rejected, not rehydrated-and-served.
+		if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") return false;
+		if (reply.fallback !== undefined && reply.fallback !== "hindsight") return false;
+		if (
+			reply.degraded_datasets !== undefined &&
+			(!Array.isArray(reply.degraded_datasets) ||
+				!reply.degraded_datasets.every(
+					(entry) =>
+						entry !== null &&
+						typeof entry === "object" &&
+						!Array.isArray(entry) &&
+						typeof (entry as { dataset?: unknown }).dataset === "string" &&
+						typeof (entry as { reason?: unknown }).reason === "string",
+				))
+		)
+			return false;
+		return true;
 	}
 	if (klass === "emb") {
 		if (!value || typeof value !== "object") return false;
@@ -1543,8 +1560,11 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 		let value: unknown = parsed.v;
 		if (klass === "docs-search" && value !== null && typeof value === "object") {
 			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown };
+			// F-53: validate the raw fields before rehydration overwrites them; malformed
+			// degradation markers are corrupt entries, rejected below by shapeOk semantics.
+			if (!shapeOk(klass, value)) return { ok: false };
 			const implied =
-				reply.fallback !== undefined ||
+				reply.fallback === "hindsight" ||
 				reply.backend === "none" ||
 				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 			const degraded = implied || reply.degraded === true;

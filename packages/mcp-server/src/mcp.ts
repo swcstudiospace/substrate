@@ -470,7 +470,18 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		ragResultCache.delete(key);
 		return undefined;
 	}
-	return withInferredDegraded(entry.result);
+	// F-51: `setCachedRagResult` is the store boundary, so a corrected entry here is only a
+	// defensive fix for a holder-mutated/shared reference. Write the correction back (and evict
+	// a now-degraded entry) instead of returning a detached copy, preserving reference-return.
+	const corrected = withInferredDegraded(entry.result);
+	if (corrected !== entry.result) {
+		if (corrected.degraded === true || corrected.fallback !== undefined) {
+			ragResultCache.delete(key);
+			return undefined;
+		}
+		entry.result = corrected;
+	}
+	return entry.result;
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {

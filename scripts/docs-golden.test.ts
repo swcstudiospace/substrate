@@ -224,6 +224,10 @@ describe("the CLI", () => {
 		expect(normalizeScoredReply({ chunks: [], backend: "hindsight" }).degraded).toBe(false);
 		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }] }).degraded).toBe(true);
 		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded: false }).degraded).toBe(false);
+		// F-52: a present non-boolean degraded rejects instead of coercing to healthy.
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: "true" })).toThrow("degraded must be a boolean");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: 1 })).toThrow("degraded must be a boolean");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: null })).toThrow("degraded must be a boolean");
 	});
 
 	test("parses its three modes and nothing else", () => {

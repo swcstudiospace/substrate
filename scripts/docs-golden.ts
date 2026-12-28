@@ -131,6 +131,9 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 	// Validate the minimal `ScoredReply` shape at the fetch boundary: an error-shaped body (e.g. `{error: …}`
 	// from a proxy answering 200) must fail loudly here, not be scored as a healthy/empty reply or throw inside `scoreReply`.
 	if (!Array.isArray(reply.chunks)) throw new Error("docs/search reply must carry a chunks array");
+	// F-52: an absent flag is the legacy healthy shape, but a present non-boolean (e.g. "true"
+	// from a proxy/other server) must reject, never coerce to healthy.
+	if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") throw new Error("docs/search reply degraded must be a boolean");
 	if (reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) throw new Error("docs/search reply degraded_datasets must be an array");
 	const implied =
 		reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
