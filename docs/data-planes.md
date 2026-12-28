@@ -21,8 +21,8 @@ Notion and Linear stay the source of truth for intent; GitHub for the change. Ca
 | Anda (cognition) | `planes/anda.ts` | `SUBSTRATE_ANDA` | Deployed (sidecars running, 2026-12-21 read-back) — supersedes the "Not deployed" row below |
 | Databend (derived warehouse) | `planes/databend.ts` | `DATABEND_URL`, `DATABEND_USER`, `DATABEND_PASSWORD`, `SUBSTRATE_DATABEND_DB` | Deployed, derived only and fail-open (see the Databend section below) |
 | NATS JetStream (events) | `planes/nats.ts` | `SUBSTRATE_NATS`, `SUBSTRATE_NATS_URL`, `SUBSTRATE_FABRIC_OUTBOX` | Implemented default-off; no substrate broker wired yet |
-| Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | Retired per [ADR 0024](adr/0024-consolidated-data-plane.md) (2026-12-21); `/healthz` roster entry retained as a deprecated compatibility row (`off` unless still configured), removal deferred past a deprecation window; row kept as history |
-| Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | Retired per [ADR 0024](adr/0024-consolidated-data-plane.md) (2026-12-21) — JetStream is the event bus; `/healthz` roster entry retained as a deprecated compatibility row (`off` unless still configured), removal deferred past a deprecation window; row kept as history |
+| Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | RETIRED by owner ruling 2026-12-28 (data-planes audit F-15): never deployed on Texas; `/healthz` roster entry removed; row kept as history |
+| Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | RETIRED by owner ruling 2026-12-28 (data-planes audit F-35): never adopted — JetStream is the event bus; `/healthz` roster entry removed; row kept as history |
 | ClickHouse (derived analytics) | `planes/clickhouse.ts` | `SUBSTRATE_CLICKHOUSE`, `SUBSTRATE_CLICKHOUSE_URL` | Implemented default-off; live promotion pending |
 | Superset (read-only ops views over the warehouse) | `planes/superset.ts`, `infra/superset` | `SUBSTRATE_SUPERSET`, `SUBSTRATE_SUPERSET_URL` | Implemented default-off; not deployed ([runbook](runbooks/superset-twin.md)) |
 | Iceberg on R2 (derived archive tables) | `planes/iceberg.ts`, `r2.ts` | `SUBSTRATE_ICEBERG`, `SUBSTRATE_ICEBERG_CATALOG_URL`, `SUBSTRATE_R2_ENDPOINT` | Implemented default-off; no account or bucket exists |
@@ -291,22 +291,19 @@ Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsB
 
 ## Qdrant, Redpanda and ClickHouse planes (Phase 119)
 
-> Retirement note ([ADR 0024](adr/0024-consolidated-data-plane.md), 2026-12-21): Qdrant and Redpanda are
-> retired — neither plane will be promoted. ClickHouse is unaffected. Their `planeRoster` entries are **retained as
-> deprecated compatibility rows** (normally `off`, unless still configured) so consumers that look up `qdrant`
-> or `redpanda` by name keep getting a row; removal is deferred past a deprecation window, not shipped now.
+> Retirement note (2026-12-28, data-planes audit F-15/F-35): Qdrant and Redpanda are retired by owner ruling —
+> their `/healthz` planeRoster entries are removed and neither plane will be promoted. ClickHouse is unaffected.
 > The configuration rows below remain as the historical record of the dormant machinery.
 
-Three derived planes, all off by default; off changes no behavior, except the deprecated `qdrant` and `redpanda`
-rows are always emitted (reading `off` in the roster unless still configured), so the fabric status / roster output
-is not byte-identical to a build without those rows. None is authoritative. See ADR 0022.
+Three derived planes, all off by default; off changes no behavior and the fabric status output is byte-identical. None is
+authoritative. See ADR 0022.
 
 | Flag | Default | Allowed | Off or unset behavior |
 |---|---|---|---|
-| `SUBSTRATE_QDRANT` | `off` | `off`, `shadow`, `enforce` | No connection, no sync; the deprecated `qdrant` roster row reads `off`. |
+| `SUBSTRATE_QDRANT` | `off` | `off`, `shadow`, `enforce` | No connection, no sync; no `qdrant` status row. |
 | `SUBSTRATE_QDRANT_URL` | unset | `https://` URL, or `http://` with a loopback host | Required while the mode is not `off`; boot fails naming the variable only. |
 | `SUBSTRATE_QDRANT_API_KEY` | unset | secret | Sent as the `api-key` header only; never logged or in a snapshot. |
-| `SUBSTRATE_REDPANDA` | `off` | `off`, `shadow`, `enforce` | No connection; the deprecated `redpanda` roster row reads `off`. |
+| `SUBSTRATE_REDPANDA` | `off` | `off`, `shadow`, `enforce` | No connection; no `redpanda` status row. |
 | `SUBSTRATE_REDPANDA_PROXY_URL` | unset | `https://` URL, or `http://` with a loopback host (the Redpanda HTTP Proxy) | Required while the mode is not `off`. |
 | `SUBSTRATE_CLICKHOUSE` | `off` | `off`, `shadow`, `enforce` | No connection; no `clickhouse` status row. |
 | `SUBSTRATE_CLICKHOUSE_URL` | unset | `https://` URL, or `http://` with a loopback host (the HTTP interface) | Required while the mode is not `off`. |
