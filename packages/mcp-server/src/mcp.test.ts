@@ -32,7 +32,7 @@ describe("the LightRAG replay cache (F-80)", () => {
 			backend: "index" as const,
 			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1 }],
 			graph: { entities: 1, relations: 2 },
-			state: { state: "closed" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
 			degraded: false as const,
 		};
 		setCachedRagResult("f80-test-key", result);

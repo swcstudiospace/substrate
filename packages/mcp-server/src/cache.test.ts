@@ -2296,7 +2296,8 @@ describe("classOf (uplift-4 S4)", () => {
 		);
 		type Reply = { chunks: Array<{ title: string }>; untrusted: string; backend: string; degraded: boolean; degraded_datasets: Array<{ dataset: string; reason: string }> };
 		const first = await cache.peek<Reply>("docs-search", "cursor", args);
-		first?.degraded_datasets[0]?.reason = "mutated";
+		const firstDataset = first?.degraded_datasets[0];
+		if (firstDataset !== undefined) firstDataset.reason = "mutated";
 		first?.chunks[0] && (first.chunks[0].title = "mutated");
 		const second = await cache.peek<Reply>("docs-search", "cursor", args);
 		expect(second?.degraded_datasets[0]?.reason).toBe("boom");
