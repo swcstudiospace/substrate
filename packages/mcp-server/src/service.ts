@@ -18133,9 +18133,9 @@ export class Substrate {
 				backend,
 				state: "off",
 				degraded: true,
-				served_by: last.served_by,
+				...(last.served_by !== undefined ? { served_by: last.served_by } : {}),
 				...(last.reason !== undefined ? { reason: last.reason } : {}),
-				at: last.at,
+				...(last.at !== undefined ? { at: last.at } : {}),
 			};
 		}
 		if (last === null) return { backend, state: "unknown" };
