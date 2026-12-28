@@ -12,6 +12,7 @@
  * service's: a push draws only on what the session's owner surface could recall itself.
  */
 import { createHash } from "node:crypto";
+import { envFlag } from "./env-flag.ts";
 import type { DerivedMemoryHit } from "./memory-recall.ts";
 import { STEERING_AGENT_HAZARD_RE } from "./planning/steering.ts";
 
@@ -21,7 +22,7 @@ export interface MemoryPushSettings {
 }
 
 export function memoryPushFromEnv(env: Record<string, string | undefined> = process.env): MemoryPushSettings {
-	return { enabled: (env.SUBSTRATE_MEMORY_PUSH?.trim().toLowerCase() ?? "") === "on" };
+	return { enabled: envFlag(env.SUBSTRATE_MEMORY_PUSH) };
 }
 
 /** The id prefix every pushed item carries, so a steering acknowledgement can recognise one. */

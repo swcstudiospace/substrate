@@ -17,6 +17,7 @@
  * Pure: the clock is an argument, nothing here reads or writes anything.
  */
 import { extractUsage } from "@substrate/observability";
+import { envFlag } from "./env-flag.ts";
 import { isGuestSurface } from "./types.ts";
 
 export const LOOP_HEALTH_DEFAULTS = { maxIterations: 5, churnLimit: 3, stallS: 3600 } as const;
@@ -258,7 +259,7 @@ export interface LoopHealthSettings {
 export function loopHealthFromEnv(env: Record<string, string | undefined> = process.env): LoopHealthSettings {
 	const num = (raw: string | undefined): number | undefined => (raw === undefined || raw.trim() === "" ? undefined : Number(raw.trim()));
 	return {
-		enabled: (env.SUBSTRATE_LOOP_HEALTH?.trim().toLowerCase() ?? "") === "on",
+		enabled: envFlag(env.SUBSTRATE_LOOP_HEALTH),
 		policy: policyFrom({ maxIterations: num(env.SUBSTRATE_LOOP_HEALTH_MAX_ITERATIONS) as number, churnLimit: num(env.SUBSTRATE_LOOP_HEALTH_CHURN_LIMIT) as number, stallS: num(env.SUBSTRATE_LOOP_HEALTH_STALL_S) as number }),
 	};
 }

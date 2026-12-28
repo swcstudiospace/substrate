@@ -19,7 +19,7 @@ describe("loadExtraPlaneSettings", () => {
 		expect(loadExtraPlaneSettings({ SUBSTRATE_QDRANT_URL: "garbage" }).qdrant.url).toBeNull();
 	});
 	test("valid settings parse, toggles are case-insensitive", () => {
-		const s = loadExtraPlaneSettings({ SUBSTRATE_QDRANT: "shadow", SUBSTRATE_QDRANT_URL: "http://127.0.0.1:6333/", SUBSTRATE_QDRANT_API_KEY: " k ", SUBSTRATE_VECTOR_SYNC: " ON ", SUBSTRATE_CDC_RELAY: "yes" });
+		const s = loadExtraPlaneSettings({ SUBSTRATE_QDRANT: "shadow", SUBSTRATE_QDRANT_URL: "http://127.0.0.1:6333/", SUBSTRATE_QDRANT_API_KEY: " k ", SUBSTRATE_VECTOR_SYNC: " ON ", SUBSTRATE_CDC_RELAY: "enabled" });
 		expect(s.qdrant).toEqual({ mode: "shadow", url: "http://127.0.0.1:6333", apiKey: "k" });
 		expect(s.vectorSync).toBe(true);
 		expect(s.cdcRelay).toBe(false);

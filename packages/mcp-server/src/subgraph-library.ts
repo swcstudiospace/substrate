@@ -9,6 +9,7 @@
  *
  * Pure: the input checks, the fold and the template rewrite. `SUBSTRATE_SUBGRAPH_LIBRARY=on` registers the tools.
  */
+import { envFlag } from "./env-flag.ts";
 import type { NodeState } from "./types.ts";
 
 export const SUBGRAPH_ACTION = "subgraph.publish";
@@ -24,9 +25,9 @@ export const NAME_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 const GRAPH_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
-/** `SUBSTRATE_SUBGRAPH_LIBRARY`: `on` enables the library tools; anything else is off. */
+/** `SUBSTRATE_SUBGRAPH_LIBRARY`: 1, true, yes or on enables the library tools; anything else is off. */
 export function subgraphFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export interface SubgraphNode {

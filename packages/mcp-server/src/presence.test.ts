@@ -4,9 +4,10 @@ import { DEFAULT_PRESENCE_TTL_S, normalizePresencePath, pathsOverlap, PRESENCE_M
 const input = (over: Partial<{ repo: string; session_id: string; files: string[]; intent: string }> = {}) => ({ repo: "swcstudio/agent-substrate", session_id: "s1", files: ["src/a.ts"], intent: "fix a", ...over });
 
 describe("presenceFromEnv", () => {
-	test("off unless exactly `on`; a typo never switches it on", () => {
+	test("on for on/1/true/yes; a typo never switches it on", () => {
 		expect(presenceFromEnv({}).enabled).toBe(false);
-		expect(presenceFromEnv({ SUBSTRATE_PRESENCE: "true" }).enabled).toBe(false);
+		expect(presenceFromEnv({ SUBSTRATE_PRESENCE: "true" }).enabled).toBe(true);
+		expect(presenceFromEnv({ SUBSTRATE_PRESENCE: "onn" }).enabled).toBe(false);
 		expect(presenceFromEnv({ SUBSTRATE_PRESENCE: " ON " }).enabled).toBe(true);
 	});
 	test("ttl defaults to 900 s and is clamped to 30..86400", () => {

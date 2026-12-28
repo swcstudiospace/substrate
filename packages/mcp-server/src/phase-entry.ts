@@ -10,14 +10,16 @@
  *
  * Pure: the input check, the node matching and the aggregation. `SUBSTRATE_PHASE_ENTRY=on` registers the read tool.
  */
+import { envFlag } from "./env-flag.ts";
+
 export const PHASE_ENTRY_WINDOW_MS = 180 * 24 * 60 * 60 * 1000;
 export const PHASE_ENTRY_SCAN = 100;
 export const PHASE_ENTRY_LIMIT_DEFAULT = 5;
 export const PHASE_ENTRY_LIMIT_MAX = 20;
 
-/** `SUBSTRATE_PHASE_ENTRY`: `on` enables `phase_entry`; anything else is off. */
+/** `SUBSTRATE_PHASE_ENTRY`: `1`, `true`, `yes` or `on` enables `phase_entry`; anything else is off. */
 export function phaseEntryFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 const GRAPH_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
