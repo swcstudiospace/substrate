@@ -1168,6 +1168,24 @@ describe("a docs reply names who served it", () => {
 		expect(fallbackClone.chunks[0]!.box).not.toBe(box);
 	});
 
+	test("withInferredDegraded fallback deep-clones a non-native object on a plain prototype with no own constructor (F-145)", () => {
+		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
+		const plainProto = { tag: "plain" };
+		const nested = { n: 1 };
+		const odd: Record<string, unknown> = Object.create(plainProto);
+		odd.nested = nested;
+		// The function forces structuredClone to throw, exercising the fallback.
+		odd.fn = () => 1;
+		const reply = { ...base, chunks: [{ content: "c", odd }] as unknown as SearchReply["chunks"], degraded: false as const };
+		const cloned = withInferredDegraded(reply) as unknown as { chunks: Array<{ content: string; odd: { nested: { n: number } } }> };
+		const clonedOdd = cloned.chunks[0]!.odd;
+		expect(clonedOdd).not.toBe(odd);
+		expect(clonedOdd.nested).not.toBe(nested);
+		expect(Object.getPrototypeOf(clonedOdd)).toBe(plainProto);
+		clonedOdd.nested.n = 99;
+		expect(nested.n).toBe(1);
+	});
+
 	test("withInferredDegraded fallback preserves accessors, symbol/non-enumerable props, array holes/extras and slot built-ins (F-142/F-143)", () => {
 		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
 		const sym = Symbol("s");

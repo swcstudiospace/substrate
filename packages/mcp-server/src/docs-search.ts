@@ -309,7 +309,11 @@ export function withInferredDegraded<
 					// with `Object.create` without dropping internal slots: preserve the
 					// original reference rather than an emptied, corrupt shell.
 					for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p) as object | null) {
-						const ctor = (p as { constructor?: unknown }).constructor;
+						// F-145: only an own `constructor` counts at each level — an inherited
+						// native `Object` via a plain prototype must not mark this non-native.
+						const desc = Object.getOwnPropertyDescriptor(p, "constructor");
+						if (!desc) continue;
+						const ctor = "value" in desc ? desc.value : desc.get?.call(p);
 						if (typeof ctor === "function" && Function.prototype.toString.call(ctor).includes("[native code]")) return value;
 					}
 					const copy: Record<string | symbol, unknown> = Object.create(proto) as Record<string | symbol, unknown>;

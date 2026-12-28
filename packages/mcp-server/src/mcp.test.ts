@@ -101,6 +101,34 @@ describe("the LightRAG replay cache (F-80)", () => {
 		expect(second?.chunks[0]?.box).not.toBe(firstBox);
 	});
 
+	test("clone fallback deep-clones a non-native object on a plain prototype with no own constructor (F-144)", () => {
+		const plainProto = { tag: "plain" };
+		const nested = { n: 1 };
+		const odd: Record<string, unknown> = Object.create(plainProto);
+		odd.nested = nested;
+		// The function forces structuredClone to throw, exercising the fallback.
+		odd.fn = () => 1;
+		const result = {
+			backend: "index" as const,
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1, odd }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		} as never;
+		setCachedRagResult("f144-test-key", result);
+		type Got = { odd: { nested: { n: number } } };
+		const first = getCachedRagResult("f144-test-key") as unknown as { chunks: Got[] } | undefined;
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const firstOdd = first.chunks[0]!.odd;
+		expect(firstOdd).not.toBe(odd);
+		expect(firstOdd.nested).not.toBe(nested);
+		expect(Object.getPrototypeOf(firstOdd)).toBe(plainProto);
+		firstOdd.nested.n = 99;
+		expect(nested.n).toBe(1);
+		const second = getCachedRagResult("f144-test-key") as unknown as { chunks: Got[] } | undefined;
+		expect(second?.chunks[0]?.odd.nested.n).toBe(1);
+	});
+
 	test("clone fallback preserves accessors, symbol/non-enumerable props, array holes/extras and slot built-ins (F-142/F-143)", () => {
 		const sym = Symbol("s");
 		let backing = "g1";
