@@ -4,7 +4,8 @@
  */
 import type { S3Like } from "./blob-store-s3.ts";
 import { normalizePrefix, S3BlobStore } from "./blob-store-s3.ts";
-import { loadFabricDataplaneSettings } from "./config.ts";
+import { loadConfig, loadFabricDataplaneSettings } from "./config.ts";
+import { GreptimeClient } from "./greptime.ts";
 import { type PeriodArchivePorts, PeriodReadError } from "./ledger-period-archive.ts";
 import { S3ArchiveObjectStore } from "./ledger-period-archive-s3.ts";
 import { createRestCatalog, type IcebergCatalog, Lakehouse, loadIcebergSettings } from "./planes/iceberg.ts";
@@ -16,6 +17,28 @@ export interface LakehouseSeams {
 	readonly store?: S3Like | undefined;
 	readonly fetchImpl?: typeof fetch | undefined;
 	readonly now?: (() => number) | undefined;
+	readonly ledger?: HoursReader | undefined;
+}
+
+/** The one ledger read `write-hours` makes: the anchored hours of a window. */
+export type HoursReader = Pick<GreptimeClient, "anchorsBetween">;
+
+export interface OpenedHours {
+	/** The devnet RPC URL the guard passed. */
+	readonly rpcUrl: string;
+	readonly ledger: HoursReader;
+}
+
+/**
+ * The anchored-hours reader of an environment; a string when `SOLANA_RPC_URL` is refused (checked first, so nothing is read) or
+ * `GREPTIME_URL` is unset. Nothing is sent: the ledger is first asked by the caller.
+ */
+export function openHours(env: Record<string, string | undefined>, seams: LakehouseSeams = {}): OpenedHours | string {
+	const config = loadConfig(env);
+	if (config.solana.problem !== null) return config.solana.problem;
+	const ledger = seams.ledger ?? (config.greptime ? new GreptimeClient(config.greptime, { ledger: config.ledger }) : null);
+	if (ledger === null) return "GREPTIME_URL is not set; this command reads the ledger's anchored hours";
+	return { rpcUrl: config.solana.rpcUrl, ledger };
 }
 
 export interface OpenedLakehouse {
@@ -34,16 +57,18 @@ export function openLakehouse(env: Record<string, string | undefined>, seams: La
 	if (settings.mode === "off" || settings.catalogUrl === null) return null;
 	const { r2, ledgerArchiveBucket: bucket, ledgerArchivePrefix } = loadFabricDataplaneSettings(env);
 	if (bucket === null) return "SUBSTRATE_LEDGER_ARCHIVE_BUCKET is unset; the lakehouse shares the archive's bucket";
-	const store = seams.store ?? (r2 === null ? null : createR2Client(r2, bucket));
+	const store = seams.store ?? (r2 === null ? null : createR2Client(r2, bucket, undefined, "iceberg"));
 	if (store === null) return "SUBSTRATE_R2_ENDPOINT is unset; the lakehouse needs the R2 settings";
+	// The ledger archive is read with its own prefix-scoped key when one is set.
+	const archived = seams.store ?? (r2 === null ? store : createR2Client(r2, bucket));
 	const catalog = seams.catalog ?? createRestCatalog({ url: settings.catalogUrl, warehouse: settings.warehouse, token: r2?.apiToken ?? undefined, fetchImpl: seams.fetchImpl });
 	const prefix = normalizePrefix(ledgerArchivePrefix);
 	return {
 		commit: settings.mode === "enforce",
 		lake: new Lakehouse({ catalog, store, bucket, now: seams.now ?? Date.now }),
 		archive: {
-			objects: new S3ArchiveObjectStore(store, { prefix }),
-			blobs: new S3BlobStore(store, { prefix: `${prefix}blobs/` }),
+			objects: new S3ArchiveObjectStore(archived, { prefix }),
+			blobs: new S3BlobStore(archived, { prefix: `${prefix}blobs/` }),
 			readPeriod: async () => {
 				throw new PeriodReadError("unavailable", "the lakehouse reads the archive, not the ledger");
 			},

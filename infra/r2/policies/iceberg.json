@@ -1,0 +1,24 @@
+{
+	"Version": "2012-10-17",
+	"Statement": [
+		{
+			"Sid": "IcebergTableObjects",
+			"Effect": "Allow",
+			"Action": ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"],
+			"Resource": ["arn:aws:s3:::<bucket>/__r2_data_catalog/*", "arn:aws:s3:::<bucket>/warehouse/*"]
+		},
+		{
+			"Sid": "IcebergHealthProbe",
+			"Effect": "Allow",
+			"Action": ["s3:GetObject"],
+			"Resource": ["arn:aws:s3:::<bucket>/substrate-health"]
+		},
+		{
+			"Sid": "IcebergMissingKeyAnswers404",
+			"Effect": "Allow",
+			"Action": ["s3:ListBucket"],
+			"Resource": ["arn:aws:s3:::<bucket>"],
+			"Condition": { "StringLike": { "s3:prefix": ["__r2_data_catalog/*", "warehouse/*", "substrate-health"] } }
+		}
+	]
+}

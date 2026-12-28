@@ -346,7 +346,7 @@ equal to memory = no swap) and `dragonfly --logtostderr
 redis PING healthcheck on 6379 in-container. This shape is pinned in the
 repo twice: the staged unit `infra/vps/substrate-prod-dragonfly.service`
 (operator-gated install, image
-`docker.dragonflydb.io/dragonflydb/dragonfly:v2.1`) and the installer
+`docker.dragonflydb.io/dragonflydb/dragonfly`, v2.1 pinned by digest) and the installer
 compose block in `scripts/substrate-install.sh` (`mem_limit: 1073741824`,
 same command), so a fresh install or a unit-driven recreate cannot fall
 back to 64MiB. Parity note: the live container's image reference is
