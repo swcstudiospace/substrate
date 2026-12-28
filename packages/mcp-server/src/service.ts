@@ -390,7 +390,7 @@ import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { createSupersetPort, SupersetPlane, type SupersetPort } from "./planes/superset.ts";
 import { loadPolarisSettings, PolarisTokenSource } from "./iceberg-lakehouse-polaris.ts";
-import { createRestCatalog, loadIcebergSettings } from "./planes/iceberg.ts";
+import { createRestCatalog, IcebergError, loadIcebergSettings } from "./planes/iceberg.ts";
 import { type SpacetimeFetch, SpacetimePlane } from "./planes/spacetime.ts";
 import { SupersetAlertBridge } from "./superset/alert-bridge.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
@@ -18724,7 +18724,8 @@ function icebergCatalogProbe(env: Record<string, string | undefined>, fetchImpl:
 		const catalog = createRestCatalog({ url: catalogUrl, warehouse, ...(tokens !== null ? { tokenProvider: () => tokens.token() } : { token: loadFabricDataplaneSettings(env).r2?.apiToken ?? undefined }), fetchImpl });
 		return () =>
 			catalog.probe().catch((error: unknown) => {
-				tokens?.invalidate();
+				// Only a refused token is worth minting again; an outage must not add a mint to every probe.
+				if (error instanceof IcebergError && (error.status === 401 || error.status === 403)) tokens?.invalidate();
 				throw error;
 			});
 	} catch (error) {

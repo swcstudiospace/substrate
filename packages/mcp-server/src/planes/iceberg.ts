@@ -23,9 +23,12 @@ export type IcebergRule = "unavailable" | "conflict" | "schema" | "batch" | "uns
 export class IcebergError extends Error {
 	override name = "IcebergError";
 	readonly rule: IcebergRule;
-	constructor(rule: IcebergRule, message: string) {
+	/** The catalog's HTTP status, when it answered one. */
+	readonly status: number | undefined;
+	constructor(rule: IcebergRule, message: string, status?: number) {
 		super(message);
 		this.rule = rule;
+		this.status = status;
 	}
 }
 
@@ -168,7 +171,7 @@ export function createRestCatalog(options: RestCatalogOptions): IcebergCatalog {
 		}
 	};
 	const refuse = (status: number): never => {
-		throw new IcebergError("unavailable", `the Iceberg catalog answered http ${status}`);
+		throw new IcebergError("unavailable", `the Iceberg catalog answered http ${status}`, status);
 	};
 	/** `/v1/<prefix>`: the catalog names its prefix once, in the configuration answer. A failed answer is not remembered. */
 	const root = (): Promise<string> => {

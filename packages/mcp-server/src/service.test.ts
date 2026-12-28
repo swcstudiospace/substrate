@@ -1351,20 +1351,31 @@ describe("append-mode enforcement", () => {
 			setSystemTime();
 		}
 		expect({ mints, configs }).toEqual({ mints: 1, configs: 2 });
-		// A restarted catalog refuses the old token: that probe reads down, and the next one mints a new token and reads up.
+		// An outage keeps the token; a restarted catalog refuses it, and the probe after that mints a new one.
 		let issued = 0;
 		let accepted = "t1";
+		let outage = false;
 		const restarting = rosterOf(icebergEnv, (async (input: string | URL | Request, init?: RequestInit) => {
 			if (new URL(String(input)).pathname.endsWith("/v1/oauth/tokens")) return Response.json({ access_token: `t${++issued}`, expires_in: 3600 });
+			if (outage) return new Response("", { status: 503 });
 			return new Headers(init?.headers).get("authorization") === `Bearer ${accepted}` ? Response.json({ defaults: {}, overrides: {} }) : new Response("", { status: 401 });
 		}) as typeof fetch);
+		let windows = 1;
+		const nextWindow = async () => {
+			setSystemTime(new Date(start + ++windows * (HEALTHZ_PROBE_WINDOW_MS + 5_000)));
+			return (await restarting())?.state;
+		};
 		try {
 			expect((await restarting())?.state).toBe("up");
+			outage = true;
+			expect(await nextWindow()).toBe("down");
+			outage = false;
+			expect(await nextWindow()).toBe("up");
+			expect(issued).toBe(1);
 			accepted = "t2";
-			setSystemTime(new Date(start + 2 * HEALTHZ_PROBE_WINDOW_MS + 10_000));
-			expect((await restarting())?.state).toBe("down");
-			setSystemTime(new Date(start + 3 * HEALTHZ_PROBE_WINDOW_MS + 15_000));
-			expect((await restarting())?.state).toBe("up");
+			expect(await nextWindow()).toBe("down");
+			expect(await nextWindow()).toBe("up");
+			expect(issued).toBe(2);
 		} finally {
 			setSystemTime();
 		}
