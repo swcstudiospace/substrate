@@ -43,7 +43,7 @@ import type { SubstrateConfig } from "./config.ts";
 import { dragonflyGateVerdict } from "./fabric/dragonfly-readiness.ts";
 import { REDACTED, redact } from "./redact.ts";
 import { MAX_RECALL_TTL_S } from "./recall-snapshot.ts";
-import { UNTRUSTED_DOCS_NOTICE } from "./docs-search.ts";
+import { UNTRUSTED_DOCS_NOTICE } from "./docs-notice.ts";
 
 export const CACHE_PREFIX = "substrate:v1";
 
