@@ -1,0 +1,8 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+cache_path = "cache"
+solc = "0.8.26"
+# The contract lives beside the feature that calls it.
+allow_paths = ["../../packages/mcp-server/src/dataplane/features/ledger"]

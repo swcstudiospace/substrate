@@ -27,6 +27,9 @@ import { FabricConsumer, type ConsumeResult, type FabricConsumerOptions } from "
 import type { FabricStore } from "./fabric-outbox.ts";
 import type { DocRefreshEvent } from "./planes/doc-refresh.ts";
 
+/** The subject a failed observation's dead letter is kept under. */
+export const DOC_FORMATION_SUBJECT = "fabric.anda.docs.observe";
+
 /** The consumer name this feature registers under the idempotent consumer kit. */
 export const DOC_FORMATION_CONSUMER = "anda-docs";
 
@@ -67,10 +70,15 @@ export function createDocFormation(enabled: boolean, deps: DocFormationDeps): Do
 			const results: DocFormationResult[] = [];
 			for (const input of docObserveInputs(references, deps.surface)) {
 				const key = `${eventKey}|${input.idempotencyKey}`;
-				const result = await consumer.consume(DOC_FORMATION_CONSUMER, key, async () => {
-					const receipt = await deps.port.observe(input);
-					if (!receipt.ok) throw new Error(`nexus observe refused: ${receipt.reason}`);
-				});
+				const result = await consumer.consume(
+					DOC_FORMATION_CONSUMER,
+					key,
+					async () => {
+						const receipt = await deps.port.observe(input);
+						if (!receipt.ok) throw new Error(`nexus observe refused: ${receipt.reason}`);
+					},
+					{ subject: DOC_FORMATION_SUBJECT, payload: { event, input } },
+				);
 				results.push({ key, outcome: result.outcome });
 			}
 			return results;

@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { type OmpPi, register } from "../omp/substrate-capture.ts";
 import { runHook } from "./tool-capture-hook.ts";
-import { type FetchLike, repoSlug } from "./tool-capture.ts";
+import type { FetchLike } from "./dataplane/client.ts";
+import { repoSlug } from "./tool-capture.ts";
 
 const ENV = { SUBSTRATE_CAPTURE_TOOLS: "on", SUBSTRATE_TOKEN: "t0", SUBSTRATE_URL: "http://substrate.test/" };
 const SECRET = "hunter2-do-not-send";

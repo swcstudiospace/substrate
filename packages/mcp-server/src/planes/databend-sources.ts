@@ -144,7 +144,8 @@ async function pgSelect(pgUrl: string, statement: string): Promise<DatabendSourc
  * the prune permanently skipped on a count mismatch.
  */
 const MIRROR_SOURCE_FROM = {
-	memory_entries: "FROM memory_entries",
+	// A forgotten entry (`superseded_by` = `forgotten:<id>`, memory-forget.ts) never reaches the warehouse, so a sync cannot undo an erasure.
+	memory_entries: "FROM memory_entries WHERE (superseded_by IS NULL OR superseded_by NOT LIKE 'forgotten:%')",
 	graph_edges: "FROM graph_edges",
 	graph_steps: "FROM graph_steps",
 } as const;

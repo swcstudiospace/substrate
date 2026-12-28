@@ -60,8 +60,9 @@ const GLOBAL_TIMERS: SteeringWaitTimers = {
  * restart forgot it, or it was never one) filters nothing, so the caller sees every queued directive rather than none and
  * dedupes by id. A read: it changes nothing in the inbox.
  */
-export function nextQueuedDirective(inbox: SteeringInbox, sessionId: string, after: string | null): QueuedDelivery | null {
-	const queued = inbox.queuedFor(sessionId);
+export function nextQueuedDirective(inbox: SteeringInbox, sessionId: string, after: string | null, held?: ReadonlySet<string>): QueuedDelivery | null {
+	const all = inbox.queuedFor(sessionId);
+	const queued = held === undefined || held.size === 0 ? all : all.filter((entry) => !held.has(entry.record.directive.id));
 	const cursor = after === null ? null : inbox.sequenceOf(after);
 	if (cursor === null) return queued[0] ?? null;
 	return queued.find((entry) => entry.sequence > cursor) ?? null;

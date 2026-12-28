@@ -1,0 +1,116 @@
+import { describe, expect, test } from "bun:test";
+import { HOUR_MS, hourIso } from "@substrate/ledger";
+import { HOUR0, OPERATOR, PERIOD, World } from "./testkit.ts";
+
+const states = async (harness: ReturnType<World["start"]>, id: "CF-LEDGER-09" | "CF-LEDGER-10"): Promise<string[]> =>
+	(await harness.features.list(id)).toSorted((a, b) => a.key.localeCompare(b.key)).map((record) => record.state);
+
+describe("CF-LEDGER-06", () => {
+	test("Given expchain without a genesis hash, then status is misconfigured and health is degraded.", async () => {
+		const world = new World();
+		const harness = world.start(["CF-LEDGER-06"], { env: { SUBSTRATE_EVM_ANCHOR: "on", SUBSTRATE_EVM_ANCHOR_NETWORK: "expchain", SUBSTRATE_EVM_ANCHOR_ADDRESS: `0x${"1".repeat(40)}` } });
+		world.add();
+		world.anchor();
+		await harness.sweep();
+		const record = await harness.features.get("CF-LEDGER-06", `${PERIOD}:evm`);
+		expect(record?.state).toBe("misconfigured");
+		const health = await harness.query(OPERATOR, "CF-LEDGER-06", "health");
+		expect(health.ok && health.result).toMatchObject({ status: "degraded", legs: [{ chain: "solana-devnet", status: "landed" }, { chain: "evm", status: "misconfigured" }] });
+	});
+
+	test("Given a toggle typo, then startup reports the unrecognised value.", async () => {
+		const world = new World();
+		const harness = world.start(["CF-LEDGER-06"], { ports: { env: { SUBSTRATE_EVM_ANCHOR: "onn" } } });
+		expect(world.logs.join("\n")).toContain("SUBSTRATE_EVM_ANCHOR is not a recognised value");
+		const health = await harness.query(OPERATOR, "CF-LEDGER-06", "health");
+		expect(health.ok && health.result).toMatchObject({ status: "degraded" });
+	});
+});
+
+describe("CF-LEDGER-06 warnings", () => {
+	test("warnings a surface appended do not make a leg fail", async () => {
+		const world = new World();
+		world.now = HOUR0 + HOUR_MS + 60_000;
+		world.add();
+		const harness = world.start(["CF-LEDGER-06"]);
+		for (let i = 0; i < 3; i++) world.add({ kind: "warning", session_id: `anchor:${PERIOD.slice(0, 13)}`, payload: { period_start: PERIOD, reason: "forged" } });
+		await harness.features.create("CF-LEDGER-06", { period_start: PERIOD, chain: "solana-devnet" });
+		await harness.sweep();
+		expect((await harness.features.get("CF-LEDGER-06", `${PERIOD}:solana-devnet`))?.state).toBe("pending");
+	});
+});
+
+describe("CF-LEDGER-09", () => {
+	const threeHours = (world: World, hours: readonly number[]): void => {
+		for (const hour of hours) {
+			world.add({}, HOUR0 - hour * HOUR_MS);
+			world.anchor(HOUR0 - hour * HOUR_MS);
+		}
+	};
+
+	test("Given a removed hour in the middle, then verification names it.", async () => {
+		const world = new World();
+		threeHours(world, [3, 2, 1]);
+		const harness = world.start(["CF-LEDGER-08", "CF-LEDGER-09"]);
+		await harness.sweep();
+		expect(await states(harness, "CF-LEDGER-09")).toEqual(["verified", "verified", "verified"]);
+		world.anchors.delete(HOUR0 - 2 * HOUR_MS);
+		const chain = await harness.query(OPERATOR, "CF-LEDGER-09", "chain");
+		expect(chain.ok && chain.result).toMatchObject({ ok: false, problem: `hour ${hourIso(HOUR0 - 2 * HOUR_MS)} is missing` });
+	});
+
+	test("hours anchored more than a day late are still checkpointed and linked", async () => {
+		const world = new World();
+		threeHours(world, [72]);
+		const harness = world.start(["CF-LEDGER-08", "CF-LEDGER-09"]);
+		await harness.sweep();
+		threeHours(world, [48, 30, 1]);
+		await harness.sweep();
+		expect(await states(harness, "CF-LEDGER-09")).toEqual(["verified", "verified", "verified", "verified"]);
+	});
+
+	test("Given empty hours, then the link skips them without reporting a break.", async () => {
+		const world = new World();
+		threeHours(world, [9, 5, 1]);
+		const harness = world.start(["CF-LEDGER-08", "CF-LEDGER-09"]);
+		await harness.sweep();
+		expect(await states(harness, "CF-LEDGER-09")).toEqual(["verified", "verified", "verified"]);
+	});
+});
+
+describe("CF-LEDGER-10", () => {
+	const outage = (world: World): void => {
+		for (let hour = 1; hour <= 240; hour++) world.add({}, HOUR0 - hour * HOUR_MS);
+	};
+
+	test("Given a 10-day outage, then every unanchored hour is still listed and catch-up is paced to RPC limits.", async () => {
+		const world = new World();
+		outage(world);
+		const harness = world.start(["CF-LEDGER-10"]);
+		await harness.sweep();
+		const report = await harness.query(OPERATOR, "CF-LEDGER-10", "backlog");
+		const result = report.ok ? (report.result as { status: string; unanchored: string[]; catchUp: unknown }) : null;
+		expect(result?.unanchored).toHaveLength(240);
+		expect(result?.catchUp).toEqual({ hoursPerRun: 24, runs: 10 });
+		expect(result?.status).toBe("breached");
+		world.ledgerDown = true;
+		const blind = await harness.query(OPERATOR, "CF-LEDGER-10", "backlog");
+		expect(blind.ok && blind.result).toMatchObject({ status: "unknown" });
+	});
+
+	test("Given a breached period, then an operator re-anchor is required and recorded.", async () => {
+		const world = new World();
+		const period = hourIso(HOUR0 - 200 * HOUR_MS);
+		world.add({}, Date.parse(period));
+		const harness = world.start(["CF-LEDGER-10"]);
+		await harness.sweep();
+		expect(await states(harness, "CF-LEDGER-10")).toEqual(["breached"]);
+		const entry = async () => {
+			const report = await harness.query(OPERATOR, "CF-LEDGER-10", "backlog");
+			return report.ok ? (report.result as { breached: unknown[] }).breached[0] : null;
+		};
+		expect(await entry()).toMatchObject({ periodStart: period, reanchorRequired: true, reanchorEventId: null });
+		const note = world.add({ session_id: null, payload: { action: "anchor.reanchor", period_start: period } }, world.now);
+		expect(await entry()).toMatchObject({ reanchorEventId: note.id });
+	});
+});

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,6 +99,19 @@ describe("a failed ledger write is parked, not dropped", () => {
 		const health = await substrate.health();
 		expect(health.eventBuffer.pending).toBe(0);
 		expect(health.eventBuffer.deadLetters.depth).toBe(0);
+		await close(substrate);
+	});
+
+	test("an event that lands from the buffer reaches the data plane's observers", async () => {
+		const { greptime } = ledger((call) => (call === 1 ? "greptime unreachable: ETIMEDOUT" : null));
+		const substrate = substrateWith({ SUBSTRATE_DATAPLANE: "1" }, greptime);
+		if (substrate.dataplane === null) throw new Error("the data plane is on");
+		const observe = spyOn(substrate.dataplane, "observe");
+		const result = await substrate.emit(input);
+		expect(observe).not.toHaveBeenCalled();
+
+		await substrate.drainEventBuffer({ all: true });
+		expect(observe.mock.calls.map(([event]) => event.id)).toEqual([result.event.id]);
 		await close(substrate);
 	});
 

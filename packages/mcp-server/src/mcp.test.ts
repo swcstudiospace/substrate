@@ -288,7 +288,7 @@ describe("events_query", () => {
 		expect(events).toHaveLength(1);
 		expect(events[0]?.hash).toBe(stub.written[0]?.hash);
 		expect(events[0]?.ts).toBe(stub.written[0]?.ts);
-		expect(events[0]?.payload).toEqual({});
+		expect(events[0]?.payload).toEqual({ substrate_writer: "omp" });
 	});
 
 	test("rejects a filter the ledger has no column value for", async () => {

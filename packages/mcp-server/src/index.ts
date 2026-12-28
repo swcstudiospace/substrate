@@ -144,7 +144,7 @@ const notifier = new SloNotifier({
 		capacity: observability.evaluateCapacity(),
 		breakers: substrate.planes.snapshots(),
 	}),
-	emit: (event) => substrate.emit(event),
+	emit: (event) => substrate.emit(event, { writer: "server" }),
 	records: observability.notifyRecords,
 });
 if (notifier.start()) {
@@ -222,6 +222,11 @@ if (substrate.startConsumerLagSweep()) {
 // FR-27: the Hindsight consolidation watch. A no-op unless SUBSTRATE_CONSOLIDATION_WATCH is on.
 if (substrate.startConsolidationWatch()) {
 	process.stdout.write("[substrate] consolidation watch: on\n");
+}
+
+// ADR 0033: the data plane features' sweeps. A no-op unless SUBSTRATE_DATAPLANE is on.
+if (substrate.startDataplane()) {
+	process.stdout.write("[substrate] data plane: on\n");
 }
 
 // Phase 78 (cross-layer): scheduler for reconcile wired via cross-layer-reconcile-run.ts + infra/vps
@@ -327,6 +332,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		// phase-115m:end
 		// The timer is cleared now; a pass in flight (a read or an enqueue) is awaited inside the bound below.
 		const consumerLagStopped = substrate.stopConsumerLagSweep();
+		const dataplaneStopped = substrate.stopDataplane();
 		// The weekly refresh timer is cleared with the others; a pass in flight is awaited in the bound below.
 		mentalModelRefresh?.stop();
 		// phase-113c:begin
@@ -383,6 +389,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 					planningStopped,
 					steeringStopped,
 					consumerLagStopped,
+					dataplaneStopped,
 					substrate.stopFabricDataplane(),
 				]),
 				Bun.sleep(SHUTDOWN_FLUSH_MS),

@@ -104,6 +104,12 @@ export interface DerivedMemoryHit {
 	 */
 	quality?: MemoryQuality;
 	// phase-F9:begin
+	/** CF-MEMORY-14 summary this document holds, when it is one. */
+	summary_id?: string;
+	/** CF-MEMORY-18: an unruled contradiction is open on this hit's claim. */
+	contested?: true;
+	/** CF-MEMORY-16: how many independent sources assert this hit's claim. */
+	standing?: { state: string; sources: string[]; contradicting: string[] };
 	/** F9 (SPE-51537): the author surface's verdict track record and the factor the hit's score was multiplied by. Present only with trust weighting on. */
 	trust?: TrustBlock;
 	// phase-F9:end
@@ -257,6 +263,7 @@ function derive(bank: string, hit: RecallHit, asOf: string): DerivedMemoryHit {
 		derived: true,
 		...(hit.document_id !== undefined ? { document_id: hit.document_id } : {}),
 		...(entryId !== undefined ? { entry_id: entryId } : {}),
+		...(typeof hit.metadata.summary_id === "string" ? { summary_id: hit.metadata.summary_id } : {}),
 		asOf,
 		...(ledgerStatus !== undefined ? { ledgerStatus } : {}),
 		...(kind !== undefined ? { kind } : {}),
@@ -366,7 +373,7 @@ export interface BankAnswer {
 /** Options a fan-out adds to the caller's visibility. Both are optional. */
 export interface FanOutOptions {
 	/** Keeps a hit only when true. A dropped hit never counts against its bank's cap, and cannot hide a copy of the same text on another bank. */
-	keep?: (hit: RecallHit) => boolean;
+	keep?: (hit: RecallHit, bank: string) => boolean;
 	/** Called once per bank as its answer settles, so a caller that stops waiting still holds the banks that answered. */
 	onAnswer?: (answer: BankAnswer) => void;
 	/**
@@ -401,17 +408,17 @@ export async function recallAcrossBanks(
 	options: FanOutOptions = {},
 ): Promise<BankAnswer[]> {
 	// A predicate, not a post-filter: recallBank stops at MAX_RECALL_PER_BANK, so a hit this caller may not see must go before that cap counts it.
-	const keep = (hit: RecallHit): boolean =>
+	const keep = (bank: string, hit: RecallHit): boolean =>
 		visibleToCaller(
 			typeof hit.metadata.scope === "string" ? hit.metadata.scope : undefined,
 			typeof hit.metadata.repo === "string" ? hit.metadata.repo : undefined,
 			caller,
-		) && (options.keep === undefined || options.keep(hit));
+		) && (options.keep === undefined || options.keep(hit, bank));
 	const controller = new AbortController();
 	const budget = setTimeout(() => controller.abort(), budgetMs);
 	const deadline = Date.now() + budgetMs;
 	const ask = async (bank: string): Promise<BankAnswer> => {
-		const recalled = await recallBank(config, bank, { query, signal: controller.signal, keep }, fetchImpl);
+		const recalled = await recallBank(config, bank, { query, signal: controller.signal, keep: (hit) => keep(bank, hit) }, fetchImpl);
 		if (!recalled.ok) {
 			// The shared budget is the only abort source on this leg, so a
 			// timeout here is the budget firing (uplift-2 R3): named as such,

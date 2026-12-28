@@ -119,7 +119,10 @@ export interface LiveSessionAuthority {
 	close(access: LiveSessionAccess): Promise<LiveSessionCloseResult>;
 	listVisible(caller: LiveSessionCaller, query: LiveSessionListQuery): Promise<LiveSessionListResult>;
 	listMetadata(query: LiveSessionListQuery & { repoId: string; seen?: boolean }): Promise<LiveSessionListResult>;
+	/** Who a session was issued to, whether it is open, closed or expired. For server guards; it grants nothing. */
+	originOf(sessionId: string): Promise<LiveSessionOrigin>;
 }
+export type LiveSessionOrigin = { ok: true; ownerSurface: Surface; repoId: string } | LiveSessionFailure;
 
 const LIVE_ID = /^ls_[a-f0-9]{64}$/;
 const LIVE_PROOF = /^[a-f0-9]{64}$/;
@@ -391,5 +394,16 @@ export function bunLiveSessionAuthority(
 		},
 		listVisible: (caller, query) => listing(caller, query),
 		listMetadata: (query) => listing(null, query),
+		async originOf(sessionId) {
+			try {
+				if (!LIVE_ID.test(sessionId)) return notFound();
+				const rows: Array<Record<string, unknown>> = await sql`select owner_surface, repo_id from live_session_bindings where session_id = ${sessionId}`;
+				const surface = String(rows[0]?.owner_surface);
+				const repoId = rows[0]?.repo_id;
+				return isSurface(surface) && typeof repoId === "string" ? { ok: true, ownerSurface: surface, repoId } : notFound();
+			} catch {
+				return unavailable();
+			}
+		},
 	};
 }

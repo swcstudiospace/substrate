@@ -68,6 +68,7 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 	},
 	checkSwaps: {
 		72: "widens step 63's trigger_kind check to a superset: every stored row and every write of an older release still satisfies it",
+		78: "widens step 33's reason check to allow 'withdrawn': every stored row and every write of an older release still satisfies it; down narrows it not valid, so a rollback keeps the rows already written",
 	},
 	tables: {
 		schema_migrations: "the migration ledger that IndexStore.migrate() creates itself; it is not archive data",
@@ -111,6 +112,9 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 		doc_index_documents: "step 70 is an opt-in (doc-index) document index (ADR 0029): every row is derived from the repositories' own files and rebuilt by re-ingest, so it is not archive data, and adding a table changes the schema hash every earlier archive was verified against",
 		doc_index_chunks: "step 70 holds the document index's chunks and embeddings (opt-in doc-index), rebuilt with their documents by re-ingest; it stays outside the archive's closed table list for the same reason as doc_index_documents",
 		tool_call_receipts: "step 74 is an opt-in (tool-receipts) table of tool-call receipts, each derived from a ledgered and anchored tool.call event, so it is not archive data, and adding a table changes the schema hash every earlier archive was verified against",
+		dataplane_records: "step 75 is an opt-in (dataplane) table of data plane feature records; it is not part of the archive's closed table list, and adding a table changes the schema hash every earlier archive was verified against",
+		dataplane_transitions: "step 75 is the opt-in (dataplane) append-only history of those records, one row per move; it stays outside the archive's closed table list for the same reason as dataplane_records",
+		swarm_task_transitions: "step 77 is the opt-in (dataplane) export of each host's task transition history (CF-SWARM-03), whose source rows stay in the hosts' own task stores; it stays outside the archive's closed table list, and adding a table changes the schema hash every earlier archive was verified against",
 	},
 };
 
@@ -129,8 +133,8 @@ const DESTRUCTIVE: ReadonlyArray<{ label: string; pattern: RegExp }> = [
 const IDEMPOTENT_OTHER =
 	/^(?:create (?:extension|schema|sequence) if not exists [\w.]+|drop (?:table|index|view|sequence) if exists [\w.]+|alter table [\w.]+ drop column if exists [\w.]+)$/;
 
-/** `alter table T drop constraint if exists C, add constraint C check (…)`: atomic, and running it twice leaves the same schema. */
-const CHECK_SWAP = /^alter table ([\w.]+) drop constraint if exists (\w+), add constraint \2 check \(.*\)$/;
+/** `alter table T drop constraint if exists C, add constraint C check (…) [not valid]`: atomic, and running it twice leaves the same schema. */
+const CHECK_SWAP = /^alter table ([\w.]+) drop constraint if exists (\w+), add constraint \2 check \(.*\)(?: not valid)?$/;
 
 /** `table.constraint` for a check swap, else undefined. */
 function swappedCheck(statement: string): string | undefined {

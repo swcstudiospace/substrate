@@ -66,6 +66,8 @@ export interface PredictivePrefetchOptions {
 	/** The NATS publish boundary, or null while `SUBSTRATE_NATS` is off: nothing is read, written or published. */
 	publish: PrefetchPublish | null;
 	now: () => number;
+	/** Consumer-lag admission (CF-EVENTS-08); a follow-up it refuses is not queued and counts as dropped. */
+	admit?: (subject: string) => boolean;
 }
 
 interface PendingPublish {
@@ -146,6 +148,7 @@ export class PredictivePrefetch {
 	private readonly enabled: boolean;
 	private readonly publish: PrefetchPublish | null;
 	private readonly now: () => number;
+	private readonly admit: ((subject: string) => boolean) | undefined;
 	private readonly bucket: TokenBucket;
 	private readonly queue: PendingPublish[] = [];
 	private dispatched = 0;
@@ -157,6 +160,7 @@ export class PredictivePrefetch {
 		this.enabled = options.enabled;
 		this.publish = options.publish;
 		this.now = options.now;
+		this.admit = options.admit;
 		this.bucket = new TokenBucket(options.now());
 	}
 
@@ -202,7 +206,7 @@ export class PredictivePrefetch {
 	}
 
 	private enqueue(item: PendingPublish): void {
-		if (this.queue.length >= PREFETCH_QUEUE_MAX) {
+		if (this.queue.length >= PREFETCH_QUEUE_MAX || this.admit?.(PREFETCH_SUBJECT) === false) {
 			this.dropped += 1;
 			return;
 		}

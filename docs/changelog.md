@@ -4,6 +4,13 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-28
 
+### Continuum data plane: the 200 catalogued features (owner request, phase 165)
+
+- A feature engine serves the catalogue through `dataplane_describe|get|act|query`. It is off until `SUBSTRATE_DATAPLANE=on`; `SUBSTRATE_DATAPLANE_SURFACES` narrows it, and `SUBSTRATE_DATAPLANE_RUNNERS` names the surfaces allowed to report CI, window and scanner results.
+- With it on, the index runs migrations 75 to 78; recall, rooms, steering delivery and dispatch apply the feature checks.
+- Client switches: `SWARM_DATAPLANE_REMOTE` / `SWARM_DATAPLANE_TRIGGERS`, `ULTRATHINK_DATAPLANE`, `REALM_SUBSTRATE_DATAPLANE`, and `SUBSTRATE_CAPTURE_TOOLS` in harness hooks.
+- Not live yet: the SNARK program and EVM registry deploys and the SpacetimeDB publish wait for the operator.
+
 ### All 12 data planes up (owner request)
 
 - `/healthz.planeRoster` probes ClickHouse, Superset and Iceberg when read, so they show `up` or `down` instead of `unknown`.

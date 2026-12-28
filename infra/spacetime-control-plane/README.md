@@ -31,6 +31,21 @@ SpacetimeDB lets any client that can reach a database call its reducers, so the 
   subscriptions, not even the owner's. Operators read dispatches and steering commands through
   `operator_dispatches` and `operator_steering_commands`.
 
+## Live steering layer
+
+`live_directive`, `session_liveness`, `session_tail` and `session_subscriber` are derived copies the server publishes;
+they hold ids, hashes and redacted summaries. The owner grants the server's writer identity with `grant_live_writer`.
+A client whose identity the server has bound to its session reads `my_live_directives`; operators subscribe to
+`operator_session_liveness` and `operator_session_tail`. The server reads `live_steering_commands` and
+`live_board_sessions` only when `SUBSTRATE_SPACETIME_CONTROL=readwrite` (ADR 0030 amendment).
+
+## Steering export
+
+`issue_steering` and `decide_steering` also queue a `steering.export` seam row. The drain never sends it: the exporter
+(`packages/mcp-server/src/planes/spacetime-exporter-run.ts`) claims it with `claim_seam_export`, writes it durably
+through CF-STEERING-05 and calls `complete_seam_export`. After five failed attempts the row stays `failed` until
+`replay_seam_export`.
+
 ## Delivery
 
 The drain POSTs `{ request_id, kind, payload }` with `Authorization: Bearer <token>`. It delivers at least once, so

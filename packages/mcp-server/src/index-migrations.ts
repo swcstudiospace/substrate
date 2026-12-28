@@ -1,4 +1,6 @@
+import { DATAPLANE_TABLES_DOWN_SQL, DATAPLANE_TABLES_SQL } from "./dataplane/engine/migration.ts";
 import { TOOL_RECEIPTS_TABLE_SQL } from "./dataplane/receipts-migration.ts";
+import { SWARM_TRANSITIONS_TABLE_DOWN_SQL, SWARM_TRANSITIONS_TABLE_SQL } from "./dataplane/features/swarm/migration.ts";
 
 /**
  * The index's boot DDL: the ordered migration steps, their opt-ins, the statement splitter and the unledgered repair.
@@ -41,7 +43,7 @@ export const FIRST_REVERSIBLE_VERSION = 33;
  * A migration that runs only when its named opt-in is on. While the opt-in is off, `migrate()` neither runs
  * nor ledgers the step, so turning the opt-in on later applies it on the next boot.
  */
-export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts" | "doc-index" | "tool-receipts";
+export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts" | "doc-index" | "tool-receipts" | "dataplane";
 
 /** Which opt-in migrations run. A missing key is off. */
 export type MigrationOptIns = Readonly<Partial<Record<MigrationOptIn, boolean>>>;
@@ -1447,6 +1449,15 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	},
 	// ADR 0033 tool-call receipts (SUBSTRATE_TOOL_RECEIPTS): one new table, opt-in (`tool-receipts`), no existing row touched.
 	{ version: 74, name: "tool_call_receipts", optIn: "tool-receipts", phase: "expand", down: `drop table if exists tool_call_receipts`, sql: TOOL_RECEIPTS_TABLE_SQL },
+	// ADR 0033 data plane feature engine (SUBSTRATE_DATAPLANE): two new tables, opt-in (`dataplane`), no existing row touched.
+	{ version: 75, name: "dataplane_feature_engine", optIn: "dataplane", phase: "expand", down: DATAPLANE_TABLES_DOWN_SQL, sql: DATAPLANE_TABLES_SQL },
+	// ADR 0033 CF-EVENTS-04: a consumer's dead letter keeps the message's subject and payload. Two nullable columns; rows without them stay.
+	{ version: 76, name: "fabric_dlq_message", phase: "expand", down: `alter table fabric_dlq drop column if exists subject; alter table fabric_dlq drop column if exists payload`, sql: `alter table fabric_dlq add column if not exists subject text; alter table fabric_dlq add column if not exists payload jsonb` },
+	// ADR 0033 CF-SWARM-03: the fleet-wide task transition history. One new table, opt-in (`dataplane`), no existing row touched.
+	{ version: 77, name: "swarm_task_transitions", optIn: "dataplane", phase: "expand", down: SWARM_TRANSITIONS_TABLE_DOWN_SQL, sql: SWARM_TRANSITIONS_TABLE_SQL },
+	// ADR 0033: the plane also closes a directive it withdraws (revoked, retargeted or lost a contention). Same opt-in as step 33;
+	// the check is only widened, so every existing row still passes.
+	{ version: 78, name: "planning_steering_audit_withdrawn", optIn: "steering-audit", phase: "expand", down: `alter table planning_steering_audit drop constraint if exists planning_steering_audit_reason_check, add constraint planning_steering_audit_reason_check check (reason is null or (transition = 'acknowledged' and outcome = 'declined' and reason = 'timeout')) not valid`, sql: `alter table planning_steering_audit drop constraint if exists planning_steering_audit_reason_check, add constraint planning_steering_audit_reason_check check (reason is null or (transition = 'acknowledged' and outcome = 'declined' and reason in ('timeout', 'withdrawn')))` },
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */

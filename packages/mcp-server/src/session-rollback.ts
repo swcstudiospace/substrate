@@ -361,9 +361,9 @@ async function readNotes(deps: SessionRollbackDeps, sessionId: string): Promise<
 	}
 }
 
-/** The stored payload without the ledger's reserved `_ik`. */
+/** The stored payload without the keys the server adds: the ledger's `_ik` and the stamped writer. */
 function storedPayload(event: SubstrateEvent): Rec {
-	const { _ik: _dropped, ...rest } = event.payload;
+	const { _ik: _key, substrate_writer: _writer, ...rest } = event.payload;
 	return rest;
 }
 

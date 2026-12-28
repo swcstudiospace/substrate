@@ -32,6 +32,7 @@ import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, typ
 import { MAX_EDGES_PER_BANK, type BankEdgeKind, type BankKind, type BankNeighbourRow, type MemoryBank, type MemoryBankEdge, type MemoryBankLinkWrite } from "./memory-banks.ts";
 import { grantedToCaller, memoryExpiry, memoryGraphId, type GraphLifetime } from "./memory-policy.ts";
 import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
+import { PostgresFeatureStore } from "./dataplane/engine/pg-store.ts";
 import { PostgresToolReceiptStore } from "./dataplane/receipts-store.ts";
 import {
 	DERIVED_KEY_WINDOW_MS,
@@ -394,7 +395,7 @@ export const PLANNING_HASH_TABLE_REPAIR = `
 	create unique index if not exists planning_page_hashes_destination_path_idx on planning_page_hashes (destination, path);
 `;
 
-const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false, "doc-index": false, "tool-receipts": false };
+const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false, "doc-index": false, "tool-receipts": false, dataplane: false };
 
 
 /** `memory_banks.readers` travels as a JSON array both ways (`array_to_json` out, `jsonb_array_elements_text` in). */
@@ -713,6 +714,16 @@ export class IndexStore implements MemoryStore {
 		return new PostgresToolReceiptStore(this.sql);
 	}
 
+	/** The data plane feature engine's store over this store's pool; the tables are created by step 75 when its opt-in is on. */
+	featureStore(): PostgresFeatureStore {
+		return new PostgresFeatureStore(this.sql);
+	}
+
+	/** This store's pool, for data plane feature guards that read other subsystems' tables. */
+	featureSql(): SQL {
+		return this.sql;
+	}
+
 	/** Whether the `memory_receipts` table exists (step 66). A catalog read: it creates nothing and changes nothing. */
 	async memoryReceiptsTablePresent(): Promise<boolean> {
 		const rows = (await this.sql`select to_regclass('memory_receipts') is not null as present`) as Array<{ present: boolean }>;
@@ -899,7 +910,7 @@ export class IndexStore implements MemoryStore {
 				notion_task_page = coalesce(excluded.notion_task_page, graph_index.notion_task_page),
 				repo             = coalesce(excluded.repo,             graph_index.repo),
 				branch           = coalesce(excluded.branch,           graph_index.branch),
-				surface          = coalesce(excluded.surface,          graph_index.surface),
+				surface          = coalesce(graph_index.surface,          excluded.surface),
 				status           = coalesce(excluded.status,           graph_index.status),
 				pr_url           = coalesce(excluded.pr_url,           graph_index.pr_url),
 				updated          = now()`;
@@ -1423,6 +1434,31 @@ export class IndexStore implements MemoryStore {
 			node: fresh,
 			decision: { ok: false, reason: "stale-lease", holder: leaseView(leaseSnapshot(fresh)).holder, observed_epoch: fresh.lease_epoch },
 		};
+	}
+
+	/**
+	 * Take a lease away (CF-STEERING-17): the hold is cleared and `lease_epoch` moves on, so the old holder's fenced
+	 * writes are refused at once, not only after the next claim. Null when nobody holds the node.
+	 */
+	async revokeNode(graphId: string, nodeId: string): Promise<{ node: GraphNode } | null> {
+		return this.plane("lease.release", async () => {
+			const rows = await this.leaseWrite(
+				async (sql) => (await sql`
+				update graph_nodes set
+					claimed_by = null, claimed_at = null, claim_session = null,
+					lease_id = null, lease_expires_at = null, lease_heartbeat_at = null,
+					lease_epoch = lease_epoch + 1
+				where graph_id = ${graphId} and node_id = ${nodeId} and claimed_by is not null
+				returning *`) as GraphNode[],
+				(row) => ({
+					dedupeKey: `lease:${graphId}:${nodeId}:${row.lease_epoch}:revoke`,
+					subject: "fabric.lease.release",
+					payload: { graph_id: graphId, node_id: nodeId, epoch: row.lease_epoch, holder: null },
+				}),
+			);
+			const updated = rows[0];
+			return updated ? { node: toNode(updated) } : null;
+		});
 	}
 
 	/**

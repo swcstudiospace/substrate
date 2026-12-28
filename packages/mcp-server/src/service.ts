@@ -298,6 +298,16 @@ import { GREPTIME_RECALL_MAX_GRAPHS, GREPTIME_RECALL_MAX_HITS, GREPTIME_RECALL_R
 import { chooseSourceWeights, loadBanditArms, type BanditArm } from "./recall-bandit.ts";
 import { recordIssuedRecall } from "./recall-feedback.ts";
 // phase-113b:end
+import { createServiceEngine, type FeatureEngine } from "./dataplane/engine/engine.ts";
+import { stampWriter, type Writer } from "./dataplane/engine/writer.ts";
+import { enqueueDerivedWrite, derivedQueueModule } from "./dataplane/features/substrate/derived-queue.ts";
+import { mayWake, noteHuddleSay, noteRoomPost, orderedHuddleSay, orderedRoomPost, roomsRunner, sealedRefusal, threadBriefs, watcherPorts, withholdForgotten, withThreadLayer } from "./dataplane/hooks/rooms.ts";
+import { claimLongPoll, contentionFor, deliverableDirectives, pushConfirmed, steeringPersist } from "./dataplane/hooks/steering.ts";
+import { AuthorityWriters, briefCompleteness, type Completeness, enforcedMode, ShadowComparisons } from "./dataplane/hooks/substrate.ts";
+import { claimRefusal, closureRefusal, type PlanPlace } from "./dataplane/hooks/ultrathink.ts";
+import { applyRecallFeatures, edgesShadowed, recallKeep } from "./memory-recall-dataplane.ts";
+import { FEATURE_MODULES } from "./dataplane/engine/registry.ts";
+import { UnavailableFeatureStore } from "./dataplane/engine/store.ts";
 import { BankSink, type BankSinkCounts } from "./dataplane/bank-sink.ts";
 import { buildToolCallReceipt } from "./dataplane/receipts.ts";
 import { ReceiptWriter, type ReceiptCounts } from "./dataplane/receipts-store.ts";
@@ -392,6 +402,9 @@ import { createSupersetPort, SupersetPlane, type SupersetPort } from "./planes/s
 import { loadPolarisSettings, PolarisTokenSource } from "./iceberg-lakehouse-polaris.ts";
 import { createRestCatalog, IcebergError, loadIcebergSettings } from "./planes/iceberg.ts";
 import { type SpacetimeFetch, SpacetimePlane } from "./planes/spacetime.ts";
+import { SpacetimeControlPlane } from "./planes/spacetime-control.ts";
+import { EVENTS_ADMISSION } from "./dataplane/features/events/index.ts";
+import { BANK_ADMISSION } from "./dataplane/features/memory/late/index.ts";
 import { SupersetAlertBridge } from "./superset/alert-bridge.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
@@ -810,6 +823,8 @@ export interface BriefDetail {
 	state: BriefState;
 	/** The sources that failed or missed the budget, in section order; empty when complete. */
 	failed: BriefSource[];
+	/** CF-SUBSTRATE-12: which planes the brief lacks; absent with the data plane off. */
+	completeness?: Completeness;
 	/** Weak validator of `text`: `W/"<first 32 hex of sha256>"`. */
 	etag: string;
 	/** When the served snapshot was composed; null unless `state` is `snapshot`. */
@@ -952,6 +967,8 @@ export interface EmitOptions {
 	/** G13: the emit comes from outside (the `events_emit` tool, `POST /events`), so the secret gate applies. Internal notes never set it. */
 	gate?: boolean;
 	// phase-G13:end
+	/** The authenticated surface of a client door, or `server` for words the server composed; stamped into the payload. Absent: unstamped, so untrusted. */
+	writer?: Writer;
 }
 
 /** Who is forgetting: the authenticated surface (the ledger note's own `surface`) and, when it has one, its session. */
@@ -1736,6 +1753,12 @@ export class Substrate {
 	private readonly bankSink: BankSink | null;
 	/** `SUBSTRATE_TOOL_RECEIPTS`: writes tool receipt rows; null while off or without an index. */
 	private readonly toolReceipts: ReceiptWriter | null;
+	/** `SUBSTRATE_DATAPLANE` (ADR 0033): the data plane feature engine; null while off. Without an index every record call answers unavailable. */
+	readonly dataplane: FeatureEngine | null;
+	private readonly shadowComparisons = new ShadowComparisons((event) => this.emit(event, { writer: "server" }));
+	private readonly authorityWriters = new AuthorityWriters((event) => this.emit(event, { writer: "server" }));
+	/** Names this process in the room watcher's leases. */
+	private readonly watchInstance = randomUUID();
 	/** The formation drain tick, armed by the first mirrored write (the retain drain's pattern). */
 	private andaDrainTimer: ReturnType<typeof setInterval> | null = null;
 	// phase-114a:begin
@@ -1803,14 +1826,16 @@ export class Substrate {
 	/** XFD-10: the operator's subject-registry snapshot, whenever SUBSTRATE_FABRIC_REGISTRY_FILE is set (only unset falls back to static). */
 	private subjectRegistry: SubjectRegistryCache | null = null;
 	private subjectRegistryTimer: ReturnType<typeof setInterval> | null = null;
-	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS });
+	readonly outboxShedGate = new OutboxShedGate({ registry: () => this.subjectRegistry?.view().entries ?? FABRIC_SUBJECTS, optional: (subject) => EVENTS_ADMISSION.admitSubject(subject) });
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
 	readonly superset: SupersetPlane | null;
 	/** ADR 0030: the SpacetimeDB live board mirror, null while `SUBSTRATE_SPACETIME` is off. Written, never read. */
 	readonly spacetime: SpacetimePlane | null;
-	readonly supersetAlerts = new SupersetAlertBridge(() => this.natsPlane);
+	/** ADR 0030 amendment: the live steering layer of the control-plane module, null while `SUBSTRATE_SPACETIME_CONTROL` is off. Nothing read from it authorises anything. */
+	readonly spacetimeControl: SpacetimeControlPlane | null;
+	readonly supersetAlerts = new SupersetAlertBridge(() => this.natsPlane, Date.now, (subject) => EVENTS_ADMISSION.admitSubject(subject));
 	/** XFD-40: mismatch and lag counters per data class, for this process's lifetime. */
 	private readonly consistency = new ConsistencyTally();
 	/** XFD-40: `/slo` must not pay a live Databend/outbox read per request; lag is sampled at most once a minute, single-flight. */
@@ -2150,6 +2175,7 @@ export class Substrate {
 								"steering-sessions": config.steeringSessionsTable,
 								"memory-receipts": config.memoryReceipts,
 								"tool-receipts": config.toolReceipts,
+								dataplane: config.dataplane.enabled,
 								// ADR 0029: the document index's tables (and pgvector) exist only when it is the docs backend.
 								"doc-index": docIndexEnabled(config),
 							},
@@ -2182,6 +2208,14 @@ export class Substrate {
 					}
 				: undefined;
 		this.toolReceipts = config.toolReceipts && this.index !== null ? new ReceiptWriter(this.index.toolReceiptStore()) : null;
+		this.dataplane = config.dataplane.enabled
+			? createServiceEngine(
+					this,
+					this.index === null ? new UnavailableFeatureStore() : this.index.featureStore(),
+					this.index === null ? null : this.index.featureSql(),
+					FEATURE_MODULES.map((module) => (module.id === "CF-SUBSTRATE-08" ? derivedQueueModule({ senders: { hindsight: (entryId) => this.resendRetain(entryId) } }) : module)),
+				)
+			: null;
 		this.worktreeSeam = stores?.worktrees;
 		// archive-gate:begin (phase 112): SUBSTRATE_LEDGER_ARCHIVE_GATE wiring. Gate off builds nothing and the client gets {flag: "off"}.
 		const archiveGate = archiveGateWiring(
@@ -2233,6 +2267,8 @@ export class Substrate {
 						fetchImpl: this.hindsightFetch,
 						vmGuest: config.vmGuest,
 						retainTimeoutMs: config.hindsightBudgets.retainTimeoutMs,
+						// CF-MEMORY-21: a saturated bank takes governed memory only. Without the memory data plane nothing is saturated.
+						admit: async (bank, kind) => (this.dataplane?.runs("memory") ? (await BANK_ADMISSION.admit(this.dataplane.features(), bank, kind)).deliver : true),
 						// The tree banks are readable by every surface, so only a source every surface may read goes in.
 						restricted: (scope, repo) => {
 							const registry = this.memoryScopeState().registry;
@@ -2265,6 +2301,7 @@ export class Substrate {
 			cache: this.cache,
 			enabled: config.predictivePrefetch,
 			publish: config.fabricDataplane.nats === "off" ? null : (subject, payload, dedupeKey) => this.publishPrefetch(subject, payload, dedupeKey),
+			admit: (subject) => EVENTS_ADMISSION.admitSubject(subject),
 			now: Date.now,
 		});
 		// phase-116a:end
@@ -2395,6 +2432,7 @@ export class Substrate {
 		this.icebergConfigured = parsePlaneMode("SUBSTRATE_ICEBERG", icebergEnv.SUBSTRATE_ICEBERG) !== "off";
 		this.icebergProbe = this.icebergConfigured ? icebergCatalogProbe(icebergEnv, stores?.icebergFetch) : null;
 		this.spacetime = config.spacetime === null ? null : new SpacetimePlane({ settings: config.spacetime, fetch: stores?.spacetimeFetch, observe: (sample) => this.observer.fabricPlaneCall?.(sample), audit: this.auditCloudCall });
+		this.spacetimeControl = config.spacetimeControl === null ? null : new SpacetimeControlPlane({ settings: config.spacetimeControl, fetch: stores?.spacetimeFetch, observe: (sample) => this.observer.fabricPlaneCall?.(sample), audit: this.auditCloudCall });
 		// phase-120a:begin
 		// v1.18 phase 120 (NF10-NF15): built only when a recall intelligence switch is on; otherwise null and the memory search is unchanged.
 		this.recallEnhancer = !anyRecallEnhance(config.recallEnhance)
@@ -2576,9 +2614,10 @@ export class Substrate {
 		const steeringHistory = this.steeringDurable ?? steeringSeam?.history ?? null;
 		const steeringClock = { nowMs: steeringSeam?.nowMs ?? (() => Date.now()) };
 		const ackTtlMs = this.steeringDurable !== null && config.steeringExpiry.ok ? config.steeringExpiry.settings.ackTtlMs : undefined;
+		const persist = steeringPersist(this.dataplane);
 		const steeringInbox =
 			steeringSettings?.enabled === true && steeringHistory !== null && steeringErrors.length === 0
-				? new SteeringInbox({ history: steeringHistory, clock: steeringClock, policy: ackTtlMs === undefined ? steeringSettings : { ...steeringSettings, ackTtlMs } })
+				? new SteeringInbox({ history: steeringHistory, clock: steeringClock, policy: ackTtlMs === undefined ? steeringSettings : { ...steeringSettings, ackTtlMs }, ...(persist === undefined ? {} : { persist }) })
 				: null;
 		this.liveSessions = steeringSeam?.liveSessions !== undefined ? steeringSeam.liveSessions : this.index?.liveSessions({ leaseSeconds: config.liveSessionLeaseS }) ?? null;
 		this.liveBoundary = new LiveSessionBoundary({
@@ -2876,7 +2915,8 @@ export class Substrate {
 			const durable = query.status === "queued" ? { records: [], history: "memory-only" as const, truncated: false } : await this.durableAcknowledgedFor(prepared);
 			await this.liveBoundary.recheck(prepared);
 			// phase-114b:begin
-			const directives = await this.steeringDirectivesWithAttention(prepared, query, listRestDirectives(inbox, query, durable.records));
+			const listed = deliverableDirectives(listRestDirectives(inbox, query, durable.records), await contentionFor(this.dataplane, query.sessionId), (directive) => directive.status === "queued");
+			const directives = await this.steeringDirectivesWithAttention(prepared, query, listed);
 			// phase-114b:end
 			// phase-F3:begin
 			const pushed = await this.steeringDirectivesWithMemoryPush(prepared, query, directives);
@@ -2899,8 +2939,20 @@ export class Substrate {
 				const checked = this.liveBoundary.checked(prepared);
 				const remaining = Math.max(0, deadline - performance.now());
 				const leaseRemaining = checked === null ? 0 : Math.max(1, Date.parse(checked.snapshot.expiresAt) - Date.now());
-				const result = await this.steeringWaiters.wait({ sessionId: query.sessionId, timeoutMs: Math.min(1000, remaining, leaseRemaining), signal, check: () => nextQueuedDirective(inbox, query.sessionId, query.after) });
+				const [contention, pushed] = await Promise.all([contentionFor(this.dataplane, query.sessionId), pushConfirmed(this.dataplane, inbox, query.sessionId)]);
+				const held = pushed.size === 0 ? contention.held : new Set([...contention.held, ...pushed]);
+				const result = await this.steeringWaiters.wait({ sessionId: query.sessionId, timeoutMs: Math.min(1000, remaining, leaseRemaining), signal, check: () => nextQueuedDirective(inbox, query.sessionId, query.after, held) });
+				// A contention opened while this wait was parked holds what it just woke for.
+				if (result.status === "directive" && (await contentionFor(this.dataplane, query.sessionId)).held.has(result.record.directive.id)) {
+					if (performance.now() < deadline) continue;
+					return { status: "timeout" };
+				}
 				await this.liveBoundary.recheck(prepared);
+				// Push delivery confirmed it while this wait was parked: the hook already has it.
+				if (result.status === "directive" && !(await claimLongPoll(this.dataplane, inbox, result.record.directive.id))) {
+					if (performance.now() < deadline) continue;
+					return { status: "timeout" };
+				}
 				if (result.status !== "timeout" || performance.now() >= deadline) return result;
 			}
 		});
@@ -3082,7 +3134,7 @@ export class Substrate {
 				return await deadline.race(this.executeLiveCall({ caller, tool: "memory_brief", args: live?.invocationArgs ?? request, operation: "private-read", sessionId: request.steering_session_id, sessionBinding: live?.sessionBinding, transport: live?.transport }, async prepared => {
 					const detail = await this.briefUncounted(request, requestedProfile, bearerSurface, true, false, prepared);
 					await this.liveBoundary.recheck(prepared);
-					return detail;
+					return this.declareBrief(detail);
 				}, live?.preparedLiveDispatch));
 			} catch (cause) {
 				if (cause instanceof DeadlineError) throw new LiveSessionBoundaryError({ status: "refused", error: { code: "session-unavailable" } });
@@ -3092,7 +3144,12 @@ export class Substrate {
 			}
 		}
 		if (this.config.cachePreload.enabled && request.repo !== undefined && normalizeIdentifier(request.repo) !== null) this.repoAccess.record(Date.now(), { ...request, repo: request.repo });
-		return this.briefUncounted(request, requestedProfile, bearerSurface, true, false);
+		return this.declareBrief(await this.briefUncounted(request, requestedProfile, bearerSurface, true, false));
+	}
+
+	private async declareBrief(detail: BriefDetail): Promise<BriefDetail> {
+		if (!this.dataplane?.runs("substrate")) return detail;
+		return { ...detail, completeness: await briefCompleteness(this.dataplane, detail.failed) };
 	}
 
 	/**
@@ -3438,13 +3495,15 @@ export class Substrate {
 			unchecked = false;
 			// phase-113b: a zero Hindsight share under the intent route calls no bank.
 			if ((await this.recallMixFor(query))?.hindsight === 0) return null;
+			const inForce = await recallKeep(this.dataplane);
 			const fanout = await fanOutBriefRecall(
 				{ config: hindsight, banks, fetchImpl: this.hindsightFetch, budgetMs: briefRecallBudgetMs(this.config.briefRecall.budgetMs) },
 				query,
 				{ surface, repo },
 				{
 					// Another repo's copy of the same text must not reach the cross-bank dedupe, where it could hide this repo's own copy.
-					keep: (hit) => hit.metadata.scope === repoScope(repo) || (graphId !== null && hit.metadata.graph_id === graphId),
+					// A retracted or unredacted copy (CF-MEMORY-03, 12) is in no brief. A hit's metadata names its entry; its document id names the rest.
+					keep: (hit, bank) => (hit.metadata.scope === repoScope(repo) || (graphId !== null && hit.metadata.graph_id === graphId)) && (inForce?.(bank, hit) ?? true),
 					onAnswer: (bankAnswer) => {
 						answers.set(bankAnswer.bank, bankAnswer);
 					},
@@ -3777,7 +3836,8 @@ export class Substrate {
 	 * substrate is never allowed to fail an agent's turn; the failure comes back
 	 * as `stored: false` and is left to the caller to act on or ignore.
 	 */
-	async emit(input: EventInput, options: EmitOptions = {}): Promise<EmitResult> {
+	async emit(raw: EventInput, options: EmitOptions = {}): Promise<EmitResult> {
+		const input = stampWriter(raw, options.writer);
 		const continuum = this.continuum;
 		const judged = continuum?.mode === "enforce" ? judgeTransition(input) : null;
 		if (continuum?.mode === "enforce" && judged === null) {
@@ -3941,9 +4001,16 @@ export class Substrate {
 		if (result.stored) this.publishHint(result.event);
 		if (result.stored) this.noteAnchorFormation(result.event);
 		if (result.stored) this.noteDataPlane(result.event);
+		if (result.stored) this.dataplane?.observe(result.event);
+		if (result.stored) this.noteWriter("events");
 		// phase-F21:begin
 		if (result.stored && this.config.loopCheckpoint !== "off" && result.event.graph_id !== undefined && result.event.graph_id !== null && result.event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(result.event.graph_id, result.event.id);
 		// phase-F21:end
+	}
+
+	/** Reports a non-SQL dataset this server writes (CF-SUBSTRATE-01). */
+	private noteWriter(dataset: Parameters<AuthorityWriters["note"]>[0]): void {
+		if (this.dataplane?.runs("substrate")) this.authorityWriters.note(dataset);
 	}
 
 	/** The derived writes of one ledgered event: its receipt row and its ct2 leaf banks. Neither waits. */
@@ -3955,6 +4022,11 @@ export class Substrate {
 		this.bankSink?.event(event);
 	}
 
+	/** CF-OBSERVABILITY-06: where retains the bounded queue dropped are replayed; null while `SUBSTRATE_BANK_TREE` is off. */
+	bankReplayTarget(): BankSink | null {
+		return this.bankSink;
+	}
+
 	/** What the derived data-plane writes have done since boot; null for one that is off. */
 	dataPlaneCounts(): { bankTree: BankSinkCounts | null; toolReceipts: ReceiptCounts | null } {
 		return { bankTree: this.bankSink?.counts() ?? null, toolReceipts: this.toolReceipts?.counts() ?? null };
@@ -3962,7 +4034,19 @@ export class Substrate {
 
 	/** Resolves once the derived writes started so far have settled. */
 	async dataPlaneIdle(): Promise<void> {
-		await Promise.all([this.bankSink?.idle(), this.toolReceipts?.idle()]);
+		await Promise.all([this.bankSink?.idle(), this.toolReceipts?.idle(), this.dataplane?.idle()]);
+	}
+
+	/** Starts the data plane features' sweeps. False while `SUBSTRATE_DATAPLANE` is off. */
+	startDataplane(): boolean {
+		this.dataplane?.start();
+		return this.dataplane !== null;
+	}
+
+	/** Stops the sweeps and observers and waits for the ones in flight. Shutdown calls it. */
+	async stopDataplane(): Promise<void> {
+		await this.shadowComparisons.flush();
+		await this.dataplane?.stop();
 	}
 
 	// phase-G14:begin
@@ -4686,7 +4770,7 @@ export class Substrate {
 		if (!parsed.ok) return { status: 400, body: { ok: false, error: "loop-budget.invalid", problem: parsed.problem } };
 		const gate = await this.scopedGraphRefusal("loop_budget_set", caller.surface, input.graph_id);
 		if (gate !== null) return { status: 403, body: gate.body };
-		const written = await this.emit({ surface: caller.surface, kind: "note", summary: `loop budget ${parsed.clear ? "cleared" : "set"}: ${parsed.scope}`, session_id: budgetSessionOf(input.graph_id), graph_id: input.graph_id, payload: { action: BUDGET_SET_ACTION, scope: parsed.scope, ...(parsed.clear ? { clear: true } : { max_tokens: parsed.limits.maxTokens, max_cost_usd: parsed.limits.maxCostUsd, max_wall_s: parsed.limits.maxWallS }) } });
+		const written = await this.emit({ surface: caller.surface, kind: "note", summary: `loop budget ${parsed.clear ? "cleared" : "set"}: ${parsed.scope}`, session_id: budgetSessionOf(input.graph_id), graph_id: input.graph_id, payload: { action: BUDGET_SET_ACTION, scope: parsed.scope, ...(parsed.clear ? { clear: true } : { max_tokens: parsed.limits.maxTokens, max_cost_usd: parsed.limits.maxCostUsd, max_wall_s: parsed.limits.maxWallS }) } }, { writer: caller.surface });
 		if (!written.stored) return { status: 503, body: { ok: false, error: "loop-budget.unavailable", problem: "the budget could not be stored" } };
 		return { status: 200, body: { ok: true, graph_id: input.graph_id, scope: parsed.scope, cleared: parsed.clear, limits: parsed.clear ? null : parsed.limits } };
 	}
@@ -5518,13 +5602,14 @@ export class Substrate {
 	 * the claimant is not granted are counted, never named.
 	 */
 	private async loopDependencyClaimCheck(subject: GraphNode, surface: Surface, sessionId: string, caller: Surface | null): Promise<{ refusal?: { reason: string; detail: Record<string, unknown> }; advisory?: { would_refuse: true; reasons: string[]; detail: Record<string, unknown> } }> {
-		const mode = this.config.loopDependencies;
+		const mode = await enforcedMode(this.dataplane, "SUBSTRATE_LOOP_DEPENDENCIES", this.config.loopDependencies);
 		if (mode === "off") return {};
 		if (subject.claimed_by === surface && subject.claim_session === sessionId && subject.lease_expires_at != null && Date.parse(String(subject.lease_expires_at)) > Date.now()) return {};
 		try {
 			const standing = await this.standingDependencies();
 			if (standing === null) throw new Error("the dependency chain could not be read");
 			const result = evaluateDependencies(standing, subject.graph_id, subject.node_id, await this.dependencyTargetStates(standing, subject.graph_id, subject.node_id));
+			if (mode === "shadow" || this.config.loopDependencies === "shadow") this.compareShadow("SUBSTRATE_LOOP_DEPENDENCIES", { mismatch: result.held, sample: `${subject.graph_id}/${subject.node_id} would be held` });
 			if (!result.held) return {};
 			const open: Array<Record<string, unknown>> = [];
 			let hidden = 0;
@@ -5536,6 +5621,7 @@ export class Substrate {
 			return mode === "enforce" ? { refusal: { reason: "loop-dependency-held", detail } } : { advisory: { would_refuse: true, reasons: ["loop-dependency-held"], detail } };
 		} catch (cause) {
 			process.stderr.write(`[substrate] loop dependencies for ${subject.graph_id}/${subject.node_id} unreadable: ${redact(String(cause))}\n`);
+			if (mode === "shadow" || this.config.loopDependencies === "shadow") this.compareShadow("SUBSTRATE_LOOP_DEPENDENCIES", { error: true, sample: `${subject.graph_id}/${subject.node_id} unreadable` });
 			return mode === "enforce" ? { refusal: { reason: "loop-dependency-unavailable", detail: {} } } : {};
 		}
 	}
@@ -5861,12 +5947,13 @@ export class Substrate {
 	 * numbered under G5) before anything is sent, so one invalid event refuses the batch with its index. A write whose outcome is unknown is not parked: the client
 	 * retries with the same key, and the replay settles it.
 	 */
-	async emitBatch(inputs: readonly EventInput[], batchKey: string): Promise<EmitBatchResult> {
+	async emitBatch(raw: readonly EventInput[], batchKey: string, options: Pick<EmitOptions, "writer"> = {}): Promise<EmitBatchResult> {
 		if (!this.config.eventBatch) return { ok: false, error: "event-batch.disabled", problem: "batch emit is off: set SUBSTRATE_EVENT_BATCH=on" };
 		const greptime = this.greptime;
 		if (!greptime) return { ok: false, error: "event-batch.unavailable", problem: "GREPTIME_URL is not set" };
 		if (!IDEMPOTENCY_KEY_PATTERN.test(batchKey)) return { ok: false, error: "event-batch.invalid", problem: "batch_key must be 8 to 128 characters of letters, digits, . _ : -" };
-		if (inputs.length < 1 || inputs.length > EVENT_BATCH_MAX) return { ok: false, error: "event-batch.invalid", problem: `a batch holds 1 to ${EVENT_BATCH_MAX} events` };
+		if (raw.length < 1 || raw.length > EVENT_BATCH_MAX) return { ok: false, error: "event-batch.invalid", problem: `a batch holds 1 to ${EVENT_BATCH_MAX} events` };
+		const inputs = raw.map((input) => stampWriter(input, options.writer));
 		// phase-G13:begin
 		if (this.config.eventGate !== "off") {
 			for (const [index, input] of inputs.entries()) {
@@ -6591,6 +6678,7 @@ export class Substrate {
 		// mirror never blocks or fails the write: the outbox is in-memory and the drain is the timer's.
 		if (this.andaWiring !== null && !isGuestSurface(result.writer) && result.outcome === "accepted" && result.verified_persisted && result.entry && !result.deduplicated) {
 			this.andaWiring.noteWrite({ id: result.entry.id, surface: result.writer, text: result.entry.text, accepted: true });
+			this.noteWriter("anda_nexus");
 			this.ensureAndaDrainTimer();
 		}
 		if (result.outcome === "accepted" && result.verified_persisted && result.entry) {
@@ -6603,6 +6691,7 @@ export class Substrate {
 						if (outcome.forwarded) {
 							this.retainOutbox.forget(outcome.bank, outcome.document_id);
 							this.afterLiveRetain(result.writer);
+							this.noteWriter("hindsight_banks");
 							await this.cache.bump(this.narrowBumps ? RECALL_GENERATION_KEY : MEMORY_GENERATION_KEY);
 						}
 						return outcome;
@@ -7920,15 +8009,18 @@ export class Substrate {
 		const banks = hindsightBanksFromEnv();
 		const index = this.index;
 		// phase-116c:begin
+		// CF-MEMORY-27: linked banks are only counted until a clean audit of this topology exists.
+		const shadowed = this.config.bankTopology === "enforce" ? await edgesShadowed(this.dataplane) : null;
 		const load = async () => {
 			const decay = await recallDecayPenalty(index, this.config.recallDecay);
+			const topology = this.recallTopology(index);
 			return recallMemories(
 				{
 					config, banks, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, granted: this.memoryGrant(callerSurface),
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
-					...this.recallTopology(index),
+					...(shadowed === null || topology.topology === undefined ? topology : { topology: { ...topology.topology, neighbours: async (from: readonly string[], reader: string) => ((await this.recallTopology(index).topology?.neighbours(from, reader)) ?? []).filter((edge) => !shadowed(edge)) } }),
 					// phase-F9:begin
 					...(this.config.recallTrustWeight ? { trust: () => this.surfaceVerdictRecords() } : {}),
 					// phase-F9:end
@@ -7961,7 +8053,7 @@ export class Substrate {
 		const reply = privateLive ? await load() : await this.cache.getOrLoad({
 			klass: "memory-search",
 			surface,
-			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.bankTopology === "enforce" ? { topology: "enforce" as const } : {}), ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
+			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.bankTopology === "enforce" ? { topology: shadowed === null ? ("enforce" as const) : ("partial" as const) } : {}), ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
 			// An accepted memory write bumps the memory generation, so a fresh
 			// retain is never hidden behind a stale recall (D26-06a). The retain
 			// itself lands later: under `narrow` it bumps the recall generation,
@@ -7980,7 +8072,17 @@ export class Substrate {
 		// A cached answer was filtered under the grants in force when it was loaded, so the grants in force now decide what it may carry.
 		const caller = { surface, repo: callerRepo, granted: this.memoryGrant(callerSurface) };
 		const results = reply.results.filter((hit) => visibleToCaller(hit.scope, hit.repo, caller) && this.memoryScopeAllows(callerSurface, hit.scope, "read"));
-		return results.length === reply.results.length ? reply : { ...reply, results };
+		const visible = results.length === reply.results.length ? reply : { ...reply, results };
+		if (this.dataplane === null) return visible;
+		return applyRecallFeatures(
+			{
+				engine: this.dataplane,
+				query,
+				visible: (entry) => visibleToCaller(entry.scope, entry.repo, caller) && this.memoryScopeAllows(callerSurface, entry.scope, "read"),
+				readEntry: index === null ? null : (id) => index.readEntry(id),
+			},
+			visible,
+		);
 	}
 
 	/**
@@ -8166,14 +8268,14 @@ export class Substrate {
 	 * `budgetMs` bounds every source read together; omitted, the digest's own default applies. `request.repoId` is the
 	 * repository as stored (the caller's spelling); the session scope key is its lower-case form.
 	 */
-	async sessionContext(request: SessionContextRequest, budgetMs?: number): Promise<SessionContext> {
+	async sessionContext(request: SessionContextRequest, budgetMs?: number, callerSurface: Surface | null = null): Promise<SessionContext> {
 		const stored = normalizeIdentifier(request.repoId) ?? request.repoId;
 		const scope = scopeRepoId(request.repoId);
 		const index = this.index;
 		const greptime = this.greptime;
 		// One ledger window feeds both the events and the planning rows, so a busy repository costs one read.
 		const ledgerWindow = 200;
-		return assembleSessionContext(
+		const digest = await assembleSessionContext(
 			request,
 			{
 				presence: this.planning.presenceConfigured()
@@ -8269,6 +8371,8 @@ export class Substrate {
 			},
 			{ nowMs: Date.now(), ...(budgetMs !== undefined && budgetMs > 0 ? { budgetMs } : {}) },
 		);
+		const threadWork = callerSurface === null ? null : await threadBriefs(this.dataplane, callerSurface);
+		return threadWork === null ? digest : { ...digest, threads: threadWork };
 	}
 
 	/**
@@ -8399,13 +8503,14 @@ export class Substrate {
 			const repo = scopeRepoId(request.repo) === "" ? null : normalizeIdentifier(request.repo);
 			const sessionId = request.session_id;
 			const graphId = request.graph_id;
+			const held = await this.heldDirectives(prepared);
 			return await composeLiveSections(
 				{
 					context: !sessionsOn || repo === null ? null : () => this.sessionContext({ repoId: repo, sessionId: sessionId ?? null, limit: 10 }, budgetMs),
 					steering: !sessionsOn || prepared === undefined ? null : () => {
 						const checked = this.liveBoundary.checked(prepared);
 						if (checked === null) throw new LiveSessionBoundaryError(liveSessionNotFound());
-						const notice = this.steeringNoticeOf(prepared);
+						const notice = this.steeringNoticeOf(prepared, held);
 						const input: BriefSteeringInput = {
 							sessionId: checked.access.sessionId, state: checked.snapshot.session.state, steering: checked.snapshot.session.steering ?? null,
 							pending: (notice?.entries ?? []).map((entry) => ({ id: entry.id, action: entry.action, priority: entry.priority, body: entry.body, ageS: Math.floor(entry.age_ms / 1000) })),
@@ -8455,16 +8560,26 @@ export class Substrate {
 		};
 	}
 
+	/** What the notice leaves out: directives CF-STEERING-13 holds, and those push delivery already injected. */
+	private async heldDirectives(prepared: PreparedLiveCall | undefined): Promise<ReadonlySet<string>> {
+		const checked = prepared === undefined ? null : this.liveBoundary.checked(prepared);
+		if (checked === null) return new Set();
+		const { sessionId } = checked.access;
+		const inbox = this.steering.inbox;
+		const [contention, pushed] = await Promise.all([contentionFor(this.dataplane, sessionId), inbox === null ? new Set<string>() : pushConfirmed(this.dataplane, inbox, sessionId)]);
+		return pushed.size === 0 ? contention.held : new Set([...contention.held, ...pushed]);
+	}
+
 	/**
 	 * Phase 58: the `steering` notice for one session's `docs_search`, or null: steering off, no session named, nothing queued, or
 	 * the inbox could not be read. Never throws. The inbox is in memory, so this is a map walk and never delays a search.
 	 */
-	private steeringNoticeOf(prepared: PreparedLiveCall | undefined): SteeringNotice | null {
+	private steeringNoticeOf(prepared: PreparedLiveCall | undefined, held: ReadonlySet<string>): SteeringNotice | null {
 		const checked = prepared === undefined ? null : this.liveBoundary.checked(prepared);
 		const inbox = this.steering.inbox;
 		if (inbox === null || checked === null) return null;
 		try {
-			return steeringNoticeFor(inbox, checked.access.sessionId, this.steering.clock.nowMs());
+			return steeringNoticeFor(inbox, checked.access.sessionId, this.steering.clock.nowMs(), held);
 		} catch (cause) {
 			// Fail-open: a notice is a courtesy on a search that already succeeded. A fault here is reported and the reply goes out without it.
 			process.stderr.write(`[substrate] steering notice skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
@@ -8589,7 +8704,7 @@ export class Substrate {
 		if (seq !== this.anchorGapSeq) return alert === null ? "none" : "not-published";
 		if (alert === null) { if (this.announcedAnchorGap !== null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; } return "none"; }
 		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
-		if (this.natsPlane === null) return "not-published";
+		if (this.natsPlane === null || !EVENTS_ADMISSION.admitSubject(alert.subject)) return "not-published";
 		const generation = this.anchorGapGeneration;
 		const promise = (async (): Promise<"announced" | "not-published" | "already"> => {
 			// Yield one tick before touching the broker so a concurrent newer caller (invoked synchronously right after this one) can supersede this gap and this stale publish never reaches the broker; a newer same-key caller does not supersede, it waits for this publish below.
@@ -8830,6 +8945,7 @@ export class Substrate {
 		await this.natsPlane?.close();
 		this.natsPlane = null;
 		await this.spacetime?.close();
+		await this.spacetimeControl?.close();
 	}
 
 	// phase-114b:begin
@@ -8998,7 +9114,7 @@ export class Substrate {
 			const breaker = configured[plane] ? this.planes.gate(plane).breaker : null;
 			if (breaker !== null) breakers[plane] = breaker.state();
 		}
-		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null, spacetime: this.spacetime?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
+		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null, spacetime: this.spacetime?.snapshot() ?? null, "spacetime-control": this.spacetimeControl?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
 		const store = this.fabricOutbox;
 		const [outbox, dead, lag] = await Promise.all([
 			store === null ? null : within(() => this.fabricOutboxLag(), FABRIC_SOURCE_DEADLINE_MS),
@@ -9196,6 +9312,8 @@ export class Substrate {
 				: {
 						enqueue: (candidate) => {
 							this.retainOutbox.enqueue(candidate);
+							// CF-SUBSTRATE-08: the same forward, by reference, in the durable queue: it outlives this process.
+							if (this.dataplane?.runs("substrate")) void enqueueDerivedWrite(this.dataplane.features(), { target: "hindsight", sourceRef: candidate.entry_id, contentHash: createHash("sha256").update(`${candidate.bank}/${candidate.document_id}/${candidate.entry_id}`).digest("hex") });
 							this.noteHindsightOutbox();
 							this.ensureRetainDrainTimer();
 							// Parked while the breaker is not closed: the first live
@@ -9382,6 +9500,7 @@ export class Substrate {
 					this.noteDocsCanary(event);
 					this.publishHint(event);
 					this.noteContinuum(event);
+					this.observeDelivered(event);
 				}
 				return delivery;
 			});
@@ -9393,8 +9512,14 @@ export class Substrate {
 			this.noteDocsCanary(event);
 			this.publishHint(event);
 			this.noteContinuum(event);
+			this.observeDelivered(event);
 		}
 		return delivery;
+	}
+
+	/** A parked event that landed reaches the data plane's observers as a direct append does (`afterAppend`). */
+	private observeDelivered(event: SubstrateEvent): void {
+		if (!isGuestSurface(event.surface)) this.dataplane?.observe(event);
 	}
 
 	/** A stored transition is recorded by the continuum, however it landed. */
@@ -9671,6 +9796,22 @@ export class Substrate {
 		});
 	}
 
+	/** The durable queue's sender for Hindsight: forwards an entry still in force; throwing leaves it queued. */
+	private async resendRetain(entryId: string): Promise<void> {
+		const index = this.index;
+		const hindsight = hindsightFromEnv();
+		if (index === null || hindsight === null) throw new Error("hindsight is not configured");
+		const entry = await index.readEntry(entryId);
+		if (entry === null || entry.superseded_by !== undefined) return;
+		const writer = entry.writer;
+		const bank = bankForSurface(hindsight, writer);
+		const documentId = retainDocumentId(entry, entry.idempotency_key ?? entry.id);
+		await this.chainRetain(`${hindsight.url} ${bank} ${documentId}`, async () => {
+			const outcome = await replayRetain(this.retainDeps(hindsight, "replay"), { entry, writer, bank, documentId });
+			if (!outcome.forwarded && outcome.queued === true) throw new Error(outcome.reason ?? "retain-network");
+		});
+	}
+
 	/**
 	 * Forget memory entries (v1.6 phase 57): mark them out of force in the index (recall, the brief and search stop
 	 * serving them at once), delete their Hindsight documents, and emit ONE `note` with `payload.action: "memory.forget"`
@@ -9737,7 +9878,7 @@ export class Substrate {
 							...(sessionId !== undefined ? { session_id: sessionId } : {}),
 							payload: { ...payload },
 							idempotency_key: meta.idempotency_key,
-						});
+						}, { writer: caller.surface });
 						// `emit` reports a ledger that is down as `stored: false` instead of throwing; `forgetEntries` reads a throw as "not emitted".
 						if (!emitted.stored) throw new Error(emitted.error ?? "the event ledger did not store the note");
 					},
@@ -11017,7 +11158,7 @@ export class Substrate {
 
 	/** One ledger note on a message's own chain (`steering-msg:<directive id>`), so each message's receipts verify as their own chain. Resolves whether it was stored. */
 	private async emitMessageNote(surface: string, meta: Pick<MessageMeta, "directive_id" | "repo">, summary: string, payload: Record<string, unknown>): Promise<boolean> {
-		const written = await this.emit({ surface: surface as Surface, kind: "note", summary, session_id: `steering-msg:${meta.directive_id}`, repo: meta.repo, payload: { directive_id: meta.directive_id, ...payload } }).catch(() => null);
+		const written = await this.emit({ surface: surface as Surface, kind: "note", summary, session_id: `steering-msg:${meta.directive_id}`, repo: meta.repo, payload: { directive_id: meta.directive_id, ...payload } }, { writer: "server" }).catch(() => null);
 		return written?.stored === true;
 	}
 
@@ -11533,7 +11674,7 @@ export class Substrate {
 			const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
 			if ("distrust" in checked) return `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`;
 		}
-		this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces, Date.now, this.config.deltaRooms, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
+		this.rooms = new DeltaRooms(roomsRunner(this.dataplane, this.deltaRun ?? createDeltaRunner(cli)), organization, surfaces, Date.now, this.config.deltaRooms, (graphId, surface) => mayUseGraphRoom(this.config.guests, surface, graphId));
 		return this.rooms;
 	}
 
@@ -11568,6 +11709,25 @@ export class Substrate {
 	 * host only after it is on the record.
 	 */
 	async roomPost(callerSurface: Surface | null, input: { graph_id?: unknown; to?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const post = await this.roomPostTarget(callerSurface, input);
+		if (!("gate" in post)) return noteRoomPost(input.text, post);
+		const { gate, to, text } = post;
+		const sent = await this.sendRoomMessage(gate, to, text); // Delivery first: the board mirrors only what the room accepted.
+		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: redact(text) });
+		return noteRoomPost(input.text, { status: sent.status, body: sent.body });
+	}
+
+	/** The `room_post` tool: the post goes through the CF-THREADS-02 outbox while the threads data plane runs. */
+	async roomPostTool(callerSurface: Surface | null, input: { graph_id?: unknown; to?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.dataplane?.runs("threads")) return this.roomPost(callerSurface, input);
+		const post = await this.roomPostTarget(callerSurface, input);
+		if (!("gate" in post)) return post;
+		const { gate, to, text } = post;
+		return orderedRoomPost(this.dataplane, gate.surface, { graph_id: gate.graphId, to, text }, () => this.roomPost(callerSurface, input));
+	}
+
+	/** Who a post goes to and what it says, or why it is refused. */
+	private async roomPostTarget(callerSurface: Surface | null, input: { graph_id?: unknown; to?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> } | { gate: { rooms: DeltaRooms; surface: Surface; graphId: string }; to: string | null; text: string }> {
 		const gate = this.roomGate(callerSurface, input.graph_id, "write", "room_post");
 		if (!("rooms" in gate)) return gate;
 		const to = input.to === undefined || input.to === null ? null : input.to;
@@ -11577,11 +11737,11 @@ export class Substrate {
 		if (trimmed.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
 		if (to !== null && !this.config.deltaRooms.surfaces.includes(to)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface is not in SUBSTRATE_DELTA_SURFACES" } };
 		if (to !== null && (!mayUseGraphRoom(this.config.guests, to, gate.graphId) || this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
+		const sealed = await sealedRefusal(this.dataplane, gate.graphId);
+		if (sealed !== null) return sealed;
 		const over = this.roomAllowance(gate);
 		if (over !== null) return over;
-		const sent = await this.sendRoomMessage(gate, to, trimmed); // Delivery first: the board mirrors only what the room accepted.
-		if (sent.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId: "", sender: gate.surface, recipient: to ?? "room", body: redact(trimmed) });
-		return { status: sent.status, body: sent.body };
+		return { gate, to, text: trimmed };
 	}
 
 	/** Whether a task's words have restricted readers, resolved as {@link restrictedScope} does for `graph:<id>`. */
@@ -11609,7 +11769,7 @@ export class Substrate {
 		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
 		const stored = this.taskScopeGoverned(gate.graphId) ? { withheld: "registered-scope" } : { text };
 		const repo = this.guestSenderRepo(gate.surface);
-		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }).catch(() => null);
+		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, ...repo, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: ROOM_POST_ACTION, to: to ?? "room", ...stored } }, { writer: gate.surface }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
 		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
 		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
@@ -11618,6 +11778,7 @@ export class Substrate {
 			return reply;
 		}
 		this.watchRoom(gate, to ?? gate.surface);
+		this.noteWriter("delta_rooms");
 		// A guest's plain post notices nobody. Its huddle turns do, on purpose: a huddle on a shared graph is where we meet, and
 		// the notice carries none of its words. The count of our sessions is never told to a guest.
 		const guest = isGuestSurface(gate.surface);
@@ -11644,6 +11805,7 @@ export class Substrate {
 		// A guest has no sessions of ours to notice, so it has no line in the receipt.
 		const surfaces = (to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface]).filter((surface) => !isGuestSurface(surface) && (only === undefined || only.includes(surface)));
 		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return { surfaces: unwoken(surfaces, "messaging_off") };
+		if (!(await mayWake(this.dataplane, graphId))) return { woken: 0, surfaces: unwoken(surfaces, "wake_suppressed") };
 		const cutoff = new AbortController();
 		const deadline = sharedDeadline(ROOM_WAKE_BUDGET_MS, "room wake");
 		try {
@@ -11777,11 +11939,11 @@ export class Substrate {
 	private newRoomWatcher(rooms: DeltaRooms): RoomWatcher {
 		const note = async (session: string, graphId: string, summary: string, payload: Record<string, unknown>): Promise<boolean> => {
 			const repo = scopeRepoId((await this.index?.getGraph(graphId).catch(() => null))?.repo ?? null);
-			const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: session, ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
+			const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: session, ...(repo === "" ? {} : { repo }), summary, payload }, { writer: "server" }).catch(() => null);
 			return written?.stored === true;
 		};
 		const chainOf = (threadId: string) => `${ROOM_WATCH_SESSION}:${threadId}`;
-		return new RoomWatcher({
+		return new RoomWatcher(watcherPorts(this.index === null ? null : this.dataplane, this.watchInstance, {
 			watch: (thread, sink, signal) =>
 				// A typed message has no sending surface; the service names itself as the notice's sender.
 				rooms.watch(thread.graphId, thread.threadId, { live: () => sink.live(), message: ({ id, from, typed }) => sink.message({ id, from: typed ? "substrate" : from }) }, signal),
@@ -11825,7 +11987,7 @@ export class Substrate {
 			log: (line) => {
 				process.stderr.write(`[substrate] room watch: ${redact(line).slice(0, 200)}\n`);
 			},
-		});
+		}));
 	}
 
 	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
@@ -11854,7 +12016,7 @@ export class Substrate {
 		const messages = history.messages.map((message) => ({ ...message, from: redact(message.from), text: redact(message.text), ...(message.author === undefined ? {} : { author: { id: redact(message.author.id), name: redact(message.author.name) } }) }));
 		await this.recordRoomMessages(graphId, history.thread_id, to, messages);
 		const guest = isGuestSurface(reader);
-		return messages.map(({ from, text, id, sent_at, author, instruction }) => ({ from, text, message_id: id, sent_at, ...(author === undefined ? {} : { author, instruction: instruction === true && !guest }) }));
+		return withholdForgotten(this.dataplane, messages.map(({ from, text, id, sent_at, author, instruction }) => ({ from, text, message_id: id, sent_at, ...(author === undefined ? {} : { author, instruction: instruction === true && !guest }) })));
 	}
 
 	/** v1.20 HC-11: notes what a read delivered. Never throws and waits at most {@link ROOM_RECORD_BUDGET_MS}: the messages are returned either way, and what was not noted in time is noted by a later read. */
@@ -11880,7 +12042,7 @@ export class Substrate {
 			},
 			append: async (session, delivery) => {
 				const repo = scopeRepoId((await this.index?.getGraph(delivery.graph_id).catch(() => null))?.repo ?? null);
-				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: delivery.graph_id, session_id: session, ...(repo === "" ? {} : { repo }), ...this.guestSenderRepo(delivery.from), summary: `room ${delivery.graph_id}: ${delivery.from} to ${delivery.to}`, payload: { ...delivery } }).catch(() => null);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: delivery.graph_id, session_id: session, ...(repo === "" ? {} : { repo }), ...this.guestSenderRepo(delivery.from), summary: `room ${delivery.graph_id}: ${delivery.from} to ${delivery.to}`, payload: { ...delivery } }, { writer: "server" }).catch(() => null);
 				return written?.stored === true;
 			},
 		};
@@ -11940,7 +12102,16 @@ export class Substrate {
 		const huddleId = String(input.huddle_id ?? "");
 		const said = await this.huddles.say({ graphId: gate.graphId, surface: gate.surface, huddleId, words: turn.words });
 		if (said.status === 200) this.boardFor(gate.graphId)?.post({ graphId: gate.graphId, huddleId, sender: gate.surface, recipient: "room", body: turn.words });
-		return said;
+		return noteHuddleSay(said);
+	}
+
+	/** The `huddle_say` tool: the turn is taken against the CF-THREADS-07 epoch while the threads data plane runs. */
+	async huddleSayTool(callerSurface: Surface | null, input: { graph_id?: unknown; huddle_id?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const direct = () => this.huddleSay(callerSurface, input);
+		if (!this.dataplane?.runs("threads") || typeof input.huddle_id !== "string" || typeof input.text !== "string") return direct();
+		const gate = this.huddleGate(callerSurface, input.graph_id, "write", "huddle_say");
+		if (!("rooms" in gate)) return gate;
+		return orderedHuddleSay(this.dataplane, gate.surface, { graph_id: gate.graphId, huddle_id: input.huddle_id, text: input.text }, direct);
 	}
 
 	/** `huddle_close`: ends it with a summary to each participant's inbox and to task memory. */
@@ -11995,7 +12166,7 @@ export class Substrate {
 				// A guest's own graph has no repository of ours.
 				const owner = guestGraphOwner(graphId);
 				const repo = owner === null ? await repoOf(graphId) : guestRepo(owner);
-				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: huddleSession(graphId), ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
+				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: huddleSession(graphId), ...(repo === "" ? {} : { repo }), summary, payload }, { writer: "server" }).catch(() => null);
 				return written?.stored === true ? written.event.id : null;
 			},
 			post: async (graphId, from, to, words, wake, huddleId, huddle) => {
@@ -12967,6 +13138,8 @@ export class Substrate {
 		sessionId: string,
 		caller: Surface | null,
 		ttlSeconds?: number,
+		/** The claimant's plan host and fence (CF-ULTRATHINK-12). */
+		place?: PlanPlace,
 	): Promise<ClaimResult> {
 		if (!this.index) throw new Error("graph_claim requires SUBSTRATE_PG_URL");
 		const ttl = normalizeTtlSeconds(ttlSeconds, this.config.leaseTtlSeconds);
@@ -13055,6 +13228,12 @@ export class Substrate {
 			return { claimed: false, node: { ...subject, lease_id: null }, lease: leaseView(leaseSnapshot(subject)), action: "refused", evicted: null, decision: "contended", reason: deps.refusal.reason, prerequisite: null, ttl_seconds: null, loop_dependencies: { reason: deps.refusal.reason, detail: deps.refusal.detail } };
 		}
 		// phase-J9:end
+		const renewing = subject !== null && subject.claimed_by === surface && subject.claim_session === sessionId && subject.lease_expires_at != null && Date.parse(String(subject.lease_expires_at)) > Date.now();
+		const plan = subject === null || renewing ? null : await claimRefusal(this.dataplane, graphId, nodeId, place);
+		if (subject && plan !== null) {
+			this.observer.claimed?.({ surface, graph_id: graphId, node_id: nodeId, decision: "contended", action: "refused", reason: plan, quarantineReason: null });
+			return { claimed: false, node: { ...subject, lease_id: null }, lease: leaseView(leaseSnapshot(subject)), action: "refused", evicted: null, decision: "contended", reason: plan, prerequisite: null, ttl_seconds: null };
+		}
 		const result = await this.index.claimNode(graphId, nodeId, surface, sessionId, caller, ttl);
 		const { decision } = result;
 		const identifier = result.node.linear_identifier;
@@ -13268,6 +13447,24 @@ export class Substrate {
 		return reply;
 	}
 
+	/** CF-STEERING-17: takes a node's lease and advances its epoch, so the old holder's writes are refused at once. False when nobody holds it. */
+	async revokeNode(graphId: string, nodeId: string): Promise<boolean> {
+		if (!this.index) throw new Error("revoking a lease requires SUBSTRATE_PG_URL");
+		const revoked = await this.index.revokeNode(graphId, nodeId);
+		if (revoked === null) return false;
+		await this.emit({
+			surface: "substrate",
+			kind: "warning",
+			summary: `revoked the lease on ${revoked.node.linear_identifier ?? nodeId}`,
+			graph_id: graphId,
+			node_id: nodeId,
+			payload: { action: "revoked", lease_epoch: revoked.node.lease_epoch },
+			...(await this.placeOf(graphId)),
+		}).catch(() => undefined);
+		await this.bumpGraph(graphId);
+		return true;
+	}
+
 	private async fencedRelease(
 		graphId: string,
 		nodeId: string,
@@ -13409,6 +13606,8 @@ export class Substrate {
 		const index = this.index;
 		if (!index) throw new Error("graph_complete requires SUBSTRATE_PG_URL");
 		const targetState = request.state ?? "completed";
+		const openItems = !request.force && targetState === "completed" ? await closureRefusal(this.dataplane, graphId, nodeId) : null;
+		if (openItems !== null) return { completed: false, released: false, action: null, reason: "criteria-open" as const, detail: openItems };
 		// The gate covers the one path that can move a Linear issue toward
 		// Done. It needs the caller's lease up front: without one the fenced
 		// review write has nothing to stand on, so fall through to main's
@@ -13975,7 +14174,7 @@ export class Substrate {
 		const answered = input.context === true ? { ...chunks, context: await this.docsContextOf(originalQuestion, callerSurface, prepared) } : chunks;
 		// The steering notice is per call like the context: it names the calling session's queued directives, so it is attached
 		// after the cache and a reply that carries it is never stored (`searchReplyStorable`).
-		const steering = this.steeringNoticeOf(prepared);
+		const steering = this.steeringNoticeOf(prepared, await this.heldDirectives(prepared));
 		const final = await this.withCorpusRoot(steering === null ? answered : { ...answered, steering });
 		if (prepared === undefined) this.recordRetrieval(surface, originalQuestion, chunks, reflected.shadow);
 		return final;
@@ -14528,6 +14727,11 @@ export class Substrate {
 	}
 
 	/** The memory-scope state the gates decide on: the configured registry and grants, plus the grants issued at runtime. */
+	/** The memory-scope registry with its configured and runtime grants. */
+	memoryScopeView(): MemoryScopeConfig {
+		return this.memoryScopeState();
+	}
+
 	private memoryScopeState(): MemoryScopeConfig {
 		return { registry: this.config.memoryScope.registry, grants: [...this.config.memoryScope.grants, ...this.memoryScopeRuntimeGrants] };
 	}
@@ -15826,7 +16030,7 @@ export class Substrate {
 	 * `crew-loops.ts`). Shadow reports what would refuse and refuses nothing; enforce refuses before the lease is taken. An evidence read that fails refuses under enforce (`crew-seam-unavailable`).
 	 */
 	private async crewClaimCheck(graph: GraphView, subject: GraphNode, surface: Surface, sessionId: string, caller: Surface | null): Promise<{ refusal?: { reason: string; reasons: string[]; detail?: Record<string, unknown> }; advisory?: { would_refuse: true; reasons: string[]; detail?: Record<string, unknown> } }> {
-		const mode = this.config.crewLoops;
+		const mode = await enforcedMode(this.dataplane, "SUBSTRATE_CREW_LOOPS", this.config.crewLoops);
 		if (mode === "off") return {};
 		const phase = crewPhaseOf(subject.node_id);
 		if (phase === null) return {};
@@ -15859,6 +16063,7 @@ export class Substrate {
 			}
 		}
 		if (seamFindings.length > 0) detail.seams = seamFindings;
+		if (mode === "shadow" || this.config.crewLoops === "shadow") this.compareShadow("SUBSTRATE_CREW_LOOPS", { mismatch: reasons.length > 0, error: seamFindings.some((seam) => seam.status === "unavailable"), sample: `${graph.graph_id}/${subject.node_id}: ${reasons.join(",")}` });
 		if (reasons.length === 0) return {};
 		for (const reason of reasons) this.crewRefusals.set(`${mode}:${reason}`, (this.crewRefusals.get(`${mode}:${reason}`) ?? 0) + 1);
 		return mode === "enforce" ? { refusal: { reason: reasons[0] as string, reasons, detail } } : { advisory: { would_refuse: true, reasons, detail } };
@@ -15921,6 +16126,11 @@ export class Substrate {
 	}
 	// phase-F34:end
 
+	/** One decision of a flag set to shadow, counted for CF-SUBSTRATE-02 while the data plane runs: also after its promotion, which is how a promotion is reverted. */
+	private compareShadow(flag: string, outcome: { mismatch?: boolean; error?: boolean; sample?: string }): void {
+		if (this.dataplane?.runs("substrate")) this.shadowComparisons.note(flag, outcome);
+	}
+
 	// phase-F23:begin
 	/** The node's lease as the fence reads it, or null when the node or the index is not there. */
 	private async fenceSnapshot(graphId: string, nodeId: string): Promise<LeaseSnapshot | null> {
@@ -15949,18 +16159,21 @@ export class Substrate {
 	 */
 	async emitFenceCheck(surface: Surface, input: { graph_id?: string | undefined; node_id?: string | undefined; session_id?: string | undefined; fence?: { epoch?: unknown; lease_id?: unknown } | undefined }): Promise<{ refusal?: Record<string, unknown>; stamp?: { epoch: number; verdict: string }; wouldRefuse?: boolean }> {
 		if (input.fence === undefined) return {};
-		if (this.config.leaseFence === "off") return { refusal: { error: "lease-fence.disabled", message: "this emit carries a fence but lease fencing is off (SUBSTRATE_LEASE_FENCE); nothing was stored" } };
+		const mode = await enforcedMode(this.dataplane, "SUBSTRATE_LEASE_FENCE", this.config.leaseFence);
+		if (mode === "off") return { refusal: { error: "lease-fence.disabled", message: "this emit carries a fence but lease fencing is off (SUBSTRATE_LEASE_FENCE); nothing was stored" } };
 		const presented = parsePresented(input.fence);
 		if (presented === null || input.graph_id === undefined || input.node_id === undefined || input.session_id === undefined) return { refusal: { error: "fence.invalid", message: "a fence needs graph_id, node_id and session_id on the emit and a non-negative integer epoch; nothing was stored" } };
 		const snapshot = await this.fenceSnapshot(input.graph_id, input.node_id);
 		if (snapshot === null) {
-			if (this.config.leaseFence === "enforce") return { refusal: { error: "fence.unavailable", message: "the node's lease could not be read, so the fence cannot be checked; nothing was stored" } };
+			if (mode === "shadow" || this.config.leaseFence === "shadow") this.compareShadow("SUBSTRATE_LEASE_FENCE", { error: true, sample: `${input.graph_id}/${input.node_id} unreadable` });
+			if (mode === "enforce") return { refusal: { error: "fence.unavailable", message: "the node's lease could not be read, so the fence cannot be checked; nothing was stored" } };
 			return { stamp: { epoch: presented.epoch, verdict: "unavailable" } };
 		}
 		const verdict = decideFence(snapshot, presented, { surface, session_id: normalizeIdentifier(input.session_id) }, Date.now());
 		const stamp = fenceStamp(presented, verdict);
+		if (mode === "shadow" || this.config.leaseFence === "shadow") this.compareShadow("SUBSTRATE_LEASE_FENCE", { mismatch: !verdict.ok, sample: `${input.graph_id}/${input.node_id} stale` });
 		if (verdict.ok) return { stamp };
-		if (this.config.leaseFence === "enforce") return { refusal: { error: "fence.stale", reason: verdict.reason, epoch: verdict.epoch, presented_epoch: presented.epoch, holder: verdict.holder, message: "the writer's lease on this node is no longer current; nothing was stored" } };
+		if (mode === "enforce") return { refusal: { error: "fence.stale", reason: verdict.reason, epoch: verdict.epoch, presented_epoch: presented.epoch, holder: verdict.holder, message: "the writer's lease on this node is no longer current; nothing was stored" } };
 		return { stamp, wouldRefuse: true };
 	}
 	// phase-F23:end
@@ -16025,8 +16238,8 @@ export class Substrate {
 		if (ids.length === 0) return { status: 409, body: { ok: false, error: "nothing-to-forget", problem: "no entry in this plan is in force; nothing was forgotten" } };
 		try {
 			const report = await this.memoryForget({ reason: "operator", entry_ids: ids, actor: "human" }, { surface: callerSurface });
-			const receipt = buildReceipt(report, digest);
-			await this.emit({ surface: callerSurface, kind: "note", summary: `governed forget ${report.forget_id}: ${report.entry_count} entries`, payload: { action: "memory.forget-governed", forget_id: report.forget_id, plan_digest: digest, entry_count: report.entry_count, note: parseNote(input.note), complete: receipt.complete } }).catch(() => undefined);
+			const receipt = await withThreadLayer(this.dataplane, report.forget_id, buildReceipt(report, digest));
+			await this.emit({ surface: callerSurface, kind: "note", summary: `governed forget ${report.forget_id}: ${report.entry_count} entries`, payload: { action: "memory.forget-governed", forget_id: report.forget_id, plan_digest: digest, entry_count: report.entry_count, note: parseNote(input.note), complete: receipt.complete } }, { writer: callerSurface }).catch(() => undefined);
 			return { status: 200, body: { ok: true, receipt } };
 		} catch (error) {
 			if (error instanceof ForgetError) return { status: 400, body: { ok: false, error: "governed-forget-invalid", problem: error.message } };

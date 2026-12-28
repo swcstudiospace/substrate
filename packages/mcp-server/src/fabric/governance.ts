@@ -128,7 +128,7 @@ export type UnregisteredStore = (typeof UNREGISTERED_STORES)[number];
 export type StoreEndpoints = Partial<Record<UnregisteredStore, EndpointClass | null>>;
 
 /** The endpoint classes of the stores outside the fabric registry, from the boot settings. No URL leaves this function. */
-export function storeEndpointsOf(config: Pick<SubstrateConfig, "extraPlanes" | "fabricDataplane" | "superset" | "spacetime" | "cloudPlanes" | "dbEndpoints">, icebergCatalogUrl: string | null): StoreEndpoints {
+export function storeEndpointsOf(config: Pick<SubstrateConfig, "extraPlanes" | "fabricDataplane" | "superset" | "spacetime" | "spacetimeControl" | "cloudPlanes" | "dbEndpoints">, icebergCatalogUrl: string | null): StoreEndpoints {
 	const { allow, cloudSuffixes, classes } = config.dbEndpoints;
 	const out: StoreEndpoints = {};
 	const named = (store: UnregisteredStore, url: string | null | undefined) => {
@@ -142,7 +142,7 @@ export function storeEndpointsOf(config: Pick<SubstrateConfig, "extraPlanes" | "
 	named("r2", config.fabricDataplane.r2?.endpoint);
 	named("iceberg", icebergCatalogUrl);
 	named("superset", config.superset?.url);
-	if (config.spacetime !== null) named("spacetimedb-cloud", SPACETIME_URL);
+	if (config.spacetime !== null || config.spacetimeControl !== null) named("spacetimedb-cloud", SPACETIME_URL);
 	if (config.cloudPlanes.index !== null) out["timescaledb-cloud"] = config.cloudPlanes.index.endpointClass;
 	const databend = config.cloudPlanes.databend;
 	if (databend !== null && databend.mode !== "off") out["databend-cloud"] = databend.endpointClass;
