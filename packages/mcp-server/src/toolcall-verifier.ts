@@ -163,7 +163,7 @@ export function parseEnvelope(text: string): unknown {
 				skipWs();
 				if (text[at] !== '"') fail("object key must be a string");
 				const key = parseString();
-				if (Object.prototype.hasOwnProperty.call(obj, key)) fail(`repeated key ${JSON.stringify(key)}`);
+				if (Object.hasOwn(obj, key)) fail(`repeated key ${JSON.stringify(key)}`);
 				skipWs();
 				if (text[at] !== ":") fail("expected ':'");
 				at++;
@@ -341,12 +341,12 @@ export function checkToolCall(descriptor: ToolDescriptor, tool: string, args: un
 	if (tool !== descriptor.name) return { verdict: "refused", reason: "tool-mismatch", detail: tool };
 	if (!isPlainObject(args)) return { verdict: "refused", reason: "arguments-not-object", detail: typeof args };
 	for (const name of descriptor.required) {
-		if (!Object.prototype.hasOwnProperty.call(args, name)) {
+		if (!Object.hasOwn(args, name)) {
 			return { verdict: "refused", reason: "missing-argument", detail: name };
 		}
 	}
 	for (const [name, kind] of Object.entries(descriptor.types)) {
-		if (Object.prototype.hasOwnProperty.call(args, name) && !kindMatches(kind, args[name])) {
+		if (Object.hasOwn(args, name) && !kindMatches(kind, args[name])) {
 			return { verdict: "refused", reason: "argument-kind", detail: name };
 		}
 	}
