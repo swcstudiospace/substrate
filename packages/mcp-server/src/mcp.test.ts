@@ -36,7 +36,8 @@ describe("the LightRAG replay cache (F-80)", () => {
 			degraded: false as const,
 		};
 		setCachedRagResult("f80-test-key", result);
-		result.chunks[0]!.title = "mutated-at-store";
+		const storedChunk = result.chunks[0];
+		if (storedChunk !== undefined) storedChunk.title = "mutated-at-store";
 		result.chunks.push({ content: "x", title: "x", sourceUrl: "x", score: 0 });
 		result.graph.entities = 99;
 		result.state.consecutiveFailures = 99;
@@ -45,9 +46,11 @@ describe("the LightRAG replay cache (F-80)", () => {
 		expect(first?.chunks[0]?.title).toBe("t");
 		expect(first?.graph.entities).toBe(1);
 		expect(first?.state.consecutiveFailures).toBe(0);
-		first!.chunks[0]!.title = "mutated-at-read";
-		first!.graph.relations = 99;
-		first!.state.consecutiveSuccesses = 99;
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const readChunk = first.chunks[0];
+		if (readChunk !== undefined) readChunk.title = "mutated-at-read";
+		first.graph.relations = 99;
+		first.state.consecutiveSuccesses = 99;
 		const second = getCachedRagResult("f80-test-key");
 		expect(second?.chunks[0]?.title).toBe("t");
 		expect(second?.graph.relations).toBe(2);

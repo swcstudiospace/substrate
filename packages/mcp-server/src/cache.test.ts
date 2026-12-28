@@ -2298,7 +2298,8 @@ describe("classOf (uplift-4 S4)", () => {
 		const first = await cache.peek<Reply>("docs-search", "cursor", args);
 		const firstDataset = first?.degraded_datasets[0];
 		if (firstDataset !== undefined) firstDataset.reason = "mutated";
-		first?.chunks[0] && (first.chunks[0].title = "mutated");
+		const firstChunk = first?.chunks[0];
+		if (firstChunk !== undefined) firstChunk.title = "mutated";
 		const second = await cache.peek<Reply>("docs-search", "cursor", args);
 		expect(second?.degraded_datasets[0]?.reason).toBe("boom");
 		expect(second?.chunks[0]?.title).toBe("t");
@@ -2342,9 +2343,12 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(await cache.peek<Reply>("docs-search", "cursor", badBackend)).toBeFalsy();
 		expect(await cache.peek<Reply>("docs-search", "cursor", badReason)).toBeFalsy();
 		const first = await cache.peek<Reply>("docs-search", "cursor", nested);
-		first!.graph.entities = 99;
-		first!.context.memories[0]!.text = "mutated";
-		first!.context.events[0]!.summary = "mutated";
+		if (first === undefined) throw new Error("expected a cached reply");
+		first.graph.entities = 99;
+		const firstMemory = first.context.memories[0];
+		if (firstMemory !== undefined) firstMemory.text = "mutated";
+		const firstEvent = first.context.events[0];
+		if (firstEvent !== undefined) firstEvent.summary = "mutated";
 		const second = await cache.peek<Reply>("docs-search", "cursor", nested);
 		expect(second?.graph.entities).toBe(1);
 		expect(second?.context.memories[0]?.text).toBe("hi");
