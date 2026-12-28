@@ -1121,7 +1121,7 @@ describe("a docs reply names who served it", () => {
 		expect(withInferredDegraded({ ...base, fallback: null as unknown as "hindsight" }).degraded).toBe(true);
 		expect(withInferredDegraded({ ...base, fallback: "other" as unknown as "hindsight" }).degraded).toBe(true);
 		expect(searchReplyStorable({ ...base, degraded: "true" as unknown as boolean })).toBe(false);
-		expect(searchReplyStorable({ ...base, fallback: null as unknown as "hindsight" } as SearchReply)).toBe(false);
+		expect(searchReplyStorable({ ...base, fallback: null as unknown as "hindsight" } as unknown as SearchReply)).toBe(false);
 		expect(searchReplyStorable({ ...base, backend: "none" as const, degraded: false })).toBe(false);
 		expect(searchReplyStorable({ ...base, backend: "hindsight" as const, degraded: false })).toBe(true);
 		expect(searchReplyStorable({ ...base, fallback: "hindsight" as const, degraded: false })).toBe(false);
