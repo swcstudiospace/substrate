@@ -92,7 +92,7 @@ It is a systemd user service, so it needs no root; enable lingering (`loginctl e
 while you are logged out. The project map comes from the folders: each git checkout directly under `--repos` with
 a github.com `origin` is mapped from its folder name. Two different repositories sharing a folder name are both
 left out. `--owner` (repeatable) keeps only that owner's repositories, so clones of other people's projects stay
-out. The service runs the code in this checkout, on whatever branch it is on. Rerun `install` after adding a project; it replaces its own two lines of the env file and keeps any others. The unit reads `~/.config/substrate/claude-mem.env` and keeps
+out; `install` requires it. The service runs the code in this checkout, on whatever branch it is on. Rerun `install` after adding a project; it replaces its own two lines of the env file and keeps any others. The unit reads `~/.config/substrate/claude-mem.env` and keeps
 its offsets under `~/.local/state/substrate`. Review the `plan` output first: every listed project's distilled
 notes become memory that every agent working in that repository can recall.
 
@@ -108,7 +108,7 @@ replaced (a reinstall), the collector says so and treats it like a first run.
 
 | claude-mem | Substrate |
 | --- | --- |
-| observation (any type without `sensitive` in it, however the word is disguised) | `fact` at `repo:<owner/repo>` |
+| observation (any type without `sensitive` in it, however the word is disguised; a type that is not plain ASCII after folding, or longer than 500 characters, is withheld too) | `fact` at `repo:<owner/repo>` |
 | session summary | `fact` at `repo:<owner/repo>` |
 | `sensitive` observation, or any row of a project that is not mapped | its text is not read |
 | user prompts, raw tool output, images | never read |

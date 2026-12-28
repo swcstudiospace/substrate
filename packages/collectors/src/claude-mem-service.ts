@@ -9,7 +9,7 @@
  * The project map is read from the folders themselves: claude-mem names a project after its folder, so each git
  * checkout directly under `--repos` with a GitHub `origin` becomes `folder=owner/repo`. A folder name claimed by
  * two different repositories is left out, never guessed. `--owner` (repeatable) keeps only that GitHub owner's
- * repositories, so checkouts of other people's projects are not forwarded. Nothing is started without `--enable`.
+ * repositories, so checkouts of other people's projects are not forwarded; `install` requires it. Nothing is started without `--enable`.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -156,7 +156,7 @@ function writeFile(path: string, text: string): void {
 	renameSync(temp, path);
 }
 
-const USAGE = "usage: claude-mem-service.ts plan|install --repos <dir> [--owner <name>]... [--checkout <dir>] [--enable (with install)]\n";
+const USAGE = "usage: claude-mem-service.ts plan|install --repos <dir> [--owner <name>]... (required by install) [--checkout <dir>] [--enable (with install)]\n";
 
 function main(): number {
 	const [command, ...rest] = process.argv.slice(2);
@@ -180,6 +180,11 @@ function main(): number {
 	}
 	if ((command !== "plan" && command !== "install") || !repos || (enable && command !== "install")) {
 		process.stderr.write(USAGE);
+		return 2;
+	}
+	// What is installed forwards notes by itself, so whose repositories it forwards is said, never assumed.
+	if (command === "install" && owners.length === 0) {
+		process.stderr.write("install needs --owner <name>: run plan to see every repository found\n");
 		return 2;
 	}
 	// stat follows symlinks: a symlinked checkout is a directory here, though its Dirent is not one.
