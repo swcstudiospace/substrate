@@ -1167,6 +1167,59 @@ describe("a docs reply names who served it", () => {
 		expect(box.v.n).toBe(1);
 		expect(fallbackClone.chunks[0]!.box).not.toBe(box);
 	});
+
+	test("withInferredDegraded fallback preserves accessors, symbol/non-enumerable props, array holes/extras and slot built-ins (F-142/F-143)", () => {
+		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
+		const sym = Symbol("s");
+		let backing = "g1";
+		const chunk: Record<string | symbol, unknown> = { content: "c", fn: () => 1 };
+		Object.defineProperty(chunk, "computed", { enumerable: true, configurable: true, get: () => backing, set: (v: string) => { backing = v; } });
+		Object.defineProperty(chunk, sym, { value: { n: 1 }, enumerable: true, configurable: true, writable: true });
+		Object.defineProperty(chunk, "hidden", { value: { n: 2 }, enumerable: false, configurable: true, writable: true });
+		const sparse: unknown[] = new Array(3);
+		sparse[1] = { n: 3 };
+		(sparse as unknown as Record<string, unknown>).extra = { n: 4 };
+		Object.defineProperty(sparse, sym, { value: 5, enumerable: true, configurable: true, writable: true });
+		Object.defineProperty(sparse, "hiddenArr", { value: 6, enumerable: false, configurable: true, writable: true });
+		const mapValue = { n: 5 };
+		const map = new Map<string, unknown>([["k", mapValue], ["fn", () => 1]]);
+		const setValue = { n: 6 };
+		const set = new Set<unknown>([setValue]);
+		Object.assign(set, { fn: () => 1 });
+		const date = new Date("2026-01-01T00:00:00.000Z");
+		Object.assign(date, { fn: () => 1 });
+		const topSym = Symbol("top");
+		const reply = { ...base, chunks: [{ ...chunk, sparse, map, set, date }] as unknown as SearchReply["chunks"], degraded: false as const, [topSym]: { n: 7 }, fn: () => 1 } as unknown as SearchReply & Record<symbol, { n: number }>;
+		Object.defineProperty(reply, "hiddenTop", { value: { n: 8 }, enumerable: false, configurable: true, writable: true });
+		const cloned = withInferredDegraded(reply) as unknown as typeof reply & { computed?: string; hidden: { n: number }; hiddenTop: { n: number }; chunks: Array<{ computed: string; hidden: { n: number }; sparse: unknown[] & { extra: { n: number } }; map: Map<string, unknown>; set: Set<unknown>; date: Date }> };
+		const got = cloned.chunks[0]!;
+		expect(cloned.degraded).toBe(false);
+		expect(Object.getOwnPropertyDescriptor(got, "computed")?.get).toBeTypeOf("function");
+		expect(got.computed).toBe("g1");
+		got.computed = "g2";
+		expect(backing).toBe("g2");
+		expect((got as unknown as Record<symbol, { n: number }>)[sym]?.n).toBe(1);
+		expect(Object.getOwnPropertyDescriptor(got, "hidden")?.enumerable).toBe(false);
+		expect(got.sparse).toHaveLength(3);
+		expect(0 in got.sparse).toBe(false);
+		expect(got.sparse.extra.n).toBe(4);
+		expect((got.sparse as unknown as Record<symbol, unknown>)[sym]).toBe(5);
+		expect(Object.getOwnPropertyDescriptor(got.sparse, "hiddenArr")?.value).toBe(6);
+		expect(got.map).toBeInstanceOf(Map);
+		expect(typeof got.map.get("fn")).toBe("function");
+		(got.map.get("k") as { n: number }).n = 99;
+		expect(mapValue.n).toBe(5);
+		expect(got.set).toBeInstanceOf(Set);
+		expect([...got.set][0]).toEqual({ n: 6 });
+		expect([...got.set][0]).not.toBe(setValue);
+		expect(got.date).toBeInstanceOf(Date);
+		expect(got.date.toISOString()).toBe("2026-01-01T00:00:00.000Z");
+		expect(typeof (got.date as unknown as { fn: unknown }).fn).toBe("function");
+		// Top-level reply props survive too (no spreading the fallback clone).
+		expect(cloned[topSym]?.n).toBe(7);
+		expect(Object.getOwnPropertyDescriptor(cloned, "hiddenTop")?.enumerable).toBe(false);
+		expect(cloned.hiddenTop.n).toBe(8);
+	});
 });
 
 describe("search graph metadata (LightRAG path)", () => {

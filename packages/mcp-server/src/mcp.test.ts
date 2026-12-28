@@ -100,6 +100,79 @@ describe("the LightRAG replay cache (F-80)", () => {
 		expect(second?.chunks[0]?.box).not.toBe(box);
 		expect(second?.chunks[0]?.box).not.toBe(firstBox);
 	});
+
+	test("clone fallback preserves accessors, symbol/non-enumerable props, array holes/extras and slot built-ins (F-142/F-143)", () => {
+		const sym = Symbol("s");
+		let backing = "g1";
+		let getterCalls = 0;
+		const chunk: Record<string | symbol, unknown> = { content: "c", title: "t", sourceUrl: "u", score: 1, fn: () => 1 };
+		Object.defineProperty(chunk, "computed", { enumerable: true, configurable: true, get: () => { getterCalls++; return backing; }, set: (v: string) => { backing = v; } });
+		Object.defineProperty(chunk, sym, { value: { n: 1 }, enumerable: true, configurable: true, writable: true });
+		Object.defineProperty(chunk, "hidden", { value: { n: 2 }, enumerable: false, configurable: true, writable: true });
+		const sparse: unknown[] = new Array(3);
+		sparse[1] = { n: 3 };
+		(sparse as unknown as Record<string, unknown>).extra = { n: 4 };
+		Object.defineProperty(sparse, sym, { value: 5, enumerable: true, configurable: true, writable: true });
+		Object.defineProperty(sparse, "hiddenArr", { value: 6, enumerable: false, configurable: true, writable: true });
+		const mapValue = { n: 5 };
+		const map = new Map<string, unknown>([["k", mapValue], ["fn", () => 1]]);
+		const setValue = { n: 6 };
+		const set = new Set<unknown>([setValue]);
+		Object.assign(set, { fn: () => 1 });
+		const date = new Date("2026-01-01T00:00:00.000Z");
+		Object.assign(date, { fn: () => 1 });
+		const result = {
+			backend: "index" as const,
+			chunks: [{ ...chunk, sparse, map, set, date }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		} as never;
+		setCachedRagResult("f142-test-key", result);
+		type Got = { computed: string; hidden: { n: number }; sparse: unknown[] & { extra: { n: number } }; map: Map<string, unknown>; set: Set<unknown>; date: Date };
+		const first = getCachedRagResult("f142-test-key") as unknown as { chunks: Got[] } | undefined;
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const got = first.chunks[0]!;
+		// Accessor preserved as an accessor (not invoked/dropped by the fallback copy).
+		const callsBefore = getterCalls;
+		expect(Object.getOwnPropertyDescriptor(got, "computed")?.get).toBeTypeOf("function");
+		expect(got.computed).toBe("g1");
+		expect(getterCalls).toBeGreaterThan(callsBefore);
+		got.computed = "g2";
+		expect(backing).toBe("g2");
+		// Symbol + non-enumerable props preserved and deep-cloned.
+		expect((got as unknown as Record<symbol, { n: number }>)[sym]?.n).toBe(1);
+		(got as unknown as Record<symbol, { n: number }>)[sym]!.n = 99;
+		expect(Object.getOwnPropertyDescriptor(got, "hidden")?.enumerable).toBe(false);
+		got.hidden.n = 99;
+		// Array holes/extras preserved.
+		expect(got.sparse).toHaveLength(3);
+		expect(0 in got.sparse).toBe(false);
+		expect((got.sparse[1] as { n: number }).n).toBe(3);
+		got.sparse.extra.n = 99;
+		expect((got.sparse as unknown as Record<symbol, unknown>)[sym]).toBe(5);
+		expect(Object.getOwnPropertyDescriptor(got.sparse, "hiddenArr")?.enumerable).toBe(false);
+		expect(Object.getOwnPropertyDescriptor(got.sparse, "hiddenArr")?.value).toBe(6);
+		// Slot-bearing built-ins are real instances, deep-cloned, fn props preserved.
+		expect(got.map).toBeInstanceOf(Map);
+		expect(typeof got.map.get("fn")).toBe("function");
+		(got.map.get("k") as { n: number }).n = 99;
+		expect(mapValue.n).toBe(5);
+		expect(got.set).toBeInstanceOf(Set);
+		expect([...got.set][0]).not.toBe(setValue);
+		expect([...got.set][0]).toEqual({ n: 6 });
+		expect(typeof (got.set as unknown as { fn: unknown }).fn).toBe("function");
+		expect(got.date).toBeInstanceOf(Date);
+		expect(got.date.toISOString()).toBe("2026-01-01T00:00:00.000Z");
+		expect(typeof (got.date as unknown as { fn: unknown }).fn).toBe("function");
+		const second = getCachedRagResult("f142-test-key") as unknown as { chunks: Got[] } | undefined;
+		if (second === undefined) throw new Error("expected a cached rag result");
+		const again = second.chunks[0]!;
+		expect((again as unknown as Record<symbol, { n: number }>)[sym]?.n).toBe(1);
+		expect(again.hidden.n).toBe(2);
+		expect(again.sparse.extra.n).toBe(4);
+		expect((again.map.get("k") as { n: number }).n).toBe(5);
+	});
 });
 
 /** A ledger stub recording what was appended and what was asked of it. */

@@ -260,38 +260,78 @@ export function withInferredDegraded<
 		return { ...cloned, degraded };
 	} catch {
 		const seen = new WeakMap<object, unknown>();
+		// F-142/F-143: copy every own key (string, symbol, non-enumerable) by descriptor —
+		// data values deep-cloned, accessors preserved as accessors — instead of
+		// `Object.entries`, which drops symbol/non-enumerable keys and invokes getters.
+		const copyOwn = (copy: object, source: object, skipLength = false): void => {
+			for (const key of Reflect.ownKeys(source)) {
+				if (skipLength && key === "length") continue;
+				const desc = Object.getOwnPropertyDescriptor(source, key);
+				if (!desc) continue;
+				Object.defineProperty(copy, key, "value" in desc ? { ...desc, value: deep(desc.value) } : desc);
+			}
+		};
 		const deep = (value: unknown): unknown => {
 			if (value === null || typeof value !== "object") return value;
 			const prior = seen.get(value);
 			if (prior !== undefined) return prior;
+			const proto = Object.getPrototypeOf(value) as object | null;
 			if (Array.isArray(value)) {
-				const copy: unknown[] = [];
+				// F-143: keep length/holes and any extra own properties on the array.
+				const copy: unknown[] = new Array(value.length);
 				seen.set(value, copy);
-				for (const item of value) copy.push(deep(item));
+				copyOwn(copy, value, true);
 				return copy;
 			}
-			const proto = Object.getPrototypeOf(value) as object | null;
+			// F-142: slot-bearing built-ins must be reconstructed as real instances —
+			// an `Object.create(proto)` shell has no [[DateValue]]/Map slots and is corrupt.
+			if (value instanceof Date || value instanceof RegExp || value instanceof Map || value instanceof Set || value instanceof ArrayBuffer) {
+				let copy: Date | RegExp | Map<unknown, unknown> | Set<unknown> | ArrayBuffer;
+				if (value instanceof Date) copy = new Date(value.getTime());
+				else if (value instanceof RegExp) copy = new RegExp(value.source, value.flags);
+				else if (value instanceof Map) copy = new Map();
+				else if (value instanceof Set) copy = new Set();
+				else copy = value.slice(0);
+				if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
+				seen.set(value, copy);
+				if (value instanceof Map) for (const [k, v] of value) (copy as Map<unknown, unknown>).set(deep(k), deep(v));
+				if (value instanceof Set) for (const v of value) (copy as Set<unknown>).add(deep(v));
+				copyOwn(copy, value);
+				return copy;
+			}
 			if (proto !== Object.prototype && proto !== null) {
 				try {
 					const copy = structuredClone(value);
 					seen.set(value, copy);
 					return copy;
 				} catch {
-					const copy: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
-					seen.set(value, copy);
-					for (const key of Reflect.ownKeys(value as object)) {
-						const desc = Object.getOwnPropertyDescriptor(value, key);
-						if (desc && "value" in desc) copy[key as string] = deep(desc.value);
+					// Uncloneable native objects (Promise, WeakMap, URL, ...) cannot be faked
+					// with `Object.create` without dropping internal slots: preserve the
+					// original reference rather than an emptied, corrupt shell.
+					for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p) as object | null) {
+						const ctor = (p as { constructor?: unknown }).constructor;
+						if (typeof ctor === "function" && Function.prototype.toString.call(ctor).includes("[native code]")) return value;
 					}
+					const copy: Record<string | symbol, unknown> = Object.create(proto) as Record<string | symbol, unknown>;
+					seen.set(value, copy);
+					copyOwn(copy, value);
 					return copy;
 				}
 			}
-			const copy: Record<string, unknown> = {};
+			const copy: Record<string | symbol, unknown> = proto === null ? (Object.create(null) as Record<string | symbol, unknown>) : {};
 			seen.set(value, copy);
-			for (const [key, item] of Object.entries(value as Record<string, unknown>)) copy[key] = deep(item);
+			copyOwn(copy, value);
 			return copy;
 		};
-		return { ...(deep(reply) as T), degraded };
+		// Assign onto the clone instead of spreading it, so top-level symbol/non-enumerable
+		// own properties and accessors on the reply survive the fallback too (F-143).
+		const clonedReply = deep(reply) as T & { degraded?: boolean };
+		try {
+			Object.defineProperty(clonedReply, "degraded", { value: degraded, writable: true, enumerable: true, configurable: true });
+		} catch {
+			clonedReply.degraded = degraded;
+		}
+		return clonedReply as Omit<T, "degraded"> & { degraded: boolean };
 	}
 }
 
