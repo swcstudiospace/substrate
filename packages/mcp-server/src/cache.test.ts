@@ -2343,7 +2343,7 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(await cache.peek<Reply>("docs-search", "cursor", badBackend)).toBeFalsy();
 		expect(await cache.peek<Reply>("docs-search", "cursor", badReason)).toBeFalsy();
 		const first = await cache.peek<Reply>("docs-search", "cursor", nested);
-		if (first === undefined) throw new Error("expected a cached reply");
+		if (first === null || first === undefined) throw new Error("expected a cached reply");
 		first.graph.entities = 99;
 		const firstMemory = first.context.memories[0];
 		if (firstMemory !== undefined) firstMemory.text = "mutated";
