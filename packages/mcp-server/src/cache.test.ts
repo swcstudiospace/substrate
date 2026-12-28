@@ -2235,6 +2235,17 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(classOf(cacheKey("memory-search", "cursor", "0", {}))).toBe("memory-search");
 		expect(classOf(cacheKey("graph-view", "cursor", "0", {}))).toBe("graph-view");
 		expect(classOf(cacheKey("docs-search", "cursor", "0", {}))).toBe("docs-search");
+	});
+
+	test("docs-search legacy entries without `degraded` are rehydrated on read, not missed (F-36)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const healthy = { repo: "acme/app", q: "healthy" };
+		const failed = { repo: "acme/app", q: "failed" };
+		await cache.put("docs-search", "cursor", healthy, { chunks: [], untrusted: "notice", backend: "lightrag" }, 300);
+		await cache.put("docs-search", "cursor", failed, { chunks: [], untrusted: "notice", backend: "hindsight" }, 300);
+		type Reply = { chunks: unknown[]; untrusted: string; backend: string; degraded: boolean };
+		expect(await cache.peek<Reply>("docs-search", "cursor", healthy)).toMatchObject({ degraded: false, backend: "lightrag" });
+		expect(await cache.peek<Reply>("docs-search", "cursor", failed)).toMatchObject({ degraded: true, backend: "hindsight" });
 		expect(classOf(snapshotKey("brief-snapshot", "cursor", {}))).toBe("brief-snapshot");
 		expect(classOf(MEMORY_GENERATION_KEY)).toBe("gen");
 		expect(classOf(graphGenerationKey("ut-1"))).toBe("gen");

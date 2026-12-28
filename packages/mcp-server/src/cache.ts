@@ -1533,22 +1533,24 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 		if (!parsed || typeof parsed !== "object" || !("v" in parsed)) return { ok: false };
 		// MF22: an envelope with its own expiry is never served at or past it, whatever TTL the store still holds.
 		if (nowMs !== undefined && "exp" in parsed && typeof parsed.exp === "number" && nowMs >= parsed.exp) return { ok: false, expired: true };
-		if (!shapeOk(klass, parsed.v)) return { ok: false };
 		// Phase 145 cache-read boundary: a `docs-search` reply stored before `degraded` was required must
 		// be rehydrated here, where every reader (`getOrLoad` hit/stale, `peek`, `peekMany`, persist round-trip)
-		// passes through — not only in `service.searchDocs`. Invariants (fallback/`none`/`hindsight`/
-		// `degraded_datasets`) win over a contradictory stored boolean, mirroring `withInferredDegraded`.
-		if (klass === "docs-search" && parsed.v !== null && typeof parsed.v === "object") {
-			const reply = parsed.v as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown };
+		// passes through — not only in `service.searchDocs`. Rehydration runs BEFORE `shapeOk`: an absent-flag
+		// legacy entry must reach it (and be a hit), never a shape rejection/miss. Invariants (fallback/`none`/
+		// `hindsight`/`degraded_datasets`) win over a contradictory stored boolean, mirroring `withInferredDegraded`.
+		let value: unknown = parsed.v;
+		if (klass === "docs-search" && value !== null && typeof value === "object") {
+			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown };
 			const implied =
 				reply.fallback !== undefined ||
 				reply.backend === "none" ||
 				reply.backend === "hindsight" ||
 				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 			const degraded = implied || reply.degraded === true;
-			if (reply.degraded !== degraded) return { ok: true, value: { ...reply, degraded } as T };
+			if (reply.degraded !== degraded) value = { ...reply, degraded };
 		}
-		return { ok: true, value: parsed.v as T };
+		if (!shapeOk(klass, value)) return { ok: false };
+		return { ok: true, value: value as T };
 	} catch {
 		return { ok: false };
 	}
