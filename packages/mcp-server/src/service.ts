@@ -19146,7 +19146,7 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
-	/** Always present. `false` while `off` (F-129/F-141: off is not known-degraded, even after a search ran before it was turned off) or `unknown` with no search yet, and after a whole answer (`ok`); `true` only when the last search was not served whole while configured. While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
+	/** Always present. `false` while `off` with no search yet (F-129/F-141: not-yet-known is not known-degraded) or `unknown` with no search yet, and after a whole answer (`ok`); `true` only when the last search was not served whole. While `off` after a search, that search's flag is kept beside its `served_by`/`reason`/`at` when one ran, so a boolean-only consumer never reads a known-failed last search as healthy just because the backend went off. */
 	degraded: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;
