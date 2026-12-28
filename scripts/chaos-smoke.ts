@@ -124,9 +124,36 @@ export function planeOutageIn(body: unknown, plane: ChaosPlane): boolean {
 	return ok === false || state === "open";
 }
 
-/** Whether a read answered `degraded: true` — the fail-open shape recall and docs search share. */
+/**
+ * Whether a read is explicitly degraded — the fail-open shape recall and docs search share.
+ * An absent flag on an unrelated/object/array body with no valid markers is not a degraded
+ * signal, so a healthy reply that never carried the field must not be reported as an outage.
+ */
 export function degradedIn(body: unknown): boolean {
-	return body !== null && typeof body === "object" && "degraded" in body && body.degraded === true;
+	if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
+	const reply = body as Record<string, unknown>;
+	// F-108/F-113/F-139: align with the server boundary (`withInferredDegraded`/`shapeOk`):
+	// infer degradation from valid markers, so a pre-Phase-145/mixed-version server that
+	// omits `degraded` while fallback-serving (`fallback: "hindsight"`, a `hindsight`/`none`
+	// backend, or `degraded_datasets`) still reads as an outage. Present-but-malformed
+	// `degraded` (e.g. proxy-coerced `"false"`), `fallback` (e.g. `null`/`"other"`), or a
+	// non-array `degraded_datasets` is corrupt server-side, so it reads degraded here too —
+	// never healthy. Absent flag with no markers stays false.
+	// F-144: an explicit boolean from a newer server is its verdict — `degraded: false`
+	// wins over a `hindsight`/`none` backend marker, never a false-positive outage.
+	if (reply.degraded === true) return true;
+	if (reply.degraded === false) return false;
+	// Fail closed on present-but-malformed markers only on docs-search bodies
+	// (presence of `chunks`); the same keys on an unrelated shape with different
+	// semantics are not a docs outage signal. Valid markers below still infer.
+	const isDocsSearch = Array.isArray(reply.chunks);
+	if (isDocsSearch && reply.degraded !== undefined && typeof reply.degraded !== "boolean") return true;
+	if (isDocsSearch && reply.fallback !== undefined && reply.fallback !== "hindsight") return true;
+	if (isDocsSearch && reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) return true;
+	if (reply.fallback === "hindsight") return true;
+	if (reply.backend === "hindsight" || reply.backend === "none") return true;
+	if (Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0) return true;
+	return false;
 }
 
 /** The read that must degrade while `plane` is down, if any; the brief covers the rest. */

@@ -533,8 +533,8 @@ describe("the steering notice on docs_search", () => {
 		expect(JSON.stringify(reply)).not.toContain(TOKEN);
 		expect(JSON.stringify(reply)).not.toContain(h.session.sessionBinding);
 		expect(searchReplyStorable(reply)).toBe(false);
-		expect(searchReplyStorable({ chunks: [], untrusted: "x", backend: "lightrag" })).toBe(true);
-		expect(searchReplyStorable({ chunks: [], untrusted: "x", backend: "lightrag", steering: { count: 1, entries: [], untrusted: "x" } })).toBe(false);
+		expect(searchReplyStorable({ chunks: [], untrusted: "x", backend: "lightrag", degraded: false })).toBe(true);
+		expect(searchReplyStorable({ chunks: [], untrusted: "x", backend: "lightrag", degraded: false, steering: { count: 1, entries: [], untrusted: "x" } })).toBe(false);
 		expect((await h.substrate.searchDocs({ question: "", session_id: h.session.sessionId }, "omp")).steering).toBeUndefined();
 	});
 

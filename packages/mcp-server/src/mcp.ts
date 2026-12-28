@@ -62,7 +62,7 @@ import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISA
 import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_DISABLED_MESSAGE } from "./session-snapshot.ts";
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
-import { primaryDidNotServe, UNTRUSTED_DOCS_NOTICE } from "./docs-search.ts";
+import { primaryDidNotServe, UNTRUSTED_DOCS_NOTICE, withInferredDegraded } from "./docs-search.ts";
 import {
 	CORRELATION_ID_PATTERN,
 	ISO_TIMESTAMP_PATTERN,
@@ -463,6 +463,52 @@ const RAG_RESULT_TTL_MS = 5 * 60_000;
 const RAG_RESULT_CAP = 200;
 const ragResultCache = new Map<string, { result: RagLightragResult; expiresAt: number }>();
 
+/** Deep copy for the replay cache (F-80/F-102): `structuredClone` clones nested values inside `chunks`/`graph`/`state` entries too, so a holder mutating any nested value cannot reach the cached entry (and vice versa at the store boundary). */
+function cloneRagResult(result: RagLightragResult): RagLightragResult {
+	try {
+		return structuredClone(result);
+	} catch {
+		// F-109: the fallback must still be deep, or nested chunk provenance/graph hints
+		// stay shared with the cached entry. Recursively clone plain objects/arrays.
+		const seen = new WeakMap<object, unknown>();
+		const deep = (value: unknown): unknown => {
+			if (value === null || typeof value !== "object") return value;
+			const prior = seen.get(value);
+			if (prior !== undefined) return prior;
+			if (Array.isArray(value)) {
+				const copy: unknown[] = [];
+				seen.set(value, copy);
+				for (const item of value) copy.push(deep(item));
+				return copy;
+			}
+			const proto = Object.getPrototypeOf(value) as object | null;
+			if (proto !== Object.prototype && proto !== null) {
+				// F-128: never share a non-plain nested value with the cache entry. Clone it
+				// individually (Date/Map/class instances structuredClone can handle); if even
+				// that throws, deep-copy own properties onto the same prototype.
+				try {
+					const copy = structuredClone(value);
+					seen.set(value, copy);
+					return copy;
+				} catch {
+					const copy: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+					seen.set(value, copy);
+					for (const key of Reflect.ownKeys(value as object)) {
+						const desc = Object.getOwnPropertyDescriptor(value, key);
+						if (desc && "value" in desc) copy[key as string] = deep(desc.value);
+					}
+					return copy;
+				}
+			}
+			const copy: Record<string, unknown> = {};
+			seen.set(value, copy);
+			for (const [key, item] of Object.entries(value as Record<string, unknown>)) copy[key] = deep(item);
+			return copy;
+		};
+		return deep(result) as RagLightragResult;
+	}
+}
+
 export function getCachedRagResult(key: string): RagLightragResult | undefined {
 	const entry = ragResultCache.get(key);
 	if (entry === undefined) return undefined;
@@ -470,16 +516,36 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		ragResultCache.delete(key);
 		return undefined;
 	}
-	return entry.result;
+	// F-51/F-66/F-80: `setCachedRagResult` is the store boundary, so a corrected entry here is only a
+	// defensive fix for a holder-mutated entry. Write the correction back (and evict a now-degraded
+	// entry) so future cache reads are sound; set/get clone nested chunks/graph/state, so holders
+	// cannot mutate the entry through a returned (or stored) reference.
+	const corrected = withInferredDegraded(entry.result);
+	// F-142: `withInferredDegraded` now always returns a clone, so identity no longer
+	// signals a correction — compare the flag itself.
+	if (corrected.degraded !== entry.result.degraded) {
+		if (corrected.degraded === true || corrected.fallback !== undefined) {
+			ragResultCache.delete(key);
+			return undefined;
+		}
+		// F-88: clone at the store boundary — `corrected` shares nested chunks/graph/state with the pre-correction entry.
+		entry.result = cloneRagResult(corrected);
+	}
+	return cloneRagResult(entry.result);
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
+	// Rehydrate/enforce invariants at this store boundary: a contradictory `degraded: false` on a
+	// fallback/`none` reply must never enter (or be replayed from) the replay cache healthy. Bare
+	// `hindsight` (no fallback marker) DOES imply degraded (F-100: never a configured backend, so
+	// `withInferredDegraded` marks it degraded and it is refused/evicted here, not replayed healthy).
+	result = withInferredDegraded(result);
 	if (result.degraded === true || result.fallback !== undefined) return;
 	if (ragResultCache.size >= RAG_RESULT_CAP) {
 		const oldest = ragResultCache.keys().next();
 		if (!oldest.done) ragResultCache.delete(oldest.value);
 	}
-	ragResultCache.set(key, { result, expiresAt: Date.now() + RAG_RESULT_TTL_MS });
+	ragResultCache.set(key, { result: cloneRagResult(result), expiresAt: Date.now() + RAG_RESULT_TTL_MS });
 }
 
 /**
@@ -3710,7 +3776,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		"docs_search",
 		{
 			title: "Search the docs datasets",
-			description: "Search shared documentation. Historical session_id is attribution only. Private live directions, notices and event context require explicit steering_session_id and session_binding. Private results are never shared-cache entries.",
+			description: "Search shared documentation. Historical session_id is attribution only. Private live directions, notices and event context require explicit steering_session_id and session_binding. Private results are never shared-cache entries. The reply always carries `degraded: boolean` (`false` when the configured backend served the whole answer).",
 			inputSchema: DOCS_SEARCH_INPUT,
 			annotations: { readOnlyHint: true },
 		},
@@ -4578,7 +4644,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"augment the query (STEERING) and relations bias toward directory-rooted planning paths. " +
 				"Retries with exponential backoff; a failing plane degrades gracefully to Hindsight recall " +
 				"(`fallback: \"hindsight\"`) without changing Hindsight. Read-only. Replies are idempotent " +
-				"under `idempotency_key`. A LightRAG-served reply is replayed for five minutes; a degraded or fallback reply is never replayed. The reply carries the RAG machine snapshot and the untrusted-text notice.",
+				"under `idempotency_key`. A LightRAG-served reply is replayed for five minutes; a degraded or fallback reply is never replayed. The reply carries the RAG machine snapshot and the untrusted-text notice, and always carries `degraded: boolean` (`false` when the named backend served whole).",
 			inputSchema: {
 				question: z.string().describe("The docs question, in your words."),
 				mode: z.enum(["naive", "local", "global", "hybrid", "mix"]).optional().describe("LightRAG query mode; omitted means the mode a leading /mix or /hybrid in the question names, else the deployment default (SUBSTRATE_LIGHTRAG_QUERY_MODE, hybrid when unset)."),
@@ -4656,7 +4722,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 							chunks: answered.chunks,
 							graph: ragGraphCounts(answered.chunks, entityList, relationList),
 							state,
-							...(answered.partial === undefined ? {} : { degraded: true as const, reason: answered.partial }),
+							degraded: answered.partial !== undefined,
+							...(answered.partial === undefined ? {} : { reason: answered.partial }),
 						};
 						// A partial answer is not kept for replay: the next call may have the whole ranking.
 						if (answered.partial === undefined) setCachedRagResult(key, result);

@@ -113,9 +113,67 @@ export interface ScoredCitation {
 
 export interface ScoredReply {
 	chunks: ScoredCitation[];
-	degraded?: true;
+	degraded: boolean;
 	reason?: string;
+	/** Who answered, when the wire reply names it. Absent on bare/legacy replies (F-107); `hindsight`/`none` imply degraded. */
+	backend?: "lightrag" | "index" | "hindsight" | "none";
+	fallback?: "hindsight";
 	degraded_datasets?: Array<{ dataset: string; reason: string }>;
+}
+
+/**
+ * Normalize a reply fetched from a deployed server at the fetch boundary. A pre-Phase-145 server
+ * omits `degraded` on healthy replies (the old `degraded?: true` wire shape), so the required-boolean
+ * type would otherwise lie at runtime (`undefined`); degraded replies carried `degraded: true` then too.
+ * Inference mirrors `withInferredDegraded` (`docs-search.ts`): missing flag + `fallback`, a
+ * `hindsight`/`none` backend (bare `hindsight` included, F-100), or any `degraded_datasets`
+ * ⇒ degraded, else healthy. `backend` itself must name a known backend (F-105), else reject.
+ */
+export function normalizeScoredReply(raw: unknown): ScoredReply {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("docs/search reply must be a JSON object");
+	const reply = raw as ScoredReply & { backend?: string; fallback?: string };
+	// Validate the minimal `ScoredReply` shape at the fetch boundary: an error-shaped body (e.g. `{error: …}`
+	// from a proxy answering 200) must fail loudly here, not be scored as a healthy/empty reply or throw inside `scoreReply`.
+	if (!Array.isArray(reply.chunks)) throw new Error("docs/search reply must carry a chunks array");
+	// F-107: a *present* `backend` must name a known backend — a non-string/unknown backend
+	// (a proxy/error-shaped body with a chunks array) rejects loudly instead of being scored
+	// healthy. A *missing* backend is tolerated: bare/legacy replies (`{degraded, chunks}`)
+	// carry none (see `ScoredReply.backend?`) and must score/print, not throw to exit 3.
+	if (
+		reply.backend !== undefined &&
+		reply.backend !== "lightrag" &&
+		reply.backend !== "index" &&
+		reply.backend !== "hindsight" &&
+		reply.backend !== "none"
+	)
+		throw new Error("docs/search reply backend must be a known backend");
+	// F-52: an absent flag is the legacy healthy shape, but a present non-boolean (e.g. "true"
+	// from a proxy/other server) must reject, never coerce to healthy.
+	if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") throw new Error("docs/search reply degraded must be a boolean");
+	// F-83: a malformed `fallback` (null/other string) is corrupt, not a degraded reply to score:
+	// fail loudly like the non-boolean `degraded` / malformed `degraded_datasets` cases.
+	if ("fallback" in reply && reply.fallback !== undefined && reply.fallback !== "hindsight") throw new Error('docs/search reply fallback must be "hindsight"');
+	// F-78: a malformed `degraded_datasets` entry (e.g. `{dataset: 1}`) is a corrupt server
+	// payload, not merely a degraded reply: fail loudly like the non-boolean `degraded` case
+	// above, instead of stripping the whole field (valid diagnostics included) and scoring
+	// a masked reply. The serving path rejects/evicts such an entry and refetches.
+	if (
+		reply.degraded_datasets !== undefined &&
+		(!Array.isArray(reply.degraded_datasets) ||
+			!reply.degraded_datasets.every(
+				(entry) =>
+					entry !== null &&
+					typeof entry === "object" &&
+					!Array.isArray(entry) &&
+					typeof entry.dataset === "string" &&
+					typeof entry.reason === "string",
+			))
+	)
+		throw new Error("docs/search reply degraded_datasets must be an array of {dataset, reason} strings");
+	const implied = reply.fallback !== undefined || reply.backend === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+	const degraded = implied || reply.degraded === true;
+	if (reply.degraded === degraded) return reply;
+	return { ...reply, degraded };
 }
 
 export interface GoldenScore {
@@ -392,7 +450,7 @@ export async function main(argv: readonly string[], io: GoldenIo): Promise<numbe
 				io.stderr(`${fixture.id}: POST /docs/search answered ${response.status}`);
 				return 3;
 			}
-			reply = (await response.json()) as ScoredReply;
+			reply = normalizeScoredReply(await response.json());
 		} catch (cause) {
 			io.stderr(`${fixture.id}: POST /docs/search failed — ${cause instanceof Error ? cause.message : String(cause)}`);
 			return 3;
@@ -602,7 +660,7 @@ export async function runCanary(io: GoldenIo): Promise<number> {
 				io.stderr(`${fixture.id}: POST /docs/search answered ${response.status}`);
 				return 3;
 			}
-			reply = (await response.json()) as ScoredReply;
+			reply = normalizeScoredReply(await response.json());
 			if (!Array.isArray(reply.chunks)) throw new Error("the reply has no chunks list");
 		} catch (cause) {
 			io.stderr(`${fixture.id}: POST /docs/search failed — ${cause instanceof Error ? cause.message : String(cause)}`);

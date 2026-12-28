@@ -137,7 +137,7 @@ describe("docs search with tandem OFF", () => {
 				seedMemories(w.fake);
 				const first = await w.substrate.searchDocs({ question: QUESTION }, "omp");
 				expect(first.backend).toBe("lightrag");
-				expect(first.degraded).toBeUndefined();
+				expect(first.degraded).toBe(false);
 				expect(Object.hasOwn(first, "tandem")).toBe(false);
 				expect(first.chunks.map((chunk) => chunk.snippet)).toEqual(["The planner reads the plan."]);
 				expect(first.chunks.every((chunk) => chunk.origin === undefined && chunk.derived === undefined)).toBe(true);
@@ -176,7 +176,7 @@ describe("docs search with tandem ON", () => {
 			const reply = await w.substrate.searchDocs({ question: QUESTION }, "omp");
 
 			expect(reply.backend).toBe("lightrag");
-			expect(reply.degraded).toBeUndefined();
+			expect(reply.degraded).toBe(false);
 			expect(reply.tandem).toEqual({ lightrag: 1, hindsight: 1, deduplicated: 0, leg: "ok" });
 			expect(reply.chunks.map((chunk) => chunk.origin).sort()).toEqual(["hindsight", "lightrag"]);
 			expect(reply.chunks.find((chunk) => chunk.origin === "hindsight")).toMatchObject({ derived: true, snippet: MEMORY_TEXT });
@@ -256,7 +256,7 @@ describe("docs search with tandem ON", () => {
 			for (const w of [refusing, unreachable]) {
 				const reply = await w.substrate.searchDocs({ question: QUESTION }, "omp");
 				expect(reply.backend).toBe("lightrag");
-				expect(reply.degraded).toBeUndefined();
+				expect(reply.degraded).toBe(false);
 				expect(reply.fallback).toBeUndefined();
 				expect(reply.chunks.map((chunk) => chunk.snippet)).toEqual(["The planner reads the plan."]);
 				expect(reply.tandem).toEqual({ lightrag: 1, hindsight: 0, deduplicated: 0, leg: "empty" });
