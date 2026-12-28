@@ -33,6 +33,7 @@
  */
 import { createHash } from "node:crypto";
 import type { SQL } from "bun";
+import { envFlag } from "../env-flag.ts";
 import { redact } from "../redact.ts";
 import { errnoCode } from "./index.ts";
 import { SESSION_ID_RE } from "./presence.ts";
@@ -918,7 +919,7 @@ function sessionOutcomeOf(status: string | null, state: string | null, reason: s
 
 /** `SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE`: on or 1/true/yes creates the audit table at `migrate()`. Anything else is off. */
 export function steeringAuditTableEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
-	return /^(1|true|yes|on)$/i.test(env[STEERING_AUDIT_TABLE_ENV]?.trim() ?? "");
+	return envFlag(env[STEERING_AUDIT_TABLE_ENV]);
 }
 
 /**

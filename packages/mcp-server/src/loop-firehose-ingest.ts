@@ -23,6 +23,7 @@
  * TTL `loop-firehose.ts` stamps on its records, so span/log samples expire
  * like the rest of the raw firehose.
  */
+import { envFlag } from "./env-flag.ts";
 import { FIREHOSE_TTL_HINT, type GreptimeClientLike, type LoopFirehoseRecord } from "./loop-firehose.ts";
 import type { MetricSampleRow } from "./metrics-history.ts";
 
@@ -41,12 +42,12 @@ export interface SpanLogIngestResult {
 }
 
 /**
- * The effective `SUBSTRATE_LOOP_FIREHOSE` flag: `on` (any case, trimmed),
- * and nothing else, turns span/log ingest on. Anything else — unset
+ * The effective `SUBSTRATE_LOOP_FIREHOSE` flag: `1`, `true`, `yes` or `on`
+ * (any case, trimmed) turns span/log ingest on. Anything else — unset
  * included — is off, so a typo never starts a writer.
  */
 export function loopFirehoseEnabled(env: Record<string, string | undefined> = process.env): boolean {
-	return (env.SUBSTRATE_LOOP_FIREHOSE?.trim() ?? "").toLowerCase() === "on";
+	return envFlag(env.SUBSTRATE_LOOP_FIREHOSE);
 }
 
 /**

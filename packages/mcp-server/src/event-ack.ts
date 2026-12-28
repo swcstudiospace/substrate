@@ -8,6 +8,7 @@
  *
  * Pure: the switch, the input check, the chain name and the fold of acknowledgements into who stands where test without a service.
  */
+import { envFlag } from "./env-flag.ts";
 import { redact } from "./redact.ts";
 
 export const EVENT_ACK_ACTION = "event.ack";
@@ -20,9 +21,9 @@ export const ACK_READ_LIMIT = 200;
 const EVENT_ID_RE = /^evt_[0-9a-f]{32}$/;
 const CONSUMER_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
-/** `SUBSTRATE_EVENT_ACK`: off unless exactly `on`. */
+/** `SUBSTRATE_EVENT_ACK`: off unless 1, true, yes or on. */
 export function eventAckFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export function ackSession(eventId: string): string {

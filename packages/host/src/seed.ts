@@ -6,7 +6,7 @@
 
 import { isValidGraphId } from "./sandbox-options.ts";
 import { type Route, TRACKER_PROXY_PORT, type TestsRoute, trackerRoute } from "./options.ts";
-import { SUBSTRATE_PROXY_URL } from "./substrate-proxy.ts";
+import { PROXY_SECRET_HEADER, SUBSTRATE_PROXY_URL } from "./substrate-proxy.ts";
 import type { GraphNodeView, GraphView } from "./substrate.ts";
 
 /** launcher.py NODE_ID_RE / IDENTIFIER_RE, worktree.py REPO_SLUG_RE. */
@@ -175,6 +175,8 @@ export type SeedFilesInput = {
 	 * The substrate MCP URL written into the seeded entry. Defaults to the host substrate proxy (SUBSTRATE_PROXY_URL).
 	 */
 	substrateMcpUrl?: string;
+	/** The host proxies' per-boot secret, sent as a header by the loopback MCP entries. */
+	proxySecret?: string | undefined;
 	/** Clock for tracking.updatedAt; defaults to the wall clock. */
 	now?: () => Date;
 };
@@ -263,6 +265,24 @@ function hookSettings(): Record<string, unknown> {
 	};
 }
 
+/**
+ * D-11 / SC-2: MCP servers named exactly substrate, notion and linear; loopback URLs only.
+ * notion and linear point at the host's tracker proxy, which is served and reachable only on
+ * tracker_route vm_mcp; elsewhere the entries are inert. The substrate entry points at the host's
+ * substrate proxy on loopback, which attaches the host job bearer; the VM never holds it. The
+ * proxy secret goes only to those loopback proxies, never to an overridden substrate URL.
+ */
+export function mcpServerEntries(proxySecret: string | undefined, substrateMcpUrl: string = SUBSTRATE_PROXY_URL): Record<string, unknown> {
+	const auth = proxySecret === undefined ? {} : { headers: { [PROXY_SECRET_HEADER]: proxySecret } };
+	const entry = (url: string) => ({ type: "http", url, ...auth });
+	const mcpUrl = substrateMcpUrl.trim();
+	return {
+		substrate: mcpUrl === SUBSTRATE_PROXY_URL ? entry(mcpUrl) : { type: "http", url: mcpUrl },
+		notion: entry(`http://127.0.0.1:${TRACKER_PROXY_PORT}/mcp/notion`),
+		linear: entry(`http://127.0.0.1:${TRACKER_PROXY_PORT}/mcp/linear`),
+	};
+}
+
 /** Every file openTask writes under /home/agentos, in write order. */
 export function seedFiles(input: SeedFilesInput): SeedFile[] {
 	const files: SeedFile[] = [{ path: `${VM_HOME}/SUBSTRATE_BRIEF.md`, content: input.brief }];
@@ -277,20 +297,9 @@ export function seedFiles(input: SeedFilesInput): SeedFile[] {
 			files.push({ path: `${VM_HOME}/.claude/skills/${skill.name}/${file.rel}`, content: file.content });
 		}
 	}
-	// D-11 / SC-2: MCP servers named exactly substrate, notion and linear; loopback URLs only.
-	// notion and linear point at the host's tracker proxy, which is served and reachable only
-	// on tracker_route vm_mcp; elsewhere the entries are inert. The substrate entry points at the
-	// host's substrate proxy on loopback, which attaches the host job bearer; the VM never holds it.
-	const mcpUrl = (input.substrateMcpUrl ?? SUBSTRATE_PROXY_URL).trim();
 	files.push({
 		path: `${VM_HOME}/.claude.json`,
-		content: json({
-			mcpServers: {
-				substrate: { type: "http", url: mcpUrl },
-				notion: { type: "http", url: `http://127.0.0.1:${TRACKER_PROXY_PORT}/mcp/notion` },
-				linear: { type: "http", url: `http://127.0.0.1:${TRACKER_PROXY_PORT}/mcp/linear` },
-			},
-		}),
+		content: json({ mcpServers: mcpServerEntries(input.proxySecret, input.substrateMcpUrl) }),
 	});
 	// Tracker locators only — never a token (D-08).
 	files.push({

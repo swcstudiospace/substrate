@@ -193,10 +193,12 @@ describe("memoryHealthScorecard", () => {
 		});
 	});
 
-	test("flag parsing: only `on` turns it on, case- and space-insensitively", () => {
+	test("flag parsing: `1`, `true`, `yes` and `on` turn it on, case- and space-insensitively", () => {
 		expect(parseMemoryHealthFlag(" ON ")).toBe(true);
 		expect(parseMemoryHealthFlag("off")).toBe(false);
-		expect(parseMemoryHealthFlag("1")).toBe(false);
+		expect(parseMemoryHealthFlag("1")).toBe(true);
+		expect(parseMemoryHealthFlag("enabled")).toBe(false);
+		expect(parseMemoryHealthFlag("2")).toBe(false);
 		expect(parseMemoryHealthFlag(undefined)).toBe(false);
 	});
 });

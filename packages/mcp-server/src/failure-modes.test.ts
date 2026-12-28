@@ -94,8 +94,9 @@ describe("preflight", () => {
 });
 
 describe("settings", () => {
-	test("off unless exactly on", () => {
+	test("on for 1, true, yes or on; off for anything else", () => {
 		expect(failureModesFromEnv(" ON ")).toBe(true);
-		expect(failureModesFromEnv("1")).toBe(false);
+		for (const on of ["1", "true", "yes"]) expect(failureModesFromEnv(on)).toBe(true);
+		for (const off of [undefined, "onn", "enabled", "2", "", "off", "0"]) expect(failureModesFromEnv(off)).toBe(false);
 	});
 });

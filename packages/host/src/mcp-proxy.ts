@@ -15,12 +15,16 @@
  * answered with JSON-RPC error -32001 and never reach the child. Log lines carry the tracker, the
  * method and the tool name only — never params, replies or the child's stderr.
  *
+ * A request with an Origin header (403) or a Host other than 127.0.0.1:<port> (421) reaches no child,
+ * as does one without the per-boot secret header (403).
+ *
  * Pure node built-ins; no rivet import (mcp-proxy.test.ts loads this file under bun:test).
  */
 import { spawn as spawnProcess } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createInterface } from "node:readline";
 import { TRACKER_PROXY_PORT } from "./options.ts";
+import { refuseForeignRequest, secretDigest } from "./substrate-proxy.ts";
 
 export const TRACKERS = ["notion", "linear"] as const;
 export type Tracker = (typeof TRACKERS)[number];
@@ -243,7 +247,8 @@ export function spawnUltrathinkMcp(tracker: Tracker): TrackerChild {
 	};
 }
 
-export type TrackerProxyOptions = { spawn?: SpawnTrackerChild; log: (line: string) => void; timeoutMs?: number | undefined };
+/** `secret`: the per-boot value every request must present in PROXY_SECRET_HEADER. */
+export type TrackerProxyOptions = { secret: string; spawn?: SpawnTrackerChild; log: (line: string) => void; timeoutMs?: number | undefined };
 
 type Body = { ok: true; text: string } | { ok: false; status: 413 };
 
@@ -280,8 +285,10 @@ function refusal(tracker: Tracker): string {
 /** The node:http server; `close()` also kills the children. */
 export function createTrackerProxy(options: TrackerProxyOptions): Server {
 	const log = options.log;
+	const expected = secretDigest(options.secret);
 	const bridge = new StdioBridge({ spawn: options.spawn ?? spawnUltrathinkMcp, log, timeoutMs: options.timeoutMs });
 	const server = createServer(async (req, res) => {
+		if (refuseForeignRequest(req, res, expected)) return;
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
 		const match = PATH_RE.exec(url.pathname);
 		const tracker = TRACKERS.find((t) => t === match?.[1]);

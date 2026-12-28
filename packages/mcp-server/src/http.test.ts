@@ -1401,16 +1401,17 @@ describe("a 500 does not echo the cause", () => {
 			return true;
 		}) as typeof process.stderr.write;
 		try {
-			const response = await fetch(`${harness.base}/brief`, {
+			// `/drift` has always answered a `null` body with the generic 500.
+			const response = await fetch(`${harness.base}/drift`, {
 				method: "POST",
 				headers: JSON_HEADERS,
-				body: "x".repeat(1_000_001),
+				body: "null",
 			});
 			const body = (await response.json()) as { error: string; correlation_id?: string };
 
 			expect(response.status).toBe(500);
 			expect(body.error).toBe("internal error");
-			expect(JSON.stringify(body)).not.toContain("request body too large");
+			expect(JSON.stringify(body)).not.toContain("request body is null");
 			const correlationId = body.correlation_id ?? "";
 			expect(correlationId).toMatch(/^[0-9a-f-]{36}$/);
 			expect(lines.join("")).toContain(correlationId);

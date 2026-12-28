@@ -11,9 +11,10 @@
  * without a service. The tool gates (flag, authenticated surface, repository grant, redaction) live in
  * `Substrate.presencePublish` and `Substrate.presenceWho`.
  */
+import { envFlag } from "./env-flag.ts";
 import type { Surface } from "./types.ts";
 
-/** `SUBSTRATE_PRESENCE` and `SUBSTRATE_PRESENCE_TTL_S`. Off by default; any value but `on` is off, so a typo never switches it on. */
+/** `SUBSTRATE_PRESENCE` and `SUBSTRATE_PRESENCE_TTL_S`. Off by default; only 1, true, yes or on switch it on, so a typo never does. */
 export interface PresenceSettings {
 	enabled: boolean;
 	ttlS: number;
@@ -34,7 +35,7 @@ export function presenceFromEnv(env: Record<string, string | undefined> = proces
 	const raw = Number(env.SUBSTRATE_PRESENCE_TTL_S?.trim());
 	const ttl = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : DEFAULT_PRESENCE_TTL_S;
 	return {
-		enabled: (env.SUBSTRATE_PRESENCE?.trim().toLowerCase() ?? "") === "on",
+		enabled: envFlag(env.SUBSTRATE_PRESENCE),
 		ttlS: Math.min(PRESENCE_TTL_MAX_S, Math.max(PRESENCE_TTL_MIN_S, ttl)),
 	};
 }

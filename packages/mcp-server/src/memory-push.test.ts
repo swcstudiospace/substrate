@@ -7,9 +7,10 @@ const same = (text: string): string => text;
 const REPO = "acme/app";
 
 describe("memoryPushFromEnv", () => {
-	test("off unless exactly `on`", () => {
+	test("on for 1, true, yes or on; anything else is off", () => {
 		expect(memoryPushFromEnv({}).enabled).toBe(false);
-		expect(memoryPushFromEnv({ SUBSTRATE_MEMORY_PUSH: "yes" }).enabled).toBe(false);
+		expect(memoryPushFromEnv({ SUBSTRATE_MEMORY_PUSH: "enabled" }).enabled).toBe(false);
+		expect(memoryPushFromEnv({ SUBSTRATE_MEMORY_PUSH: "yes" }).enabled).toBe(true);
 		expect(memoryPushFromEnv({ SUBSTRATE_MEMORY_PUSH: "on" }).enabled).toBe(true);
 	});
 });

@@ -21,6 +21,7 @@
  * exists before any insert runs, and the insert runs only when the flag
  * is on.
  */
+import { envFlag } from "./env-flag.ts";
 import type { LoopTransition } from "./loop-clock.ts";
 
 /** The environment variable that gates live clock writes. */
@@ -57,7 +58,7 @@ export function clockInsertSql(event: LoopTransition): { sql: string; params: re
 
 /** `SUBSTRATE_LOOP_CLOCK`: on or 1/true/yes enables live writes. Anything else, unset included, is off. */
 export function loopClockEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
-	return /^(1|true|yes|on)$/i.test(env[LOOP_CLOCK_ENV]?.trim() ?? "");
+	return envFlag(env[LOOP_CLOCK_ENV]);
 }
 
 /**

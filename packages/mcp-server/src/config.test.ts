@@ -698,9 +698,10 @@ describe("TEI and the embedding cache (phase 64)", () => {
 		expect(low).toMatchObject({ timeoutMs: 100, batch: 1 });
 	});
 
-	test("the embedding cache is off unless exactly `on`, and its TTL is clamped", () => {
+	test("the embedding cache is off unless an on spelling, and its TTL is clamped", () => {
 		expect(embedCacheFromEnv({}).enabled).toBe(false);
-		for (const value of ["", "off", "1", "true", "yes", "onn"]) expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE: value }).enabled).toBe(false);
+		for (const value of ["", "off", "0", "false", "onn"]) expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE: value }).enabled).toBe(false);
+		expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE: "true" }).enabled).toBe(true);
 		expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE: " ON " }).enabled).toBe(true);
 		expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE_TTL_S: "3600" }).ttlS).toBe(3600);
 		expect(embedCacheFromEnv({ SUBSTRATE_EMBED_CACHE_TTL_S: "1" }).ttlS).toBe(60);
@@ -731,9 +732,10 @@ describe("TEI and the embedding cache (phase 64)", () => {
 });
 
 describe("Anda brain reach", () => {
-	test("SUBSTRATE_ANDA_EXACT_READ is off unless it says on", () => {
+	test("SUBSTRATE_ANDA_EXACT_READ is off unless an on spelling", () => {
 		expect(andaCognitionFromEnv({}).exactRead).toBe(false);
-		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: "true" }).exactRead).toBe(false);
+		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: "onn" }).exactRead).toBe(false);
+		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: "true" }).exactRead).toBe(true);
 		expect(andaCognitionFromEnv({ SUBSTRATE_ANDA_EXACT_READ: " ON " }).exactRead).toBe(true);
 	});
 
@@ -812,10 +814,10 @@ describe("Anda brain reach", () => {
 });
 
 describe("SUBSTRATE_RECALL_ANCHOR_PROOF (MF17)", () => {
-	test("off by default, and on only when the value is on, case- and space-insensitively", () => {
+	test("off by default, and on only for an on spelling, case- and space-insensitively", () => {
 		expect(loadConfig({}).recallAnchorProof).toBe(false);
 		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "off" }).recallAnchorProof).toBe(false);
-		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "yes" }).recallAnchorProof).toBe(false);
+		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "true" }).recallAnchorProof).toBe(true);
 		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: " ON " }).recallAnchorProof).toBe(true);
 	});
 });

@@ -11,6 +11,7 @@
  *
  * Pure: the shape, the fold and the advice.
  */
+import { envFlag } from "./env-flag.ts";
 import { redact } from "./redact.ts";
 
 export const DIFF_RISK_ACTION = "diff.risk.record";
@@ -22,9 +23,9 @@ export const STRICT_RATE = 0.3;
 export const STRICT_LIFT = 1.5;
 export const RELAXED_LIFT = 0.5;
 
-/** `SUBSTRATE_DIFF_RISK`: off unless exactly `on`. */
+/** `SUBSTRATE_DIFF_RISK`: off unless `1`, `true`, `yes` or `on`. */
 export function diffRiskFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 export interface ChangedFile {

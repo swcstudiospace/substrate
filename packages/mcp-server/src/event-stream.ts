@@ -14,6 +14,7 @@
 import { RedisClient } from "bun";
 import { COMMAND_TIMEOUT_MS } from "./cache.ts";
 import { sharedDeadline } from "./deadline.ts";
+import { envFlag } from "./env-flag.ts";
 import { REDACTED, redact } from "./redact.ts";
 
 export const EVENT_STREAM_KEY = "substrate:v1:stream:events";
@@ -34,7 +35,7 @@ export interface EventStreamSettings {
 export function eventStreamFromEnv(env: Record<string, string | undefined> = process.env): EventStreamSettings {
 	const raw = Number(env.SUBSTRATE_EVENT_STREAM_MAXLEN?.trim());
 	const maxLen = Number.isFinite(raw) && raw > 0 ? Math.min(STREAM_MAXLEN_MAX, Math.max(STREAM_MAXLEN_MIN, Math.floor(raw))) : STREAM_MAXLEN_DEFAULT;
-	return { enabled: (env.SUBSTRATE_EVENT_STREAM?.trim().toLowerCase() ?? "") === "on", maxLen };
+	return { enabled: envFlag(env.SUBSTRATE_EVENT_STREAM), maxLen };
 }
 
 /** One ring entry. `position` is the stream's own id (`<ms>-<seq>`), strictly increasing in ingest order. */

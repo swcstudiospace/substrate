@@ -59,6 +59,7 @@ import {
 	writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { envFlag } from "../../mcp-server/src/env-flag.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
 
 export const DEFAULT_SPOOL_MAX = 5000;
@@ -133,7 +134,7 @@ export function spoolConfig(env: NodeJS.ProcessEnv = process.env): SpoolConfig {
 	const warnings: string[] = [];
 	const rawMode = env.SUBSTRATE_EVENT_SPOOL?.trim().toLowerCase();
 	let mode: SpoolMode = "off";
-	if (rawMode === "on") mode = "on";
+	if (envFlag(rawMode)) mode = "on";
 	else if (rawMode !== undefined && rawMode !== "" && rawMode !== "off") {
 		warnings.push("SUBSTRATE_EVENT_SPOOL must be off or on; using off");
 	}
