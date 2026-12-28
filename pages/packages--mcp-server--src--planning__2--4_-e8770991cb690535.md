@@ -56,15 +56,15 @@ This part of `packages/mcp-server/src/planning` implements the observer that pub
 - `packages/mcp-server/src/index.ts`
 - `packages/mcp-server/src/live-session-consumer.test-support.ts`
 - `packages/mcp-server/src/loop-gsd-feed.ts`
+- `packages/mcp-server/src/mcp-http.ts`
 - `packages/mcp-server/src/mcp.ts`
 - `packages/mcp-server/src/memory-push.ts`
 - `packages/mcp-server/src/metrics-history.ts`
 - `packages/mcp-server/src/room-wake.ts`
 - `packages/mcp-server/src/server.ts`
+- `packages/mcp-server/src/service/adapters.ts`
 - `packages/mcp-server/src/session-context.ts`
 - `packages/mcp-server/src/session-snapshot.ts`
-- `packages/mcp-server/src/steering-messaging.ts`
-- `packages/mcp-server/src/steering-phase.ts`
 
 ## Files
 

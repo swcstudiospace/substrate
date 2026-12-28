@@ -43,6 +43,7 @@ This module validates skill proposals, publishes them as GitHub pull requests ag
 - `packages/mcp-server/src/agent-card.ts`
 - `packages/mcp-server/src/docs-ingest.ts`
 - `packages/mcp-server/src/docs-migrate.ts`
+- `packages/mcp-server/src/index-row-mappers.ts`
 - `packages/mcp-server/src/index-store.ts`
 - `packages/mcp-server/src/mcp.ts`
 - `packages/mcp-server/src/planning/index.ts`
