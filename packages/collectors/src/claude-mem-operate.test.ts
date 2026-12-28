@@ -189,7 +189,7 @@ describe("the bridge service", () => {
 
 	test("names the user's tokens folder unless the operator already said where a token is", () => {
 		const ours = 'SUBSTRATE_STATE_DIR="/s"\n';
-		expect(withTokensDir("", ours, "/home/u/.config/substrate/tokens")).toBe(`${ours}SUBSTRATE_TOKENS_DIR="/home/u/.config/substrate/tokens"\n`);
+		expect(withTokensDir("", ours, "/u/tokens")).toBe(`${ours}SUBSTRATE_TOKENS_DIR="/u/tokens"\n`);
 		for (const existing of ['SUBSTRATE_TOKENS_DIR="/elsewhere"', 'SUBSTRATE_TOKEN_FILE="/f"', "SUBSTRATE_TOKEN=x"]) {
 			expect(withTokensDir(existing, ours, "/t")).toBe(ours);
 		}
