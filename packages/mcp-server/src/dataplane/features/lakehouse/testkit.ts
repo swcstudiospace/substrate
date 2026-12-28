@@ -5,13 +5,16 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { merkleRootHex } from "@substrate/ledger";
 import type { SQL } from "bun";
+import { z } from "zod";
+import type { SubstrateConfig } from "../../../config.ts";
+import { stub } from "../../../test-support.ts";
 import { openLakehouse } from "../../../iceberg-lakehouse-open.ts";
 import { fakeCatalog, MemoryBucket } from "../../../planes/iceberg-test-support.ts";
 import type { Lakehouse } from "../../../planes/iceberg.ts";
 import type { Substrate } from "../../../service.ts";
 import type { SubstrateEvent } from "../../../types.ts";
 import { testHarness } from "../../engine/testing.ts";
-import type { Actor, FeatureId, TestHarness, TestHarnessOptions } from "../../engine/types.ts";
+import type { Actor, FeatureId, TestHarness } from "../../engine/types.ts";
 import { lakehouseModules } from "./index.ts";
 import { RELEASED_COLUMNS } from "./released.ts";
 import type { LakehouseOptions } from "./shared.ts";
@@ -54,7 +57,7 @@ function fakeSource(time: () => string): { db: Database; sql: SQL } {
 			.replaceAll("select jsonb_array_elements_text(?)", "select value from json_each(?)");
 		return db.query(text).all(...values);
 	};
-	return { db, sql: sql as unknown as SQL };
+	return { db, sql: stub<SQL>(sql) };
 }
 
 export interface FakeWarehouse {
@@ -74,6 +77,7 @@ export interface FakeWarehouse {
 }
 
 const SQL_TYPES = { string: "VARCHAR", number: "BIGINT", time: "TIMESTAMP" } as const;
+const statement = z.object({ sql: z.string() });
 
 function fakeWarehouse(): FakeWarehouse {
 	const db = new Database(":memory:");
@@ -101,7 +105,7 @@ function fakeWarehouse(): FakeWarehouse {
 		return db.query(sql.replace(/(\w+) AT \(SNAPSHOT => '(\w+)'\)/, "$1__$2")).all() as Record<string, unknown>[];
 	};
 	const handle = async (_input: string, init: RequestInit): Promise<Response> => {
-		const { sql } = JSON.parse(String(init.body)) as { sql: string };
+		const { sql } = statement.parse(JSON.parse(String(init.body)));
 		if (fake.down) return new Response("", { status: 503 });
 		if (fake.failOnce !== null && sql.includes(fake.failOnce)) {
 			fake.failOnce = null;
@@ -113,7 +117,7 @@ function fakeWarehouse(): FakeWarehouse {
 	};
 	const fake: FakeWarehouse = {
 		db,
-		fetch: handle as unknown as typeof fetch,
+		fetch: stub<typeof fetch>(handle),
 		down: false,
 		failOnce: null,
 		grants: [],
@@ -180,14 +184,14 @@ export function world(setup: WorldOptions = {}): World {
 	const source = fakeSource(() => state.sourceTime ?? time.iso());
 	const options = Object.assign(setup.options ?? {}, { fetch: warehouse.fetch, lakehouse: seams, env: { ...env, ...setup.options?.env } });
 	const modules = lakehouseModules(options).filter((module) => setup.features?.includes(module.id) ?? true);
-	const config = {
+	const config = stub<SubstrateConfig>({
 		// `omp` holds an operator token, so its governed-forget notes are trusted.
 		tokens: new Map([["operator-token", "omp"]]),
 		operatorTokens: new Set(["operator-token"]),
 		databend: { url: "http://warehouse.test", user: "root", database: DB, timeoutMs: 1000 },
 		solana: { rpcUrl: "https://api.devnet.solana.com", problem: null },
-	} as unknown as NonNullable<TestHarnessOptions["config"]>;
-	const harness = testHarness(modules, { now: () => time.now(), sql: source.sql, config, substrate: { greptime: ledger.greptime as unknown as Substrate["greptime"] }, ...(setup.ledger === undefined ? {} : { ledger: setup.ledger }) });
+	});
+	const harness = testHarness(modules, { now: () => time.now(), sql: source.sql, config, substrate: stub<Substrate>({ greptime: ledger.greptime }), ...(setup.ledger === undefined ? {} : { ledger: setup.ledger }) });
 	return {
 		clock: time,
 		get sourceTime() {

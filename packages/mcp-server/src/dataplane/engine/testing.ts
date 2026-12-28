@@ -10,6 +10,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { loadConfig, type SubstrateConfig } from "../../config.ts";
 import { authorizeRepo, REPO_REFUSAL_MESSAGES, type RepoScopeRefusal } from "../../repo-scope.ts";
 import type { EmitOptions, EmitResult, Substrate } from "../../service.ts";
+import { stub } from "../../test-support.ts";
 import type { EventInput, SubstrateEvent, Surface } from "../../types.ts";
 import { FeatureEngine } from "./engine.ts";
 import { MemoryFeatureStore } from "./memory-store.ts";
@@ -79,7 +80,7 @@ export function testHarness(modules: readonly FeatureModule[], options: TestHarn
 		return older.slice(0, Math.min(filter.limit ?? 100, 500));
 	};
 
-	const substrate = {
+	const substrate = stub<Substrate>({
 		emit: append,
 		scopedRepoRefusal: async (_route: string, surface: Surface | null, named: string | null | undefined): Promise<RepoScopeRefusal | null> => {
 			if (named === undefined || named === null || named === "") return null;
@@ -87,7 +88,7 @@ export function testHarness(modules: readonly FeatureModule[], options: TestHarn
 			return gate.ok ? null : { ok: false, status: 403, body: { error: gate.reason, problem: REPO_REFUSAL_MESSAGES[gate.reason] } };
 		},
 		...options.substrate,
-	} as unknown as Substrate;
+	});
 
 	const deps: FeatureDeps = { substrate, config, sql: options.sql ?? null, ledger, now };
 	/** Set while an observer or a sweep runs: waiting for the engine there would wait for itself. */

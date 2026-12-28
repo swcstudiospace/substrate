@@ -22,11 +22,15 @@ type Standing = CorroborationRecord & { readonly state: "SINGLE" | "CORROBORATED
 /**
  * The words of the first assertion still in force are the claim; other words dissent. An assertion whose entry is
  * superseded or forgotten counts for neither side. A source adds itself only with a source event of its own: one that
- * cites another assertion's event or entry is a copy.
+ * cites another assertion's entry, in force or not and whatever the order they were asserted in, or an event already
+ * counted, is a copy. Assertions made in the same millisecond are taken in entry-id order.
  */
 async function standing(context: ServerContext, claimKey: string): Promise<Standing> {
 	const index = requireIndex(context.deps);
-	const records = (await allRecords<AssertionData>(context, ID, { keyPrefix: `${shortHash(claimKey)}|` })).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+	const records = (await allRecords<AssertionData>(context, ID, { keyPrefix: `${shortHash(claimKey)}|` })).sort(
+		(a, b) => a.createdAt.localeCompare(b.createdAt) || a.data.entryId.localeCompare(b.data.entryId),
+	);
+	const entryIds = new Set(records.map((record) => record.data.entryId));
 	const sources: string[] = [];
 	const contradicting: string[] = [];
 	const seen = new Set<string>();
@@ -39,9 +43,9 @@ async function standing(context: ServerContext, claimKey: string): Promise<Stand
 			if (!contradicting.includes(data.source)) contradicting.push(data.source);
 			continue;
 		}
-		const independent = !sources.includes(data.source) && (sources.length === 0 || (data.sourceEvent !== null && !seen.has(data.sourceEvent)));
+		const copy = data.sourceEvent !== null && data.sourceEvent !== data.entryId && entryIds.has(data.sourceEvent);
+		const independent = !copy && !sources.includes(data.source) && (sources.length === 0 || (data.sourceEvent !== null && !seen.has(data.sourceEvent)));
 		if (independent) sources.push(data.source);
-		seen.add(data.entryId);
 		if (data.sourceEvent !== null) seen.add(data.sourceEvent);
 	}
 	const state = contradicting.length > 0 ? "CONTESTED" : sources.length >= 2 ? "CORROBORATED" : "SINGLE";

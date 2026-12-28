@@ -4,7 +4,7 @@ import { bankForSurface } from "../../../../planes/hindsight.ts";
 import type { MemoryEntry, SubstrateEvent, Surface } from "../../../../types.ts";
 import type { BankDeliveryRow, MemoryLineageRef } from "../../../catalogue/memory.ts";
 import { action, creation, feature, walkLedger, type Actor, type FeatureDeps, type FeatureModule, type ServerContext } from "../../../engine/types.ts";
-import { allRecords, redactionRules, treeView } from "../common.ts";
+import { allRecords, secretRewrites, treeView } from "../common.ts";
 import { BANK, entryCopies, entryDocumentId, entryItem, ID, indexOf, inForce, message, NO_INPUT, putDocument, readDocument, readEntry, textHash, type Plane } from "./shared.ts";
 
 const LINEAGE = "CF-MEMORY-08";
@@ -40,7 +40,7 @@ async function copyRefusal(plane: Plane, context: ServerContext, actor: Actor, e
 
 /** The entry's document with every secret rule applied. */
 async function itemFor(context: ServerContext, entry: MemoryEntry, documentId: string, extra?: Record<string, string>) {
-	const rules = await redactionRules(context);
+	const rules = await secretRewrites(context);
 	return entryItem({ ...entry, text: rules(entry.text) }, documentId, extra);
 }
 

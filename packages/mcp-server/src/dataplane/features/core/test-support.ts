@@ -2,6 +2,7 @@
 import type { GitRunner } from "../../../planning/checkout.ts";
 import type { SubstrateConfig } from "../../../config.ts";
 import type { Substrate } from "../../../service.ts";
+import { stub } from "../../../test-support.ts";
 import type { EventKind, GraphView, SubstrateEvent, Surface } from "../../../types.ts";
 import { WRITER_FIELD, type Actor, type Writer } from "../../engine/types.ts";
 
@@ -55,7 +56,7 @@ export function ledgerEvent(fields: { surface?: Surface; writer?: Writer | null;
 /** A graph registry holding one graph, whatever its id: who registered it and its nodes' claims and states. */
 export function registry(surface: Surface, nodes: readonly Partial<GraphView["nodes"][number]>[] = []): Partial<Substrate> {
 	const full = nodes.map((node) => ({ claimed_by: null, claim_session: null, state: "started", ...node }));
-	return { getGraph: (async () => ({ surface, nodes: full })) as unknown as Substrate["getGraph"] };
+	return stub<Substrate>({ getGraph: async () => ({ surface, nodes: full }) });
 }
 
 export function transition(runId: string, node: string, seq: number, to: string, phase = "execute"): SubstrateEvent {

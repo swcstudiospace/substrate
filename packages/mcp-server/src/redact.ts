@@ -299,6 +299,11 @@ export function redact(text: string): string {
 	return out;
 }
 
+/** Replace every match of a caller-supplied pattern, a rule added after the built-in table, with the marker. */
+export function redactPattern(text: string, pattern: string): string {
+	return text.replace(new RegExp(pattern, "g"), REDACTED);
+}
+
 /**
  * Each rule's own `apply`, or the plain pattern replace.
  *

@@ -1,12 +1,12 @@
 /** In-memory stand-ins for the index, the nexus and Hindsight behind the real client boundaries. */
 import type { NexusPort, RecallHit as NexusHit } from "../../../../anda/port.ts";
 import { HindsightFake } from "../../../../hindsight-fake.ts";
-import type { IndexStore } from "../../../../index-store.ts";
 import { HtilBus, InMemoryHtilBusDriver, type HtilBusOptions } from "../../../../loop-htil-bus.ts";
 import type { MemoryBank, MemoryBankEdge } from "../../../../memory-banks.ts";
 import type { LoggedReceipt } from "../../../../memory-receipts-store.ts";
 import { clearEnsuredBanks } from "../../../../planes/hindsight.ts";
 import type { Substrate } from "../../../../service.ts";
+import { stub } from "../../../../test-support.ts";
 import type { MemoryEntry, SubstrateEvent } from "../../../../types.ts";
 import type { Actor } from "../../../engine/types.ts";
 import type { LatePorts } from "./shared.ts";
@@ -100,19 +100,19 @@ export class World {
 	};
 
 	substrate(extra: Partial<Substrate> = {}): Partial<Substrate> {
-		return {
-			index: this.index as unknown as IndexStore,
+		return stub<Substrate>({
+			index: this.index,
 			andaPort: () => this.anda as NexusPort,
-			memoryForget: (async (request: { entry_ids: string[] }) => {
+			memoryForget: async (request: { entry_ids: string[] }) => {
 				for (const found of this.entries) if (request.entry_ids.includes(found.id)) found.superseded_by = `forgotten:fg_${"0".repeat(26)}`;
 				return {};
-			}) as unknown as Substrate["memoryForget"],
-			memoryBankLink: (async (_surface: unknown, _operator: boolean, input: { from_bank: string; to_bank: string; weight?: number }) => {
+			},
+			memoryBankLink: async (_surface: unknown, _operator: boolean, input: { from_bank: string; to_bank: string; weight?: number }) => {
 				this.edge(input.from_bank, input.to_bank, input.weight ?? 1);
 				return { ok: true };
-			}) as unknown as Substrate["memoryBankLink"],
-			emit: (async () => ({ stored: true })) as unknown as Substrate["emit"],
+			},
+			emit: async () => ({ stored: true }),
 			...extra,
-		};
+		});
 	}
 }

@@ -2,6 +2,7 @@
 import type { SQL } from "bun";
 import type { EventInput, SubstrateEvent, Surface } from "../../../types.ts";
 import type { Substrate } from "../../../service.ts";
+import { stub } from "../../../test-support.ts";
 import type { Actor } from "../../engine/types.ts";
 
 export const OPERATOR: Actor = { surface: "omp", isOperator: true, isServer: false };
@@ -28,7 +29,7 @@ export function clock(start = "2026-12-01T00:00:00.000Z"): Clock {
 /** A database that answers each statement from `answer`; its text has `?` where a value is bound. */
 export function fakeSql(answer: (text: string, values: readonly unknown[]) => readonly unknown[]): SQL {
 	const run = async (strings: TemplateStringsArray, ...values: unknown[]) => answer(strings.join("?"), values);
-	return Object.assign(run, { unsafe: async (text: string) => answer(text, []) }) as unknown as SQL;
+	return stub<SQL>(Object.assign(run, { unsafe: async (text: string) => answer(text, []) }));
 }
 
 let sequence = 0;
@@ -62,7 +63,7 @@ export function recordingSubstrate(emitted: EventInput[]): Partial<Substrate> {
 		emitted.push(input);
 		return { event: ledgerEvent(input.action ?? "", input.ts ?? "2026-12-01T00:00:00.000Z", input.payload ?? {}, input.surface), stored: true };
 	};
-	return { emit: emit as unknown as Substrate["emit"] };
+	return stub<Substrate>({ emit });
 }
 
 export function named(events: readonly EventInput[], action: string): EventInput[] {

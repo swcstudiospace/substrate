@@ -1,6 +1,7 @@
 /** The real engine over the in-memory store, with the service parts a hook test needs. */
 import { loadConfig, type SubstrateConfig } from "../../config.ts";
 import type { Substrate } from "../../service.ts";
+import { stub } from "../../test-support.ts";
 import type { EventInput, SubstrateEvent } from "../../types.ts";
 import { FeatureEngine } from "../engine/engine.ts";
 import { MemoryFeatureStore } from "../engine/memory-store.ts";
@@ -22,9 +23,28 @@ export function hookWorld(modules: readonly FeatureModule[], substrate: Partial<
 	const settings: SubstrateConfig = { ...loadConfig({}), dataplane: { enabled: true, surfaces: null, runners: new Set() }, ...config };
 	const emit = async (input: EventInput) => {
 		emitted.push(input);
-		return { event: input as unknown as SubstrateEvent, stored: true };
+		const event: SubstrateEvent = {
+			id: `evt_hook_${emitted.length}`,
+			ts: input.ts ?? new Date().toISOString(),
+			surface: input.surface,
+			session_id: input.session_id ?? null,
+			graph_id: input.graph_id ?? null,
+			node_id: input.node_id ?? null,
+			linear_identifier: input.linear_identifier ?? null,
+			step: input.step ?? null,
+			repo: input.repo ?? null,
+			branch: input.branch ?? null,
+			actor: input.actor ?? "agent",
+			kind: input.kind,
+			summary: input.summary,
+			payload: input.payload ?? {},
+			...(input.action === undefined ? {} : { action: input.action }),
+			hash: "",
+			prev: null,
+		};
+		return { event, stored: true };
 	};
-	const service = { emit, scopedRepoRefusal: async () => null, ...substrate } as unknown as Substrate;
+	const service = stub<Substrate>({ emit, scopedRepoRefusal: async () => null, ...substrate });
 	const store = new MemoryFeatureStore();
 	const engine = new FeatureEngine({
 		modules,

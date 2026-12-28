@@ -7,6 +7,7 @@ import type { Substrate } from "../../../service.ts";
 import type { SubstrateConfig } from "../../../config.ts";
 import type { EventInput, SubstrateEvent, Surface } from "../../../types.ts";
 import type { LeaseSnapshot } from "../../../lease.ts";
+import { stub } from "../../../test-support.ts";
 import { argsDigest, argsKeys } from "../../contracts.ts";
 import { WRITER_FIELD, type Actor, type FeatureRecord, type Outcome, type Writer } from "../../engine/types.ts";
 import { testHarness } from "../../engine/testing.ts";
@@ -110,7 +111,7 @@ export function world(control: ControlPlanePort | null = null) {
 		expires_at: iso(3_600_000),
 		last_seen_at: new Date(session.lastSeenMs).toISOString(),
 	});
-	const liveSessions = {
+	const liveSessions = stub<LiveSessionAuthority>({
 		originOf: async (id: string) => {
 			const session = origins.get(id);
 			return session ? { ok: true as const, ownerSurface: session.surface, repoId: session.repo } : { ok: false as const, error: { code: "not-found" as const } };
@@ -122,7 +123,7 @@ export function world(control: ControlPlanePort | null = null) {
 				: { ok: false as const, error: { code: "not-found" as const } },
 		close: async (access: { sessionId: string }) =>
 			sessions.delete(access.sessionId) ? { ok: true as const } : { ok: false as const, error: { code: "not-found" as const } },
-	} as unknown as LiveSessionAuthority;
+	});
 
 	const bus = new HtilBus(new InMemoryHtilBusDriver(), {
 		now: () => new Date(clock.ms),
@@ -131,7 +132,7 @@ export function world(control: ControlPlanePort | null = null) {
 		},
 	});
 
-	const substrate = {
+	const substrate = stub<Substrate>({
 		// The harness copies this object, so the part that changes on restart is a getter one level down.
 		steering: {
 			enabled: true,
@@ -159,13 +160,13 @@ export function world(control: ControlPlanePort | null = null) {
 			if (found) found.lease = { ...found.lease, lease_id: null, surface: null, session_id: null, expires_at: null, epoch: found.lease.epoch + 1 };
 			return found !== undefined;
 		},
-	} as unknown as Partial<Substrate>;
+	});
 
-	const config = {
+	const config = stub<SubstrateConfig>({
 		operatorTokens: new Set(["token-cursor"]),
 		tokens: new Map([["token-cursor", "cursor"]]),
 		presence: { enabled: true, ttlS: 120 },
-	} as unknown as Partial<SubstrateConfig>;
+	});
 
 	const harness = testHarness(STEERING_MODULES, { now: () => new Date(clock.ms), ledger, substrate, config });
 

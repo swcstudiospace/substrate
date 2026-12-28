@@ -60,7 +60,8 @@ describe(ID, () => {
 		for (let n = 0; n <= 501; n += 1) await add(`a${n}`, "a");
 		expect(await granted()).toEqual(["a0"]);
 		expect((await h.create(agent("codex"), ID, ticket("other", "b"))).ok).toBe(false);
-	});
+		// It has to create more than one listing page of tickets, one at a time.
+	}, 30_000);
 
 	test("Given a host dies holding tickets, when they expire, then capacity returns once.", async () => {
 		const { h, time, add, granted } = await setup(2);

@@ -1,7 +1,7 @@
 /** Rules every memory feature shares: the walk over a feature's records, and what a tree bank may hold. */
 import type { SubstrateConfig } from "../../../config.ts";
 import { canonicalMemoryScope } from "../../../memory-scope.ts";
-import { REDACTED, redact } from "../../../redact.ts";
+import { redact, redactPattern } from "../../../redact.ts";
 import type { MemoryEntry } from "../../../types.ts";
 import { walkRecords, type FeatureFilter, type FeatureId, type FeatureRecord, type ServerContext } from "../../engine/types.ts";
 import { isPrivateScope } from "./early/shared.ts";
@@ -20,12 +20,10 @@ function restricted(config: Pick<SubstrateConfig, "memoryScope" | "repoScope">, 
 	return config.repoScope.enforced && (repo !== null || canonical?.startsWith("repo:") === true || canonical?.startsWith("graph:") === true);
 }
 
-export const scrub = (text: string, pattern: string): string => text.replace(new RegExp(pattern, "g"), REDACTED);
-
 /** `text` with every CF-MEMORY-12 secret rule applied, so no later write puts back what a rewrite removed. */
-export async function redactionRules(context: Pick<ServerContext, "features" | "deps">): Promise<(text: string) => string> {
+export async function secretRewrites(context: Pick<ServerContext, "features" | "deps">): Promise<(text: string) => string> {
 	const patterns = new Set((await allRecords<{ pattern: string }>(context, "CF-MEMORY-12")).map((record) => record.data.pattern));
-	return (text) => [...patterns].reduce(scrub, text);
+	return (text) => [...patterns].reduce(redactPattern, text);
 }
 
 /**
@@ -33,7 +31,7 @@ export async function redactionRules(context: Pick<ServerContext, "features" | "
  * it, or null when it is private, restricted to some surfaces, or text the redactor would change.
  */
 export async function treeView(context: Pick<ServerContext, "features" | "deps">): Promise<(entry: MemoryEntry) => MemoryEntry | null> {
-	const rules = await redactionRules(context);
+	const rules = await secretRewrites(context);
 	const { config } = context.deps;
 	return (entry) => {
 		if (isPrivateScope(entry.scope) || restricted(config, entry.scope, entry.repo ?? null)) return null;

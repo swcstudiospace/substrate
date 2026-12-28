@@ -47,7 +47,7 @@ function eventOf(data: OutboxData, surface: Surface): EventInput {
 		summary: data.event.summary,
 		graph_id: data.runId,
 		payload: { ...data.event.payload, fabric_delivery: deliveryId(data) },
-		idempotency_key: `fabric.${sha256Sync(deliveryId(data)).slice(0, 32)}`,
+		idempotency_key: `fabric:${sha256Sync(deliveryId(data)).slice(0, 32)}`,
 	};
 }
 

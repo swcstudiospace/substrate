@@ -7,7 +7,7 @@ import { deliveryModule, lineageModule } from "./lineage.ts";
 import { promotionModules } from "./promotion.ts";
 import { budgetModule, fusionModule } from "./ranking.ts";
 import { recallModules } from "./recall.ts";
-import { redactionModule } from "./redaction.ts";
+import { secretRewriteModule } from "./secret-rewrite.ts";
 import { planeFor, type EarlyOptions } from "./shared.ts";
 
 export type { EarlyOptions } from "./shared.ts";
@@ -23,7 +23,7 @@ export function createEarlyMemoryModules(options: EarlyOptions = {}): FeatureMod
 		lineageModule(plane),
 		deliveryModule(plane),
 		...forgetModules(plane),
-		redactionModule(plane),
+		secretRewriteModule(plane),
 		...consolidationModules(plane),
 	];
 }

@@ -18,7 +18,7 @@ const INTERVAL_MS = 30_000;
 function required(name: string): string {
 	const value = process.env[name]?.trim() ?? "";
 	if (value === "") {
-		console.error(`${name} is required`);
+		process.stderr.write(`${name} is required\n`);
 		process.exit(2);
 	}
 	return value;
@@ -43,10 +43,10 @@ const once = process.argv.includes("--once");
 for (;;) {
 	try {
 		const round = await exportRound(seam, features);
-		if (round.exported > 0 || round.failed > 0) console.log(JSON.stringify(round));
+		if (round.exported > 0 || round.failed > 0) process.stdout.write(`${JSON.stringify(round)}\n`);
 		if (once) process.exitCode = round.failed > 0 ? 1 : 0;
 	} catch (error) {
-		console.error(`export round failed: ${error instanceof Error ? error.message : String(error)}`);
+		process.stderr.write(`export round failed: ${error instanceof Error ? error.message : String(error)}\n`);
 		if (once) process.exitCode = 1;
 	}
 	if (once) break;

@@ -92,12 +92,12 @@ type Observer = { readonly id: FeatureId; readonly observe: NonNullable<FeatureM
 type Sweeper = { readonly id: FeatureId; readonly sweep: NonNullable<FeatureModule["sweep"]> };
 
 /** Every string of a JSON-shaped value, keys included, passed through {@link redact}; the value itself when nothing changed. */
-export function redactStrings(value: unknown): unknown {
+export function withStringsCleaned(value: unknown): unknown {
 	if (typeof value === "string") return redact(value);
 	if (Array.isArray(value)) {
 		let copy: unknown[] | undefined;
 		for (let index = 0; index < value.length; index += 1) {
-			const next = redactStrings(value[index]);
+			const next = withStringsCleaned(value[index]);
 			if (next !== value[index]) {
 				copy ??= value.slice();
 				copy[index] = next;
@@ -109,7 +109,7 @@ export function redactStrings(value: unknown): unknown {
 	let changed = false;
 	const entries = Object.entries(value).map(([key, inner]) => {
 		const nextKey = redact(key);
-		const next = redactStrings(inner);
+		const next = withStringsCleaned(inner);
 		changed ||= nextKey !== key || next !== inner;
 		return [nextKey, next] as const;
 	});
@@ -146,7 +146,7 @@ function issuesOf(error: z.ZodError): string {
 
 /** What a move stores: redacted, within the cap, and exactly as a later read returns it. */
 function storable(data: unknown): { readonly ok: true; readonly value: unknown } | Refusal {
-	const json = JSON.stringify(redactStrings(data) ?? null);
+	const json = JSON.stringify(withStringsCleaned(data) ?? null);
 	if (Buffer.byteLength(json) > MAX_DATA_BYTES) return refuse("dataplane.refused", `record data exceeds ${MAX_DATA_BYTES} bytes`);
 	return { ok: true, value: JSON.parse(json) };
 }
@@ -271,7 +271,7 @@ export class FeatureEngine {
 			const refused = await this.scopeRefusal("dataplane_query", actor, repoNamed(parsed.data));
 			if (refused !== null) return refused;
 			const result = await query.run({ ...this.viewFor(actor), input: parsed.data, actor });
-			return { ok: true, result: redactStrings(result) };
+			return { ok: true, result: withStringsCleaned(result) };
 		} catch (cause) {
 			return this.unavailable(`${feature} ${name}`, cause);
 		}

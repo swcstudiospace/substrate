@@ -3,6 +3,7 @@ import { HindsightFake } from "../../../../hindsight-fake.ts";
 import type { MemoryBank, MemoryBankEdge, MemoryBankLinkWrite } from "../../../../memory-banks.ts";
 import type { FetchLike } from "../../../../planes/hindsight.ts";
 import type { Substrate } from "../../../../service.ts";
+import { stub } from "../../../../test-support.ts";
 import type { MemoryEntry, SubstrateEvent } from "../../../../types.ts";
 import { testHarness } from "../../../engine/testing.ts";
 import type { Actor, FeatureModule } from "../../../engine/types.ts";
@@ -118,7 +119,7 @@ export function world(options: WorldOptions = {}) {
 		hash: id,
 		prev: null,
 	});
-	const substrate = {
+	const substrate = stub<Substrate>({
 		index,
 		memoryBankLink: async (surface: string, isOperator: boolean, input: { from_bank: string; to_bank: string; weight?: number }) => {
 			for (const bank of [input.from_bank, input.to_bank]) index.register(bank);
@@ -142,7 +143,7 @@ export function world(options: WorldOptions = {}) {
 			ledger.unshift(minted);
 			return { event: minted, stored: true };
 		},
-	} as unknown as Partial<Substrate>;
+	});
 
 	const earlyOptions: EarlyOptions = { hindsight: () => config, fetchImpl, ...(options.summarise === undefined ? {} : { summarise: options.summarise }) };
 	const plane = planeFor(earlyOptions);

@@ -2,9 +2,10 @@
 import { z } from "zod";
 import { sha256Hex } from "../../../../event.ts";
 import { bankForSurface, type HindsightDocument } from "../../../../planes/hindsight.ts";
+import { redactPattern } from "../../../../redact.ts";
 import type { RedactionRewrite } from "../../../catalogue/memory.ts";
 import { action, creation, feature, type FeatureModule, type ServerContext } from "../../../engine/types.ts";
-import { allRecords, scrub, treeView } from "../common.ts";
+import { allRecords, treeView } from "../common.ts";
 import { BANK, DOCUMENT_ID, entryItem, isForgotten, NO_INPUT, putDocument, readDocument, readEntry, removeDocument, type DocumentRef, type Plane } from "./shared.ts";
 
 const FEATURE = "CF-MEMORY-12";
@@ -20,7 +21,7 @@ const INPUT = z.object({
 
 const matches = (text: string, pattern: string): boolean => new RegExp(pattern).test(text);
 
-export function redactionModule(plane: Plane): FeatureModule {
+export function secretRewriteModule(plane: Plane): FeatureModule {
 	const text = async (ref: DocumentRef): Promise<string | null | undefined> => {
 		const read = await readDocument(plane, ref);
 		if (!read.ok) return undefined;
@@ -49,12 +50,12 @@ export function redactionModule(plane: Plane): FeatureModule {
 				return;
 			}
 			const item = entryItem(held, data.documentId);
-			await putDocument(plane, data.bank, { ...item, content: scrub(item.content, data.pattern), tags: document.tags });
+			await putDocument(plane, data.bank, { ...item, content: redactPattern(item.content, data.pattern), tags: document.tags });
 			return;
 		}
 		if (document.text === undefined) return;
 		const metadata = Object.fromEntries(Object.entries(document.metadata).flatMap(([name, value]) => (typeof value === "string" ? [[name, value]] : [])));
-		await putDocument(plane, data.bank, { content: scrub(document.text, data.pattern), tags: document.tags, metadata, document_id: data.documentId });
+		await putDocument(plane, data.bank, { content: redactPattern(document.text, data.pattern), tags: document.tags, metadata, document_id: data.documentId });
 	};
 
 	const rewrite = async (context: ServerContext, key: string, data: RewriteData): Promise<void> => {
@@ -93,7 +94,7 @@ export function redactionModule(plane: Plane): FeatureModule {
 			},
 			data: async ({ input }) => {
 				const held = (await text(input)) ?? "";
-				return { ...input, oldSha256: sha256Hex(held), newSha256: sha256Hex(scrub(held, input.pattern)) };
+				return { ...input, oldSha256: sha256Hex(held), newSha256: sha256Hex(redactPattern(held, input.pattern)) };
 			},
 			effect: async ({ record, features }) => {
 				await features.act(FEATURE, record.key, "rewrite");

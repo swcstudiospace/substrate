@@ -35,6 +35,14 @@ describe("CF-MEMORY-16", () => {
 		expect(await recall()).toMatchObject({ result: { state: "SINGLE", sources: ["omp"] } });
 	});
 
+	test("a copy asserted before its original adds no source", async () => {
+		const { assert, recall } = setup();
+		// The copy's entry id sorts first, so it is taken first even when both land in one millisecond.
+		await assert("b", "muse", "port is 5432", "z-original");
+		await assert("z-original", "omp", "port is 5432", "ev-a");
+		expect(await recall()).toMatchObject({ result: { state: "SINGLE", sources: ["omp"] } });
+	});
+
 	test("a source's later dissent is counted once its first assertion is superseded", async () => {
 		const { assert, recall, supersede } = setup();
 		await assert("a", "omp", "port is 5432", "ev-a");

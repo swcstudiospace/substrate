@@ -15,8 +15,9 @@ Status: **BUILT, not live-verified** (2026-12-28). Everything is behind `SUBSTRA
 ## Verified
 
 - `tsc --noEmit` on the merged tree: 0 diagnostics. Biome: 0 errors. No new value import cycle.
-- The 192 test files the change touches, with a scratch Postgres 16: 2508 pass, 4 fail. The four also
-  fail on the base commit in the same sandbox (they depend on the runner's environment).
+- The repository lock tests (redaction, ratchet, architecture fitness, subjects, store lock, flag
+  registry): 193 pass. The test files the change touches, with a scratch Postgres 16: 2772 pass, 2 fail;
+  both also fail on the base commit in the same sandbox. CI runs the whole suite.
 - `infra/spacetime-control-plane`: typecheck clean, 32 module tests pass.
 
 ## Not done (operator steps)

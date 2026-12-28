@@ -44,6 +44,8 @@ export interface Plane {
 }
 
 const SUMMARY_LINE = 600;
+/** The bound for a request whose caller set none. */
+const FETCH_TIMEOUT_MS = 30_000;
 
 /** Extractive: every distinct member statement, each cut to one bounded line. */
 function digest(members: readonly SummaryMember[]): Promise<string> {
@@ -54,7 +56,7 @@ function digest(members: readonly SummaryMember[]): Promise<string> {
 export function planeFor(options: EarlyOptions): Plane {
 	const config = options.hindsight ?? (() => hindsightFromEnv());
 	return {
-		fetch: options.fetchImpl ?? ((input, init) => fetch(input, init)),
+		fetch: options.fetchImpl ?? ((input, init) => fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS) })),
 		config,
 		prefix: () => config()?.bankPrefix ?? hindsightBankPrefixFromEnv(),
 		summarise: options.summarise ?? digest,

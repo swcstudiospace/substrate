@@ -235,21 +235,25 @@ export interface FeatureModule<D = unknown> {
 }
 
 /*
- * Authoring helpers. The casts erase each input type; the engine parses with `input` before it calls anything
- * typed by it, so what a function receives is what its schema says.
+ * Authoring helpers. Each erases its input (or data) type in the overload it declares; the engine parses with `input`
+ * before it calls anything typed by it, so what a function receives is what its schema says.
  */
 // `D` comes from the module the creation is placed in, never from what `data` happens to return.
-export function creation<D, C>(spec: Creation<NoInfer<D>, C>): Creation<D, unknown> {
-	return spec as unknown as Creation<D, unknown>;
+export function creation<D, C>(spec: Creation<NoInfer<D>, C>): Creation<D, unknown>;
+export function creation(spec: unknown): unknown {
+	return spec;
 }
-export function action<D, I>(spec: Action<D, I>): Action<D, unknown> {
-	return spec as unknown as Action<D, unknown>;
+export function action<D, I>(spec: Action<D, I>): Action<D, unknown>;
+export function action(spec: unknown): unknown {
+	return spec;
 }
-export function query<I>(spec: Query<I>): Query<unknown> {
-	return spec as unknown as Query<unknown>;
+export function query<I>(spec: Query<I>): Query<unknown>;
+export function query(spec: unknown): unknown {
+	return spec;
 }
-export function feature<D>(module: FeatureModule<D>): FeatureModule {
-	return module as unknown as FeatureModule;
+export function feature<D>(module: FeatureModule<D>): FeatureModule;
+export function feature(module: unknown): unknown {
+	return module;
 }
 
 /** `testing.ts` exports `testHarness(modules: readonly FeatureModule[], options?: TestHarnessOptions): TestHarness` over the in-memory store. */

@@ -41,13 +41,23 @@ export function appendJournal(path: string, entry: JournalEntry): void {
 	appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
 }
 
+/** A line this file's writers appended; anything else (a torn or foreign line) is skipped. */
+function isEntry(value: unknown): value is JournalEntry {
+	if (typeof value !== "object" || value === null || !("k" in value)) return false;
+	if (value.k === "call") return "c" in value && typeof value.c === "string" && "d" in value && typeof value.d === "string";
+	if (value.k === "ack") return "c" in value && typeof value.c === "string";
+	if (value.k === "trace") return "p" in value && typeof value.p === "string" && "inherited" in value && typeof value.inherited === "boolean";
+	return value.k === "prev" && "s" in value && typeof value.s === "string";
+}
+
 function apply(state: JournalState, line: string): void {
-	let entry: JournalEntry;
+	let entry: unknown;
 	try {
-		entry = JSON.parse(line) as JournalEntry;
+		entry = JSON.parse(line);
 	} catch {
 		return;
 	}
+	if (!isEntry(entry)) return;
 	if (entry.k === "call") {
 		if (!state.calls.has(entry.c)) state.calls.set(entry.c, { digest: entry.d, seq: state.calls.size + 1 });
 	} else if (entry.k === "ack") state.acked.add(entry.c);

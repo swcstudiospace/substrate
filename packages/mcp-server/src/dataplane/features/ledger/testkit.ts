@@ -1,5 +1,7 @@
 /** A ledger with hourly membership and anchors in memory, and the fakes of the external clients, for the ledger tests. */
 import { formatMemo, HOUR_MS, hourIso, hourStart, merkleRootHex, type Runner } from "@substrate/ledger";
+import { z } from "zod";
+import { stub } from "../../../test-support.ts";
 import type { BlobStore } from "../../../blob-store.ts";
 import { loadConfig, type SubstrateConfig } from "../../../config.ts";
 import { eventHash, sha256Hex } from "../../../event.ts";
@@ -19,6 +21,8 @@ export const SERVER: Actor = { surface: "substrate", isOperator: false, isServer
 export const HOUR0 = Date.parse("2026-12-28T10:00:00.000Z");
 export const PERIOD = hourIso(HOUR0);
 export const PUBKEY = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
+
+const rpcCall = z.object({ id: z.number(), method: z.string(), params: z.array(z.unknown()) });
 
 export class World {
 	now = HOUR0 + 3 * HOUR_MS;
@@ -132,7 +136,7 @@ export class World {
 		};
 		const rpc = async (_url: unknown, init?: RequestInit): Promise<Response> => {
 			if (this.chainDown) throw new Error("connection refused");
-			const call = JSON.parse(String(init?.body)) as { id: number; method: string; params: unknown[] };
+			const call = rpcCall.parse(JSON.parse(String(init?.body)));
 			let result: unknown = null;
 			if (call.method === "getSignaturesForAddress") result = [...this.chain].map(([signature, memo]) => ({ signature, memo, err: null }));
 			if (call.method === "getTransaction") {
@@ -161,11 +165,11 @@ export class World {
 		this.harness = testHarness(modules, {
 			now: () => new Date(this.now),
 			ledger: this.events,
-			substrate: {
-				greptime: this.greptime() as unknown as Substrate["greptime"],
-				index: { htilBus: () => ({ ask: async (question: { question_id: string }) => void this.asked.push(question.question_id) }) } as unknown as Substrate["index"],
+			substrate: stub<Substrate>({
+				greptime: this.greptime(),
+				index: { htilBus: () => ({ ask: async (question: { question_id: string }) => void this.asked.push(question.question_id) }) },
 				emit,
-			},
+			}),
 			config: { ...loaded, ...options.config },
 			...(options.sql === undefined ? {} : { sql: options.sql }),
 		});

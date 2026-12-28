@@ -14,9 +14,12 @@ export interface LatePorts {
 	readonly prefix: () => string;
 }
 
+/** The bound for a request whose caller set none. */
+const FETCH_TIMEOUT_MS = 30_000;
+
 export const defaultPorts: LatePorts = {
 	hindsight: () => hindsightFromEnv(),
-	fetchImpl: (input, init) => fetch(input, init),
+	fetchImpl: (input, init) => fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
 	prefix: () => hindsightBankPrefixFromEnv(),
 };
 
