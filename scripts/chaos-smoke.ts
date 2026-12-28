@@ -130,7 +130,17 @@ export function planeOutageIn(body: unknown, plane: ChaosPlane): boolean {
  * field must not be reported as an outage (F-76).
  */
 export function degradedIn(body: unknown): boolean {
-	return body !== null && typeof body === "object" && !Array.isArray(body) && (body as Record<string, unknown>).degraded === true;
+	if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
+	const reply = body as Record<string, unknown>;
+	// F-108: infer degradation like `withInferredDegraded`, so a pre-Phase-145/mixed-version
+	// server that omits `degraded` (or sends it non-boolean) while fallback-serving still
+	// reads as an outage, instead of healthy. Absent flag with no markers stays false.
+	if (reply.degraded === true) return true;
+	if ("degraded" in reply && reply.degraded !== undefined && typeof reply.degraded !== "boolean") return true;
+	if (reply.fallback !== undefined) return true;
+	if (reply.backend === "hindsight" || reply.backend === "none") return true;
+	if (Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0) return true;
+	return false;
 }
 
 /** The read that must degrade while `plane` is down, if any; the brief covers the rest. */

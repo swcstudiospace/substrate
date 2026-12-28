@@ -468,12 +468,27 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 	try {
 		return structuredClone(result);
 	} catch {
-		return {
-			...result,
-			chunks: Array.isArray(result.chunks) ? result.chunks.map((chunk) => (chunk !== null && typeof chunk === "object" ? { ...chunk } : chunk)) : result.chunks,
-			graph: result.graph !== null && typeof result.graph === "object" ? { ...result.graph } : result.graph,
-			state: result.state !== null && typeof result.state === "object" ? { ...result.state } : result.state,
+		// F-109: the fallback must still be deep, or nested chunk provenance/graph hints
+		// stay shared with the cached entry. Recursively clone plain objects/arrays.
+		const seen = new WeakMap<object, unknown>();
+		const deep = (value: unknown): unknown => {
+			if (value === null || typeof value !== "object") return value;
+			const prior = seen.get(value);
+			if (prior !== undefined) return prior;
+			if (Array.isArray(value)) {
+				const copy: unknown[] = [];
+				seen.set(value, copy);
+				for (const item of value) copy.push(deep(item));
+				return copy;
+			}
+			const proto = Object.getPrototypeOf(value) as unknown;
+			if (proto !== Object.prototype && proto !== null) return value;
+			const copy: Record<string, unknown> = {};
+			seen.set(value, copy);
+			for (const [key, item] of Object.entries(value as Record<string, unknown>)) copy[key] = deep(item);
+			return copy;
 		};
+		return deep(result) as RagLightragResult;
 	}
 }
 

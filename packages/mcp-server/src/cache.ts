@@ -1476,11 +1476,22 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 	if (klass === "docs-search") {
 		if (!value || typeof value !== "object") return false;
 		const reply = value as { chunks?: unknown; untrusted?: unknown; degraded?: unknown; fallback?: unknown; degraded_datasets?: unknown; backend?: unknown; reason?: unknown };
-		if (!Array.isArray(reply.chunks) || typeof reply.untrusted !== "string") return false;
+		// F-111: legacy entries may lack `untrusted`/`backend` — tolerate *missing* fields (rehydrated in
+		// `parseEnvelope`), reject only present-but-malformed ones, so older producers' healthy hits survive.
+		if (!Array.isArray(reply.chunks) || (reply.untrusted !== undefined && typeof reply.untrusted !== "string")) return false;
 		// F-85: a chunk entry that is an array (or non-object) is corrupt, not a citable chunk — a miss, never rehydrated-and-served.
 		if (!reply.chunks.every((chunk) => chunk !== null && typeof chunk === "object" && !Array.isArray(chunk))) return false;
-		// F-86: `backend` is required and must name a real backend; `reason`, when present, is text. A missing/non-string/unknown backend rehydrated `degraded: false` and masked degradation.
-		if (reply.backend !== "lightrag" && reply.backend !== "index" && reply.backend !== "hindsight" && reply.backend !== "none") return false;
+		// F-86/F-111: `reason`, when present, is text. A *present* backend must name a real backend (a
+		// non-string/unknown one masked degradation); a *missing* backend is a legacy entry — tolerated
+		// and rehydrated in `parseEnvelope`, not a permanent miss.
+		if (
+			reply.backend !== undefined &&
+			reply.backend !== "lightrag" &&
+			reply.backend !== "index" &&
+			reply.backend !== "hindsight" &&
+			reply.backend !== "none"
+		)
+			return false;
 		if (reply.reason !== undefined && typeof reply.reason !== "string") return false;
 		// F-53: strict degradation fields, so a malformed legacy/corrupt entry is rejected, not rehydrated-and-served.
 		if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") return false;
@@ -1517,14 +1528,14 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 			isRecord(m) && typeof m.id === "string" && typeof m.text === "string" && (typeof m.scope === "string" || m.scope === null) && (typeof m.repo === "string" || m.repo === null);
 		const eventOk = (e: unknown): boolean =>
 			isRecord(e) && typeof e.id === "string" && typeof e.ts === "string" && typeof e.kind === "string" && typeof e.surface === "string" && typeof e.summary === "string";
+		// F-111: a legacy `context` may omit `memories`/`events`/`untrusted` — tolerate missing
+		// (rehydrated in `parseEnvelope`), reject present-but-malformed.
 		if (
 			nested.context !== undefined &&
 			(!isRecord(nested.context) ||
-				!Array.isArray(nested.context.memories) ||
-				!nested.context.memories.every(memoryOk) ||
-				!Array.isArray(nested.context.events) ||
-				!nested.context.events.every(eventOk) ||
-				typeof nested.context.untrusted !== "string" ||
+				(nested.context.memories !== undefined && (!Array.isArray(nested.context.memories) || !nested.context.memories.every(memoryOk))) ||
+				(nested.context.events !== undefined && (!Array.isArray(nested.context.events) || !nested.context.events.every(eventOk))) ||
+				(nested.context.untrusted !== undefined && typeof nested.context.untrusted !== "string") ||
 				(nested.context.degraded !== undefined && typeof nested.context.degraded !== "string"))
 		)
 			return false;
@@ -1618,7 +1629,15 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 			// F-77/F-85/F-101: deep-clone the whole parsed reply (structuredClone), so a holder
 			// mutating any nested value (chunk provenance/graph hints, context memories, …)
 			// can never reach the object the envelope parsed.
-			value = { ...structuredClone(reply), degraded };
+			// F-111: rehydrate legacy-missing fields on the cloned hit, so a tolerated entry is served whole.
+			const cloned = structuredClone(reply) as typeof reply & { untrusted?: unknown; context?: Record<string, unknown> };
+			if (cloned.untrusted === undefined) cloned.untrusted = "";
+			if (cloned.context !== undefined && cloned.context !== null && typeof cloned.context === "object" && !Array.isArray(cloned.context)) {
+				cloned.context.memories ??= [];
+				cloned.context.events ??= [];
+				cloned.context.untrusted ??= "";
+			}
+			value = { ...cloned, degraded };
 		}
 		if (!validated && !shapeOk(klass, value)) return { ok: false };
 		return { ok: true, value: value as T };

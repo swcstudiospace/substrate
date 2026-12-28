@@ -115,6 +115,9 @@ export interface ScoredReply {
 	chunks: ScoredCitation[];
 	degraded: boolean;
 	reason?: string;
+	/** Who answered, when the wire reply names it. Absent on bare/legacy replies (F-107); `hindsight`/`none` imply degraded. */
+	backend?: "lightrag" | "index" | "hindsight" | "none";
+	fallback?: "hindsight";
 	degraded_datasets?: Array<{ dataset: string; reason: string }>;
 }
 
@@ -132,10 +135,17 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 	// Validate the minimal `ScoredReply` shape at the fetch boundary: an error-shaped body (e.g. `{error: …}`
 	// from a proxy answering 200) must fail loudly here, not be scored as a healthy/empty reply or throw inside `scoreReply`.
 	if (!Array.isArray(reply.chunks)) throw new Error("docs/search reply must carry a chunks array");
-	// F-105: `backend` must name a known backend, like the cache `shapeOk` — a missing/non-string/
-	// unknown backend (a proxy/error-shaped body with a chunks array) rejects loudly here instead
-	// of being silently scored as healthy (`degraded: false`).
-	if (reply.backend !== "lightrag" && reply.backend !== "index" && reply.backend !== "hindsight" && reply.backend !== "none")
+	// F-107: a *present* `backend` must name a known backend — a non-string/unknown backend
+	// (a proxy/error-shaped body with a chunks array) rejects loudly instead of being scored
+	// healthy. A *missing* backend is tolerated: bare/legacy replies (`{degraded, chunks}`)
+	// carry none (see `ScoredReply.backend?`) and must score/print, not throw to exit 3.
+	if (
+		reply.backend !== undefined &&
+		reply.backend !== "lightrag" &&
+		reply.backend !== "index" &&
+		reply.backend !== "hindsight" &&
+		reply.backend !== "none"
+	)
 		throw new Error("docs/search reply backend must be a known backend");
 	// F-52: an absent flag is the legacy healthy shape, but a present non-boolean (e.g. "true"
 	// from a proxy/other server) must reject, never coerce to healthy.

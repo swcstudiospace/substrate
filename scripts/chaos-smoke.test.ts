@@ -50,13 +50,18 @@ describe("planeOutageIn", () => {
 });
 
 describe("degraded reads", () => {
-	test("degradedIn reads the fail-open flag and nothing else", () => {
+	test("degradedIn reads the fail-open flag, inferring legacy/mixed-version shapes (F-108)", () => {
 		expect(degradedIn({ chunks: [], degraded: true, reason: "hindsight circuit open" })).toBe(true);
 		expect(degradedIn({ results: [], degraded: false })).toBe(false);
 		expect(degradedIn({ chunks: [] })).toBe(false);
 		expect(degradedIn({})).toBe(false);
 		expect(degradedIn([])).toBe(false);
-		expect(degradedIn({ degraded: "true" })).toBe(false);
+		// A pre-Phase-145 server fallback-serving without a boolean flag is an outage, not healthy.
+		expect(degradedIn({ chunks: [], fallback: "hindsight" })).toBe(true);
+		expect(degradedIn({ chunks: [], backend: "hindsight" })).toBe(true);
+		expect(degradedIn({ chunks: [], backend: "none" })).toBe(true);
+		expect(degradedIn({ chunks: [], degraded_datasets: [{ dataset: "d", reason: "boom" }] })).toBe(true);
+		expect(degradedIn({ degraded: "true" })).toBe(true);
 		expect(degradedIn("text")).toBe(false);
 	});
 

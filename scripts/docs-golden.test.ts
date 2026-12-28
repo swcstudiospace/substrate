@@ -193,7 +193,7 @@ describe("the CLI", () => {
 		body: { question?: unknown; datasets?: unknown };
 	}
 
-	function io(env: Record<string, string | undefined>, answer: ScoredReply = { degraded: false, chunks: [], backend: "index" } as ScoredReply) {
+	function io(env: Record<string, string | undefined>, answer: ScoredReply = { degraded: false, chunks: [], backend: "index" }) {
 		const out: string[] = [];
 		const err: string[] = [];
 		const requests: LiveRequest[] = [];
@@ -234,8 +234,10 @@ describe("the CLI", () => {
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d" }] })).toThrow("degraded_datasets");
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [null] })).toThrow("degraded_datasets");
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }, { dataset: 1, reason: "x" }] })).toThrow("degraded_datasets");
-		// F-105: a missing/non-string/unknown backend rejects loudly, never scored healthy.
-		expect(() => normalizeScoredReply({ chunks: [] })).toThrow("backend");
+		// F-107: a missing backend is tolerated (bare `{degraded, chunks}` replies score/print);
+		// a present non-string/unknown backend rejects loudly, never scored healthy.
+		expect(normalizeScoredReply({ chunks: [] }).degraded).toBe(false);
+		expect(normalizeScoredReply({ chunks: [], degraded: false })).toBe(normalizeScoredReply({ chunks: [], degraded: false }));
 		expect(() => normalizeScoredReply({ chunks: [], backend: 123 })).toThrow("backend");
 		expect(() => normalizeScoredReply({ chunks: [], backend: "bogus" })).toThrow("backend");
 	});
