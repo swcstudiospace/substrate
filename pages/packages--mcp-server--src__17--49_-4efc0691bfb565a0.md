@@ -1,44 +1,25 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (17/49)","sourcesHash":"58cec989f95100b05e7a2c4302932637a4822b802d178dd384e699b65be91e9a","sourceSha":"19db5a78223694b016a0ad0871b2e3a13f70070d","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (17/49)","sourcesHash":"343e826c4e64778b47c175d5eed048e6684aa54095e0c5acb22d2f00e9b45531","sourceSha":"911a366021bced02490f8ee00aadeae907880b09","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
 # packages/mcp-server/src (17/49)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase defines a typed static registry of environment-variable names, their classification metadata, and promotion-evidence descriptions in `packages/mcp-server/src/flag-registry.ts`.
+This part of `packages/mcp-server/src/flag-registry.ts` is a declarative, typed registry of environment-variable names, classifications, defaults, reader locations, and promotion-evidence descriptions.
 
 ## Interface
 
-- `FlagKind`: `"mode" | "toggle" | "number" | "path" | "list" | "secret-ref" | "string"`.
-- `FLAG_PLANES` and `FlagPlane`: the fifteen plane names, in declaration order from `identity` to `harness`; `FLAG_PLANE_TITLES` maps each plane to a display title.
-- `Comparator`, `SeriesTerm`, `EvidenceStat`, `Evidence`, and `PolicySpec`: types describing promotion criteria and policy metadata. `EXTENDED_COVERAGE_SERIES` is the constant `"hindsight.outbox_size"`.
-- `FlagSpec` and `FlagFamily`: record types for individual variables and for families whose names are composed from prefixes.
-- `FLAG_FAMILIES`: five entries covering `SUBSTRATE_TOKEN_<​SURFACE>`, `SUBSTRATE_FABRIC_MODE_<​SURFACE>`, two `SUBSTRATE_BUDGET_` families, and `SUBSTRATE_REHEARSAL_<​NAME>`. Their `members` arrays are computed from `SURFACES` and `ADMISSION_CLASSES`.
-- `REGISTRY_EXEMPT`: name/reason records for names without registry rows, including platform, systemd, Docker, and Grafana-side names.
-- `FLAGS`: the main `FlagSpec` array. The portion provided runs from `identity` entries through `index` sweep entries; nothing is stated here about the remainder of the file.
-- Each `FlagSpec` carries a `readBy` string, but no caller code is shown in the provided portion, so actual call sites cannot be confirmed from this source alone.
+Exported types in the visible part are `FlagKind`, `FlagPlane`, `Comparator`, `SeriesTerm`, `EvidenceStat`, `Evidence`, `PolicySpec`, `FlagSpec`, and `FlagFamily`. Exported values are `FLAG_PLANES`, `FLAG_PLANE_TITLES`, `EXTENDED_COVERAGE_SERIES`, `FLAG_FAMILIES`, `REGISTRY_EXEMPT`, and the beginning of `FLAGS`. `EXTENDED_COVERAGE_SERIES` is exactly `"hindsight.outbox_size"`. No external call sites are shown in this part. Internally, the non-exported `spelled` helper upper-cases a surface name and replaces `-` with `_`; it is used with `SURFACES` and `ADMISSION_CLASSES` to construct `TOKEN_NAMES`, `FABRIC_MODE_NAMES`, `CLASS_BUDGET_NAMES`, `SURFACE_BUDGET_NAMES`, and `CLASS_BREAKER_NAMES`, which then supply `members` and `documentedMembers` for entries in `FLAG_FAMILIES`.
 
 ## Contracts
 
-- The registry is declarative data in the seen portion: no environment parsing, I/O, validation, sorting, or deduplication code appears here.
-- `FLAG_PLANES` is a `const` tuple and `FlagPlane` is derived from it, so a valid plane value is one of those literals at type level.
-- `Evidence.proposed` has the literal type `true`; it cannot be typed as `false`.
-- `FlagSpec` requires `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`; `status`, `doc`, and `policy` are optional. `status`, when present, is `"active" | "unread" | "legacy" | "shell"`.
-- Family members are derived, not hand-listed: surface names are upper-cased with `-` replaced by `_`, then interpolated into token, fabric-mode, and budget name templates.
-- The `default`, `allowed`, and `unset` fields are descriptive strings stored in the records. The provided code does not itself apply those defaults or enforce those ranges.
+The visible code contains data definitions and type constraints, not environment parsing or runtime validation. `FLAG_PLANES` is a readonly tuple of fifteen plane names, and `FlagPlane` is derived from it. `FLAG_PLANE_TITLES` is typed as `Readonly<​Record<​FlagPlane, string>>`, so TypeScript requires one title per plane in that record. `Evidence.proposed` has the literal type `true`. `FlagSpec` requires `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`; `status`, `doc`, and `policy` are optional. `FlagFamily` requires concrete `members` and `documentedMembers` arrays. Fields such as `default`, `allowed`, `unset`, `readBy`, and `rationale` are strings recorded in the registry; the visible code does not itself apply those defaults, enforce those ranges, read the named environment variables, or contact the named readers. Two different `FLAG_FAMILIES` entries share the prefix `SUBSTRATE_BUDGET_`. `REGISTRY_EXEMPT` is a list of `{name, reason}` records, including platform, systemd, Docker, Grafana, and libpq names.
 
 ## Connections
 
-- `@​substrate/observability`, imported for `ADMISSION_CLASSES`, used to build budget family member names.
-- `packages/mcp-server/src/types.ts`, imported for `SURFACES`, used to build token, fabric-mode, and surface-budget family member names.
-- `packages/mcp-server/src/flag-registry-scan.ts`, imported for the `EnvRead` type; no use of that type is visible in the provided portion.
+The file imports `ADMISSION_CLASSES` from `@​substrate/observability`, `SURFACES` from `./types.ts`, and the type `EnvRead` from `./flag-registry-scan.ts`. In the visible part, `ADMISSION_CLASSES` and `SURFACES` drive the generated family member lists. No use of `EnvRead` appears before the cut. Registry strings name many other repository files through `readBy` and `doc` fields, but those are data values, not imports or calls in this file. Nothing is said here about the unseen remainder of the file.
 
 ## Review notes
 
-- When adding a plane, update `FLAG_PLANES` and `FLAG_PLANE_TITLES` together, since the latter is typed as a complete record over `FlagPlane`.
-- When `SURFACES` or `ADMISSION_CLASSES` change, check the derived family `members` and `documentedMembers` arrays, because they expand automatically and may diverge from the intended documented set.
-- Check that a family's `pattern` and `prefix` still match its generated `members`.
-- For new `FLAGS` entries, verify every required `FlagSpec` field is present and that `kind`, `plane`, and any `status` use only the declared literals; there is no runtime check in this file to catch mistakes.
-- Treat changes to `default`, `allowed`, `unset`, `readBy`, and `policy` text as metadata changes only unless the corresponding reader code, which is outside the provided portion, is also reviewed.
-- If a new `Evidence` record is added, confirm `proposed: true`, a valid `Comparator`, `EvidenceStat`, and `unit`, and that `denominator` is supplied where the type comments in the record structure indicate ratio/share semantics require it.
+When changing a plane, check that `FLAG_PLANE_TITLES` still satisfies the complete `Record<​FlagPlane, string>` type. When changing `SURFACES` or `ADMISSION_CLASSES`, check the generated family members, because they expand automatically and may change coverage without any literal name being edited. When adding or editing `FLAGS`, `FLAG_FAMILIES`, or `REGISTRY_EXEMPT`, check for duplicate names, duplicate or overlapping prefixes, correct `kind` and `plane` values, and consistency between `members` and `documentedMembers`; no sorting, deduplication, or cross-checking code is visible in this part to catch those. Check that new `Evidence` entries can satisfy `proposed: true` and that their series, comparator, threshold, window, sample, and unit fields are mutually coherent, since the visible code only types them. The `FLAGS` array is cut off mid-entry at `SUBSTRATE_INDEX_SWEEP` in the supplied source, so its total size, later planes, ordering, and closing syntax cannot be assessed from this part.
 
 <!-- openwiki:generated -->
 
