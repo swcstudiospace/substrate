@@ -251,14 +251,47 @@ export function withInferredDegraded<
 	// F-142: always return a new, deep-cloned object — never the input by reference.
 	// Callers sit on replay/cache/store boundaries, so a holder mutating nested
 	// chunks/graph/tandem through the returned reference must not reach the shared
-	// cached/stored object. Fall back to a shallow copy when the value cannot be
-	// structured-cloned (e.g. it carries a function); boundaries that store it
-	// (`setCachedRagResult`) deep-clone again there.
+	// cached/stored object. F-138: when the value cannot be structured-cloned
+	// (e.g. it carries a function/class value) the fallback must still be deep —
+	// the same depth as `cloneRagResult` (`mcp.ts`) — never a shallow copy that
+	// leaves nested chunks/graph/tandem shared with the input.
 	try {
 		const cloned = structuredClone(reply) as T;
 		return { ...cloned, degraded };
 	} catch {
-		return { ...reply, degraded };
+		const seen = new WeakMap<object, unknown>();
+		const deep = (value: unknown): unknown => {
+			if (value === null || typeof value !== "object") return value;
+			const prior = seen.get(value);
+			if (prior !== undefined) return prior;
+			if (Array.isArray(value)) {
+				const copy: unknown[] = [];
+				seen.set(value, copy);
+				for (const item of value) copy.push(deep(item));
+				return copy;
+			}
+			const proto = Object.getPrototypeOf(value) as object | null;
+			if (proto !== Object.prototype && proto !== null) {
+				try {
+					const copy = structuredClone(value);
+					seen.set(value, copy);
+					return copy;
+				} catch {
+					const copy: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+					seen.set(value, copy);
+					for (const key of Reflect.ownKeys(value as object)) {
+						const desc = Object.getOwnPropertyDescriptor(value, key);
+						if (desc && "value" in desc) copy[key as string] = deep(desc.value);
+					}
+					return copy;
+				}
+			}
+			const copy: Record<string, unknown> = {};
+			seen.set(value, copy);
+			for (const [key, item] of Object.entries(value as Record<string, unknown>)) copy[key] = deep(item);
+			return copy;
+		};
+		return { ...(deep(reply) as T), degraded };
 	}
 }
 

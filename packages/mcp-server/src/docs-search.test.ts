@@ -1149,6 +1149,23 @@ describe("a docs reply names who served it", () => {
 		const clonedChunk = clonedReply.chunks[0] as unknown as { content: string };
 		clonedChunk.content = "mutated";
 		expect((input.chunks[0] as unknown as { content: string }).content).toBe("c");
+		// F-138: the non-cloneable fallback is deep too — a function forces structuredClone
+		// to throw, and nested chunks/class values must still not be shared with the input.
+		class Box {
+			v: { n: number };
+			constructor(v: { n: number }) {
+				this.v = v;
+			}
+		}
+		const box = new Box({ n: 1 });
+		const nonCloneable = { ...base, chunks: [{ content: "c", box, fn: () => 1 }] as unknown as SearchReply["chunks"], degraded: false as const };
+		const fallbackClone = withInferredDegraded(nonCloneable) as unknown as { chunks: Array<{ content: string; box: Box }> };
+		expect(fallbackClone.chunks).not.toBe(nonCloneable.chunks);
+		fallbackClone.chunks[0]!.content = "mutated";
+		fallbackClone.chunks[0]!.box.v.n = 99;
+		expect((nonCloneable.chunks[0] as { content: string }).content).toBe("c");
+		expect(box.v.n).toBe(1);
+		expect(fallbackClone.chunks[0]!.box).not.toBe(box);
 	});
 });
 

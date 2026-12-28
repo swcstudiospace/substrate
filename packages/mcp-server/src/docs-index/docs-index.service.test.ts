@@ -118,10 +118,11 @@ describe("the index backend", () => {
 			expect(missed).toMatchObject({ backend: "none", degraded: true, reason: "deadline (2500 ms docs budget)" });
 			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", degraded: true, served_by: "none", reason: "timeout" });
 
-			// `off` after a search still carries who last served and why (F-45), but `degraded`
-			// normalizes to false while off (F-141: off is not known-degraded).
+			// `off` after a search still carries who last served and why (F-45), and keeps
+			// that search's flag (145-01-PLAN §3, F-137): a boolean-only consumer must not
+			// read the known-failed timeout above as healthy just because the backend went off.
 			spyOn(substrate, "docsBackendReady").mockReturnValue(false);
-			expect((await substrate.health()).docs).toMatchObject({ backend: "index", state: "off", degraded: false, served_by: "none", reason: "timeout", at: expect.any(String) });
+			expect((await substrate.health()).docs).toMatchObject({ backend: "index", state: "off", degraded: true, served_by: "none", reason: "timeout", at: expect.any(String) });
 		} finally {
 			restore();
 		}

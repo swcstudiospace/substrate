@@ -18125,10 +18125,10 @@ export class Substrate {
 		const backend = this.config.docsBackend;
 		const ready = this.docsBackendReady();
 		const last = this.docsLast;
-		// F-129/F-141: `off` always ⇒ `degraded: false` — powered-off/no-backend is not
-		// known-degraded to boolean-only consumers, even if a search ran before it was
-		// turned off; `state` distinguishes it (the prior search's served_by/reason/at
-		// are still carried below). `unknown` with no search yet is likewise `false`.
+		// F-137 (145-01-PLAN §3): `off` with no search yet ⇒ `degraded: false`
+		// (not-yet-known is not known-degraded); `off` after a search keeps that
+		// search's flag beside its served_by/reason/at, so a boolean-only consumer
+		// never reads a known-failed last search as healthy. `unknown` likewise `false`.
 		if (!ready) {
 			if (last === null) return { backend, state: "off", degraded: false };
 			// `docsLast.reason` is already classified (`docsReasonClass` at write time); pick fields
@@ -18136,7 +18136,7 @@ export class Substrate {
 			return {
 				backend,
 				state: "off",
-				degraded: false,
+				degraded: last.degraded,
 				...(last.served_by !== undefined ? { served_by: last.served_by } : {}),
 				...(last.reason !== undefined ? { reason: last.reason } : {}),
 				...(last.at !== undefined ? { at: last.at } : {}),

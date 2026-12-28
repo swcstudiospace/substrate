@@ -139,10 +139,11 @@ export function degradedIn(body: unknown): boolean {
 	// `degraded` (e.g. proxy-coerced `"false"`), `fallback` (e.g. `null`/`"other"`), or a
 	// non-array `degraded_datasets` is corrupt server-side, so it reads degraded here too —
 	// never healthy. Absent flag with no markers stays false.
-	// F-144: an explicit boolean from a newer server is its verdict — `degraded: false`
-	// wins over a `hindsight`/`none` backend marker, never a false-positive outage.
+	// F-139: invariants win over a contradictory boolean — exactly as the server
+	// boundary (`withInferredDegraded`/`shapeOk`) corrects `degraded: false` on a
+	// fallback/`hindsight`/`none`/`degraded_datasets` reply to degraded. A false flag
+	// therefore never short-circuits the marker checks below; absent markers fall through.
 	if (reply.degraded === true) return true;
-	if (reply.degraded === false) return false;
 	// Fail closed on present-but-malformed markers only on docs-search bodies
 	// (presence of `chunks`); the same keys on an unrelated shape with different
 	// semantics are not a docs outage signal. Valid markers below still infer.

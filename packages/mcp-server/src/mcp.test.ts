@@ -58,6 +58,22 @@ describe("the LightRAG replay cache (F-80)", () => {
 		expect(second?.chunks[0]).not.toBe(first?.chunks[0]);
 	});
 
+	test("a degraded/fallback result is never replayed from the cache (F-140)", () => {
+		const base = {
+			backend: "index" as const,
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1 }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+		};
+		setCachedRagResult("f140-degraded-key", { ...base, degraded: true });
+		expect(getCachedRagResult("f140-degraded-key")).toBeUndefined();
+		setCachedRagResult("f140-fallback-key", { ...base, backend: "hindsight" as const, fallback: "hindsight" as const, degraded: true });
+		expect(getCachedRagResult("f140-fallback-key")).toBeUndefined();
+		// Contradictory degraded:false on a none/fallback shape is corrected and refused too.
+		setCachedRagResult("f140-contradictory-key", { ...base, backend: "none" as const, degraded: false });
+		expect(getCachedRagResult("f140-contradictory-key")).toBeUndefined();
+	});
+
 	test("clone fallback deep-clones non-plain nested values (F-128)", () => {
 		class Box {
 			v: { n: number };
