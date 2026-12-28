@@ -502,32 +502,19 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 					const { get, set } = desc;
 					let shadow: unknown;
 					let hasShadow = false;
-					const isPrivateSlotError = (err: unknown): boolean => err instanceof TypeError && /private/.test(err.message);
+					const isPrivateSlotError = (err: unknown): boolean => err instanceof TypeError && /(?:Cannot (?:read|write|access) private (?:member|method|property|field)|private (?:member|method|property|field) #[^\s]+ (?:is not defined|was not found)|#[^\s]* (?:is not defined|was accessed without a receiver))/.test(err.message);
 					const mapResult = (result: unknown): unknown => {
-						if (result === null || typeof result !== "object") return result;
+						if (result === null || (typeof result !== "object" && typeof result !== "function")) return result;
 						if (copyToSource.has(result)) return result;
 						return deep(result);
 					};
 					const receiverOf = (self: unknown): object => (self !== null && (typeof self === "object" || typeof self === "function") ? (self as object) : copy);
-					// F-168: snapshot a private-accessor shadow now, at clone time — probing the
-					// copy throws the private-slot error immediately, so the source value is
-					// captured before any later mutation of the source can leak into the copy.
-					// A non-private probe failure is swallowed here; the wrapper below rethrows
-					// it on an actual read, as before.
-					if (get) {
-						try {
-							get.call(copy);
-						} catch (err) {
-							if (isPrivateSlotError(err) && !hasShadow) {
-								try {
-									shadow = mapResult(get.call(source));
-									hasShadow = true;
-								} catch {
-									// Leave unset: the wrapper retries the snapshot on first read.
-								}
-							}
-						}
-					}
+					// F-174/F-176: never probe the getter at clone time — that would invoke
+					// user getters (side effects, half-built receiver) for a value that may
+					// never be read. Private-slot detection is lazy, on first actual
+					// read/write through the wrapper below, using only the tight
+					// engine-message match above (a legitimate TypeError mentioning
+					// "private" propagates instead of being shadowed).
 					Object.defineProperty(copy, key, {
 						enumerable: desc.enumerable,
 						configurable: desc.configurable,
@@ -570,9 +557,30 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 			}
 		};
 		const deep = (value: unknown): unknown => {
-			if (value === null || typeof value !== "object") return value;
-			const prior = seen.get(value);
+			if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+			const prior = seen.get(value as object);
 			if (prior !== undefined) return prior;
+			if (typeof value === "function") {
+				// F-178: never return a function by reference — wrap it so its own
+				// properties are deep-cloned and mutation cannot reach the source.
+				const fnCopy = function (this: unknown, ...args: unknown[]) {
+					const mapArg = (a: unknown): unknown => (a !== null && (typeof a === "object" || typeof a === "function") ? (copyToSource.has(a as object) ? a : deep(a)) : a);
+					const mapped = args.map(mapArg);
+					const self = this !== null && (typeof this === "object" || typeof this === "function") ? this : undefined;
+					const receiver = self === undefined ? undefined : copyToSource.has(self as object) ? self : seen.has(self as object) ? deep(self) : self;
+					if (new.target) return Reflect.construct(value as new (...a: unknown[]) => object, mapped, new.target);
+					const out = (value as (...a: unknown[]) => unknown).apply(receiver, mapped);
+					return out !== null && (typeof out === "object" || typeof out === "function") ? (copyToSource.has(out as object) ? out : deep(out)) : out;
+				};
+				seen.set(value, fnCopy);
+				copyToSource.set(fnCopy, value);
+				try {
+					copyOwn(fnCopy, value);
+				} catch {
+					// The forwarding wrapper already stands isolated.
+				}
+				return fnCopy;
+			}
 			const proto = Object.getPrototypeOf(value) as object | null;
 			if (Array.isArray(value)) {
 				// F-143: keep length/holes and any extra own properties on the array.
@@ -586,19 +594,49 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 			}
 			// F-142: slot-bearing built-ins must be reconstructed as real instances —
 			// an `Object.create(proto)` shell has no [[DateValue]]/Map slots and is corrupt.
-			if (value instanceof Date || value instanceof RegExp || value instanceof Map || value instanceof Set || value instanceof ArrayBuffer) {
-				let copy: Date | RegExp | Map<unknown, unknown> | Set<unknown> | ArrayBuffer;
+			const tag = Object.prototype.toString.call(value);
+			if (value instanceof Date || value instanceof RegExp || value instanceof Map || value instanceof Set || value instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer) || ArrayBuffer.isView(value) || value instanceof Error || tag === "[object Promise]" || tag === "[object WeakMap]" || tag === "[object WeakSet]" || tag === "[object WeakRef]") {
+				// F-179: reconstruct every slot-bearing native in the reply graph as a
+				// real instance through `deep`/`seen`, never via a per-value
+				// structuredClone outside the registry (which duplicates shared refs).
+				let copy: unknown;
 				if (value instanceof Date) copy = new Date(value.getTime());
 				else if (value instanceof RegExp) copy = new RegExp(value.source, value.flags);
 				else if (value instanceof Map) copy = new Map();
 				else if (value instanceof Set) copy = new Set();
-				else copy = value.slice(0);
-				if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
+				else if (value instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer)) copy = (value as ArrayBuffer).slice(0);
+				else if (tag === "[object WeakMap]") copy = new WeakMap();
+				else if (tag === "[object WeakSet]") copy = new WeakSet();
+				else if (tag === "[object WeakRef]") {
+					const target = (value as { deref(): unknown }).deref();
+					copy = new WeakRef(target !== null && typeof target === "object" ? (deep(target) as object) : {});
+				} else if (tag === "[object Promise]") copy = new Promise((resolve, reject) => {
+					(value as Promise<unknown>).then(resolve, reject);
+				});
+				else if (value instanceof Error) {
+					try {
+						copy = structuredClone(value);
+					} catch {
+						copy = Object.create(proto);
+					}
+				} else if (ArrayBuffer.isView(value)) {
+					const bufferCopy = deep(value.buffer) as ArrayBuffer;
+					copy = value instanceof DataView ? new DataView(bufferCopy, value.byteOffset, value.byteLength) : new (proto?.constructor as new (b: ArrayBuffer, o: number, l: number) => ArrayBufferView)(bufferCopy, value.byteOffset, (value as { length: number }).length);
+				} else copy = structuredClone(value);
+				try {
+					if (Object.getPrototypeOf(copy as object) !== proto) Object.setPrototypeOf(copy as object, proto);
+				} catch {
+					// The reconstructed instance already stands.
+				}
 				seen.set(value, copy);
-				copyToSource.set(copy, value);
+				copyToSource.set(copy as object, value);
 				if (value instanceof Map) for (const [k, v] of value) (copy as Map<unknown, unknown>).set(deep(k), deep(v));
 				if (value instanceof Set) for (const v of value) (copy as Set<unknown>).add(deep(v));
-				copyOwn(copy, value);
+				try {
+					copyOwn(copy as object, value, ArrayBuffer.isView(value));
+				} catch {
+					// Slot-backed own keys (e.g. a view's length) reject redefinition.
+				}
 				return copy;
 			}
 			if (proto !== Object.prototype && proto !== null) {
@@ -624,13 +662,12 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 					// value's own prototype, so subclass identity survives.
 					const desc = Object.getOwnPropertyDescriptor(p, "constructor");
 					if (!desc) continue;
-					let ctor: unknown;
-					try {
-						ctor = "value" in desc ? desc.value : desc.get?.call(p);
-					} catch {
-						continue;
-					}
-					if (typeof ctor !== "function") continue;
+					// F-181: never invoke a constructor getter at clone time, and never
+					// treat `Object` as a native base — every value is an Object
+					// instance, so that would misclassify rebuildable JS values.
+					if (!("value" in desc)) continue;
+					const ctor: unknown = desc.value;
+					if (typeof ctor !== "function" || ctor === Object) continue;
 					// F-166: a JS function merely mentioning "[native code]" in its source
 					// is not native — require the exact native-function shape, and that
 					// this value really is an instance of it (a spoofed prototype
@@ -680,7 +717,9 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 							for (const key of Reflect.ownKeys(value)) {
 								const desc = Object.getOwnPropertyDescriptor(value, key);
 								if (!desc?.configurable) continue;
-								if (Reflect.deleteProperty(value, key)) stripped.push([key, desc]);
+								// F-177: never delete from the source — a clone must not
+								// mutate its input (key order, gutted window). The bare
+								// reconstruction below handles uncloneable own props.
 							}
 							let copy: unknown;
 							try {
@@ -712,9 +751,28 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 							// uncloneable own property, ...): preserve the original
 							// reference — an Object.create shell has no internal slots
 							// and its methods throw.
-							seen.set(value, value);
-							copyToSource.set(value, value);
-							return value;
+							// F-178: never share the original by reference — rebuild a
+							// bare real instance where known, else a same-prototype
+							// shell, then overlay deep-cloned own properties.
+							let copy: unknown;
+							try {
+								copy = value instanceof URL ? new URL(value.href) : value instanceof URLSearchParams ? new URLSearchParams(value.toString()) : Object.create(proto);
+							} catch {
+								copy = Object.create(proto);
+							}
+							try {
+								if (Object.getPrototypeOf(copy as object) !== proto) Object.setPrototypeOf(copy as object, proto);
+							} catch {
+								// The reconstructed instance already stands.
+							}
+							seen.set(value, copy);
+							copyToSource.set(copy as object, value);
+							try {
+								copyOwn(copy as object, value);
+							} catch {
+								// The reconstructed instance already stands.
+							}
+							return copy;
 						}
 					}
 				}
@@ -750,7 +808,7 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 	// and not on `fallback` alone: a fallback marker `withInferredDegraded` has already
 	// normalised to `degraded: false` is the caller's legitimate replayable result, while
 	// one it normalised to `degraded: true` evicts here exactly as the store boundary refuses.
-	if (corrected.degraded === true) {
+	if (corrected.degraded === true || corrected.fallback !== undefined) {
 		ragResultCache.delete(key);
 		return undefined;
 	}
@@ -771,7 +829,7 @@ export function setCachedRagResult(key: string, result: RagLightragResult): void
 	result = withInferredDegraded(result);
 	// F-147: refuse solely on the normalised verdict, as in `getCachedRagResult` — a
 	// `fallback` marker already normalised to `degraded: false` stays replayable.
-	if (result.degraded === true) return;
+	if (result.degraded === true || result.fallback !== undefined) return;
 	if (ragResultCache.size >= RAG_RESULT_CAP) {
 		const oldest = ragResultCache.keys().next();
 		if (!oldest.done) ragResultCache.delete(oldest.value);
