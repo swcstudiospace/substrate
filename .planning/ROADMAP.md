@@ -27,6 +27,7 @@
 - 🚧 **v1.19 XFD cross-resource data & event fabric (Phases 129–138, PROPOSED 2026-12-21 — HITL Q1 and Q7 answered 2026-12-21: Linear spectrumwebco (SWC) parent SWC-670, phases SWC-671…SWC-680, features SWC-681…SWC-727 for XFD-01…XFD-47; merge at Muse 5/5 with green CI per `AGENTS.md`. Q2–Q6 and Q8 open.)** Audit (re-scored 2026-12-24): `gaps_found`, see [v1.19-MILESTONE-AUDIT.md](v1.19-MILESTONE-AUDIT.md) (implemented and statically verified: 68 satisfied, 14 gaps, 18 parked; phases 130–133, 135 and 137 not deployed; not completed). — 100 features XFD-01…XFD-100: NATS JetStream + outbox hardening, Apache Iceberg over Cloudflare R2, hosted TimescaleDB/DragonflyDB/Databend/SpacetimeDB placement (derived-only-to-cloud default), OpenTelemetry + Apache Superset, scoped UI-only XState (core FSM stays F22), Qdrant/Redpanda/ClickHouse live promotion incl. NF21 completion plus Solana devnet ledger events (anchoring stopped after 2026-11-28), MF16 Nexus exact-read decision, security/cost governance, Greptile-5/5-path delivery gates. Catalogue: [issue-programming/cross-resource-fabric-100.md](issue-programming/cross-resource-fabric-100.md) · audit/archive of v1.17 (MF16) and v1.18 (NF21) remain held pending XFD-71/XFD-61 or owner override. Phase 129 (event backbone, XFD-01…10) delivered 2026-12-21: `.planning/phases/129-xfd-event-backbone/SUMMARY.md`.
 - 🚧 **v1.20 Huddle Continuum and operator programme (Phases 139–144 plus unnumbered programme items, opened 2026-12-24)**: in progress; nothing is verified or complete. Huddle plan: [milestones/v1.20-huddle-continuum.md](milestones/v1.20-huddle-continuum.md). See "v1.20" below.
 - 🚧 **v1.21 New-host parity (Phases 145–151, opened 2026-12-27)**: status line, plane health, live steering and deploy safety after the host migration. Plan and Linear map: [milestones/v1.21-host-parity.md](milestones/v1.21-host-parity.md).
+- 🚧 **v1.23 Continuum data plane v2 (Phases 156–165, opened 2026-12-28)**: tool-call receipts, three-level memory banks, context windows, hypertables and statecharts; foundations plus pilot. Plan: [milestones/v1.23-continuum-dataplane.md](milestones/v1.23-continuum-dataplane.md).
 
 <details>
 <summary>⚠️ v1.0 build plan (Phases 0-6, with 0.5) — CLOSED 2026-10-01 with known gaps</summary>
@@ -1663,6 +1664,22 @@ Plans:
   2. End-to-end test: doc edit → event → refresh → state update → steering injection observed.
 
 **Plans**: TBD (run /gsd-plan-phase 106 to break down)
+
+## v1.23 Continuum data plane v2 (Phases 156–165)
+
+Requirement ids `CDP-<phase>-NN`. This run pilots 156, 157, 158, 160, the hypertable part of 161 and the Swarm and
+Ultrathink charts of 162; nothing is verified yet.
+
+- [ ] Phase 156: [Data contracts and capture spine](phases/156-data-contracts-capture-spine/CONTEXT.md)
+- [ ] Phase 157: [Hindsight three-level memory banks](phases/157-hindsight-three-level-memory-banks/CONTEXT.md)
+- [ ] Phase 158: [Harness and member tool-call capture](phases/158-harness-member-tool-call-capture/CONTEXT.md)
+- [ ] Phase 159: [Dual-chain anchoring and proofs](phases/159-dual-chain-anchoring-proofs/CONTEXT.md)
+- [ ] Phase 160: [Agent context windows](phases/160-agent-context-windows/CONTEXT.md)
+- [ ] Phase 161: [Hypertables, JetStream and telemetry](phases/161-hypertables-jetstream-telemetry/CONTEXT.md)
+- [ ] Phase 162: [Statecharts and actors](phases/162-statecharts-actors/CONTEXT.md)
+- [ ] Phase 163: [SpacetimeDB live state](phases/163-spacetimedb-live-state/CONTEXT.md)
+- [ ] Phase 164: [Lakehouse, analytics and tracing](phases/164-lakehouse-analytics-tracing/CONTEXT.md)
+- [ ] Phase 165: [Catalogue delivery waves](phases/165-catalogue-delivery-waves/CONTEXT.md)
 
 ## Progress
 

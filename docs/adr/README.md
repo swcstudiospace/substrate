@@ -30,6 +30,7 @@ code.
 | [0029](0029-document-index-replaces-lightrag.md) | A document index (pgvector and full text, TEI embeddings) in the substrate Postgres replaces LightRAG, behind `SUBSTRATE_DOCS_BACKEND=index` | Accepted (unset is `lightrag` where `LIGHTRAG_URL` is set, else `index`) | Owner request, 2026-12-24 |
 | [0030](0030-spacetime-live-board.md) | SpacetimeDB holds a live board: a write-only mirror of presence and huddles, behind `SUBSTRATE_SPACETIME`; amends 0027 point 6 | Accepted (flag off) | Owner request, 2026-12-24 |
 | [0031](0031-f6-f7-retirement.md) | The F6/F7 tables are retired (no writer, no reader, zero rows); F5 ordered event log stays, wired to the steering audit | Accepted | FR-06 census, 2026-12-27 |
+| [0033](0033-continuum-dataplane-v2.md) | Continuum data plane v2: one authoritative writer per dataset, Timescale hypertables for append-only runtime records, a receipt for every tool call, three-level Hindsight banks, bounded context windows, statecharts in the continuum kernel | Accepted for the pilot parts; Proposed for Groth16 proofs, SpacetimeDB expansion and the lakehouse | Milestone v1.23, owner request, 2026-12-28 |
 Superseding an ADR means a new file that says so, not an edit to the old one. A
 decision that was taken and then reversed is two records; the reasoning in the
 first is the reason the second was needed.
