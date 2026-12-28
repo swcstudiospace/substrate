@@ -1377,6 +1377,29 @@ describe("append-mode enforcement", () => {
 		expect((await rosterOf({ ...icebergEnv, SUBSTRATE_ICEBERG: "off" }, unreachable)())?.state).toBe("off");
 	});
 
+	test("healthz.planeRoster: TEI stays up when its tailnet standby never answers", async () => {
+		const { greptime } = ledger(false);
+		const saved = { url: process.env.SUBSTRATE_TEI_TAILNET_URL, key: process.env.SUBSTRATE_TEI_TAILNET_API_KEY };
+		process.env.SUBSTRATE_TEI_TAILNET_URL = "http://100.80.62.2:8082";
+		process.env.SUBSTRATE_TEI_TAILNET_API_KEY = "k";
+		const teiFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			const url = new URL(String(input));
+			if (url.hostname === "127.0.0.1") return url.pathname === "/info" ? Response.json({ model_id: "BAAI/bge-small-en-v1.5" }) : new Response("");
+			const silent = Promise.withResolvers<Response>();
+			init?.signal?.addEventListener("abort", () => silent.reject(init.signal?.reason));
+			return silent.promise;
+		};
+		try {
+			const substrate = new Substrate(loadConfig({ TEI_URL: "http://127.0.0.1:8080" }), { index: null, greptime: greptime as never, teiFetch });
+			expect((await substrate.health()).planeRoster.find((row) => row.name === "tei")?.state).toBe("up");
+		} finally {
+			for (const [name, value] of [["SUBSTRATE_TEI_TAILNET_URL", saved.url], ["SUBSTRATE_TEI_TAILNET_API_KEY", saved.key]] as const) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	});
+
 	test("healthz.planeRoster probes a shadow ClickHouse plane: up when it answers, unknown until the plane is built", async () => {
 		const { greptime } = ledger(false);
 		const config = loadConfig({ SUBSTRATE_CLICKHOUSE: "shadow", SUBSTRATE_CLICKHOUSE_URL: "http://127.0.0.1:8123" });

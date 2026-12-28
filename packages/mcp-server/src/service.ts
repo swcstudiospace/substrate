@@ -18316,9 +18316,9 @@ export class Substrate {
 		const now = Date.now();
 		const share = this.healthzLazyShare;
 		if (share !== null && now - share.at >= 0 && now - share.at < HEALTHZ_PROBE_WINDOW_MS) return share.verdicts;
-		// Past the bound, or on a rejection, a probe has failed; an unconfigured one answers `null` at once. The bound
-		// also covers the TEI router, which asks its members one after the other. `/healthz` is unauthenticated, so the
-		// reuse caps what an outside caller can add to these breakers at two failures a minute, and the calls it can cause.
+		// Past the bound, or on a rejection, a probe has failed; an unconfigured one answers `null` at once. `/healthz` is
+		// unauthenticated, so the reuse caps what an outside caller can add to these breakers at two failures a minute,
+		// and the calls it can cause.
 		const within = (probe: Promise<boolean | null>): Promise<boolean | null> =>
 			bounded(
 				() => probe.then((ok) => ({ ok }), () => ({ ok: false })),
@@ -18349,7 +18349,7 @@ export class Substrate {
 		const now = Date.now();
 		const share = this.teiProbeShare;
 		if (share !== null && now - share.at >= 0 && now - share.at < windowMs) return share.probe;
-		const probe = this.teiClient.probe(HEALTH_PROBE_MS).then(
+		const probe = this.teiClient.probe(TEI_PROBE_MS).then(
 			(answer) => answer.ok,
 			() => false,
 		);
@@ -18621,6 +18621,8 @@ export interface LedgerJobs {
 
 /** The bound on every per-plane probe `/healthz` makes. */
 export const HEALTH_PROBE_MS = 1000;
+/** Each TEI member's deadline, under the `/healthz` bound: a standby that times out still leaves the router time to answer for a healthy member. */
+const TEI_PROBE_MS = HEALTH_PROBE_MS * 0.75;
 /** How long `/healthz` reuses a lazy plane's verdict: a failed probe counts on the plane's breaker, so polls stay sparse. */
 export const HEALTHZ_PROBE_WINDOW_MS = 30_000;
 

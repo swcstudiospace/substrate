@@ -212,16 +212,20 @@ describe("probe and the read surfaces", () => {
 		expect(await routerOf(local, tailnet).probe()).toEqual({ ok: false, reason: "timeout" });
 	});
 
-	test("probe answers ok without waiting for a silent standby, and still records its late verdict", async () => {
+	test("probe asks every member at once, so an unreachable standby costs one deadline, not two", async () => {
 		const local = fakePlane();
 		const tailnet = fakePlane();
+		const primary = Promise.withResolvers<Verdict>();
 		const standby = Promise.withResolvers<Verdict>();
-		tailnet.client = { ...tailnet.client, probe: () => standby.promise };
+		const asked: string[] = [];
+		local.client = { ...local.client, probe: () => (asked.push("local"), primary.promise) };
+		tailnet.client = { ...tailnet.client, probe: () => (asked.push("tailnet"), standby.promise) };
 		const router = routerOf(local, tailnet);
-		expect(await router.probe()).toEqual({ ok: true });
-		expect(router.planesSnapshot()[1]?.state).toBe("unknown");
+		const answer = router.probe();
+		expect(asked).toEqual(["local", "tailnet"]);
+		primary.resolve({ ok: true });
 		standby.resolve({ ok: false, reason: "timeout" });
-		await standby.promise;
+		expect(await answer).toEqual({ ok: true });
 		expect(router.planesSnapshot()[1]).toMatchObject({ state: "down", reason: "timeout" });
 	});
 

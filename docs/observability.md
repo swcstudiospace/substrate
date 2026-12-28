@@ -204,8 +204,9 @@ pinged with the same bound and asked for its size (`capacity.index`, `null` when
 it does not answer in time); the cache is never pinged. TEI, Anda and Databend are
 probed the same way for `planeRoster`, and so are ClickHouse, Superset and the
 Iceberg catalog. A TEI probe reads `/health`, then `/info` when `/health` answers,
-so it records at most one failure per member; a standby that does not answer does
-not mark TEI down while another member does.
+so it records at most one failure per member. Each member has 750 ms, inside the
+1 s bound, so a standby that does not answer does not mark TEI down while another
+member does.
 
 `docs` reports how the last docs search in this process was served, without a
 probe of its own:
