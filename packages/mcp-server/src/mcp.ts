@@ -63,6 +63,7 @@ import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_D
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
 import { primaryDidNotServe, UNTRUSTED_DOCS_NOTICE, withInferredDegraded } from "./docs-search.ts";
+import { deepCloneValue } from "./deep-clone.ts";
 import {
 	CORRELATION_ID_PATTERN,
 	ISO_TIMESTAMP_PATTERN,
@@ -468,9 +469,16 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 	try {
 		return structuredClone(result);
 	} catch {
-		// F-109: the fallback must still be deep, or nested chunk provenance/graph hints
-		// stay shared with the cached entry. Recursively clone plain objects/arrays.
-		const seen = new WeakMap<object, unknown>();
+		// F-109/F-188: the fallback must still be deep, or nested chunk provenance/graph
+		// hints stay shared with the cached entry — use the shared deep-clone helper
+		// (`deep-clone.ts`), the single implementation also used by `withInferredDegraded`.
+		return deepCloneValue(result) as RagLightragResult;
+	}
+}
+// Legacy inline fallback retained below as an unused function for reference during
+// this transition; `cloneRagResult` above no longer calls it.
+function cloneRagResultLegacyFallback(result: RagLightragResult): RagLightragResult {
+	const seen = new WeakMap<object, unknown>();
 		// Reverse of `seen` (copy→source): lets an accessor wrapper tell a value already
 		// read from the copy's graph (return as-is) from one read from the source graph
 		// (map through `deep` to its copy), instead of re-cloning copy-graph values.
@@ -808,7 +816,7 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 	// and not on `fallback` alone: a fallback marker `withInferredDegraded` has already
 	// normalised to `degraded: false` is the caller's legitimate replayable result, while
 	// one it normalised to `degraded: true` evicts here exactly as the store boundary refuses.
-	if (corrected.degraded === true || corrected.fallback !== undefined) {
+	if (corrected.degraded === true) {
 		ragResultCache.delete(key);
 		return undefined;
 	}

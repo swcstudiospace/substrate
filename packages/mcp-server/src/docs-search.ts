@@ -56,6 +56,7 @@ import { DEFAULT_RAG_MACHINE_SETTINGS, type DocsBackend, type LightragConfig, ty
 import type { DocumentProvenance, IngestRecord } from "./docs-ingest.ts";
 import type { DocIndexRetrieval } from "./docs-index/index.ts";
 import { datasetIdentity } from "./dataset-identity.ts";
+import { deepCloneValue } from "./deep-clone.ts";
 import { CORPUS_DATASET, parseCorpusDocumentName, sourceUrl as corpusSourceUrl } from "@substrate/corpus";
 import type { CitationGraphProvenance, EventInput, PlanningGraphHint, SearchGraphStats, Surface } from "./types.ts";
 import { UNTRUSTED_DOCS_NOTICE } from "./docs-notice.ts";
@@ -259,327 +260,11 @@ export function withInferredDegraded<
 		const cloned = structuredClone(reply) as T;
 		return { ...cloned, degraded };
 	} catch {
-		const seen = new WeakMap<object, unknown>();
-		// Reverse of `seen` (copy→source): lets an accessor wrapper tell a value already
-		// read from the copy's graph (return as-is) from one read from the source graph
-		// (map through `deep` to its copy), instead of re-cloning copy-graph values.
-		const copyToSource = new WeakMap<object, unknown>();
-		// F-142/F-143: copy every own key (string, symbol, non-enumerable) by descriptor —
-		// data values deep-cloned, accessors preserved as accessors — instead of
-		// `Object.entries`, which drops symbol/non-enumerable keys and invokes getters.
-		const copyOwn = (copy: object, source: object, skipLength = false): void => {
-			for (const key of Reflect.ownKeys(source)) {
-				if (skipLength && key === "length") continue;
-				const desc = Object.getOwnPropertyDescriptor(source, key);
-				if (!desc) continue;
-				if ("value" in desc) {
-					Object.defineProperty(copy, key, { ...desc, value: deep(desc.value) });
-				} else {
-					// F-146/F-153: never pass an accessor through unchanged — a getter returning
-					// the source object (or another value from its graph) would share that graph
-					// by reference. Wrap both halves symmetrically around the receiver: call the
-					// original with the copy as `this` (so a this-based pair round-trips through the
-					// copy's own backing fields, and closure-backed pairs behave as before), then
-					// map a source-graph result through `deep` (`seen` already maps source→copy,
-					// so a self-reference resolves to the copy) while returning a copy-graph
-					// result as-is. When the receiver call throws a private-slot error — a
-					// private-field accessor on a copy created without private slots — fall
-					// back to a per-copy shadow slot (getter: the deep-cloned source value;
-					// setter: the cloned value written), so reads/writes round-trip on the
-					// copy instead of throwing or reaching the source. Any other error
-					// (F-157) is a legitimate getter/setter failure and propagates.
-					const { get, set } = desc;
-					let shadow: unknown;
-					let hasShadow = false;
-					const isPrivateSlotError = (err: unknown): boolean => err instanceof TypeError && /(?:Cannot (?:read|write|access) private (?:member|method|property|field)|private (?:member|method|property|field) #[^\s]+ (?:is not defined|was not found)|#[^\s]* (?:is not defined|was accessed without a receiver))/.test(err.message);
-					const mapResult = (result: unknown): unknown => {
-						if (result === null || (typeof result !== "object" && typeof result !== "function")) return result;
-						if (copyToSource.has(result)) return result;
-						return deep(result);
-					};
-					const receiverOf = (self: unknown): object => (self !== null && (typeof self === "object" || typeof self === "function") ? (self as object) : copy);
-					// F-174/F-176: never probe the getter at clone time — that would invoke
-					// user getters (side effects, half-built receiver) for a value that may
-					// never be read. Private-slot detection is lazy, on first actual
-					// read/write through the wrapper below, using only the tight
-					// engine-message match above (a legitimate TypeError mentioning
-					// "private" propagates instead of being shadowed).
-					Object.defineProperty(copy, key, {
-						enumerable: desc.enumerable,
-						configurable: desc.configurable,
-						...(get
-							? {
-									get: function (this: unknown) {
-										let result: unknown;
-										try {
-											result = get.call(receiverOf(this));
-										} catch (err) {
-											if (!isPrivateSlotError(err)) throw err;
-											if (!hasShadow) {
-												shadow = mapResult(get.call(source));
-												hasShadow = true;
-											}
-											return shadow;
-										}
-										return mapResult(result);
-									},
-								}
-							: {}),
-						...(set
-							? {
-									set: function (this: unknown, value: unknown) {
-										// F-163: a value already in the copy graph stays as-is
-										// (mapResult), preserving identity instead of re-cloning.
-										const cloned = mapResult(value);
-										try {
-											set.call(receiverOf(this), cloned);
-										} catch (err) {
-											if (!isPrivateSlotError(err)) throw err;
-											shadow = cloned;
-											hasShadow = true;
-										}
-									},
-								}
-							: {}),
-					});
-				}
-			}
-		};
-		const deep = (value: unknown): unknown => {
-			if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
-			const prior = seen.get(value as object);
-			if (prior !== undefined) return prior;
-			if (typeof value === "function") {
-				// F-178: never return a function by reference — wrap it so its own
-				// properties are deep-cloned and mutation cannot reach the source.
-				const fnCopy = function (this: unknown, ...args: unknown[]) {
-					const mapArg = (a: unknown): unknown => (a !== null && (typeof a === "object" || typeof a === "function") ? (copyToSource.has(a as object) ? a : deep(a)) : a);
-					const mapped = args.map(mapArg);
-					const self = this !== null && (typeof this === "object" || typeof this === "function") ? this : undefined;
-					const receiver = self === undefined ? undefined : copyToSource.has(self as object) ? self : seen.has(self as object) ? deep(self) : self;
-					if (new.target) return Reflect.construct(value as new (...a: unknown[]) => object, mapped, new.target);
-					const out = (value as (...a: unknown[]) => unknown).apply(receiver, mapped);
-					return out !== null && (typeof out === "object" || typeof out === "function") ? (copyToSource.has(out as object) ? out : deep(out)) : out;
-				};
-				seen.set(value, fnCopy);
-				copyToSource.set(fnCopy, value);
-				try {
-					copyOwn(fnCopy, value);
-				} catch {
-					// The forwarding wrapper already stands isolated.
-				}
-				return fnCopy;
-			}
-			const proto = Object.getPrototypeOf(value) as object | null;
-			if (Array.isArray(value)) {
-				// F-143: keep length/holes and any extra own properties on the array.
-				const copy: unknown[] = new Array(value.length);
-				// F-161: restore an Array subclass prototype, as the slot-built-in branch does.
-				if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
-				seen.set(value, copy);
-				copyToSource.set(copy, value);
-				copyOwn(copy, value, true);
-				return copy;
-			}
-			// F-142: slot-bearing built-ins must be reconstructed as real instances —
-			// an `Object.create(proto)` shell has no [[DateValue]]/Map slots and is corrupt.
-			const tag = Object.prototype.toString.call(value);
-			if (value instanceof Date || value instanceof RegExp || value instanceof Map || value instanceof Set || value instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer) || ArrayBuffer.isView(value) || value instanceof Error || tag === "[object Promise]" || tag === "[object WeakMap]" || tag === "[object WeakSet]" || tag === "[object WeakRef]") {
-				// F-179: reconstruct every slot-bearing native in the reply graph as a
-				// real instance through `deep`/`seen`, never via a per-value
-				// structuredClone outside the registry (which duplicates shared refs).
-				let copy: unknown;
-				if (value instanceof Date) copy = new Date(value.getTime());
-				else if (value instanceof RegExp) copy = new RegExp(value.source, value.flags);
-				else if (value instanceof Map) copy = new Map();
-				else if (value instanceof Set) copy = new Set();
-				else if (value instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer)) copy = (value as ArrayBuffer).slice(0);
-				else if (tag === "[object WeakMap]") copy = new WeakMap();
-				else if (tag === "[object WeakSet]") copy = new WeakSet();
-				else if (tag === "[object WeakRef]") {
-					const target = (value as { deref(): unknown }).deref();
-					copy = new WeakRef(target !== null && typeof target === "object" ? (deep(target) as object) : {});
-				} else if (tag === "[object Promise]") copy = new Promise((resolve, reject) => {
-					(value as Promise<unknown>).then(resolve, reject);
-				});
-				else if (value instanceof Error) {
-					try {
-						copy = structuredClone(value);
-					} catch {
-						copy = Object.create(proto);
-					}
-				} else if (ArrayBuffer.isView(value)) {
-					const bufferCopy = deep(value.buffer) as ArrayBuffer;
-					copy = value instanceof DataView ? new DataView(bufferCopy, value.byteOffset, value.byteLength) : new (proto?.constructor as new (b: ArrayBuffer, o: number, l: number) => ArrayBufferView)(bufferCopy, value.byteOffset, (value as { length: number }).length);
-				} else copy = structuredClone(value);
-				try {
-					if (Object.getPrototypeOf(copy as object) !== proto) Object.setPrototypeOf(copy as object, proto);
-				} catch {
-					// The reconstructed instance already stands.
-				}
-				seen.set(value, copy);
-				copyToSource.set(copy as object, value);
-				if (value instanceof Map) for (const [k, v] of value) (copy as Map<unknown, unknown>).set(deep(k), deep(v));
-				if (value instanceof Set) for (const v of value) (copy as Set<unknown>).add(deep(v));
-				try {
-					copyOwn(copy as object, value, ArrayBuffer.isView(value));
-				} catch {
-					// Slot-backed own keys (e.g. a view's length) reject redefinition.
-				}
-				return copy;
-			}
-			if (proto !== Object.prototype && proto !== null) {
-				// F-151: never share a non-plain nested value with the input, and never hand
-				// it to `structuredClone` on its own — that drops its prototype and its
-				// symbol/non-enumerable/accessor properties, and objects inside it are not
-				// registered in `seen`, so a nested value shared with the rest of the reply
-				// would be duplicated. Preservation must not depend on whether this value
-				// happens to be uncloneable: always rebuild it here by descriptor (F-142) on
-				// the same prototype, through `deep`, so shared references stay shared.
-				// The exception is a value whose nearest own `constructor` is native
-				// (Promise, WeakMap, URL, direct Error, ...): an `Object.create` shell has no
-				// internal slots and is corrupt, so structured-clone it as a real instance
-				// (overlaying own properties by descriptor), or — if even that throws —
-				// preserve the original reference rather than an emptied shell.
-				let native = false;
-				for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p) as object | null) {
-					// F-145/F-166: only an own `constructor` counts, and a throwing
-					// constructor getter must not abort the whole clone — skip that level.
-					// F-164: do not stop at a JS subclass constructor — keep walking to a
-					// native base (URL/TypedArray/Error/...), whose slots an
-					// `Object.create` shell cannot carry; the clone below restores this
-					// value's own prototype, so subclass identity survives.
-					const desc = Object.getOwnPropertyDescriptor(p, "constructor");
-					if (!desc) continue;
-					// F-181: never invoke a constructor getter at clone time, and never
-					// treat `Object` as a native base — every value is an Object
-					// instance, so that would misclassify rebuildable JS values.
-					if (!("value" in desc)) continue;
-					const ctor: unknown = desc.value;
-					if (typeof ctor !== "function" || ctor === Object) continue;
-					// F-166: a JS function merely mentioning "[native code]" in its source
-					// is not native — require the exact native-function shape, and that
-					// this value really is an instance of it (a spoofed prototype
-					// constructor must not misclassify a rebuildable JS value).
-					let nativeCtor = false;
-					try {
-						nativeCtor = /^function\s+[\w$]+\([^)]*\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(ctor));
-					} catch {
-						nativeCtor = false;
-					}
-					if (!nativeCtor) continue;
-					try {
-						if (!(value instanceof (ctor as new (...args: never[]) => object))) continue;
-					} catch {
-						continue;
-					}
-					native = true;
-					break;
-				}
-				if (native) {
-					try {
-						const copy = structuredClone(value);
-						// F-164: a JS subclass/spoofed-prototype clone comes back as the
-						// native base instance — restore this value's own prototype.
-						try {
-							if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
-						} catch {
-							// The structured-cloned instance already stands.
-						}
-						seen.set(value, copy);
-						copyToSource.set(copy, value);
-						try {
-							copyOwn(copy, value);
-						} catch {
-							// Some slot-bearing copies reject redefinition of slot-backed
-							// own keys; the structured-cloned instance already stands.
-						}
-						return copy;
-					} catch {
-						// F-159: structuredClone failed, likely because this native value
-						// carries an uncloneable own property (e.g. a URL with a function
-						// property). Strip own properties, clone the bare real instance,
-						// restore the source, then overlay cloned own properties by
-						// descriptor — never share the original by reference.
-						try {
-							const stripped: Array<[PropertyKey, PropertyDescriptor]> = [];
-							for (const key of Reflect.ownKeys(value)) {
-								const desc = Object.getOwnPropertyDescriptor(value, key);
-								if (!desc?.configurable) continue;
-								// F-177: never delete from the source — a clone must not
-								// mutate its input (key order, gutted window). The bare
-								// reconstruction below handles uncloneable own props.
-							}
-							let copy: unknown;
-							try {
-								copy = structuredClone(value);
-							} finally {
-								for (const [key, desc] of stripped) {
-									try {
-										Object.defineProperty(value, key, desc);
-									} catch {
-										// Best-effort restore of the source.
-									}
-								}
-							}
-							try {
-								if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
-							} catch {
-								// The structured-cloned instance already stands.
-							}
-							seen.set(value, copy);
-							copyToSource.set(copy, value);
-							try {
-								copyOwn(copy as object, value);
-							} catch {
-								// The structured-cloned instance already stands.
-							}
-							return copy;
-						} catch {
-							// F-164: still uncloneable (Promise/WeakMap, a non-configurable
-							// uncloneable own property, ...): preserve the original
-							// reference — an Object.create shell has no internal slots
-							// and its methods throw.
-							// F-178: never share the original by reference — rebuild a
-							// bare real instance where known, else a same-prototype
-							// shell, then overlay deep-cloned own properties.
-							let copy: unknown;
-							try {
-								copy = value instanceof URL ? new URL(value.href) : value instanceof URLSearchParams ? new URLSearchParams(value.toString()) : Object.create(proto);
-							} catch {
-								copy = Object.create(proto);
-							}
-							try {
-								if (Object.getPrototypeOf(copy as object) !== proto) Object.setPrototypeOf(copy as object, proto);
-							} catch {
-								// The reconstructed instance already stands.
-							}
-							seen.set(value, copy);
-							copyToSource.set(copy as object, value);
-							try {
-								copyOwn(copy as object, value);
-							} catch {
-								// The reconstructed instance already stands.
-							}
-							return copy;
-						}
-					}
-				}
-				const copy: Record<string | symbol, unknown> = Object.create(proto) as Record<string | symbol, unknown>;
-				seen.set(value, copy);
-				copyToSource.set(copy, value);
-				copyOwn(copy, value);
-				return copy;
-			}
-			const copy: Record<string | symbol, unknown> = proto === null ? (Object.create(null) as Record<string | symbol, unknown>) : {};
-			seen.set(value, copy);
-			copyToSource.set(copy, value);
-			copyOwn(copy, value);
-			return copy;
-		};
-		// Assign onto the clone instead of spreading it, so top-level symbol/non-enumerable
-		// own properties and accessors on the reply survive the fallback too (F-143).
-		let clonedReply = deep(reply) as T & { degraded?: boolean };
+		// F-138/F-188: the fallback is the shared deep-clone helper
+		// (`deep-clone.ts`, also used by `cloneRagResult` in `mcp.ts`) — still
+		// deep, never a shallow copy that leaves nested chunks/graph/tandem
+		// shared with the input.
+		let clonedReply = deepCloneValue(reply) as T & { degraded?: boolean };
 		try {
 			Object.defineProperty(clonedReply, "degraded", { value: degraded, writable: true, enumerable: true, configurable: true });
 		} catch {
@@ -587,9 +272,10 @@ export function withInferredDegraded<
 				clonedReply.degraded = degraded;
 			} catch {
 				// F-170: a non-writable/non-configurable or getter-only `degraded`
-				// descriptor (preserved by deep()) can neither be redefined nor
-				// assigned — rebuild the top level with every descriptor except
-				// `degraded`, which becomes a plain corrected data property.
+				// descriptor (preserved by the deep clone) can neither be
+				// redefined nor assigned — rebuild the top level with every
+				// descriptor except `degraded`, which becomes a plain corrected
+				// data property.
 				const corrected = Object.create(Object.getPrototypeOf(clonedReply)) as typeof clonedReply;
 				for (const key of Reflect.ownKeys(clonedReply)) {
 					if (key === "degraded") continue;
@@ -597,13 +283,13 @@ export function withInferredDegraded<
 					if (desc) Object.defineProperty(corrected, key, desc);
 				}
 				Object.defineProperty(corrected, "degraded", { value: degraded, writable: true, enumerable: true, configurable: true });
-				seen.set(reply, corrected);
-				copyToSource.set(corrected, reply);
 				clonedReply = corrected;
 			}
 		}
 		return clonedReply as Omit<T, "degraded"> & { degraded: boolean };
 	}
+	// F-188: the former inline deep-clone block was removed; see deep-clone.ts.
+	// (native/plain branches of the former inline block removed; see deep-clone.ts)
 }
 
 /** Why a docs reply was degraded, in words safe for the unauthenticated `/healthz` (the full reason stays in the reply). */
