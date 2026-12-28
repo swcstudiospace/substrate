@@ -297,8 +297,9 @@ Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsB
 > or `redpanda` by name keep getting a row; removal is deferred past a deprecation window, not shipped now.
 > The configuration rows below remain as the historical record of the dormant machinery.
 
-Three derived planes, all off by default; off changes no behavior and the fabric status output is byte-identical. None is
-authoritative. See ADR 0022.
+Three derived planes, all off by default; off changes no behavior, except the deprecated `qdrant` and `redpanda`
+rows are always emitted (reading `off` in the roster unless still configured), so the fabric status / roster output
+is not byte-identical to a build without those rows. None is authoritative. See ADR 0022.
 
 | Flag | Default | Allowed | Off or unset behavior |
 |---|---|---|---|

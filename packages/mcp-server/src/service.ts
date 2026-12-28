@@ -19153,7 +19153,7 @@ export interface SubstrateHealth {
 	stateFreshness: StateFreshnessReading;
 }
 
-/** `qdrant`/`redpanda` are deprecated compatibility rows (retired 2026-12-28): retained, normally `off`, so existing consumers keep the row they look up; removal deferred past a deprecation window. */
+/** `qdrant`/`redpanda` are deprecated compatibility rows (retired 2026-12-21): retained, normally `off`, so existing consumers keep the row they look up; removal deferred past a deprecation window. */
 export type PlaneRosterName = PlaneName | AuxPlaneName | "nats" | "qdrant" | "redpanda" | "clickhouse" | "superset" | "iceberg";
 
 /**
