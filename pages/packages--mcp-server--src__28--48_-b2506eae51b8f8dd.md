@@ -1,48 +1,44 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (28/48)","sourcesHash":"4543fa6252afa7b2f3103eae8c05d557ba06e418e521d92fa3c58cc833a45eba","sourceSha":"affd89186974e332051bc73284587a1ff6cda136","sources":["packages/mcp-server/src/loop-firehose-ingest.ts","packages/mcp-server/src/loop-firehose.ts","packages/mcp-server/src/loop-frontier-incr.ts","packages/mcp-server/src/loop-graph-query.ts","packages/mcp-server/src/loop-graph-search-handler.ts","packages/mcp-server/src/loop-graph-search-wire.ts","packages/mcp-server/src/loop-graph-search.ts","packages/mcp-server/src/loop-graph.ts","packages/mcp-server/src/loop-gsd-feed.ts","packages/mcp-server/src/loop-guard-registry.ts","packages/mcp-server/src/loop-health.ts","packages/mcp-server/src/loop-hotstate.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (28/48)","sourcesHash":"a3bf66bf20e585956fdcd487123f600e575c41c91300616ef5febff5bebcd63c","sourceSha":"01b24dcecb195ca3d5d85743b2ff76a7c23f634d","sources":["packages/mcp-server/src/loop-corpus.ts","packages/mcp-server/src/loop-dependencies.ts","packages/mcp-server/src/loop-dr.ts","packages/mcp-server/src/loop-event-order-wire.ts","packages/mcp-server/src/loop-event-order.ts","packages/mcp-server/src/loop-event.ts","packages/mcp-server/src/loop-fanout-wire.ts","packages/mcp-server/src/loop-fanout.ts","packages/mcp-server/src/loop-firehose-ingest.ts","packages/mcp-server/src/loop-firehose.ts","packages/mcp-server/src/loop-frontier-incr.ts","packages/mcp-server/src/loop-graph-query.ts","packages/mcp-server/src/loop-graph-search-handler.ts","packages/mcp-server/src/loop-graph-search-wire.ts","packages/mcp-server/src/loop-graph-search.ts"]} -->
 # packages/mcp-server/src (28/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` projects GSPL loop transitions into a graph and provides frontier, search, health, guard, cache, and telemetry-ingest operations over that projection.
+This part of `packages/mcp-server/src` provides read models, validation, ordering, and gated wiring for GSPL loop graphs, transitions, cross-loop dependencies, telemetry, and rehearsal checks.
 
 ## Interface
 
-- `packages/mcp-server/src/loop-graph.ts`: `projectLoopTransitions`, `deriveLoopNodeType`, and `applyLoopGraphDelta` produce and persist `LoopGraphDelta` values; `__loopProjectionWork` and `__resetLoopProjectionWork` expose projection counters.
-- `packages/mcp-server/src/loop-graph-query.ts`: `transitionEventsFromLedger`, `toLoopGraph`, `toFrontierGraph`, `projectWithDrift`, and `computeDrift`, plus query handlers `graphFrontier`, `graphHealth`, `graphNodeHistory`, `graphBlockedBy`, and `graphSearch`. Its `LoopGraphDeps` are injected by the caller.
-- `packages/mcp-server/src/loop-frontier-incr.ts`: `createIncrementalFrontier` returns `upsertNode`, `removeNode`, `setState`, and `frontier`.
-- `packages/mcp-server/src/loop-graph-search.ts`: `blastRadius`, `shortestPath`, `searchNodes`, and `extractSubgraph`. `packages/mcp-server/src/loop-graph-search-wire.ts` adds `isLoopGraphSearchEnabled` and `searchGraphGated`; `packages/mcp-server/src/loop-graph-search-handler.ts` adds `graphSearchHandler`.
-- `packages/mcp-server/src/loop-firehose.ts`: `FIREHOSE_TTL_HINT`, `LOOP_FIREHOSE_KINDS`, `safeFirehoseName`, `firehoseRecords`, `firehoseRefusedCount`, and `ingestFirehose`. `packages/mcp-server/src/loop-firehose-ingest.ts` adds `loopFirehoseEnabled` and `ingestSpanLog`.
-- `packages/mcp-server/src/loop-gsd-feed.ts`: `GSD_FEED_ACTOR` and `gsdToLoopTransition`.
-- `packages/mcp-server/src/loop-guard-registry.ts`: `GUARD_REGISTRY`, `InvalidTransitionError`, `assertTransition`, `forbiddenEdges`, `GUARD_REGISTRY_VERSION`, `GUARD_NAMES`, and `evaluateGuard`.
-- `packages/mcp-server/src/loop-health.ts`: `LOOP_HEALTH_DEFAULTS`, `HALT_ADVISED_ACTION`, `usageSampleOf`, `policyFrom`, `foldLoopHealth`, `haltSignature`, `rollupEstate`, and `loopHealthFromEnv`.
-- `packages/mcp-server/src/loop-hotstate.ts`: key builders, `cacheFrontier`, `frontierInvalidator`, `onLoopTransition`, `readFrontierCache`, gate and presence hint helpers, `invalidateSteeringDirectives`, and `readSteeringDirectives`.
+- `packages/mcp-server/src/loop-event.ts` exports `LoopTransitionSchema`, `parseLoopTransition`, `LOOP_PHASES`, `LOOP_TRANSITION_ACTION`, and refusal codes. It is called by `packages/mcp-server/src/loop-graph-query.ts`, `packages/mcp-server/src/loop-fanout-wire.ts`, and typed consumers of `LoopTransitionEvent`.
+- `packages/mcp-server/src/loop-graph-query.ts` exports `transitionEventsFromLedger`, `toLoopGraph`, `toFrontierGraph`, `projectWithDrift`, `computeDrift`, `graphFrontier`, `graphHealth`, `graphNodeHistory`, `graphBlockedBy`, and `graphSearch`. Its `LoopGraphDeps` are injected by a caller not shown in the provided source.
+- `packages/mcp-server/src/loop-corpus.ts` exports `LoopCorpus`, `PostgresCorpusDriver`, `InMemoryCorpusDriver`, `levelWaves`, `waveSignature`, `signatureWidths`, `widthDistance`, `summariseGraph`, `rollupInputFor`, and `scanRollupInputs`.
+- `packages/mcp-server/src/loop-dependencies.ts` exports `parseDependency`, `foldDependencies`, `wouldCycle`, `evaluateDependencies`, `targetsOf`, and `dependencyModeFromEnv`.
+- `packages/mcp-server/src/loop-event-order.ts` exports `createEventOrderer`; `packages/mcp-server/src/loop-event-order-wire.ts` exports `orderEventsGated`. `packages/mcp-server/src/loop-fanout.ts` exports `fanoutTransition`; `packages/mcp-server/src/loop-fanout-wire.ts` exports `emitWithLoopFanout` and `loopFanoutStubWriters`.
+- `packages/mcp-server/src/loop-firehose.ts` exports `firehoseRecords`, `firehoseRefusedCount`, `ingestFirehose`, and `safeFirehoseName`; `packages/mcp-server/src/loop-firehose-ingest.ts` exports `ingestSpanLog`; `packages/mcp-server/src/loop-frontier-incr.ts` exports `createIncrementalFrontier`.
+- `packages/mcp-server/src/loop-graph-search.ts` exports `blastRadius`, `shortestPath`, `searchNodes`, and `extractSubgraph`; `packages/mcp-server/src/loop-graph-search-wire.ts` exports `searchGraphGated`; `packages/mcp-server/src/loop-graph-search-handler.ts` exports `graphSearchHandler`.
+- `packages/mcp-server/src/loop-dr.ts` exports `drRehearsalPlan`, `computeRto`, `computeRpo`, `restoreVerify`, `knownRowVerify`, `hindsightRebuildCheck`, `canonicalCheckpointText`, `canonicalDigest`, and `ledgerContinuityVerify`.
 
 ## Contracts
 
-- `projectLoopTransitions` deduplicates history entries, preserves prior `depends` edges, derives self-loop `loopback` edges, sorts outputs, and uses latest history for node state and phase. `applyLoopGraphDelta` omits `edges` from the store plan when a graph has no `depends` edges.
-- Missing or empty correlation IDs produce no records in `firehoseRecords` and increment `refused` in both ingest functions. `ingestFirehose` counts span and log records as `unsupported`; `ingestSpanLog` counts metric records as `unsupported`. Client `drops` are summed into both `dropped` and `refused`.
-- `loopFirehoseEnabled` accepts only trimmed, case-insensitive `on`. When disabled, `ingestSpanLog` returns `applied: false` without calling the client. `isLoopGraphSearchEnabled` accepts `1`, `true`, `yes`, or `on`, case-insensitively.
-- Incremental frontier classification uses terminal state and direct non-terminal dependencies. Missing dependency targets do not block until upserted; `setState` on an unknown ID is a no-op; each `frontier()` result reports `ops` from the most recent mutation.
-- `blastRadius` returns `[]` for an unknown root; `shortestPath` returns `null` for unknown endpoints or no path. `graphSearchHandler` and `searchGraphGated` catch errors and return the error class name rather than rethrowing.
-- `computeDrift` clamps a declared watermark to the FSM sequence, recomputes a prefix watermark on state disagreement, and sets `stale` when the watermark trails or states disagree.
-- `assertTransition` throws `InvalidTransitionError` for edges absent from `GUARD_REGISTRY`. `evaluateGuard` requires non-empty evidence, a lease expiry strictly after `nowMs`, or `anchorVerified === true`, according to guard name.
-- `foldLoopHealth` applies verdict precedence `exhausted`, `churning`, `converged`, `stalled`, then `progressing`; empty input yields `empty`.
-- Hotstate JSON parse failures read as misses. Non-positive or non-finite TTLs throw `RangeError` through `ttlSecondsFor`; steering cache and generation failures fall back to `loadDirectives`, while a durable load failure propagates.
+- `parseLoopTransition` returns `emitted`, `inferred`, or `refused` results instead of throwing for malformed input shown in its code; undeclared source defaults to `inferred`, an explicit source wins over `raw.source`, and a string `schema_version` with a different major part is refused before schema parsing.
+- `levelWaves` ignores `loopback` edges, self-edges, and edges with unknown endpoints; `blocks` makes `to_node` wait on `from_node`, every other kind makes `from_node` wait on `to_node`, and levels rise through at most node-count relaxation passes. `widthDistance` returns `null` when wave counts differ; `similar` admits distance at most `MAX_TEMPLATE_DISTANCE` (2), sorts by distance then `graph_id`, and returns `null` for an unknown graph.
+- Corpus list, similar, and history reads are bounded by `scanCap` default `CORPUS_SCAN_CAP` (500) and return `scanned`, `total` where applicable, and `cap_reached`. History records always use `nodeKinds: {}` and `node_kinds_recorded: false`; durations are only added when last recorded transition time exceeds first for a node, skipping unparseable `wall_ts`.
+- `foldDependencies` skips non-`loop.dependency.declare` rows and malformed rows; a `removed: true` payload deletes the key, otherwise the first standing entry for a key is retained. `wouldCycle` reasons at graph level, including direct self-dependency. `evaluateDependencies` sets `held` when any evaluated dependency is not `met`.
+- `createEventOrderer` throws `RangeError` for non-integer or negative window, start sequence, or event `seq`; already applied or buffered sequences are no-ops, sequences beyond `next + windowSize` are dead-lettered, and `flush` dead-letters remaining buffered sequences without advancing `next`.
+- Gated wrappers in `loop-event-order-wire.ts`, `loop-fanout-wire.ts`, `loop-firehose-ingest.ts`, and `loop-graph-search-wire.ts` return passthrough, no-op, or refusal-shaped results when disabled, and report caught errors by error name only. `fanoutTransition` calls each writer once in order and resolves with per-writer results.
+- `loop-dr.ts` throws when the RTO target is below the fixed slice total, when RPO target is negative, when any RTO sample failed or total exceeds target, and when restored head is ahead of backup head or RPO exceeds target.
 
 ## Connections
 
-- Graph and frontier code depends on `packages/graph/src/frontier.ts`, `packages/mcp-server/src/loop-event.ts`, and projected types from `packages/mcp-server/src/loop-graph.ts`.
-- Query code depends on `packages/mcp-server/src/loop-hotstate.ts`, `packages/mcp-server/src/loop-truth.ts`, and `packages/mcp-server/src/loop-graph-search.ts`.
-- Firehose ingest depends on `GreptimeClientLike.recordMetricSamples`, `MetricSampleRow` from `packages/mcp-server/src/metrics-history.ts`, and `MetricWriteResult` from `packages/mcp-server/src/greptime.ts`.
-- The GSD feed depends on `parseLoopTransition` and planning `TransitionRecord` types. Health depends on `extractUsage` from `@​substrate/observability` and `isGuestSurface` from `packages/mcp-server/src/types.ts`. Hotstate depends on an injected `CacheLike` and `SteeringDirectiveSource`.
+- `packages/mcp-server/src/loop-corpus.ts` imports `SQL` from `bun`, `frontier` from `../../graph/src/frontier.ts`, and types/functions from `loop-board.ts`, `loop-event.ts`, `loop-graph-query.ts`, and `types.ts`.
+- `packages/mcp-server/src/loop-graph-query.ts` depends on `loop-event.ts`, `../../graph/src/frontier.ts`, `loop-hotstate.ts`, `loop-truth.ts`, and `loop-graph-search.ts`.
+- `packages/mcp-server/src/loop-event.ts` depends on `zod` and `IDEMPOTENCY_KEY_PATTERN` from `event.ts`; `packages/mcp-server/src/loop-dr.ts` depends only on `node:crypto` in the shown source.
+- The firehose files depend on `LoopTransitionEvent`, `MetricSampleRow`, `MetricWriteResult`, and a `GreptimeClientLike` exposing only `recordMetricSamples`.
 
 ## Review notes
 
-- Check flag parsing separately for each feature; the accepted values differ.
-- Check correlation-ID, unknown-node, empty-input, and client-drop counting in both ingest paths.
-- Check projection idempotency, prior-edge preservation, loopback counts, and ordering after changes to history keys or phase ordering.
-- Compare incremental frontier output against the full frontier for terminal flips, node removal and re-addition, missing dependencies, and self-edges.
-- Check drift when declared watermarks exceed observed agreement, and check cache freshness, TTL conversion, corrupt entries, and steering generation changes.
+- Check edge-direction changes consistently in `levelWaves`, `toFrontierGraph`, and `graphBlockedBy`, especially `blocks`, non-`blocks`, and `loopback` handling.
+- Check flag parsing per file: some accept `1|true|yes|on`, `loopFirehoseEnabled` accepts only `on`, and `isLoopFanoutEnabled` uses an explicit value set.
+- Check scan caps, `cap_reached`, `refused`, and `skipped` accounting in corpus reads and rollup scans; Postgres and in-memory drivers must keep the same project filtering, including `unattributed`.
+- Check that outputs remain limited to the fields constructed in code, errors remain name-only where coded that way, and unknown ids, empty graphs, and missing endpoints keep their current empty, `null`, or `unknown` results.
 
 <!-- openwiki:generated -->
 
@@ -71,6 +67,14 @@ This part of `packages/mcp-server/src` projects GSPL loop transitions into a gra
 
 ## Files
 
+- `packages/mcp-server/src/loop-corpus.ts`
+- `packages/mcp-server/src/loop-dependencies.ts`
+- `packages/mcp-server/src/loop-dr.ts`
+- `packages/mcp-server/src/loop-event-order-wire.ts`
+- `packages/mcp-server/src/loop-event-order.ts`
+- `packages/mcp-server/src/loop-event.ts`
+- `packages/mcp-server/src/loop-fanout-wire.ts`
+- `packages/mcp-server/src/loop-fanout.ts`
 - `packages/mcp-server/src/loop-firehose-ingest.ts`
 - `packages/mcp-server/src/loop-firehose.ts`
 - `packages/mcp-server/src/loop-frontier-incr.ts`
@@ -78,8 +82,3 @@ This part of `packages/mcp-server/src` projects GSPL loop transitions into a gra
 - `packages/mcp-server/src/loop-graph-search-handler.ts`
 - `packages/mcp-server/src/loop-graph-search-wire.ts`
 - `packages/mcp-server/src/loop-graph-search.ts`
-- `packages/mcp-server/src/loop-graph.ts`
-- `packages/mcp-server/src/loop-gsd-feed.ts`
-- `packages/mcp-server/src/loop-guard-registry.ts`
-- `packages/mcp-server/src/loop-health.ts`
-- `packages/mcp-server/src/loop-hotstate.ts`

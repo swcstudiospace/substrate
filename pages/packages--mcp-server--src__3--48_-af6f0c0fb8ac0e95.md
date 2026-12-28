@@ -1,46 +1,39 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (3/48)","sourcesHash":"5ca2f042839af5861554782283c44e0570f753f24526f6805df2060c830a8bcf","sourceSha":"80e308c5185f960b8129f3933853b4ef4b187409","sources":["packages/mcp-server/src/bridge-budget.ts","packages/mcp-server/src/brief-budget.ts","packages/mcp-server/src/brief-causal.ts","packages/mcp-server/src/brief-loop-compose.ts","packages/mcp-server/src/brief-loop-frontier.ts","packages/mcp-server/src/brief-loop-recall.ts","packages/mcp-server/src/brief-profile.ts","packages/mcp-server/src/brief-recall-intent.ts","packages/mcp-server/src/brief-sessions.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (3/48)","sourcesHash":"a5f4e2000e639c7996c29c5525b290ed2945d039a3f1b89e8c73f23c130bb9b9","sourceSha":"01b24dcecb195ca3d5d85743b2ff76a7c23f634d","sources":["packages/mcp-server/src/blackboard.ts","packages/mcp-server/src/blob-store-s3.ts","packages/mcp-server/src/blob-store.ts","packages/mcp-server/src/bridge-budget.ts","packages/mcp-server/src/brief-budget.ts","packages/mcp-server/src/brief-causal.ts","packages/mcp-server/src/brief-loop-compose.ts","packages/mcp-server/src/brief-loop-frontier.ts","packages/mcp-server/src/brief-loop-recall.ts","packages/mcp-server/src/brief-profile.ts","packages/mcp-server/src/brief-recall-intent.ts","packages/mcp-server/src/brief-sessions.ts"]} -->
 # packages/mcp-server/src (3/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` composes briefs from loop, recall, session and graph sources under byte, time and daily-extraction budgets.
+This slice of `packages/mcp-server/src` provides injected or pure helpers for brief composition and rendering, recall routing and causal enrichment, programme blackboard distillation, and content-addressed blob storage.
 
 ## Interface
 
-- `packages/mcp-server/src/bridge-budget.ts`: `EXTRACT_CACHE_PREFIX`, `extractionCacheKey`, `ExtractionCache`, `InvalidCeilingError`, `assertCeiling`, `BudgetCounters`, `BridgeBudgetSnapshot`, `DailyBudget`, `IndexingWindowDef`, `isInWindow`, `bulkWorkAllowed`, `interactiveAdmitted`, `BUDGET_PANEL_LABELS`, `renderBudgetPanel`, and related types.
-- `packages/mcp-server/src/brief-budget.ts`: `BRIEF_SECTION_ORDER`, `REQUIRED_SECTIONS`, `OPTIONAL_SHED_ORDER`, `GATEWAY_TIMEOUT_MS`, `GATEWAY_RESERVE_MS`, `DEFAULT_BUDGET_MS`, `effectiveBudgetMs`, `totalMs`, `mostExpensiveOptional`, `shedToBudget`, `timeSections`, `buildBriefBudgetRecord`, `composeBudgetedBrief`, `computeSectionPercentiles`, `warmMarkerFor`, `isWarmMarkerFresh`, `receiveBriefWithinGateway`, and timing/record/marker types.
-- `packages/mcp-server/src/brief-causal.ts`: `CAUSAL_MAX_HOPS`, `MAX_BECAUSE_BYTES`, `CAUSAL_MAX_ROOTS`, `CAUSAL_DEADLINE_MS`, `CausalRoot`, `CausalNode`, `CausalChain`, `CausalReader`, `buildCausalChain`, `renderBecauseLines`, `fitBecauseUnits`.
-- `packages/mcp-server/src/brief-loop-compose.ts`: `composeBriefSections`, `composeGraphLoopBrief`, `historySection`, `burnSection`, `htilSection`, `driftSection`, section titles, `DEFAULT_GRAPH_BRIEF_BUDGET_MS`, and input/result types. It calls `frontierSection`, `steeringSection`, `composeBriefSectionsInOrder` and `computeSlaBurn`.
-- `packages/mcp-server/src/brief-loop-frontier.ts`: `FRONTIER_TITLE`, `frontierSection` and its input/option types.
-- `packages/mcp-server/src/brief-loop-recall.ts`: `LOOP_RECALL_TITLE`, `loopRecallSection`, `composeLoopRecallSection`.
-- `packages/mcp-server/src/brief-profile.ts`: `BRIEF_SECTION_PRIORITY`, `loadBriefProfileConfig`, `briefProfileConfigWarnings`, `parseBriefProfile`, `resolveBriefProfile`, `utf8Bytes`, `renderFullBrief`, `briefStateLine`, `foldLine`, `clipBytes`, `renderCompactBrief`, `encodeSections`, `parseSections`, `decodeSections`, compact limits and section/item types. It re-exports profile types from `@​substrate/observability`.
-- `packages/mcp-server/src/brief-recall-intent.ts`: `RECALL_INTENTS`, `RECALL_SOURCE_NAMES`, `DEFAULT_ROUTED_LIMIT`, `BANDIT_READ_MS`, `classifyIntent`, `staticSourceMix`, `shareLimit`, and intent/source/mix types.
-- `packages/mcp-server/src/brief-sessions.ts`: `coarseAge`, `isFreshnessStale`, `sessionsSection`, `steeringSection`, `handoffsSection`, `digestSection`, `worktreesSection`, `lateSection`, `composeLiveSections`, size/window constants and input types.
+- `packages/mcp-server/src/blackboard.ts`: `BLACKBOARD_MODES`, `BLACKBOARD_KINDS`, `PROMOTED_KINDS`, `CLOSED_SUBJECT`, `BLACKBOARD_READ_MAX`, `PROMOTION_MAX`, `BlackboardMode`, `BlackboardKind`, `Promotion`, `Distillation`, `parseBlackboardMode`, `isBlackboardKind`, and `distil`.
+- `packages/mcp-server/src/blob-store.ts`: `BlobStore`, `BlobStoreError`, `BlobStoreRule`, `DEFAULT_MAX_BLOB_BYTES`, `LocalBlobStoreOptions`, `sha256Digest`, `assertDigest`, and `LocalBlobStore`; `packages/mcp-server/src/blob-store-s3.ts` adds `S3Like`, `S3BlobStoreOptions`, `normalizePrefix`, and `S3BlobStore`, which implements `BlobStore`.
+- `packages/mcp-server/src/bridge-budget.ts`: `EXTRACT_CACHE_PREFIX`, `BUDGET_PANEL_LABELS`, `BudgetBreakerState`, `BudgetCounters`, `BridgeBudgetSnapshot`, `BudgetSnapshotOptions`, `IndexingWindowDef`, `BudgetPanelState`, `extractionCacheKey`, `ExtractionCache`, `InvalidCeilingError`, `assertCeiling`, `DailyBudget`, `isInWindow`, `bulkWorkAllowed`, `interactiveAdmitted`, and `renderBudgetPanel`.
+- `packages/mcp-server/src/brief-budget.ts`: section and budget constants, `SectionTiming`, `BudgetedSection`, `BriefBudgetRecord`, `SectionPercentiles`, `WarmMarker`, `BudgetedBriefResult`, `BudgetedBriefOptions`, `effectiveBudgetMs`, `totalMs`, `mostExpensiveOptional`, `shedToBudget`, `timeSections`, `buildBriefBudgetRecord`, `composeBudgetedBrief`, `computeSectionPercentiles`, `warmMarkerFor`, `isWarmMarkerFresh`, and `receiveBriefWithinGateway`.
+- `packages/mcp-server/src/brief-causal.ts`: `CAUSAL_MAX_HOPS`, `MAX_BECAUSE_BYTES`, `CAUSAL_MAX_ROOTS`, `CAUSAL_DEADLINE_MS`, `CausalRoot`, `CausalNode`, `CausalChain`, `CausalReader`, `CausalOptions`, `buildCausalChain`, `renderBecauseLines`, and `fitBecauseUnits`.
+- `packages/mcp-server/src/brief-loop-compose.ts`: `BriefSections`, `GraphLoopSource`, `GraphLoopBriefInput`, `GraphLoopBriefOptions`, `GraphLoopBriefResult`, history, burn, and drift input types, section titles, `DEFAULT_GRAPH_BRIEF_BUDGET_MS`, `composeBriefSections`, `historySection`, `burnSection`, `htilSection`, `driftSection`, and `composeGraphLoopBrief`; it calls `frontierSection` and other section renderers.
+- `packages/mcp-server/src/brief-loop-frontier.ts`: `FRONTIER_TITLE`, `FrontierNodeInput`, `FrontierEdgeInput`, `FrontierSectionOptions`, and `frontierSection`. `packages/mcp-server/src/brief-loop-recall.ts`: `LOOP_RECALL_TITLE`, `loopRecallSection`, and `composeLoopRecallSection`.
+- `packages/mcp-server/src/brief-profile.ts`: re-exports profile types and modes, and exports `BRIEF_SECTION_PRIORITY`, compact limits and defaults, `BriefItem`, `BriefSection`, `CompactLimits`, `BriefProfileConfig`, `loadBriefProfileConfig`, `briefProfileConfigWarnings`, `parseBriefProfile`, `resolveBriefProfile`, `utf8Bytes`, `renderFullBrief`, `briefStateLine`, `foldLine`, `clipBytes`, `renderCompactBrief`, `encodeSections`, `parseSections`, and `decodeSections`.
+- `packages/mcp-server/src/brief-recall-intent.ts`: `RECALL_INTENTS`, `RECALL_SOURCE_NAMES`, `DEFAULT_ROUTED_LIMIT`, `BANDIT_READ_MS`, `RecallIntent`, `RecallSourceName`, `RecallSourceMix`, `classifyIntent`, `staticSourceMix`, and `shareLimit`.
+- `packages/mcp-server/src/brief-sessions.ts`: section limits, freshness and worktree constants, input types, `coarseAge`, `isFreshnessStale`, `sessionsSection`, `steeringSection`, `handoffsSection`, `digestSection`, `worktreesSection`, `lateSection`, and `composeLiveSections`.
 
 ## Contracts
 
-- `ExtractionCache.get` returns `null` on a miss; `DailyBudget` validates ceilings with `assertCeiling`, rejects non-integer or negative values with `InvalidCeilingError`, treats `0` as unbounded, pauses only indexing at the ceiling, and always returns `true` from `liveQueryAdmitted` and `interactiveAdmitted`.
-- `isInWindow` treats start as inclusive and end as exclusive, supports wrapping windows, and returns `false` for an empty list. `renderBudgetPanel` emits six labelled lines; non-success states emit no snapshot numbers, and a `null` hit rate renders as `no data`.
-- In `packages/mcp-server/src/brief-budget.ts`, budgets at or below zero disable shedding and budget enforcement; `frontier` is never shed; optional sections shed in `history`, `drift`, `burn`, `steering` order. `timeSections` converts a throwing renderer to an empty section and records it in `failedSections`. `composeBudgetedBrief` appends a shed notice when shedding occurs.
-- In `packages/mcp-server/src/brief-causal.ts`, `buildCausalChain` caps depth at `CAUSAL_MAX_HOPS`, returns `broken` for missing or mismatched events/decisions and for hash failures, returns `unavailable` when a read throws or misses the deadline, and never throws. `fitBecauseUnits` keeps or drops each chain's lines as a whole under the byte limit.
-- `frontierSection`, `historySection`, `burnSection`, `htilSection`, `driftSection` and `loopRecallSection` return `""` for null, undefined or empty inputs where coded to do so; `frontierSection` and the loop-compose section renderers catch throws and return `""` or a degraded placeholder. `composeGraphLoopBrief` records failed source names, writes to `process.stderr` unless `onError` is supplied, and appends a degraded line when latency exceeds a positive budget.
-- `renderCompactBrief` orders by `BRIEF_SECTION_PRIORITY`, never drops `heading` as a unit, drops whole lowest-priority lines to meet the UTF-8 byte cap, and appends an omitted-count line when lines are dropped. `decodeSections` returns `null` for non-strings, oversized strings, invalid JSON or schema failures.
-- In `packages/mcp-server/src/brief-sessions.ts`, sections are bounded by `BRIEF_SESSIONS_SECTION_MAX_CHARS` with an omitted-count notice; `composeLiveSections` races injected reads against the caller's `race` function, substitutes `lateSection` for some late reads, and omits other late or failed sections according to source type.
+- `distil` sorts by `created` descending then `id` descending, skips `CLOSED_SUBJECT`, counts non-promoted kinds as `todo`, keeps only the newest entry per `(kind, subject)`, always considers subjectless entries, caps promotions at `PROMOTION_MAX`, truncates text at 3800 characters before appending a source footer, and prefixes non-empty subjects with `bb:<​boardId>:`.
+- `assertDigest` accepts only 64 lowercase hexadecimal characters. Both blob stores reject non-`Uint8Array` input and oversized puts with `BlobStoreError`; `get` recomputes SHA-256 and throws `corrupt` on mismatch. `LocalBlobStore` writes through an exclusive temporary file, syncs, renames, and syncs the shard directory. `S3BlobStore.get` returns `null` only when `exists` is false and always rewrites on `put`.
+- `DailyBudget` validates ceilings as non-negative integers; `isIndexingPaused` is true only for a positive ceiling already reached, while `liveQueryAdmitted` and `interactiveAdmitted` always return `true`. `hitRate` returns `null` when hits plus extractions is zero.
+- `effectiveBudgetMs` leaves non-positive budgets unchanged and otherwise clamps to `gatewayMs - GATEWAY_RESERVE_MS`. `shedToBudget` sheds only optional sections in `OPTIONAL_SHED_ORDER`; throwing section renderers produce empty text and are recorded as failed.
+- `buildCausalChain` caps depth at `CAUSAL_MAX_HOPS`, verifies event hashes and previous-event links, matches decision idempotency keys, returns `broken` with prior verified nodes on mismatch, and returns `unavailable` after read errors or deadline expiry.
+- `renderCompactBrief` orders by `BRIEF_SECTION_PRIORITY`, caps nodes and line characters, drops whole lowest-priority lines to meet the UTF-8 byte cap, and appends an omitted-count line when lines are dropped.
 
 ## Connections
 
-- `packages/mcp-server/src/bridge-budget.ts` depends only on `node:crypto`.
-- `packages/mcp-server/src/brief-budget.ts` imports from `packages/mcp-server/src/brief-loop-compose.ts` and `packages/mcp-server/src/loop-hotstate.ts`.
-- `packages/mcp-server/src/brief-causal.ts` imports from `packages/mcp-server/src/brief-profile.ts`, `packages/mcp-server/src/event.ts`, `packages/mcp-server/src/greptime.ts` and `packages/mcp-server/src/types.ts`.
-- `packages/mcp-server/src/brief-loop-compose.ts` imports from `packages/mcp-server/src/brief-loop-frontier.ts`, `packages/mcp-server/src/loop-board.ts` and `packages/mcp-server/src/loop-clock.ts`; `packages/mcp-server/src/brief-loop-frontier.ts` imports `TERMINAL_STATES` from `packages/graph/src/frontier.ts`.
-- `packages/mcp-server/src/brief-profile.ts` imports `@​substrate/observability`, `zod` and `packages/mcp-server/src/types.ts`; `packages/mcp-server/src/brief-sessions.ts` imports from `packages/mcp-server/src/brief-profile.ts`, `packages/mcp-server/src/brief.ts`, `packages/mcp-server/src/deadline.ts`, `packages/mcp-server/src/redact.ts`, `packages/mcp-server/src/session-context.ts` and `packages/mcp-server/src/worktree-registry.ts`.
+These files depend on `MemoryEntry`, `SubstrateEvent`, session, worktree, recall, loop-board, loop-clock, hot-state, Greptime, observability, and graph frontier types through relative or package imports; `packages/mcp-server/src/blob-store.ts` also uses Node filesystem, path, and crypto APIs and `Bun.CryptoHasher`, while `packages/mcp-server/src/brief-profile.ts` uses `zod` and `Buffer.byteLength`. No external caller is shown in the supplied excerpts except internal composition calls.
 
 ## Review notes
 
-- Check any change to section order, shed order, priorities or caps against both full and compact rendering, including the omitted-count line and heading handling.
-- Check fail-open paths per function rather than assuming uniformity: some catch throws, some propagate to a caller-side catch, and `buildCausalChain` converts failures to `unavailable`.
-- Check boundary values: ceiling `0`, budget `0`, window end exclusivity and wrapping, hit-rate denominator `0`, byte caps, node caps, and deadline expiry.
-- Check sorting, tie-breaking and truncation in frontier, history, worktree and percentile code, plus redaction and line-folding in session and digest rendering.
+Check deterministic ordering and caps in `distil`, `renderCompactBrief`, percentile calculation, and intent scoring; verify digest, prefix, path, symlink, and size rejection in both blob stores; confirm fail-open rendering still records degradation; verify causal walks do not proceed past broken links; and check any changed shed, window, staleness, or source-mix order against existing callers and tests.
 
 <!-- openwiki:generated -->
 
@@ -69,6 +62,9 @@ This part of `packages/mcp-server/src` composes briefs from loop, recall, sessio
 
 ## Files
 
+- `packages/mcp-server/src/blackboard.ts`
+- `packages/mcp-server/src/blob-store-s3.ts`
+- `packages/mcp-server/src/blob-store.ts`
 - `packages/mcp-server/src/bridge-budget.ts`
 - `packages/mcp-server/src/brief-budget.ts`
 - `packages/mcp-server/src/brief-causal.ts`

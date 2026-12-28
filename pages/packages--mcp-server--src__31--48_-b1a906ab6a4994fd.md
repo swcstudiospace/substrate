@@ -1,45 +1,57 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (31/48)","sourcesHash":"5f03374b3a5d4a99fe18bc580742f108b7714142359fae6409ab20255654c405","sourceSha":"974b60ddfae85b5e65b36df515cd24bfec36c633","sources":["packages/mcp-server/src/loop-transition-executor.ts","packages/mcp-server/src/loop-truth.ts","packages/mcp-server/src/loop-ultrathink-feed.ts","packages/mcp-server/src/loop-wave-plan.ts","packages/mcp-server/src/loop-wave-wire.ts","packages/mcp-server/src/loop-workbook-registry.ts","packages/mcp-server/src/loop-writeback.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (31/48)","sourcesHash":"9c76728851b588222b7e5ef349ad838d76c432066b8518967f4015ddb6b81f3c","sourceSha":"01b24dcecb195ca3d5d85743b2ff76a7c23f634d","sources":["packages/mcp-server/src/loop-steering.ts","packages/mcp-server/src/loop-stuck.ts","packages/mcp-server/src/loop-swarm-feed.ts","packages/mcp-server/src/loop-trace.ts","packages/mcp-server/src/loop-train.ts","packages/mcp-server/src/loop-transition-executor.ts","packages/mcp-server/src/loop-truth.ts","packages/mcp-server/src/loop-ultrathink-feed.ts","packages/mcp-server/src/loop-wave-plan.ts","packages/mcp-server/src/loop-wave-wire.ts","packages/mcp-server/src/loop-workbook-registry.ts","packages/mcp-server/src/loop-writeback.ts"]} -->
 # packages/mcp-server/src (31/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` provides loop planning, transition deduplication, truth-resolution, feed rendering, gated execution, workbook storage, and write-back helpers.
+This part of `packages/mcp-server/src` provides loop steering, stuck detection, swarm/ultrathink feeds, graph tracing, wave planning, release-train proofs, workbook storage, and write-back helpers.
 
 ## Interface
 
-- `packages/mcp-server/src/loop-transition-executor.ts` exports `TransitionExecutorOptions`, `TransitionExecutor`, `createTransitionExecutor`, `FencedTransitionResult`, `FencedTransitionExecutor`, and `createFencedTransitionExecutor`. `execute(key, fn)` returns a stored or newly computed value; `executeFenced(key, fence, fn)` returns `{ok:true,value}` or `{ok:false,refusal}`.
-- `packages/mcp-server/src/loop-truth.ts` exports `resolveFrontier`, `steeringActionGate`, and async `fallbackChain`, with frontier, gate, and fallback input/result types. No caller outside this file is shown.
-- `packages/mcp-server/src/loop-ultrathink-feed.ts` exports `driftFindingToBrief`, returning `DriftBrief.section`, and `ultrathinkToLoopTransition`, returning `InferredLoopTransition`.
-- `packages/mcp-server/src/loop-wave-plan.ts` exports `planWaves`, `frontierPosition`, `estimateNodeCost`, `estimateErrorMs`, and `predictedMakespan`. Within the shown code, `frontierPosition` and `predictedMakespan` call `planWaves`; `predictedMakespan` also calls `estimateNodeCost` and `estimateErrorMs`.
-- `packages/mcp-server/src/loop-wave-wire.ts` re-exports `WaveNode`/`WaveEdge`, and exports `isLoopWavesEnabled` and async `planWavesGated`, which calls `planWaves` from `packages/mcp-server/src/loop-wave-plan.ts`.
-- `packages/mcp-server/src/loop-workbook-registry.ts` exports `WORKBOOK_DIGEST_RE`, `WorkbookError`, `workbookDigest`, `assertWorkbookDigest`, `scanWorkbook`, `WorkbookDriver`, `InMemoryWorkbookDriver`, `PostgresWorkbookDriver`, and `WorkbookRegistry` with camel-case and snake-case put/get/list methods.
+- `packages/mcp-server/src/loop-steering.ts` exports `STEERING_DIRECTIVE_ACTION`, `STEERING_DIRECTIVE_STATUSES`, `STEERING_DIRECTIVE_REFUSAL_CODES`, directive/note/event/finding types, `issueDirective`, `tryDeliver`, `transitionDirective`, `acknowledgeDirective`, `applyDirective`, and `sweepExpired`; `acknowledgeDirective` and `applyDirective` delegate to `transitionDirective`.
+- `packages/mcp-server/src/loop-stuck.ts` exports `DEFAULT_LOOP_BACK_MAX`, `DEFAULT_STUCK_SLA`, threshold/node/escalation types, and `detectStuckLoops`.
+- `packages/mcp-server/src/loop-swarm-feed.ts` exports `swarmAssignmentToNodes`, `delegationFromFrontier`, `resolveWorkbookDigest`, `renderLaneRunStartBrief`, `laneRunStartBrief`, `SWARM_WORKFLOW_STAGES`, `recordSwarmLoopEvent`, and `graphHealthWithHostedTransitions`, plus feed, delegation, workbook-digest, brief, and health types.
+- `packages/mcp-server/src/loop-trace.ts` exports `TRACE_LAYERS`, entry/marker/status/answer types, `classifyTraceRows`, `graphTrace`, and `graphNodeTrace`.
+- `packages/mcp-server/src/loop-train.ts` exports `TRAIN_INTAKE_ACTION`, `TRAIN_RUN_ACTION`, `TRAIN_VERIFICATION_ENTRY_POINT`, `canonicalJson`, `closeoutHashOf`, `jointRootOf`, `inclusionProofOf`, `verifyTrainCitation`, `TrainError`, `InMemoryTrainDriver`, `PostgresTrainDriver`, and `LoopTrain` with intake, run-building, listing, and citation methods.
+- `packages/mcp-server/src/loop-transition-executor.ts` exports `createTransitionExecutor` and `createFencedTransitionExecutor`.
+- `packages/mcp-server/src/loop-truth.ts` exports `resolveFrontier`, `steeringActionGate`, and `fallbackChain`.
+- `packages/mcp-server/src/loop-ultrathink-feed.ts` exports `driftFindingToBrief` and `ultrathinkToLoopTransition`.
+- `packages/mcp-server/src/loop-wave-plan.ts` exports `planWaves`, `frontierPosition`, `estimateNodeCost`, `estimateErrorMs`, and `predictedMakespan`; `packages/mcp-server/src/loop-wave-wire.ts` exports `isLoopWavesEnabled` and `planWavesGated`.
+- `packages/mcp-server/src/loop-workbook-registry.ts` exports `WORKBOOK_DIGEST_RE`, `WorkbookError`, `workbookDigest`, `assertWorkbookDigest`, `scanWorkbook`, `InMemoryWorkbookDriver`, `PostgresWorkbookDriver`, and `WorkbookRegistry`.
 - `packages/mcp-server/src/loop-writeback.ts` exports `buildWriteback` and `shipChecklist`.
+- No external callers are shown in these sources; internal use includes `laneRunStartBrief` calling `frontierPosition` and `resolveWorkbookDigest`, and `graphTrace`/`graphNodeTrace` calling `classifyTraceRows` and `projectWithDrift`.
 
 ## Contracts
 
-- In `packages/mcp-server/src/loop-transition-executor.ts`, `execute` checks `results.has(key)` before calling `fn`; a throw from `fn` occurs before `results.set`, so that call stores nothing. After insertion, oldest `Map` keys are deleted while size exceeds the floored, finite-checked capacity; lookup does not reinsert the key. `executeFenced` calls `fence()` first on every call and returns its refusal without calling the inner executor when `decision.ok` is false.
-- In `packages/mcp-server/src/loop-truth.ts`, `resolveFrontier` uses the cache only when it is non-null, `stale` is false, and `0 <​= ageMs <​= maxStaleMs`; otherwise it returns truth with `ageMs: 0`. `steeringActionGate` uses truth for missing hint/age or age outside that range, otherwise the hint; booleans are used directly, and trimmed lower-cased strings `blocked`, `closed`, `denied`, `paused`, and `refused` disallow. `fallbackChain` awaits sources in order, continues after a throw, skips only `null`/`undefined`, and otherwise returns the value with its source name.
-- In `packages/mcp-server/src/loop-ultrathink-feed.ts`, non-array findings or any non-finite/negative count produces an `unknown` drift section; all-zero counts produce the `no drift` form. Views are sorted by trimmed name, blank names and invalid instants render as `unknown`. `ultrathinkToLoopTransition` constructs an event with actor `ultrathink-feed`, empty `evidence_refs`, `schema_version: "1"`, current ISO time, and `inferred: true`.
-- In `packages/mcp-server/src/loop-wave-plan.ts`, `planWaves` ignores non-string/empty node ids and edges referencing absent nodes, collapses duplicate edges through `Set`s, sorts each wave, and returns `{ok:false,cycle}` when nodes remain unplaced. `estimateNodeCost` returns `costMs: null` and `provisional: true` without a usable recorded `p50Ms`; `predictedMakespan` makes the whole result provisional if any wave is provisional, cyclic, or empty.
-- In `packages/mcp-server/src/loop-wave-wire.ts`, the flag matches `1|true|yes|on` case-insensitively after trimming. When disabled, `planWavesGated` returns `{planned:false,waves:[]}` before planning or executing; on a cycle it returns `{planned:false,cycle}`; otherwise it awaits `execute` once per wave in order.
-- In `packages/mcp-server/src/loop-workbook-registry.ts`, digests must match 64 lowercase hex characters. `putWorkbook` checks `Uint8Array`, digest equality, and `scanWorkbook` before `putIfAbsent`, then reads back and rechecks the digest. `getWorkbook` throws `not_found` for absence and `corrupt` on digest mismatch. Both shown drivers copy bytes on put/read; the Postgres driver uses `ON CONFLICT (digest) DO NOTHING` and wraps SQL failures as `WorkbookError` with rule `io`.
-- In `packages/mcp-server/src/loop-writeback.ts`, `buildWriteback` joins node/outcome, optional rework causes, and gate evidence, passes the joined text through `redact`, and reports the increase in redaction-marker count, clamped at zero. `shipChecklist` lists `writeback` and/or `recall-pack` as missing.
+- Steering directives move only through `issued → delivered/expired`, `delivered → acknowledged`, and `acknowledged → applied`; other transitions return typed refusals. `issueDirective` rejects non-object input, empty `id`/`text`/`target.graphId`, non-finite times, and duplicate ids. `tryDeliver` checks finite `nowMs`, `issued` status, and expiry before the phase gate, returning `not-yet`, `expired`, `delivered`, or `refused`. `sweepExpired` expires only `issued` directives past expiry when `nowMs` is finite.
+- `detectStuckLoops` escalates only on strict `>` comparisons, prefers `loopback` when both signals breach, preserves input order, and attaches per-node history before batch history before `0`.
+- `swarmAssignmentToNodes` refuses empty/missing `graphId`, copies `plan`, deduplicates `dependsOn` while preserving order, and emits edges for unseen dependency ids without creating nodes. `delegationFromFrontier` maps only `frontier.ready`. `resolveWorkbookDigest` returns `unavailable` for absent/throwing lookups, `none-assigned` for null/undefined/empty answers, otherwise the answer verbatim. `recordSwarmLoopEvent` refuses stages absent from its map; `graphHealthWithHostedTransitions` sorts nodes by id and orders events by `seq`, then `wall_ts`.
+- `classifyTraceRows` classifies F1 events by table, with `swarm.workbook` mapped to `workbook`, counts unknown tables, counts refused envelope parses, and records `swarm_type === "loop.transition"` rows as swarm markers. Layer status is `present`, `marker-only`, or `absent` from entry/marker counts.
+- Train and workbook operations throw typed errors rather than returning refusals. `LoopTrain.intake` trims fields, checks the CI hash format, recomputes the closeout hash, compares any presented hash, scans canonical JSON, and returns an existing row only when its hash matches. `buildRun` sorts closeouts by project/milestone, appends the hourly root last, and returns an existing run only for the same joint root. `citation` searches runs newest-first and re-verifies before returning. `WorkbookRegistry.putWorkbook` verifies digest format, digest-to-bytes equality, and the redaction scan before storing, then re-reads and re-verifies; `getWorkbook` refuses missing or mismatched stored bytes.
+- `createTransitionExecutor` caches only successful results, propagates `fn` exceptions without caching, and evicts oldest entries beyond capacity. `executeFenced` evaluates the fence before deduplication and returns the refusal without running or caching `fn` on refusal.
+- `resolveFrontier` uses a cache hint only when present, not stale, and `0 <​= ageMs <​= maxStaleMs`. `steeringActionGate` uses truth for missing/stale hints; string gate states are blocked when their trimmed lowercase value is in its blocked set. `fallbackChain` skips throwing or nullish sources and returns the first other value, including falsy values.
+- `driftFindingToBrief` renders unknown for absent/malformed findings and an explicit no-drift line only for an array whose counts total zero. `planWaves` ignores dangling/duplicate edges and duplicate node ids, sorts waves by id, and returns a cycle instead of throwing. Cost estimates return `null`/`provisional` when history is unusable, cyclic, or empty. `planWavesGated` does nothing when disabled and does not call `execute` for cycles. `buildWriteback` redacts the assembled lesson and counts only newly introduced markers; `shipChecklist` requires both write-back and recall pack.
 
 ## Connections
 
+- `packages/mcp-server/src/loop-steering.ts` imports only the `LoopPhase` type from `packages/mcp-server/src/loop-event.ts`.
+- `packages/mcp-server/src/loop-swarm-feed.ts` imports from `packages/mcp-server/src/loop-event.ts`, `packages/mcp-server/src/loop-wave-plan.ts`, `packages/mcp-server/src/loop-graph.ts`, `packages/mcp-server/src/loop-pstack.ts`, and `packages/mcp-server/src/loop-graph-query.ts`.
+- `packages/mcp-server/src/loop-trace.ts` imports from `packages/mcp-server/src/loop-event.ts`, `packages/mcp-server/src/loop-graph-query.ts`, and `packages/mcp-server/src/brief-loop-compose.ts`.
+- `packages/mcp-server/src/loop-train.ts` imports Bun `SQL`, Node `createHash`, and `scanWorkbook` from `packages/mcp-server/src/loop-workbook-registry.ts`; its Postgres driver issues SQL against `train_closeouts` and `train_runs`.
 - `packages/mcp-server/src/loop-transition-executor.ts` imports fence types from `packages/mcp-server/src/loop-admission.ts`.
 - `packages/mcp-server/src/loop-truth.ts` imports the `Frontier` type from `packages/graph/src/frontier.ts`.
-- `packages/mcp-server/src/loop-ultrathink-feed.ts` imports `LoopPhase` and `LoopTransitionEvent` from `packages/mcp-server/src/loop-event.ts`.
-- `packages/mcp-server/src/loop-workbook-registry.ts` imports `SQL` from `bun`, redaction helpers from `packages/mcp-server/src/redact.ts`, and `sha256Digest` from `packages/mcp-server/src/blob-store.ts`.
+- `packages/mcp-server/src/loop-ultrathink-feed.ts` imports loop-event types; `packages/mcp-server/src/loop-wave-wire.ts` imports `planWaves` and wave types from `packages/mcp-server/src/loop-wave-plan.ts`.
+- `packages/mcp-server/src/loop-workbook-registry.ts` imports Bun `SQL`, redaction helpers from `packages/mcp-server/src/redact.ts`, and `sha256Digest` from `packages/mcp-server/src/blob-store.ts`; its Postgres driver uses the `workbooks` table.
 - `packages/mcp-server/src/loop-writeback.ts` imports `redact` from `packages/mcp-server/src/redact.ts`.
+- `packages/mcp-server/src/loop-stuck.ts` has no imports in the shown source.
 
 ## Review notes
 
-- Check boundary changes to age comparisons, capacity eviction order, and fence-before-dedup ordering; small changes alter replay and retry behaviour.
-- Check that fallback changes preserve first-non-nullish ordering and treatment of `0`, `false`, and `""`.
-- Check drift changes preserve the distinction between missing/malformed data and all-zero findings, and deterministic view sorting.
-- Check wave changes preserve dangling/duplicate-edge handling, sorted output, cycle shape, and provisional `null` estimates rather than numeric substitutes.
-- Check workbook changes preserve digest verification on both put and read, scan-before-store ordering, byte copying, and absence of replacement semantics in the shown driver methods.
+- Check steering changes against every lifecycle edge, terminal state, expiry-before-phase ordering, duplicate detection, and timestamp stamping.
+- Check stuck and truth changes for strict versus inclusive boundaries, negative ages, history precedence, and blocked gate spellings.
+- Check feed changes for graph scoping, edge direction/deduplication, marker rendering, unknown-origin handling, and fail-open digest behaviour.
+- Check trace changes for ledger ordering, `seq_space` separation, table-prefix mapping, unclassified counting, and drift/latency fields on both answers.
+- Check train/workbook changes for field-name preservation, hash recomputation, immutability conflicts, concurrent-insert handling, redaction scanning before storage, and read-back verification.
+- Check executor and wave changes for exception non-caching, FIFO eviction, fence-before-cache ordering, deterministic sorting, cycle output, and provisional rather than zero estimates.
 
 <!-- openwiki:generated -->
 
@@ -68,6 +80,11 @@ This part of `packages/mcp-server/src` provides loop planning, transition dedupl
 
 ## Files
 
+- `packages/mcp-server/src/loop-steering.ts`
+- `packages/mcp-server/src/loop-stuck.ts`
+- `packages/mcp-server/src/loop-swarm-feed.ts`
+- `packages/mcp-server/src/loop-trace.ts`
+- `packages/mcp-server/src/loop-train.ts`
 - `packages/mcp-server/src/loop-transition-executor.ts`
 - `packages/mcp-server/src/loop-truth.ts`
 - `packages/mcp-server/src/loop-ultrathink-feed.ts`

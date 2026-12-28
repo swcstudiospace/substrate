@@ -1,51 +1,56 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (26/48)","sourcesHash":"acd90b7eb4c1c6001b0d4f2eaa58a364695f46f39ef1d1d43aa39daaf4df9fb5","sourceSha":"80e308c5185f960b8129f3933853b4ef4b187409","sources":["packages/mcp-server/src/loop-anchor-submit.ts","packages/mcp-server/src/loop-anchor-verify.ts","packages/mcp-server/src/loop-board.ts","packages/mcp-server/src/loop-budget.ts","packages/mcp-server/src/loop-canary.ts","packages/mcp-server/src/loop-clock-write.ts","packages/mcp-server/src/loop-clock.ts","packages/mcp-server/src/loop-conformance-seed.ts","packages/mcp-server/src/loop-conformance.fixtures.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (26/48)","sourcesHash":"f6ed0fe26d4cf5dfeb9db28c15622ae840057b3fc59b17a89b065abdf7c868fc","sourceSha":"01b24dcecb195ca3d5d85743b2ff76a7c23f634d","sources":["packages/mcp-server/src/loop-admission.ts","packages/mcp-server/src/loop-anchor-batch.ts","packages/mcp-server/src/loop-anchor-economics.ts","packages/mcp-server/src/loop-anchor-submit.ts","packages/mcp-server/src/loop-anchor-verify.ts","packages/mcp-server/src/loop-board.ts","packages/mcp-server/src/loop-budget.ts","packages/mcp-server/src/loop-canary.ts","packages/mcp-server/src/loop-clock-write.ts","packages/mcp-server/src/loop-clock.ts","packages/mcp-server/src/loop-conformance-seed.ts"]} -->
 # packages/mcp-server/src (26/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` provides largely pure loop-support logic for anchoring, clock aggregation, budgets, canary checks, board queries, and conformance data, with one gated database-write path.
+This collection provides pure loop admission, anchor, board, budget, canary, and clock logic for the GSPL loop in `packages/mcp-server/src`.
 
 ## Interface
 
-- `packages/mcp-server/src/loop-anchor-submit.ts` exports `LOOP_ANCHOR_FLAG`, `AnchorSubmitter`, `submitAnchorBatch`, `verifyAnchorHistory`, and their input/result types. The submitter is injected by the caller.
-- `packages/mcp-server/src/loop-anchor-verify.ts` exports `proveInBatch`, `proveOutBatch`, `shipCitation`, `mapChainVerdict`, `AnchorBatch`, and result types. No caller is shown in the provided source.
-- `packages/mcp-server/src/loop-board.ts` exports threshold/limit constants, `boardNode`, `boardStuckNodes`, `boardHotNodes`, `boardSlowestGates`, `boardAnchorBacklog`, `boardIngestLag`, `boardHtilQueue`, `boardHtilExpired`, `boardPendingSteering`, `boardExpiredDirectives`, `steeringSection`, `composeBriefSectionsInOrder`, `boardConformanceFailures`, `boardCorpusRollups`, and associated types.
-- `packages/mcp-server/src/loop-budget.ts` exports `loopBudgetFromEnv`, `budgetSessionOf`, `parseBudgetInput`, `foldBudgets`, `evaluateBudget`, `budgetHaltSignature`, and budget constants/types.
-- `packages/mcp-server/src/loop-canary.ts` exports `canaryGate`, `canarySplit`, `evaluateLoopCanary`, `parseLoopCanaryFixture`, `formatLoopCanaryReport`, `isLoopCanaryStore`, `main`, fixture/store constants, and `LoopCanaryUsageError`. Its module-main block calls `main` when run directly.
-- `packages/mcp-server/src/loop-clock-write.ts` exports `LOOP_CLOCK_ENV`, `clockInsertSql`, `loopClockEnabled`, and `insertClockEvent`.
-- `packages/mcp-server/src/loop-clock.ts` exports clock DDL constants, `HTIL_THRESHOLDS_MS`, `INGEST_LAG_THRESHOLD_MS`, `SLA_BURN_APPROACHING_RATIO`, `percentileNearestRank`, `aggregateClock`, `ingestLagAlarm`, `computeSlaBurn`, and event/aggregate types.
-- `packages/mcp-server/src/loop-conformance-seed.ts` exports corpus-registration constants, `SUBSTRATE_STATE_MAPPINGS`, `SUBSTRATE_MAPPING_NOTES`, and `substrateMappedTable`.
-- `packages/mcp-server/src/loop-conformance.fixtures.ts` exports digest constants plus the `UT_CONFORMANCE_CORPUS`, `UT_LOOP_CONTRACT`, and `UT_GUARD_CATALOGUE` data objects; it defines no functions.
+- `packages/mcp-server/src/loop-admission.ts`: exports `hostPressure`, `loopAdmission`, `recordOnlyReason`, `laneLeaseFence`, `laneLeaseLedgerNote`, `laneRollbackRefusal`, threshold constants, and admission, pressure, and lane-fence types. No external call sites are shown in the given sources.
+- `packages/mcp-server/src/loop-anchor-batch.ts`: exports `recommendBatchSize`, `anchorBatchPlan`, `BatchSizeInput`, `AnchorBatchPlan`, `BATCH_GROW_LAG_MS`, and `BATCH_SHRINK_LAG_MS`.
+- `packages/mcp-server/src/loop-anchor-economics.ts`: exports `anchorLag`, `anchorBacklogAlarm`, `anchorCost`, `hasAnchorGap`, `anchorGapAlert`, `anchorAutomation`, `anchorEconomicsSection`, related types, and lag, backlog, gap, subject, and title constants.
+- `packages/mcp-server/src/loop-anchor-submit.ts`: exports `submitAnchorBatch`, `verifyAnchorHistory`, `LOOP_ANCHOR_FLAG`, `AnchorSubmitter`, and submission and history types.
+- `packages/mcp-server/src/loop-anchor-verify.ts`: exports `proveInBatch`, `proveOutBatch`, `shipCitation`, `mapChainVerdict`, and batch, proof, citation, and verdict-mapping types.
+- `packages/mcp-server/src/loop-board.ts`: exports `boardNode`, `boardStuckNodes`, `boardHotNodes`, `boardSlowestGates`, `boardAnchorBacklog`, `boardIngestLag`, `boardHtilQueue`, `boardHtilExpired`, `boardPendingSteering`, `boardExpiredDirectives`, `steeringSection`, `composeBriefSectionsInOrder`, `boardConformanceFailures`, `boardCorpusRollups`, board constants, and result/input types.
+- `packages/mcp-server/src/loop-budget.ts`: exports `budgetSessionOf`, `loopBudgetFromEnv`, `parseBudgetInput`, `foldBudgets`, `evaluateBudget`, `budgetHaltSignature`, budget constants, and budget, spent, and status types.
+- `packages/mcp-server/src/loop-canary.ts`: exports `canaryGate`, `canarySplit`, `isLoopCanaryStore`, `evaluateLoopCanary`, `formatLoopCanaryReport`, `parseLoopCanaryFixture`, `main`, `LoopCanaryUsageError`, canary constants, the default fixture, and related types.
+- `packages/mcp-server/src/loop-clock-write.ts`: exports `clockInsertSql`, `loopClockEnabled`, `insertClockEvent`, `LOOP_CLOCK_ENV`, `LoopClockStore`, and `InsertClockResult`.
+- `packages/mcp-server/src/loop-clock.ts`: exports `aggregateClock`, `percentileNearestRank`, `ingestLagAlarm`, `computeSlaBurn`, clock DDL strings, HTIL and ingest constants, and transition, gate, aggregate, and SLA types.
+- `packages/mcp-server/src/loop-conformance-seed.ts`: exports corpus registration data, source data, state mappings, mapping notes, seed constants, and `substrateMappedTable`.
 
 ## Contracts
 
-- In `submitAnchorBatch`, a truthy `dryRun` or a flag not matching `1|true|yes|on` case-insensitively returns `{ dryRun: true }` without calling the submitter. Otherwise it calls the submitter once with `record.rootHex`; rejection is caught and returned as `{ error, dryRun: false }`.
-- `verifyAnchorHistory` skips rows without `hour`, lets later duplicates overwrite earlier map entries, sorts the union of hours, and prefers chain values when present. Missing chain entries become `gaps` and retain table values. Any thrown error is caught and returns empty `hours`/`gaps` with `everLanded: false`.
-- `proveInBatch` returns `proof: null` for an absent leaf. For a present leaf it generates a proof and verifies it against `rootHex` and leaf count; failed verification still returns that proof with `inBatch: false`. `proveOutBatch` distinguishes absence from failed verification by `reason`. `shipCitation` excludes `graphId` from its formatted text. `mapChainVerdict` maps `ok`, `reset-suspected`, `chain-unreachable`, and `signature-missing`, with any other value falling through to `backlog`.
-- Board queries clamp limits to non-negative integers, discard non-finite measures where specified, and use deterministic descending-measure ordering with ascending identifiers for ties. Stuck and ingest-breach tests are strictly greater-than; hot-node inclusion is greater-than-or-equal. `steeringSection` returns a degraded two-line section when its input or thunk is unavailable, invalid, or throws.
-- `parseBudgetInput` rejects invalid phase node ids, non-positive or over-cap limits, limits combined with `clear`, and a non-clear request with no limits. `foldBudgets` ignores non-budget actions, invalid scopes, and records with no positive limits; later records replace earlier ones and `clear` deletes a scope. `evaluateBudget` selects the highest `used` ratio as binding, marks `warn` at `>=0.8`, `exceeded` at `>=1`, and sets `halt_at: "next-seam"` only when exceeded.
-- `canaryGate` uses FNV-1a modulo 100 and treats non-finite percentages as 0 after clamping other values to 0–100. `evaluateLoopCanary` records duplicate node/link ids, unknown stores, and missing link endpoints as failures. `main` returns 0 for green, 1 for red, and 2 for argument or fixture errors.
-- `insertClockEvent` does not call the store when its flag is off. Store failures return `applied: false` with only the error name. `clockInsertSql` returns a fixed SQL string and nine positional parameters.
-- `aggregateClock` orders each node’s events by parsed timestamp then `seq`, places unparseable timestamps last, excludes them from duration and lag samples, counts a loop-back when phase order decreases from the previous distinct phase, and marks gate/HTIL breaches only when wait exceeds threshold. `computeSlaBurn` returns `unknown` for missing or future gate-entry times and `not-due` when `dueState` is null or empty.
-- `substrateMappedTable` omits substrate transitions lacking an entry in its event map, merges duplicate mapped transitions, and computes `digest` with `publisherDigest`.
+- `hostPressure` returns `"high"` only when `diskFreePct <​ 10` or `loadAvg > 8`; exact boundary values return `"normal"`. In `loopAdmission`, `off` always allows, `shadow` always allows with `shadow: true`, and `enforce` returns `record-only` only for non-`record` operations under high pressure. `pauseRecall` and `pauseAnchor` are both true exactly when pressure is high and mode is not `off`.
+- `laneLeaseFence` refuses `session_rollback` before lease checks. Other actions are refused as `unheld`, `expired`, `holder-mismatch`, or `lease-mismatch` in that order; admission requires a held, unexpired lease, exact holder match, and presented lease id equal to the stored lease id.
+- `recommendBatchSize` orders inverted bounds, floors finite `pending`, halves above `1_800_000` ms lag, doubles below `300_000` ms lag, and clamps to the ordered bounds; non-finite `pending` falls back to the lower bound. `anchorBatchPlan` anchors at most `ANCHOR_BACKLOG_LIMIT` and puts the surplus in `wait`.
+- `anchorBacklogAlarm` alarms when oldest age exceeds `sloMs` or count exceeds `batchLimit`. `anchorGapAlert` returns null unless lag exceeds `2` hours and `nowMs` is finite. `anchorAutomation` returns `skip` with no findings for missing state, disabled automation, unclosed hours, and already-landed hours; rate limit, alarmed backlog, and non-null `lastFailure` each return `skip` with exactly one finding; exceptions return `skip` with no findings.
+- `submitAnchorBatch` does not call the submitter when `dryRun` is true or `SUBSTRATE_LOOP_ANCHOR` is not `1`, `true`, `yes`, or `on` case-insensitively; submitter exceptions return `error` instead of throwing. `verifyAnchorHistory` lets chain values override table values, preserves table values for chain gaps, sorts hours, and returns an empty history on exceptions.
+- `proveInBatch` and `proveOutBatch` return `proof: null` and `inBatch: false` for absent leaves; a present leaf that fails verification returns the proof with `inBatch: false`. `mapChainVerdict` maps `ok` to `ok`, `reset-suspected` to `reanchor-runbook`, `chain-unreachable` and `signature-missing` to `backlog`, and any other value to `backlog`.
+- Board functions stamp results with query ids and inputs, clamp limits to non-negative integers, skip non-finite table values where implemented, and sort deterministically by descending measure then ascending id. `steeringSection` returns a degraded section for null, non-array, throwing, or otherwise failing directive inputs. `boardCorpusRollups` aggregates graphs only under their own project and always appends a totals item.
+- `parseBudgetInput` rejects invalid phase node ids, non-positive or over-maximum limits, limits with `clear`, and non-clear requests with no limits. `foldBudgets` skips non-`loop.budget.set` rows, invalid scopes, and rows with no positive limits; later rows overwrite earlier rows and `clear` deletes a scope. `evaluateBudget` marks state `exceeded` at `used >= 1`, `warn` at `used >= 0.8`, and sets `halt_at: "next-seam"` only when exceeded.
+- `canaryGate` uses FNV-1a modulo 100 with percentage clamped to `0..100`; non-finite percentages behave as `0`. `evaluateLoopCanary` is `red` for duplicate node or link ids, unknown stores, or missing link endpoints. `main` returns `0` for green or help, `1` for red, and `2` for argument or fixture errors.
+- `clockInsertSql` returns constant SQL with nine bound parameters. `insertClockEvent` returns `{ applied: false }` without calling the store when `SUBSTRATE_LOOP_CLOCK` is off; store errors return `applied: false` with the error name. `aggregateClock` does not mutate inputs, groups by graph and node, and orders by timestamp then `seq`. `computeSlaBurn` returns `not-due` for empty due state, `unknown` for missing or future gate entry, `breached` for wait strictly over threshold, and `approaching` at ratio `>= 0.8`.
 
 ## Connections
 
-- `packages/mcp-server/src/loop-anchor-submit.ts` imports only the `LoopAnchorRecord` type from `packages/mcp-server/src/loop-notary.ts`.
-- `packages/mcp-server/src/loop-anchor-verify.ts` imports Merkle and verdict types/functions from `@​substrate/ledger`.
+- `packages/mcp-server/src/loop-admission.ts` imports `AdmissionMode` from `packages/mcp-server/src/admission.ts` and `leaseState`, `sameHolder`, `LeaseHolder`, and `LeaseSnapshot` from `packages/mcp-server/src/lease.ts`.
+- `packages/mcp-server/src/loop-anchor-batch.ts` imports `ANCHOR_BACKLOG_LIMIT` from `packages/mcp-server/src/loop-anchor-economics.ts`.
+- `packages/mcp-server/src/loop-anchor-submit.ts` imports `LoopAnchorRecord` from `packages/mcp-server/src/loop-notary.ts`.
+- `packages/mcp-server/src/loop-anchor-verify.ts` imports `ChainVerdict`, `MerkleProofHex`, `merkleProofHex`, and `verifyMerkleProofAgainstCommitment` from `@​substrate/ledger`.
 - `packages/mcp-server/src/loop-board.ts` imports `TERMINAL_STATES` from `packages/graph/src/frontier.ts` and `LoopGraphNode` from `packages/mcp-server/src/loop-graph.ts`.
-- `packages/mcp-server/src/loop-clock.ts` imports `LOOP_PHASES` from `packages/mcp-server/src/loop-event.ts`; `packages/mcp-server/src/loop-clock-write.ts` imports its `LoopTransition` type.
-- `packages/mcp-server/src/loop-conformance-seed.ts` imports `publisherDigest`, fixture constants, and planning-phase states/transitions from sibling modules in `packages/mcp-server/src`.
-- `packages/mcp-server/src/loop-canary.ts` imports `readFileSync` from `node:fs` only for its module-main fixture reader. Several modules read caller-supplied environment maps or default to `process.env`.
+- `packages/mcp-server/src/loop-clock-write.ts` imports `LoopTransition` from `packages/mcp-server/src/loop-clock.ts`; `packages/mcp-server/src/loop-clock.ts` imports `LOOP_PHASES` from `packages/mcp-server/src/loop-event.ts`.
+- `packages/mcp-server/src/loop-canary.ts` imports `readFileSync` from `node:fs` only for the module main; `main` receives I/O through `LoopCanaryIo`.
+- `packages/mcp-server/src/loop-conformance-seed.ts` imports `publisherDigest` from `packages/mcp-server/src/loop-contract-registry.ts`, corpus and digest fixtures from `packages/mcp-server/src/loop-conformance.fixtures.ts`, and phase states and transitions from `packages/mcp-server/src/loop-phase-states.ts`.
 
 ## Review notes
 
-- Check flag-semantics changes carefully: anchor and clock writes accept `1|true|yes|on`, while `loopBudgetFromEnv` accepts only `on`.
-- Preserve boundary behaviour for thresholds, burn ratios, percentile ranks, sorting ties, and limit slicing.
-- Review changes to catch blocks in `verifyAnchorHistory`, `steeringSection`, `submitAnchorBatch`, and `insertClockEvent`, because they convert failures into degraded or empty results.
-- When editing conformance fixtures, check the exported digest constants against the embedded `digest` fields and against the corpus, contract, and guard data.
-- When changing seed mappings, check both state mappings and the event map, since unmapped substrate edges are silently omitted from `substrateMappedTable`.
-- When changing clock SQL or DDL, verify parameter order, statement order, timestamp parsing, and handling of unparseable timestamps.
+- Check boundary changes carefully: strict versus non-strict comparisons drive pressure, stuck, backlog, ingest, SLA, budget, and batch behaviour.
+- Check that `shadow` admission keeps decision `allow` while preserving enforce-equivalent pause flags, and that lane-fence refusal ordering remains rollback, free, expired, holder, then lease id.
+- Check fail-open paths in `anchorAutomation`, `anchorEconomicsSection`, `verifyAnchorHistory`, `steeringSection`, and `insertClockEvent`, since exceptions are converted into skip, empty, degraded, or not-applied results.
+- Check toggle parsing differences: budget enablement requires exactly `on`, while clock and anchor submission accept `1`, `true`, `yes`, or `on`.
+- Check deterministic ordering and tie-breaking in board, budget-adjacent, clock, and corpus outputs when adding fields or changing sort keys.
+- Check that `substrateMappedTable` still derives transitions from `PHASE_TRANSITIONS` and omits edges without a mapped event rather than inventing transitions.
 
 <!-- openwiki:generated -->
 
@@ -74,6 +79,9 @@ This part of `packages/mcp-server/src` provides largely pure loop-support logic 
 
 ## Files
 
+- `packages/mcp-server/src/loop-admission.ts`
+- `packages/mcp-server/src/loop-anchor-batch.ts`
+- `packages/mcp-server/src/loop-anchor-economics.ts`
 - `packages/mcp-server/src/loop-anchor-submit.ts`
 - `packages/mcp-server/src/loop-anchor-verify.ts`
 - `packages/mcp-server/src/loop-board.ts`
@@ -82,4 +90,3 @@ This part of `packages/mcp-server/src` provides largely pure loop-support logic 
 - `packages/mcp-server/src/loop-clock-write.ts`
 - `packages/mcp-server/src/loop-clock.ts`
 - `packages/mcp-server/src/loop-conformance-seed.ts`
-- `packages/mcp-server/src/loop-conformance.fixtures.ts`
