@@ -1985,6 +1985,20 @@ export class IndexStore implements MemoryStore {
 		);
 	}
 
+	/** Every stored verdict on the given recall ids, for counterfactual replay (NF21). Read-only; no ids sends no query. */
+	feedbackForRecalls(ids: readonly string[]): Promise<RecallFeedbackRow[]> {
+		if (ids.length === 0) return Promise.resolve([]);
+		return this.plane("recall.feedback.read", async () => {
+			const out: RecallFeedbackRow[] = [];
+			// Batched, so a long replay stays under the driver's parameter limit.
+			for (let from = 0; from < ids.length; from += 1000) {
+				const rows = (await this.sql`select recall_id, item_key, source, intent, outcome, created_at from recall_feedback where recall_id in ${this.sql(ids.slice(from, from + 1000))}`) as Array<FeedbackRecord>;
+				for (const record of rows) out.push(this.feedbackRow(record));
+			}
+			return out;
+		});
+	}
+
 	/** A `recall_feedback` row as the store hands it back. `created_at` is a Date from the driver, or text. */
 	private feedbackRow(record: FeedbackRecord): RecallFeedbackRow {
 		return { recallId: record.recall_id, itemKey: record.item_key, source: record.source, intent: record.intent, outcome: record.outcome, createdAt: timestamp(record.created_at) };
