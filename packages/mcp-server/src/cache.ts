@@ -1552,25 +1552,27 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 		if (nowMs !== undefined && "exp" in parsed && typeof parsed.exp === "number" && nowMs >= parsed.exp) return { ok: false, expired: true };
 		// Phase 145 cache-read boundary: a `docs-search` reply stored before `degraded` was required must
 		// be rehydrated here, where every reader (`getOrLoad` hit/stale, `peek`, `peekMany`, persist round-trip)
-		// passes through — not only in `service.searchDocs`. Rehydration runs BEFORE `shapeOk`: an absent-flag
-		// legacy entry must reach it (and be a hit), never a shape rejection/miss. Invariants (fallback/`none`/
+		// passes through — not only in `service.searchDocs`. The raw fields are validated by `shapeOk`
+		// BEFORE rehydration (an absent flag passes, so a legacy entry reaches rehydration and is a hit;
+		// a present malformed marker is a corrupt entry and a miss). Invariants (fallback/`none`/
 		// `degraded_datasets`) win over a contradictory stored boolean, mirroring `withInferredDegraded`;
 		// bare `hindsight` does not imply degraded (F-46: it was storable/replayable pre-Phase-145 and every
 		// fallback constructor sets `fallback`).
 		let value: unknown = parsed.v;
+		let validated = false;
 		if (klass === "docs-search" && value !== null && typeof value === "object") {
-			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown };
-			// F-53: validate the raw fields before rehydration overwrites them; malformed
-			// degradation markers are corrupt entries, rejected below by shapeOk semantics.
+			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown; chunks?: unknown };
 			if (!shapeOk(klass, value)) return { ok: false };
+			validated = true;
 			const implied =
 				reply.fallback === "hindsight" ||
 				reply.backend === "none" ||
 				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 			const degraded = implied || reply.degraded === true;
-			if (reply.degraded !== degraded) value = { ...reply, degraded };
+			if (reply.degraded !== degraded)
+				value = { ...reply, degraded, ...(Array.isArray(reply.chunks) ? { chunks: [...reply.chunks] } : {}) };
 		}
-		if (!shapeOk(klass, value)) return { ok: false };
+		if (!validated && !shapeOk(klass, value)) return { ok: false };
 		return { ok: true, value: value as T };
 	} catch {
 		return { ok: false };

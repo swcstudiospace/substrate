@@ -18127,8 +18127,16 @@ export class Substrate {
 		// `degraded` absent — not-yet-known must not read as affirmatively healthy. Otherwise the last flag.
 		if (!ready) {
 			if (last === null) return { backend, state: "off", degraded: true };
-			const { degraded: _lastDegraded, ...rest } = last;
-			return { ...rest, backend, state: "off", degraded: true };
+			// `docsLast.reason` is already classified (`docsReasonClass` at write time); pick fields
+			// explicitly so no raw/stale last-search field can leak into the unauthenticated shape.
+			return {
+				backend,
+				state: "off",
+				degraded: true,
+				served_by: last.served_by,
+				...(last.reason !== undefined ? { reason: last.reason } : {}),
+				at: last.at,
+			};
 		}
 		if (last === null) return { backend, state: "unknown" };
 		const { degraded: _lastDegraded, ...rest } = last;

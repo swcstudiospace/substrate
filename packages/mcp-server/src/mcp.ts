@@ -470,9 +470,10 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		ragResultCache.delete(key);
 		return undefined;
 	}
-	// F-51: `setCachedRagResult` is the store boundary, so a corrected entry here is only a
-	// defensive fix for a holder-mutated/shared reference. Write the correction back (and evict
-	// a now-degraded entry) instead of returning a detached copy, preserving reference-return.
+	// F-51/F-66: `setCachedRagResult` is the store boundary, so a corrected entry here is only a
+	// defensive fix for a holder-mutated entry. Write the correction back (and evict a now-degraded
+	// entry) so future cache reads are sound; this cannot retroactively fix a reference a holder
+	// already received, so set/get copy the top level and holders cannot mutate the entry.
 	const corrected = withInferredDegraded(entry.result);
 	if (corrected !== entry.result) {
 		if (corrected.degraded === true || corrected.fallback !== undefined) {
@@ -481,7 +482,7 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		}
 		entry.result = corrected;
 	}
-	return entry.result;
+	return { ...entry.result };
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
@@ -494,7 +495,7 @@ export function setCachedRagResult(key: string, result: RagLightragResult): void
 		const oldest = ragResultCache.keys().next();
 		if (!oldest.done) ragResultCache.delete(oldest.value);
 	}
-	ragResultCache.set(key, { result, expiresAt: Date.now() + RAG_RESULT_TTL_MS });
+	ragResultCache.set(key, { result: { ...result }, expiresAt: Date.now() + RAG_RESULT_TTL_MS });
 }
 
 /**

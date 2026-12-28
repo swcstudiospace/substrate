@@ -134,9 +134,10 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 	// F-52: an absent flag is the legacy healthy shape, but a present non-boolean (e.g. "true"
 	// from a proxy/other server) must reject, never coerce to healthy.
 	if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") throw new Error("docs/search reply degraded must be a boolean");
-	// F-56: entries are validated like `cache.ts shapeOk` — a malformed entry (`{dataset: 1}`) rejects
-	// at this fetch boundary instead of implying degraded and flowing into `scoreReply`.
-	if (
+	// F-56/F-68: a malformed `degraded_datasets` entry (e.g. `{dataset: 1}`) is fail-closed degraded,
+	// mirroring `withInferredDegraded` on the serving path (which evicts/refetches) rather than a
+	// golden-canary hard throw: strip the malformed field and score the reply as degraded.
+	const malformedDatasets =
 		reply.degraded_datasets !== undefined &&
 		(!Array.isArray(reply.degraded_datasets) ||
 			!reply.degraded_datasets.every(
@@ -146,14 +147,13 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 					!Array.isArray(entry) &&
 					typeof entry.dataset === "string" &&
 					typeof entry.reason === "string",
-			))
-	)
-		throw new Error("docs/search reply degraded_datasets must be an array of {dataset, reason} strings");
+			));
 	const implied =
-		reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+		malformedDatasets || reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
-	if (reply.degraded === degraded) return reply;
-	return { ...reply, degraded };
+	if (reply.degraded === degraded && !malformedDatasets) return reply;
+	const { degraded_datasets: _malformed, ...rest } = reply;
+	return malformedDatasets ? { ...rest, degraded } : { ...reply, degraded };
 }
 
 export interface GoldenScore {

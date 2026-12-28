@@ -53,7 +53,7 @@ describe("degraded reads", () => {
 	test("degradedIn reads the fail-open flag and nothing else", () => {
 		expect(degradedIn({ chunks: [], degraded: true, reason: "hindsight circuit open" })).toBe(true);
 		expect(degradedIn({ results: [], degraded: false })).toBe(false);
-		expect(degradedIn({ chunks: [] })).toBe(false);
+		expect(degradedIn({ chunks: [] })).toBe(true);
 		expect(degradedIn("text")).toBe(false);
 	});
 

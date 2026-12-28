@@ -123,9 +123,13 @@ export function planeOutageIn(body: unknown, plane: ChaosPlane): boolean {
 	return ok === false || state === "open";
 }
 
-/** Whether a read answered `degraded: true` — the fail-open shape recall and docs search share. */
+/**
+ * Whether a read is degraded — the fail-open shape recall and docs search share. Phase 145 made
+ * `degraded` required-boolean, so an absent or non-boolean flag on an object body reads as
+ * degraded/unknown (a pre-Phase-145 or malformed reply must not read as healthy during rollout).
+ */
 export function degradedIn(body: unknown): boolean {
-	return body !== null && typeof body === "object" && (body as Record<string, unknown>).degraded === true;
+	return body !== null && typeof body === "object" && (body as Record<string, unknown>).degraded !== false;
 }
 
 /** The read that must degrade while `plane` is down, if any; the brief covers the rest. */
