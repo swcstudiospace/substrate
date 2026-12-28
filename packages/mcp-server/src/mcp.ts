@@ -481,7 +481,7 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 				for (const item of value) copy.push(deep(item));
 				return copy;
 			}
-			const proto = Object.getPrototypeOf(value) as unknown;
+			const proto = Object.getPrototypeOf(value) as object | null;
 			if (proto !== Object.prototype && proto !== null) {
 				// F-128: never share a non-plain nested value with the cache entry. Clone it
 				// individually (Date/Map/class instances structuredClone can handle); if even
