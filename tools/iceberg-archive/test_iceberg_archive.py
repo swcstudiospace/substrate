@@ -384,6 +384,7 @@ def test_retention_parse_settings_accepts_https_remote_and_loopback_uris():
         "http://LOCALHOST:18181/api/catalog",
         "http://LocalHost:18181/api/catalog",
         "http://[::1]:18181/api/catalog",
+        "http://hostname@[::1]:18181/api/catalog",
         "http://127.0.0.1:18181/api/catalog",
     ):
         settings, error = ir.parse_settings(dict(env, ICEBERG_REST_URI=uri))
@@ -436,7 +437,7 @@ def test_retention_catalog_props_missing_scope_key_fails_closed():
         "S3_REGION": "us-east-1",
         "ICEBERG_OAUTH_CREDENTIAL": "client-id:client-secret",
     }
-    for settings in (dict(base), dict(base, ICEBERG_OAUTH_SCOPE=""), dict(base, ICEBERG_OAUTH_SCOPE="   ")):
+    for settings in (dict(base), dict(base, ICEBERG_OAUTH_SCOPE=""), dict(base, ICEBERG_OAUTH_SCOPE="   "), dict(base, ICEBERG_OAUTH_SCOPE=None)):
         try:
             ir.catalog_props(settings)
         except ValueError as exc:
