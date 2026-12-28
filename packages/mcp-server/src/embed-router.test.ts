@@ -218,8 +218,20 @@ describe("probe and the read surfaces", () => {
 		const primary = Promise.withResolvers<Verdict>();
 		const standby = Promise.withResolvers<Verdict>();
 		const asked: string[] = [];
-		local.client = { ...local.client, probe: () => (asked.push("local"), primary.promise) };
-		tailnet.client = { ...tailnet.client, probe: () => (asked.push("tailnet"), standby.promise) };
+		local.client = {
+			...local.client,
+			probe: () => {
+				asked.push("local");
+				return primary.promise;
+			},
+		};
+		tailnet.client = {
+			...tailnet.client,
+			probe: () => {
+				asked.push("tailnet");
+				return standby.promise;
+			},
+		};
 		const router = routerOf(local, tailnet);
 		const answer = router.probe();
 		expect(asked).toEqual(["local", "tailnet"]);
