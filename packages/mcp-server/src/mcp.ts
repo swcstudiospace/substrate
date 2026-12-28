@@ -509,6 +509,25 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 						return deep(result);
 					};
 					const receiverOf = (self: unknown): object => (self !== null && (typeof self === "object" || typeof self === "function") ? (self as object) : copy);
+					// F-168: snapshot a private-accessor shadow now, at clone time — probing the
+					// copy throws the private-slot error immediately, so the source value is
+					// captured before any later mutation of the source can leak into the copy.
+					// A non-private probe failure is swallowed here; the wrapper below rethrows
+					// it on an actual read, as before.
+					if (get) {
+						try {
+							get.call(copy);
+						} catch (err) {
+							if (isPrivateSlotError(err) && !hasShadow) {
+								try {
+									shadow = mapResult(get.call(source));
+									hasShadow = true;
+								} catch {
+									// Leave unset: the wrapper retries the snapshot on first read.
+								}
+							}
+						}
+					}
 					Object.defineProperty(copy, key, {
 						enumerable: desc.enumerable,
 						configurable: desc.configurable,
@@ -597,18 +616,50 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 				// preserve the original reference rather than an emptied shell.
 				let native = false;
 				for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p) as object | null) {
-					// F-144: only an own `constructor` counts, and only the nearest one —
-					// an inherited native `Object` (or a native base class of a JS subclass)
-					// must not mark this value native.
+					// F-144/F-166: only an own `constructor` counts, and a throwing
+					// constructor getter must not abort the whole clone — skip that level.
+					// F-164: do not stop at a JS subclass constructor — keep walking to a
+					// native base (URL/TypedArray/Error/...), whose slots an
+					// `Object.create` shell cannot carry; the clone below restores this
+					// value's own prototype, so subclass identity survives.
 					const desc = Object.getOwnPropertyDescriptor(p, "constructor");
 					if (!desc) continue;
-					const ctor = "value" in desc ? desc.value : desc.get?.call(p);
-					native = typeof ctor === "function" && Function.prototype.toString.call(ctor).includes("[native code]");
+					let ctor: unknown;
+					try {
+						ctor = "value" in desc ? desc.value : desc.get?.call(p);
+					} catch {
+						continue;
+					}
+					if (typeof ctor !== "function") continue;
+					// F-166: a JS function merely mentioning "[native code]" in its source
+					// is not native — require the exact native-function shape, and that
+					// this value really is an instance of it (a spoofed prototype
+					// constructor must not misclassify a rebuildable JS value).
+					let nativeCtor = false;
+					try {
+						nativeCtor = /^function\s+[\w$]+\([^)]*\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(ctor));
+					} catch {
+						nativeCtor = false;
+					}
+					if (!nativeCtor) continue;
+					try {
+						if (!(value instanceof (ctor as new (...args: never[]) => object))) continue;
+					} catch {
+						continue;
+					}
+					native = true;
 					break;
 				}
 				if (native) {
 					try {
 						const copy = structuredClone(value);
+						// F-164: a JS subclass clone comes back as the native base
+						// instance — restore this value's own prototype.
+						try {
+							if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
+						} catch {
+							// The structured-cloned instance already stands.
+						}
 						seen.set(value, copy);
 						copyToSource.set(copy, value);
 						try {
@@ -643,6 +694,11 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 									}
 								}
 							}
+							try {
+								if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
+							} catch {
+								// The structured-cloned instance already stands.
+							}
 							seen.set(value, copy);
 							copyToSource.set(copy, value);
 							try {
@@ -652,15 +708,13 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 							}
 							return copy;
 						} catch {
-							const copy = Object.create(proto) as Record<string | symbol, unknown>;
-							seen.set(value, copy);
-							copyToSource.set(copy, value);
-							try {
-								copyOwn(copy, value);
-							} catch {
-								// Return the fresh shell rather than the shared original.
-							}
-							return copy;
+							// F-164: still uncloneable (Promise/WeakMap, a non-configurable
+							// uncloneable own property, ...): preserve the original
+							// reference — an Object.create shell has no internal slots
+							// and its methods throw.
+							seen.set(value, value);
+							copyToSource.set(value, value);
+							return value;
 						}
 					}
 				}

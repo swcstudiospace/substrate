@@ -298,6 +298,25 @@ export function withInferredDegraded<
 						return deep(result);
 					};
 					const receiverOf = (self: unknown): object => (self !== null && (typeof self === "object" || typeof self === "function") ? (self as object) : copy);
+					// F-168: snapshot a private-accessor shadow now, at clone time — probing the
+					// copy throws the private-slot error immediately, so the source value is
+					// captured before any later mutation of the source can leak into the copy.
+					// A non-private probe failure is swallowed here; the wrapper below rethrows
+					// it on an actual read, as before.
+					if (get) {
+						try {
+							get.call(copy);
+						} catch (err) {
+							if (isPrivateSlotError(err) && !hasShadow) {
+								try {
+									shadow = mapResult(get.call(source));
+									hasShadow = true;
+								} catch {
+									// Leave unset: the wrapper retries the snapshot on first read.
+								}
+							}
+						}
+					}
 					Object.defineProperty(copy, key, {
 						enumerable: desc.enumerable,
 						configurable: desc.configurable,
@@ -386,18 +405,50 @@ export function withInferredDegraded<
 				// preserve the original reference rather than an emptied shell.
 				let native = false;
 				for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p) as object | null) {
-					// F-145: only an own `constructor` counts, and only the nearest one —
-					// an inherited native `Object` (or a native base class of a JS subclass)
-					// must not mark this value native.
+					// F-145/F-166: only an own `constructor` counts, and a throwing
+					// constructor getter must not abort the whole clone — skip that level.
+					// F-164: do not stop at a JS subclass constructor — keep walking to a
+					// native base (URL/TypedArray/Error/...), whose slots an
+					// `Object.create` shell cannot carry; the clone below restores this
+					// value's own prototype, so subclass identity survives.
 					const desc = Object.getOwnPropertyDescriptor(p, "constructor");
 					if (!desc) continue;
-					const ctor = "value" in desc ? desc.value : desc.get?.call(p);
-					native = typeof ctor === "function" && Function.prototype.toString.call(ctor).includes("[native code]");
+					let ctor: unknown;
+					try {
+						ctor = "value" in desc ? desc.value : desc.get?.call(p);
+					} catch {
+						continue;
+					}
+					if (typeof ctor !== "function") continue;
+					// F-166: a JS function merely mentioning "[native code]" in its source
+					// is not native — require the exact native-function shape, and that
+					// this value really is an instance of it (a spoofed prototype
+					// constructor must not misclassify a rebuildable JS value).
+					let nativeCtor = false;
+					try {
+						nativeCtor = /^function\s+[\w$]+\([^)]*\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(ctor));
+					} catch {
+						nativeCtor = false;
+					}
+					if (!nativeCtor) continue;
+					try {
+						if (!(value instanceof (ctor as new (...args: never[]) => object))) continue;
+					} catch {
+						continue;
+					}
+					native = true;
 					break;
 				}
 				if (native) {
 					try {
 						const copy = structuredClone(value);
+						// F-164: a JS subclass/spoofed-prototype clone comes back as the
+						// native base instance — restore this value's own prototype.
+						try {
+							if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
+						} catch {
+							// The structured-cloned instance already stands.
+						}
 						seen.set(value, copy);
 						copyToSource.set(copy, value);
 						try {
@@ -432,6 +483,11 @@ export function withInferredDegraded<
 									}
 								}
 							}
+							try {
+								if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
+							} catch {
+								// The structured-cloned instance already stands.
+							}
 							seen.set(value, copy);
 							copyToSource.set(copy, value);
 							try {
@@ -441,15 +497,13 @@ export function withInferredDegraded<
 							}
 							return copy;
 						} catch {
-							const copy = Object.create(proto) as Record<string | symbol, unknown>;
-							seen.set(value, copy);
-							copyToSource.set(copy, value);
-							try {
-								copyOwn(copy, value);
-							} catch {
-								// Return the fresh shell rather than the shared original.
-							}
-							return copy;
+							// F-164: still uncloneable (Promise/WeakMap, a non-configurable
+							// uncloneable own property, ...): preserve the original
+							// reference — an Object.create shell has no internal slots
+							// and its methods throw.
+							seen.set(value, value);
+							copyToSource.set(value, value);
+							return value;
 						}
 					}
 				}
@@ -467,11 +521,28 @@ export function withInferredDegraded<
 		};
 		// Assign onto the clone instead of spreading it, so top-level symbol/non-enumerable
 		// own properties and accessors on the reply survive the fallback too (F-143).
-		const clonedReply = deep(reply) as T & { degraded?: boolean };
+		let clonedReply = deep(reply) as T & { degraded?: boolean };
 		try {
 			Object.defineProperty(clonedReply, "degraded", { value: degraded, writable: true, enumerable: true, configurable: true });
 		} catch {
-			clonedReply.degraded = degraded;
+			try {
+				clonedReply.degraded = degraded;
+			} catch {
+				// F-170: a non-writable/non-configurable or getter-only `degraded`
+				// descriptor (preserved by deep()) can neither be redefined nor
+				// assigned — rebuild the top level with every descriptor except
+				// `degraded`, which becomes a plain corrected data property.
+				const corrected = Object.create(Object.getPrototypeOf(clonedReply)) as typeof clonedReply;
+				for (const key of Reflect.ownKeys(clonedReply)) {
+					if (key === "degraded") continue;
+					const desc = Object.getOwnPropertyDescriptor(clonedReply, key);
+					if (desc) Object.defineProperty(corrected, key, desc);
+				}
+				Object.defineProperty(corrected, "degraded", { value: degraded, writable: true, enumerable: true, configurable: true });
+				seen.set(reply, corrected);
+				copyToSource.set(corrected, reply);
+				clonedReply = corrected;
+			}
 		}
 		return clonedReply as Omit<T, "degraded"> & { degraded: boolean };
 	}
