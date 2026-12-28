@@ -132,6 +132,12 @@ export interface NatsSnapshot {
 	published: number;
 	failed: number;
 	skipped: number;
+	/** Succeeded calls other than publishes (pull, last); absent while there were none. */
+	otherSucceeded?: number;
+	/** Publish body bytes the broker took. Absent until one was. */
+	bytesIn?: number;
+	/** Pulled message bytes. Absent until a pull answered. */
+	bytesOut?: number;
 }
 
 export interface NatsPlaneOptions {
@@ -218,6 +224,9 @@ export class NatsPlane {
 	private published = 0;
 	private failed = 0;
 	private skipped = 0;
+	private otherSucceeded = 0;
+	private bytesIn: number | null = null;
+	private bytesOut: number | null = null;
 
 	private readonly observe: PlaneCallObserver | null;
 
@@ -252,6 +261,7 @@ export class NatsPlane {
 		);
 		if (result.ok) {
 			this.published += 1;
+			this.bytesIn = (this.bytesIn ?? 0) + Buffer.byteLength(body);
 			return { ok: true, outcome: "published" };
 		}
 		return { ok: false, outcome: "failed", reason: result.reason };
@@ -272,7 +282,10 @@ export class NatsPlane {
 		// `call` is bounded by the explicit `ms` argument it is given (timeoutMs + grace here), never by the plane's
 		// publish/probe `deadlineMs`, so the grace is a race guard on the broker's own wait, not a second deadline stack.
 		const result = await this.call("pull", (signal) => this.port.pull(consumer, batch, timeoutMs, signal), timeoutMs + NATS_PULL_GRACE_MS);
-		if (result.ok) return { ok: true, outcome: "pulled", messages: result.value };
+		if (result.ok) {
+			for (const message of result.value) this.bytesOut = (this.bytesOut ?? 0) + Buffer.byteLength(message.payload);
+			return { ok: true, outcome: "pulled", messages: result.value };
+		}
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
 
@@ -337,6 +350,9 @@ export class NatsPlane {
 			published: this.published,
 			failed: this.failed,
 			skipped: this.skipped,
+			...(this.otherSucceeded === 0 ? {} : { otherSucceeded: this.otherSucceeded }),
+			...(this.bytesIn === null ? {} : { bytesIn: this.bytesIn }),
+			...(this.bytesOut === null ? {} : { bytesOut: this.bytesOut }),
 		};
 	}
 
@@ -358,6 +374,7 @@ export class NatsPlane {
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
+			if (op !== "publish") this.otherSucceeded += 1;
 			return settled;
 		}
 		this.breaker.onFailure();

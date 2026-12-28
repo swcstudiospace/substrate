@@ -88,7 +88,7 @@ export class RedpandaPlane extends PlaneCore {
 	async publish(topic: string, record: ProduceRecord): Promise<PlaneCallResult<void>> {
 		assertFabricTopic(topic);
 		if (record.key === "" || record.dedupeKey === "") throw new RedpandaArgumentError("Redpanda record needs a non-empty key and dedupe key");
-		const result = await this.run(() => this.port.produce(topic, [record]), undefined, "produce");
+		const result = await this.run(() => this.port.produce(topic, [record]), undefined, "produce", { in: Buffer.byteLength(record.value) });
 		if (result.ok) this.lastPublishOutcome = "ok";
 		else if (result.outcome === "failed") this.lastPublishOutcome = "failed";
 		return result;
@@ -99,7 +99,7 @@ export class RedpandaPlane extends PlaneCore {
 		for (const t of topics) assertFabricTopic(t);
 		if (!Number.isInteger(max) || max < 1 || max > REDPANDA_MAX_POLL) throw new RedpandaArgumentError(`Redpanda poll size must be an integer from 1 to ${REDPANDA_MAX_POLL}`);
 		if (!(timeoutMs > 0)) throw new RedpandaArgumentError("Redpanda poll timeout must be positive");
-		return this.run(() => this.port.poll(group, topics, max, timeoutMs), timeoutMs + this.deadlineMs, "poll");
+		return this.run(() => this.port.poll(group, topics, max, timeoutMs), timeoutMs + this.deadlineMs, "poll", { out: (records) => records.reduce((bytes, record) => bytes + Buffer.byteLength(record.value), 0) });
 	}
 
 	async commit(group: string, offsets: readonly OffsetCommit[]): Promise<PlaneCallResult<void>> {
