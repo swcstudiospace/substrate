@@ -137,7 +137,7 @@ export class HuddleRunner {
 			const sent = await this.ports.post(graphId, surface, null, words, others, id);
 			// A new huddle has woken nobody: the count grows only when an addressed surface takes a turn.
 			const woken = isGuestSurface(surface) ? {} : { woken: 0, turned_by: [] as string[] };
-			return { status: 200, body: { ok: true, huddle_id: id, graph_id: graphId, participants: everyone, deadline_at: deadline, max_turns: turns, delivered: sent.status === 200, ...(sent.status === 200 ? { ...woken, ...(await this.receipt(graphId, surface, id, 0, sent.receipt)) } : { reason: sent.body["reason"] ?? sent.body["error"] }) } };
+			return { status: 200, body: { ok: true, huddle_id: id, graph_id: graphId, participants: everyone, deadline_at: deadline, max_turns: turns, delivered: sent.status === 200, ...(sent.status === 200 ? { ...woken, ...(await this.receipt(graphId, surface, id, 0, sent.receipt)) } : { ...woken, reason: sent.body["reason"] ?? sent.body["error"] }) } };
 		});
 	}
 
@@ -154,10 +154,10 @@ export class HuddleRunner {
 			const turn = huddle.turns + 1;
 			if ((await this.ports.note(graphId, `huddle ${huddleId}: turn ${turn} by ${surface}`, { action: HUDDLE_TURN_ACTION, huddle_id: huddleId, turn, by: surface })) === null) return unrecorded();
 			const sent = await this.ports.post(graphId, surface, null, `Huddle ${huddleId}, turn ${turn} of ${huddle.max_turns}:\n\n${words}`, huddle.participants.filter((name) => name !== surface), huddleId);
-			if (sent.status !== 200) return { status: sent.status, body: { ...sent.body, turn, turns_left: huddle.max_turns - turn } };
 			const turnedBy = [...huddle.turned_by];
 			if (surface !== huddle.opened_by && !turnedBy.includes(surface)) turnedBy.push(surface);
 			const woken = isGuestSurface(surface) ? {} : { woken: turnedBy.length, turned_by: turnedBy };
+			if (sent.status !== 200) return { status: sent.status, body: { ...sent.body, turn, turns_left: huddle.max_turns - turn, ...woken } };
 			return { status: 200, body: { ok: true, huddle_id: huddleId, turn, turns_left: huddle.max_turns - turn, ...woken, ...(await this.receipt(graphId, surface, huddleId, turn, sent.receipt)) } };
 		});
 	}

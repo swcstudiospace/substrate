@@ -239,11 +239,31 @@ describe("running a huddle", () => {
 		expect(h.posts).toHaveLength(1);
 	});
 
+	test("a question that cannot be delivered still answers woken as the turn count", async () => {
+		const h = harness();
+		h.faults.post = true;
+		expect(await h.open()).toMatchObject({ status: 200, body: { ok: true, delivered: false, woken: 0, turned_by: [] } });
+		const guest = harness();
+		guest.faults.post = true;
+		const guestOpen = await guest.open({ surface: "guest-01" });
+		expect(guestOpen.body).toMatchObject({ ok: true, delivered: false });
+		expect(guestOpen.body).not.toHaveProperty("woken");
+		expect(guestOpen.body).not.toHaveProperty("turned_by");
+	});
+
 	test("a turn that cannot be delivered still counts, and a failed summary or memory is reported", async () => {
 		const h = harness();
 		await h.open();
 		h.faults.post = true;
-		expect(await h.say("muse", "lost")).toMatchObject({ status: 502, body: { turn: 1, turns_left: 2 } });
+		expect(await h.say("muse", "lost")).toMatchObject({ status: 502, body: { turn: 1, turns_left: 2, woken: 1, turned_by: ["muse"] } });
+		expect(await h.say("omp", "lost too")).toMatchObject({ status: 502, body: { turn: 2, turns_left: 1, woken: 1, turned_by: ["muse"] } });
+		const guest = harness();
+		await guest.open({ participants: ["guest-01"] });
+		guest.faults.post = true;
+		const guestSay = await guest.say("guest-01", "lost");
+		expect(guestSay).toMatchObject({ status: 502, body: { turn: 1 } });
+		expect(guestSay.body).not.toHaveProperty("woken");
+		expect(guestSay.body).not.toHaveProperty("turned_by");
 		h.faults.memory = true;
 		expect((await h.close("omp")).body).toMatchObject({ state: "landed", missed: ["muse", "claude-code"], memory: "failed" });
 	});
