@@ -221,7 +221,7 @@ describe("the CLI", () => {
 		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded: true }).degraded).toBe(true);
 		expect(normalizeScoredReply({ chunks: [], backend: "none" }).degraded).toBe(true);
 		expect(normalizeScoredReply({ chunks: [], backend: "hindsight", fallback: "hindsight" }).degraded).toBe(true);
-		expect(normalizeScoredReply({ chunks: [], backend: "hindsight" }).degraded).toBe(false);
+		expect(normalizeScoredReply({ chunks: [], backend: "hindsight" }).degraded).toBe(true);
 		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }] }).degraded).toBe(true);
 		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded: false }).degraded).toBe(false);
 		// F-52: a present non-boolean degraded rejects instead of coercing to healthy.

@@ -154,7 +154,7 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 			))
 	)
 		throw new Error("docs/search reply degraded_datasets must be an array of {dataset, reason} strings");
-	const implied = reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+	const implied = reply.fallback !== undefined || reply.backend === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
 	if (reply.degraded === degraded) return reply;
 	return { ...reply, degraded };

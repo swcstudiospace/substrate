@@ -2257,8 +2257,8 @@ describe("classOf (uplift-4 S4)", () => {
 		type Reply = { chunks: unknown[]; untrusted: string; backend: string; degraded: boolean };
 		expect(await cache.peek<Reply>("docs-search", "cursor", healthy)).toMatchObject({ degraded: false, backend: "lightrag" });
 		expect(await cache.peek<Reply>("docs-search", "cursor", failed)).toMatchObject({ degraded: true, backend: "hindsight" });
-		// Bare `hindsight` with no fallback marker was storable pre-Phase-145: it rehydrates healthy (F-46/F-48).
-		expect(await cache.peek<Reply>("docs-search", "cursor", hindsight)).toMatchObject({ degraded: false, backend: "hindsight" });
+		// F-100: bare `hindsight` is never a configured backend, so it rehydrates degraded.
+		expect(await cache.peek<Reply>("docs-search", "cursor", hindsight)).toMatchObject({ degraded: true, backend: "hindsight" });
 	});
 
 	test("docs-search malformed degradation fields are rejected, not rehydrated-and-served (F-53)", async () => {

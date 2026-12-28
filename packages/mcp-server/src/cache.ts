@@ -1503,15 +1503,31 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 		// rehydrated-and-served by `parseEnvelope`'s spread. Validate their core shapes.
 		const nested = value as { graph?: unknown; context?: unknown; tandem?: unknown };
 		const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-		if (nested.graph !== undefined && (!isRecord(nested.graph) || typeof nested.graph.entities !== "number" || !Number.isFinite(nested.graph.entities) || typeof nested.graph.relations !== "number" || !Number.isFinite(nested.graph.relations))) return false;
+		const isFiniteCount = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
+		if (nested.graph !== undefined && (!isRecord(nested.graph) || !isFiniteCount(nested.graph.entities) || !isFiniteCount(nested.graph.relations))) return false;
+		// F-103: any nested citation graph must carry string entity names and a numeric relation count when present.
+		for (const chunk of reply.chunks as Array<Record<string, unknown>>) {
+			if (chunk.graph !== undefined && (!isRecord(chunk.graph) || !Array.isArray(chunk.graph.entities) || !chunk.graph.entities.every((e) => typeof e === "string") || (chunk.graph.relations !== undefined && !isFiniteCount(chunk.graph.relations)))) return false;
+			if (chunk.provenance !== undefined && !isRecord(chunk.provenance)) return false;
+		}
 		if (
 			nested.context !== undefined &&
-			(!isRecord(nested.context) || !Array.isArray(nested.context.memories) || !Array.isArray(nested.context.events) || typeof nested.context.untrusted !== "string" || (nested.context.degraded !== undefined && typeof nested.context.degraded !== "string"))
+			(!isRecord(nested.context) ||
+				!Array.isArray(nested.context.memories) ||
+				!nested.context.memories.every(isRecord) ||
+				!Array.isArray(nested.context.events) ||
+				!nested.context.events.every(isRecord) ||
+				typeof nested.context.untrusted !== "string" ||
+				(nested.context.degraded !== undefined && typeof nested.context.degraded !== "string"))
 		)
 			return false;
 		if (
 			nested.tandem !== undefined &&
-			(!isRecord(nested.tandem) || (nested.tandem.leg !== "ok" && nested.tandem.leg !== "empty" && nested.tandem.leg !== "timeout" && nested.tandem.leg !== "failed"))
+			(!isRecord(nested.tandem) ||
+				(nested.tandem.leg !== "ok" && nested.tandem.leg !== "empty" && nested.tandem.leg !== "timeout" && nested.tandem.leg !== "failed") ||
+				!isFiniteCount(nested.tandem.lightrag) ||
+				!isFiniteCount(nested.tandem.hindsight) ||
+				!isFiniteCount(nested.tandem.deduplicated))
 		)
 			return false;
 		return true;
@@ -1587,31 +1603,14 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 			validated = true;
 			const implied =
 				reply.fallback === "hindsight" ||
+				reply.backend === "hindsight" ||
 				reply.backend === "none" ||
 				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 			const degraded = implied || reply.degraded === true;
-			// F-77: always clone the nested arrays and their entries on this path, not only
-			// chunks when the flag flips — a holder mutating a returned `degraded_datasets`
-			// (or chunk) entry must never reach the object the envelope parsed.
-			// F-85/F-87: clone every nested entry, excluding arrays; graph/context/tandem entries must not share the parsed envelope's objects.
-			const isRecord = (entry: unknown): entry is Record<string, unknown> => entry !== null && typeof entry === "object" && !Array.isArray(entry);
-			const cloneEntry = (entry: unknown): unknown => (isRecord(entry) ? { ...entry } : entry);
-			const context = isRecord(reply.context)
-				? {
-						...reply.context,
-						...(Array.isArray(reply.context.memories) ? { memories: reply.context.memories.map(cloneEntry) } : {}),
-						...(Array.isArray(reply.context.events) ? { events: reply.context.events.map(cloneEntry) } : {}),
-					}
-				: undefined;
-			value = {
-				...reply,
-				degraded,
-				...(Array.isArray(reply.chunks) ? { chunks: reply.chunks.map(cloneEntry) } : {}),
-				...(Array.isArray(reply.degraded_datasets) ? { degraded_datasets: reply.degraded_datasets.map(cloneEntry) } : {}),
-				...(isRecord(reply.graph) ? { graph: { ...reply.graph } } : {}),
-				...(context !== undefined ? { context } : {}),
-				...(isRecord(reply.tandem) ? { tandem: { ...reply.tandem } } : {}),
-			};
+			// F-77/F-85/F-101: deep-clone the whole parsed reply (structuredClone), so a holder
+			// mutating any nested value (chunk provenance/graph hints, context memories, …)
+			// can never reach the object the envelope parsed.
+			value = { ...structuredClone(reply), degraded };
 		}
 		if (!validated && !shapeOk(klass, value)) return { ok: false };
 		return { ok: true, value: value as T };

@@ -463,14 +463,18 @@ const RAG_RESULT_TTL_MS = 5 * 60_000;
 const RAG_RESULT_CAP = 200;
 const ragResultCache = new Map<string, { result: RagLightragResult; expiresAt: number }>();
 
-/** Deep-enough copy for the replay cache (F-80): nested `chunks` entries, `graph` and `state` are cloned so a holder mutating any of them cannot reach the cached entry (and vice versa at the store boundary). */
+/** Deep copy for the replay cache (F-80/F-102): `structuredClone` clones nested values inside `chunks`/`graph`/`state` entries too, so a holder mutating any nested value cannot reach the cached entry (and vice versa at the store boundary). */
 function cloneRagResult(result: RagLightragResult): RagLightragResult {
-	return {
-		...result,
-		chunks: Array.isArray(result.chunks) ? result.chunks.map((chunk) => (chunk !== null && typeof chunk === "object" ? { ...chunk } : chunk)) : result.chunks,
-		graph: result.graph !== null && typeof result.graph === "object" ? { ...result.graph } : result.graph,
-		state: result.state !== null && typeof result.state === "object" ? { ...result.state } : result.state,
-	};
+	try {
+		return structuredClone(result);
+	} catch {
+		return {
+			...result,
+			chunks: Array.isArray(result.chunks) ? result.chunks.map((chunk) => (chunk !== null && typeof chunk === "object" ? { ...chunk } : chunk)) : result.chunks,
+			graph: result.graph !== null && typeof result.graph === "object" ? { ...result.graph } : result.graph,
+			state: result.state !== null && typeof result.state === "object" ? { ...result.state } : result.state,
+		};
+	}
 }
 
 export function getCachedRagResult(key: string): RagLightragResult | undefined {

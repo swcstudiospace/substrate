@@ -231,7 +231,7 @@ export function withInferredDegraded<
 		(reply.degraded !== undefined && typeof reply.degraded !== "boolean") ||
 		(reply.fallback !== undefined && reply.fallback !== "hindsight");
 	const implied =
-		malformed || reply.fallback === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+		malformed || reply.fallback === "hindsight" || reply.backend === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
 	if (reply.degraded === degraded) return reply as Omit<T, "degraded"> & { degraded: boolean };
 	return { ...reply, degraded };
@@ -286,8 +286,9 @@ export function searchReplyStorable(reply: SearchReply): boolean {
 	if (Object.hasOwn(reply, "tandem")) return false;
 	// Store boundary: enforce the same backend/fallback invariants as `withInferredDegraded`, so a
 	// contradictory `degraded: false` on a fallback/`none` reply is never stored or replayed healthy.
-	// Bare `hindsight` (no fallback) is not hard-rejected (F-46): it falls through to the flag check.
-	if (reply.fallback !== undefined || reply.backend === "none") return false;
+	// Bare `hindsight` (no fallback) is also a substitution: `hindsight` is never a configured
+	// `DocsBackend` (`lightrag`/`index` only), so it must never be stored/replayed healthy (F-100).
+	if (reply.fallback !== undefined || reply.backend === "hindsight" || reply.backend === "none") return false;
 	// F-55: a present non-boolean `degraded` (e.g. `"true"`) is corrupt, never "not true, so healthy".
 	return (reply.degraded === undefined || reply.degraded === false) && (reply.degraded_datasets === undefined || reply.degraded_datasets.length === 0);
 }
