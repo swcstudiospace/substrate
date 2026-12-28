@@ -67,7 +67,6 @@ import {
 	unmappedBearer,
 	type SubstrateConfig,
 } from "./config.ts";
-import { primaryDidNotServe } from "./docs-search.ts";
 import { startedFabricViewCache, resolveFabricAuth } from "./fabric-auth.ts";
 import { Admission, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSlots, routeClass } from "./admission.ts";
 import type { SteeringAcknowledgeReply } from "./planning/steering-delivery.ts";
@@ -86,20 +85,11 @@ import { IdempotencyRefusal, InvalidEventError } from "./event.ts";
 import { checkoutHead } from "./git.ts";
 import { emitWithLoopFanout, loopFanoutStubWriters } from "./loop-fanout-wire.ts";
 import { InvalidHandoffError } from "./handoff.ts";
-import {
-	augmentRagQuery,
-	getCachedRagResult,
-	hindsightRagFallback,
-	ingestRefusalIsGate,
-	lightragReplayKey,
-	ragGraphCounts,
-	ragMachine,
-	setCachedRagResult,
-	type McpCaller,
-	withLightragNotice,
-} from "./mcp.ts";
+import type { McpCaller } from "./mcp.ts";
+import { ingestThroughRag, queryLightragThroughRag, searchThroughRag } from "./rag-flow.ts";
+import { ragMachine, withLightragNotice } from "./rag-machine.ts";
 import { attributedSurface, surfaceClaimRefusal } from "./mcp-attribution.ts";
-import { isLightragQueryMode, LIGHTRAG_CIRCUIT_OPEN } from "./planes/lightrag.ts";
+import { isLightragQueryMode } from "./planes/lightrag.ts";
 import {
 	buildGraphEvidence,
 	normalizeRoute,
@@ -153,7 +143,6 @@ import {
 	stderrCause,
 } from "./http-io.ts";
 import { handleMcp } from "./mcp-http.ts";
-import { ragRetryDelay } from "./rag-retry.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
 
 /** One hour. Anonymous callers are logged once per window, not once per request. */
@@ -1737,40 +1726,19 @@ export function createHttpServer(
 				// SPE-19388: the REST search reports into the same process-wide
 				// RAG machine as the MCP tool. Replies are unchanged.
 				const searchBackend = config.docsBackend;
-				const admission = fields.steering_session_id === undefined ? ragMachine.admitQuery(config.ragMachine.halfOpenMs) : "serve";
-				const report = { probe: admission === "probe" };
-				try {
-					// Admission as docs_lightrag_query: after the cooldown one search is the half-open probe and leaves ERROR
-					// through STEERING and CONTEXT_REFRESH. A refused search runs but reports nothing, so it cannot clear ERROR
-					// or disturb a probe in flight.
-					if (admission === "probe") {
-						ragMachine.transition("STEERING", `docs_search:${searchBackend}`);
-						ragMachine.transition("CONTEXT_REFRESH", `docs_search:retrieve:${searchBackend}`);
-					} else if (admission === "serve" && fields.steering_session_id === undefined) {
-						ragMachine.enterRefresh(`docs_search:${searchBackend}`, `docs_search:retrieve:${searchBackend}`);
-					}
-					const reply = await substrate.searchDocs({ ...fields, probe: admission === "probe", cooling: admission === "refuse" }, surface, { caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: fields, transport: "rest" });
-					if (admission !== "refuse") {
-						if (primaryDidNotServe(reply, searchBackend)) {
-							ragMachine.recordFailure(config.ragMachine, fields.steering_session_id === undefined ? `docs_search: ${reply.reason ?? "degraded"}` : "docs_search: degraded", report);
-						} else {
-							ragMachine.recordSuccess("docs_search:served", report);
-						}
-					}
-					sendJson(res, 200, reply);
-				} catch (cause) {
-					if (cause instanceof LiveSessionBoundaryError) throw cause;
-					if (admission !== "refuse") {
-						ragMachine.recordFailure(
-							config.ragMachine,
-							"docs_search failed",
-							report,
-						);
-					}
-					throw cause;
-				} finally {
-					if (admission === "probe") ragMachine.settleProbe();
-				}
+				const live = fields.steering_session_id !== undefined;
+				const retrieve = `docs_search:retrieve:${searchBackend}`;
+				await searchThroughRag({
+					settings: config.ragMachine,
+					backend: searchBackend,
+					live,
+					reasons: { probeSteer: `docs_search:${searchBackend}`, steer: `docs_search:${searchBackend}`, retrieve },
+					refreshAfterLiveReply: false,
+					degradedReason: (reply) => (live ? "docs_search: degraded" : `docs_search: ${reply.reason ?? "degraded"}`),
+					failedReason: "docs_search failed",
+					search: (probe, cooling) => substrate.searchDocs({ ...fields, probe, cooling }, surface, { caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: fields, transport: "rest" }),
+					respond: (reply) => sendJson(res, 200, reply),
+				});
 				return;
 			}
 
@@ -1832,15 +1800,9 @@ export function createHttpServer(
 				if (!(await auditedRest(res, observability, surface, "docs_ingest", ingestFields))) return;
 				// SPE-19388: the REST ingest reports into the same process-wide
 				// RAG machine as the MCP tool. Outcomes are unchanged.
-				ragMachine.enterRefresh(`docs_ingest:${config.docsBackend}`, `docs_ingest:upload:${config.docsBackend}`);
-				const outcome = await substrate.ingestDocs(ingestFields, surface);
-				if (outcome.ok) {
-					ragMachine.recordSuccess("docs_ingest:served");
-				} else if (!ingestRefusalIsGate(outcome.reason)) {
-					// A refused request never reached the plane, so it says nothing about the plane's health. A request that
-					// throws is a bad request, not a plane outcome, so it is not counted either.
-					ragMachine.recordFailure(config.ragMachine, `docs_ingest: ${outcome.reason}`);
-				}
+				const outcome = await ingestThroughRag(config.ragMachine, { steer: `docs_ingest:${config.docsBackend}`, upload: `docs_ingest:upload:${config.docsBackend}` }, () =>
+					substrate.ingestDocs(ingestFields, surface),
+				);
 				if (!outcome.ok) {
 					sendJson(res, outcome.reason === "vm-guest" ? 403 : outcome.reason === "version.stale" ? 409 : 400, outcome);
 					return;
@@ -2134,95 +2096,20 @@ export function createHttpServer(
 				const relationList = Array.isArray(relations)
 					? (relations as Array<{ source: string; target: string; kind: string }>)
 					: [];
-				const key = lightragReplayKey(
+				const result = await queryLightragThroughRag(
+					substrate,
 					surface,
+					config,
 					{
 						question: record.question as string,
-						...(typeof mode === "string" ? { mode } : {}),
+						...(isLightragQueryMode(mode) ? { mode } : {}),
 						...(typeof topK === "number" ? { topK } : {}),
 						entities: entityList,
 						relations: relationList,
 					},
 					typeof idempotencyKey === "string" ? idempotencyKey : undefined,
 				);
-				const replayed = getCachedRagResult(key);
-				if (replayed !== undefined) {
-					process.stderr.write(
-						`${JSON.stringify({ source: "substrate", event: "rag-state", from: replayed.state.state, to: replayed.state.state, reason: "idempotent-replay", duplicate: true })}\n`,
-					);
-					sendJson(res, 200, withLightragNotice(replayed));
-					return;
-				}
-				const admission = ragMachine.admitQuery(config.ragMachine.halfOpenMs);
-				if (admission === "refuse") {
-					const held = await hindsightRagFallback(substrate, surface, record.question as string, entityList, relationList, "rag breaker open");
-					setCachedRagResult(key, held);
-					sendJson(res, 200, withLightragNotice(held));
-					return;
-				}
-				const report = { probe: admission === "probe" };
-				// A probe's attempt ends here, whatever it found: until then no other query reaches the plane.
-				try {
-					ragMachine.transition("STEERING", `lightrag_query:${config.docsBackend}`);
-					const lightrag = config.lightrag;
-					if (!substrate.docsBackendReady()) {
-						ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:unconfigured");
-						const degraded = await hindsightRagFallback(
-							substrate,
-							surface,
-							record.question as string,
-							entityList,
-							relationList,
-							"lightrag-not-configured",
-						);
-						setCachedRagResult(key, degraded);
-						sendJson(res, 200, withLightragNotice(degraded));
-						return;
-					}
-					const augmented = augmentRagQuery(record.question as string, entityList, relationList);
-					ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:retrieve");
-					let lastReason = "lightrag unreachable";
-					for (let attempt = 0; attempt <= config.ragMachine.maxRetries; attempt += 1) {
-						if (attempt > 0) await ragRetryDelay(config.ragMachine.retryBaseMs, attempt);
-						const answered = await substrate.lightragQuery(lightrag, {
-							question: augmented,
-							...(isLightragQueryMode(mode) ? { mode } : {}),
-							...(typeof topK === "number" ? { topK } : {}),
-						});
-						if (answered.ok) {
-							const state = ragMachine.recordSuccess("lightrag_query:served", report);
-							const result = {
-								backend: config.docsBackend,
-								chunks: answered.chunks,
-								graph: ragGraphCounts(answered.chunks, entityList, relationList),
-								state,
-								degraded: answered.partial !== undefined,
-								...(answered.partial === undefined ? {} : { reason: answered.partial }),
-							};
-							// A partial answer is not kept for replay: the next call may have the whole ranking.
-							if (answered.partial === undefined) setCachedRagResult(key, result);
-							sendJson(res, 200, withLightragNotice(result));
-							return;
-						}
-						lastReason = answered.reason;
-						// An open plane breaker refused the call without reaching LightRAG: another attempt would be refused too, so it is not retried.
-						// A call that consumed the whole query budget is not retried either: the budget already priced one cold graph query.
-						if (answered.reason === LIGHTRAG_CIRCUIT_OPEN || answered.timedOut === true) break;
-					}
-					ragMachine.recordFailure(config.ragMachine, `lightrag_query: ${lastReason}`, report);
-					const degraded = await hindsightRagFallback(
-						substrate,
-						surface,
-						record.question as string,
-						entityList,
-						relationList,
-						lastReason,
-					);
-					setCachedRagResult(key, degraded);
-					sendJson(res, 200, withLightragNotice(degraded));
-				} finally {
-					if (admission === "probe") ragMachine.settleProbe();
-				}
+				sendJson(res, 200, withLightragNotice(result));
 				return;
 			}
 

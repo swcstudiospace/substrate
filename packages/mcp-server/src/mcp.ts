@@ -6,7 +6,7 @@
  * rejected at the client. The connector's forwarding tools already use
  * `memory_brief` / `events_emit`, so this stays consistent with them.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { BRIEF_PROFILES, BRIEF_STATES } from "@substrate/observability";
 import { CORPUS_PROTOCOL } from "@substrate/corpus";
@@ -56,13 +56,13 @@ import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ACTIONS_TRIGGER_KINDS
 import { ConformanceError } from "./loop-conformance.ts";
 import { BANK_EDGE_KINDS, MAX_BANK_NAME } from "./memory-banks.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
-import { ragRetryDelay } from "./rag-retry.ts";
+import { ingestThroughRag, queryLightragThroughRag, searchThroughRag } from "./rag-flow.ts";
+import { ragMachine, withLightragNotice } from "./rag-machine.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
 import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISABLED_MESSAGE } from "./session-context.ts";
 import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_DISABLED_MESSAGE } from "./session-snapshot.ts";
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
-import { primaryDidNotServe, UNTRUSTED_DOCS_NOTICE, withInferredDegraded } from "./docs-search.ts";
 import { CORRELATION_ID_PATTERN, InvalidBindError, type Substrate } from "./service.ts";
 import { ISO_TIMESTAMP_PATTERN, InvalidSearchError, isPagedSearch } from "./service/memory-search-request.ts";
 import { proposalBodySizeProblem, proposalFailure } from "./skills/request.ts";
@@ -84,467 +84,14 @@ import {
 import { confineGuestTools } from "./guest-mcp.ts";
 import { attributedSurface, claimAttribution, json, memoryToolWriter, refusal, surfaceClaimRefusal, swarmSessionRefusal, text } from "./mcp-attribution.ts";
 import { bridgeBlock, gateFabricTools } from "./mcp-fabric-grants.ts";
-import type { RagMachineSettings } from "./config.ts";
 import { parseWorktreeListQuery, WORKTREE_LIST_DEFAULT_LIMIT, WORKTREE_LIST_MAX_LIMIT, WORKTREE_LIST_STATES } from "./worktree-registry.ts";
-import { LIGHTRAG_CIRCUIT_OPEN, LIGHTRAG_SNIPPET_CAP } from "./planes/lightrag.ts";
 // phase-113a:begin
 import { RECALL_INTENTS, RECALL_SOURCE_NAMES } from "./brief-recall-intent.ts";
 import { RECALL_FEEDBACK_OUTCOMES } from "./recall-feedback.ts";
 import { exportRecallProvenance, withProvenanceExport } from "./recall-provenance-export.ts";
 // phase-113a:end
-import {
-	canTransitionRagState,
-	ragStateHash,
-	type PlanningGraphRelation,
-	type RagLightragChunk,
-	type RagLightragResult,
-	type RagState,
-	type RagStateSnapshot,
-	type SearchGraphStats,
-} from "./types.ts";
 
 const surfaceSchema = z.enum(SURFACES);
-
-/**
- * Explicit RAG state machine (SPE-19388, SPE-19384). One process-wide
- * singleton (`ragMachine`, shared with the REST routes in `server.ts`);
- * per-request MCP servers only report transitions into it, so the breaker
- * survives across turns. The machine never blocks serving: an illegal
- * transition is logged and ignored, and every mutation carries a fresh
- * `stateHash` so pollers detect change by hash comparison.
- *
- * Steering is prompt augmentation: the STEERING state carries entity hints
- * into the LightRAG query. Updates are idempotent under an operation key:
- * replaying a key returns the stored snapshot without re-transitioning.
- */
-export class RagStateMachine {
-	private state: RagState = "IDLE";
-	private consecutiveFailures = 0;
-	private consecutiveSuccesses = 0;
-	private lastReason: string | undefined;
-	private updatedAt = new Date().toISOString();
-	private openedAt: number | null = null;
-	private probing = false;
-	private readonly seen = new Map<string, RagStateSnapshot>();
-
-	snapshot(): RagStateSnapshot {
-		const snapshot: RagStateSnapshot = {
-			state: this.state,
-			updatedAt: this.updatedAt,
-			consecutiveFailures: this.consecutiveFailures,
-			consecutiveSuccesses: this.consecutiveSuccesses,
-			...(this.lastReason !== undefined ? { lastReason: this.lastReason } : {}),
-			stateHash: ragStateHash(this.state, this.consecutiveFailures, this.consecutiveSuccesses, this.lastReason),
-		};
-		return snapshot;
-	}
-
-	/** Test seam: forget everything, including idempotency keys. */
-	reset(): void {
-		this.state = "IDLE";
-		this.consecutiveFailures = 0;
-		this.consecutiveSuccesses = 0;
-		this.lastReason = undefined;
-		this.updatedAt = new Date().toISOString();
-		this.openedAt = null;
-		this.probing = false;
-		this.seen.clear();
-	}
-
-	private log(from: RagState, to: RagState, reason: string | undefined, duplicate: boolean): void {
-		process.stderr.write(
-			`${JSON.stringify({ source: "substrate", event: "rag-state", from, to, reason: reason ?? null, duplicate })}\n`,
-		);
-	}
-
-	private store(operationKey: string | undefined, snapshot: RagStateSnapshot): RagStateSnapshot {
-		if (operationKey === undefined) return snapshot;
-		if (this.seen.size >= 200) {
-			const oldest = this.seen.keys().next();
-			if (!oldest.done) this.seen.delete(oldest.value);
-		}
-		this.seen.set(operationKey, snapshot);
-		return snapshot;
-	}
-
-	transition(to: RagState, reason?: string, operationKey?: string): RagStateSnapshot {
-		if (operationKey !== undefined) {
-			const prior = this.seen.get(operationKey);
-			if (prior !== undefined) {
-				this.log(this.state, prior.state, reason, true);
-				return prior;
-			}
-		}
-		const from = this.state;
-		if (!canTransitionRagState(from, to)) {
-			this.log(from, to, reason ?? "illegal-transition-refused", false);
-			return this.store(operationKey, this.snapshot());
-		}
-		this.state = to;
-		if (reason !== undefined) this.lastReason = reason;
-		if (to === "ERROR") this.openedAt = Date.now();
-		if (to === "IDLE") this.openedAt = null;
-		this.updatedAt = new Date().toISOString();
-		this.log(from, to, reason, false);
-		return this.store(operationKey, this.snapshot());
-	}
-
-	/**
-	 * An ingest or a search steers and refreshes context through the machine. It does not while the breaker is open:
-	 * ERROR is left only by the half-open probe (`admitQuery`), so the cooldown and the probe alone decide when the
-	 * plane is tried again.
-	 */
-	enterRefresh(steerReason: string, refreshReason: string): void {
-		if (this.state === "ERROR") return;
-		this.transition("STEERING", steerReason);
-		this.transition("CONTEXT_REFRESH", refreshReason);
-	}
-
-	/**
-	 * Whether a report may move the machine. An open breaker takes no report but the probe's, and while the half-open
-	 * probe is in flight only the probe's own report may: an ingest or search that overlaps it must not reset the
-	 * failure count the probe's own failure is judged by. Probe ownership is tracked apart from the displayed state.
-	 */
-	private reportable(report: RagReport | undefined): boolean {
-		if (this.state === "ERROR") return false;
-		return !this.probing || report?.probe === true;
-	}
-
-	recordSuccess(reason?: string, report?: RagReport): RagStateSnapshot {
-		if (!this.reportable(report)) return this.snapshot();
-		this.consecutiveSuccesses += 1;
-		this.consecutiveFailures = 0;
-		if (this.state === "CONTEXT_REFRESH" || this.state === "DEGRADED") {
-			return this.transition("IDLE", reason ?? "served");
-		}
-		return this.snapshot();
-	}
-
-	recordFailure(settings: RagMachineSettings, reason: string, report?: RagReport): RagStateSnapshot {
-		if (!this.reportable(report)) return this.snapshot();
-		this.consecutiveSuccesses = 0;
-		this.consecutiveFailures += 1;
-		if (this.state === "CONTEXT_REFRESH" || this.state === "STEERING") {
-			this.transition("DEGRADED", reason);
-		}
-		if (this.consecutiveFailures >= settings.breakerThreshold && this.state === "DEGRADED") {
-			this.transition("ERROR", `breaker open after ${this.consecutiveFailures} failures: ${reason}`);
-		}
-		return this.snapshot();
-	}
-
-	/** Whether the breaker is open and still cooling: `ERROR`, and `halfOpenMs` has not passed since it tripped. */
-	private cooling(halfOpenMs: number): boolean {
-		if (this.state !== "ERROR" || this.openedAt === null) return false;
-		if (halfOpenMs <= 0) return false;
-		return Date.now() - this.openedAt < halfOpenMs;
-	}
-
-	/**
-	 * Whether a LightRAG query may reach the plane now: the breaker is not cooling and no half-open probe is in
-	 * flight. It reserves nothing; `admitQuery` does.
-	 */
-	probeAllowed(halfOpenMs: number): boolean {
-		return !this.probing && !this.cooling(halfOpenMs);
-	}
-
-	/**
-	 * Admit one LightRAG query. `serve`: the plane may be asked. `probe`: the breaker tripped and has cooled, and this
-	 * query is its single half-open probe; the caller must `settleProbe` when its attempt ends, whatever it found.
-	 * `refuse`: the breaker is cooling or a probe is in flight, so the plane must not be asked. Only one probe is ever
-	 * admitted, so a burst after the cooldown sends one request to a failing plane, not one per query.
-	 */
-	admitQuery(halfOpenMs: number): "serve" | "probe" | "refuse" {
-		if (!this.probeAllowed(halfOpenMs)) return "refuse";
-		if (this.state !== "ERROR") return "serve";
-		this.probing = true;
-		return "probe";
-	}
-
-	/** The half-open probe's attempt has ended; the next query is judged on the state the attempt left. */
-	settleProbe(): void {
-		this.probing = false;
-	}
-}
-
-/**
- * Where a RAG outcome came from. The half-open probe reports its own attempt with `probe: true`: while the probe is in
- * flight, that report alone settles recovery.
- */
-export interface RagReport {
-	probe?: boolean;
-}
-
-/** Process-wide RAG machine, shared by the MCP tools and the REST routes. */
-export const ragMachine = new RagStateMachine();
-
-/** Test seam: reset the process-wide RAG machine and its cached answers, so no test is served another's answer. */
-export function resetRagMachine(): void {
-	ragMachine.reset();
-	ragResultCache.clear();
-}
-
-/**
- * The ingest refusals the gate names before any plane is asked: the request or the dataset is wrong, not the plane.
- * They never count toward the RAG breaker, so a run of bad requests cannot take a healthy plane out of service.
- * Every other refusal is a plane error (a listing, upload or parse that failed), and those do count.
- */
-const INGEST_GATE_REFUSALS: Record<string, true> = {
-	unauthenticated: true,
-	"vm-guest": true,
-	"no-pages": true,
-	"no-source-url": true,
-	"outside-roots": true,
-	"page-too-large": true,
-	"call-too-large": true,
-	"secret-findings": true,
-	"unknown-dataset": true,
-	"version.stale": true,
-	"dataset-lock-timeout": true,
-	"lightrag-not-configured": true,
-	"doc-index-not-configured": true,
-
-};
-
-/** Whether an ingest refusal is a gate refusal. A LightRAG secret finding carries its rule names after a colon. */
-export function ingestRefusalIsGate(reason: string): boolean {
-	const head = reason.startsWith("secret-findings:") ? "secret-findings" : reason;
-	return Object.hasOwn(INGEST_GATE_REFUSALS, head);
-}
-
-/**
- * Replay cache for LightRAG query replies. A repeat of the same `idempotency_key`,
- * or of the same derived request key, returns the stored reply without another
- * plane call or transition. Only LightRAG-served answers are kept: a degraded or
- * Hindsight-fallback reply is an outage answer and is never replayed. Every entry
- * expires after `RAG_RESULT_TTL_MS`, so a recovered plane or a fresh ingest shows
- * on the next question rather than after eviction.
- */
-const RAG_RESULT_TTL_MS = 5 * 60_000;
-const RAG_RESULT_CAP = 200;
-const ragResultCache = new Map<string, { result: RagLightragResult; expiresAt: number }>();
-
-/** Deep copy for the replay cache (F-80/F-102): `structuredClone` clones nested values inside `chunks`/`graph`/`state` entries too, so a holder mutating any nested value cannot reach the cached entry (and vice versa at the store boundary). */
-function cloneRagResult(result: RagLightragResult): RagLightragResult {
-	try {
-		return structuredClone(result);
-	} catch {
-		// F-109: the fallback must still be deep, or nested chunk provenance/graph hints
-		// stay shared with the cached entry. Recursively clone plain objects/arrays.
-		const seen = new WeakMap<object, unknown>();
-		const deep = (value: unknown): unknown => {
-			if (value === null || typeof value !== "object") return value;
-			const prior = seen.get(value);
-			if (prior !== undefined) return prior;
-			if (Array.isArray(value)) {
-				const copy: unknown[] = [];
-				seen.set(value, copy);
-				for (const item of value) copy.push(deep(item));
-				return copy;
-			}
-			const proto = Object.getPrototypeOf(value) as object | null;
-			if (proto !== Object.prototype && proto !== null) {
-				// F-128: never share a non-plain nested value with the cache entry. Clone it
-				// individually (Date/Map/class instances structuredClone can handle); if even
-				// that throws, deep-copy own properties onto the same prototype.
-				try {
-					const copy = structuredClone(value);
-					seen.set(value, copy);
-					return copy;
-				} catch {
-					const copy: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
-					seen.set(value, copy);
-					for (const key of Reflect.ownKeys(value as object)) {
-						const desc = Object.getOwnPropertyDescriptor(value, key);
-						if (desc && "value" in desc) copy[key as string] = deep(desc.value);
-					}
-					return copy;
-				}
-			}
-			const copy: Record<string, unknown> = {};
-			seen.set(value, copy);
-			for (const [key, item] of Object.entries(value as Record<string, unknown>)) copy[key] = deep(item);
-			return copy;
-		};
-		return deep(result) as RagLightragResult;
-	}
-}
-
-export function getCachedRagResult(key: string): RagLightragResult | undefined {
-	const entry = ragResultCache.get(key);
-	if (entry === undefined) return undefined;
-	if (entry.expiresAt <= Date.now()) {
-		ragResultCache.delete(key);
-		return undefined;
-	}
-	// F-51/F-66/F-80: `setCachedRagResult` is the store boundary, so a corrected entry here is only a
-	// defensive fix for a holder-mutated entry. Write the correction back (and evict a now-degraded
-	// entry) so future cache reads are sound; set/get clone nested chunks/graph/state, so holders
-	// cannot mutate the entry through a returned (or stored) reference.
-	const corrected = withInferredDegraded(entry.result);
-	// F-142: `withInferredDegraded` now always returns a clone, so identity no longer
-	// signals a correction — compare the flag itself.
-	if (corrected.degraded !== entry.result.degraded) {
-		if (corrected.degraded === true || corrected.fallback !== undefined) {
-			ragResultCache.delete(key);
-			return undefined;
-		}
-		// F-88: clone at the store boundary — `corrected` shares nested chunks/graph/state with the pre-correction entry.
-		entry.result = cloneRagResult(corrected);
-	}
-	return cloneRagResult(entry.result);
-}
-
-export function setCachedRagResult(key: string, result: RagLightragResult): void {
-	// Rehydrate/enforce invariants at this store boundary: a contradictory `degraded: false` on a
-	// fallback/`none` reply must never enter (or be replayed from) the replay cache healthy. Bare
-	// `hindsight` (no fallback marker) DOES imply degraded (F-100: never a configured backend, so
-	// `withInferredDegraded` marks it degraded and it is refused/evicted here, not replayed healthy).
-	result = withInferredDegraded(result);
-	if (result.degraded === true || result.fallback !== undefined) return;
-	if (ragResultCache.size >= RAG_RESULT_CAP) {
-		const oldest = ragResultCache.keys().next();
-		if (!oldest.done) ragResultCache.delete(oldest.value);
-	}
-	ragResultCache.set(key, { result: cloneRagResult(result), expiresAt: Date.now() + RAG_RESULT_TTL_MS });
-}
-
-/**
- * The replay key for one LightRAG query. It is scoped by the caller's surface:
- * the Hindsight fallback answers from that caller's private memories, so another
- * surface replaying the same key or question must not receive them. An explicit
- * `idempotency_key` names the reply; otherwise the key is a SHA-256 of the whole
- * normalized request, so two different requests never share a reply.
- */
-export function lightragReplayKey(
-	callerSurface: Surface | null,
-	request: {
-		question: string;
-		mode?: string;
-		topK?: number;
-		entities: readonly string[];
-		relations: readonly PlanningGraphRelation[];
-	},
-	idempotencyKey?: string,
-): string {
-	const caller = callerSurface ?? "unattributed";
-	if (idempotencyKey !== undefined) return `key:${caller}:${idempotencyKey}`;
-	const canonical = JSON.stringify([
-		request.question,
-		request.mode ?? null,
-		request.topK ?? null,
-		request.entities,
-		request.relations.map((relation) => [relation.source, relation.target, relation.kind]),
-	]);
-	return `request:${caller}:${createHash("sha256").update(canonical).digest("hex")}`;
-}
-
-/** The reply body for a LightRAG query: the result with the warning docs_search carries on every reply. */
-export function withLightragNotice(result: RagLightragResult): RagLightragResult & { untrusted: string } {
-	return {
-		...result,
-		untrusted: result.fallback === undefined ? UNTRUSTED_DOCS_NOTICE : `${UNTRUSTED_DOCS_NOTICE} Served from Hindsight fallback.`,
-	};
-}
-
-function lightragReply(result: RagLightragResult) {
-	return json(withLightragNotice(result));
-}
-
-
-
-/** Snippets are redacted and capped before reply, like docs_search (D25-04); the plane client applies the same cap. */
-export const RAG_SNIPPET_CAP = LIGHTRAG_SNIPPET_CAP;
-
-/**
- * Prompt augmentation for the STEERING state (directory hierarchy default):
- * hint entities ride in the query text, and relations whose endpoints are
- * directory-rooted paths bias retrieval toward the plan's slice. Empty
- * hints mean no bias.
- */
-export function augmentRagQuery(
-	question: string,
-	entities: readonly string[],
-	relations: readonly PlanningGraphRelation[],
-): string {
-	const names = entities.map((entity) => entity.trim()).filter((entity) => entity.length > 0);
-	if (names.length === 0) return question;
-	const paths = relations
-		.map((relation) => relation.source.trim())
-		.filter((source) => source.includes("/"))
-		.slice(0, 10);
-	const bias = paths.length > 0 ? ` (planning paths: ${paths.join(", ")})` : "";
-	return `${question}\nRelated entities: ${names.slice(0, 50).join(", ")}${bias}`;
-}
-
-/**
- * Graph coverage behind a LightRAG reply: the hint entities named in any
- * chunk, and the hint relations whose endpoints both matched. 0 means none
- * or unknown — never undefined, per `SearchGraphStats`.
- */
-export function ragGraphCounts(
-	chunks: readonly RagLightragChunk[],
-	entities: readonly string[],
-	relations: readonly PlanningGraphRelation[],
-): SearchGraphStats {
-	const haystack = chunks.map((chunk) => `${chunk.title}\n${chunk.content}`.toLowerCase());
-	const matched = new Set<string>();
-	for (const entity of entities) {
-		const name = entity.trim().toLowerCase();
-		if (name.length > 0 && haystack.some((chunk) => chunk.includes(name))) matched.add(name);
-	}
-	const relationsMatched = relations.filter(
-		(relation) => matched.has(relation.source.trim().toLowerCase()) && matched.has(relation.target.trim().toLowerCase()),
-	).length;
-	return { entities: matched.size, relations: relationsMatched };
-}
-
-/**
- * Graceful degradation to Hindsight recall (SPE-19384 fallback). Reads only
- * through `substrate.recallMemories` — no Hindsight module changes — and
- * maps redacted hits onto the LightRAG chunk shape. Every reply it serves is `degraded`, and `reason` names
- * the LightRAG failure it stands in for, as the docs_search fallback does.
- */
-export async function hindsightRagFallback(
-	substrate: Substrate,
-	callerSurface: Surface | null,
-	question: string,
-	entities: readonly string[],
-	relations: readonly PlanningGraphRelation[],
-	cause: string,
-): Promise<RagLightragResult> {
-	let chunks: RagLightragChunk[] = [];
-	let reason = cause;
-	try {
-		const reply = await substrate.recallMemories({ query: question }, callerSurface);
-		chunks = reply.results.slice(0, 10).map((hit) => ({
-			content: hit.text.slice(0, RAG_SNIPPET_CAP),
-			title: hit.document_id ?? hit.id,
-			sourceUrl: `hindsight:${hit.bank}/${hit.document_id ?? hit.id}`,
-			score: hit.score ?? 0,
-		}));
-		if (chunks.length === 0) reason = `${cause}; ${reply.reason ?? "hindsight empty"}`;
-	} catch (fallbackCause) {
-		reason = `${cause}; hindsight threw: ${String(fallbackCause instanceof Error ? fallbackCause.message : fallbackCause).slice(0, 200)}`;
-	}
-	// A Hindsight hit is not a LightRAG success. The breaker counts the plane's own
-	// failures, and serving from memory must not reset them: the machine only moves
-	// to DEGRADED. An unconfigured plane (CONTEXT_REFRESH) is degraded too.
-	const state =
-		chunks.length === 0 || ragMachine.snapshot().state === "CONTEXT_REFRESH"
-			? ragMachine.transition("DEGRADED", reason)
-			: ragMachine.snapshot();
-	const result: RagLightragResult = {
-		backend: chunks.length === 0 ? "none" : "hindsight",
-		chunks,
-		graph: ragGraphCounts(chunks, entities, relations),
-		state,
-		fallback: "hindsight",
-		degraded: true as const,
-		reason,
-	};
-	return result;
-}
 
 /**
  * What the transport established about this caller, as opposed to what the
@@ -3602,28 +3149,23 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async (args) => {
 			const docsGate = await substrate.scopedDocsRefusal("docs_search", callerSurface);
 			if (docsGate !== null) return { ...json(docsGate.body), isError: true };
-			const isLive = args.steering_session_id !== undefined;
-			const settings = substrate.config.ragMachine;
-			// Private denial must not mutate the shared RAG health machine.
-			const admission = isLive ? "serve" : ragMachine.admitQuery(settings.halfOpenMs);
-			const report = { probe: admission === "probe" };
 			try {
-				if (!isLive) {
-					if (admission === "probe") { ragMachine.transition("STEERING", "docs_search:probe"); ragMachine.transition("CONTEXT_REFRESH", "docs_search:retrieve"); }
-					else if (admission === "serve") ragMachine.enterRefresh("docs_search", "docs_search:retrieve");
-				}
-				const reply = await substrate.searchDocs({ ...args, probe: admission === "probe", cooling: admission === "refuse" }, callerSurface, liveOptions(args, args.session_binding));
-				if (admission !== "refuse") {
-					if (isLive) ragMachine.enterRefresh("docs_search", "docs_search:retrieve");
-					if (primaryDidNotServe(reply, substrate.config.docsBackend)) ragMachine.recordFailure(settings, "docs_search: degraded", report);
-					else ragMachine.recordSuccess("docs_search:served", report);
-				}
-				return json(reply);
+				return await searchThroughRag({
+					settings: substrate.config.ragMachine,
+					backend: substrate.config.docsBackend,
+					// Private denial must not mutate the shared RAG health machine.
+					live: args.steering_session_id !== undefined,
+					reasons: { probeSteer: "docs_search:probe", steer: "docs_search", retrieve: "docs_search:retrieve" },
+					refreshAfterLiveReply: true,
+					degradedReason: () => "docs_search: degraded",
+					failedReason: "docs_search: failed",
+					search: (probe, cooling) => substrate.searchDocs({ ...args, probe, cooling }, callerSurface, liveOptions(args, args.session_binding)),
+					respond: json,
+				});
 			} catch (cause) {
 				if (cause instanceof LiveSessionBoundaryError) return { ...json(cause.refusal), isError: true };
-				if (admission !== "refuse") ragMachine.recordFailure(settings, "docs_search: failed", report);
 				throw cause;
-			} finally { if (admission === "probe") ragMachine.settleProbe(); }
+			}
 		},
 	);
 	server.registerTool(
@@ -3682,19 +3224,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 		async ({ dataset, commit, pages, session_id }) => {
 			if (!isOperator) return { ...json({ ok: false, refused: true, reason: "operator-required", problem: "docs_ingest needs an operator token; nothing was ingested" }), isError: true };
-			// SPE-19388: the ingest path refreshes context through the same
-			// machine as search, so the RAG replacement stays observable.
-			// The outcome is unchanged — only transitions are reported.
-			const machineSettings = substrate.config.ragMachine;
-			ragMachine.enterRefresh("docs_ingest", "docs_ingest:upload");
-			const outcome = await substrate.ingestDocs({ dataset, commit, pages, session_id }, callerSurface);
-			if (outcome.ok) {
-				ragMachine.recordSuccess("docs_ingest:served");
-			} else if (!ingestRefusalIsGate(outcome.reason)) {
-				// A refused request never reached the plane, so it says nothing about the plane's health. A request that
-				// throws is a bad request, not a plane outcome, so it is not counted either.
-				ragMachine.recordFailure(machineSettings, `docs_ingest: ${outcome.reason}`);
-			}
+			const outcome = await ingestThroughRag(substrate.config.ragMachine, { steer: "docs_ingest", upload: "docs_ingest:upload" }, () =>
+				substrate.ingestDocs({ dataset, commit, pages, session_id }, callerSurface),
+			);
 			return outcome.ok ? json(outcome) : { ...json(outcome), isError: true };
 		},
 	);
@@ -4480,86 +4012,22 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async ({ question, mode, top_k, entities, relations, idempotency_key }) => {
 			// SPE-19388 LightRAG query surface (SPE-19384 RAG replacement):
 			// REST/JSON in, REST/JSON out, Hindsight fallback, idempotent.
-			const settings = substrate.config.ragMachine;
-			const backend = substrate.config.docsBackend;
-			const entityList = entities ?? [];
-			const relationList: PlanningGraphRelation[] = relations ?? [];
 			const docsGate = await substrate.scopedDocsRefusal("docs_lightrag_query", callerSurface);
 			if (docsGate !== null) return { ...json(docsGate.body), isError: true };
-			const key = lightragReplayKey(
+			const result = await queryLightragThroughRag(
+				substrate,
 				callerSurface,
+				substrate.config,
 				{
 					question,
 					...(mode !== undefined ? { mode } : {}),
 					...(top_k !== undefined ? { topK: top_k } : {}),
-					entities: entityList,
-					relations: relationList,
+					entities: entities ?? [],
+					relations: relations ?? [],
 				},
 				idempotency_key,
 			);
-			const replayed = getCachedRagResult(key);
-			if (replayed !== undefined) {
-				process.stderr.write(
-					`${JSON.stringify({ source: "substrate", event: "rag-state", from: replayed.state.state, to: replayed.state.state, reason: "idempotent-replay", duplicate: true })}\n`,
-				);
-				return lightragReply(replayed);
-			}
-			const admission = ragMachine.admitQuery(settings.halfOpenMs);
-			if (admission === "refuse") {
-				const degraded = await hindsightRagFallback(substrate, callerSurface, question, entityList, relationList, "rag breaker open");
-				setCachedRagResult(key, degraded);
-				return lightragReply(degraded);
-			}
-			const report = { probe: admission === "probe" };
-			// A probe's attempt ends here, whatever it found: until then no other query reaches the plane.
-			try {
-				ragMachine.transition("STEERING", `lightrag_query:${backend}`);
-				const lightrag = substrate.config.lightrag;
-				if (!substrate.docsBackendReady()) {
-					ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:unconfigured");
-					const degraded = await hindsightRagFallback(
-						substrate,
-						callerSurface,
-						question,
-						entityList,
-						relationList,
-						"lightrag-not-configured",
-					);
-					setCachedRagResult(key, degraded);
-					return lightragReply(degraded);
-				}
-				const augmented = augmentRagQuery(question, entityList, relationList);
-				ragMachine.transition("CONTEXT_REFRESH", "lightrag_query:retrieve");
-				let lastReason = "lightrag unreachable";
-				for (let attempt = 0; attempt <= settings.maxRetries; attempt += 1) {
-					if (attempt > 0) await ragRetryDelay(settings.retryBaseMs, attempt);
-					const answered = await substrate.lightragQuery(lightrag, { question: augmented, ...(mode !== undefined ? { mode } : {}), ...(top_k !== undefined ? { topK: top_k } : {}) });
-					if (answered.ok) {
-						const state = ragMachine.recordSuccess("lightrag_query:served", report);
-						const result: RagLightragResult = {
-							backend,
-							chunks: answered.chunks,
-							graph: ragGraphCounts(answered.chunks, entityList, relationList),
-							state,
-							degraded: answered.partial !== undefined,
-							...(answered.partial === undefined ? {} : { reason: answered.partial }),
-						};
-						// A partial answer is not kept for replay: the next call may have the whole ranking.
-						if (answered.partial === undefined) setCachedRagResult(key, result);
-						return lightragReply(result);
-					}
-					lastReason = answered.reason;
-					// An open plane breaker refused the call without reaching LightRAG: another attempt would be refused too, so it is not retried.
-					// A call that consumed the whole query budget is not retried either: the budget already priced one cold graph query.
-					if (answered.reason === LIGHTRAG_CIRCUIT_OPEN || answered.timedOut === true) break;
-				}
-				ragMachine.recordFailure(settings, `lightrag_query: ${lastReason}`, report);
-				const degraded = await hindsightRagFallback(substrate, callerSurface, question, entityList, relationList, lastReason);
-				setCachedRagResult(key, degraded);
-				return lightragReply(degraded);
-			} finally {
-				if (admission === "probe") ragMachine.settleProbe();
-			}
+			return json(withLightragNotice(result));
 		},
 	);
 
