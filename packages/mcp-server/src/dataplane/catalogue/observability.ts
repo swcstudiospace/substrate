@@ -265,7 +265,7 @@ export const OBSERVABILITY_FEATURES = [
 		store: "timescale:tool_call_receipts",
 		derived: ["timescale:tool_call_rollups", "databend:tool_call_rollups"],
 		idempotencyKey: "tool + surface + bucket",
-		events: ["fabric.alert.tool.burn"],
+		events: ["proposed:fabric.alert.tool.burn"],
 		authz: "Readers see rollups for graphs they may read; objectives are operator set.",
 		degradation: "If the continuous aggregate is stale the status is unknown rather than meeting.",
 		acceptance: [
@@ -288,7 +288,7 @@ export const OBSERVABILITY_FEATURES = [
 		store: "timescale:capture_audits",
 		derived: ["greptime:metrics"],
 		idempotencyKey: "sessionId + reconciliation watermark",
-		events: ["fabric.alert.capture.gap"],
+		events: ["proposed:fabric.alert.capture.gap"],
 		authz: "Surfaces report only their own session counters.",
 		degradation: "A harness that sends no counter is reported as unverifiable, not complete.",
 		acceptance: [
@@ -311,7 +311,7 @@ export const OBSERVABILITY_FEATURES = [
 		store: "timescale:derived_drops",
 		derived: ["greptime:metrics"],
 		idempotencyKey: "queue + host + window",
-		events: ["fabric.alert.derived.dropped"],
+		events: ["proposed:fabric.alert.derived.dropped"],
 		authz: "Services record their own drops; backfill is an operator action.",
 		degradation: "If the record cannot be written the in-process counter still exports.",
 		acceptance: [
@@ -380,7 +380,7 @@ export const OBSERVABILITY_FEATURES = [
 		store: "timescale:actor_transitions",
 		derived: ["greptime:metrics", "databend:actor_dwell"],
 		idempotencyKey: "actorId + state entry time",
-		events: ["fabric.alert.actor.stuck"],
+		events: ["proposed:fabric.alert.actor.stuck"],
 		authz: "Detection only alerts; it never transitions the actor.",
 		degradation: "With too few samples a fixed ceiling applies and is labelled as such.",
 		acceptance: [
@@ -403,7 +403,7 @@ export const OBSERVABILITY_FEATURES = [
 		store: "timescale:cost_lines",
 		derived: ["greptime:metrics", "databend:cost_lines", "langfuse:costs"],
 		idempotencyKey: "usage report id",
-		events: ["fabric.alert.cost.burn"],
+		events: ["proposed:fabric.alert.cost.burn"],
 		authz: "Cost is visible to principals that can read the graph.",
 		degradation: "Unreported usage is shown as unknown and excluded from totals, never zero.",
 		acceptance: [
@@ -426,7 +426,7 @@ export const OBSERVABILITY_FEATURES = [
 		store: "postgres:artefacts",
 		derived: ["greptime:agent_events"],
 		idempotencyKey: "alert id + window start",
-		events: ["fabric.observability.capture.stored"],
+		events: ["proposed:fabric.observability.capture.stored"],
 		authz: "Bundles are readable by operators only.",
 		degradation: "If storage is down the bundle stays on disk within a size cap.",
 		acceptance: [
@@ -449,7 +449,7 @@ export const OBSERVABILITY_FEATURES = [
 		store: "greptime:metrics",
 		derived: ["postgres:cardinality_budgets"],
 		idempotencyKey: "metric + window",
-		events: ["fabric.alert.cardinality"],
+		events: ["proposed:fabric.alert.cardinality"],
 		authz: "Budgets are operator configuration.",
 		degradation: "If counting fails the current labels are emitted unchanged.",
 		acceptance: [

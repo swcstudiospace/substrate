@@ -167,7 +167,7 @@ export const EVENTS_FEATURES = [
 		store: "postgres:event_schemas",
 		derived: ["dragonfly:events:schema:{subject}"],
 		idempotencyKey: "subject + schema digest",
-		events: ["fabric.events.schema.activated", "fabric.events.schema.violated"],
+		events: ["proposed:fabric.events.schema.activated", "proposed:fabric.events.schema.violated"],
 		authz: "Publishing a schema is an operator or CI action; producers and consumers only read.",
 		degradation: "If the registry is unreachable events publish unchecked and the skip is counted.",
 		acceptance: [
@@ -190,7 +190,7 @@ export const EVENTS_FEATURES = [
 		store: "greptime:agent_events",
 		derived: ["postgres:event_watermarks", "nats:FABRIC"],
 		idempotencyKey: "event id as Nats-Msg-Id",
-		events: ["fabric.events.gap.detected", "fabric.events.gap.repaired"],
+		events: ["proposed:fabric.events.gap.detected", "proposed:fabric.events.gap.repaired"],
 		authz: "The reconciler runs as a service principal with publish rights and no ledger write beyond its report.",
 		degradation: "Writes never depend on repair; while the broker is down gaps accumulate and are bounded per pass.",
 		acceptance: [
@@ -213,7 +213,7 @@ export const EVENTS_FEATURES = [
 		store: "postgres:event_cursors",
 		derived: ["nats:FABRIC"],
 		idempotencyKey: "consumer + generation",
-		events: ["fabric.events.replay.started", "fabric.events.replay.completed"],
+		events: ["proposed:fabric.events.replay.started", "proposed:fabric.events.replay.completed"],
 		authz: "Only operators start a replay, and the consumer must declare itself replay safe.",
 		degradation: "If the range has aged out of the stream it is read from the ledger or the replay is refused.",
 		acceptance: [
@@ -259,7 +259,7 @@ export const EVENTS_FEATURES = [
 		store: "postgres:event_stream_policies",
 		derived: ["greptime:metrics"],
 		idempotencyKey: "stream + policy digest",
-		events: ["fabric.events.policy.drifted"],
+		events: ["proposed:fabric.events.policy.drifted"],
 		authz: "The audit has stream read rights only; it never creates or alters a stream.",
 		degradation: "Unreachable is reported as unknown, never as compliant.",
 		acceptance: [
@@ -282,7 +282,7 @@ export const EVENTS_FEATURES = [
 		store: "greptime:agent_events",
 		derived: ["postgres:event_causality", "databend:event_causality"],
 		idempotencyKey: "eventId",
-		events: ["fabric.events.causal.orphaned"],
+		events: ["proposed:fabric.events.causal.orphaned"],
 		authz: "Producers set only their own sequence; causation ids are not an authorisation input.",
 		degradation: "Events without an envelope are accepted and ordered by ingest time, marked as unordered.",
 		acceptance: [
@@ -305,7 +305,7 @@ export const EVENTS_FEATURES = [
 		store: "postgres:event_upcasters",
 		derived: ["dragonfly:events:upcast:{subject}"],
 		idempotencyKey: "eventId + target version",
-		events: ["fabric.events.upcast.failed"],
+		events: ["proposed:fabric.events.upcast.failed"],
 		authz: "Converters ship with the schema registry and cannot read other events.",
 		degradation: "An unconvertible event is parked for triage; the stored original is never rewritten.",
 		acceptance: [
@@ -328,7 +328,7 @@ export const EVENTS_FEATURES = [
 		store: "postgres:event_lag_budgets",
 		derived: ["greptime:metrics", "dragonfly:events:lag:{consumer}"],
 		idempotencyKey: "consumer + window start",
-		events: ["fabric.alert.events.lag"],
+		events: ["proposed:fabric.alert.events.lag"],
 		authz: "Budgets are operator configuration; consumers report only their own position.",
 		degradation: "Essential ledger events are never shed; without lag data nothing is shed.",
 		acceptance: [
@@ -351,7 +351,7 @@ export const EVENTS_FEATURES = [
 		store: "postgres:event_view_grants",
 		derived: ["nats:fabric.view", "dragonfly:events:grant:{principal}"],
 		idempotencyKey: "principal + grant digest",
-		events: ["fabric.events.view.granted", "fabric.events.view.revoked"],
+		events: ["proposed:fabric.events.view.granted", "proposed:fabric.events.view.revoked"],
 		authz: "Payloads are projected through the grant field list after redaction; deny is the default.",
 		degradation: "If grants cannot be read the projector publishes nothing.",
 		acceptance: [
@@ -374,7 +374,7 @@ export const EVENTS_FEATURES = [
 		store: "postgres:event_triggers",
 		derived: ["timescale:actor_transitions", "nats:FABRIC"],
 		idempotencyKey: "patternId + correlationId",
-		events: ["fabric.events.trigger.fired", "fabric.events.trigger.timed_out"],
+		events: ["proposed:fabric.events.trigger.fired", "proposed:fabric.events.trigger.timed_out"],
 		authz: "A trigger may only notify or wake its owner; it cannot perform writes as another principal.",
 		degradation: "After a restart state is restored from the table and missed events are replayed from the stream.",
 		acceptance: [

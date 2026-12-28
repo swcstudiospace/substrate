@@ -353,7 +353,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.tasks",
 		derived: ["timescale:actor_transitions", "greptime:agent_events"],
 		idempotencyKey: "taskId + transition revision",
-		events: ["fabric.swarm.task.diverged", "fabric.swarm.task.transitioned"],
+		events: ["proposed:fabric.swarm.task.diverged", "proposed:fabric.swarm.task.transitioned"],
 		authz: "Only the lane lease holder may send events for a task; enforcement is an operator switch.",
 		degradation: "In shadow the chart never blocks a write; if its actor fails the table write proceeds and the drop is counted.",
 		acceptance: [
@@ -377,7 +377,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.phase_state",
 		derived: ["timescale:actor_transitions"],
 		idempotencyKey: "phaseId + delivery id",
-		events: ["fabric.swarm.phase.held", "fabric.swarm.phase.resumed"],
+		events: ["proposed:fabric.swarm.phase.held", "proposed:fabric.swarm.phase.resumed"],
 		authz: "Release requires the principal that placed the hold or a human principal.",
 		degradation: "If history is missing the phase stays held and asks for a human; it never guesses a stage.",
 		acceptance: [
@@ -400,7 +400,7 @@ export const SWARM_FEATURES = [
 		store: "timescale:swarm_task_transitions",
 		derived: ["databend:swarm_task_transitions"],
 		idempotencyKey: "host + store id + transition seq",
-		events: ["fabric.swarm.transition.exported"],
+		events: ["proposed:fabric.swarm.transition.exported"],
 		authz: "A host principal appends only rows that carry its own host name.",
 		degradation: "The local transition always commits; export backs off in the bounded sync outbox and counts overflow.",
 		acceptance: [
@@ -423,7 +423,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.workpools",
 		derived: ["timescale:actor_transitions", "dragonfly:swarm:pool:{poolId}"],
 		idempotencyKey: "poolId + child id + restart ordinal",
-		events: ["fabric.swarm.pool.child_restarted", "fabric.swarm.pool.escalated"],
+		events: ["proposed:fabric.swarm.pool.child_restarted", "proposed:fabric.swarm.pool.escalated"],
 		authz: "Only the pool coordinator spawns or stops children; escalation opens a human question.",
 		degradation: "Without the supervisor the existing join watchdog still applies; no child is restarted twice.",
 		acceptance: [
@@ -447,7 +447,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.subagents",
 		derived: ["dragonfly:swarm:hb:{subagentId}", "timescale:actor_transitions"],
 		idempotencyKey: "subagentId + epoch",
-		events: ["fabric.swarm.subagent.orphaned", "fabric.swarm.subagent.adopted"],
+		events: ["proposed:fabric.swarm.subagent.orphaned", "proposed:fabric.swarm.subagent.adopted"],
 		authz: "Adoption needs a session on the same graph node with the same surface principal, or a human.",
 		degradation: "If the heartbeat cache is down the store timestamps are used and suspicion windows lengthen.",
 		acceptance: [
@@ -471,7 +471,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.actor_snapshots",
 		derived: ["timescale:actor_transitions"],
 		idempotencyKey: "actorId + mailboxSeq",
-		events: ["fabric.swarm.actor.restored", "fabric.swarm.actor.restore_refused"],
+		events: ["proposed:fabric.swarm.actor.restored", "proposed:fabric.swarm.actor.restore_refused"],
 		authz: "Snapshots are readable only by the owning coordinator principal.",
 		degradation: "A missing or unreadable snapshot falls back to rebuilding from the authoritative tables.",
 		acceptance: [
@@ -495,7 +495,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.tasks",
 		derived: ["dragonfly:swarm:lane-load"],
 		idempotencyKey: "taskId + lease epoch",
-		events: ["fabric.swarm.lane.offered", "fabric.swarm.lane.stolen"],
+		events: ["proposed:fabric.swarm.lane.offered", "proposed:fabric.swarm.lane.stolen"],
 		authz: "Only unstarted tasks move, and only between lanes of one run and capability scope.",
 		degradation: "Without load samples no offers are made and dispatch behaves as today.",
 		acceptance: [
@@ -518,7 +518,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.awards",
 		derived: ["databend:swarm_bid_outcomes", "langfuse:swarm-dispatch"],
 		idempotencyKey: "taskId + round",
-		events: ["fabric.swarm.bid.requested", "fabric.swarm.bid.awarded"],
+		events: ["proposed:fabric.swarm.bid.requested", "proposed:fabric.swarm.bid.awarded"],
 		authz: "Bidders must hold the capability scope the task declares; bids cannot widen scope.",
 		degradation: "On bus loss or timeout the current static router assigns the task.",
 		acceptance: [
@@ -542,7 +542,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.foreign_dispatch",
 		derived: ["timescale:actor_transitions", "greptime:agent_events"],
 		idempotencyKey: "dispatchId",
-		events: ["fabric.swarm.realm.offered", "fabric.swarm.realm.returned"],
+		events: ["proposed:fabric.swarm.realm.offered", "proposed:fabric.swarm.realm.returned"],
 		authz: "The receiver is authenticated per realm and may act only on the offered workspace.",
 		degradation: "If no receiver is live the dispatch stays refused as today and the task runs locally or waits.",
 		acceptance: [
@@ -566,7 +566,7 @@ export const SWARM_FEATURES = [
 		store: "postgres:graphs",
 		derived: ["dragonfly:swarm:prior-graph:{digest}"],
 		idempotencyKey: "query digest + repo head",
-		events: ["fabric.swarm.priorgraph.queried"],
+		events: ["proposed:fabric.swarm.priorgraph.queried"],
 		authz: "Results are filtered to repositories the planner principal may read.",
 		degradation: "On failure planning proceeds with the local library and marks the answer degraded.",
 		acceptance: [
@@ -589,7 +589,7 @@ export const SWARM_FEATURES = [
 		store: "postgres:htil_questions",
 		derived: ["sqlite:swarm.hitl_queue", "greptime:agent_events"],
 		idempotencyKey: "question fingerprint",
-		events: ["fabric.swarm.hitl.relayed", "fabric.swarm.hitl.answered"],
+		events: ["proposed:fabric.swarm.hitl.relayed", "proposed:fabric.swarm.hitl.answered"],
 		authz: "Only human principals answer; agents can ask and read.",
 		degradation: "If Substrate is unreachable the question stays in the local queue and is relayed later.",
 		acceptance: [
@@ -612,7 +612,7 @@ export const SWARM_FEATURES = [
 		store: "postgres:contract_guards",
 		derived: ["dragonfly:swarm:contract:{name}"],
 		idempotencyKey: "name + version + digest",
-		events: ["fabric.swarm.contract.drift"],
+		events: ["proposed:fabric.swarm.contract.drift"],
 		authz: "Publishing stays with the registry owner; swarm hosts only read.",
 		degradation: "If the registry is unreachable the pinned file is used and the run records it as unverified.",
 		acceptance: [
@@ -635,7 +635,7 @@ export const SWARM_FEATURES = [
 		store: "greptime:agent_events",
 		derived: ["postgres:anchor_index"],
 		idempotencyKey: "runId + root",
-		events: ["fabric.swarm.run.sealed", "fabric.ledger.anchor.sent"],
+		events: ["proposed:fabric.swarm.run.sealed", "fabric.ledger.anchor.sent"],
 		authz: "Only the Substrate anchor signer submits transactions; swarm supplies roots.",
 		degradation: "A run completes without its proof; proof status stays pending until an anchor confirms.",
 		acceptance: [
@@ -658,7 +658,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.budgets",
 		derived: ["greptime:metrics", "langfuse:swarm-run"],
 		idempotencyKey: "runId + task attempt",
-		events: ["fabric.swarm.budget.warning", "fabric.swarm.budget.exhausted"],
+		events: ["proposed:fabric.swarm.budget.warning", "proposed:fabric.swarm.budget.exhausted"],
 		authz: "Only a human raises a limit; agents can only release reservations.",
 		degradation: "If usage reports are missing the reservation is charged in full.",
 		acceptance: [
@@ -681,7 +681,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.graphs",
 		derived: ["timescale:actor_transitions"],
 		idempotencyKey: "amendmentId",
-		events: ["fabric.swarm.plan.amended", "fabric.swarm.plan.amend_rejected"],
+		events: ["proposed:fabric.swarm.plan.amended", "proposed:fabric.swarm.plan.amend_rejected"],
 		authz: "Proposal needs the planner role; removing gated work needs a human.",
 		degradation: "If validation cannot complete the graph is left unchanged.",
 		acceptance: [
@@ -704,7 +704,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.hedges",
 		derived: ["timescale:actor_transitions"],
 		idempotencyKey: "taskId + hedge ordinal",
-		events: ["fabric.swarm.hedge.started", "fabric.swarm.hedge.settled"],
+		events: ["proposed:fabric.swarm.hedge.started", "proposed:fabric.swarm.hedge.settled"],
 		authz: "Each attempt runs in its own worktree and only the winner may request a merge.",
 		degradation: "If budget or isolation is unavailable no hedge starts.",
 		acceptance: [
@@ -727,7 +727,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.quarantine",
 		derived: ["databend:swarm_failure_signatures"],
 		idempotencyKey: "taskId + signature digest",
-		events: ["fabric.swarm.task.quarantined", "fabric.swarm.task.released"],
+		events: ["proposed:fabric.swarm.task.quarantined", "proposed:fabric.swarm.task.released"],
 		authz: "Release needs a human or a changed input digest.",
 		degradation: "If signature grouping fails the existing retry ceiling still applies.",
 		acceptance: [
@@ -750,7 +750,7 @@ export const SWARM_FEATURES = [
 		store: "postgres:handoffs",
 		derived: ["dragonfly:ctx:{surface}:{session}", "greptime:agent_events"],
 		idempotencyKey: "taskId + lease epoch",
-		events: ["fabric.swarm.handover.offered", "fabric.swarm.handover.accepted"],
+		events: ["proposed:fabric.swarm.handover.offered", "proposed:fabric.swarm.handover.accepted"],
 		authz: "Only the successor named by the lease may read the window.",
 		degradation: "If the stream is gone the successor receives the note alone and is told so.",
 		acceptance: [
@@ -773,7 +773,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.merge_queue",
 		derived: ["timescale:actor_transitions"],
 		idempotencyKey: "batchId + head sha",
-		events: ["fabric.swarm.merge.batched", "fabric.swarm.merge.ejected"],
+		events: ["proposed:fabric.swarm.merge.batched", "proposed:fabric.swarm.merge.ejected"],
 		authz: "Only the merge lease holder updates the base, with an expected old sha.",
 		degradation: "If speculation fails the queue falls back to one candidate at a time.",
 		acceptance: [
@@ -797,7 +797,7 @@ export const SWARM_FEATURES = [
 		store: "postgres:swarm_region_leases",
 		derived: ["dragonfly:swarm:regions:{repo}"],
 		idempotencyKey: "holder task + region set digest",
-		events: ["fabric.swarm.region.granted", "fabric.swarm.region.contended"],
+		events: ["proposed:fabric.swarm.region.granted", "proposed:fabric.swarm.region.contended"],
 		authz: "Holders release only their own leases; forced release needs a human.",
 		degradation: "If the store is unreachable remote admission is refused and single-host checks continue.",
 		acceptance: [
@@ -820,7 +820,7 @@ export const SWARM_FEATURES = [
 		store: "sqlite:swarm.replays",
 		derived: ["timescale:swarm_task_transitions", "greptime:agent_events"],
 		idempotencyKey: "runId + source watermark",
-		events: ["fabric.swarm.run.replayed", "fabric.swarm.run.forked"],
+		events: ["proposed:fabric.swarm.run.replayed", "proposed:fabric.swarm.run.forked"],
 		authz: "Replay is read-only and redacted; forking needs the permission to start a run.",
 		degradation: "Missing sources appear as explicit gaps and a run cannot be forked from a frame after a gap.",
 		acceptance: [
@@ -843,7 +843,7 @@ export const SWARM_FEATURES = [
 		store: "postgres:swarm_admission_tickets",
 		derived: ["dragonfly:swarm:share:{provider}", "greptime:metrics"],
 		idempotencyKey: "ticketId",
-		events: ["fabric.swarm.admission.granted", "fabric.swarm.admission.refused"],
+		events: ["proposed:fabric.swarm.admission.granted", "proposed:fabric.swarm.admission.refused"],
 		authz: "Weights are operator configuration; hosts request only for their own tasks.",
 		degradation: "Without the shared store each host applies its local limiter at a reduced ceiling.",
 		acceptance: [

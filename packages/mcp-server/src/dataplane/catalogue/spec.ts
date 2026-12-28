@@ -56,7 +56,7 @@ export interface FeatureSpec<Types> {
 	readonly derived: readonly string[];
 	/** What makes a retried write one write. */
 	readonly idempotencyKey: string;
-	/** Event actions or JetStream subjects emitted. */
+	/** Event actions or JetStream subjects emitted. A subject the fabric registry does not hold yet is `proposed:<subject>`. */
 	readonly events: readonly [string, ...string[]];
 	readonly authz: string;
 	/** Behaviour when a dependency is down. */
