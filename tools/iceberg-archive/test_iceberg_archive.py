@@ -311,3 +311,62 @@ def test_main_scrub_keeps_json_and_nats_address_intact(monkeypatch, capsys):
     assert ia.main(["verify"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out == {"ok": True, "detail": "server nats://archiver:[REDACTED]@127.0.0.1:4222 said [REDACTED] to book"}
+
+
+# ---------------- retention catalog auth (FR-08 parity, audit F-10) ----------------
+
+RET_ENV = {"S3_ACCESS_KEY_ID": "ak", "S3_SECRET_ACCESS_KEY": "sk"}
+
+
+def test_retention_catalog_props_unauthenticated_by_default():
+    settings, error = ir.parse_settings(dict(RET_ENV))
+    assert error is None
+    props = ir.catalog_props(settings)
+    assert "credential" not in props
+    assert props["uri"] == "http://127.0.0.1:18184"
+
+
+def test_retention_catalog_props_oauth_when_credential_set():
+    env = dict(
+        RET_ENV,
+        ICEBERG_REST_URI="http://127.0.0.1:18181/api/catalog",
+        ICEBERG_WAREHOUSE="substrate-archive",
+        ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret",
+        ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive-operator",
+    )
+    settings, error = ir.parse_settings(env)
+    assert error is None
+    props = ir.catalog_props(settings)
+    assert props["credential"] == "client-id:client-secret"
+    assert props["scope"] == "PRINCIPAL_ROLE:archive-operator"
+    assert props["header.X-Iceberg-Access-Delegation"] == "none"
+    assert props["warehouse"] == "substrate-archive"
+
+
+def test_retention_parse_settings_requires_narrow_oauth_scope():
+    base = dict(RET_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret")
+    for scope in ("", "PRINCIPAL_ROLE:ALL", "PRINCIPAL_ROLE:", "archive-operator", "PRINCIPAL_ROLE:archive operator"):
+        settings, error = ir.parse_settings(dict(base, ICEBERG_OAUTH_SCOPE=scope))
+        assert settings is None
+        assert "ICEBERG_OAUTH_SCOPE" in error
+        assert "client-secret" not in error
+
+
+def test_retention_parse_settings_rejects_malformed_credential_without_echoing_it():
+    for bad in ("bare-secret-value", ":bare-secret-value", "client-id:"):
+        settings, error = ir.parse_settings(dict(RET_ENV, ICEBERG_OAUTH_CREDENTIAL=bad))
+        assert settings is None
+        assert "ICEBERG_OAUTH_CREDENTIAL" in error
+        assert "bare-secret-value" not in error
+
+
+def test_retention_parse_settings_rejects_credential_over_remote_plain_http():
+    env = dict(
+        RET_ENV,
+        ICEBERG_REST_URI="http://example.com:8181/api/catalog",
+        ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret",
+        ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive-operator",
+    )
+    settings, error = ir.parse_settings(env)
+    assert settings is None
+    assert "ICEBERG_REST_URI" in error
