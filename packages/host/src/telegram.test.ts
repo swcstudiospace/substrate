@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,6 +109,18 @@ describe("telegram approvals", () => {
 		expect(isAuthorised(update({ from: null }), cfg)).toBe(false);
 	});
 
+	test("a truncated approval keeps the tail and states the omitted count and the full input's SHA-256", () => {
+		const input = { cmd: `echo ${"x".repeat(20_000)}; rm -rf /srv/data` };
+		const rendered = renderApprovalMessage({ graphId: "g-1", nodeId: "n-1", tool: "Bash", input, options: OPTIONS });
+		const full = `Approval g-1/n-1\nBash\n${JSON.stringify(input)}`;
+		expect(rendered.text.length).toBeLessThanOrEqual(3500);
+		expect(rendered.text.startsWith("Approval g-1/n-1\nBash\n")).toBe(true);
+		expect(rendered.text.endsWith(`; rm -rf /srv/data"}`)).toBe(true);
+		const marker = /\n…\[truncated: (\d+) characters omitted; sha256 of full input ([0-9a-f]{64})\]…\n/.exec(rendered.text);
+		expect(Number(marker?.[1])).toBe(full.length - (rendered.text.length - (marker?.[0].length ?? 0)));
+		expect(marker?.[2]).toBe(createHash("sha256").update(JSON.stringify(input)).digest("hex"));
+	});
+
 	test("renderApprovalMessage redacts secrets, names the graph and node, stays under 4000 characters, and offers only Approve and Deny", () => {
 		const lin = `lin_api_${"a".repeat(24)}`;
 		const ghp = `ghp_${"b".repeat(24)}`;
@@ -125,7 +138,7 @@ describe("telegram approvals", () => {
 		expect(rendered.text).toContain("[REDACTED]");
 		expect(rendered.text.length).toBeLessThan(4000);
 		expect(rendered.text.length).toBeLessThanOrEqual(3500);
-		expect(rendered.text).toContain("…[truncated]");
+		expect(rendered.text).toContain("…[truncated:");
 		expect(rendered.buttons).toEqual([
 			{ text: "Approve", index: 0 },
 			{ text: "Deny", index: 2 },

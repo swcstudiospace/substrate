@@ -967,7 +967,7 @@ describe("docs ingest: POST /docs/ingest and MCP docs_ingest", () => {
 
 	for (const [label, body] of invalid) {
 		test(`MCP docs_ingest refuses ${label}, uploads nothing, leaves the state file unchanged, and is audited before dispatch`, async () => {
-			const { fake, http, file, before } = await seeded(NON_OPERATOR);
+			const { fake, http, file, before } = await seeded();
 			const client = await http.mcp();
 			const mark = http.audit.seq;
 

@@ -163,6 +163,7 @@ function chainVm(actor: ChainActor): VmHandle {
 			readHistory: async () => ({ events: [1] }),
 			cancelPrompt: async () => ({ status: "cancelled" }),
 			unload: async () => undefined,
+			delete: async () => undefined,
 		},
 		respondPermission: async () => {
 			actor.permissionCalls += 1;

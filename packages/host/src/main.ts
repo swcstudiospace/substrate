@@ -22,7 +22,7 @@ import type { SandboxNetwork } from "./sandbox-options.ts";
 import type { Skill, TrackerLocators } from "./seed.ts";
 import { LeaseStore, SubstrateClient } from "./substrate.ts";
 import { HostSync, LinearLink, NotionSync } from "./sync.ts";
-import { TaskService, TaskStore, parseApprovalTimeoutMs, reconcileSandboxes, SandboxStateStore } from "./tasks.ts";
+import { TaskService, TaskStore, loadProxySecret, parseApprovalTimeoutMs, reconcileSandboxes, SandboxStateStore } from "./tasks.ts";
 import { createEnsureModelRoute, createHostVm } from "./vm.ts";
 import { createApprovals, TelegramError } from "./telegram.ts";
 
@@ -141,6 +141,9 @@ log(`[substrate-host] sync: notion ${notionSync ? "on" : "off"}, linear ${linear
 let client: Client<typeof registry> | null = null;
 let engineReady = false;
 
+// The loopback MCP proxies require it; kept across boots because stored sessions replay it.
+const proxySecret = loadProxySecret(join(storageDir, "proxy-secret"));
+
 const service = new TaskService({
 	substrate,
 	vmFor: (graphId) => {
@@ -155,6 +158,7 @@ const service = new TaskService({
 	model,
 	skills,
 	trackers,
+	proxySecret,
 	sync: sync ?? undefined,
 	log,
 	approvalTimeoutMs,
@@ -248,11 +252,11 @@ log(`[substrate-host] interrupted turns resumed: ${resumed}`);
 
 // D-10: the tracker MCP proxy exists only on the evidence-selected vm_mcp route; elsewhere the seeded
 // notion/linear entries are inert (port neither exempted nor served) and the host does those writes.
-const trackerProxy: Server | null = trackerRoute(route) === "vm_mcp" ? startTrackerProxy({ log }) : null;
+const trackerProxy: Server | null = trackerRoute(route) === "vm_mcp" ? startTrackerProxy({ secret: proxySecret, log }) : null;
 // Phase 32: the VM's substrate entry points at this loopback proxy, which attaches the host's job
 // bearer (SUBSTRATE_TOKEN_SUBSTRATE, else the SubstrateClient order). The VM never holds the bearer.
 const substrateProxy: Server | null = substrate.bearer
-	? startSubstrateProxy({ upstream: `${mcpBase}/mcp`, bearer: substrate.bearer, log })
+	? startSubstrateProxy({ upstream: `${mcpBase}/mcp`, bearer: substrate.bearer, secret: proxySecret, log })
 	: null;
 if (!substrateProxy) log("[substrate-host] substrate mcp proxy off (no host bearer; substrate calls refused)");
 
