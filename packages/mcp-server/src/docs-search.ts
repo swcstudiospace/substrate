@@ -214,7 +214,7 @@ export interface SearchReply {
  */
 export function withInferredDegraded<
 	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined },
->(reply: T): T & { degraded: boolean } {
+>(reply: T): Omit<T, "degraded"> & { degraded: boolean } {
 	// Invariants win over a present boolean: a `fallback` marker, a `none`/`hindsight` backend or any
 	// `degraded_datasets` means the configured backend did not serve the whole answer, so a contradictory
 	// `degraded: false` (e.g. a replayed failed reply) is corrected, never trusted. A tandem reply carries
@@ -222,7 +222,7 @@ export function withInferredDegraded<
 	const implied =
 		reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
-	if (reply.degraded === degraded) return reply as T & { degraded: boolean };
+	if (reply.degraded === degraded) return reply as Omit<T, "degraded"> & { degraded: boolean };
 	return { ...reply, degraded };
 }
 
