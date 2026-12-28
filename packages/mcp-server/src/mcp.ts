@@ -470,7 +470,10 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		ragResultCache.delete(key);
 		return undefined;
 	}
-	return entry.result;
+	// A reply cached before `degraded` became required has no flag: only healthy LightRAG answers were
+	// stored, so its absence means `false` (a fallback answer, never stored, would mean `true`).
+	if (typeof entry.result.degraded === "boolean") return entry.result;
+	return { ...entry.result, degraded: entry.result.fallback !== undefined || entry.result.backend === "none" || entry.result.backend === "hindsight" };
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
