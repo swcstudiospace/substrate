@@ -98,6 +98,8 @@ export class HuddleRunner {
 		// The note names the count `noticed`: on a huddle, `woken` is a turn taken, and a receipt can only prove a notice was queued.
 		// A guest surface has no line in a receipt: never store or return one, whatever the port handed back.
 		const surfaces = receipt.surfaces.filter((line) => !isGuestSurface(line.surface));
+		// Addressed to nobody (a sole guest's turn, or only guest surfaces): no receipt to store or answer, so `wakes` stays clean.
+		if (surfaces.length === 0) return {};
 		await this.ports.note(graphId, `huddle ${huddleId}: wake at turn ${turn}`, { action: HUDDLE_WAKE_ACTION, huddle_id: huddleId, turn, at: new Date(this.now()).toISOString(), ...(receipt.woken === undefined ? {} : { noticed: receipt.woken }), surfaces }).catch(() => null);
 		return isGuestSurface(surface) ? {} : { ...(receipt.woken === undefined ? {} : { noticed: receipt.woken }), surfaces };
 	}

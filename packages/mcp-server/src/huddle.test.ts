@@ -86,6 +86,10 @@ describe("a huddle's states", () => {
 		// A guest participant's turn uses a turn but is never counted or named: non-guest replies must not leak it.
 		const guestTurned = foldHuddle([opening({ participants: ["omp", "muse", "guest-01"] }), move(HUDDLE_TURN_ACTION, { turn: 1, by: "guest-01" }, "e-g1"), move(HUDDLE_TURN_ACTION, { turn: 2, by: "muse" }, "e-m2")]);
 		expect(guestTurned).toMatchObject({ woken: 1, turned_by: ["muse"], turns: 2 });
+		// A legacy receipt naming a guest surface is filtered on read, as receipt() now filters on write.
+		const legacy = foldHuddle([opening({ participants: ["omp", "muse", "guest-01"] }), move(HUDDLE_WAKE_ACTION, { turn: 0, at: new Date(AT).toISOString(), woken: 2, surfaces: [{ surface: "guest-01", woken: 0 }, { surface: "muse", woken: 2 }] })]);
+		expect(legacy?.wakes[0]?.surfaces).toEqual([{ surface: "muse", woken: 2 }]);
+		expect(JSON.stringify(legacy?.wakes)).not.toContain("guest-01");
 	});
 
 	test("a count is a whole number within its bounds", () => {
@@ -175,6 +179,16 @@ describe("running a huddle", () => {
 		expect(huddle).toMatchObject({ woken: 0, turned_by: [], turns: 2 });
 		expect(JSON.stringify(huddle.wakes)).not.toContain("guest-01");
 		expect(await h.say("grok-bot", "stranger")).toMatchObject({ status: 403, body: { error: "huddle-not-participant" } });
+	});
+
+	test("a turn addressed to nobody leaves no wake receipt", async () => {
+		const h = harness();
+		const opened = await h.open({ participants: ["guest-01"] });
+		expect(opened.body).not.toHaveProperty("noticed");
+		expect(opened.body).not.toHaveProperty("surfaces");
+		expect(h.notes.map((note) => note.payload?.["action"])).toEqual([HUDDLE_OPENED_ACTION]);
+		await h.say("guest-01", "hello?");
+		expect(h.notes.map((note) => note.payload?.["action"])).toEqual([HUDDLE_OPENED_ACTION, HUDDLE_TURN_ACTION, HUDDLE_WAKE_ACTION]);
 	});
 
 	test("turns are taken one at a time, numbered in order, and stop at the limit", async () => {

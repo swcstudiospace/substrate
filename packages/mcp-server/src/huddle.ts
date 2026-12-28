@@ -105,7 +105,9 @@ function wake(payload: Record<string, unknown>): HuddleWake | null {
 	if (typeof turn !== "number" || typeof at !== "string" || !Array.isArray(surfaces)) return null;
 	// New receipts name the count `noticed`; the notes phase 141 wrote name it `woken`. Both are sessions noticed, never a turn taken.
 	const noticed = typeof payload["noticed"] === "number" ? payload["noticed"] : payload["woken"];
-	return { turn, at, ...(typeof noticed === "number" ? { noticed } : {}), surfaces: surfaces as SurfaceWake[] };
+	// A guest surface has no line in a receipt: drop one a note written before that filtering carries, as receipt() now does on write.
+	const lines = (surfaces as SurfaceWake[]).filter((line) => line !== null && typeof line === "object" && !isGuestSurface(line.surface));
+	return { turn, at, ...(typeof noticed === "number" ? { noticed } : {}), surfaces: lines };
 }
 
 /**

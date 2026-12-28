@@ -12121,7 +12121,9 @@ export class Substrate {
 		const guest = isGuestSurface(gate.surface);
 		if (guest && wake === undefined) return reply;
 		const receipt = await this.wakeRoom(gate.graphId, gate.surface, to, wake, notice);
-		return { status: 200, body: guest || receipt.woken === undefined ? reply.body : { ...reply.body, woken: receipt.woken }, receipt };
+		if (guest || receipt.woken === undefined) return { status: 200, body: reply.body, receipt };
+		// A huddle notice's count is sessions noticed, named `noticed`: on a huddle `woken` means a turn taken, so it must never ride this body.
+		return { status: 200, body: notice === undefined ? { ...reply.body, woken: receipt.woken } : { ...reply.body, noticed: receipt.woken }, receipt };
 	}
 
 	/** The repository field of a record made for a guest's message: its tenant's own. Empty for any other sender. */
