@@ -1,37 +1,31 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (44/50)","sourcesHash":"aa6f9128c68c8ab5d8940e1a989e1a0f6055ff4680449beeb206a8123eca22fb","sourceSha":"1b1d2c0bb0e3dc693f9c562c156ec797bc651497","sources":["packages/mcp-server/src/repo-scope.ts","packages/mcp-server/src/reserved-actions.ts","packages/mcp-server/src/retain-outbox.ts","packages/mcp-server/src/retention-plan.ts","packages/mcp-server/src/room-record.ts","packages/mcp-server/src/room-wake.ts","packages/mcp-server/src/room-watch.ts","packages/mcp-server/src/route-policy.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (44/50)","sourcesHash":"d5bcb19d207af5bbeb6e683113e2ce88bc1d63accc3c1b0d45b302b15125c276","sourceSha":"ae5e445b4e644224bfea93a486b3ed0bfbbc67e3","sources":["packages/mcp-server/src/room-watch.ts","packages/mcp-server/src/route-policy.ts"]} -->
 # packages/mcp-server/src (44/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` enforces repository scoping and route/tool declarations, guards reserved ledger actions, retries memory retains, plans retention, and records, wakes, and watches room deliveries.
+This part of `packages/mcp-server/src` declares repo-scope policy for REST routes and MCP tools, and watches already-used room threads for messages arriving outside `room_post`.
 
 ## Interface
 
-- `packages/mcp-server/src/repo-scope.ts` exports `parseRepoRegistry`, `parseRepoScopes`, `repoScopeFromEnv`, `resolveContained`, `realDirectoryOrNull`, `locateRepoPath`, `isGranted`, `isGrantedAllRepos`, `grantedRepos`, `authorizeRepo`, `authorizeRepoPath`, `refusalDigest`, `repoRefusalPayload`, `rowsInGrant`, `isSurfaceName`, `describeRepoScope`, plus types, `REPO_SCOPE_OFF`, refusal reasons/messages, and env names. No external call site is shown in the supplied source.
-- `packages/mcp-server/src/reserved-actions.ts` exports `RESERVED_NOTE_ACTIONS`, `reservedActionOf`, and `reservedEmitRefusal` for callers writing through the emit door.
-- `packages/mcp-server/src/retain-outbox.ts` exports `RetainOutbox`, `TRANSIENT_RETAIN_REASONS`, `isTransientRetainReason`, `retainBackoffMs`, entry/candidate/options/stats types, and size/attempt/drain defaults.
-- `packages/mcp-server/src/retention-plan.ts` exports `retentionFromEnv`, `windowDaysFor`, `planRetention`, policy/census/plan types, day bounds, and `RETENTION_PLAN_NOTE`.
-- `packages/mcp-server/src/room-record.ts` exports action constants, `RoomDelivery`, `roomDelivery`, `roomRecordSession`, `RoomLedger`, and `RoomRecorder`.
-- `packages/mcp-server/src/room-wake.ts` exports wake limits, `WakeReason`, `SurfaceWake`, `WakeReceipt`, `unwoken`, `roomWakeFresh`, `roomNotice`, `huddleNotice`, `huddleClosedNotice`, and `roomWakeTargets`; it contains helpers only, no service.
-- `packages/mcp-server/src/room-watch.ts` exports watch limits, `WatchedThread`, `WatchedMessage`, `WatchSink`, `RoomWatchPorts`, and `RoomWatcher` with `follow`, `resume`, and `stop`.
-- `packages/mcp-server/src/route-policy.ts` exports `REST_ROUTE_POLICY`, `MCP_TOOL_POLICY`, `Declaration`, `restDeclaration`, and `toolDeclaration`.
+`packages/mcp-server/src/room-watch.ts` exports `ROOM_WATCH_THREADS_MAX` (`32`), `ROOM_WATCH_BACKOFF_MIN_MS` (`1_000`), `ROOM_WATCH_BACKOFF_MAX_MS` (`60_000`), interfaces `WatchedThread` (`graphId`, `threadId`, `to: string | null`), `WatchedMessage` (`id`, `from`), `WatchSink` (`message`, `live`), and `RoomWatchPorts`, plus class `RoomWatcher`. `RoomWatcher.follow(thread)` starts holding a thread without awaiting; `resume()` re-holds previously watched threads; `stop()` aborts all holds and awaits in-flight runs. No external caller is shown in the given source; internally `RoomWatcher` calls the injected `RoomWatchPorts`.
+
+`packages/mcp-server/src/route-policy.ts` exports type `Declaration` (`{kind:"repo-gated", by}` or `{kind:"global", reason}`), records `REST_ROUTE_POLICY` keyed by route path and `MCP_TOOL_POLICY` keyed by tool name, and lookup functions `restDeclaration(path)` and `toolDeclaration(tool)`, each returning `Declaration | undefined`. No caller is shown in the given source.
 
 ## Contracts
 
-- In `repo-scope.ts`, registry keys and scope repos must already be canonical lowercase `owner/name`; directories must be absolute, NUL-free strings; extra registry fields and cross-repo shared/nested canonical directories fail the whole parse. Unset scopes produce `enforced: false`; set scopes give missing surfaces and `null` surfaces no grants. Path authorization resolves via `resolveContained`, picks the longest containing registered root, then checks grant and named-repo match. Refusals return only a reason code; `repoRefusalPayload` stores a 16-hex-character HMAC digest of the requested value. `describeRepoScope` emits repo names, root counts/existence, grants over all `SURFACES`, and sorted refusal counts, not directory paths.
-- In `reserved-actions.ts`, `reservedActionOf` returns null for non-object/array payloads or non-reserved `action`. `reservedEmitRefusal` always refuses reconcile actions through this door, allows the docs-canary action only for its host-job surface acting as itself (or a null caller surface with `isOperator`), otherwise requires an operator whose attributed surface equals its caller surface.
-- In `retain-outbox.ts`, entries are keyed by `bank` plus `document_id`; re-enqueue replaces and resets attempts. `enqueue` drops immediately at the attempt ceiling, drops oldest beyond `max`, and appends or compacts through `OutboxFile` when file-backed. `drain` coalesces overlapping calls, consumes no attempt when `allow()` is false, stops mid-pass if it becomes false, deletes on `delivered`/`gone`/`permanent`, otherwise increments attempts, reschedules with capped jittered backoff, and drops at the ceiling. Hydration keeps the last line per key and compacts once.
-- In `retention-plan.ts`, invalid env values are collected in `problems` and ignored; valid days are floored and clamped to 1–3650. `planRetention` omits empty kinds, sorts by `beyond_window` descending then kind, and always returns `destructive: false`.
-- In `room-record.ts`, `RoomRecorder.record` serializes per thread, writes nothing when `ledger.recorded` returns null, stops appending after abort, and caps remembered threads at 500 by evicting the least recently used.
-- In `room-watch.ts`, at most 32 threads are held, evicting oldest; first sight baselines without notices, later replay delivers only messages after the last known id, notices precede marking, and failures reconnect with 1s-doubling backoff capped at 60s.
+In `room-watch.ts`, `hold` is a no-op once `stop` has aborted, re-`follow`ing a held `threadId` only moves its existing controller to most-recent, and inserting beyond 32 entries aborts and deletes oldest entries, logging each eviction. `resume` retries `ports.threads()` until it returns non-null or stop aborts, slicing to 32, reversing so newest are held last, skipping already-held ids, delaying with `backoff(attempt)` between tries. `keep` loops until its signal aborts: it calls `ports.remember` until that returns true, runs `connect`, logs non-abort failures, then delays by `backoff(attempt)` and increments `attempt`; a successful delivery step resets `attempt` to `0` via the `healthy` callback. `backoff` is `min(60_000, 1_000 * 2 ** attempt)`.
+
+`connect` throws if `ports.seen(threadId)` returns null. Messages arriving before `live()` are buffered; on `live()`, a baselined thread delivers only `unseen(backlog, known)` — items after the last backlog index whose `id` is in `seen.ids` (all items if none matches) — while a non-baselined thread instead `baseline`s: `mark(thread, id)` for each buffered message, then `mark(thread, null)`. Steps are chained sequentially on one promise; a step returning false sets `failed`, logs, and aborts the `cut` controller whose signal is combined with the hold signal via `AbortSignal.any`, and later steps then do nothing. `deliver` calls `notice(thread, from)` at most once per distinct `from` per batch, before `mark(thread, message.id)` for that message, and returns false on the first false `notice` or `mark`. `watch` is awaited inside `try/finally` that also awaits the chained work.
+
+In `route-policy.ts`, both lookups use `Object.hasOwn` and return `undefined` for undeclared names; the given source contains no enforcement code beyond these lookups and stored `by`/`reason` strings. `REST_ROUTE_POLICY` contains a literal `/insights/:id` entry alongside `/insights`; the key derivation inside `restDeclaration` is redacted in the given source, so its mapping behaviour is not described here.
 
 ## Connections
 
-`repo-scope.ts` depends on `node:crypto`, `node:fs`, `node:path`, `scopeRepoId` from `packages/mcp-server/src/event.ts`, and `SURFACES`/`Surface` from `packages/mcp-server/src/types.ts`. `reserved-actions.ts` imports action constants from `@​substrate/ledger` and many sibling modules. `retain-outbox.ts` depends on `OutboxFile`/`outboxBackoffMs` from `packages/mcp-server/src/outbox-file.ts`. `retention-plan.ts` uses `envFlag` and `EVENT_KINDS`. `room-record.ts` takes a `RoomLedger` port; `room-wake.ts` only types `LiveSessionMetadata`; `room-watch.ts` is driven entirely through `RoomWatchPorts`. `route-policy.ts` imports `routeKey` from `packages/mcp-server/src/insights/route.ts`.
+`room-watch.ts` depends only on its injected `RoomWatchPorts`: `watch`, `threads`, `remember`, `seen`, `mark`, `notice`, `delay`, `log`, plus `AbortController`/`AbortSignal`. Implementations of those ports are not in the given source. `route-policy.ts` imports `routeKey` from `./insights/route.ts`; its use falls in the redacted portion of `restDeclaration`.
 
 ## Review notes
 
-Check any new route or tool against `route-policy.ts`: undeclared names return `undefined` from the lookup functions. Check new authoritative ledger actions against all three sets in `reserved-actions.ts`, including host-job and reconcile exceptions. For `repo-scope.ts`, test symlink/`..`/new-path resolution, overlap canonicalization, empty-registry grants, and that no new output field leaks paths. For `retain-outbox.ts`, test attempt counting, replacement, gate-held drains, and compaction after drops. For room code, test abort, null-ledger, replay-boundary, and eviction behaviour.
+When changing `room-watch.ts`, check the notice-before-mark ordering and per-batch-only sender dedup in `deliver`, sequential chaining and `cut` abort in `connect`, baseline versus `unseen` branching, LRU eviction order in `hold`/`resume`, and that `stop` still awaits every promise in `running`. When changing `route-policy.ts`, check that new route paths and tool names get entries (undeclared names look up as `undefined`), that `/insights/:id` handling stays consistent with the redacted key derivation, and that `by`/`reason` strings are only declarations in this file — any actual gating lives in handlers not shown here.
 
 <!-- openwiki:generated -->
 
@@ -60,11 +54,5 @@ Check any new route or tool against `route-policy.ts`: undeclared names return `
 
 ## Files
 
-- `packages/mcp-server/src/repo-scope.ts`
-- `packages/mcp-server/src/reserved-actions.ts`
-- `packages/mcp-server/src/retain-outbox.ts`
-- `packages/mcp-server/src/retention-plan.ts`
-- `packages/mcp-server/src/room-record.ts`
-- `packages/mcp-server/src/room-wake.ts`
 - `packages/mcp-server/src/room-watch.ts`
 - `packages/mcp-server/src/route-policy.ts`

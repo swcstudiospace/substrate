@@ -1,47 +1,41 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (37/50)","sourcesHash":"820cc82811c97b75ac39739d2c6b16b84c38ba671099486db547fe5ac0d8dea3","sourceSha":"1b1d2c0bb0e3dc693f9c562c156ec797bc651497","sources":["packages/mcp-server/src/memory-receipt-verify.ts","packages/mcp-server/src/memory-receipts-store.ts","packages/mcp-server/src/memory-receipts.ts","packages/mcp-server/src/memory-record.ts","packages/mcp-server/src/memory-reflect.ts","packages/mcp-server/src/memory-retain.ts","packages/mcp-server/src/memory-scope.ts","packages/mcp-server/src/memory-search.ts","packages/mcp-server/src/memory-space-registry.ts","packages/mcp-server/src/memory-time-travel.ts","packages/mcp-server/src/memory-verify.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (37/50)","sourcesHash":"01a45f98540c951c27226388294aa0d0edd3a88208ec8a6c26f1b9c32cc51f77","sourceSha":"ae5e445b4e644224bfea93a486b3ed0bfbbc67e3","sources":["packages/mcp-server/src/memory-time-travel.ts","packages/mcp-server/src/memory-verify.ts","packages/mcp-server/src/memory-write.ts","packages/mcp-server/src/mental-model-refresh.ts","packages/mcp-server/src/metrics-history.ts"]} -->
 # packages/mcp-server/src (37/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` implements governed memory receipts, verification, consolidation, forwarding, scope gating, and recall views over the memory index, ledger, and Hindsight/Anda planes.
+This part of `packages/mcp-server/src` implements governed memory writes, single-record verification, historical recall, a weekly mental-model refresh job, and durable metrics-history sampling and serving.
 
-## Interface (exported names and what calls them)
+## Interface
 
-- `packages/mcp-server/src/memory-receipts.ts`: `MemoryReceipt`, `MemoryReceiptStore`, `MemoryReceiptWiring`, `receiptBankFor`, `recordAcceptedReceipt`, `verifyReceipt`, `RECEIPT_FAILURES`, `DEFAULT_RECEIPT_DEADLINE_MS`. `recordAcceptedReceipt` is the write-side recorder; `verifyReceipt` checks a receipt against injected `ReceiptChain`/`ReceiptAnchors` ports.
-- `packages/mcp-server/src/memory-receipts-store.ts`: `PostgresMemoryReceiptStore` and `InMemoryMemoryReceiptStore` implementing `MemoryReceiptStore`/`MemoryReceiptLog`, `LoggedReceipt`, SQL constants `RECEIPT_FIND_SQL`, `RECEIPT_INSERT_SQL`, `RECEIPT_DELETE_SQL`, `RECEIPT_LOG_SQL`, `RECEIPT_BY_EVENT_SQL`, and `MemoryReceiptStoreError`.
-- `packages/mcp-server/src/memory-receipt-verify.ts`: `verifyMemoryReceipt`, `entryDigestMatches`, `ReceiptVerifyPorts`, `LedgerWrite`, `ReceiptVerifyInput`, `MemoryReceiptVerifyResult`, `RECEIPT_VERIFY_FAILURES`, `RECEIPT_STORE_NOT_WIRED`. Split into `verifyByMemory` and `verifyByReceipt`, both ending in internal `judge`.
-- `packages/mcp-server/src/memory-record.ts`: `toNexusRecord`, `toCapsuleRecord`, `supersessionChain`, `entryHashFor`, `matchEntryHash`, `contentOf`, `isForgottenMarker`, `FORGOTTEN_PREFIX`, `MAX_CHAIN_HOPS`. Used by `memory-receipt-verify.ts` and `packages/mcp-server/src/memory-verify.ts` for hashing and provenance views.
-- `packages/mcp-server/src/memory-verify.ts`: `verifyMemoryRecord`, `MemoryVerifyDeps`, `AnchorEvidence`, `MemoryVerifyResult`, `MemoryVerifyError`, `ANCHOR_STATUSES`, `VERIFY_STATUSES`, `DEFAULT_ANCHOR_TIMEOUT_MS`.
-- `packages/mcp-server/src/memory-reflect.ts`: `consolidate`, `reflectWindow`, `readStandingEntries`, `runReflectPass`, `MemoryReflectJob`, `createMemoryReflectJob`, `REFLECT_WRITER`, `REFLECT_ACTION`, `REFLECT_INTERVAL_MS`, `REFLECT_SOURCE_KINDS`, `MAINTENANCE_MAX_ROWS`.
-- `packages/mcp-server/src/memory-retain.ts`: `forwardRetain`, `replayRetain`, `retainDocumentId`, `retainJoinKeys`, `emitRetainWarning`, `RETAIN_JOIN_KEYS`, `HINDSIGHT_NOT_CONFIGURED`, `RetainDeps`, `ForwardOutcome`.
-- `packages/mcp-server/src/memory-scope.ts`: `parseMemoryScopeRegistry`, `parseMemoryScopeGrants`, `memoryScopeFromEnv`, `canonicalMemoryScope`, `authorizeMemoryScope`, `accessCovers`, `isGovernedScope`, `describeMemoryScope`, `memoryScopeRefusalPayload`, env-name and refusal constants.
-- `packages/mcp-server/src/memory-search.ts`: `mergeDerivedHits`, `MergedMemoryResults`.
-- `packages/mcp-server/src/memory-space-registry.ts`: `parseSpaceRegistry`, `derivedRegistry`, `driftReport`, `driftReportFromEnv`, `spaceForBank`, `bankForMappedSurface`, `canAccessSpace`, `SpaceRegistry`, `SpaceDrift`.
-- `packages/mcp-server/src/memory-time-travel.ts`: `answerMemoryRecall`, `recallAsOf`, `AsOfDeps`, `AsOfCandidate`, `AsOfResult`, `ASOF_CANDIDATE_LIMIT`, `ISO_INSTANT`.
+- `packages/mcp-server/src/memory-write.ts` exports `governMemoryWrite`, `contentHash`, `MemoryStore`, `GovernanceDeps`, `NewMemoryEntry`, `WriteRecord`, `ClaimResult`, `HASH_TENANT`, `HASH_VERSION_MARKER`, `DERIVED_KEY_WINDOW_MS`, and `IN_FLIGHT_TIMEOUT_MS`.
+- `packages/mcp-server/src/memory-verify.ts` exports `verifyMemoryRecord`, `MemoryVerifyError`, `MemoryVerifyDeps`, `MemoryVerifyResult`, `AnchorEvidence`, `ANCHOR_STATUSES`, `VERIFY_STATUSES`, and `DEFAULT_ANCHOR_TIMEOUT_MS`.
+- `packages/mcp-server/src/memory-time-travel.ts` exports `answerMemoryRecall`, `recallAsOf`, `AsOfDeps`, `AsOfCandidate`, `AsOfItem`, `AsOfResult`, `AsOfAnswer`, `ASOF_CANDIDATE_LIMIT`, and `ISO_INSTANT`.
+- `packages/mcp-server/src/mental-model-refresh.ts` exports `MentalModelRefresh` with `start`, `stop`, and `flush`, plus `isoWeek`, `REFRESH_INTERVAL_MS`, `REFRESH_TIMEOUT_MS`, and `REFRESH_ACTION`.
+- `packages/mcp-server/src/metrics-history.ts` exports `METRIC_SERIES`, `EXTENDED_METRIC_SERIES`, `ALL_METRIC_SERIES`, `metricSeriesFor`, `canonicalLabels`, `readLabels`, `counterDelta`, `bucketDeltas`, `SampleCollector`, `MetricsHistorySampler`, `MetricHistoryMemo`, `metricHistoryAnswer`, `bucketedValues`, `parseHistoryWindow`, `parseHistoryStep`, `effectiveHistoryStep`, and `registerMetricsHistoryMetrics`.
 
-## Contracts (invariants and failure behaviour the code enforces)
+## Contracts
 
-- `verifyMemoryReceipt` returns `unavailable` when ports are undefined or a port throws, truncating the error text to 200 characters; unreadable or missing entries answer `not_found`. `judge` checks in fixed order: ledger `entry_id` match (`chain-broken`), `receiptBankFor` equality (`bank-mismatch`), stored hashes (`hash-mismatch`), then content recomputation via `matchEntryHash` (`digest-mismatch`). Multiple readable matches for one event hash answer `failed: ambiguous-receipt`; the `memory_id` path with a ledger write but no receipt answers `chain-broken`.
-- `verifyReceipt` checks chain presence, hash, anchor-period equality, then Merkle proof; unanchored receipts pass after the period check, and malformed commitments map to `proof-invalid`.
-- `recordAcceptedReceipt` returns `off`, `skipped`, `recorded`, `already-recorded`, or `failed` without throwing; each store call is wrapped in `within` with `deadlineMs ?? DEFAULT_RECEIPT_DEADLINE_MS`. Compensation deletes only a settled, successful insert whose stored hash still matches.
-- Both receipt stores reject non-`^[0-9a-f]{64}$` event hashes before insert, keep the first row per `(bank, dedupe_key)`, and map driver errors to `MemoryReceiptStoreError` keeping only SQLSTATE, classifying classes 22/23 as `invalid`, otherwise `unavailable`. The in-memory store copies values in and out and reports null ledger fields in `list`.
-- `memory-record.ts` accepts either v1 or v2 hash preimages in `matchEntryHash`; `toCapsuleRecord` returns a tombstone without content for forgotten entries; `supersessionChain` visits each id once and stops at `MAX_CHAIN_HOPS`, cycles, missing links, or `forgotten:` markers.
-- `verifyMemoryRecord` throws `MemoryVerifyError` only for malformed or unknown ids; empty `entry_hash`, forgotten-with-empty-text, missing or `session:` `source_event`, timeout, reader throw, and malformed evidence all return verdicts (`unverified`, `unanchored`, `hash-mismatch`, `pending`, `anchor-mismatch`, `verified`). Evidence parsing rejects unknown statuses and empty or over-200-character `proof_ref` values.
-- `consolidate` includes only `decision`/`fact` entries not written by `REFLECT_WRITER`, not superseded, with non-empty text, in `global`/`repo:`/`graph:` scopes inside the window, capped per scope; `runReflectPass` counts `written`/`deduplicated`/`refused` and emits a ledger note only for newly written observations. `MemoryReflectJob` runs passes sequentially, logs failures redacted, and prevents overlapping runs.
-- `forwardRetain`/`replayRetain` forward only accepted, verified entries with config present; `forwardEntry` refuses guest, unsourced, expired, and redaction-finding cases via `emitRetainWarning`, parks transient failures in the optional outbox, retries `ensureBank` once after a retain `not-found`, and classifies entries only when `classMode` is not `off`.
-- Scope parsing returns failure outcomes rather than dropping malformed registry or grant entries; `authorizeMemoryScope` allows unregistered scopes as ungoverned, allows the owner, otherwise requires a covering grant. Space-registry parsing skips malformed rows individually, returns empty for unsupported versions, and its accessors require exactly one row matching derived bank and space, with shared access additionally requiring one validated shared row.
-- `mergeDerivedHits` leaves index entry order unchanged, appends plane hits filtered by `visibleToCaller` and optional scope, and always attaches the untrusted-memory notice. `recallAsOf` returns `absent` without `as_of`, rejects disabled/invalid/future/missing-query inputs, refuses on unverified links or unknown supersession, and returns `unavailable` above `ASOF_CANDIDATE_LIMIT` or on out-of-order logs; sequence numbers count only caller-visible receipts.
+- `governMemoryWrite` validates writer, scope, kind, and TTL, checks grants, classifies body and subject, claims an idempotency key before inserting, then handles conflict, insertion, and read-back; replies always include `writer`, and accepted writes whose receipt recording returns `failed` are answered `denied` with `receipt.failed`, with `deleteEntry` attempted when present.
+- `MemoryStore.claimWrite` results carry a `holder`; `finishWrite`, `releaseWrite`, `restoreWrite`, and `insertEntry` are called with that holder or key. Replay returns `accepted` only for the same request identity; divergent reuse returns `conflict` with `idempotency.reused`.
+- `verifyMemoryRecord` throws `MemoryVerifyError` only for an empty or over-200-character ID (`bad_id`) or missing entry (`not_found`). Missing `entry_hash`, hash mismatch, missing or `session:` `source_event`, anchor timeout, anchor-reader throw, and malformed anchor evidence return result statuses instead of throwing.
+- `recallAsOf` returns `absent` without `as_of`, `as-of-disabled` when disabled, `query-missing` for blank queries, `as-of-invalid` for non-strict-ISO or unparseable instants, and `as-of-future` after `deps.now()`. More than `ASOF_CANDIDATE_LIMIT` candidates, out-of-order receipts, timed-out or throwing ports, and invalid supersession times return `unavailable`; failed link checks return `chain-broken` or `receipt-unverified`; unknown supersession for a receipt at or before the instant returns `supersession-unknown`. Item text is passed through `redact`.
+- `MentalModelRefresh.start` schedules nothing when `models` is empty and is idempotent otherwise; `run` reuses an in-flight pass, and per-model failures produce a `failed` outcome without stopping later models.
+- Metrics series, label keys, and label values are checked against `METRIC_SERIES`, `EXTENDED_METRIC_SERIES`, and their closed value sets. `SampleCollector` emits no delta rows for its first snapshot; `counterDelta` and `bucketDeltas` treat decreases as resets. `metricHistoryAnswer` returns 404 when disabled or without a client, 400 for an unlisted series or unparseable window/step, and 503 when `readMetricHistory` throws.
 
-## Connections (what it depends on)
+## Connections
 
-Internal: `packages/mcp-server/src/types.ts`, `packages/mcp-server/src/memory-write.ts` (`contentHash`, hash markers), `packages/mcp-server/src/memory-policy.ts`, `packages/mcp-server/src/planes/hindsight.ts`, `packages/mcp-server/src/anda/port.ts`, `packages/mcp-server/src/memory-recall.ts`, `packages/mcp-server/src/memory-class.ts`, `packages/mcp-server/src/retain-outbox.ts`, `packages/mcp-server/src/repo-scope.ts`, `packages/mcp-server/src/event.ts`, `packages/mcp-server/src/redact.ts`, `packages/mcp-server/src/recall-snapshot.ts`, `packages/mcp-server/src/dataplane-router.ts`, `packages/mcp-server/src/anda/recall-compose.ts`. External shown: `@​substrate/ledger` (`verifyMerkleProofAgainstCommitment`) and Bun `SQL` in the Postgres store.
+- `packages/mcp-server/src/memory-write.ts` depends on admission, classification, policy, receipts, quota, write-guard, lesson-content, redaction, and event hashing modules.
+- `packages/mcp-server/src/memory-verify.ts` depends on `memory-record.ts` hashing helpers and `types.ts`.
+- `packages/mcp-server/src/memory-time-travel.ts` depends on `memory-policy.ts`, `memory-recall.ts`, `memory-receipts-store.ts`, `recall-snapshot.ts`, and `redact.ts`.
+- `packages/mcp-server/src/mental-model-refresh.ts` depends on `planes/hindsight.ts`, `config.ts`, `metrics-history.ts` for `TimerApi`, and `types.ts`.
+- `packages/mcp-server/src/metrics-history.ts` depends on `@​substrate/observability`, `greptime.ts`, `ledger-settings.ts`, `planning/telemetry.ts`, and `types.ts`.
 
-## Review notes (what to check when it changes)
+## Review notes
 
-- Preserve check ordering in `judge`, `verifyReceipt`, and `verifyLinks`; swapping steps changes named failure reasons.
-- Check grant timing: where `canRead` and `visibleToCaller` are applied relative to ledger, entry, and successor reads, and that skipped matches do not create or hide `ambiguous-receipt`.
-- Keep `receiptBankFor`, writer bank derivation, and registry-derived bank/space names in agreement; a change in one place affects receipt lookup, retain forwarding, and `canAccessSpace`.
-- Recheck hash preimages in `entryHashFor` against `memory-write.ts`, SQL join keys and ordering in `RECEIPT_LOG_SQL`/`RECEIPT_BY_EVENT_SQL`, deadline handling in `within`/`withDeadline`, and any new error path for leaked text, hashes beyond intended fields, or unredacted reasons.
+- Check any change to claim takeover, `holder` fencing, `requestHash`/`contentHash` inputs, or hash-version handling against replay, orphan recovery, and cross-writer key cases.
+- Check `as_of` changes for verification over all receipts at or before the instant, caller-visibility filtering before sequence assignment, and no partial answer on refusal.
+- Check anchor-evidence parsing for new statuses, proof-reference bounds, and timeout handling.
+- Check metrics changes for allow-list membership, label folding, batch and point caps, sampler single-flight behaviour, and memo pending/completed limits.
 
 <!-- openwiki:generated -->
 
@@ -70,14 +64,8 @@ Internal: `packages/mcp-server/src/types.ts`, `packages/mcp-server/src/memory-wr
 
 ## Files
 
-- `packages/mcp-server/src/memory-receipt-verify.ts`
-- `packages/mcp-server/src/memory-receipts-store.ts`
-- `packages/mcp-server/src/memory-receipts.ts`
-- `packages/mcp-server/src/memory-record.ts`
-- `packages/mcp-server/src/memory-reflect.ts`
-- `packages/mcp-server/src/memory-retain.ts`
-- `packages/mcp-server/src/memory-scope.ts`
-- `packages/mcp-server/src/memory-search.ts`
-- `packages/mcp-server/src/memory-space-registry.ts`
 - `packages/mcp-server/src/memory-time-travel.ts`
 - `packages/mcp-server/src/memory-verify.ts`
+- `packages/mcp-server/src/memory-write.ts`
+- `packages/mcp-server/src/mental-model-refresh.ts`
+- `packages/mcp-server/src/metrics-history.ts`

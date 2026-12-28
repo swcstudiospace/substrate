@@ -40,11 +40,11 @@ Check that any change preserves the `truncated`/`unlisted` gating in `packages/m
 - `packages/mcp-server/src/mcp.ts`
 - `packages/mcp-server/src/memory-push.ts`
 - `packages/mcp-server/src/metrics-history.ts`
+- `packages/mcp-server/src/rag-flow.ts`
 - `packages/mcp-server/src/room-wake.ts`
 - `packages/mcp-server/src/server.ts`
 - `packages/mcp-server/src/service/adapters.ts`
 - `packages/mcp-server/src/session-context.ts`
-- `packages/mcp-server/src/session-snapshot.ts`
 
 ## Files
 

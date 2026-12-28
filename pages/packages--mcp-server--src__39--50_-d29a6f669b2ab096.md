@@ -1,48 +1,47 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (39/50)","sourcesHash":"020eed93be6b98802b7652f2a5b0757f187478c80e445d364110d1169e8e486d","sourceSha":"1b1d2c0bb0e3dc693f9c562c156ec797bc651497","sources":["packages/mcp-server/src/minio-evidence.ts","packages/mcp-server/src/minio-s3.ts","packages/mcp-server/src/mirror.ts","packages/mcp-server/src/node-artifact.ts","packages/mcp-server/src/notion.ts","packages/mcp-server/src/observe.ts","packages/mcp-server/src/orchestration.ts","packages/mcp-server/src/outbox-file.ts","packages/mcp-server/src/parity-gate.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (39/50)","sourcesHash":"f22a518c12a22cbc289b5333deda602bd79f22a506e11575ae77bb39cbabd1d9","sourceSha":"ae5e445b4e644224bfea93a486b3ed0bfbbc67e3","sources":["packages/mcp-server/src/outbox-file.ts","packages/mcp-server/src/parity-gate.ts","packages/mcp-server/src/parity-run.ts","packages/mcp-server/src/phase-entry.ts","packages/mcp-server/src/phase-retrieval.ts","packages/mcp-server/src/plan-hint.ts","packages/mcp-server/src/planning-backlog.ts","packages/mcp-server/src/planning-coedit.ts","packages/mcp-server/src/planning-hash-store.ts","packages/mcp-server/src/preload.ts","packages/mcp-server/src/presence.ts","packages/mcp-server/src/programme-graph.ts","packages/mcp-server/src/r2.ts","packages/mcp-server/src/rag-flow.ts","packages/mcp-server/src/rag-machine.ts","packages/mcp-server/src/rag-retry.ts"]} -->
 # packages/mcp-server/src (39/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` provides object-store evidence handling, tracker mirroring, observability/audit plumbing, orchestration primitives, durable outbox persistence, and parity checks for the MCP server.
+This part of `packages/mcp-server/src` provides durable outbox persistence, parity checks, phase and planning helpers, presence and programme aggregation, R2 access, cache preload, and shared RAG state and flow logic.
 
 ## Interface
 
-- `packages/mcp-server/src/minio-evidence.ts` exports `EVIDENCE_BUCKET`, `ARTEFACT_BUCKET`, expiry constants, `parseMinioSettings`, `isPairBucket`, `isValidObjectKey`, `MinioEvidencePair`, and result types. `MinioEvidencePair.fromSettings` constructs the pair with a `MinioS3Client`; its methods are `ensure`, `health`, `put`, `get`, `verify`, and `list`.
-- `packages/mcp-server/src/minio-s3.ts` exports `MinioS3Client`, `S3Error`, `signRequest`, `encodeKey`, `parseListObjects`, `parseErrorCode`, `buildArtefactLifecycleXml`, `buildVersioningXml`, `sha256Hex`, and `xmlEscape`. `MinioEvidencePair` calls it through the `S3Like` interface defined in `packages/mcp-server/src/minio-evidence.ts`.
-- `packages/mcp-server/src/mirror.ts` exports `Mirror`, `createMirror`, `transitionComment`, `edgeSides`, and context/outcome types. Its transition methods are `claim`, `steal`, `release`, `expire`, `force`, `review`, `done`, and `close`, plus `linearState`, `issueText`, `relateEdges`, and `removeEdges`.
-- `packages/mcp-server/src/node-artifact.ts` exports `nodeArtifact`, which projects verified-chain events for one node into claim, Linear, Notion, and DoD arrays.
-- `packages/mcp-server/src/notion.ts` exports `NotionClient`, `NotionError`, `NOTION_WRITABLE`, `notionPageId`, and `buildProperty`; `packages/mcp-server/src/mirror.ts` calls `NotionClient.writeShaped` and `notionPageId`.
-- `packages/mcp-server/src/observe.ts` exports `createObservability`, `toolCallsIn`, `auditToolCalls`, `auditRefusal`, `recordToolDispatch`, `measureToolDispatch`, `buildGraphEvidence`, `normalizeRoute`, `claimOutcome`, `toolLabel`, and related types.
-- `packages/mcp-server/src/orchestration.ts` exports `buildDelegation`, `checkDelegationPermission`, `recordDelegationAudit`, `LeaderFence`, and `DelegationQueue`.
-- `packages/mcp-server/src/outbox-file.ts` exports `OutboxFile` and `outboxBackoffMs`.
-- `packages/mcp-server/src/parity-gate.ts` exports `checkRecordMapping`, `manifestRecords`, `flattenedNameMatches`, `citationMatches`, `runSample`, `FROZEN_SAMPLE`, and thresholds.
+- `packages/mcp-server/src/outbox-file.ts` exports `OutboxFile`, `outboxBackoffMs`, `OutboxFileOptions`, and `OutboxFileRead`; owners call `read`, `append(entry, snapshot)`, `rewrite(snapshot)`, and read `durable`.
+- `packages/mcp-server/src/parity-gate.ts` exports `checkRecordMapping`, `manifestRecords`, `flattenedNameMatches`, `citationMatches`, `runSample`, `FROZEN_SAMPLE`, `PARITY_THRESHOLD`, and `SAMPLE_TOP_K`; `packages/mcp-server/src/parity-run.ts` calls them from `runPartA`, `runPartB`, and `runParity`, alongside `parsePartArgs` and `reasonCategory`.
+- `packages/mcp-server/src/phase-entry.ts` exports `parsePhaseEntryInput`, `matchSimilarNode`, `nodeSuffix`, `summarizeSimilar`, and limit/window constants; `packages/mcp-server/src/phase-retrieval.ts` exports `parsePhaseFindInput`, `labelsOf`, `cardFrom`, `rankAndCap`, and `snippetOf`.
+- `packages/mcp-server/src/plan-hint.ts` exports `hintQuery`, `shapeHint`, and `planHintFor`; `packages/mcp-server/src/planning-coedit.ts` exports `sectionSubject`, `parseSectionRef`, `parseSectionText`, and `sectionOfSubject`.
+- `packages/mcp-server/src/planning-backlog.ts` exports `PlanningBacklog` with `select`, `stored`, and `failed`; `packages/mcp-server/src/planning-hash-store.ts` exports `planningDestinationKey`, `planningPageKey`, `memoryPlanningHashStore`, and `bunPlanningHashStore`.
+- `packages/mcp-server/src/preload.ts` exports `RepoAccess`, `requireComplete`, and `startPreloader`; `packages/mcp-server/src/presence.ts` exports `PresenceBoard`, `presenceFromEnv`, `normalizePresencePath`, `pathsOverlap`, and `overlappingFiles`; `packages/mcp-server/src/programme-graph.ts` exports `parseMember`, `foldMembers`, `memberKey`, and `estateFrontier`.
+- `packages/mcp-server/src/r2.ts` exports `loadR2Settings`, `createR2Client`, `countedR2Client`, `R2Counters`, `lockHolds`, and `r2RetentionProbe`.
+- `packages/mcp-server/src/rag-flow.ts` exports `searchThroughRag`, `ingestThroughRag`, and `queryLightragThroughRag`; `packages/mcp-server/src/rag-machine.ts` exports `RagStateMachine`, `ragMachine`, `resetRagMachine`, replay-cache functions, `lightragReplayKey`, `augmentRagQuery`, `ragGraphCounts`, `hindsightRagFallback`, `withLightragNotice`, and `ingestRefusalIsGate`; `packages/mcp-server/src/rag-retry.ts` exports `ragRetryDelay`.
 
 ## Contracts
 
-- `MinioEvidencePair.put/get/verify/list` reject non-pair buckets and invalid keys before calling S3, and return `OpResult` failures instead of throwing for S3 errors; event-publishing errors in `emit` are swallowed into `{seq: null, duplicate: false}`. `verify` returns `ok: true` with `match: false` when hashes differ or no recorded hash exists.
-- `MinioS3Client.request` throws `S3Error` for transport failures and non-2xx responses; `headBucket` returns `false` only for status 404 and rethrows other errors. `parseMinioSettings` returns `ok: false` for a non-URL endpoint, non-http(s) protocol, plaintext http on a non-loopback host, or empty credentials.
-- `Mirror` transition methods return `MirrorFailure[]` and route same-node calls through a per-`graphId/nodeId` promise chain in `serialized`. `linearState` differs: it returns `null` when Linear is absent or no reference exists, and otherwise lets `LinearClient.issueState` throw. `swarmOnly` writes only a comment for swarm holders in the transitions that check `isSwarmSurface`.
-- `NotionClient.updatePage` and `writeShaped` throw `NotionError` before any request when a property is outside `NOTION_WRITABLE`, and `taskGraphPage` throws when the page parent is not the configured data source. `writeShaped` still sends writable, shapable properties and returns descriptions for skipped ones.
-- `auditToolCalls` sorts fail-closed calls first, records denials by call id, skips recording later calls as allowed once a denial exists, and appends per-graph `batchNotDispatched` corrections for already-recorded calls. `auditRefusal` maps every element of a refused body to a JSON-RPC error.
-- `DelegationQueue.enqueue` throws on a duplicate pending id; `dequeue` moves expired entries to the dead-letter list. `LeaderFence.fencedWrite` does not invoke its callback when `assertFresh` fails.
-- `OutboxFile.read` returns `null` for a missing or unreadable file, skips malformed lines, and keeps the last line per key. A failed `append`/`rewrite` sets `durable` to false until a later save succeeds.
-- `checkRecordMapping` fails closed on a truncated listing or zero records. `runSample` fails when there are no queries or the pass rate is below the threshold.
+- `OutboxFile.read` returns `null` for a missing or unreadable file, skips blank and malformed lines, and keeps the last entry per `keyOf`. A failed save sets `durable` false until a later save succeeds; `append` after failure calls `rewrite`. `report` deduplicates by action and errno code and writes only label, action, code, and path.
+- `checkRecordMapping` returns `ok: false` for a truncated listing or zero records. Every unmatched record, unmatched document, unparseable `corpus:` name, flattened-name source mismatch, and dataset/source/version difference becomes a mismatch. `runSample` requires at least one query and `rate >= threshold`; unanswered queries are misses.
+- Input parsers enforce explicit shapes: `parsePhaseEntryInput` and `parseMember` use anchored ID regexes and integer limits; `parsePhaseFindInput` requires a 3–500 character query; `parseSectionText` rejects empty text and text over `PLANNING_SECTION_MAX_CHARS`; IDs in `planning-coedit.ts` must match the lowercase pattern.
+- `PlanningBacklog.select` remembers refused content by SHA-256, orders by failure count then urgency, stops at `limit` or `maxGated`, and yields every 64 gated pages. `failed` increments only for unchanged content; `stored` clears failure state.
+- `PresenceBoard` keys entries by surface and session, prunes expired entries on reads and writes, enforces total and per-surface caps only for new keys, and filters `who` by repo, granted repos, and file overlap.
+- `RepoAccess.record` drops shapes with fields over `PRELOAD_FIELD_CAP`, expires times outside `PRELOAD_WINDOW_MS`, evicts the least recently seen repo at `PRELOAD_REPO_CAP`, and caps retained times per repo. `startPreloader` returns an inert handle when disabled, skips overlapping ticks, counts compose failures, and clears/unrefs its timer through `stop`.
+- `loadR2Settings` returns `null` without an endpoint and throws `PlaneConfigError` for missing primary keys or half of a per-plane pair. `countedR2Client` counts calls before execution and rethrows failures as an error containing only a validated code or `unknown`. `R2Counters` resets counts at UTC month rollover.
+- `RagStateMachine.transition` ignores transitions rejected by `canTransitionRagState`, `admitQuery` admits one probe after cooldown, `reportable` suppresses non-probe reports while probing, and `settleProbe` clears probe ownership. The replay cache expires entries, caps size, clones on store and return, and refuses degraded or fallback results in `setCachedRagResult`.
 
 ## Connections
 
-- `packages/mcp-server/src/minio-evidence.ts` depends on `packages/mcp-server/src/minio-s3.ts` for transport and hashing, and on `packages/mcp-server/src/minio-evidence-events.ts` via `buildMinioEvent`/`MinioEventPublisher`.
-- `packages/mcp-server/src/mirror.ts` depends on `packages/mcp-server/src/linear.ts`, `packages/mcp-server/src/notion.ts`, `packages/mcp-server/src/redact.ts`, `packages/mcp-server/src/types.ts`, and a type-only import from `packages/mcp-server/src/config.ts`.
-- `packages/mcp-server/src/observe.ts` depends on `@​substrate/audit`, `@​substrate/observability`, and `@​substrate/evidence`, plus local config, redaction, metrics-history, insights routing, service, and type modules.
-- `packages/mcp-server/src/orchestration.ts` depends on `packages/mcp-server/src/handoff.ts`, `packages/mcp-server/src/lease.ts`, and `packages/mcp-server/src/repo-allowlist.ts`.
-- `packages/mcp-server/src/parity-gate.ts` depends on `@​substrate/corpus` and `packages/mcp-server/src/planes/lightrag.ts`.
+- `outbox-file.ts`, `planning-hash-store.ts`, and `planning-backlog.ts` use `node:fs`, `node:path`, or `node:crypto`; `parity-run.ts` reads files with `node:fs/promises` and builds config via `lightragFromEnv` in `config.ts`.
+- `parity-gate.ts` depends on `@​substrate/corpus` and `documentName` from `planes/lightrag.ts`; `parity-run.ts` also uses `createLightragBulkPlane` and `retrieveChunks`.
+- `phase-entry.ts` and `programme-graph.ts` use `envFlag`; `phase-retrieval.ts` uses `redact` and `ParseOutcome` from `repo-scope.ts`; `plan-hint.ts` depends on `NexusPort` and `RecallHit` from `anda/port.ts`.
+- `planning-backlog.ts` depends on `PlanningPage` from `docs-ingest.ts` and `planningPageKey`; `r2.ts` depends on `zod`, `S3Like`, `manifestKey`, `parsePlaneUrl`, and `Bun.S3Client`.
+- `rag-flow.ts` and `rag-machine.ts` depend on `rag-machine.ts` helpers, `docs-search.ts`, `planes/lightrag.ts`, `rag-retry.ts`, `config.ts`, `service.ts`, and shared types in `types.ts`.
 
 ## Review notes
 
-- Check bucket/key validation and `OpResult` handling together in `packages/mcp-server/src/minio-evidence.ts`; changes to `S3Like` must be matched in `packages/mcp-server/src/minio-s3.ts`.
-- In `packages/mcp-server/src/mirror.ts`, verify serialization, swarm branching, and the `ClaimCommentFailed` path still report Linear and Notion outcomes separately; check `linearState` callers handle throws.
-- In `packages/mcp-server/src/observe.ts`, re-check audit ordering, batch refusal, bounded `toolLabel`/`normalizeRoute` values, and checkpoint single-flight behaviour after any change.
-- In `packages/mcp-server/src/notion.ts`, keep the writable-property check before requests and the data-source parent check on both read and write paths.
-- In `packages/mcp-server/src/outbox-file.ts` and `packages/mcp-server/src/parity-gate.ts`, preserve fail-closed and non-throwing failure reporting unless callers are updated accordingly.
+- Check changes to outbox keying, malformed-line counting, temp-file rename, directory/file modes, and the first-failure `onUnsaved` path; a change that treats `read() === null` as empty can overwrite existing data.
+- Check parity changes against truncated listings, empty inputs, flattened names, `file:​//` boundary matching, and the top-`SAMPLE_TOP_K` slice; loosening any one can turn an unproven comparison into `ok: true`.
+- Check RAG changes for probe ownership: every probe path must reach `settleProbe`, refusals must not report success or failure, and replay keys must stay scoped by caller surface.
+- Check cache and preload changes for clone boundaries, TTL/cap eviction, tie-breaking in `topRepos`, and timer cleanup; shared nested objects or a missed `clear` change observable behaviour.
+- Check `r2.ts` error paths and `reasonCategory` in `parity-run.ts` for leaked URLs, bucket names, keys, or transport text; both modules deliberately narrow what errors and reports contain.
 
 <!-- openwiki:generated -->
 
@@ -71,12 +70,19 @@ This part of `packages/mcp-server/src` provides object-store evidence handling, 
 
 ## Files
 
-- `packages/mcp-server/src/minio-evidence.ts`
-- `packages/mcp-server/src/minio-s3.ts`
-- `packages/mcp-server/src/mirror.ts`
-- `packages/mcp-server/src/node-artifact.ts`
-- `packages/mcp-server/src/notion.ts`
-- `packages/mcp-server/src/observe.ts`
-- `packages/mcp-server/src/orchestration.ts`
 - `packages/mcp-server/src/outbox-file.ts`
 - `packages/mcp-server/src/parity-gate.ts`
+- `packages/mcp-server/src/parity-run.ts`
+- `packages/mcp-server/src/phase-entry.ts`
+- `packages/mcp-server/src/phase-retrieval.ts`
+- `packages/mcp-server/src/plan-hint.ts`
+- `packages/mcp-server/src/planning-backlog.ts`
+- `packages/mcp-server/src/planning-coedit.ts`
+- `packages/mcp-server/src/planning-hash-store.ts`
+- `packages/mcp-server/src/preload.ts`
+- `packages/mcp-server/src/presence.ts`
+- `packages/mcp-server/src/programme-graph.ts`
+- `packages/mcp-server/src/r2.ts`
+- `packages/mcp-server/src/rag-flow.ts`
+- `packages/mcp-server/src/rag-machine.ts`
+- `packages/mcp-server/src/rag-retry.ts`

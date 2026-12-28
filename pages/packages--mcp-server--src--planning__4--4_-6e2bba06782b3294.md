@@ -59,11 +59,11 @@ This part of `packages/mcp-server/src/planning` implements steering directives f
 - `packages/mcp-server/src/mcp.ts`
 - `packages/mcp-server/src/memory-push.ts`
 - `packages/mcp-server/src/metrics-history.ts`
+- `packages/mcp-server/src/rag-flow.ts`
 - `packages/mcp-server/src/room-wake.ts`
 - `packages/mcp-server/src/server.ts`
 - `packages/mcp-server/src/service/adapters.ts`
 - `packages/mcp-server/src/session-context.ts`
-- `packages/mcp-server/src/session-snapshot.ts`
 
 ## Files
 

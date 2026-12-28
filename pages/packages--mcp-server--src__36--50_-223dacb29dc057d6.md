@@ -1,57 +1,45 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (36/50)","sourcesHash":"a704c917166175a862fe523b1acff4a009a4e15465b34c652e475234f31cf0c4","sourceSha":"1b1d2c0bb0e3dc693f9c562c156ec797bc651497","sources":["packages/mcp-server/src/memory-forget-plane.ts","packages/mcp-server/src/memory-forget.ts","packages/mcp-server/src/memory-graph.ts","packages/mcp-server/src/memory-health-port.ts","packages/mcp-server/src/memory-health.ts","packages/mcp-server/src/memory-lineage.ts","packages/mcp-server/src/memory-linkage-audit.ts","packages/mcp-server/src/memory-policy.ts","packages/mcp-server/src/memory-provenance.ts","packages/mcp-server/src/memory-push.ts","packages/mcp-server/src/memory-quality.ts","packages/mcp-server/src/memory-quota.ts","packages/mcp-server/src/memory-recall.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (36/50)","sourcesHash":"139a26868239c07035f2d2115f843fbf15d70ca747e6626232cc17e797f775a2","sourceSha":"ae5e445b4e644224bfea93a486b3ed0bfbbc67e3","sources":["packages/mcp-server/src/memory-quality.ts","packages/mcp-server/src/memory-quota.ts","packages/mcp-server/src/memory-recall.ts","packages/mcp-server/src/memory-receipt-verify.ts","packages/mcp-server/src/memory-receipts-store.ts","packages/mcp-server/src/memory-receipts.ts","packages/mcp-server/src/memory-record.ts","packages/mcp-server/src/memory-reflect.ts","packages/mcp-server/src/memory-retain.ts","packages/mcp-server/src/memory-scope.ts","packages/mcp-server/src/memory-search.ts","packages/mcp-server/src/memory-space-registry.ts"]} -->
 # packages/mcp-server/src (36/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase implements governed memory forgetting, recall, visibility, quality, health, lineage, and provenance for the MCP server.
+This slice implements governed memory quality scoring, quota and payload checks, recall, receipt recording and verification, retention, scoping, and scheduled consolidation for the MCP server.
 
 ## Interface
 
-`packages/mcp-server/src/memory-forget.ts` exports `forgetEntries`, `parseForgetRequest`, `parseForgetPayload`, `buildForgetEvent`, `selectForRollback`, `forgetIdFor`, `forgetMarker`, `isForgetMarker`, `forgetIdOfMarker`, `isForgetId`, `assertForgetPayloadWithinCap`, `forgetIdempotencyKey`, constants such as `MAX_FORGET_ENTRIES` and `FORGET_PLANE_CONCURRENCY`, and types including `ForgetDeps`, `ForgetRequest`, `ForgetReport`, and `PlaneDeleteResult`. `forgetEntries` receives all index, plane, ledger, and clock access through `ForgetDeps`.
-
-`packages/mcp-server/src/memory-forget-plane.ts` exports `planeDeleteFor`, which returns the `deletePlaneDocument` callback consumed by `forgetEntries`, plus `forgetDocumentId`, `ForgetPlaneOptions`, and `ForgetUnavailableError`.
-
-`packages/mcp-server/src/memory-recall.ts` exports `recallMemories`, `recallAcrossBanks`, `resolveRecallBanks`, `dedupeHits`, `attachRelated`, `clampRecallBudgetMs`, `fanOutBriefRecall`, and `briefFanoutOf`. `recallMemories` is the entry point taking `RecallDeps`, a query, caller surface, and optional caller repository.
-
-`packages/mcp-server/src/memory-policy.ts` exports `parseScope`, `grantFor`, `allowedForWriter`, `parseGrants`, `conflictPlan`, `resolveTrust`, `resolveActor`, `reverifyAfter`, `needsReverification`, `memoryExpiry`, `memoryGraphId`, `grantedToCaller`, and `visibleToCaller`. `packages/mcp-server/src/memory-quality.ts` exports `qualityOf`, `attachQuality`, and `memoryKindLifetimeMs`. `packages/mcp-server/src/memory-quota.ts` exports `parseMemoryQuota`, `checkQuota`, and `payloadIsSafe`.
-
-`packages/mcp-server/src/memory-health.ts` exports `scoreBank`, `validateHealthInputs`, `readHealthInputs`, `memoryHealthScorecard`, and `parseMemoryHealthFlag`; `packages/mcp-server/src/memory-health-port.ts` exports `indexHealthPort` and `writerOfBank`. `packages/mcp-server/src/memory-lineage.ts` exports `buildLineage`. `packages/mcp-server/src/memory-provenance.ts` exports `memoryProvenance`. `packages/mcp-server/src/memory-graph.ts` exports `reduceEvent`, `graphLinks`, and `causalChain`. `packages/mcp-server/src/memory-linkage-audit.ts` exports `summarizeLinkage`, `scopeLinkageRows`, and `LINKAGE_AUDIT_SQL`. `packages/mcp-server/src/memory-push.ts` exports `memoryPushFromEnv`, `pushQuery`, `focusHash`, `selectPush`, and `MemoryPushCache`.
+- `packages/mcp-server/src/memory-quality.ts` exports `MEMORY_KIND_LIFETIME_DAYS`, `memoryKindLifetimeMs`, `qualityOf`, and `attachQuality`, plus `MemoryQuality`, `QualityEvidence`, and `QualityHit`; `packages/mcp-server/src/memory-recall.ts` calls `attachQuality` inside `recallMemories` when `RecallDeps.quality` is supplied.
+- `packages/mcp-server/src/memory-quota.ts` exports `parseMemoryQuota`, `checkQuota`, `payloadIsSafe`, `PAYLOAD_FIELDS`, `QUOTA_REFUSAL_REMEDY`, and the `QuotaDeps`/`QuotaVerdict` types.
+- `packages/mcp-server/src/memory-recall.ts` exports `recallMemories`, `recallAcrossBanks`, `fanOutBriefRecall`, `briefFanoutOf`, `resolveRecallBanks`, `attachRelated`, `dedupeHits`, `clampRecallBudgetMs`, `recencyBoostForAgeMs`, `UNTRUSTED_MEMORY_NOTICE`, `LEDGER_STATUSES`, and hit/reply/deps types; `packages/mcp-server/src/memory-search.ts` exports `mergeDerivedHits` and `MergedMemoryResults`, reusing the recall reply type. `recallMemories` also applies trust weighting via the injected `deps.trust`.
+- `packages/mcp-server/src/memory-receipts.ts` exports `recordAcceptedReceipt`, `verifyReceipt`, `receiptBankFor`, and receipt/chain/anchor types; `packages/mcp-server/src/memory-receipts-store.ts` exports `PostgresMemoryReceiptStore`, `InMemoryMemoryReceiptStore`, `MemoryReceiptLog`, `LoggedReceipt`, `MemoryReceiptStoreError`, and the `RECEIPT_*_SQL` constants; `packages/mcp-server/src/memory-receipt-verify.ts` exports `verifyMemoryReceipt` and `entryDigestMatches`.
+- `packages/mcp-server/src/memory-record.ts` exports `toNexusRecord`, `toCapsuleRecord`, `supersessionChain`, `entryHashFor`, `matchEntryHash`, `contentOf`, `isForgottenMarker`, `FORGOTTEN_PREFIX`, and `MAX_CHAIN_HOPS`.
+- `packages/mcp-server/src/memory-retain.ts` exports `forwardRetain`, `replayRetain`, `emitRetainWarning`, `retainDocumentId`, `retainJoinKeys`, `RETAIN_JOIN_KEYS`, and `HINDSIGHT_NOT_CONFIGURED`; `packages/mcp-server/src/memory-reflect.ts` exports `consolidate`, `runReflectPass`, `readStandingEntries`, `reflectWindow`, `MemoryReflectJob`, and `createMemoryReflectJob`.
+- `packages/mcp-server/src/memory-scope.ts` exports env names, `parseMemoryScopeRegistry`, `parseMemoryScopeGrants`, `memoryScopeFromEnv`, `authorizeMemoryScope`, `isGovernedScope`, `describeMemoryScope`, and `memoryScopeRefusalPayload`; `packages/mcp-server/src/memory-space-registry.ts` exports `parseSpaceRegistry`, `derivedRegistry`, `driftReport`, `driftReportFromEnv`, `spaceForBank`, `bankForMappedSurface`, and `canAccessSpace`.
 
 ## Contracts
 
-`forgetEntries` revalidates its request, derives a deterministic `fg_` identifier from sorted distinct entry ids, reason, rollback id, and checkpoint id, reads entries, marks open entries, then attempts plane deletion, then builds one ledger event. Per-entry outcomes are `marked`, `already_forgotten`, `already_superseded`, or `missing`. Entries superseded by another entry or forgotten by another call do not get plane deletion from this call. Plane failures become `pending` with a clipped reason; a throwing injected delete becomes retryable `pending`. Ledger emit failure is reported in `ledger`, not thrown. Read failures, mark failures, and a still-open entry after an unchanged mark propagate as errors.
-
-`parseForgetRequest` rejects unknown keys, malformed ids, control characters, empty entry lists, more than 1000 raw ids, and more than 200 distinct ids. `parseForgetPayload` rejects unknown keys, inconsistent counts, duplicate payload ids, payloads over 16000 UTF-8 bytes, and counts that do not sum to `entry_count`. `selectForRollback` validates ISO instants and limits from 1 to 5000, rejects `until` before `after`, deduplicates ids, and trims over-returned store results while marking them truncated.
-
-`planeDeleteFor` returns skipped success when config is null, when `vmGuest` is true, or when no document id can be derived. A `false` delete result or `not-found` error maps to absent success. `timeout`, `network`, `server`, and `rate-limit` map to retryable failure; other error kinds map to non-retryable failure.
-
-`grantFor` returns the first matching grant or `null`. A wildcard grant matches only surfaces listed in `SURFACES`. `parseGrants` drops candidates with no valid surface, scope, or kind. `conflictPlan` requires review for `global` scope; without a subject it resolves as `append`, decisions as `versioned`, todos as `lww`, and other kinds as `append`. `resolveTrust` returns `agent-claimed` unless reviewed or, for `verified-by-test`, the source event was verified. `visibleToCaller` restricts `agent:` scopes to the matching caller surface and matching normalized repository, and applies repository grants first.
-
-`scoreBank` returns `no-data` with all fields null for zero entries; each rate is null when its own denominator is zero. `validateHealthInputs` rejects non-counts, numerator-over-denominator values, and entry-count/newest-timestamp mismatch. `readHealthInputs` converts timeout, rejection, and invalid readings into `unavailable` results. `memoryHealthScorecard` returns `disabled` without calling the port when disabled, and deduplicates and sorts bank names.
-
-`buildLineage` returns an absent or unknown entry stage without throwing when the entry read fails or returns null. Supersession walks are cycle-aware and bounded by `maxHops`, defaulting to `LINEAGE_MAX_HOPS`. Receipt failures map to `failed`, `not_found` to `absent`, and unavailable or thrown receipt reads to `unknown`.
-
-`memoryProvenance` throws `MemoryVerifyError` for an empty or over-200-character starting id and for an unknown starting entry. Missing later links are collected in `dangling`; cycles and hop limits terminate each direction. Governance lookups run only when `entry_hash` is non-empty.
-
-`qualityOf` treats a non-forget-marker `superseded_by` as stale by supersession before checking per-kind lifetime. Forgotten markers do not count as supersession. `attachQuality` compares hits sharing scope, kind, and subject by parsed creation time and marks all but the newest as superseded within that reply.
-
-`checkQuota` allows a superseding write regardless of count and otherwise allows only when used count is below `max`. `payloadIsSafe` accepts only `PAYLOAD_FIELDS` keys and rejects string values changed by `redact`.
-
-`recallMemories` returns degraded empty results for an empty query or VM guest, non-degraded empty results when Hindsight is unconfigured, and degraded results when bank resolution refuses. Forgotten-entry lookup failure or timeout withholds hits naming an entry id. `selectPush` drops stale, foreign-repository, empty-after-redaction, and hazard-matching hits, deduplicates by pushed id, and caps output at `MEMORY_PUSH_MAX`.
+- In `packages/mcp-server/src/memory-quality.ts`, supersession outranks lifetime; a `forgotten:` value in `supersededBy` is not supersession; lifetime staleness requires a known kind, parseable `created`, and `nowMs - createdMs > lifetimeMs`; absent trust/`ledger_status` evidence yields `unverified`; `attachQuality` does not mutate inputs and only lineage-compares hits with non-empty `subject` and parseable `created`.
+- In `packages/mcp-server/src/memory-quota.ts`, `parseMemoryQuota` returns a safe integer ≥ 1 or `null`; `checkQuota` never refuses when `superseding` is set, and propagates a throwing `countFor`; `payloadIsSafe` requires every key in `PAYLOAD_FIELDS` and every string unchanged by `redact`.
+- In `packages/mcp-server/src/memory-recall.ts`, empty query and `vmGuest` return degraded empty replies, missing config returns non-degraded empty, and bank refusal returns degraded; `recallAcrossBanks` never throws per bank, mapping timeout to `"budget exceeded"`; forgotten-entry lookup failure withholds only hits carrying `entry_id`; quality and trust lookup throws degrade without failing recall.
+- In `packages/mcp-server/src/memory-receipt-verify.ts`, missing ports yield `unavailable`, unreadable or unresolved entries yield `not_found`, multiple resolvable readable matches yield `failed: ambiguous-receipt`, and `judge` checks chain, bank, stored hashes, then digest in that order. In `packages/mcp-server/src/memory-receipts.ts`, `recordAcceptedReceipt` returns `off`/`skipped` without store calls unless the result is accepted and `verified_persisted`, compensating delete runs only for a settled successful insert whose stored row still matches the hash, and `verifyReceipt` checks chain presence, hash, anchor period, then Merkle proof, returning `proof-invalid` when proof verification throws.
+- In `packages/mcp-server/src/memory-record.ts`, forgotten entries become tombstones in `toCapsuleRecord` without content; `supersessionChain` visits each id once, stops forward at a forgotten marker, and bounds each direction at `MAX_CHAIN_HOPS`.
+- In `packages/mcp-server/src/memory-retain.ts`, forwarding happens only for accepted, verified results with config; refusal paths emit or log `memory.retain.failed` via `emitRetainWarning`; a `not-found` retain after ensure triggers exactly one forget/ensure/retry. In `packages/mcp-server/src/memory-reflect.ts`, `consolidate` excludes `substrate`-written, superseded, out-of-window, and non-`global`/`repo:`/`graph:` entries, caps each scope at 25 sources, and `runReflectPass` emits a ledger note only for newly written, non-deduplicated observations.
+- In `packages/mcp-server/src/memory-scope.ts`, parsers return `{ ok: false, problem }` on any malformed entry rather than dropping it; unregistered scopes return `{ ok: true, governed: false }`, owners pass, and a null surface never matches a grant. In `packages/mcp-server/src/memory-space-registry.ts`, parsing skips malformed rows, non-`1` versions yield empty, and accessors require exactly one matching row whose bank and space equal the derived values.
 
 ## Connections
 
-`packages/mcp-server/src/memory-forget.ts` depends on `canonicalJson` and `sha256Hex` from `packages/mcp-server/src/event.ts`, `redact` from `packages/mcp-server/src/redact.ts`, and types from `packages/mcp-server/src/types.ts`. `packages/mcp-server/src/memory-forget-plane.ts` depends on `retainDocumentId` from `packages/mcp-server/src/memory-retain.ts` and `bankForSurface`, `deleteDocument`, and Hindsight types from `packages/mcp-server/src/planes/hindsight.ts`.
-
-`packages/mcp-server/src/memory-policy.ts` depends on `normalizeIdentifier`, `TERMINAL_GRAPH_STATUSES`, and shared memory types. `packages/mcp-server/src/memory-recall.ts` depends on Hindsight recall, bank topology, recall decay, trust weighting, quality attachment, redaction, and visibility checks. `packages/mcp-server/src/memory-health.ts` depends on `withDeadline` and `envFlag`. `packages/mcp-server/src/memory-provenance.ts` depends on supersession handling from `packages/mcp-server/src/memory-record.ts` and verification from `packages/mcp-server/src/memory-verify.ts`. `packages/mcp-server/src/memory-push.ts` depends on steering hazard patterns and derived recall hit types.
+- `packages/mcp-server/src/memory-quality.ts` depends on `isForgottenMarker` from `packages/mcp-server/src/memory-record.ts` and `MEMORY_KINDS`/`MemoryKind` from `packages/mcp-server/src/types.ts`.
+- `packages/mcp-server/src/memory-recall.ts` depends on `packages/mcp-server/src/planes/hindsight.ts` (`recallBank`), `packages/mcp-server/src/memory-banks.ts`, `packages/mcp-server/src/memory-policy.ts` (`visibleToCaller`), `packages/mcp-server/src/recall-snapshot.ts`, `packages/mcp-server/src/recall-decay.ts`, `packages/mcp-server/src/trust-weight.ts`, `packages/mcp-server/src/redact.ts`, and `packages/mcp-server/src/memory-quality.ts`.
+- `packages/mcp-server/src/memory-receipts-store.ts` implements the `MemoryReceiptStore` port from `packages/mcp-server/src/memory-receipts.ts`, which in turn uses `@​substrate/ledger` and `bankForSurface` from `packages/mcp-server/src/planes/hindsight.ts`; `packages/mcp-server/src/memory-receipt-verify.ts` joins receipts, ledger writes, and entries through injected ports and hashes via `packages/mcp-server/src/memory-record.ts`.
+- `packages/mcp-server/src/memory-record.ts` calls `contentHash`, `HASH_TENANT`, and `HASH_VERSION_MARKER` from `packages/mcp-server/src/memory-write.ts`. `packages/mcp-server/src/memory-retain.ts` depends on `packages/mcp-server/src/planes/hindsight.ts`, `packages/mcp-server/src/memory-policy.ts` (`memoryExpiry`), `packages/mcp-server/src/memory-class.ts`, `packages/mcp-server/src/retain-outbox.ts`, and `packages/mcp-server/src/redact.ts`.
+- `packages/mcp-server/src/memory-scope.ts` depends on `parseScope` from `packages/mcp-server/src/memory-policy.ts` and `refusalDigest` from `packages/mcp-server/src/repo-scope.ts`; `packages/mcp-server/src/memory-space-registry.ts` depends on `packages/mcp-server/src/anda/port.ts`, `packages/mcp-server/src/planes/hindsight.ts`, and `SURFACES` from `packages/mcp-server/src/types.ts`; `packages/mcp-server/src/memory-search.ts` depends on `packages/mcp-server/src/memory-recall.ts` and `packages/mcp-server/src/memory-policy.ts`.
 
 ## Review notes
 
-Check forget changes for marker format compatibility with `parseEntryId`, deterministic id derivation, count summation, bounded concurrency, re-run behavior for the same forget id, and the ordering of mark before plane deletion and ledger emission. Check whether new plane error kinds are classified retryable or non-retryable in `RETRYABLE_KINDS`.
-
-Check policy changes against scope canonicalization, wildcard handling for unknown surfaces, `agent:` self restriction, global review behavior, trust downgrade rules, and expiry behavior for unparseable creation times. Check recall changes for bank-prefix refusal, caller-bank-first ordering, visibility filtering before per-bank caps, deduplication identity across banks, forgotten-hit withholding, and preservation of partial-result degradation reporting.
-
-Check health changes for zero-denominator null rates, numerator clamping in `indexHealthPort`, and validation of `newestEntryMs` against `entryCount`. Check lineage and provenance changes for hop bounds, cycle handling, forgotten-marker termination, dangling-link reporting, and that provenance hops carry hashes and ids without entry text.
+- Check any change to closed vocabularies (`MEMORY_KINDS`, `LEDGER_STATUSES`, `PAYLOAD_FIELDS`, `RECEIPT_VERIFY_FAILURES`, `MEMORY_SCOPE_KINDS`/`ACCESSES`, trust strings) for matching updates at every dispatch and filter site in these files.
+- Preserve the fail direction at each boundary: recall and quality/trust legs degrade, forgotten-entry and receipt-store legs withhold or fail, scope parsers fail at boot, and space-registry access denies on duplicates or derived mismatch.
+- Verify deadline handling still bounds every injected async port (forgotten lookup, topology lookup, receipt store/chain/anchor calls) and that timers are cleared on settle.
+- Confirm redaction and digest-only reporting stay intact: recall hits pass through `redactValue`, retain forwards stop on any `findingRules` hit, scope refusals store `requested_sha256` only, and receipt errors keep only SQLSTATE class.
+- Re-check hash and key derivations against their producers: `entryHashFor` preimages in `packages/mcp-server/src/memory-record.ts` against `packages/mcp-server/src/memory-write.ts`, `retainDocumentId` in `packages/mcp-server/src/memory-retain.ts` against recall dedupe, and `receiptBankFor` shared by writer and verifier.
 
 <!-- openwiki:generated -->
 
@@ -80,16 +68,15 @@ Check health changes for zero-denominator null rates, numerator clamping in `ind
 
 ## Files
 
-- `packages/mcp-server/src/memory-forget-plane.ts`
-- `packages/mcp-server/src/memory-forget.ts`
-- `packages/mcp-server/src/memory-graph.ts`
-- `packages/mcp-server/src/memory-health-port.ts`
-- `packages/mcp-server/src/memory-health.ts`
-- `packages/mcp-server/src/memory-lineage.ts`
-- `packages/mcp-server/src/memory-linkage-audit.ts`
-- `packages/mcp-server/src/memory-policy.ts`
-- `packages/mcp-server/src/memory-provenance.ts`
-- `packages/mcp-server/src/memory-push.ts`
 - `packages/mcp-server/src/memory-quality.ts`
 - `packages/mcp-server/src/memory-quota.ts`
 - `packages/mcp-server/src/memory-recall.ts`
+- `packages/mcp-server/src/memory-receipt-verify.ts`
+- `packages/mcp-server/src/memory-receipts-store.ts`
+- `packages/mcp-server/src/memory-receipts.ts`
+- `packages/mcp-server/src/memory-record.ts`
+- `packages/mcp-server/src/memory-reflect.ts`
+- `packages/mcp-server/src/memory-retain.ts`
+- `packages/mcp-server/src/memory-scope.ts`
+- `packages/mcp-server/src/memory-search.ts`
+- `packages/mcp-server/src/memory-space-registry.ts`
