@@ -204,15 +204,14 @@ export interface SearchReply {
 
 /**
  * The single rehydration of `degraded` for a reply stored before it became required. Degradation is
- * implied by an explicit `fallback` marker, any `degraded_datasets`, or `backend: "none"` (the
- * pre-Phase-145 `failed()` shape — no backend answered, so it cannot have served the whole answer).
- * Bare `backend: "hindsight"` does NOT imply it (F-46/F-48): `DocsBackend` is only `lightrag`/`index`,
- * every in-repo Hindsight fallback constructor sets `fallback` (and `degraded: true`), and a bare
- * `hindsight` reply was storable/replayable pre-Phase-145 — inferring degraded would misreport a
- * directly-configured Hindsight deployment and change legacy replay. A primary-named reply
- * (`index`/`lightrag`) without other markers rehydrates healthy. A present boolean is trusted
- * only when it agrees with the invariants above: `degraded: true` stays true, and
- * `degraded: false` stays false absent a `fallback` marker, a `none` backend, or any
+ * implied by an explicit `fallback` marker, any `degraded_datasets`, `backend: "none"` (the
+ * pre-Phase-145 `failed()` shape — no backend answered, so it cannot have served the whole answer),
+ * or bare `backend: "hindsight"` (F-100): `DocsBackend` is only `lightrag`/`index`, so `hindsight`
+ * is never a configured primary — it is a substitution, rehydrated `degraded: true`, evicted from
+ * the RAG replay cache and refused by `searchReplyStorable`, with or without a `fallback` marker.
+ * A primary-named reply (`index`/`lightrag`) without other markers rehydrates healthy. A present
+ * boolean is trusted only when it agrees with the invariants above: `degraded: true` stays true, and
+ * `degraded: false` stays false absent a `fallback` marker, a `hindsight`/`none` backend, or any
  * `degraded_datasets` — but a contradictory `degraded: false` alongside any of those is
  * corrected to `true` (invariants win, F-29).
  */

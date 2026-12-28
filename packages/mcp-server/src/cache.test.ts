@@ -2326,7 +2326,11 @@ describe("classOf (uplift-4 S4)", () => {
 				untrusted: "notice",
 				backend: "index",
 				graph: { entities: 1, relations: 2 },
-				context: { memories: [{ id: "m1", text: "hi" }], events: [{ id: "e1", summary: "s" }], untrusted: "n" },
+				context: {
+					memories: [{ id: "m1", text: "hi", scope: null, repo: null }],
+					events: [{ id: "e1", ts: "2026-01-01T00:00:00.000Z", kind: "k", surface: "cursor", summary: "s" }],
+					untrusted: "n",
+				},
 			},
 			300,
 		);
@@ -2342,6 +2346,23 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(await cache.peek<Reply>("docs-search", "cursor", missingBackend)).toBeFalsy();
 		expect(await cache.peek<Reply>("docs-search", "cursor", badBackend)).toBeFalsy();
 		expect(await cache.peek<Reply>("docs-search", "cursor", badReason)).toBeFalsy();
+		// F-106: malformed context entries are misses, not rehydrated-and-served.
+		const badMemory = { repo: "acme/app", q: "bad-memory" };
+		const badEvent = { repo: "acme/app", q: "bad-event" };
+		await cache.put("docs-search", "cursor", badMemory, {
+			chunks: [],
+			untrusted: "n",
+			backend: "index",
+			context: { memories: [{}], events: [], untrusted: "n" },
+		}, 300);
+		await cache.put("docs-search", "cursor", badEvent, {
+			chunks: [],
+			untrusted: "n",
+			backend: "index",
+			context: { memories: [], events: [{ id: 1, ts: "t", kind: "k", surface: "s", summary: "x" }], untrusted: "n" },
+		}, 300);
+		expect(await cache.peek<Reply>("docs-search", "cursor", badMemory)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badEvent)).toBeFalsy();
 		const first = await cache.peek<Reply>("docs-search", "cursor", nested);
 		if (first === null || first === undefined) throw new Error("expected a cached reply");
 		first.graph.entities = 99;

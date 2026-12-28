@@ -1510,13 +1510,20 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 			if (chunk.graph !== undefined && (!isRecord(chunk.graph) || !Array.isArray(chunk.graph.entities) || !chunk.graph.entities.every((e) => typeof e === "string") || (chunk.graph.relations !== undefined && !isFiniteCount(chunk.graph.relations)))) return false;
 			if (chunk.provenance !== undefined && !isRecord(chunk.provenance)) return false;
 		}
+		// F-106: validate each entry's core fields, not just record-ness — `{}` or a non-string
+		// `id`/`text` (memory) / `id`/`ts`/`kind`/`surface`/`summary` (event) is a miss, never
+		// rehydrated-and-served. `scope`/`repo` are `string | null` on a real `DocsContextMemory`.
+		const memoryOk = (m: unknown): boolean =>
+			isRecord(m) && typeof m.id === "string" && typeof m.text === "string" && (typeof m.scope === "string" || m.scope === null) && (typeof m.repo === "string" || m.repo === null);
+		const eventOk = (e: unknown): boolean =>
+			isRecord(e) && typeof e.id === "string" && typeof e.ts === "string" && typeof e.kind === "string" && typeof e.surface === "string" && typeof e.summary === "string";
 		if (
 			nested.context !== undefined &&
 			(!isRecord(nested.context) ||
 				!Array.isArray(nested.context.memories) ||
-				!nested.context.memories.every(isRecord) ||
+				!nested.context.memories.every(memoryOk) ||
 				!Array.isArray(nested.context.events) ||
-				!nested.context.events.every(isRecord) ||
+				!nested.context.events.every(eventOk) ||
 				typeof nested.context.untrusted !== "string" ||
 				(nested.context.degraded !== undefined && typeof nested.context.degraded !== "string"))
 		)
@@ -1591,10 +1598,11 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 		// be rehydrated here, where every reader (`getOrLoad` hit/stale, `peek`, `peekMany`, persist round-trip)
 		// passes through — not only in `service.searchDocs`. The raw fields are validated by `shapeOk`
 		// BEFORE rehydration (an absent flag passes, so a legacy entry reaches rehydration and is a hit;
-		// a present malformed marker is a corrupt entry and a miss). Invariants (fallback/`none`/
-		// `degraded_datasets`) win over a contradictory stored boolean, mirroring `withInferredDegraded`;
-		// bare `hindsight` does not imply degraded (F-46: it was storable/replayable pre-Phase-145 and every
-		// fallback constructor sets `fallback`).
+		// a present malformed marker is a corrupt entry and a miss). Invariants (fallback, a
+		// `hindsight`/`none` backend, `degraded_datasets`) win over a contradictory stored boolean,
+		// mirroring `withInferredDegraded`: bare `hindsight` DOES imply degraded (F-100: `hindsight`
+		// is never a configured backend, so it rehydrates `degraded: true` and is evicted/refused
+		// at the store/replay boundaries, not served healthy).
 		let value: unknown = parsed.v;
 		let validated = false;
 		if (klass === "docs-search" && value !== null && typeof value === "object") {

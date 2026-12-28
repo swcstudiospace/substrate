@@ -123,7 +123,8 @@ export interface ScoredReply {
  * omits `degraded` on healthy replies (the old `degraded?: true` wire shape), so the required-boolean
  * type would otherwise lie at runtime (`undefined`); degraded replies carried `degraded: true` then too.
  * Inference mirrors `withInferredDegraded` (`docs-search.ts`): missing flag + `fallback`, a
- * `none` backend, or any `degraded_datasets` ⇒ degraded, else healthy (bare `hindsight` included).
+ * `hindsight`/`none` backend (bare `hindsight` included, F-100), or any `degraded_datasets`
+ * ⇒ degraded, else healthy. `backend` itself must name a known backend (F-105), else reject.
  */
 export function normalizeScoredReply(raw: unknown): ScoredReply {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("docs/search reply must be a JSON object");
@@ -131,6 +132,11 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 	// Validate the minimal `ScoredReply` shape at the fetch boundary: an error-shaped body (e.g. `{error: …}`
 	// from a proxy answering 200) must fail loudly here, not be scored as a healthy/empty reply or throw inside `scoreReply`.
 	if (!Array.isArray(reply.chunks)) throw new Error("docs/search reply must carry a chunks array");
+	// F-105: `backend` must name a known backend, like the cache `shapeOk` — a missing/non-string/
+	// unknown backend (a proxy/error-shaped body with a chunks array) rejects loudly here instead
+	// of being silently scored as healthy (`degraded: false`).
+	if (reply.backend !== "lightrag" && reply.backend !== "index" && reply.backend !== "hindsight" && reply.backend !== "none")
+		throw new Error("docs/search reply backend must be a known backend");
 	// F-52: an absent flag is the legacy healthy shape, but a present non-boolean (e.g. "true"
 	// from a proxy/other server) must reject, never coerce to healthy.
 	if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") throw new Error("docs/search reply degraded must be a boolean");

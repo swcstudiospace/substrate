@@ -1094,7 +1094,7 @@ describe("a docs reply names who served it", () => {
 		expect(primaryDidNotServe(reply, "index")).toBe(false);
 	});
 
-	test("withInferredDegraded is the one rehydration: fallback/degraded_datasets/none imply degraded; bare hindsight does not (Phase 145 F-24/F-25, F-46)", () => {
+	test("withInferredDegraded is the one rehydration: fallback/degraded_datasets/none/bare hindsight imply degraded (Phase 145 F-24/F-25, F-100)", () => {
 		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
 		expect(withInferredDegraded({ ...base }).degraded).toBe(false);
 		expect(withInferredDegraded({ ...base, degraded_datasets: [{ dataset: "agent-substrate", reason: "boom" }] }).degraded).toBe(true);
