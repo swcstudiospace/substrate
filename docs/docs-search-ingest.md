@@ -14,9 +14,9 @@ With `SUBSTRATE_DOCS_BACKEND` unset, a host with `LIGHTRAG_URL` uses LightRAG an
 | Surface | Call | Audit |
 |---|---|---|
 | MCP | `docs_search` `{question, datasets?, session_id?, context?}` | fail-open |
-| MCP | `docs_ingest` `{dataset, commit?, pages[{path, source_url?, body, heading_path?}], session_id?}` | fail-closed |
+| MCP | `docs_ingest` `{dataset, commit?, pages[{path, source_url?, body, heading_path?}], session_id?}` (operator only) | fail-closed |
 | REST | `POST /docs/search` (same fields, `question` required) | fail-open |
-| REST | `POST /docs/ingest` (bearer required; 401 anonymous, 403 guest) | fail-closed |
+| REST | `POST /docs/ingest` (operator token only; 401 anonymous, 403 otherwise) | fail-closed |
 | REST | `POST /docs/merge-trigger[?wait=1]` `{dataset?, commit, content_sha256}` (bearer, loopback only; 202 accepted, `?wait=1` 200/503) | fail-closed, as `docs_ingest` |
 | CLI | `substrate docs ingest --dataset NAME --path PATH --source-url URL [--commit C] [--heading H] [--session I]` | via the route |
 

@@ -11,6 +11,7 @@ import {
 	type TrackerChild,
 	TRACKERS,
 } from "./mcp-proxy.ts";
+import { PROXY_SECRET_HEADER } from "./substrate-proxy.ts";
 
 /** A fake `ultrathink-mcp serve <tracker>` child: records written lines, replies on demand. */
 class FakeChild implements TrackerChild {
@@ -63,6 +64,9 @@ type Harness = {
 	post(path: string, body: unknown, init?: { method?: string; raw?: string }): Promise<Reply>;
 };
 
+const SECRET = "fixture-boot-secret";
+const AUTH = { [PROXY_SECRET_HEADER]: SECRET };
+
 const open: Server[] = [];
 
 async function harness(opts: { timeoutMs?: number } = {}): Promise<Harness> {
@@ -71,6 +75,7 @@ async function harness(opts: { timeoutMs?: number } = {}): Promise<Harness> {
 	const logs: string[] = [];
 	let spawnWaiters: Array<{ index: number; resolve: (child: FakeChild) => void }> = [];
 	const server = createTrackerProxy({
+		secret: SECRET,
 		spawn: (tracker) => {
 			const child = new FakeChild(tracker);
 			children.push(child);
@@ -104,7 +109,7 @@ async function harness(opts: { timeoutMs?: number } = {}): Promise<Harness> {
 		post: async (path, body, init = {}) => {
 			const response = await fetch(`${base}${path}`, {
 				method: init.method ?? "POST",
-				headers: { "content-type": "application/json" },
+				headers: { ...AUTH, "content-type": "application/json" },
 				body: init.method && init.method !== "POST" ? undefined : (init.raw ?? JSON.stringify(body)),
 			});
 			const text = await response.text();
@@ -340,6 +345,22 @@ describe("StdioBridge child lifecycle", () => {
 	});
 });
 
+describe("tracker proxy origin guard", () => {
+	test("an Origin header, a foreign Host, or a missing or wrong secret is refused before any child is spawned", async () => {
+		const h = await harness();
+		const address = h.server.address();
+		const port = typeof address === "object" && address ? address.port : 0;
+		const send = (headers: Record<string, string>) =>
+			fetch(`http://127.0.0.1:${port}/mcp/linear`, { method: "POST", headers, body: JSON.stringify(LIST) });
+		expect((await send({ ...AUTH, origin: "http://evil.example" })).status).toBe(403);
+		expect((await send({ ...AUTH, host: "evil.example" })).status).toBe(421);
+		expect((await send({ ...AUTH, host: `localhost:${port}` })).status).toBe(421);
+		expect((await send({})).status).toBe(403);
+		expect((await send({ [PROXY_SECRET_HEADER]: "wrong" })).status).toBe(403);
+		expect(h.spawned).toEqual([]);
+	});
+});
+
 describe("log lines", () => {
 	test("every line is `[substrate-host] tracker mcp <tracker> <method>` (+ tool name) and never carries params, replies or stderr", async () => {
 		const h = await harness();
@@ -367,6 +388,7 @@ describe("startTrackerProxy", () => {
 	test("listens on 127.0.0.1:7412 only (injected listen)", () => {
 		const calls: Array<{ port: number; host: string }> = [];
 		const server = startTrackerProxy({
+			secret: SECRET,
 			spawn: (tracker) => new FakeChild(tracker),
 			log: () => {},
 			listen: (_srv, port, host, cb) => {

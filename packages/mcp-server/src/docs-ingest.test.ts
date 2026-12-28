@@ -290,7 +290,7 @@ describe("docs_ingest wiring", () => {
 			...repos.stores,
 			lightragFetch: fake.fetch,
 		});
-		const server = createMcpServer(substrate, "omp");
+		const server = createMcpServer(substrate, { surface: "omp", isOperator: true });
 		const client = new Client({ name: "substrate-test", version: "0.0.0" });
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
