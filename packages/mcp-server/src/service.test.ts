@@ -1221,8 +1221,8 @@ describe("append-mode enforcement", () => {
 		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never, lightragFetch });
 		const { planeRoster } = await substrate.health();
 		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "clickhouse", "superset", "iceberg"]);
-		expect(planeRoster.find((row) => row.name === "qdrant")).toBeUndefined();
-		expect(planeRoster.find((row) => row.name === "redpanda")).toBeUndefined();
+		expect(planeRoster.map((row) => row.name as string)).not.toContain("qdrant");
+		expect(planeRoster.map((row) => row.name as string)).not.toContain("redpanda");
 		expect(planeRoster.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "down", breaker: "open" });
 	});
 
