@@ -47,6 +47,7 @@ This part of `packages/mcp-server/src/planning` implements the observer that pub
 
 - `packages/cli/src/docs/ingest-all.ts`
 - `packages/mcp-server/src/config.ts`
+- `packages/mcp-server/src/dataplane/catalogue/steering.ts`
 - `packages/mcp-server/src/docs-allmarkdown.ts`
 - `packages/mcp-server/src/docs-datasets.ts`
 - `packages/mcp-server/src/docs-index/repo-datasets.ts`
@@ -64,7 +65,6 @@ This part of `packages/mcp-server/src/planning` implements the observer that pub
 - `packages/mcp-server/src/room-wake.ts`
 - `packages/mcp-server/src/server.ts`
 - `packages/mcp-server/src/service/adapters.ts`
-- `packages/mcp-server/src/session-context.ts`
 
 ## Files
 

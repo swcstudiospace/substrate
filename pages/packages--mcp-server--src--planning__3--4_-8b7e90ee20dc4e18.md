@@ -57,6 +57,7 @@ This part implements live steering for planning: deriving session-view state, de
 
 - `packages/cli/src/docs/ingest-all.ts`
 - `packages/mcp-server/src/config.ts`
+- `packages/mcp-server/src/dataplane/catalogue/steering.ts`
 - `packages/mcp-server/src/docs-allmarkdown.ts`
 - `packages/mcp-server/src/docs-datasets.ts`
 - `packages/mcp-server/src/docs-index/repo-datasets.ts`
@@ -74,7 +75,6 @@ This part implements live steering for planning: deriving session-view state, de
 - `packages/mcp-server/src/room-wake.ts`
 - `packages/mcp-server/src/server.ts`
 - `packages/mcp-server/src/service/adapters.ts`
-- `packages/mcp-server/src/session-context.ts`
 
 ## Files
 

@@ -27,6 +27,7 @@ Check that any change preserves the `truncated`/`unlisted` gating in `packages/m
 
 - `packages/cli/src/docs/ingest-all.ts`
 - `packages/mcp-server/src/config.ts`
+- `packages/mcp-server/src/dataplane/catalogue/steering.ts`
 - `packages/mcp-server/src/docs-allmarkdown.ts`
 - `packages/mcp-server/src/docs-datasets.ts`
 - `packages/mcp-server/src/docs-index/repo-datasets.ts`
@@ -44,7 +45,6 @@ Check that any change preserves the `truncated`/`unlisted` gating in `packages/m
 - `packages/mcp-server/src/room-wake.ts`
 - `packages/mcp-server/src/server.ts`
 - `packages/mcp-server/src/service/adapters.ts`
-- `packages/mcp-server/src/session-context.ts`
 
 ## Files
 
