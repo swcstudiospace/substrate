@@ -2,6 +2,12 @@
 
 Shipped changes, newest first. Each entry names the switch or command an operator uses. Commit hashes give the detail.
 
+## 2026-12-28
+
+### Docs replies always carry `degraded` (Phase 145, breaking for typed consumers)
+
+- `SearchReply.degraded` (`docs_search`) and `RagLightragResult.degraded` (`docs_lightrag_query`, MCP and REST) are now a required `boolean` — `false` on a healthy answer that previously omitted the field — instead of the old `degraded?: true`. External TypeScript consumers typed against `degraded?: true` who tested `degraded === undefined` for health must migrate to `degraded === false`. `/healthz.docs.degraded` is likewise always present.
+
 ## 2026-12-24
 
 ### claude-mem collector (`packages/collectors/src/claude-mem.ts`)

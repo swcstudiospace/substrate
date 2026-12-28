@@ -470,10 +470,11 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		ragResultCache.delete(key);
 		return undefined;
 	}
-	// A reply cached before `degraded` became required has no flag: infer it from every degraded shape
-	// (fallback, none/hindsight backend, or a reason such as a partial answer), matching `searchDocs`.
+	// A reply cached before `degraded` became required has no flag: infer it only from shapes already known
+	// to imply degradation (fallback, none/hindsight backend). `reason` alone does not: under the old
+	// `degraded?: true` contract it was independent, and degraded replies were never stored, so absent means healthy.
 	if (typeof entry.result.degraded === "boolean") return entry.result;
-	return { ...entry.result, degraded: entry.result.fallback !== undefined || entry.result.backend === "none" || entry.result.backend === "hindsight" || entry.result.reason !== undefined };
+	return { ...entry.result, degraded: entry.result.fallback !== undefined || entry.result.backend === "none" || entry.result.backend === "hindsight" };
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
