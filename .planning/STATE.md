@@ -1065,3 +1065,99 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 - Merged PR #580 (merge 6687e3de), deployed as release-20261228-6687e3d (preflight enforce pass). A huddle's `woken` now counts addressed surfaces that took a turn (`turned_by`); wake receipts read as `noticed`. Huddle posts wake residents with a huddle notice naming the huddle and the `huddle_say` call.
 - Live proof on the deployed release: huddle hd-b74fe184b432be24 (graph ut-my2r6ek1-397d4ffa, opened by claude-code to omp and duet) — omp resident consumed the notice with no human relay and took turns 1–2; `huddle_status` showed `woken: 1, turned_by: [omp]`; closed landed, memory kept.
 - Open, owner-held: duet has no resident runtime on this host (receipt `no_live_session`); the `muse` surface is absent from `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, so muse-opened huddles queue no wake notice (`agent-author-refused`) — one-line env remedy in the phase summary, awaiting the owner's ruling.
+
+## SI Waves W4.1 verification (2026-12-28, origin/main 10f9dc1a)
+
+Executed clone-based under the programme's method ruling (the canonical
+folder is another lane's live workspace and was not touched; production was
+not touched). Full records: `phases/139-live-fabric-repair/139-VERIFICATION.md`,
+`phases/140-delta-threads/140-VERIFICATION.md`,
+`phases/141-wake-and-steering/141-VERIFICATION.md`,
+`phases/142-huddle-wake-leg/142-VERIFICATION.md`,
+`phases/143-huddle-recall/143-VERIFICATION.md`.
+
+- **v1.20 phases 139–143 verified against `origin/main`.** 140 PASS, 141 PASS,
+  142 PASS, 143 PASS (HC-40 proven 6/6 on a real Postgres). 139 PARTIAL:
+  HC-02 and HC-03 pass and the HC-01 fix is verified in code and tests, but
+  HC-01's 24-hour breaker-closed soak was never recorded anywhere and is not
+  claimed; HC-04 to HC-06 are owner steps (deploy, sign-ins) that a clone
+  verification cannot perform. Phase 144 was not in scope and stays open.
+- **v1.17 closure audit — STATE's claims confirmed against `origin/main`.**
+  MF7 closed in code (PR #372, ancestor; `SUBSTRATE_RECALL_GREPTIME` on/enforce
+  in config). MF8 closed in code (PR #370, ancestor; `service.ts` wires the
+  canary's `onParity` to `applyParityReport`). MF14 closed in code (the
+  doc-refresh producer rides `SUBSTRATE_ANDA_DOCS`; the CLI adapter is in
+  `packages/cli/src/corpus/doc-refresh-ingest.ts`; `phases/114-cognition-wiring/MF14-CLOSURE.md`).
+  MF16 closed in code (PR #515, ancestor; `SUBSTRATE_ANDA_EXACT_READ` default
+  off). Hold condition 2 (phase 117 unwired) is closed in code on current
+  `origin/main`: the `phase-117d` block in `service.ts` wires the MF28 canary
+  and the MF30 lessons writer into the service behind default-off flags. What
+  remains open is the record, not the code: the v1.17 milestone audit has not
+  been re-run, the milestone is still not completed and its archive is still
+  held, the audit's live-paths list (NATS JetStream broker, Dragonfly Lua,
+  Databend view DDL, Nexus replay, Greptime and Timescale archive, Solana
+  devnet) is still unverified in the milestone record, and phase 118's review
+  debt stands as recorded in `phases/118-quality-baseline/REVIEW.md` (21
+  Medium, 11 Low, self-described open debt). One stale text found and fixed
+  by the same PR as this note: the header comment in `recall-bandit.ts` still
+  said `applyParityReport` has no production caller.
+- **v1.18 closure audit — confirmed.** All five phase PRs (#361 to #365) are
+  ancestors of `origin/main`; the audit's status `complete_with_debt` stands.
+  The audit's NF21 gap (no producer of the recorded-recall log) was closed in
+  code after the audit by PR #368 (ancestor); NF21 stays partial in this
+  record because the replay side has no live run recorded. NF27's wiring gap
+  (MF28, MF30) is closed by the same phase-117d wiring above. The audit's
+  live paths (Qdrant REST, Redpanda HTTP Proxy, ClickHouse HTTP and DDL, the
+  CDC sink end to end) were never run and remain unrun in the record. Archive
+  still held; audit not re-run.
+- **v1.19 closure audit — confirmed.** The audit's status `gaps_found` stands
+  on `origin/main`: the 14 gaps are still recorded as gaps in the phases' own
+  VERIFICATION files (phase 132: XFD-31, XFD-36, XFD-39; phase 135: XFD-61,
+  XFD-68; phase 136: XFD-78; phase 137: XFD-83 to XFD-90), and no post-audit
+  addendum closes any of them. PR #522 merged the cloud-account items, but
+  phase 132's verification still records its Iceberg legs as gaps — they turn
+  on live catalog behaviour, not on merged code. The 18 parked features and
+  HITL Q2 to Q6 and Q8 stand. The milestone is not completed and its audit
+  has not been re-run.
+- **v1.7 outstanding items, in ROADMAP order.** Phases 66, 67 and 68 stay
+  PARTIAL and the milestone stays incomplete (owner decision 11: gaps are not
+  accepted as debt). Of the audit's three code follow-ups: F3 is done in code
+  (the corpus ingest gate refuses a non-operator caller with
+  `operator-required` in `packages/mcp-server/src/corpus/service.ts`); F1 is
+  discharged by events — the re-rank it said did not exist is implemented
+  (`SUBSTRATE_DOCS_RERANK` is read in `config.ts` and documented in
+  `docs/data-planes.md`), and the one stale text it left, the waiting notice
+  in `docs/runbooks/docs-rag-operations.md` step 6, is corrected by the same
+  PR as this note; F2 is half done — a verdict is bounded per (surface,
+  session, document) with the latest verdict winning, but a verdict is not
+  tied to a retrieval the session made, and that binding needs a design
+  decision for the telemetry-off case before it is code. The rest is not
+  executable from a repository: phase 63's live ingest and phase 66's
+  migration rehearsal wait on the operator rehearsal in decision 7; phase
+  64's live TEI contact, phase 65's trigger installs and phase 67's hook
+  install and live delivery are operator acts; phase 68's merge-back
+  check-then-note race is a design-level fix (the note store is local git
+  refs, so a cross-host race needs a shared-state design, not a patch) and
+  its report timer is excluded by decision 4; phase 69's anchored hour waits
+  on anchor funding (decision 9); phase 70's human-labelled set is a budget
+  decision (decision 10). Decisions 1 to 11 themselves stand as recorded,
+  awaiting the owner's review; none was accepted on the owner's behalf here.
+- **v1.11 outstanding items, in ROADMAP order.** The phases are complete as
+  the audit records, with two named remainders: phase 94's Stage 2 (a live
+  storage operation, operator-executed) is still pending, and phase 96's
+  nightly backup job is still staged disabled, its enable an owner step. The
+  carried-forward deferred set is dispositioned as follows: phase 46 —
+  criterion 2 closed by the operator's attestation (2026-12-24); the storage
+  deletion is a destructive owner act and the graph/hybrid modes wait on an
+  LLM route, since overtaken by the document index replacing LightRAG (ADR
+  0029); phase 61 — criterion 3 stays partial until an operator installs the
+  printed hook configuration, debt the owner accepted on 2026-10-28; phases
+  66 to 68 — see v1.7 above; phase 71 — the 2026-12-24 owner decisions record
+  it passed 5/5 with the replaced durability suites accepted as a contract
+  change, so its row in the Deferred Verification table below is stale
+  against that later record (the table is left as written; this note is the
+  correction); phase 74 — human verification only, for the migration step 43
+  rehearsal (operator-gated); phase 76 — the claim-withdrawal policy and the
+  systemd buffer paths are operator-gated; phase 77 — the migrations 44 and
+  45 rehearsal is operator-gated; phase 78 — the reconcile unit is staged
+  under `infra/vps` and not installed (operator gate).
