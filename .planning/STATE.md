@@ -1161,3 +1161,17 @@ not touched). Full records: `phases/139-live-fabric-repair/139-VERIFICATION.md`,
   systemd buffer paths are operator-gated; phase 77 — the migrations 44 and
   45 rehearsal is operator-gated; phase 78 — the reconcile unit is staged
   under `infra/vps` and not installed (operator gate).
+
+## v1.23 Continuum data plane (2026-12-28)
+
+Milestone v1.23 (phases 156 to 165) is opened; plan:
+[milestones/v1.23-continuum-dataplane.md](milestones/v1.23-continuum-dataplane.md). Nothing is verified or deployed.
+The frontmatter above still describes v1.20 and is left unchanged.
+
+Default answers in force:
+
+- **Run scope:** foundations plus pilot (156, 157, 158, 160, the hypertable part of 161, the Swarm and Ultrathink
+  pilot of 162).
+- **Live changes:** additive only.
+- **Ledger:** batched Merkle roots with a per-call inclusion proof; no per-call transaction.
+- **Budget:** no new paid resources.
