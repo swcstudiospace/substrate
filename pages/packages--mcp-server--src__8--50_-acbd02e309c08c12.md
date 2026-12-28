@@ -1,50 +1,45 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (8/50)","sourcesHash":"112df45826a3fb1f9cbad3fd5b7a737ea395b7d032bfc3bb51c0180b9a29d69b","sourceSha":"1b1d2c0bb0e3dc693f9c562c156ec797bc651497","sources":["packages/mcp-server/src/consistency-verify.ts","packages/mcp-server/src/consolidation-watch.ts","packages/mcp-server/src/consumer-checkpoint.ts","packages/mcp-server/src/consumer-lag.ts","packages/mcp-server/src/consumer-registry.ts","packages/mcp-server/src/context-matrix-gate.ts","packages/mcp-server/src/contract-seed-run.ts","packages/mcp-server/src/court.ts","packages/mcp-server/src/crew-loops.ts","packages/mcp-server/src/cross-layer-reconcile-pairs.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (8/50)","sourcesHash":"0b9aeb43682b0beb5ec7bd806282601c5369dbb3f0ac043c9afa796002a2caab","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/consistency-verify.ts","packages/mcp-server/src/consolidation-watch.ts","packages/mcp-server/src/consumer-checkpoint.ts","packages/mcp-server/src/consumer-lag.ts","packages/mcp-server/src/consumer-registry.ts","packages/mcp-server/src/context-matrix-gate.ts","packages/mcp-server/src/context-window/assemble.ts","packages/mcp-server/src/context-window/dragonfly-store.ts","packages/mcp-server/src/context-window/store.ts","packages/mcp-server/src/context-window/tool.ts","packages/mcp-server/src/context-window/types.ts","packages/mcp-server/src/contract-seed-run.ts","packages/mcp-server/src/court.ts","packages/mcp-server/src/crew-loops.ts"]} -->
 # packages/mcp-server/src (8/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` compares memory, ledger, cache, and consumer-position records for drift, gates selected promotions and loop handoffs, and emits data-only repair plans without performing most repairs itself.
+This part of the codebase provides cross-store consistency checks, consumer position and lag tracking, consolidation recovery, and bounded context-window storage for `packages/mcp-server/src`.
 
 ## Interface
 
-- `packages/mcp-server/src/consistency-verify.ts` exports `verifyConsistency`, `planRepairs`, `formatReportJson`, `formatReportText`, `defaultDocumentId`, `findContender`, `scrubReason`, `ReaderUnsupported`, `ConsistencyOptionError`, constants including `CONSISTENCY_SCHEMA`, `FINDING_CODES`, `STORES`, and reader/report/repair types. `verifyConsistency` consumes injected `IndexReader`, `PlaneReader`, `LedgerReader`, and optional `OutboxReader`.
-- `packages/mcp-server/src/consolidation-watch.ts` exports `createConsolidationWatch`, `ConsolidationWatchSweep`, consolidation limits, `CONSOLIDATION_ALERT_SUBJECT`, and state/dependency/outcome types.
-- `packages/mcp-server/src/consumer-checkpoint.ts` exports `checkpointSession`, `parseCursor`, `compareCursor`, `formatCursor`, `foldPosition`, `decideCheckpoint`, and `cleanReason`.
-- `packages/mcp-server/src/consumer-lag.ts` exports `lagState`, `summarizeLags`, lag thresholds, and lag types.
-- `packages/mcp-server/src/consumer-registry.ts` exports `consumersFromEnv`, `parseRegister`, `foldConsumers`, `isUnchanged`, `withOrphans`, registry constants, and consumer types.
-- `packages/mcp-server/src/context-matrix-gate.ts` exports `CandidateEntry`, `PromotionDecision`, and `decidePromotion`.
-- `packages/mcp-server/src/contract-seed-run.ts` is a top-level executable script; it exports nothing and accepts `--admitted-by`.
-- `packages/mcp-server/src/court.ts` exports mode/ref/question/outcome parsers, `caseId`, `caseSubject`, `isCaseId`, `encodeCase`, `decodeCase`, `precedentText`, and `disputedEntryIds`.
-- `packages/mcp-server/src/crew-loops.ts` exports mode/requirement parsers, `crewPhaseOf`, `phaseIndex`, `seamsFor`, `planCrew`, and `seamVerdict`.
-- `packages/mcp-server/src/cross-layer-reconcile-pairs.ts` exports `reconcileIndexLedger`, `reconcileCacheIndex`, `reconcileDatabendIndex`, `runPairReconcile`, `planCacheIndexRepair`, `applyCacheIndexRepair`, adapters `pairLedgerFrom`, `pairIndexFrom`, `pairCacheFrom`, pair constants, and report/plan types.
+- `packages/mcp-server/src/consistency-verify.ts` exports `verifyConsistency(readers, options)`, `planRepairs(report)`, `formatReportJson(report)`, `formatReportText(report)`, `defaultDocumentId(entry)`, `findContender(...)`, `scrubReason(text)`, plus reader interfaces, finding/store constants, and `ConsistencyOptionError`/`ReaderUnsupported`.
+- `packages/mcp-server/src/consolidation-watch.ts` exports `createConsolidationWatch(deps)` returning `{ check() }`, and `ConsolidationWatchSweep` with `start()`, `stop()`, and `tick()`.
+- `packages/mcp-server/src/consumer-checkpoint.ts` exports `parseCursor`, `compareCursor`, `formatCursor`, `foldPosition`, `decideCheckpoint`, `cleanReason`, and `checkpointSession`; `packages/mcp-server/src/consumer-lag.ts` exports `lagState` and `summarizeLags`; `packages/mcp-server/src/consumer-registry.ts` exports `parseRegister`, `foldConsumers`, `isUnchanged`, `withOrphans`, and `consumersFromEnv`.
+- `packages/mcp-server/src/context-matrix-gate.ts` exports `decidePromotion(candidate, accepted)`.
+- `packages/mcp-server/src/context-window/assemble.ts` exports `assemble` and `estimateTokens`; `packages/mcp-server/src/context-window/dragonfly-store.ts` exports `DragonflyContextStore`; `packages/mcp-server/src/context-window/store.ts` exports `MemoryContextStore`; `packages/mcp-server/src/context-window/tool.ts` exports `ContextWindow`, `contextWindowFor(config)`, and `registerContextWindowTools(...)`, which registers `context_append` and `context_window`.
+- `packages/mcp-server/src/court.ts` exports ref/question/outcome parsers, `caseId`, `decodeCase`, `precedentText`, and `disputedEntryIds`; `packages/mcp-server/src/crew-loops.ts` exports `parseCrewPhaseRequires`, `crewPhaseOf`, `seamsFor`, `planCrew`, and `seamVerdict`.
+- `packages/mcp-server/src/contract-seed-run.ts` is a top-level executable script with no exported interface.
 
 ## Contracts
 
-- `verifyConsistency` validates options through bounded integer checks and throws `ConsistencyOptionError`; reader failures become per-store `store_unreachable`, while findings already collected remain. Its `ok` requires zero findings, all stores `ok`, and no skipped checks. Findings are sorted, capped for display, counted exactly in `counts`, and carry tokenized identifiers through `token`.
-- Plane checks exclude forgotten, superseded, expired, unsourced, underivable, and parked entries from missing-document findings as encoded in the scan. Ledger pairing uses exact `entry_id` matches plus a writer/scope/kind/time heuristic for legacy events, emitting `ledger_pairing_ambiguous` when that heuristic and an exact match contend.
-- `planRepairs` only returns steps; `hash_mismatch` and ledger findings become `unrepairable`, as does an orphan naming no entry.
-- Consolidation recovery is bounded by attempts and doubling backoff stored per bank in memory; a clean read deletes the episode, and terminal alerting requires `enqueue !== null` and an unalerted episode.
-- Checkpoint movement permits forward or equal cursors and rejects regression; registry and court folds skip malformed rows/refs rather than throwing for those rows.
-- `decidePromotion` applies malformed, unsourced, secret, pii/speculative, conflict, already-accepted, then accepted checks in that order.
-- Cross-layer pairs return `unavailable` or `incomplete` instead of drift for unreadable or truncated layers. Cache repair requires `confirm === planId`, a digest-valid stored plan, and a fresh state digest match before any `bump`.
+- `verifyConsistency` throws `ConsistencyOptionError` for out-of-range options; reader failures are recorded per store instead of thrown, and `ok` requires zero findings, every store `ok`, and no skipped checks. Findings are sorted and capped in the list while `findings_total` counts all. Expired, unsourced, underivable, parked, superseded, and forgotten entries are excluded from missing-in-plane findings by explicit branches; ledger pairing uses exact `entry_id` first in effect but preserves legacy heuristic consumption, reporting `ledger_pairing_ambiguous` rather than choosing a contender.
+- `createConsolidationWatch.check()` returns `{ state: "off" }` when disabled; a failed bank read increments `failed` and continues the sweep. Recovery consumes an attempt even when a recovery call throws, backs off by doubling, deletes the episode when a bank reads clean, and enqueues at most one terminal alert per in-memory episode.
+- `parseCursor` requires an ISO timestamp that round-trips and an id matching its regex; `decideCheckpoint` allows forward or equal movement and rejects regression. `foldPosition` counts checkpoints only from the consumer's own surface and takes the last counted note.
+- `lagState` gives `retired` and `no-position` precedence over lag thresholds; `summarizeLags` excludes retired consumers and caps `worst` at 10.
+- `parseRegister` validates name/programme syntax, requires a purpose of at least 8 trimmed characters, caps kinds at 12 allowed values, and deduplicates and sorts them. `foldConsumers` lets a later register replace or revive the same `(surface, name)` and ignores a retire for an unknown consumer.
+- `decidePromotion` applies rules in a fixed order: malformed, unsourced, secret, pii/speculative, conflict, already-accepted, then accepted.
+- The context window deduplicates by item id within a `(surface, session)` window, caps each kind separately in `MemoryContextStore`, and expires sessions after append. `ContextWindow` returns refused results for disabled, unauthenticated, or foreign-surface calls, and degraded results instead of throwing when the store fails.
 
 ## Connections
 
-- Consistency depends on `event.ts`, `memory-forget.ts`, `memory-policy.ts`, `memory-retain.ts`, `memory-write.ts`, `redact.ts`, and `types.ts`.
-- Consolidation depends on `fabric-outbox.ts` types, `metrics-history.ts` timer types, and `node:crypto`.
-- Consumer modules depend on `redact.ts` and, for registry enablement, `env-flag.ts`; court depends on `repo-scope.ts` types and `node:crypto`; crew loops depend on `loop-event.ts` and `capability-routing.ts`.
-- Context gate depends on `memory-classify.ts` and `redact.ts`.
-- The seed script depends on `config.ts`, `greptime.ts`, `loop-contract-registry.ts`, `loop-contract-seed.ts`, and `service.ts`.
-- Reconcile pairs depend on `@​substrate/observability`, `cache.ts`, `corpus/validate.ts`, `greptime.ts`, `cross-layer-reconcile.ts`, `redact.ts`, `index-store.ts`, and `types.ts`.
+- `packages/mcp-server/src/consistency-verify.ts` depends on `./event.ts`, `./memory-forget.ts`, `./memory-policy.ts`, `./memory-retain.ts`, `./memory-write.ts`, `./redact.ts`, and `./types.ts`.
+- `packages/mcp-server/src/consolidation-watch.ts` depends on `./fabric-outbox.ts` and `./metrics-history.ts`; `packages/mcp-server/src/consumer-registry.ts` depends on `./env-flag.ts` and `./redact.ts`; `packages/mcp-server/src/context-matrix-gate.ts` depends on `./memory-classify.ts` and `./redact.ts`.
+- `packages/mcp-server/src/context-window/dragonfly-store.ts` depends on `../cache.ts`; `packages/mcp-server/src/context-window/tool.ts` depends on `../config.ts`, `../mcp-attribution.ts`, `../redact.ts`, and `../types.ts`.
+- `packages/mcp-server/src/crew-loops.ts` depends on `./loop-event.ts`, `./capability-routing.ts`, and `./repo-scope.ts`. `packages/mcp-server/src/contract-seed-run.ts` builds on `./config.ts`, `./greptime.ts`, `./loop-contract-seed.ts`, and `./service.ts`.
 
 ## Review notes
 
-- Check bound, truncation, cursor-progress, timeout, and deadline paths in `verifyConsistency`; any skipped bank or check must keep `ok` false.
-- Check ledger bucket canonicalization, skew/lag boundaries, grace/window handling, and ambiguity detection against both exact and legacy events.
-- Check shared subject documents, parked retains, and truncated scans before accepting forgotten/orphan findings.
-- Check consolidation episode reset, attempt consumption on thrown recovery calls, backoff timing, alert dedupe hashing, and sweep single-flight/stop behavior.
-- Check cursor round-tripping, fold ordering, programme/name validation, and lag severity ordering when consumer formats change.
-- Check repair-plan completeness flags and that `applyCacheIndexRepair` writes only the two planned generation keys after reconfirmation.
+- Check that bound changes in `consistency-verify.ts` keep truncation, `skipped_checks`, and `ok` consistent, and that new finding codes are handled in `planRepairs`.
+- Check ledger pairing changes against exact, legacy, replayed, swept, and ambiguous cases, especially window, lag, skew, and grace boundaries.
+- Check consolidation changes for attempt consumption on failure, episode reset on clean reads, and alert dedupe across restarts.
+- Check checkpoint and registry folds for ordering assumptions: both consume rows oldest first in chain order.
+- Check context-window changes for redaction before storage, duplicate-id handling, per-kind caps, TTL refresh, and degraded rather than thrown store failures.
+- Check `decidePromotion` rule ordering, since moving one check changes denied versus held outcomes.
 
 <!-- openwiki:generated -->
 
@@ -79,7 +74,11 @@ This part of `packages/mcp-server/src` compares memory, ledger, cache, and consu
 - `packages/mcp-server/src/consumer-lag.ts`
 - `packages/mcp-server/src/consumer-registry.ts`
 - `packages/mcp-server/src/context-matrix-gate.ts`
+- `packages/mcp-server/src/context-window/assemble.ts`
+- `packages/mcp-server/src/context-window/dragonfly-store.ts`
+- `packages/mcp-server/src/context-window/store.ts`
+- `packages/mcp-server/src/context-window/tool.ts`
+- `packages/mcp-server/src/context-window/types.ts`
 - `packages/mcp-server/src/contract-seed-run.ts`
 - `packages/mcp-server/src/court.ts`
 - `packages/mcp-server/src/crew-loops.ts`
-- `packages/mcp-server/src/cross-layer-reconcile-pairs.ts`

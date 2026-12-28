@@ -1,49 +1,37 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (14/50)","sourcesHash":"a6ec05d40bfd70a8f2e850c51995496e607d334b75cb6164d3596f9e2af3f249","sourceSha":"1b1d2c0bb0e3dc693f9c562c156ec797bc651497","sources":["packages/mcp-server/src/event-ack.ts","packages/mcp-server/src/event-attest.ts","packages/mcp-server/src/event-buffer.ts","packages/mcp-server/src/event-bus.ts","packages/mcp-server/src/event-dead-letter.ts","packages/mcp-server/src/event-gate.ts","packages/mcp-server/src/event-id.ts","packages/mcp-server/src/event-outbox.ts","packages/mcp-server/src/event-schema.ts","packages/mcp-server/src/event-seq.ts","packages/mcp-server/src/event-sources.ts","packages/mcp-server/src/event-stream.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (14/50)","sourcesHash":"f1f0d5405f885ed3c03f31777795203f5992b1d60d8683bf22596b80093302a2","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/embed-router.ts","packages/mcp-server/src/embed.ts","packages/mcp-server/src/embedding-drift.ts","packages/mcp-server/src/embedding-sync.ts","packages/mcp-server/src/env-flag.ts","packages/mcp-server/src/episode-consolidation.ts","packages/mcp-server/src/event-ack.ts","packages/mcp-server/src/event-attest.ts","packages/mcp-server/src/event-buffer.ts","packages/mcp-server/src/event-bus.ts","packages/mcp-server/src/event-dead-letter.ts","packages/mcp-server/src/event-gate.ts","packages/mcp-server/src/event-id.ts","packages/mcp-server/src/event-outbox.ts","packages/mcp-server/src/event-schema.ts","packages/mcp-server/src/event-seq.ts"]} -->
 # packages/mcp-server/src (14/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase implements validation, delivery, ordering, and notification helpers for substrate ledger events in `packages/mcp-server/src`.
+This part of `packages/mcp-server/src` provides embedding routing, caching, synchronisation and drift monitoring, plus pure and stateful helpers for reliable, validated, acknowledged and attestable ledger events.
 
 ## Interface
 
-- `packages/mcp-server/src/event-ack.ts`: exports `EVENT_ACK_ACTION`, `ACK_OUTCOMES`, `ACK_REASON_MAX`, `ACK_READ_LIMIT`, `eventAckFromEnv`, `ackSession`, `parseAck`, `foldAcks`, `countByOutcome`, `isRepeat`, and types `AckOutcome`, `AckInput`, `AckParse`, `AckRow`, `Ack`.
-- `packages/mcp-server/src/event-attest.ts`: exports `ATTEST_MAX_IDS`, `ATTESTATION_TYPE`, `eventSignFromEnv`, `eventIntact`, `attestationBody`, `parseIds`, and types `Attestation`, `IdsParse`.
-- `packages/mcp-server/src/event-buffer.ts`: exports `DEFAULT_EVENT_BUFFER_MAX`, `DEFAULT_EVENT_BUFFER_MAX_ATTEMPTS`, `DEFAULT_DEAD_LETTER_MAX`, `EVENT_DRAIN_TICK_MS`, `DEAD_LETTER_CAUSES`, `DeadLetterStore`, `EventBuffer`, and types including `BufferedEvent`, `DeadLetter`, `DeadLetterCause`, `EventDelivery`, `EnqueueOutcome`, `GapRecord`, `TransitionApplyResult`.
-- `packages/mcp-server/src/event-dead-letter.ts`: exports a second, distinct `DeadLetterStore`, `DEAD_LETTER_REASONS`, `StoredDeadLetter`, and types `DeadLetterReason`, `DeadLetterCandidate`, `DeadLetterRecord`, `DeadLetterOptions`.
-- `packages/mcp-server/src/event-bus.ts`: exports `EVENT_BUS_CHANNEL`, `MAX_HINT_BYTES`, `RECONNECT_MIN_MS`, `RECONNECT_MAX_MS`, `PUBLISH_DEADLINE_MS`, `createEventBus`, and types `EventHint`, `EventBusClient`, `EventBus`, `EventBusStats`, `MeasureEventBus`, `EventBusDeps`.
-- `packages/mcp-server/src/event-gate.ts`: exports `EVENT_GATE_ACTION`, `GATE_SCAN_MAX_CHARS`, `parseEventGateMode`, `gateScanText`, `gateScan`, `gateRefuses`, `gateFinding`, `gateRefusalText`, `defectPayload`, and types `EventGateMode`, `GateVerdict`.
-- `packages/mcp-server/src/event-id.ts`: exports `eventIdDeterministicFromEnv`.
-- `packages/mcp-server/src/event-outbox.ts`: exports `EVENT_SUBJECT_PREFIX`, `EVENT_OUTBOX_SWEEP_DEFAULT_S`, `EVENT_OUTBOX_LOOKBACK_MS`, `SWEEP_BATCH`, `eventOutboxFromEnv`, `eventDedupeKey`, `eventSubject`, `announcement`, `planSweep`, `newStats`, and related types.
-- `packages/mcp-server/src/event-schema.ts`: exports `EVENT_SCHEMA_ACTION`, `EVENT_SCHEMA_UNREGISTERED_ACTION`, `EVENT_SCHEMA_MAX_ISSUES`, `PAYLOAD_SCHEMAS`, `parseEventSchemaMode`, `schemaDigest`, `checkPayload`, `unregisteredPair`, `schemaRefuses`, `schemaRefusalText`, `schemaDefectPayload`, `describeSchemas`, and related types.
-- `packages/mcp-server/src/event-seq.ts`: exports `EVENT_SEQ_KEY`, `eventSeqFromEnv`, `withSeq`, `seqOf`, `nextSeq`, `seqReport`, and types `SeqGap`, `SeqReport`.
-- `packages/mcp-server/src/event-sources.ts`: exports `EVENT_SOURCES`, `SILENT_SOURCES`, and types `SurfaceRule`, `EventSource`, `SilentSource`; each `EventSource` provides `sample()`. No other caller is shown in the given sources.
-- `packages/mcp-server/src/event-stream.ts`: exports `EVENT_STREAM_KEY`, `STREAM_COMMANDS`, stream length/read limits, `eventStreamFromEnv`, `parsePosition`, `positionBefore`, `parseCount`, `parseRange`, `StreamBackendError`, `dragonflyStreamBackend`, and related types.
+`packages/mcp-server/src/embed-router.ts` exports `createEmbedRouter`, `EmbedRouter`, `EmbedRouterDeps`, `EmbedRouterMember`, `EmbedPlaneSnapshot`, `EmbedPlaneStats`, `EmbedSpilloverPolicy`, and constants including `EMBED_PLANE_HEALTH_TTL_MS`, `EMBED_PROBE_FIRST_TIMEOUT_MS`, `EMBED_PLANE_STATES`, `EMBED_INTERACTIVE_MAX_TEXTS`, `EMBED_LATENCY_RING_SIZE` and `EMBED_SPILLOVER_DEFAULTS`. Its router implements `TeiClient` and adds `planesSnapshot()`.
+
+`packages/mcp-server/src/embed.ts` exports `createEmbeddingService`, `EmbeddingService`, `EmbeddingResult`, `EmbedAnswerPlane`, `EMBED_ANSWER_PLANES`, `embeddingDigest`, `encodeVector` and `decodeVector`. `packages/mcp-server/src/embedding-drift.ts` exports `EmbeddingDriftDetector`, `DriftOptions`, `DriftPhase` and `DriftState`; `packages/mcp-server/src/embedding-sync.ts` exports `runEmbeddingSync`, `pointIdForHash`, sync types and batch constants. `packages/mcp-server/src/episode-consolidation.ts` exports `clusterEpisodes`, `composeSummary`, `runConsolidation` and related types.
+
+`packages/mcp-server/src/env-flag.ts` exports `envFlag`. Event modules export parsers, switches, stores and helpers: `parseAck`, `foldAcks`, `countByOutcome` and `isRepeat` in `packages/mcp-server/src/event-ack.ts`; `eventIntact`, `attestationBody` and `parseIds` in `packages/mcp-server/src/event-attest.ts`; `EventBuffer` and `DeadLetterStore` in `packages/mcp-server/src/event-buffer.ts`; `createEventBus` in `packages/mcp-server/src/event-bus.ts`; another `DeadLetterStore` in `packages/mcp-server/src/event-dead-letter.ts`; gate, schema, sequence, deterministic-ID and outbox helpers in `packages/mcp-server/src/event-gate.ts`, `packages/mcp-server/src/event-schema.ts`, `packages/mcp-server/src/event-seq.ts`, `packages/mcp-server/src/event-id.ts` and `packages/mcp-server/src/event-outbox.ts`.
+
+No external call sites are shown in the supplied sources; internally, the embedding service calls its injected `TeiClient`, the sync calls injected `readBatch`, `embed`, `plane`, cursor and callback dependencies, and consolidation calls the injected Nexus `observe`.
 
 ## Contracts
 
-- `parseAck` in `packages/mcp-server/src/event-ack.ts` requires `evt_` plus 32 hex chars, an outcome in `ACK_OUTCOMES`, a non-empty reason for `declined`/`failed`, and a consumer matching its pattern or defaulting to `default`; it truncates the redacted reason to `ACK_REASON_MAX`. `foldAcks` skips rows whose payload action, outcome, or consumer do not match, and keeps the last row per surface/consumer key.
-- `parseIds` in `packages/mcp-server/src/event-attest.ts` requires 1 to `ATTEST_MAX_IDS` ids of the same event-id form and deduplicates them. `eventIntact` compares `eventHash` of the event without `hash` against the stored `hash`.
-- `EventBuffer.enqueue` in `packages/mcp-server/src/event-buffer.ts` dead-letters with cause `overflow` at `max` or `exhausted` when attempts reach `maxAttempts`; `runDrain` preserves per-session order, blocks a session after a non-due or transiently failed entry, dead-letters `refused` outcomes immediately, and dead-letters later entries of an exhausted session as `chain-blocked`. `applyTransition` throws `TypeError` for a key not matching `IDEMPOTENCY_KEY_PATTERN`, returns the first result for a duplicate key, applies only `last + 1`, and otherwise records a `gap` or `replayed_seq` flag bounded by its own log cap.
-- Both dead-letter stores validate persisted entries on load and bound stored reason text; the `packages/mcp-server/src/event-buffer.ts` store evicts the oldest record over `max` and increments its eviction count, while `packages/mcp-server/src/event-dead-letter.ts` `record` never throws and holds records in memory when its append fails.
-- `Bus.publish` in `packages/mcp-server/src/event-bus.ts` builds a message from six named fields, drops it over `MAX_HINT_BYTES`, races the client publish against `PUBLISH_DEADLINE_MS`, and returns `false` instead of throwing on failure or when stopped. `parseHint` rejects oversize, non-JSON, or schema-mismatched messages.
-- `gateRefuses` in `packages/mcp-server/src/event-gate.ts` is true only in `enforce` mode when the scan failed or returned rules; `gateScan` catches scanner throws as `failed: true`. `checkPayload` in `packages/mcp-server/src/event-schema.ts` returns a passing verdict for unregistered `(kind, action)` pairs, and `schemaRefuses` is true only in `enforce` for a registered mismatch.
-- `seqReport` in `packages/mcp-server/src/event-seq.ts` treats `0` as a run start, expects each later numbered event to be exactly one more, ends a run at an unnumbered event, and records other numbered events as gaps.
+`createEmbedRouter` throws `RangeError` for no members, duplicate planes or non-positive/non-finite `healthTtlMs`. It falls over only for `timeout`, `unavailable`, `breaker-open`, `not-configured`, `model-mismatch` and `dim-mismatch`; other embed failures return immediately. Fresh `down` planes are skipped for the TTL, unless every configured plane is down. Unknown planes with `probe` are probed first; definitive failure marks them down, while probe rejection proceeds. If all attempts fail, the first failure is returned. Successful embeds stamp `plane`. Spillover applies only with a configured policy, at least `minBatch` texts, local first, eligible tailnet, and local interactive p95 above the configured bound.
+
+The embedding service bypasses cache when unconfigured, disabled, absent or given no texts. Above `MAX_TEXTS_PER_CALL`, it returns `input-refused` before lookup. Cached vectors must decode and match the known dimension. It deduplicates clamped texts, embeds misses once, returns `bad-response` if any requested vector remains missing, and labels provenance `cache`, `mixed` or the serving plane. Cache read failure becomes misses; write chunks stop after a failed result.
+
+Drift requires `warmup` observations before a baseline; dimension change yields drift `1`; alerting occurs once on crossing `threshold` and clears below `clearBelow`. Sync advances its cursor only after duplicate checks, embedding, optional preparation and all upserts succeed. Consolidation drops groups below `minMembers`, returns no summary without member IDs or text, and in `enforce` mode stops after `breaker-open`.
+
+Event helpers validate IDs, consumers, payload schemas and ID-list bounds. `EventBuffer` preserves per-session order, bounds parked events and gap flags, spends attempts through backoff, and dead-letters exhausted, refused, chain-blocked, overflow or abandoned events. The event bus drops oversize hints, validates and strips incoming hints, reconnects with capped exponential backoff, and returns `false` rather than throwing from `publish`.
 
 ## Connections
 
-- `packages/mcp-server/src/event-ack.ts` depends on `./env-flag.ts` and `./redact.ts`; `packages/mcp-server/src/event-attest.ts` and `packages/mcp-server/src/event-seq.ts` depend on `./env-flag.ts`, with attest also using `eventHash` from `./event.ts` and `SubstrateEvent` from `./types.ts`.
-- `packages/mcp-server/src/event-buffer.ts` depends on `IDEMPOTENCY_KEY_PATTERN` from `./event.ts`, `OutboxFile` and `outboxBackoffMs` from `./outbox-file.ts`, and `SubstrateEvent` from `./types.ts`; `packages/mcp-server/src/event-dead-letter.ts` depends on node `crypto`, `fs`, `path`, `zod`, and `parseStoredLine`/`StoredEvent` from `./event.ts`.
-- `packages/mcp-server/src/event-bus.ts` depends on `zod` and `./redact.ts`; `packages/mcp-server/src/event-stream.ts` depends on `RedisClient` from `bun`, `COMMAND_TIMEOUT_MS` from `./cache.ts`, `sharedDeadline` from `./deadline.ts`, `./env-flag.ts`, and `./redact.ts`.
-- `packages/mcp-server/src/event-gate.ts` depends on `findingRules` from `docs-ingest.ts`; `packages/mcp-server/src/event-schema.ts` depends on node `crypto`, `zod`, and `./types.ts`; `packages/mcp-server/src/event-sources.ts` imports only types from `./types.ts`.
+Embedding code depends on `packages/mcp-server/src/planes/tei.ts`, `packages/mcp-server/src/cache.ts`, `packages/mcp-server/src/recall-enhance.ts`, `packages/mcp-server/src/planes/qdrant.ts`, `packages/mcp-server/src/memory-quota.ts`, `packages/mcp-server/src/redact.ts` and `packages/mcp-server/src/vector-collections.ts`. Consolidation also uses `packages/mcp-server/src/anda/port.ts`. Event code depends on `packages/mcp-server/src/event.ts`, `packages/mcp-server/src/types.ts`, `packages/mcp-server/src/outbox-file.ts`, `packages/mcp-server/src/docs-ingest.ts`, Zod and Node crypto/filesystem APIs.
 
 ## Review notes
 
-- Check any change to id, consumer, position, or idempotency-key patterns in `packages/mcp-server/src/event-ack.ts`, `packages/mcp-server/src/event-attest.ts`, `packages/mcp-server/src/event-stream.ts`, and `packages/mcp-server/src/event-buffer.ts` against all producers and stored data, since mismatches silently reject or dead-letter.
-- Check limit changes (`ACK_REASON_MAX`, `ATTEST_MAX_IDS`, buffer/dead-letter maxima, `MAX_HINT_BYTES`, `GATE_SCAN_MAX_CHARS`, `EVENT_SCHEMA_MAX_ISSUES`, stream length bounds) for truncation, eviction, and dropped-hint behaviour.
-- For `packages/mcp-server/src/event-schema.ts`, verify a schema or `rules` change also changes `schemaDigest` output and updates the entry `version` and `example`.
-- For the two `DeadLetterStore` classes, confirm which store a change touches; they have different record shapes, causes, and persistence behaviour.
-- For `packages/mcp-server/src/event-buffer.ts`, test duplicate, in-order, gapped, and replayed `applyTransition` deliveries and per-session drain blocking together, since they share `lastSeq`, `appliedKeys`, and pending-transition state.
+Check fall-over reason changes, health TTL and spillover thresholds against latency accounting; cache changes against model-keying, dimension checks and provenance; sync changes against cursor advancement and duplicate detection; and event changes against ordering, bounded retention, redaction, schema-version pinning, dedupe and failure-status mapping.
 
 <!-- openwiki:generated -->
 
@@ -72,6 +60,12 @@ This part of the codebase implements validation, delivery, ordering, and notific
 
 ## Files
 
+- `packages/mcp-server/src/embed-router.ts`
+- `packages/mcp-server/src/embed.ts`
+- `packages/mcp-server/src/embedding-drift.ts`
+- `packages/mcp-server/src/embedding-sync.ts`
+- `packages/mcp-server/src/env-flag.ts`
+- `packages/mcp-server/src/episode-consolidation.ts`
 - `packages/mcp-server/src/event-ack.ts`
 - `packages/mcp-server/src/event-attest.ts`
 - `packages/mcp-server/src/event-buffer.ts`
@@ -82,5 +76,3 @@ This part of the codebase implements validation, delivery, ordering, and notific
 - `packages/mcp-server/src/event-outbox.ts`
 - `packages/mcp-server/src/event-schema.ts`
 - `packages/mcp-server/src/event-seq.ts`
-- `packages/mcp-server/src/event-sources.ts`
-- `packages/mcp-server/src/event-stream.ts`

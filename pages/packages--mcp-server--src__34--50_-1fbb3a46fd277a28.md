@@ -1,57 +1,45 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (34/50)","sourcesHash":"d8de9a0eabad7ad4e5b5a34a237ccc22fe36f4dd30c5f9135603ecb3d44eab8f","sourceSha":"ae5e445b4e644224bfea93a486b3ed0bfbbc67e3","sources":["packages/mcp-server/src/mcp.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (34/50)","sourcesHash":"45d863145132939fd8169e7ca334d85d001493ffaab3cc0e0f6dc2c1839aa3f0","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/mcp.ts"]} -->
 # packages/mcp-server/src (34/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src/mcp.ts` registers the later portion of the MCP tool surface on a `server` object and returns that server.
+This part of `packages/mcp-server/src/mcp.ts` registers MCP tools on `server` for work orders, corpus and conformance, graph leases, docs, coordination, and operator-gated substrate services, then returns `server`.
 
 ## Interface
 
-Tools are registered via `server.registerTool(name, schema, handler)` in this excerpt:
+No exports are shown in this portion; the visible interface is the `server.registerTool` registrations and the final `return server`.
 
-- Work orders: `actions_work_order_complete`, `actions_work_order_fail` (both via the shared `closeWorkOrder` factory), `actions_queue`.
-- Corpus and conformance: `corpus_graphs`, `corpus_similar`, `corpus_history`, `corpus_rollups`, `conformance_submit`, `conformance_evaluate`, `conformance_verdicts`, `conformance_corpus`, `corpus_status`, `corpus_ingest`.
-- Graph and leases: `graph_register`, `graph_bind`, `graph_claim`, `graph_heartbeat`, `graph_release`, `graph_complete`, `graph_find`, `graph_resume`, `graph_continuum`, `graph_fence`, `crew_status`, `crew_declare`, `fsm_contract_publish`, `fsm_contract_status`.
-- Docs and RAG: `issue_get`, `docs_search`, `docs_steering_session`, `steering_session_heartbeat`, `steering_session_close`, `docs_ingest`, `docs_feedback`, `docs_lightrag_query`, `docs_rag_state`.
-- Cross-repo and scopes: `cross_repo_fanout`, `cross_repo_status`, `cross_repo_compensate`, `repo_scope_status`, `memory_scope_status`, `memory_scope_grant`, `memory_subscribe`.
-- Coordination: `session_shadow_grant`, `session_shadow_read`, `presence_publish`, `presence_who`, `phase_find`, `court_file`, `court_rule`, `court_cases`, `blackboard_post`, `blackboard_read`, `blackboard_close`, `coord_handoff`, `coord_handoff_verify`, `coord_handoff_ack`, `coord_handoff_list`, `coord_drift_scan`, `coord_reap_leases`.
-- Rooms and planning: `room_open`, `room_post`, `room_read`, `huddle_open`, `huddle_say`, `huddle_close`, `huddle_status`, `planning_section_write`, `planning_section_read`, `planning_status`, `planning_sessions`.
-- Artefacts and skills: `artefact_put`, `artefact_get`, `artefact_list`, `skill_lend_grant`, `skill_lend_status`, `skill_borrow`, `skills_propose`, `skills_approve`, `skills_list`.
-- Operations: `migration_health`, `worktree_list`, `session_registry`, `railway_list`, `railway_monitor`, `railway_scale_suggest`, `railway_cost`, `railway_scale`, `railway_deploy`, `fabric_status`, `fabric_optimize`, `fabric_compliance`, `warehouse_status`, `warehouse_search`, `warehouse_coverage`, `desktop_run`.
-- Conditionally registered: `steering_queue`, `steering_acknowledge`, `steering_list` when `substrate.steering.enabled`; `steering_message`, `steering_receipts`, `steering_mark_read` when `substrate.config.steeringMessaging.enabled`; `steering_phase_queue`, `steering_phase_seam`, `steering_phase_list`, `steering_phase_cancel` when `substrate.config.steeringPhases.enabled`; `insight_list`, `insight_run` when `substrate.config.insights` is truthy.
+Registered tools include `actions_work_order_complete`, `actions_work_order_fail`, and `actions_queue`; `corpus_graphs`, `corpus_similar`, `corpus_history`, `corpus_rollups`, `corpus_status`, and `corpus_ingest`; `conformance_submit`, `conformance_evaluate`, `conformance_verdicts`, and `conformance_corpus`; `graph_register`, `graph_bind`, `graph_claim`, `graph_heartbeat`, `graph_release`, `graph_complete`, `graph_find`, `graph_resume`, `graph_continuum`, and `graph_fence`; `issue_get`, `docs_search`, `docs_ingest`, `docs_feedback`, `docs_lightrag_query`, and `docs_rag_state`; `cross_repo_fanout`, `cross_repo_status`, and `cross_repo_compensate`; `repo_scope_status`, `memory_scope_status`, and `memory_scope_grant`; and the grouped `memory_subscribe`, `session_shadow_*`, `presence_*`, `phase_find`, `court_*`, `blackboard_*`, `room_*`, `huddle_*`, `planning_*`, `artefact_*`, `skill_*`, `skills_*`, `worktree_list`, `session_registry`, `railway_*`, `fabric_*`, `warehouse_*`, `coord_*`, `migration_health`, `desktop_run`, and related handlers.
 
-Handlers receive Zod-validated arguments; most return `json(...)` or `text(...)`, with `{ ...json(body), isError: true }` for error replies.
+`insight_list` and `insight_run` are registered only when `substrate.config.insights` is truthy. Steering tools are registered only when `substrate.steering.enabled` is truthy, with nested checks for `steeringMessaging.enabled` and `steeringPhases.enabled`. At the end, `registerContextWindowTools` is called, then `confineGuestTools` is called when `isGuestSurface(callerSurface)` is true.
 
 ## Contracts
 
-- Several handlers check `substrate.index` first and return a plain `text(...)` notice when it is absent: work-order tools, `corpus_*` reads, and `conformance_*` tools.
-- Write and lease tools call a substrate refusal gate before delegating and return its body with `isError: true` when non-null: `scopedWriteRefusal` (`closeWorkOrder`, `conformance_submit`, `conformance_evaluate`, `graph_register`, `graph_bind`, `coord_handoff`), `scopedGraphRefusal` (`graph_claim`, `graph_heartbeat`, `graph_release`, `graph_complete`, `coord_handoff_list`), and `scopedDocsRefusal` (`docs_search`, `docs_lightrag_query`).
-- In `closeWorkOrder` and `conformance_submit`, identity fields are overwritten server-side: `actor`/`submitted_by` are set from `memoryToolWriter(callerSurface, undefined)`, not from caller arguments, ignoring any supplied value except where `surfaceClaimRefusal` rejects it in `conformance_submit`.
-- `graph_release` and `graph_complete` return the constant `FORCE_REFUSED` object when `force` is true and `isOperator` is false, before any gate or substrate call.
-- `graph_claim` runs `claimAttribution`, then `bridgeBlock`, then `swarmSessionRefusal` for swarm surfaces, each short-circuiting with `refusal(...)` before the lease gate.
-- `docs_ingest` returns an `isError` refusal when `!isOperator` and does not call ingest in that path.
-- Typed errors are converted to tool errors; others are rethrown: `ActionsQueueError` and `ConformanceError` (returning `{ error: error.rule, message: error.message }`), `InvalidBindError` in `graph_bind`, `LiveSessionBoundaryError` in `docs_search`, `RailwayRequestError` in the `railwayRead`/`railwayWrite` helpers.
-- Many facade-style handlers delegate to a substrate method returning `{ status, body }` or `{ ok, body }` and map non-200/non-ok to `isError: true` (for example `cross_repo_*`, `presence_*`, `court_*`, `blackboard_*`, `room_*`, `artefact_*`, `huddle*` via `huddleReply`).
-- `conformance_verdicts` truncates its returned list with `verdicts.slice(0, 50)` while reporting `count: verdicts.length`.
-- Defaults applied in handlers: `callerSurface ?? "claude-code"` (queue, conformance, handoff sender), `callerSurface ?? "unattributed"` in `corpus_rollups` graph fetch, `corpus_contract_id ?? "loop-contract"` with `corpus_version ?? 1`, `contract_id ?? "loop-contract"` with `corpus_version ?? 1`, `urls ?? []` in work-order results.
-- `railwayWrite` generates an event via `substrate.emit(...).catch(() => undefined)`, so emit failure does not change the reply; an `outcome` bearing no `applied` flag is reported as `applied: false, outcome: "unknown"`.
-- `huddle_status` chooses its `annotations` based on whether `peopleNote` is empty, and `roomGraph`, `peopleNote`, and `wakeNote` are computed from `callerSurface` and `substrate.config.deltaRooms.operators` at registration time.
-- At the end, if `isGuestSurface(callerSurface)`, `confineGuestTools(server, substrate, substrate.config.guests, callerSurface)` is called after all registrations above, then `server` is returned.
+Several handlers return a plain text “not configured” result when `substrate.index` is absent, before delegating. Write paths commonly call `substrate.scopedWriteRefusal`, `substrate.scopedGraphRefusal`, or `substrate.scopedDocsRefusal` and return `{ ...json(gate.body), isError: true }` when the gate is non-null.
+
+`closeWorkOrder` builds `actor` with `memoryToolWriter(callerSurface, undefined)`, defaults missing `result.urls` to `[]`, and includes `verdict` only when it is not `undefined`. It converts `ActionsQueueError` to an error result and rethrows other errors. The conformance handlers similarly convert `ConformanceError` and rethrow other errors.
+
+`conformance_submit` applies the scoped-write gate, then `surfaceClaimRefusal(callerSurface, args.submitted_by)`, then overwrites `submitted_by` with `memoryToolWriter(callerSurface, undefined)`. `conformance_verdicts` slices the returned verdicts to the first 50. `corpus_similar` returns text when the corpus lookup returns null.
+
+`graph_claim` checks attribution refusal, `bridgeBlock`, swarm-session refusal, and the scoped graph gate before calling `substrate.claimNode`. `graph_release` and `graph_complete` return the local `FORCE_REFUSED` object when `force` is true and `isOperator` is false, before the scoped graph gate. `docs_ingest` returns an operator-required error when `isOperator` is false.
+
+Many other handlers delegate to a `substrate.*` method and translate a `{ status, body }` or `{ ok, body }` reply into `json(body)` on success or `{ ...json(body), isError: true }` otherwise. Some handlers return the delegated JSON result directly without that status translation in this file.
 
 ## Connections
 
-- `substrate` methods dominate: index accessors (`index.corpus()`, `index.conformance(...)`, `index.contractRegistry()`), graph/lease methods (`registerGraph`, `bindGraph`, `claimNode`, `heartbeatNode`, `releaseNode`, `completeNode`, `findNode`, `getIssue`, `getGraph`, `handoffsForGraph`), docs methods (`searchDocs`, `ingestDocs`, `updateLiveSession`, `heartbeatLiveSession`, `closeLiveSession`), and the many `{ status, body }` facades (`crossRepoFanout`, `presencePublish`, `courtFile`, `roomOpen`, `huddleOpen`, `planningSectionWrite`, `artefactPut`, `skillBorrow`, `corpusStatus`, `graphResume`, `crewStatus`, `memoryForgetPlan`, `steeringMessage`, and similar).
-- Module-level helpers and values referenced: `actionsQueueFor`, `memoryToolWriter`, `surfaceClaimRefusal`, `ActionsQueueError`, `ConformanceError`, `InvalidBindError`, `LiveSessionBoundaryError`, `RailwayRequestError`, `claimAttribution`, `bridgeBlock`, `isSwarmSurface`, `swarmSessionRefusal`, `isGuestSurface`, `isOperator` (in scope), `callerSurface`, `bridgeSurfaces`, `liveCaller`, `liveOptions`, `liveReply`, `loopTransitionsFor`, `loopDeps`, `scanRollupInputs`, `boardCorpusRollups`, `toLoopGraph`, `searchThroughRag`, `ingestThroughRag`, `queryLightragThroughRag`, `withLightragNotice`, `ragMachine`, `gatherFabricFacts`, `buildFabricStatus`, `buildFabricSuggestions`, `buildFabricCompliance`, `summarizeLags`, `formatDrift`, `formatMigrationHealth`, `proposalBodySizeProblem`, `proposalFailure`, `approvalFailure`, `parseWorktreeListQuery`, `listInsights`, `runHostInsight`, `queueSteering`, `acknowledgeSteeringWithState`, `listSteering`, `steeringFailed`, `approvalRefValid`, `confineGuestTools`, `substrate.railway.*`, `substrate.planning.*`, `substrate.steering`, `substrate.config.*`, and schemas/constants such as `surfaceSchema`, `NODE_STATES`, `EDGE_KINDS`, `CORRELATION_ID_PATTERN`, `GRAPH_ID_PATTERN`, `MIN_LEASE_TTL_SECONDS`, `MAX_LEASE_TTL_SECONDS`, `DOCS_SEARCH_INPUT`, `LIVE_SESSION_UPDATE_INPUT`, `LIVE_SESSION_TARGET_INPUT`, `STEERING_QUEUE_INPUT`, `STEERING_ACKNOWLEDGE_INPUT`, `STEERING_LIST_INPUT`, `SESSION_ID_RE`, `SESSION_BINDING_INPUT`, `FEEDBACK_VERDICTS`, `CORPUS_PROTOCOL`, `WORKTREE_LIST_STATES`, `DEFAULT_IDLE_SECONDS`, `HUDDLE_MINUTES_MAX`, `HUDDLE_GUEST_MINUTES_MAX`, `DesktopRunInput`.
+This portion depends on `substrate` methods and properties including `substrate.index`, `substrate.emit`, `substrate.registerGraph`, `substrate.bindGraph`, `substrate.claimNode`, `substrate.heartbeatNode`, `substrate.releaseNode`, `substrate.completeNode`, `substrate.searchDocs`, `substrate.ingestDocs`, `substrate.crossRepoFanout`, `substrate.memoryScopeStatus`, and `substrate.railway`.
+
+It also uses local or imported helpers visible in the portion: `actionsQueueFor`, `memoryToolWriter`, `surfaceClaimRefusal`, `claimAttribution`, `bridgeBlock`, `swarmSessionRefusal`, `scanRollupInputs`, `boardCorpusRollups`, `toLoopGraph`, `loopTransitionsFor`, `searchThroughRag`, `ingestThroughRag`, `queryLightragThroughRag`, `gatherFabricFacts`, `buildFabricStatus`, `buildFabricSuggestions`, `buildFabricCompliance`, `formatDrift`, `formatMigrationHealth`, `proposalBodySizeProblem`, `proposalFailure`, `approvalFailure`, `parseWorktreeListQuery`, `listInsights`, `runHostInsight`, `registerContextWindowTools`, and `confineGuestTools`.
+
+Schemas use `z`, `surfaceSchema`, `ttlSchema`, `NODE_STATES`, `EDGE_KINDS`, `CORRELATION_ID_PATTERN`, `GRAPH_ID_PATTERN`, `MIN_LEASE_TTL_SECONDS`, and `MAX_LEASE_TTL_SECONDS`.
 
 ## Review notes
 
-- Check that any new `registerTool` added above the final block remains reachable by the guest-confinement call, and that the confinement call stays last.
-- When adding a tool backed by `substrate.index`, follow the existing pattern for the missing-index branch and for whether the handler also needs a scoped refusal gate.
-- Verify error mapping: new substrate errors should either be translated to `isError` replies consistent with neighbouring tools or deliberately rethrown.
-- Watch identity handling: arguments that name a surface, actor, or submitter must not bypass `memoryToolWriter`, `surfaceClaimRefusal`, `claimAttribution`, or the `callerSurface` fallbacks.
-- Operator-gated tools differ in mechanism (`isOperator` argument passed to substrate, early `FORCE_REFUSED`, or inline `!isOperator` check); keep the chosen mechanism consistent with the substrate method being called.
-- Conditional registrations (`steering`, `steeringMessaging`, `steeringPhases`, `insights`) capture `substrate.config` and `callerSurface`-derived values at registration time, so changes to those conditions affect the tool list for the lifetime of the returned server.
-- For `{ status, body }` facades, preserve the `status === 200 ? json(body) : { ...json(body), isError: true }` mapping (and the `reply.ok` variant for corpus tools) rather than returning bodies unconditionally.
+Check that any new tool is registered before the final guest-confinement call if it must be covered by it. Check whether a new handler needs an explicit `substrate.index` absence branch, a scoped-write or scoped-graph gate, an operator check, or a specific domain-error conversion; the handlers in this portion do not all follow the same pattern.
+
+Check identity-sensitive arguments: `closeWorkOrder` and `conformance_submit` derive actor or submitter identity from `callerSurface` in code, while other tools pass arguments through to `substrate` methods whose behaviour is not shown here. Check result shaping such as the 50-item slice in `conformance_verdicts`, the `urls: []` default, conditional `verdict` inclusion, and success/error status translation before changing shared helpers.
+
+Check conditional registration paths separately for insights, steering, steering messaging, and steering phases, since those tools are absent when their conditions are false.
 
 <!-- openwiki:generated -->
 

@@ -1,53 +1,43 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (15/50)","sourcesHash":"211204e1bf881b86eb3e08f312d772a73e9abe4f23aa01f3e0bf3ad4cfa9ea86","sourceSha":"a8918ef7bdc15c9877e98e843889f508f05c2a76","sources":["packages/mcp-server/src/event.ts","packages/mcp-server/src/events-stream.ts","packages/mcp-server/src/evm-anchor.ts","packages/mcp-server/src/extra-planes-analytics.ts","packages/mcp-server/src/extra-planes.ts","packages/mcp-server/src/fabric-auth.ts","packages/mcp-server/src/fabric-consumer.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (15/50)","sourcesHash":"8953e7a8aec4c63deaae3bca9258d576b85ea3227f0c13dda49b6a06627d40d9","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/event-sources.ts","packages/mcp-server/src/event-stream.ts","packages/mcp-server/src/event.ts","packages/mcp-server/src/events-stream.ts","packages/mcp-server/src/evm-anchor.ts","packages/mcp-server/src/extra-planes-analytics.ts","packages/mcp-server/src/extra-planes.ts"]} -->
 # packages/mcp-server/src (15/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module normalizes, hashes and chains substrate events, and provides event streaming, EVM anchoring, auxiliary data planes, fabric authentication and idempotent consumption.
+This part of the codebase defines the MCP server's event vocabulary and ingest-time normalisation, plus event streaming, EVM anchoring, and the optional Qdrant/Redpanda/ClickHouse planes.
 
-## Interface
+Interface
 
-- `packages/mcp-server/src/event.ts` exports `canonicalJson`, `sha256Hex`, `eventHash`, `hashRecord`, `normalizeEvent`, `normalizeIdentifier`, `StoredEvent`, `parseStoredLine`, `deriveEventId`, `deriveBatchEventId`, `typedFieldsOf`, `checkIdempotencyKey`, `checkReplayTs`, loop-transition validators, `inChainOrder`, `verifyChain`, chain-leaf/head helpers, steering-session helpers and planning-ingest helpers. No external caller is shown in the provided source except internal uses such as `normalizeEvent` calling `validateLoopTransition` and `typedFieldsOf`.
-- `packages/mcp-server/src/events-stream.ts` exports `streamRefusal`, `StreamSlots`, `openEventStream` and stream bound constants.
-- `packages/mcp-server/src/evm-anchor.ts` exports `EvmAnchorConfig`, `EvmJobDeps`, `EvmJobResult`, `guardChain`, `runEvmAnchorJob`, `EvmChainEvidence`, `EvmVerifyDeps` and `verifyEvmAnchor`.
-- `packages/mcp-server/src/extra-planes-analytics.ts` exports `Analytics` with `record`, `onEmbedded`, `startSink`, `stop` and `stats`.
-- `packages/mcp-server/src/extra-planes.ts` exports `composePublish`, `VectorSyncRuntime` and `ExtraPlanes` with `start`, `snapshots`, `lagSources`, `withCdc`, `syncRound`, `startVectorSync` and `stop`.
-- `packages/mcp-server/src/fabric-auth.ts` exports fabric mode helpers, `canonicalJson`, `sha256Hex`, `ed25519Verify`, `verifyCertification`, `buildFabricView`, `loadBiscuitModule`, `verifyFabricCredential`, `FabricViewCache`, `fabricViewCache`, `startedFabricViewCache` and `resolveFabricAuth`.
-- `packages/mcp-server/src/fabric-consumer.ts` exports `Handler`, `ConsumeResult`, `FabricConsumerOptions`, attempt/delay constants and `FabricConsumer.consume`.
+- `packages/mcp-server/src/event-sources.ts` exports `EVENT_SOURCES`, `SILENT_SOURCES`, `SurfaceRule`, `EventSource`, and `SilentSource`. Each `EventSource` row carries `id`, `phase`, `kind`, `surface`, optional `actions`/`runtime`, `carriesRepo`, `periodic`, and a `sample()` returning a deterministic `EventInput` with no `ts`.
+- `packages/mcp-server/src/event.ts` exports `normalizeEvent`, `canonicalJson`, `sha256Hex`, `eventHash`, `hashRecord`, `deriveEventId`, `deriveBatchEventId`, `checkIdempotencyKey`, `checkReplayTs`, idempotency and loop-transition constants/refusals, `validateLoopTransition`, `loopTransitionOrdering`, `inChainOrder`, `verifyChain`, `orderedLeaves`, `headRecordsFromLeaves`, `compareToAnchoredHead`, `chainLeafCommitment`, `isUnchainedHtilEmission`, `stampCorrelation`, `typedFieldsOf`, steering helpers, and planning-ingest helpers.
+- `packages/mcp-server/src/event-stream.ts` exports stream settings parsing, `parsePosition`, `positionBefore`, `parseCount`, `parseRange`, `dragonflyStreamBackend`, `StreamBackendError`, and ring-size/read bounds.
+- `packages/mcp-server/src/events-stream.ts` exports `streamRefusal`, `StreamSlots`, `openEventStream`, and SSE poll/idle/batch/backlog constants.
+- `packages/mcp-server/src/evm-anchor.ts` exports `guardChain`, `evmToggleWarning`, `runEvmAnchorJob`, and `verifyEvmAnchor`.
+- `packages/mcp-server/src/extra-planes.ts` exports `composePublish` and `ExtraPlanes`; `packages/mcp-server/src/extra-planes-analytics.ts` exports `Analytics`.
 
-## Contracts
+Contracts
 
-- `normalizeEvent` in `packages/mcp-server/src/event.ts` rejects non-object input, unknown `surface` or `kind`, empty `summary` and unparseable `ts` with `InvalidEventError`. It redacts and caps fields, derives `ts` as ISO time, truncates finite `step` to an integer or stores `null`, maps `actor` to `human` only for exact `"human"`, and computes `hash` over all fields except `hash`, including `prev`.
-- `canonicalJson` in `packages/mcp-server/src/event.ts` sorts object keys recursively, preserves array order and omits `undefined` object values. The separate `canonicalJson` in `packages/mcp-server/src/fabric-auth.ts` instead rejects non-finite numbers and non-JSON values.
-- Payload normalization caps strings, replaces payloads over `MAX_PAYLOAD_BYTES` with a `_dropped` marker, strips a caller-supplied reserved idempotency key before optionally appending a validated key, and strips a forged typed-fields marker when typed promotion is off.
-- `checkIdempotencyKey` accepts `undefined`/`null` as no key and otherwise requires the exported 8–128 character pattern; `checkReplayTs` rejects a missing keyed replay timestamp and timestamps more than `REPLAY_MAX_FUTURE_MS` ahead. `IdempotencyRefusal` and `LoopTransitionRefusal` extend `InvalidEventError`.
-- `validateLoopTransition` requires specified string fields, string-array `evidence_refs`, a phase in `LOOP_PHASES`, non-negative integer `seq`, parseable `wall_ts` and schema version `1`.
-- `verifyChain` recomputes each hash and checks each non-initial `prev`. `orderedLeaves` returns `null` for empty event ids, non-64-hex hashes, conflicting duplicate sequence rows or non-contiguous sequences starting at 0.
-- `streamRefusal` returns 401 when `surface` is `null`, then 403 for non-loopback or proxied requests. `StreamSlots.acquire` returns `null` when the per-surface or total cap is full.
-- `openEventStream` throws before headers are written when cursor or start resolution fails; after headers, ledger poll errors skip that tick. It ends on idle timeout and destroys the response when `writableLength` exceeds the backlog bound.
-- `runEvmAnchorJob` returns counted results instead of throwing, writes an intent row before sending, reuses a nonce only in the code paths shown, and counts reverted final sends as failures. `verifyEvmAnchor` returns `unverified`, `pending`, `unanchored`, `mismatch` or `anchored` evidence rather than throwing.
-- `ExtraPlanes.syncRound` returns `null` without Qdrant and catches sync errors. `composePublish` rethrows a secondary failure only in `enforce` mode.
-- `buildFabricView` throws `FabricViewError` for pin, certification, signature, window, registry and metadata failures. `verifyFabricCredential` refuses stale snapshots, expired credentials, unknown or inactive principals, revoked credentials, surface/operation mismatches and scope widening.
-- `FabricConsumer.consume` runs claim and handler in one store transaction, retries with capped exponential backoff, then writes one dead letter and returns `dead-lettered`.
+- `normalizeEvent` in `packages/mcp-server/src/event.ts` throws `InvalidEventError` for non-object input, unknown `surface`/`kind`, empty `summary`, or invalid `ts`. It redacts before truncating, caps summary/fields/payload strings, replaces payloads over `MAX_PAYLOAD_BYTES` with a `_dropped` marker, truncates fractional `step`, and computes `hash` over all fields except `hash`, including `prev`.
+- Idempotency keys must match 8–128 characters from `[A-Za-z0-9._:-]`; caller-supplied reserved payload keys are stripped and a validated key is appended last. Keyed replays require `ts` and refuse timestamps more than 24 hours ahead.
+- Loop transitions are validated in `normalizeEvent` before storage; missing/invalid fields throw `LoopTransitionRefusal` with a closed rule set.
+- `packages/mcp-server/src/event-stream.ts` accepts only `\d+-\d+` positions, counts 1–100, skips malformed XRANGE entries, closes the Redis connection after a failed command, and performs no automatic retry.
+- `packages/mcp-server/src/events-stream.ts` refuses anonymous streams with 401 and non-loopback/proxied callers with 403, caps streams at 8 per surface and 64 total, closes idle connections, and destroys connections exceeding the backlog cap.
+- `packages/mcp-server/src/evm-anchor.ts` writes an intent row before sending, adopts only transactions matching sender, nonce, self-recipient, zero value, and memo calldata, and returns counted results instead of throwing from `runEvmAnchorJob` and `verifyEvmAnchor`.
 
-## Connections
+Connections
 
-- `packages/mcp-server/src/event.ts` depends on `@​substrate/ledger`, `zod`, `node:crypto`, `./env-flag.ts`, `./redact.ts`, `./event-seq.ts` and `./types.ts`.
-- `packages/mcp-server/src/events-stream.ts` depends on `./admission.ts`, `./event-bus.ts`, `./greptime.ts`, `./http-io.ts`, `./redact.ts` and `./types.ts`.
-- `packages/mcp-server/src/evm-anchor.ts` depends on `@​substrate/ledger`, `./anchor-quorum.ts`, `./checkpoint-verify.ts`, `./greptime.ts`, `./planes/plane-kit.ts` and `./redact.ts`.
-- `packages/mcp-server/src/extra-planes.ts` and `packages/mcp-server/src/extra-planes-analytics.ts` depend on plane implementations under `./planes/`, embedding, CDC, telemetry, drift and analytics-settings modules.
-- `packages/mcp-server/src/fabric-auth.ts` uses Node crypto/filesystem/module APIs, a manually loaded `@​biscuit-auth/biscuit-wasm` module and `./types.ts`.
-- `packages/mcp-server/src/fabric-consumer.ts` depends on the `FabricStore`/`FabricTx` types from `./fabric-outbox.ts` and `./redact.ts`.
+- `packages/mcp-server/src/event-sources.ts` imports only types from `packages/mcp-server/src/types.ts`.
+- `packages/mcp-server/src/event.ts` depends on `@​substrate/ledger`, `zod`, redaction, environment flags, and sequence stamping.
+- Streaming files depend on Bun's `RedisClient`, Greptime cursor APIs, admission slots, HTTP loopback checks, and the event bus.
+- `packages/mcp-server/src/evm-anchor.ts` depends on `@​substrate/ledger` EVM helpers, Greptime anchor tables, and plane circuit breakers.
+- Extra-plane files depend on plane implementations, embedding sync, CDC relay, telemetry sink, ClickHouse insertion, and drift detection.
 
-## Review notes
+Review notes
 
-- Check any field added to, removed from or renamed in the hashed event body, because `eventHash`, deterministic ids and anchored leaves all derive from that shape.
-- Check changes to redaction-before-capping, payload replacement, reserved `_ik` placement and the typed-fields marker: `normalizeEvent` ordering determines the stored bytes that are hashed.
-- Check both `canonicalJson` implementations together; they differ on `undefined` values and non-finite numbers.
-- Check stream cursor handling for unknown ids, empty ledgers, missing rows, idle close and backlog destruction, and check that timers and bus subscriptions are released by `cleanup`.
-- Check EVM nonce reuse, lost-hash scanning, receipt polling and witness agreement paths separately; a read failure must remain distinct from `mismatch` in the returned evidence.
-- Check fabric mode precedence in `resolveFabricAuth`, especially unknown surfaces, `token-signature-invalid`, `snapshot-stale`, dual/enforce refusals and registry-binding requirements.
-- Check plane-disabled paths: constructors and snapshots use `null` planes, and `Analytics` only creates its inserter and sink when Redpanda, ClickHouse and settings are all present.
+- Check new `EVENT_SOURCES` rows for consistency among `kind`, resolved `surface`, `actions`, `runtime`, `carriesRepo`, `periodic`, and `sample()` output; check `SILENT_SOURCES` rows remain non-emitting.
+- Treat changes to `canonicalJson`, hash inputs, ID derivation, redaction/capping order, or payload marker handling as chain- and replay-compatibility changes.
+- Check stream cursor, gap, backlog, and slot-release paths on disconnect, idle timeout, and ledger failure.
+- Check EVM nonce reuse, lost-hash recovery, reverted transactions, witness disagreement, and breaker behaviour separately; unreadable chain or ledger state must not become a mismatch verdict.
+- Check plane mode handling in `composePublish`, especially swallowed secondary failures versus `enforce`, and verify disabled planes construct nothing.
 
 <!-- openwiki:generated -->
 
@@ -76,10 +66,10 @@ This module normalizes, hashes and chains substrate events, and provides event s
 
 ## Files
 
+- `packages/mcp-server/src/event-sources.ts`
+- `packages/mcp-server/src/event-stream.ts`
 - `packages/mcp-server/src/event.ts`
 - `packages/mcp-server/src/events-stream.ts`
 - `packages/mcp-server/src/evm-anchor.ts`
 - `packages/mcp-server/src/extra-planes-analytics.ts`
 - `packages/mcp-server/src/extra-planes.ts`
-- `packages/mcp-server/src/fabric-auth.ts`
-- `packages/mcp-server/src/fabric-consumer.ts`

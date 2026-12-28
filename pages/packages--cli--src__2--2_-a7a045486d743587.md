@@ -45,6 +45,7 @@ This part of the codebase implements the `substrate` CLI subcommands for the les
 - `packages/collectors/src/herdr.ts`
 - `packages/collectors/src/muse.ts`
 - `packages/projector/src/cursor.ts`
+- `packages/projector/src/tool-capture.ts`
 - `scripts/docs-eval.ts`
 - `scripts/docs-golden.ts`
 - `scripts/doctor-runtime.ts`

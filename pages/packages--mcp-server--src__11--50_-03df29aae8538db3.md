@@ -1,39 +1,49 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (11/50)","sourcesHash":"b94759843558f7e16ff339fc3c92f5ce6eb316290103c964f30f3c2dc2dd001e","sourceSha":"1b1d2c0bb0e3dc693f9c562c156ec797bc651497","sources":["packages/mcp-server/src/docs-allmarkdown.ts","packages/mcp-server/src/docs-archive.ts","packages/mcp-server/src/docs-datasets.ts","packages/mcp-server/src/docs-eval-server.ts","packages/mcp-server/src/docs-freshness.ts","packages/mcp-server/src/docs-golden.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (11/50)","sourcesHash":"80d943ba76f04c56da9f681bd5b9f6b6e1a1d7d67a5d634c445f03de21995d3e","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/desktop/driver.ts","packages/mcp-server/src/desktop/png.ts","packages/mcp-server/src/diff-risk.ts","packages/mcp-server/src/direct-note-writer.ts","packages/mcp-server/src/docs-allmarkdown.ts","packages/mcp-server/src/docs-archive.ts","packages/mcp-server/src/docs-datasets.ts","packages/mcp-server/src/docs-eval-server.ts"]} -->
 # packages/mcp-server/src (11/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase handles bulk Markdown ingest planning, docs-plane dataset and version bookkeeping, checksummed archiving, freshness and trigger-lag tracking, and offline evaluation harnesses for docs search.
+This part of the codebase implements desktop automation, screenshot codecs, diff-risk advice, a direct ledger note writer, and docs discovery, archiving, dataset management, and offline evaluation for the MCP server.
 
 ## Interface
 
-- `packages/mcp-server/src/docs-allmarkdown.ts` exports `ALL_MARKDOWN_EXCLUDED_DIRS`, `MarkdownFs`, `nodeMarkdownFs`, `discoverGroups`, `planAllMarkdown`, and `runAllMarkdownIngest`, with types including `DiscoveredGroups`, `AllMarkdownPlan`, `GroupPlan`, `LeaveOutGroup`, `PlanInput`, and `RunOptions`. `discoverGroups` feeds `planAllMarkdown`; `runAllMarkdownIngest` consumes the resulting plan and an injected `IngestCall`.
-- `packages/mcp-server/src/docs-archive.ts` exports `ARCHIVE_VERSION`, `MANIFEST_FILE`, `lightragArchiveFromEnv`, `docsArchiveSource`, `gitAtCommit`, `archiveDocs`, and `verifyArchive`, with `DocsArchiveSource`, `ArchiveDeps`, and `ReadAtCommit` injection points.
-- `packages/mcp-server/src/docs-datasets.ts` exports `planningDatasetRegistry`, `knownDatasets`, `SKILLS_DATASET`, version-store helpers (`createVersionStore`, `recordVersion`, `latestVersion`, `latestVersionFor`, `versionsToJson`, `versionsFromJson`), trigger-store helpers (`createTriggerStore`, `recordTrigger`, `triggersToJson`, `triggersFromJson`), `listDatasets`, `DatasetListCache`, `DIRECT_DATASET_LIST`, `createDataset`, `resolveDatasets`, `refreshDataset`, `lightragSearchDatasets`, `pinsFromVersions`, `pinsByName`, and skills-sync tracker helpers.
-- `packages/mcp-server/src/docs-freshness.ts` exports `evaluateFreshness`, `corpusFreshnessRow`, `freshnessGauges`, state conversion helpers, `planLagTransitions`, `lagWarningEvent`, `lagRecoveryEvent`, `applyLagActions`, `withDeadline`, and `LagSettler`, plus gauge-name and timing constants.
-- `packages/mcp-server/src/docs-eval-server.ts` exports `SERVER_EVAL_CANDIDATES`, `EVAL_HINDSIGHT_BANK`, `createServerEvalSearch`, `planeFetch`, `evalRanksFromReply`, and `evalKeyOfUrl`. `packages/mcp-server/src/docs-golden.ts` exports `loadGoldenCorpus`, `terms`, `lexicalChunk`, `goldenFake`, and `searchGoldenOffline`.
+- `packages/mcp-server/src/desktop/driver.ts` exports `childEnv`, `bufferRunner`, `serveIdentity`, `prune`, `keyFields`, `createDesktopDriver`, `DesktopBusy`, and constants `RETAIN_RUNS`, `RETAIN_MS`, `ACTION_TIMEOUT_MS`, `TYPE_MS_PER_CHAR`, `DESKTOP_LOCK_PORT`, plus `DesktopDriver`, `DesktopRunResult`, `DesktopLogEntry`, `DesktopScreenshot`, `DesktopEmit`, and `BufferRunner` types. `createDesktopDriver` returns `run(input, {surface, emit})`.
+- `packages/mcp-server/src/desktop/png.ts` exports `decodeXwd`, `encodePng`, `decodePng`, `crc32`, `pngChunk`, and `PNG_SIGNATURE`.
+- `packages/mcp-server/src/diff-risk.ts` exports `shapeOf`, `parseFiles`, `parseRecordInput`, `foldObservations`, `adviseStrictness`, `diffRiskFromEnv`, threshold constants, `RISK_CLASSES`, and shape, observation, and advice types.
+- `packages/mcp-server/src/direct-note-writer.ts` exports `directNoteWriter(greptime, allowDeduplicatingLedger)`, returning an object with `emit(input)`.
+- `packages/mcp-server/src/docs-allmarkdown.ts` exports `nodeMarkdownFs`, `discoverGroups`, `planAllMarkdown`, `runAllMarkdownIngest`, `ALL_MARKDOWN_EXCLUDED_DIRS`, and plan, group, filesystem, and run-option types.
+- `packages/mcp-server/src/docs-archive.ts` exports `archiveDocs`, `verifyArchive`, `gitAtCommit`, `docsArchiveSource`, `lightragArchiveFromEnv`, `ARCHIVE_VERSION`, `MANIFEST_FILE`, and archive source, dependency, and result types.
+- `packages/mcp-server/src/docs-datasets.ts` exports planning-dataset registry, version and trigger stores, dataset-list caching, `resolveDatasets`, `createDataset`, `refreshDataset`, skills-sync tracking, JSON conversions, and related types.
+- `packages/mcp-server/src/docs-eval-server.ts` exports `createServerEvalSearch`, `planeFetch`, `evalRanksFromReply`, `evalKeyOfUrl`, `SERVER_EVAL_CANDIDATES`, `EVAL_HINDSIGHT_BANK`, and evaluation types.
 
 ## Contracts
 
-- In `packages/mcp-server/src/docs-allmarkdown.ts`, discovery treats children of the repos root as checkouts and children of other roots as worktrees attributed via their `.git` file. Dot-named and excluded directories are skipped during discovery; walks prune excluded names, skip symlinks, count `/.planning/milestones/` files without reading them, and reject files over `INGEST_PAGE_MAX_BYTES` from `stat` before reading. Dedup uses raw-byte SHA-256 within a group, keeping the first copy in checkout-then-worktree order. A candidate is composed from stripped body, `file:​//` source URL, commit, empty heading, and planning-graph strings before `findingRules` runs; refused, oversized, duplicate, and unreadable candidates are not added to send batches. `runAllMarkdownIngest` throws when `apply` is true without an ingest function, writes outputs before any send, returns `0` for a dry run or clean apply and `1` when a batch is refused or a page fails, and stops only the refused batch's group.
-- In `packages/mcp-server/src/docs-archive.ts`, `archiveDocs` returns `{ ok: false }` without writing when the directory or state file is unset, preflight fails, or gathering fails; the manifest is written last by `writeArchive`. `verifyArchive` fails on a missing or malformed manifest, unsafe paths, missing or non-regular files, length or SHA-256 drift, and unlisted files. `gitAtCommit` returns `null` unless the commit matches its pattern and the path is repo-relative without `..`.
-- In `packages/mcp-server/src/docs-datasets.ts`, `recordVersion` keeps five versions per dataset and `recordTrigger` keeps twenty triggers, preserving the first `received_at` for a repeated commit-plus-hash. Parsers skip malformed rows. `DatasetListCache` holds a successful list for `DATASET_LIST_TTL_MS`, does not hold failures, and `invalidate` prevents an older in-flight fetch from refilling the cache. `resolveDatasets` creates only on a name miss unless `createOnMiss` is false.
-- In `packages/mcp-server/src/docs-freshness.ts`, freshness is clamped at zero, a trigger is treated as resolved when a retained version matches its commit and hash or the full version history has rolled past it, and `applyLagActions` persists an unwarned marker before emitting and marks it warned only after successful delivery; recovery deletes the marker only after successful delivery or silently when never warned.
+- In `packages/mcp-server/src/desktop/driver.ts`, child processes receive only `PATH` and `HOME`, with fixed fallbacks. A run refuses when another run is active in-process, when the loopback lock is held or unavailable, when the Docker endpoint is empty or not `unix:​//`, when geometry or bounds checks fail, or when an emitted event is not stored; the last case clears images and stops. Type payloads are recorded as length and SHA-256, and keys verbatim only when every chord passes `keyFields`. Screenshot files use mode `0600` in directories created with `0700`; pruning keeps the current run, at most 200 runs, and runs younger than seven days.
+- `packages/mcp-server/src/desktop/png.ts` accepts only XWD version 7, ZPixmap, 24 or 32 bpp, TrueColor or DirectColor, and valid masks and lengths. `encodePng` requires exact 8-bit RGB size; `decodePng` rejects non-8-bit RGB, interlaced, or non-zero-filter rows.
+- `packages/mcp-server/src/diff-risk.ts` validates file counts and line counts in `parseFiles`, validates identifiers in `parseRecordInput`, counts only the first outcome per ref and gate in `foldObservations`, and returns `insufficient` below `MIN_SAMPLES`; `strict` and `relaxed` require the coded rate and lift thresholds.
+- `packages/mcp-server/src/direct-note-writer.ts` refuses to append when append mode is unconfirmed unless deduplication was allowed, rethrows insert failures except `IngestNotRecorded`, and otherwise returns `stored: true`.
+- `packages/mcp-server/src/docs-allmarkdown.ts` skips symlinks, excluded and dot-named directories, milestone Markdown, and files over the ingest cap before reading; deduplicates clean pages by raw-byte SHA-256 within a group; and never calls ingest without `apply`.
+- `packages/mcp-server/src/docs-archive.ts` gathers all source data before writing, writes files `0600` under directories `0700`, writes `manifest.json` last, and `verifyArchive` reports missing, unsafe, unlisted, length-mismatched, or hash-mismatched files.
+- `packages/mcp-server/src/docs-datasets.ts` caps versions at five and triggers at 20, creates datasets only on name miss unless disabled, caches dataset lists for 60 seconds, and does not cache failed lists.
+- `packages/mcp-server/src/docs-eval-server.ts` caps plane candidates at 30 and returns empty rank lists for unranked answers.
 
 ## Connections
 
-- `packages/mcp-server/src/docs-allmarkdown.ts` depends on `docs-ingest.ts` for caps, gates, batching, and page types, on `@​substrate/corpus` for `stripRemoteImages`, and on the planning filesystem and checkout-key helpers.
-- `packages/mcp-server/src/docs-archive.ts` depends on `docs-ingest.ts` (`changeSha`, `loadIngestRecords`), `docs-datasets.ts` (`listDatasets`), `ledger-archive.ts` (`refusedMount`), `redact.ts`, and the docs-wire plane types.
-- `packages/mcp-server/src/docs-datasets.ts` depends on planning checkout layout, docs-wire list outcomes, and the corpus dataset constant. `packages/mcp-server/src/docs-freshness.ts` consumes its version and trigger stores.
-- `packages/mcp-server/src/docs-eval-server.ts` wires `@​substrate/corpus` lexical indexing through `Substrate.searchDocs` and `searchDocs` with a fake plane fetch. `packages/mcp-server/src/docs-golden.ts` wires a corpus-backed `DocsPlaneFake` through `searchDocs`.
+- `packages/mcp-server/src/desktop/driver.ts` depends on `./actions.ts` argv builders, `./png.ts`, `../redact.ts`, `../types.ts`, Node child processes, networking, filesystem, crypto, and timers.
+- `packages/mcp-server/src/desktop/png.ts` depends only on `node:zlib`.
+- `packages/mcp-server/src/diff-risk.ts` depends on `./env-flag.ts` and `./redact.ts`.
+- `packages/mcp-server/src/direct-note-writer.ts` depends on `./cross-layer-reconcile.ts`, `./event.ts`, and `./greptime.ts`.
+- `packages/mcp-server/src/docs-allmarkdown.ts` depends on `@​substrate/corpus`, `./docs-ingest.ts`, `./planning/checkout.ts`, `./planning/fs.ts`, and `./types.ts`.
+- `packages/mcp-server/src/docs-archive.ts` depends on `@​substrate/corpus`, `./docs-ingest.ts`, `./docs-datasets.ts`, `./ledger-archive.ts`, `./planes/docs-wire.ts`, `./redact.ts`, and `zod`.
+- `packages/mcp-server/src/docs-datasets.ts` depends on `@​substrate/corpus`, `./config.ts`, `./docs-search.ts`, `./planes/docs-wire.ts`, `./planning/checkout.ts`, planning types, and `./types.ts`.
+- `packages/mcp-server/src/docs-eval-server.ts` depends on `@​substrate/corpus`, `./config.ts`, `./docs-search.ts`, `./planes/lightrag.ts`, `./service.ts`, `./memory-recall.ts`, and `./tandem-recall.ts`.
 
 ## Review notes
 
-- Check changes to exclusion, milestone, size-cap, and dot-directory handling against both discovery and walk counting in `packages/mcp-server/src/docs-allmarkdown.ts`; check that refused pages still enter only `leave_out` with path, rules, and hash.
-- Check attribution and unit ordering, since dedup keeps the first copy and the primary unit supplies the commit and dataset key.
-- Check `packages/mcp-server/src/docs-archive.ts` path validation, manifest ordering, and the gather-before-write sequence; check `verifyArchive` still rejects unlisted files.
-- Check retention, timeout, cache-generation, and backend-filtering changes in `packages/mcp-server/src/docs-datasets.ts`, and marker persistence ordering in `packages/mcp-server/src/docs-freshness.ts`.
-- For the harnesses, check that fake-plane ordering, candidate caps, and citation-to-key mapping remain the variables under test rather than production ranking.
+- Check changes to driver error paths for leakage of typed text, screenshot paths, endpoints, or child stderr into events and logs; check lock release, deadline handling, and event ordering.
+- Check PNG changes against byte order, mask scaling, scanline padding, chunk CRCs, and filter handling.
+- Check diff-risk bucket boundaries, class detectors, first-observation folding, and rate rounding.
+- Check the note writer’s append-mode and `IngestNotRecorded` branches, all-markdown discovery ordering and leave-out contents, archive path and name validation, dataset-cache invalidation and generation handling, and eval citation-to-key mapping.
 
 <!-- openwiki:generated -->
 
@@ -62,9 +72,11 @@ This part of the codebase handles bulk Markdown ingest planning, docs-plane data
 
 ## Files
 
+- `packages/mcp-server/src/desktop/driver.ts`
+- `packages/mcp-server/src/desktop/png.ts`
+- `packages/mcp-server/src/diff-risk.ts`
+- `packages/mcp-server/src/direct-note-writer.ts`
 - `packages/mcp-server/src/docs-allmarkdown.ts`
 - `packages/mcp-server/src/docs-archive.ts`
 - `packages/mcp-server/src/docs-datasets.ts`
 - `packages/mcp-server/src/docs-eval-server.ts`
-- `packages/mcp-server/src/docs-freshness.ts`
-- `packages/mcp-server/src/docs-golden.ts`

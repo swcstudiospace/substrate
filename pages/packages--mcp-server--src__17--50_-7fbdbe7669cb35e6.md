@@ -1,31 +1,35 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (17/50)","sourcesHash":"b5b18fbc2b173ae96f79f343dfe61df584c462bbd2d31d749b48577027eed85a","sourceSha":"d3f293e1375f4b40c5a20a1c6fab7135ff6bc0c8","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (17/50)","sourcesHash":"2da8346b09f0ef8998af329c32e80be44670ef1af849e6aa79c497117798f6d8","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
 # packages/mcp-server/src (17/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This file defines a typed, static registry of environment-variable names, groupings, and promotion-evidence metadata in `packages/mcp-server/src/flag-registry.ts`.
+This module is a typed, declarative registry of environment variable names, kinds, defaults, allowed values, and promotion criteria in `packages/mcp-server/src/flag-registry.ts`.
 
 ## Interface
 
-Exported types are `FlagKind`, `FlagPlane`, `Comparator`, `SeriesTerm`, `EvidenceStat`, `Evidence`, `PolicySpec`, `FlagSpec`, and `FlagFamily`. `FlagKind` is `"mode" | "toggle" | "number" | "path" | "list" | "secret-ref" | "string"`; `Comparator` is `"<​=" | ">=" | "<​" | ">" | "=="`; `EvidenceStat` is `"share" | "ratio" | "max" | "sum"`.
+Exported types are `FlagKind`, `FlagPlane`, `Comparator`, `SeriesTerm`, `EvidenceStat`, `Evidence`, `PolicySpec`, `FlagSpec`, and `FlagFamily`. `FlagKind` is `mode | toggle | number | path | list | secret-ref | string`; `Comparator` is `<​= | >= | <​ | > | ==`; `EvidenceStat` is `share | ratio | max | sum`.
 
-Exported values are `FLAG_PLANES`, `FLAG_PLANE_TITLES`, `EXTENDED_COVERAGE_SERIES`, `FLAG_FAMILIES`, `REGISTRY_EXEMPT`, and `FLAGS`. `FLAG_PLANES` lists 15 planes from `identity` to `harness`, and `FlagPlane` is derived from it. `FLAG_PLANE_TITLES` maps each plane to a display title. `EXTENDED_COVERAGE_SERIES` is the string `"hindsight.outbox_size"`.
+Exported constants are `FLAG_PLANES` (15 planes from `identity` to `harness`), `FLAG_PLANE_TITLES`, `EXTENDED_COVERAGE_SERIES` (`hindsight.outbox_size`), `FLAG_FAMILIES`, `REGISTRY_EXEMPT`, and `FLAGS`. No function in the visible source invokes these exports; internal helpers `spelled`, `TOKEN_NAMES`, `FABRIC_MODE_NAMES`, `CLASS_BUDGET_NAMES`, `SURFACE_BUDGET_NAMES`, and `CLASS_BREAKER_NAMES` only compose family member names.
 
-`FLAG_FAMILIES` contains five families: per-surface tokens, per-surface fabric modes, admission budgets, admission breakers, and rehearsal variables. Their member names are generated at module initialization from `SURFACES` and `ADMISSION_CLASSES`, using an internal helper that uppercases a surface name and replaces `-` with `_`. `REGISTRY_EXEMPT` is an array of `{name, reason}` objects. `FLAGS` is a `readonly FlagSpec[]` of object literals; each entry stores fields such as `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, `documented`, and optional `status`, `doc`, and `policy`. No caller of these exports is visible in the provided part.
+`FLAG_FAMILIES` covers `SUBSTRATE_TOKEN_<​SURFACE>`, `SUBSTRATE_FABRIC_MODE_<​SURFACE>`, `SUBSTRATE_BUDGET_<​CLASS>_RPS | _BURST`, `SUBSTRATE_BUDGET_<​CLASS>_BREAKER`, and `SUBSTRATE_REHEARSAL_<​NAME>`. `REGISTRY_EXEMPT` lists non-registry names such as `HOME`, `PATH`, `PGSERVICE`, and `HERDR_` with a `reason` string for each.
 
 ## Contracts
 
-In the provided part, enforcement is compile-time typing rather than runtime validation. `Evidence.proposed` must be the literal `true`. `FlagSpec.documented` is a required boolean, while `status` is restricted to `"active" | "unread" | "legacy" | "shell"` when present. `FlagFamily` separates all `members` from the subset in `documentedMembers`.
+A `FlagSpec` requires `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`; `status`, `doc`, and `policy` are optional. `status` is limited to `active | unread | legacy | shell`. A `FlagFamily` requires `pattern`, `prefix`, `members`, and `documentedMembers` alongside the shared descriptor fields.
 
-The only executable logic visible is constant construction: token, fabric-mode, class-budget, surface-budget, and breaker names are computed with `map` and `flatMap`. No environment reading, parsing, throwing, boot refusal, or other failure behaviour is implemented in the provided part. Behaviour recorded in string fields such as `default`, `allowed`, `unset`, and `readBy` is data in this file, not behaviour executed by it. The provided part ends partway through a `SUBSTRATE_MEMORY_LIFECYCLE` entry, so no claim is made about that entry or later content.
+An `Evidence` entry requires `id`, `stat`, `numerator`, `comparator`, `threshold`, `unit`, `minSamples`, `window`, `needs`, `rationale`, and `proposed`, and `proposed` is the literal type `true`. `needs` is only `core | extended`; `unit` is only `share | ms | bytes | bytes/brief | count`. `PolicySpec` requires `safe`, `enforcing`, `step`, `rollback`, and `evidence`, with optional `manual`.
+
+The visible code performs no environment reading, parsing, validation, or throwing; it only declares data and derives names. `spelled` uppercases a surface and replaces `-` with `_`. Family members expand mechanically: token and fabric-mode names iterate `SURFACES`, while budget and breaker names iterate `ADMISSION_CLASSES` alone and combined with `SURFACES`. Individual `FLAGS` entries record reader behaviour in their `unset` and `allowed` strings, including cases described as refusing boot, clamping, falling back to a default, or counting a bypass, but those outcomes are not implemented in this file.
 
 ## Connections
 
-The file imports `ADMISSION_CLASSES` from `@​substrate/observability` and `SURFACES` from `packages/mcp-server/src/types.ts`; both determine generated family members. It also imports the `EnvRead` type from `packages/mcp-server/src/flag-registry-scan.ts`, although no use of that type appears in the provided part. Other file and document names occur only as string values in `readBy`, `doc`, and related fields.
+The visible source imports `ADMISSION_CLASSES` from `@​substrate/observability`, `SURFACES` from `./types.ts`, and the type `EnvRead` from `./flag-registry-scan.ts`. Entries cross-reference readers and documents by string fields such as `readBy: "mcp-server/config.ts"` and `doc: "docs/observability.md"`; those references are data in the registry, not imports.
 
 ## Review notes
 
-Check that every new plane appears in both `FLAG_PLANES` and `FLAG_PLANE_TITLES`, since the latter is typed as a complete `Record<​FlagPlane, string>`. Check that generated family members remain correct if `SURFACES` or `ADMISSION_CLASSES` changes, and that the two budget families sharing the `SUBSTRATE_BUDGET_` prefix do not create ambiguous entries. Check that `documentedMembers` remains a subset of `members`, that each `Evidence` keeps `proposed: true`, and that changes to `FlagSpec` or `FlagFamily` fields are reflected in every literal in `FLAGS` and `FLAG_FAMILIES`.
+Check that every new entry uses a valid `FlagKind` and `FlagPlane`, supplies all required `FlagSpec` fields, and keeps `documented` consistent with the presence described for `.env.example`. For families, verify `prefix` matches the composed names and that changes to `SURFACES` or `ADMISSION_CLASSES` produce the intended `members` and `documentedMembers`.
+
+Check `policy` entries for a distinct `safe` and `enforcing` value, a concrete `step` and `rollback`, and either populated `evidence` or a `manual` fallback. For each `Evidence`, verify the `stat` matches the numerator and denominator shape, `needs` matches the series availability described, `minSamples` and `window` are plausible for the threshold, and `proposed: true` is preserved. Confirm `REGISTRY_EXEMPT` additions are genuinely outside the registry's scope and that any trailing-underscore prefix entry is intentional.
 
 <!-- openwiki:generated -->
 

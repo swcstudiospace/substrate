@@ -1,34 +1,37 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (23/50)","sourcesHash":"4c2e507201600574dc9fe565edd2d5269685ac2da47c95db94108c8f8a6471c1","sourceSha":"a8918ef7bdc15c9877e98e843889f508f05c2a76","sources":["packages/mcp-server/src/index-run.ts","packages/mcp-server/src/index-store.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (23/50)","sourcesHash":"2e12b2534ba2f9aaf039e24aed7b04410ffbfa616d2089b351e1978039c8da4a","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/index-run.ts","packages/mcp-server/src/index-store.ts"]} -->
 # packages/mcp-server/src (23/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase provides the Postgres coordination index store and the command-line runner for archiving, verifying, and restoring that index.
+This part provides the Postgres coordination index for graphs, leases, and memory, plus a command-line runner that archives, verifies, and restores that index.
 
-## Interface (exported names and what calls them)
+## Interface
 
-- `packages/mcp-server/src/index-run.ts` exports nothing; it is an executable entry point that parses `process.argv` with `parseIndexArgs` and dispatches `archive`, `verify-archive`, and `restore`, calling `IndexStore`, `archiveIndex`, `verifyIndexArchive`, `restoreIndexArchive`, `retryPendingIndexNotes`, and `recordIndexArchiveNote`.
-- `packages/mcp-server/src/index-store.ts` (only part 1 of 2 was provided) exports `IndexStore` implementing `MemoryStore`, plus `indexPoolSettingsFromEnv`, `indexSqlOptions`, `DEFAULT_INDEX_POOL_SETTINGS`, `PLANNING_HASH_TABLE_REPAIR`, pool constants such as `INDEX_APPLICATION_NAME` and `INDEX_MAX_LIFETIME_S`, and types including `IndexPoolSettings`, `IndexSqlOptions`, `IndexStoreOptions`, `IndexCapacity`, `MemoryExpirySettings`, and `GraphBindResult`.
-- `IndexStore` exposes factory methods for subsystem stores (`crossRepoStore`, `contractRegistry`, `htilBus`, `actionsQueue`, `conformance`, `train`, `corpus`, `steeringAudit`, `corpusStore`, `memoryReceiptStore`, `liveSessions`, `worktreeRegistry`, `sessionRegistry`, `planningHashStore`, `docIndexStore`, `reflectStore`), lifecycle and graph methods (`migrate`, `registerGraph`, `getGraph`, `getGraphForBrief`, `openGraphs`, `setGraphStatus`), lease methods (`claimNode`, `heartbeatNode`, `reviewNode`, `releaseNode`, `reapExpiredLeases`, `expireLease`), correlation methods (`bindCorrelation`, `graphForCorrelation`, `correlationsForGraph`, `correlationForGraph`), memory-write methods (`claimWrite`, `finishWrite`), and recall methods (`recordRecallIssued`, `recordRecallFeedback`, `feedbackForRecalls`, `readBanditArms`, `recordBanditArm`, `readRecallDecayRows`, `refreshRecallDecayState`).
+- `packages/mcp-server/src/index-run.ts` exports nothing; it is a top-level Bun script that parses `process.argv` into `archive`, `verify-archive`, or `restore` via `parseIndexArgs` and terminates with `process.exit`.
+- `packages/mcp-server/src/index-store.ts` (part 1 of 2 only) exports `IndexStore` implementing `MemoryStore`, pool constants and helpers `indexPoolSettingsFromEnv`, `indexSqlOptions`, `DEFAULT_INDEX_POOL_SETTINGS`, types `IndexPoolSettings`, `IndexSqlOptions`, `IndexStoreOptions`, `IndexCapacity`, `MemoryExpirySettings`, `GraphBindResult`, `ReconcileNodeHold`, and `PLANNING_HASH_TABLE_REPAIR`.
+- Within the shown code, `index-run.ts` constructs `IndexStore`, `GreptimeClient`, and `Substrate`, and calls `archiveIndex`, `verifyIndexArchive`, `restoreIndexArchive`, `retryPendingIndexNotes`, and `recordIndexArchiveNote`.
+- Shown `IndexStore` methods cover migrations (`migrate`), graph reads and registration, lease claim/heartbeat/review/release/reap/expire, correlation bindings, recall feedback and bandit/decay state, memory-write claiming, and factory methods returning sub-stores such as `contractRegistry`, `htilBus`, `actionsQueue`, `conformance`, `train`, `corpus`, and `crossRepoStore`.
 
-## Contracts (invariants and failure behaviour the code enforces)
+## Contracts
 
-- `index-run.ts` exits `2` for usage errors and refusals (`ArchiveRefused`, `RestoreRefused`, invalid scratch target, missing archive directory, unverified archive), `1` for store/filesystem failures and `RestoreMismatch`, and `0` on success; pending archive notes are reported on stderr without changing the exit code. Error messages pass through `reasonOf`, which redacts via `redact`, strips caller-supplied URLs, and truncates to 300 characters.
-- In `index-store.ts`, `boundedInt` clamps or falls back on unparseable pool settings instead of throwing. `UnknownNode` errors are excluded from plane-gate failure counting by `isStoreFailure`. `migrate` takes a session advisory lock, bounds DDL with `lock_timeout` and `statement_timeout`, skips versions already in `schema_migrations`, and discards the reserved connection if unlock fails.
-- Lease operations fence on `lease_id` and `lease_epoch` and compare expiry against Postgres `now()`; claims retry up to `CLAIM_ATTEMPTS` (3) times. `registerGraph` treats a supplied `edges` array as the authoritative set, filters unknown kinds, and deletes-plus-reinserts edges in one transaction locked on the parent row. `bindCorrelation` retries up to 3 times and throws if the binding can be neither created nor read back. `claimWrite` mints a new `holder` per claim and `finishWrite` matches on it.
+- `index-run.ts` exits `2` for usage errors, `ArchiveRefused`, `RestoreRefused`, a failing `verify-archive` report, and a pre-connection scratch-URL refusal; `1` for other archive/restore failures and `RestoreMismatch`; otherwise `0`. Pending archive notes are written to stderr and collected in `unrecorded` without changing the exit code.
+- `verify-archive` runs before `loadConfig` and any store construction. `restore` checks `refusedScratchUrl` before constructing its `IndexStore`. `reasonOf` redacts errors, removes supplied URL strings, and truncates to 300 characters.
+- `indexPoolSettingsFromEnv` clamps integers to stated ranges and falls back to defaults on unparseable input. `indexSqlOptions` always sets `application_name` and, when positive, sends `statement_timeout` and `idle_in_transaction_session_timeout` as startup parameters.
+- `migrate` holds a session advisory lock on a reserved connection, skips versions already in `schema_migrations`, runs transactional steps in a transaction and non-transactional steps statement by statement, and discards the reserved connection if unlocking fails.
+- Lease changes guard updates on `lease_id` or `lease_epoch` plus server-side `now()` expiry checks; a matched-nothing update re-reads and re-decides. `registerGraph` replaces edges only when `edges` is supplied, inside a transaction that locks the parent graph row, and drops edge kinds not in `EDGE_KINDS`. `claimWrite` performs its hand-over decision inside a transaction under a row lock and mints a new `holder` per claim.
 
-## Connections (what it depends on)
+## Connections
 
-- `packages/mcp-server/src/index-run.ts` imports `loadConfig`, `envFlag`, `GreptimeClient`, `Substrate`, `IndexStore`, `releaseShaOf`, `redact`, and the archive functions from `./index-archive.ts`, and reads process environment variables including `SUBSTRATE_PG_URL`, `SUBSTRATE_INDEX_ARCHIVE_DIR`, and `SUBSTRATE_DEPLOY_MIN_FREE_GB`.
-- `packages/mcp-server/src/index-store.ts` uses Bun's `SQL`, `randomUUID` from `node:crypto`, and `callPlane` from `@​substrate/observability`, plus local modules for migrations, row mappers, lease decisions, sweep policy, memory banks and writes, recall feedback and bandit state, loop subsystems, planning stores, and the corpus, docs-index, worktree, session, and cross-repo stores.
+- `index-run.ts` depends on `config.ts`, `env-flag.ts`, `greptime.ts`, `index-archive.ts`, `index-store.ts`, `ledger-archive.ts`, `redact.ts`, `service.ts`, and `types.ts`.
+- `index-store.ts` depends on Bun `SQL`, `node:crypto`, `@​substrate/observability`, migration/lease/sweep/row-mapper modules, archive-spec and memory modules, the fabric outbox, and numerous Postgres-backed sub-store drivers.
 
-## Review notes (what to check when it changes)
+## Review notes
 
-- Check that any new exit path in `index-run.ts` preserves the 0/1/2 split and that pending-note retries still run before a new snapshot is exported.
-- Check that scratch-URL refusal still happens before any connection is opened, and that archive path gates still run before any file or marker is written.
-- Check that lease changes keep the epoch CAS, the server-clock expiry check, and the public-versus-holder lease view distinction.
-- Check that migration changes respect the advisory lock, the per-step transactional flag, and opt-in gating, and that pool-setting changes keep the clamping behaviour.
-- Check that new `IndexStore` methods route through `plane` where sibling methods do, and that factory methods only construct adapters without issuing statements.
+- Check that any new exit path keeps the `0`/`1`/`2` mapping and that note-retry failures still do not fail a completed archive.
+- Check that error output still passes through `reasonOf` with every caller-supplied URL, including the scratch URL.
+- Check pool, timeout, and migration-lock constants together; a change to statement or lock timeouts affects `migrate`, boot, and long-running archive work differently.
+- Check that lease and memory-write changes preserve epoch, lease-id, and holder fencing, the server-clock expiry predicates, and same-transaction outbox enqueueing when a `leaseOutbox` is present.
+- Only part 1 of `index-store.ts` was shown; verify later methods and the end of `finishWrite` against the full file before judging them.
 
 <!-- openwiki:generated -->
 

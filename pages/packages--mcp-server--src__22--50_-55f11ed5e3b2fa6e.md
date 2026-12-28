@@ -1,39 +1,40 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (22/50)","sourcesHash":"5b0f164881ef97c8080c9a6e5fb2d1c90880148056a884e39b136cee50b8f052","sourceSha":"a8918ef7bdc15c9877e98e843889f508f05c2a76","sources":["packages/mcp-server/src/index-archive.ts","packages/mcp-server/src/index-migrations.ts","packages/mcp-server/src/index-row-mappers.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (22/50)","sourcesHash":"2f6a8c9d19131e10025038a54512359b732772cda07762c18fe9e8611f68a9ff","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/index-archive.ts","packages/mcp-server/src/index-migrations.ts","packages/mcp-server/src/index-row-mappers.ts"]} -->
 # packages/mcp-server/src (22/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This section defines the Postgres index schema, maps its rows to substrate types, and exports, verifies, and restores index archives.
+This part provides the Postgres index archive, offline verification and scratch-restore tooling, the ordered boot-migration catalogue, and pure mappers from database rows to substrate types.
 
 ## Interface
 
-`packages/mcp-server/src/index-migrations.ts` exports `MigrationStep`, `MigrationOptIn`, `MigrationOptIns`, `MIGRATION_STEPS` (versions 1–73), `FIRST_REVERSIBLE_VERSION` (33), `applicableMigrationSteps(optIns)`, and `migrationStatements(sql)`.
+- `packages/mcp-server/src/index-archive.ts` exports `archiveIndex`, `verifyIndexArchive`, `restoreIndexArchive`, and `parseIndexArgs`, plus supporting types (`IndexArchiveManifest`, `TableManifest`, `IndexArchiveOptions`, `RestoreTarget`, `RestoreTableResult`, `PgTarget`, `IndexCommand`), errors (`ArchiveRefused`, `IndexArchiveFailed`, `RestoreRefused`, `RestoreMismatch`, `IndexUsageError`), constants (`INDEX_ARCHIVE_VERSION`, `MANIFEST_FILE`, `PRIVATE_FILE_MODE`, `PRIVATE_DIR_MODE`, page/time/byte limits), digest helpers (`SetDigest`, `TableDigests`, `LineTally`), snapshot helpers (`snapshotName`, `completeSnapshots`, `resolveSnapshotDir`, `sweepStaleSnapshots`, `assertArchiveDir`), formatters (`formatIndexVerifyReport`, `formatIndexManifest`, `formatRestoreResults`), URL helpers (`normalizePgUrl`, `describePgUrl`, `refusedScratchUrl`), and ledger-note helpers (`indexArchiveNote`, `pendingIndexNotes`, `readPendingIndexNote`, `recordIndexArchiveNote`, `retryPendingIndexNotes`).
+- `packages/mcp-server/src/index-migrations.ts` exports `MIGRATION_STEPS` (versions 1–74), `MigrationStep`, `MigrationOptIn`, `MigrationOptIns`, `FIRST_REVERSIBLE_VERSION`, `applicableMigrationSteps`, and `migrationStatements`.
+- `packages/mcp-server/src/index-row-mappers.ts` exports `isoOrNull`, `instantOf`, `optional`, `timestamp`, `toNode`, `toLinearNodeMatch`, `toFileProvenance`, `leaseSnapshot`, `toQueueRow`, `toSkillRow`, `toContextCandidate`, and `toMemoryEntry`.
 
-`packages/mcp-server/src/index-row-mappers.ts` exports pure converters `isoOrNull`, `toNode`, `toLinearNodeMatch`, `toFileProvenance`, `leaseSnapshot`, `optional`, `timestamp`, `toQueueRow`, `toSkillRow`, `toContextCandidate`, and `toMemoryEntry`, plus types `LinearNodeMatch`, `FileProvenanceClass`, and `FileProvenance`.
-
-`packages/mcp-server/src/index-archive.ts` exports constants including `INDEX_ARCHIVE_VERSION`, `MANIFEST_FILE`, `PRIVATE_FILE_MODE`, `PRIVATE_DIR_MODE`, page/time/byte defaults, and `STALE_SNAPSHOT_MS`; digest types `SetDigest` and `TableDigests`; errors `ArchiveRefused`, `IndexArchiveFailed`, `RestoreRefused`, `RestoreMismatch`, and `IndexUsageError`; and functions `snapshotName`, `completeSnapshots`, `assertArchiveDir`, `sweepStaleSnapshots`, `archiveIndex`, `resolveSnapshotDir`, `verifyIndexArchive`, `formatIndexVerifyReport`, `formatIndexManifest`, `normalizePgUrl`, `describePgUrl`, `refusedScratchUrl`, `restoreIndexArchive`, `formatRestoreResults`, `indexArchiveNote`, `pendingIndexNoteFile`, `pendingIndexNotes`, `readPendingIndexNote`, `recordIndexArchiveNote`, `retryPendingIndexNotes`, and `parseIndexArgs`. Within the shown code, `restoreIndexArchive` calls `verifyIndexArchive` and `resolveSnapshotDir`; `archiveIndex` calls `assertArchiveDir` and `sweepStaleSnapshots`.
+Within the shown code, `restoreIndexArchive` calls `verifyIndexArchive`; `archiveIndex` calls `assertArchiveDir` and `sweepStaleSnapshots`; the note-retry path calls `pendingIndexNotes` and `readPendingIndexNote`. External callers are not shown.
 
 ## Contracts
 
-`archiveIndex` validates page size as 1..5000, checks directory, mount, and free-space gates before creation, creates mode `0700` directories and mode `0600` files, writes each table to `<​table>.ndjson.part`, and renames data files then `manifest.json` last. It checks deadlines, total bytes, per-table expected counts, cursor advancement, and `coerceRow` shape; on failure it removes the manifest, data and `.part` files, and the snapshot directory without replacing the original error.
-
-`verifyIndexArchive` returns an `IndexVerifyReport` rather than throwing for mismatches. It validates manifest version and `schemaHash()`, table names, file names built from specs rather than manifest paths, columns and withheld lists, file existence, byte size, SHA-256, line count, exact exported JSON form, and recomputed row and `entry_hash` digests.
-
-`restoreIndexArchive` refuses an unverified archive before calling `migrate()`. Inside one restore transaction it refuses non-empty tables, inserts in chunks of 1000, reads back in pages of 500, compares counts and digests, and throws `RestoreMismatch` on disagreement.
-
-`normalizePgUrl` accepts only `postgres:`/`postgresql:` URLs, rejects query keys `host`, `hostaddr`, `port`, `dbname`, and `service`, canonicalizes loopback spellings, applies port 5432, and falls back from empty database path to username. `refusedScratchUrl` refuses unset/unreadable production URLs, unreadable scratch URLs, and scratch targets equal in host, port, and database.
-
-Migrations from version 33 in `MIGRATION_STEPS` carry `phase` and `down`; `applicableMigrationSteps` omits a step whose `optIn` is falsy. `migrationStatements` splits on `;` outside single-quoted literals and `$tag$...$tag$` bodies.
-
-Row mappers omit empty optional fields, convert `Date` values to ISO strings, coerce `lease_epoch` and `version` with `Number` (version defaulting to 1), map unknown `actor` to `agent`, and map unknown or absent provenance class to `legacy`.
+- `archiveIndex` validates page size (1 to `MAX_ARCHIVE_PAGE_ROWS_CLI`) and runs `assertArchiveDir` before creating the snapshot directory. It writes each table to a `.part` file, commits data files by rename, and writes `manifest.json` last by rename. On any failure it removes the manifest, data and `.part` files, and the snapshot directory, suppressing cleanup errors. It enforces a deadline, a total byte bound, cursor advancement, per-table row count equality with the snapshot count, and `coerceRow` acceptance for every row. Exported files and directories are chmodded to `0o600`/`0o700`.
+- `verifyIndexArchive` does not throw for archive findings; it returns `IndexVerifyReport` with `ok` derived from `mismatches`. It checks manifest parse/version/schema hash, table/column/withheld lists against the spec, file presence/size/SHA-256, exact NDJSON line form, line counts, and recomputed row and `entry_hash` digests. File paths are built from the spec table name, not from the manifest.
+- `restoreIndexArchive` refuses with `RestoreRefused` when offline verification fails, when any scratch table is non-empty, or when a line fails `coerceRow`; it loads in chunks of 1000 inside `withRestoreTransaction` and throws `RestoreMismatch` inside that transaction when counts or digests differ. `refusedScratchUrl` returns a refusal string when the production URL is unset/unparseable, the scratch URL is unparseable, or normalized host/port/database match production.
+- `normalizePgUrl` returns `null` for non-`postgres:`/`postgresql:` URLs, invalid ports, empty database, and URLs with `host`, `hostaddr`, `port`, `dbname`, or `service` query keys.
+- `sweepStaleSnapshots` only removes manifest-less `index-<​stamp>` directories older than the age floor whose entries are exclusively known archive files; anything else is left.
+- In `packages/mcp-server/src/index-migrations.ts`, `applicableMigrationSteps` filters out steps whose `optIn` is not enabled, preserving version order. `migrationStatements` splits on `;` only outside single-quoted literals and dollar-quoted bodies.
+- In `packages/mcp-server/src/index-row-mappers.ts`, mappers coerce `Date`/string timestamps to ISO or `null`, `lease_epoch` and version fields to `Number`, absent/empty optionals to `undefined`, unknown provenance classes to `"legacy"`, and non-`"human"` actors to `"agent"`.
 
 ## Connections
 
-`packages/mcp-server/src/index-archive.ts` depends on `node:fs`, `node:path`, `zod`, `./index-archive-spec.ts`, `./index-store.ts` types, `./ledger-archive.ts`, `./redact.ts`, and `./types.ts`. `packages/mcp-server/src/index-row-mappers.ts` depends on types from `./context-matrix-gate.ts`, `./lease.ts`, `./skills/registry.ts`, and `./types.ts`, plus `needsReverification` from `./memory-policy.ts`. `packages/mcp-server/src/index-migrations.ts` has no imports in the shown source.
+- `packages/mcp-server/src/index-archive.ts` depends on `index-archive-spec.ts` (`ARCHIVE_TABLES`, `coerceRow`, `exportedColumns`, `rowKey`, `schemaHash`), `ledger-archive.ts` (refusal, disk and marker helpers), `redact.ts`, `index-store.ts` types, `types.ts`, `zod`, `node:fs`, `node:path`, and `Bun.CryptoHasher`.
+- `packages/mcp-server/src/index-migrations.ts` depends only on `TOOL_RECEIPTS_TABLE_SQL` from `dataplane/receipts-migration.ts`.
+- `packages/mcp-server/src/index-row-mappers.ts` depends on types from `context-matrix-gate.ts`, `lease.ts`, `skills/registry.ts`, and `types.ts`, plus `needsReverification` from `memory-policy.ts`.
 
 ## Review notes
 
-Check migration changes for contiguous, unrenumbered versions; `down`/`phase` presence from version 33; opt-in gating; and `transactional: false` handling for concurrent index steps. Check archive changes against `ARCHIVE_TABLES`, exported/withheld columns, manifest version, digest inputs, cleanup ordering, and private file modes. Check URL changes against alternate loopback, IPv4, IPv6, percent-encoding, and query-redirection spellings. Check mapper changes against Postgres driver representations such as `Date` objects and string BIGINTs.
+- Check any new table or column against both `MIGRATION_STEPS` and the archive spec's exported/withheld columns; the archive refuses rows carrying columns outside the spec.
+- Check migration edits for version contiguity, `optIn` gating, `phase`/`down` presence from version 33 onward, and `transactional: false`/`recoverInvalidIndex` handling for concurrent index builds; several step SQL texts are described in-source as digest-pinned.
+- Check URL-normalization changes for alternate loopback/IPv4/IPv6 spellings and query-string redirects, since scratch-restore safety rests on `normalizePgUrl` equality.
+- Check mapper changes for silent defaulting (`legacy`, `agent`, version `1`, empty `entry_hash`) that could mask malformed rows.
 
 <!-- openwiki:generated -->
 
