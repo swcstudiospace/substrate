@@ -2378,7 +2378,7 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(second?.graph).not.toBe(first?.graph);
 	});
 
-	test("docs-search tandem timeout/failed rehydrates degraded; unknown/malformed nested fields are dropped or misses (F-117/F-118)", async () => {
+	test("docs-search tandem timeout/failed rehydrates healthy; extra top-level fields preserved, nested extras dropped or misses (F-118/F-125/F-126)", async () => {
 		const cache = cacheOf(new FakeRedis());
 		const tandemArgs = { repo: "acme/app", q: "tandem-timeout" };
 		const extraArgs = { repo: "acme/app", q: "extra-fields" };
@@ -2388,14 +2388,30 @@ describe("classOf (uplift-4 S4)", () => {
 		await cache.put("docs-search", "cursor", badSteering, { chunks: [], untrusted: "n", backend: "index", steering: { count: "x" } }, 300);
 		type Reply = { chunks: Array<Record<string, unknown>>; backend: string; degraded: boolean; tandem?: { leg: string }; bogusTop?: unknown; context?: Record<string, unknown> };
 		const tandemHit = await cache.peek<Reply>("docs-search", "cursor", tandemArgs);
-		expect(tandemHit?.degraded).toBe(true);
+		expect(tandemHit?.degraded).toBe(false);
 		expect(tandemHit?.tandem?.leg).toBe("timeout");
 		const extraHit = await cache.peek<Reply>("docs-search", "cursor", extraArgs);
 		expect(extraHit?.chunks[0]?.bogus).toBeUndefined();
 		expect((extraHit?.chunks[0]?.graph as Record<string, unknown> | undefined)?.bogus).toBeUndefined();
-		expect(extraHit?.bogusTop).toBeUndefined();
+		// F-125: extra top-level fields on a stored healthy reply survive rehydration.
+		expect(extraHit?.bogusTop).toBe(1);
 		expect(extraHit?.context?.bogus).toBeUndefined();
 		expect(await cache.peek("docs-search", "cursor", badSteering)).toBeFalsy();
+	});
+
+	test("docs-search legacy context memories/events missing scope/repo or core fields rehydrate, not miss (F-127)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const args = { repo: "acme/app", q: "legacy-context" };
+		await cache.put("docs-search", "cursor", args, {
+			chunks: [],
+			untrusted: "n",
+			backend: "index",
+			context: { memories: [{ id: "m1", text: "hi" }], events: [{ id: "e1" }], untrusted: "n" },
+		}, 300);
+		type Reply = { context?: { memories: Array<Record<string, unknown>>; events: Array<Record<string, unknown>> } };
+		const hit = await cache.peek<Reply>("docs-search", "cursor", args);
+		expect(hit?.context?.memories[0]).toEqual({ id: "m1", text: "hi", scope: null, repo: null });
+		expect(hit?.context?.events[0]).toEqual({ id: "e1", ts: "", kind: "", surface: "", summary: "" });
 	});
 
 	test("the warehouse class carries the 300s ceiling, its gen key and its key builder", () => {

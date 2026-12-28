@@ -18125,25 +18125,24 @@ export class Substrate {
 		const backend = this.config.docsBackend;
 		const ready = this.docsBackendReady();
 		const last = this.docsLast;
-		// Phase 145 plan §3 (F-114): `off` (backend not set up) ⇒ `true`, still carrying
-		// the last search's served_by/reason/at when one ran; `unknown` (no search yet, backend ready) ⇒
-		// `degraded: true` — not-yet-known must never read as affirmatively healthy (the `unknown`
-		// state distinguishes it from a known-degraded `degraded`).
-		// Otherwise the last flag.
+		// F-129: `off`/`unknown` with no search yet ⇒ `degraded: false` — not-yet-known/off must
+		// not read as known-degraded to boolean-only consumers (a fresh healthy process read
+		// degraded until its first search); `state` distinguishes it. `off` after a search keeps
+		// that search's flag. Otherwise the last flag.
 		if (!ready) {
-			if (last === null) return { backend, state: "off", degraded: true };
+			if (last === null) return { backend, state: "off", degraded: false };
 			// `docsLast.reason` is already classified (`docsReasonClass` at write time); pick fields
 			// explicitly so no raw/stale last-search field can leak into the unauthenticated shape.
 			return {
 				backend,
 				state: "off",
-				degraded: true,
+				degraded: last.degraded,
 				...(last.served_by !== undefined ? { served_by: last.served_by } : {}),
 				...(last.reason !== undefined ? { reason: last.reason } : {}),
 				...(last.at !== undefined ? { at: last.at } : {}),
 			};
 		}
-		if (last === null) return { backend, state: "unknown", degraded: true };
+		if (last === null) return { backend, state: "unknown", degraded: false };
 		// F-81: pick fields explicitly, exactly as the `off` branch, so a future/raw field on
 		// `docsLast` can never leak into the unauthenticated `/healthz` shape via a spread.
 		return {
@@ -19149,7 +19148,7 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
-	/** Phase 145 plan §3 as amended (F-44/F-45/F-79, F-110, F-116): always present. `true` while `off`, while `unknown` (no search yet — not-yet-known must never read as affirmatively healthy; `state` distinguishes it from a known-degraded `degraded`), or when the last search was not served whole; `false` only after a whole answer (`ok`). While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
+	/** Always present. `false` while `off`/`unknown` with no search yet (F-129: not-yet-known/off is not known-degraded; `state` distinguishes it) and after a whole answer (`ok`); `true` only when the last search was not served whole. While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
 	degraded: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;

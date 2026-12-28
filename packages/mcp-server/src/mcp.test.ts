@@ -57,6 +57,33 @@ describe("the LightRAG replay cache (F-80)", () => {
 		expect(second?.state.consecutiveSuccesses).toBe(1);
 		expect(second?.chunks[0]).not.toBe(first?.chunks[0]);
 	});
+
+	test("clone fallback deep-clones non-plain nested values (F-128)", () => {
+		class Box {
+			v: { n: number };
+			constructor(v: { n: number }) {
+				this.v = v;
+			}
+		}
+		const box = new Box({ n: 1 });
+		const result = {
+			backend: "index" as const,
+			// The function forces the top-level structuredClone to throw, exercising the fallback.
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1, box, fn: () => 1 }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		} as never;
+		setCachedRagResult("f128-test-key", result);
+		const first = getCachedRagResult("f128-test-key") as unknown as { chunks: Array<{ box: Box }> } | undefined;
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const firstBox = first.chunks[0]?.box;
+		if (firstBox !== undefined) firstBox.v.n = 99;
+		const second = getCachedRagResult("f128-test-key") as unknown as { chunks: Array<{ box: Box }> } | undefined;
+		expect(second?.chunks[0]?.box.v.n).toBe(1);
+		expect(second?.chunks[0]?.box).not.toBe(box);
+		expect(second?.chunks[0]?.box).not.toBe(firstBox);
+	});
 });
 
 /** A ledger stub recording what was appended and what was asked of it. */

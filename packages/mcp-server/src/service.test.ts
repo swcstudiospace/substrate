@@ -1209,8 +1209,8 @@ describe("append-mode enforcement", () => {
 			// Phase 100 (F1): no planning checkouts and no completed pass reads unknown.
 			stateFreshness: { lagSeconds: null, stale: false, reason: expect.stringContaining("unknown") },
 			// No document index behind the default `index` backend.
-			// Phase 145 plan §3: `off` ⇒ `degraded: true` (an off backend is not healthy).
-			docs: { backend: "index", state: "off", degraded: true },
+			// F-129: `off` with no search yet ⇒ `degraded: false` (not known-degraded).
+			docs: { backend: "index", state: "off", degraded: false },
 		});
 	});
 

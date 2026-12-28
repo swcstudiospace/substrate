@@ -482,7 +482,24 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 				return copy;
 			}
 			const proto = Object.getPrototypeOf(value) as unknown;
-			if (proto !== Object.prototype && proto !== null) return value;
+			if (proto !== Object.prototype && proto !== null) {
+				// F-128: never share a non-plain nested value with the cache entry. Clone it
+				// individually (Date/Map/class instances structuredClone can handle); if even
+				// that throws, deep-copy own properties onto the same prototype.
+				try {
+					const copy = structuredClone(value);
+					seen.set(value, copy);
+					return copy;
+				} catch {
+					const copy: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+					seen.set(value, copy);
+					for (const key of Reflect.ownKeys(value as object)) {
+						const desc = Object.getOwnPropertyDescriptor(value, key);
+						if (desc && "value" in desc) copy[key as string] = deep(desc.value);
+					}
+					return copy;
+				}
+			}
 			const copy: Record<string, unknown> = {};
 			seen.set(value, copy);
 			for (const [key, item] of Object.entries(value as Record<string, unknown>)) copy[key] = deep(item);

@@ -233,10 +233,12 @@ export function withInferredDegraded<
 		tandemMalformed ||
 		(reply.degraded !== undefined && typeof reply.degraded !== "boolean") ||
 		(reply.fallback !== undefined && reply.fallback !== "hindsight");
-	// F-117: a tandem leg that timed out/failed did not serve, so it implies degraded even absent a flag.
-	const tandemDidNotServe = reply.tandem !== undefined && reply.tandem !== null && typeof reply.tandem === "object" && (reply.tandem.leg === "timeout" || reply.tandem.leg === "failed");
+	// F-126: a tandem `timeout`/`failed` *secondary* leg does not imply degraded — the fresh
+	// plane reply deliberately returns `degraded: false` when the primary served (see
+	// `searchDocsPlane` tandem cases), so rehydration must not flip it. Malformed tandem
+	// above still fails closed.
 	const implied =
-		malformed || tandemDidNotServe || reply.fallback === "hindsight" || reply.backend === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+		malformed || reply.fallback === "hindsight" || reply.backend === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
 	if (reply.degraded === degraded) return reply as Omit<T, "degraded"> & { degraded: boolean };
 	return { ...reply, degraded };

@@ -1523,10 +1523,21 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 		// F-106: validate each entry's core fields, not just record-ness — `{}` or a non-string
 		// `id`/`text` (memory) / `id`/`ts`/`kind`/`surface`/`summary` (event) is a miss, never
 		// rehydrated-and-served. `scope`/`repo` are `string | null` on a real `DocsContextMemory`.
+		// F-127: legacy entries may omit `scope`/`repo` (undefined dropped by JSON) or other
+		// core fields — tolerate missing (rehydrated in `parseEnvelope`), reject present-but-malformed.
 		const memoryOk = (m: unknown): boolean =>
-			isRecord(m) && typeof m.id === "string" && typeof m.text === "string" && (typeof m.scope === "string" || m.scope === null) && (typeof m.repo === "string" || m.repo === null);
+			isRecord(m) &&
+			typeof m.id === "string" &&
+			(m.text === undefined || typeof m.text === "string") &&
+			(m.scope === undefined || typeof m.scope === "string" || m.scope === null) &&
+			(m.repo === undefined || typeof m.repo === "string" || m.repo === null);
 		const eventOk = (e: unknown): boolean =>
-			isRecord(e) && typeof e.id === "string" && typeof e.ts === "string" && typeof e.kind === "string" && typeof e.surface === "string" && typeof e.summary === "string";
+			isRecord(e) &&
+			typeof e.id === "string" &&
+			(e.ts === undefined || typeof e.ts === "string") &&
+			(e.kind === undefined || typeof e.kind === "string") &&
+			(e.surface === undefined || typeof e.surface === "string") &&
+			(e.summary === undefined || typeof e.summary === "string");
 		// F-111: a legacy `context` may omit `memories`/`events`/`untrusted` — tolerate missing
 		// (rehydrated in `parseEnvelope`), reject present-but-malformed.
 		if (
@@ -1657,23 +1668,23 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown; chunks?: unknown; graph?: unknown; context?: unknown; tandem?: unknown };
 			if (!shapeOk(klass, value)) return { ok: false };
 			validated = true;
-			const tandemLeg =
-				reply.tandem !== null && typeof reply.tandem === "object" && !Array.isArray(reply.tandem) ? (reply.tandem as { leg?: unknown }).leg : undefined;
+			// F-126: a tandem timeout/failed secondary leg does not imply degraded — a fresh
+			// reply with the primary served carries `degraded: false` for those legs.
 			const implied =
 				reply.fallback === "hindsight" ||
 				reply.backend === "hindsight" ||
 				reply.backend === "none" ||
-				tandemLeg === "timeout" ||
-				tandemLeg === "failed" ||
 				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 			const degraded = implied || reply.degraded === true;
 			// F-77/F-85/F-101: deep-clone the whole parsed reply (structuredClone), so a holder
 			// mutating any nested value (chunk provenance/graph hints, context memories, …)
 			// can never reach the object the envelope parsed.
 			// F-111: rehydrate legacy-missing fields on the cloned hit, so a tolerated entry is served whole.
-			// F-118: normalize to known fields only — unknown extra top-level/nested chunk,
-			// graph, context, tandem, steering and degraded_datasets fields are dropped,
-			// never served whole; malformed known fields were already rejected by shapeOk.
+			// F-118/F-125: normalize known nested fields (chunk/graph/context/tandem/
+			// steering/degraded_datasets extras dropped; malformed known fields were
+			// already rejected by shapeOk), but preserve extra top-level fields on the
+			// stored reply instead of silently dropping legitimate `SearchReply` fields
+			// beyond the old allowlist.
 			const cloned = structuredClone(reply) as Record<string, unknown> & { untrusted?: unknown; context?: Record<string, unknown> };
 			const pick = (obj: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> => {
 				const out: Record<string, unknown> = {};
@@ -1681,7 +1692,7 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 				return out;
 			};
 			const rec = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
-			const normalized: Record<string, unknown> = pick(cloned, ["reason", "backend", "fallback", "graph", "tandem", "steering", "rerank", "corpus_root", "corpus_count"]);
+			const normalized: Record<string, unknown> = { ...cloned };
 			normalized.chunks = Array.isArray(cloned.chunks)
 				? cloned.chunks.map((c) => {
 						const chunk = rec(c) ?? {};
@@ -1714,8 +1725,9 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 			if (cloned.context !== undefined && cloned.context !== null && typeof cloned.context === "object" && !Array.isArray(cloned.context)) {
 				const ctx = cloned.context as Record<string, unknown>;
 				const nctx = pick(ctx, ["degraded", "untrusted"]);
-				nctx.memories = Array.isArray(ctx.memories) ? ctx.memories.map((m) => { const r = rec(m) ?? {}; return pick(r, ["id", "text", "scope", "repo"]); }) : [];
-				nctx.events = Array.isArray(ctx.events) ? ctx.events.map((e) => { const r = rec(e) ?? {}; return pick(r, ["id", "ts", "kind", "surface", "summary"]); }) : [];
+				// F-127: rehydrate legacy-missing entry fields (scope/repo null, text ""/event fields "").
+				nctx.memories = Array.isArray(ctx.memories) ? ctx.memories.map((m) => { const r = rec(m) ?? {}; return { ...pick(r, ["id", "text"]), text: typeof r.text === "string" ? r.text : "", scope: typeof r.scope === "string" ? r.scope : null, repo: typeof r.repo === "string" ? r.repo : null }; }) : [];
+				nctx.events = Array.isArray(ctx.events) ? ctx.events.map((e) => { const r = rec(e) ?? {}; return { id: typeof r.id === "string" ? r.id : "", ts: typeof r.ts === "string" ? r.ts : "", kind: typeof r.kind === "string" ? r.kind : "", surface: typeof r.surface === "string" ? r.surface : "", summary: typeof r.summary === "string" ? r.summary : "" }; }) : [];
 				nctx.untrusted ??= UNTRUSTED_DOCS_NOTICE;
 				normalized.context = nctx;
 			}
