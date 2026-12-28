@@ -184,8 +184,8 @@ export function deepCloneValue(value: unknown): unknown {
 		} else if (typeof Blob !== "undefined" && source instanceof Blob) {
 			const blob = source as Blob & { name?: string; lastModified?: number };
 			made = globals.File !== undefined && source instanceof globals.File
-				? tryMake(() => new globals.File!([blob.slice(0, blob.type)], blob.name ?? "", { type: blob.type, lastModified: blob.lastModified }))
-				: tryMake(() => blob.slice(0, blob.type));
+				? tryMake(() => new globals.File!([blob.slice(0, blob.size, blob.type)], blob.name ?? "", { type: blob.type, lastModified: blob.lastModified }))
+				: tryMake(() => blob.slice(0, blob.size, blob.type));
 		} else if (source instanceof Error) made = tryMake(() => new Error(source.message));
 		else if (tag === "[object String]" || tag === "[object Number]" || tag === "[object Boolean]" || tag === "[object BigInt]" || tag === "[object Symbol]") made = tryMake(() => Object((source as { valueOf(): unknown }).valueOf()));
 		if (made !== undefined) return made;
