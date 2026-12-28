@@ -1,6 +1,6 @@
 # Codebase wiki
 
-- [.github](pages/_github-bdcc6a2a85f645f6.md): This part of the codebase defines the GitHub Actions automation, reusable composite actions, and dependency-update configuration for the repository.
+- [.github](pages/_github-bdcc6a2a85f645f6.md): This part of the codebase defines GitHub automation for continuous integration, dependency updates, release builds, automated review, and wiki generation.
 - [bazel](pages/bazel-aa0e09c406dd0db1.md): This part of the codebase provides the entry points that run Python and Bun package test suites and a workspace smoke check under Bazel's test environment.
 - [infra](pages/infra-eb0de251ac21fb67.md): This module provides operator-run provisioning and configuration for a desktop container, a private SOON testnet, a SpacetimeDB presence board, and a Superse...
 - [infra/spacetime-control-plane](pages/infra--spacetime-control-plane-3b780e41bd5ce63a.md): This is a SpacetimeDB control-plane module plus a staged publish script for upgrading a live database through a scratch database.
