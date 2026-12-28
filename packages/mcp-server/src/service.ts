@@ -18140,8 +18140,16 @@ export class Substrate {
 			};
 		}
 		if (last === null) return { backend, state: "unknown", degraded: true };
-		const { degraded: _lastDegraded, ...rest } = last;
-		return { ...rest, backend, state: last.degraded ? "degraded" : "ok", degraded: last.degraded };
+		// F-81: pick fields explicitly, exactly as the `off` branch, so a future/raw field on
+		// `docsLast` can never leak into the unauthenticated `/healthz` shape via a spread.
+		return {
+			backend,
+			state: last.degraded ? "degraded" : "ok",
+			degraded: last.degraded,
+			...(last.served_by !== undefined ? { served_by: last.served_by } : {}),
+			...(last.reason !== undefined ? { reason: last.reason } : {}),
+			...(last.at !== undefined ? { at: last.at } : {}),
+		};
 	}
 
 	/**

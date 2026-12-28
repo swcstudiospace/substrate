@@ -1493,6 +1493,22 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 				))
 		)
 			return false;
+		// F-82: degradation hardening alone is not enough — a corrupt legacy entry whose
+		// nested `graph`/`context`/`tandem` objects are malformed must be a miss, not
+		// rehydrated-and-served by `parseEnvelope`'s spread. Validate their core shapes.
+		const nested = value as { graph?: unknown; context?: unknown; tandem?: unknown };
+		const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+		if (nested.graph !== undefined && (!isRecord(nested.graph) || typeof nested.graph.entities !== "number" || !Number.isFinite(nested.graph.entities) || typeof nested.graph.relations !== "number" || !Number.isFinite(nested.graph.relations))) return false;
+		if (
+			nested.context !== undefined &&
+			(!isRecord(nested.context) || !Array.isArray(nested.context.memories) || !Array.isArray(nested.context.events) || typeof nested.context.untrusted !== "string" || (nested.context.degraded !== undefined && typeof nested.context.degraded !== "string"))
+		)
+			return false;
+		if (
+			nested.tandem !== undefined &&
+			(!isRecord(nested.tandem) || (nested.tandem.leg !== "ok" && nested.tandem.leg !== "empty" && nested.tandem.leg !== "timeout" && nested.tandem.leg !== "failed"))
+		)
+			return false;
 		return true;
 	}
 	if (klass === "emb") {

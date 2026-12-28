@@ -134,6 +134,9 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 	// F-52: an absent flag is the legacy healthy shape, but a present non-boolean (e.g. "true"
 	// from a proxy/other server) must reject, never coerce to healthy.
 	if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") throw new Error("docs/search reply degraded must be a boolean");
+	// F-83: a malformed `fallback` (null/other string) is corrupt, not a degraded reply to score:
+	// fail loudly like the non-boolean `degraded` / malformed `degraded_datasets` cases.
+	if ("fallback" in reply && reply.fallback !== undefined && reply.fallback !== "hindsight") throw new Error('docs/search reply fallback must be "hindsight"');
 	// F-78: a malformed `degraded_datasets` entry (e.g. `{dataset: 1}`) is a corrupt server
 	// payload, not merely a degraded reply: fail loudly like the non-boolean `degraded` case
 	// above, instead of stripping the whole field (valid diagnostics included) and scoring
