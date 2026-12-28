@@ -103,7 +103,7 @@ def parse_settings(env: dict) -> tuple[dict | None, str | None]:
             return None, "malformed env var: ICEBERG_OAUTH_CREDENTIAL (expected <client-id>:<client-secret>)"
         settings["ICEBERG_OAUTH_CREDENTIAL"] = f"{client_id}:{client_secret}"
         uri = urlparse(settings["ICEBERG_REST_URI"])
-        if uri.scheme != "https" and not (uri.scheme == "http" and uri.hostname in LOOPBACK_HOSTS):
+        if uri.scheme != "https" and not (uri.scheme == "http" and (uri.hostname or "").lower() in LOOPBACK_HOSTS):
             return None, "insecure env var: ICEBERG_REST_URI must be https:// when ICEBERG_OAUTH_CREDENTIAL is set"
         scope = settings["ICEBERG_OAUTH_SCOPE"].strip()
         role = scope.partition("PRINCIPAL_ROLE:")[2] if scope.startswith("PRINCIPAL_ROLE:") else ""
@@ -142,8 +142,11 @@ def catalog_props(settings: dict) -> dict:
     }
     credential = settings.get("ICEBERG_OAUTH_CREDENTIAL", "")
     if credential:
+        scope = settings.get("ICEBERG_OAUTH_SCOPE", "")
+        if not scope or not scope.strip():
+            raise ValueError("ICEBERG_OAUTH_SCOPE is required when ICEBERG_OAUTH_CREDENTIAL is set")
         props["credential"] = credential
-        props["scope"] = settings.get("ICEBERG_OAUTH_SCOPE", "")
+        props["scope"] = scope
         props["header.X-Iceberg-Access-Delegation"] = "none"
     return props
 

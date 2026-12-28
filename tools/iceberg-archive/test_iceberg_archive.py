@@ -381,6 +381,8 @@ def test_retention_parse_settings_accepts_https_remote_and_loopback_uris():
     for uri in (
         "https://polaris.example/api/catalog",
         "http://localhost:18181/api/catalog",
+        "http://LOCALHOST:18181/api/catalog",
+        "http://LocalHost:18181/api/catalog",
         "http://[::1]:18181/api/catalog",
         "http://127.0.0.1:18181/api/catalog",
     ):
@@ -424,8 +426,8 @@ def test_retention_parse_settings_rejects_whitespace_or_control_in_credential_pa
         assert "mark3r" not in error
 
 
-def test_retention_catalog_props_missing_scope_key_degrades_to_empty_scope():
-    settings = {
+def test_retention_catalog_props_missing_scope_key_fails_closed():
+    base = {
         "ICEBERG_REST_URI": "https://polaris.example/api/catalog",
         "ICEBERG_WAREHOUSE": "substrate-archive",
         "S3_ENDPOINT": "http://127.0.0.1:19000",
@@ -434,6 +436,11 @@ def test_retention_catalog_props_missing_scope_key_degrades_to_empty_scope():
         "S3_REGION": "us-east-1",
         "ICEBERG_OAUTH_CREDENTIAL": "client-id:client-secret",
     }
-    props = ir.catalog_props(settings)
-    assert props["credential"] == "client-id:client-secret"
-    assert props["scope"] == ""
+    for settings in (dict(base), dict(base, ICEBERG_OAUTH_SCOPE=""), dict(base, ICEBERG_OAUTH_SCOPE="   ")):
+        try:
+            ir.catalog_props(settings)
+        except ValueError as exc:
+            assert "ICEBERG_OAUTH_SCOPE" in str(exc)
+            assert "client-secret" not in str(exc)
+        else:
+            raise AssertionError("catalog_props must fail closed when scope is missing or empty")
