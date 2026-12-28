@@ -92,7 +92,9 @@ It is a systemd user service, so it needs no root; enable lingering (`loginctl e
 while you are logged out. The project map comes from the folders: each git checkout directly under `--repos` with
 a github.com `origin` is mapped from its folder name. Two different repositories sharing a folder name are both
 left out. `--owner` (repeatable) keeps only that owner's repositories, so clones of other people's projects stay
-out; `install` requires it. The service runs the code in this checkout, on whatever branch it is on. Rerun `install` after adding a project; it replaces its own two lines of the env file and keeps any others. The unit reads `~/.config/substrate/claude-mem.env` and keeps
+out; `install` requires it. The service runs the code in this checkout, on whatever branch it is on. Rerun `install` after adding a project; it replaces its own lines of the env file and keeps any others.
+When `~/.config/substrate/tokens` exists and the env file names no token yet, `install` adds
+`SUBSTRATE_TOKENS_DIR` for it, because a user service does not see your shell's environment. The unit reads `~/.config/substrate/claude-mem.env` and keeps
 its offsets under `~/.local/state/substrate`. Review the `plan` output first: every listed project's distilled
 notes become memory that every agent working in that repository can recall.
 
