@@ -137,7 +137,9 @@ status surface. This extension sets no footer and no widget either way.
 - The omp bearer is sent on both polls whenever one resolves, in this order:
   1. `SUBSTRATE_TOKEN`
   2. the file named by `SUBSTRATE_TOKEN_FILE`
-  3. the file `omp` in `SUBSTRATE_TOKENS_DIR`
+  3. the file `omp` in `SUBSTRATE_TOKENS_DIR`; with that variable unset, the file
+     `omp` in `/etc/substrate/tokens`, then `~/.config/substrate/omp.token`
+     (hosts where omp does not run as root cannot read `/etc/substrate/tokens`)
 - The bearer goes only in the `Authorization` header. It is resolved on every
   poll and never stored, logged, or put in any output string.
 - Status text is plain text. Control and bidirectional-override characters in a

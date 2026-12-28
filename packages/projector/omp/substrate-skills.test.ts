@@ -299,6 +299,12 @@ describe("resolveBearer", () => {
 		expect(resolveBearer({ SUBSTRATE_TOKEN: "env-bearer", SUBSTRATE_TOKEN_FILE: named }, tokens, read)).toBe("env-bearer");
 	});
 
+	test("with no tokens dir configured, ~/.config/substrate/omp.token is the last resort", () => {
+		const own = (path: string): string | null => (path === join(dir, ".config", "substrate", "omp.token") ? "own-bearer" : null);
+		expect(resolveBearer({ HOME: dir }, undefined, own)).toBe("own-bearer");
+		expect(resolveBearer({ HOME: dir, SUBSTRATE_TOKENS_DIR: join(dir, "tokens") }, undefined, own)).toBeNull();
+	});
+
 	test("a queued fixture drains through the bridge queue contract unchanged", () => {
 		const queued = { name: "deploy-notes", files: expectedBody.files, rationale: "queued", surface: "omp" };
 		expect(Object.keys(queued).sort()).toEqual(["files", "name", "rationale", "surface"]);

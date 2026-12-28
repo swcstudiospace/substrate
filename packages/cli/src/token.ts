@@ -3,8 +3,10 @@
  *
  * Order: the `SUBSTRATE_TOKEN` value in the environment, else the first line
  * of the file named by the token-file variable, else the first line of the
- * per-surface file in the tokens dir (the `SUBSTRATE_TOKENS_DIR` value or the
- * built-in default below), else no bearer, as today.
+ * per-surface file in the `SUBSTRATE_TOKENS_DIR` directory. With that variable
+ * unset: the built-in dir below, then the user's own
+ * `~/.config/substrate/<surface>.token`, because the built-in dir is root-only
+ * on hosts where agents do not run as root. Else no bearer.
  *
  * The CLI, the collector emit path, the parity probe and the UAT runner share
  * this module; claude-ultrathink `brief.ts` carries the same rule in its own
@@ -72,6 +74,10 @@ export function resolveBearer(
 		if (viaFile) return viaFile;
 	}
 	if (!SURFACE_NAME.test(surface)) return null;
-	const dir = env.SUBSTRATE_TOKENS_DIR?.trim() || DEFAULT_TOKENS_DIR;
-	return read(join(dir, surface));
+	const configured = env.SUBSTRATE_TOKENS_DIR?.trim();
+	if (configured) return read(join(configured, surface));
+	const shared = read(join(DEFAULT_TOKENS_DIR, surface));
+	if (shared) return shared;
+	const home = env.HOME?.trim();
+	return home ? read(join(home, ".config", "substrate", `${surface}.token`)) : null;
 }

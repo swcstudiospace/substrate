@@ -491,6 +491,12 @@ describe("token resolution", () => {
 		expect(resolveToken({ SUBSTRATE_TOKENS_DIR: "/d" }, (path) => (path === "/d/omp" ? "dir-token" : null))).toBe("dir-token");
 		expect(resolveToken({}, () => null)).toBeNull();
 	});
+
+	test("with no tokens dir configured, ~/.config/substrate/omp.token is the last resort", () => {
+		const own = (path: string): string | null => (path === "/home/u/.config/substrate/omp.token" ? "own-token" : null);
+		expect(resolveToken({ HOME: "/home/u" }, own)).toBe("own-token");
+		expect(resolveToken({ HOME: "/home/u", SUBSTRATE_TOKENS_DIR: "/d" }, own)).toBeNull();
+	});
 });
 
 describe("Ultrathink bar status", () => {
