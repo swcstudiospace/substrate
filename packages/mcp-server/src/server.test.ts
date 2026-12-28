@@ -8,26 +8,23 @@ import { homedir, tmpdir } from "node:os";
 import { request as httpRequest } from "node:http";
 import { scanIngestPages } from "./docs-ingest.ts";
 import type { EventQuery } from "./greptime.ts";
-import { memoryToolWriter, resetRagMachine, surfaceClaimRefusal } from "./mcp.ts";
+import { resetRagMachine } from "./mcp.ts";
+import { memoryToolWriter, surfaceClaimRefusal } from "./mcp-attribution.ts";
 import { createObservability } from "./observe.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { DocsPlaneFake } from "./docs-plane-fake.ts";
 import { FakeTree } from "./planning/tree.fixtures.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import {
-	STREAM_BATCH,
-	STREAM_MAX_PER_SURFACE,
-	STREAM_MAX_TOTAL,
-	StreamSlots,
 	createHttpServer,
 	healthStatus,
-	isLoopbackRemote,
 	publicEdgeNeedsBearer,
 	memoryWriteStatus,
 	memoryWriter,
-	streamRefusal,
 	type HttpServerOptions,
 } from "./server.ts";
+import { STREAM_BATCH, STREAM_MAX_PER_SURFACE, STREAM_MAX_TOTAL, StreamSlots, streamRefusal } from "./events-stream.ts";
+import { isLoopbackRemote } from "./http-io.ts";
 import { Substrate } from "./service.ts";
 import { SWARM_SURFACES, type MemoryEntry, type SubstrateEvent, type Surface } from "./types.ts";
 import type { EventBus, EventHint } from "./event-bus.ts";

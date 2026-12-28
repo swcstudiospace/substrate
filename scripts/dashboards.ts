@@ -44,7 +44,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { DEFAULT_METRICS_HISTORY_TTL, parseMetricsHistoryTtl } from "../packages/mcp-server/src/config.ts";
+import { DEFAULT_METRICS_HISTORY_TTL, parseMetricsHistoryTtl } from "../packages/mcp-server/src/ledger-settings.ts";
 import { FABRIC_RESOURCES, type FabricResourceName } from "../packages/mcp-server/src/fabric/types.ts";
 import { ALL_METRIC_SERIES, parseHistoryStep, parseHistoryWindow, type SeriesSpec } from "../packages/mcp-server/src/metrics-history.ts";
 import {

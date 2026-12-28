@@ -20,7 +20,7 @@ import {
 	typedFieldsOf,
 	TYPED_FIELDS_MARKER,
 } from "./event.ts";
-import { rowToEvent } from "./service.ts";
+import { rowToEvent } from "./service/event-query.ts";
 import { DeadLetterStore, EventBuffer } from "./event-buffer.ts";
 import { REDACTED } from "./redact.ts";
 import { steeringSessionEvent } from "./planning/session-state.ts";

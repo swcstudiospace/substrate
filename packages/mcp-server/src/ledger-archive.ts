@@ -44,7 +44,7 @@ import { hashRecord } from "./event.ts";
 import { redact } from "./redact.ts";
 import type { AnchorCoverage, ExportCursor, ExportPage, ExportWindowQuery } from "./greptime.ts";
 import { ARCHIVE_NOTE_PREFIX, INGEST_LAG_MS } from "./greptime.ts";
-import { rowToEvent } from "./service.ts";
+import { rowToEvent } from "./service/event-query.ts";
 import type { EventInput, SubstrateEvent } from "./types.ts";
 
 const DAY_MS = 24 * HOUR_MS;

@@ -27,7 +27,7 @@ import { CheckpointVerifyError } from "./checkpoint-verify.ts";
 import { eventHash } from "./event.ts";
 import type { AnchorRow, EventQuery, HourLeaf } from "./greptime.ts";
 import { buildReanchorEvent } from "./reanchor-plan.ts";
-import { rowToEvent } from "./service.ts";
+import { rowToEvent } from "./service/event-query.ts";
 import { buildCheckpointEvent } from "./session-events.ts";
 import type { SubstrateEvent } from "./types.ts";
 

@@ -28,7 +28,7 @@ import {
 	stepDigest,
 } from "../../../scripts/migration-digests.ts";
 import { ARCHIVE_TABLES } from "./index-archive-spec.ts";
-import { FIRST_REVERSIBLE_VERSION, MIGRATION_STEPS, type MigrationStep } from "./index-store.ts";
+import { FIRST_REVERSIBLE_VERSION, MIGRATION_STEPS, type MigrationStep } from "./index-migrations.ts";
 
 /** Reasons an exception to a rule is allowed, keyed by what the exception is for. Every value must be a non-empty sentence. */
 export interface ContractAllowlists {

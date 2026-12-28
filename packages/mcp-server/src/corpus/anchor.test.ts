@@ -8,7 +8,7 @@ import { CheckpointVerifyError, type CheckpointEvidence, type CheckpointVerifySt
 import { LOOKUP_ROW_LIMIT, type AnchorLedger, type AnchorVerifyPorts, type EventAnchorToolResult } from "../anchor-verify-deps.ts";
 import { eventHash } from "../event.ts";
 import type { EventQuery } from "../greptime.ts";
-import { rowToEvent } from "../service.ts";
+import { rowToEvent } from "../service/event-query.ts";
 import { defined } from "../test-support.ts";
 import type { SubstrateEvent } from "../types.ts";
 import { ANCHOR_LOOKUP_MAX_PAGES, MAX_ANCHOR_CANDIDATES, corpusAnchorStatus, type AnchorVerifier } from "./anchor.ts";

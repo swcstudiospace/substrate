@@ -20,7 +20,7 @@ import {
 	writeApprovedCache,
 } from "./skills-governance.ts";
 import { type Action, GROK_KNOWN_REAL, apply, inventory, main, plan, postWarning, project, type ProjectOptions, type Root, type WarningEvent } from "./skills.ts";
-import { attributedSurface } from "../../mcp-server/src/mcp.ts";
+import { attributedSurface } from "../../mcp-server/src/mcp-attribution.ts";
 import type { Surface } from "../../mcp-server/src/types.ts";
 
 /** The payload of the warning at `index`, failing the test when that warning was never posted. */

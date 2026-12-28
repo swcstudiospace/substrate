@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { docIndexEnabled, loadConfig, resolveDocsBackend } from "../config.ts";
 import { normalizeEvent } from "../event.ts";
-import { applicableMigrationSteps } from "../index-store.ts";
+import { applicableMigrationSteps } from "../index-migrations.ts";
 import { planningSessionId } from "../planning/checkout.ts";
 import { nodePlanningFs } from "../planning/fs.ts";
 import { memoryPlanningHashStore, type PlanningHashStore } from "../planning-hash-store.ts";

@@ -15,7 +15,7 @@
  * step has no digest yet. Adding a step is therefore two edits in one commit: the step, and the regenerated fixture.
  */
 import { createHash } from "node:crypto";
-import { MIGRATION_STEPS, type MigrationStep } from "../packages/mcp-server/src/index-store.ts";
+import { MIGRATION_STEPS, type MigrationStep } from "../packages/mcp-server/src/index-migrations.ts";
 
 /**
  * The statements of one step as the digest sees them: split on `;`, each trimmed, empty ones dropped. Comments are NOT

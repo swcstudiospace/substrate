@@ -53,7 +53,7 @@ import {
 	type RestoreTarget,
 } from "./index-archive.ts";
 import type { IndexRestoreTx, IndexSnapshotReader } from "./index-store.ts";
-import { loadIndexArchiveSettings, DEFAULT_INDEX_ARCHIVE_SETTINGS } from "./config.ts";
+import { loadIndexArchiveSettings, DEFAULT_INDEX_ARCHIVE_SETTINGS } from "./ledger-settings.ts";
 import type { EventInput } from "./types.ts";
 
 const NOW = Date.parse("2026-10-14T03:15:00.000Z");

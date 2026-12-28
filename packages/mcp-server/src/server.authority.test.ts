@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { AddressInfo } from "node:net";
 import { loadConfig } from "./config.ts";
-import { leaseSnapshot } from "./index-store.ts";
+import { leaseSnapshot } from "./index-row-mappers.ts";
 import { decideHeartbeat, decideRelease, leaseView } from "./lease.ts";
 import { createObservability, type Observability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";

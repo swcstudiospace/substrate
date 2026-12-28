@@ -14,7 +14,7 @@ import {
 	type FabricTx,
 	type Publish,
 } from "./fabric-outbox.ts";
-import { MIGRATION_STEPS, migrationStatements } from "./index-store.ts";
+import { MIGRATION_STEPS, migrationStatements } from "./index-migrations.ts";
 import { REDACTED } from "./redact.ts";
 
 const clock = (): number => 1_000;

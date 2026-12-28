@@ -52,7 +52,8 @@ import {
 } from "@substrate/ledger";
 import { isAbsolute as isAbsPath } from "node:path";
 import { chainLeafCommitment, InvalidEventError, inChainOrder } from "./event.ts";
-import { GreptimeError, INGEST_LAG_MS, type GraphChainLeafRow, type GreptimeClient, type NewAnchor } from "./greptime.ts";
+import { INGEST_LAG_MS, type GraphChainLeafRow, type GreptimeClient, type NewAnchor } from "./greptime.ts";
+import { GreptimeError } from "./greptime-errors.ts";
 import { redact } from "./redact.ts";
 import type { FabricDataplaneSettings } from "./config.ts";
 import type { startNatsPlane } from "./planes/nats.ts";

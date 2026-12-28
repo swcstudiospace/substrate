@@ -43,7 +43,7 @@ import {
 	type IngestStatus,
 } from "@substrate/corpus";
 import { findingRules } from "../docs-ingest.ts";
-import type { FileProvenanceClass } from "../index-store.ts";
+import type { FileProvenanceClass } from "../index-row-mappers.ts";
 import type { BulkDocumentOutcome, BulkTextDocument, LightragBulkPlane } from "../planes/lightrag-bulk.ts";
 import type { EventInput, Surface } from "../types.ts";
 import { checksumPrefix, detectDrift, fingerprintContent, type DriftFinding } from "./drift.ts";

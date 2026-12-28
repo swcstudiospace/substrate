@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
-import { MIGRATION_STEPS } from "./index-store.ts";
+import { MIGRATION_STEPS } from "./index-migrations.ts";
 import { sha256Hex } from "./event.ts";
 import {
 	InMemoryMemoryReceiptStore,

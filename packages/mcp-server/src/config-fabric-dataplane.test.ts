@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { bootFabricDataplane, ConfigError, loadConfig, loadFabricDataplaneSettings } from "./config.ts";
+import { bootFabricDataplane, loadConfig, loadFabricDataplaneSettings } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
 
 describe("SUBSTRATE_NATS_URL at boot (AC-MF1 / AC-MF5)", () => {
 	test("(a) SUBSTRATE_NATS off: boot never calls the start seam, so nothing dials", async () => {

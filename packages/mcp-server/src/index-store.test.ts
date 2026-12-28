@@ -10,6 +10,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { PlaneSample } from "@substrate/observability";
+import { toFileProvenance, toLinearNodeMatch, toMemoryEntry, type LinearNodeMatch } from "./index-row-mappers.ts";
 import {
 	DEFAULT_INDEX_POOL_SETTINGS,
 	INDEX_APPLICATION_NAME,
@@ -17,10 +18,6 @@ import {
 	IndexStore,
 	indexPoolSettingsFromEnv,
 	indexSqlOptions,
-	toFileProvenance,
-	toLinearNodeMatch,
-	toMemoryEntry,
-	type LinearNodeMatch,
 } from "./index-store.ts";
 
 const CREATED = new Date("2026-09-30T00:00:00.000Z");

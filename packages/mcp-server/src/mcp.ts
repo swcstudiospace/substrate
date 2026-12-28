@@ -63,14 +63,8 @@ import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_D
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
 import { primaryDidNotServe, UNTRUSTED_DOCS_NOTICE, withInferredDegraded } from "./docs-search.ts";
-import {
-	CORRELATION_ID_PATTERN,
-	ISO_TIMESTAMP_PATTERN,
-	InvalidBindError,
-	InvalidSearchError,
-	isPagedSearch,
-	type Substrate,
-} from "./service.ts";
+import { CORRELATION_ID_PATTERN, InvalidBindError, type Substrate } from "./service.ts";
+import { ISO_TIMESTAMP_PATTERN, InvalidSearchError, isPagedSearch } from "./service/memory-search-request.ts";
 import { proposalBodySizeProblem, proposalFailure } from "./skills/request.ts";
 import { approvalFailure } from "./skills/registry.ts";
 import {
@@ -84,11 +78,12 @@ import {
 	GRAPH_ID_PATTERN,
 	isGuestSurface,
 	isSwarmSurface,
-	type SwarmSurface,
 	TRUST_LEVELS,
 	type Surface,
 } from "./types.ts";
 import { confineGuestTools } from "./guest-mcp.ts";
+import { attributedSurface, claimAttribution, json, memoryToolWriter, refusal, surfaceClaimRefusal, swarmSessionRefusal, text } from "./mcp-attribution.ts";
+import { bridgeBlock, gateFabricTools } from "./mcp-fabric-grants.ts";
 import type { RagMachineSettings } from "./config.ts";
 import { parseWorktreeListQuery, WORKTREE_LIST_DEFAULT_LIMIT, WORKTREE_LIST_MAX_LIMIT, WORKTREE_LIST_STATES } from "./worktree-registry.ts";
 import { LIGHTRAG_CIRCUIT_OPEN, LIGHTRAG_SNIPPET_CAP } from "./planes/lightrag.ts";
@@ -109,140 +104,6 @@ import {
 } from "./types.ts";
 
 const surfaceSchema = z.enum(SURFACES);
-
-/**
- * Who a `memory_write` through this server is attributed to.
- *
- * The token, or nobody. Everywhere else in this file a caller-supplied `surface` is
- * attribution, and naming another surface is at worst a mislabelled event. On this one
- * tool it is *authorisation*: the name decides which grants apply, so a caller holding
- * the muse token that could pass `surface: "hermes"` would collect hermes's grants,
- * including its own `agent:hermes` scope.
- *
- * The argument therefore loses to the token — and, when there is no token, it loses to
- * `unknown` rather than winning by default. An unauthenticated caller is precisely the
- * one with nothing to lose by naming a surface, and a server with no tokens configured
- * is precisely where it can. `unknown` matches no wildcard grant, so it writes nothing
- * until an operator grants it by name.
- *
- * `argSurface` is a parameter so that ignoring it is testable. The reply's `writer`
- * reports what the write was actually attributed to, so a caller never has to guess
- * whether its argument was taken.
- */
-export function memoryToolWriter(callerSurface: Surface | null, _argSurface: Surface | undefined): string {
-	return callerSurface ?? "unknown";
-}
-
-function text(value: string) {
-	return { content: [{ type: "text" as const, text: value }] };
-}
-
-function json(value: unknown) {
-	return text(JSON.stringify(value, null, 2));
-}
-
-/** Who an `events_emit` / `graph_claim` is attributed to — or why it is refused. */
-export type Attribution = { surface: Surface } | { refused: string };
-
-/**
- * The surface an event or a claim is attributed to, where the token may name the caller.
- *
- * **A swarm token is its surface, and so is a `substrate` token.** The ADR's mesh rests on one accountable writer per
- * artifact, so a caller authenticated as a `swarm-*` surface cannot act as another one:
- * a supplied `surface` that differs is *refused*, never silently re-attributed — a
- * quiet rewrite would hide the bug or the compromise that sent it. Absent or equal, the
- * token's own surface is used. Host jobs hold the single `substrate` token for the same
- * reason: a job emitting as another surface would corrupt attribution the same way.
- * (Phase 17, operator 2026-10-08; see `docs/event-vocabulary.md`.)
- *
- * **Deliberately only swarm and `substrate` surfaces.** Every other authenticated caller, and an
- * anonymous local run, keeps the long-standing behaviour: a supplied `surface` is
- * attribution and wins over the token's, then the token's, then `claude-code`. The
- * collectors and hooks rely on that — one `cursor` or `hermes` token legitimately emits
- * for the other surfaces it observes — and narrowing it is not this boundary's business.
- * `memory_write` and `coord_handoff` are stricter still and are untouched.
- *
- * `supplied` is any string, not a `Surface`, because REST bodies are unchecked.
- */
-export function attributedSurface(callerSurface: Surface | null, supplied: string | null | undefined): Attribution {
-	if (isSwarmSurface(callerSurface) || callerSurface === "substrate") {
-		if (supplied === undefined || supplied === null || supplied === callerSurface) return { surface: callerSurface };
-		return { refused: `this token is ${callerSurface} and cannot act as ${supplied}` };
-	}
-	return { surface: (supplied as Surface | null | undefined) ?? callerSurface ?? "claude-code" };
-}
-
-/**
- * Why a surface a caller names is refused, or null when it may stand.
- *
- * A tokened caller acts as its own surface. A brief, a card or a handoff that names another surface is refused
- * rather than served under that name, so no reply says it was composed for an agent the token is not. An untokened
- * caller's claim is left as it has always been. `claimed` is whatever a REST body or query held, so a value that is
- * not a surface is named as unrecognised, and an absent one is no claim at all.
- */
-export function surfaceClaimRefusal(callerSurface: Surface | null, claimed: unknown): string | null {
-	if (callerSurface === null || claimed === undefined || claimed === null || claimed === callerSurface) return null;
-	const named = typeof claimed === "string" && (SURFACES as readonly string[]).includes(claimed) ? claimed : "an unrecognised surface";
-	return `this token is ${callerSurface} and cannot act as ${named}`;
-}
-
-/**
- * The surface a `graph_claim` is taken as — `attributedSurface`, narrowed once more.
- *
- * A swarm surface's lease is that agent's alone, so an authenticated caller may claim
- * as `swarm-*` only with that swarm surface's own token. A `hermes` or `cursor` token
- * naming `surface: swarm-a05-be` is refused here, before the index is asked: its
- * session id is public, and a claim naming the holder renews the hold. The index
- * refuses the renewal too (`not-holder`), but taking a swarm lease the token can
- * never use afterwards is never right either. An anonymous local run is not checked:
- * it has no token to compare.
- */
-export function claimAttribution(callerSurface: Surface | null, supplied: string | null | undefined): Attribution {
-	const attribution = attributedSurface(callerSurface, supplied);
-	if ("refused" in attribution) return attribution;
-	if (callerSurface !== null && isSwarmSurface(attribution.surface) && attribution.surface !== callerSurface) {
-		return { refused: `this token is ${callerSurface} and cannot claim as ${attribution.surface}` };
-	}
-	return attribution;
-}
-
-/** A swarm session's replica: it can never carry the `@` or `:` that delimit the session. */
-export const SWARM_REPLICA_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
-
-/**
- * Why a swarm claim's `session_id` is refused, or null when it is well formed.
- *
- * Half of a lease holder's identity is the session, so for a swarm surface it has to
- * say which agent, which replica and which graph — `<AGENT>@<replica>:<graph_id>` —
- * or two replicas of one agent could not be told apart and a lease could not be traced
- * back to the run that took it. The agent is read off the surface (`swarm-a05-be` is
- * `A05`), so the roster stays one list. The graph is compared by equality with the
- * claim's own `graph_id`, never by pattern: a session naming a different graph is a
- * runner bug or a replay, and either way the lease must not be taken under it.
- *
- * A bad session is refused, never rewritten, for the same reason a swarm token naming
- * another surface is: a quiet fix would hide whatever sent it.
- */
-export function swarmSessionRefusal(surface: SwarmSurface, sessionId: string, graphId: string): string | null {
-	const agent = surface.split("-")[1]?.toUpperCase();
-	const expected = `${agent}@<replica>:${graphId}`;
-	const at = sessionId.indexOf("@");
-	const colon = at < 0 ? -1 : sessionId.indexOf(":", at + 1);
-	if (colon < 0) return `a ${surface} session_id must be ${expected}, not ${JSON.stringify(sessionId)}`;
-	const named = sessionId.slice(0, at);
-	const replica = sessionId.slice(at + 1, colon);
-	const graph = sessionId.slice(colon + 1);
-	if (named !== agent) return `a ${surface} session_id must name agent ${agent}, not ${JSON.stringify(named)}`;
-	if (!SWARM_REPLICA_PATTERN.test(replica)) {
-		return `a ${surface} session_id's replica must be 1..64 characters of [A-Za-z0-9._-], not ${JSON.stringify(replica)}`;
-	}
-	if (graph !== graphId) return `a ${surface} session_id must end in this claim's graph_id ${graphId}, not ${JSON.stringify(graph)}`;
-	return null;
-}
-
-function refusal(message: string) {
-	return { ...json({ error: message }), isError: true };
-}
 
 /**
  * Explicit RAG state machine (SPE-19388, SPE-19384). One process-wide
@@ -723,53 +584,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			: caller;
 	const isOperator = claimsOperator && !isGuestSurface(callerSurface);
 
-	/** Bridge restrictions. Absent on a bare local run, which keeps today's defaults. */
-	function bridgeBlock(kind: "emit" | "claim" | "handoff", named: Surface | null): string | null {
-		if (callerSurface !== null || bridgeSurfaces === undefined) return null;
-		if (kind === "handoff") {
-			return "an untokened handoff must name its surface and cannot default to claude-code";
-		}
-		if (named !== null && bridgeSurfaces.has(named)) {
-			return kind === "claim"
-				? "an untokened caller cannot claim as a surface that has a token"
-				: "an untokened caller cannot emit as a surface that has a token";
-		}
-		return null;
-	}
 	const server = new McpServer({ name: "substrate", version: "0.1.0" });
 	// F-3 (MCP path): a fabric-attributed caller (dual/enforce accept)
 	// may invoke only tools whose name — its operation — the credential
 	// grants. Legacy/shadow callers carry no attribution and are unaffected.
-	if (fabricAttribution !== undefined) {
-		const granted = new Set(fabricAttribution.operations);
-		const originalRegisterTool = server.registerTool.bind(server) as (...a: never[]) => unknown;
-		(server as { registerTool: (...a: never[]) => unknown }).registerTool = ((name: string, config: unknown, handler: (...a: unknown[]) => Promise<unknown>) => {
-			const gated = async (...a: unknown[]) => {
-				if (!granted.has(name)) {
-					return { content: [{ type: "text" as const, text: JSON.stringify({ error: "operation-not-granted", operation: name, reason: "operation-not-granted" }) }], isError: true };
-				}
-				return handler(...a);
-			};
-			return (originalRegisterTool as (n: string, c: unknown, h: typeof gated) => unknown)(name, config, gated);
-		}) as never;
-		// F-5: the SDK `tool()` alias must not bypass the gate.
-		interface ToolAlias { tool(name: string, ...rest: unknown[]): unknown }
-		const aliasHolder: ToolAlias = server;
-		const originalTool = aliasHolder.tool;
-		aliasHolder.tool = (name: string, ...rest: unknown[]) => {
-			const idx = rest.findLastIndex((a) => typeof a === "function");
-			if (idx < 0) return originalTool.call(server, name, ...rest);
-			const handler = rest[idx] as (...a: unknown[]) => Promise<unknown>;
-			const gated = async (...a: unknown[]) => {
-				if (!granted.has(name)) {
-					return { content: [{ type: "text" as const, text: JSON.stringify({ error: "operation-not-granted", operation: name, reason: "operation-not-granted" }) }], isError: true };
-				}
-				return handler(...a);
-			};
-			const next = [...rest]; next[idx] = gated;
-			return originalTool.call(server, name, ...next);
-		};
-	}
+	if (fabricAttribution !== undefined) gateFabricTools(server, fabricAttribution.operations);
 	const liveCaller = { surface: callerSurface, isOperator, fabric: fabricAttribution };
 	const liveOptions = (args: unknown, sessionBinding?: string) => ({ caller: liveCaller, sessionBinding, preparedLiveDispatch: context?.preparedLiveDispatch, invocationArgs: args });
 	const liveReply = async (run: () => Promise<unknown>) => {
@@ -1389,7 +1208,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	function rollbackCaller(): { caller: { surface: Surface; isOperator: boolean } } | { refused: string } {
 		const attribution = attributedSurface(callerSurface, undefined);
 		if ("refused" in attribution) return { refused: attribution.refused };
-		const blocked = bridgeBlock("emit", attribution.surface);
+		const blocked = bridgeBlock(callerSurface, bridgeSurfaces, "emit", attribution.surface);
 		if (blocked) return { refused: blocked };
 		return { caller: { surface: attribution.surface, isOperator } };
 	}
@@ -1536,7 +1355,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async (args) => {
 			const attribution = attributedSurface(callerSurface, args.surface);
 			if ("refused" in attribution) return refusal(attribution.refused);
-			const blocked = bridgeBlock("emit", attribution.surface);
+			const blocked = bridgeBlock(callerSurface, bridgeSurfaces, "emit", attribution.surface);
 			if (blocked) return refusal(blocked);
 			// A note a reader trusts by its action alone (a signer rotation, a forget batch, a checkpoint, a rollback) is the server's
 			// or an operator's to write: a refusal names `reserved-action` and nothing is appended.
@@ -1614,7 +1433,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				for (const [index, item] of args.events.entries()) {
 					const attribution = attributedSurface(callerSurface, item.surface);
 					if ("refused" in attribution) return { ...json({ ok: false, error: "event-batch.refused", failed_index: index, problem: attribution.refused }), isError: true };
-					const blocked = bridgeBlock("emit", attribution.surface);
+					const blocked = bridgeBlock(callerSurface, bridgeSurfaces, "emit", attribution.surface);
 					if (blocked) return { ...json({ ok: false, error: "event-batch.refused", failed_index: index, problem: blocked }), isError: true };
 					const reserved = reservedEmitRefusal({ payload: item.payload, surface: attribution.surface, callerSurface, isOperator });
 					if (reserved !== null) return { ...json({ ok: false, error: "event-batch.refused", failed_index: index, problem: reserved }), isError: true };
@@ -3615,7 +3434,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			// on a bare local run and wrong on the bridge: the holder's surface and
 			// session are public, so naming them would renew a tokened lease and
 			// return its id. Refuse before that null caller is passed in.
-			const blocked = bridgeBlock("claim", attribution.surface);
+			const blocked = bridgeBlock(callerSurface, bridgeSurfaces, "claim", attribution.surface);
 			if (blocked) return refusal(blocked);
 			if (isSwarmSurface(attribution.surface)) {
 				const refused = swarmSessionRefusal(attribution.surface, session_id, graph_id);
@@ -4806,7 +4625,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			// This tool has no sender argument. On the bridge an untokened caller
 			// would otherwise be signed as claude-code. REST /handoff can still name
 			// a surface that has no token; this path cannot, so it refuses.
-			const blocked = bridgeBlock("handoff", null);
+			const blocked = bridgeBlock(callerSurface, bridgeSurfaces, "handoff", null);
 			if (blocked) return refusal(blocked);
 			const handoffScope = await substrate.scopedWriteRefusal("handoff", callerSurface, { repo: rest.repo, graph_id: rest.graph_id });
 			if (handoffScope !== null) return { ...json(handoffScope.body), isError: true };

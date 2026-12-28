@@ -7,7 +7,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { formatMemo, formatMemoV2, headsRoot, parseMemo } from "@substrate/ledger";
-import { GreptimeError, type GraphChainLeafRow, INGEST_LAG_MS } from "./greptime.ts";
+import { type GraphChainLeafRow, INGEST_LAG_MS } from "./greptime.ts";
+import { GreptimeError } from "./greptime-errors.ts";
 import {
 	ADDRESS_MEMO_LIMIT,
 	ANCHOR_LOOKBACK_MS,
