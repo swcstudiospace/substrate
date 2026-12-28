@@ -214,7 +214,7 @@ export interface SearchReply {
  * corrected to `true` (invariants win, F-29).
  */
 export function withInferredDegraded<
-	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined; tandem?: { leg?: unknown } | undefined },
+	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: unknown; tandem?: { leg?: unknown; lightrag?: unknown; hindsight?: unknown; deduplicated?: unknown } | null | undefined },
 >(reply: T): Omit<T, "degraded"> & { degraded: boolean } {
 	// Invariants win over a present boolean: a `fallback` marker, a `none` backend or any
 	// `degraded_datasets` means the configured backend did not serve the whole answer, so a contradictory
@@ -224,19 +224,29 @@ export function withInferredDegraded<
 	// other than `"hindsight"` (e.g. `null` from an untyped caller) is corrupt, not healthy: it
 	// rehydrates degraded, so cache boundaries evict/refuse it exactly as `shapeOk` rejects it,
 	// and no path serves it healthy. A valid `fallback: "hindsight"` still implies degraded.
+	// F-138: mirror `shapeOk` — a valid-ly-legged tandem with missing/non-finite counts and a
+	// present non-array `degraded_datasets` are corrupt, not healthy, for callers that bypass `shapeOk`.
+	const isFiniteCount = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
 	const tandemMalformed =
 		reply.tandem !== undefined &&
-		(reply.tandem === null || typeof reply.tandem !== "object" || (reply.tandem.leg !== "ok" && reply.tandem.leg !== "empty" && reply.tandem.leg !== "timeout" && reply.tandem.leg !== "failed"));
+		(reply.tandem === null ||
+			typeof reply.tandem !== "object" ||
+			Array.isArray(reply.tandem) ||
+			(reply.tandem.leg !== "ok" && reply.tandem.leg !== "empty" && reply.tandem.leg !== "timeout" && reply.tandem.leg !== "failed") ||
+			!isFiniteCount(reply.tandem.lightrag) ||
+			!isFiniteCount(reply.tandem.hindsight) ||
+			!isFiniteCount(reply.tandem.deduplicated));
 	const malformed =
 		tandemMalformed ||
 		(reply.degraded !== undefined && typeof reply.degraded !== "boolean") ||
-		(reply.fallback !== undefined && reply.fallback !== "hindsight");
+		(reply.fallback !== undefined && reply.fallback !== "hindsight") ||
+		(reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets));
 	// F-126: a tandem `timeout`/`failed` *secondary* leg does not imply degraded — the fresh
 	// plane reply deliberately returns `degraded: false` when the primary served (see
 	// `searchDocsPlane` tandem cases), so rehydration must not flip it. Malformed tandem
 	// above still fails closed.
 	const implied =
-		malformed || reply.fallback === "hindsight" || reply.backend === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+		malformed || reply.fallback === "hindsight" || reply.backend === "hindsight" || reply.backend === "none" || (Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 	const degraded = implied || reply.degraded === true;
 	if (reply.degraded === degraded) return reply as Omit<T, "degraded"> & { degraded: boolean };
 	return { ...reply, degraded };
@@ -295,7 +305,7 @@ export function searchReplyStorable(reply: SearchReply): boolean {
 	// `DocsBackend` (`lightrag`/`index` only), so it must never be stored/replayed healthy (F-100).
 	if (reply.fallback !== undefined || reply.backend === "hindsight" || reply.backend === "none") return false;
 	// F-55: a present non-boolean `degraded` (e.g. `"true"`) is corrupt, never "not true, so healthy".
-	return (reply.degraded === undefined || reply.degraded === false) && (reply.degraded_datasets === undefined || reply.degraded_datasets.length === 0);
+	return (reply.degraded === undefined || reply.degraded === false) && (reply.degraded_datasets === undefined || (Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length === 0));
 }
 
 
@@ -507,7 +517,8 @@ function failed(deps: SearchDeps, sessionId: string, reason: string, degradedDat
 	const fallback: Promise<SearchReply | null> =
 		deps.hindsight === undefined ? Promise.resolve(null) : deps.hindsight().catch((): null => null);
 	return fallback.then((held: SearchReply | null) => {
-		const served: SearchReply = held === null ? reply : withInferredDegraded(held);
+		// F-137: the locally built `reply` (`backend: "none"`) goes through the same rehydration as a held fallback.
+		const served: SearchReply = withInferredDegraded(held ?? reply);
 		return deps
 			.emit({
 				surface: deps.surface ?? "claude-code",

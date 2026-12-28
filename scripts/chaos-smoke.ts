@@ -126,18 +126,22 @@ export function planeOutageIn(body: unknown, plane: ChaosPlane): boolean {
 
 /**
  * Whether a read is explicitly degraded — the fail-open shape recall and docs search share.
- * Only `degraded: true` counts: an absent flag on an unrelated/object/array body (or a
- * non-boolean flag) is not a degraded signal, so a healthy reply that never carried the
- * field must not be reported as an outage (F-76).
+ * An absent flag on an unrelated/object/array body with no valid markers is not a degraded
+ * signal, so a healthy reply that never carried the field must not be reported as an outage.
  */
 export function degradedIn(body: unknown): boolean {
 	if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
 	const reply = body as Record<string, unknown>;
-	// F-108/F-113: infer degradation only from valid markers, so a pre-Phase-145/mixed-version
-	// server that omits `degraded` while fallback-serving (`fallback: "hindsight"`, a
-	// `hindsight`/`none` backend, or `degraded_datasets`) still reads as an outage. A
-	// non-boolean `degraded` (e.g. proxy-coerced `"false"`) or a `fallback` other than
-	// `"hindsight"` (e.g. `null`) is not a degraded signal (F-76). Absent flag with no markers stays false.
+	// F-108/F-113/F-139: align with the server boundary (`withInferredDegraded`/`shapeOk`):
+	// infer degradation from valid markers, so a pre-Phase-145/mixed-version server that
+	// omits `degraded` while fallback-serving (`fallback: "hindsight"`, a `hindsight`/`none`
+	// backend, or `degraded_datasets`) still reads as an outage. Present-but-malformed
+	// `degraded` (e.g. proxy-coerced `"false"`), `fallback` (e.g. `null`/`"other"`), or a
+	// non-array `degraded_datasets` is corrupt server-side, so it reads degraded here too —
+	// never healthy. Absent flag with no markers stays false.
+	if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") return true;
+	if (reply.fallback !== undefined && reply.fallback !== "hindsight") return true;
+	if (reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) return true;
 	if (reply.degraded === true) return true;
 	if (reply.fallback === "hindsight") return true;
 	if (reply.backend === "hindsight" || reply.backend === "none") return true;

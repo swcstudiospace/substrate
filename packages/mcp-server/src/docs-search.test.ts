@@ -1131,6 +1131,16 @@ describe("a docs reply names who served it", () => {
 		expect(withInferredDegraded({ ...base, degraded: false, tandem: { leg: "failed", lightrag: 1, hindsight: 0, deduplicated: 0 } }).degraded).toBe(false);
 		expect(withInferredDegraded({ ...base, tandem: { leg: "ok", lightrag: 1, hindsight: 1, deduplicated: 0 } }).degraded).toBe(false);
 		expect(withInferredDegraded({ ...base, tandem: { leg: "bogus" as never, lightrag: 1, hindsight: 0, deduplicated: 0 } }).degraded).toBe(true);
+		// F-138: a valid leg with missing/non-finite counts (rejected by `shapeOk`) fails closed here too.
+		expect(withInferredDegraded({ ...base, tandem: { leg: "ok", lightrag: 1 } }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, tandem: { leg: "ok", lightrag: Number.NaN, hindsight: 0, deduplicated: 0 } }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, tandem: { leg: "ok", lightrag: 1, hindsight: Number.POSITIVE_INFINITY, deduplicated: 0 } }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, degraded: false, tandem: { leg: "timeout", lightrag: 1, hindsight: "0", deduplicated: 0 } }).degraded).toBe(true);
+		// F-138: a present non-array `degraded_datasets` is malformed, not an empty list.
+		expect(withInferredDegraded({ ...base, degraded_datasets: { length: 1 } as never }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, degraded: false, degraded_datasets: "boom" as never }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, degraded_datasets: null as never }).degraded).toBe(true);
+		expect(searchReplyStorable({ ...base, degraded: false, degraded_datasets: null as unknown as [] })).toBe(false);
 	});
 });
 
