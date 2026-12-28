@@ -224,6 +224,87 @@ describe("the LightRAG replay cache (F-80)", () => {
 		expect(second?.chunks[0]?.content).toBe("c");
 		expect(second?.chunks[0]?.self).toBe(second?.chunks[0]);
 	});
+
+	test("clone fallback preserves a cloneable non-plain value, shared refs and this/private accessors (F-151/F-153)", () => {
+		const sym = Symbol("s");
+		const shared = { n: 1 };
+		class Box {
+			_x = 1;
+			shared = shared;
+			get x() {
+				return this._x;
+			}
+			set x(v: number) {
+				this._x = v;
+			}
+			method() {
+				return this._x;
+			}
+		}
+		const box = new Box();
+		Object.defineProperty(box, sym, { value: { n: 5 }, enumerable: true, configurable: true, writable: true });
+		Object.defineProperty(box, "hidden", { value: { n: 6 }, enumerable: false, configurable: true, writable: true });
+		Object.defineProperty(box, "ownX", {
+			enumerable: true,
+			configurable: true,
+			get(this: Box) {
+				return this._x;
+			},
+			set(this: Box, v: number) {
+				this._x = v;
+			},
+		});
+		class Priv {
+			#v = 1;
+			get pv() {
+				return this.#v;
+			}
+			set pv(v: number) {
+				this.#v = v;
+			}
+			constructor() {
+				Object.defineProperty(this, "pv", Object.getOwnPropertyDescriptor(Priv.prototype, "pv")!);
+			}
+		}
+		const priv = new Priv();
+		const result = {
+			backend: "index" as const,
+			// The function forces the top-level structuredClone to throw, exercising the fallback.
+			chunks: [{ content: "c", title: "t", sourceUrl: "u", score: 1, box, priv, sharedRef: shared, fn: () => 1 }],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		} as never;
+		setCachedRagResult("f151-test-key", result);
+		type Got = { box: Box & { ownX: number; hidden: { n: number } }; priv: Priv; sharedRef: { n: number } };
+		const first = getCachedRagResult("f151-test-key") as unknown as { chunks: Got[] } | undefined;
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const got = first.chunks[0]!;
+		// Cloneable non-plain value: prototype/methods and symbol/non-enumerable props survive.
+		expect(got.box).toBeInstanceOf(Box);
+		expect(got.box.method()).toBe(1);
+		expect((got.box as unknown as Record<symbol, { n: number }>)[sym]?.n).toBe(5);
+		expect(Object.getOwnPropertyDescriptor(got.box, "hidden")?.enumerable).toBe(false);
+		// A nested value shared with the rest of the reply stays one shared copy.
+		expect(got.box.shared).toBe(got.sharedRef);
+		expect(got.box.shared).not.toBe(shared);
+		got.box.shared.n = 99;
+		expect(shared.n).toBe(1);
+		// This-based accessors round-trip on the copy, in both directions.
+		got.box.x = 2;
+		expect(got.box.x).toBe(2);
+		got.box._x = 3;
+		expect(got.box.x).toBe(3);
+		got.box.ownX = 4;
+		expect(got.box.ownX).toBe(4);
+		expect(got.box._x).toBe(4);
+		expect(box._x).toBe(1);
+		// Private-field-backed own accessor: no throw, writes stay on the copy.
+		expect(got.priv.pv).toBe(1);
+		got.priv.pv = 2;
+		expect(got.priv.pv).toBe(2);
+		expect(priv.pv).toBe(1);
+	});
 });
 
 /** A ledger stub recording what was appended and what was asked of it. */

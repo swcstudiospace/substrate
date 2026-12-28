@@ -471,6 +471,10 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 		// F-109: the fallback must still be deep, or nested chunk provenance/graph hints
 		// stay shared with the cached entry. Recursively clone plain objects/arrays.
 		const seen = new WeakMap<object, unknown>();
+		// Reverse of `seen` (copy→source): lets an accessor wrapper tell a value already
+		// read from the copy's graph (return as-is) from one read from the source graph
+		// (map through `deep` to its copy), instead of re-cloning copy-graph values.
+		const copyToSource = new WeakMap<object, unknown>();
 		// F-142/F-143: copy every own key (string, symbol, non-enumerable) by descriptor —
 		// data values deep-cloned, accessors preserved as accessors — instead of
 		// `Object.entries`, which drops symbol/non-enumerable keys and invokes getters.
@@ -482,27 +486,56 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 				if ("value" in desc) {
 					Object.defineProperty(copy, key, { ...desc, value: deep(desc.value) });
 				} else {
-					// F-146: never pass an accessor through unchanged — a getter returning
-					// the source object (or another value from its graph) would share that
-					// graph by reference and let a holder mutate the cached entry. Wrap it:
-					// read from the source graph and map the result through `deep`, whose
-					// `seen` already maps source→copy here, so a self-reference resolves
-					// to the copy and terminates instead of recursing or sharing.
+					// F-146/F-153: never pass an accessor through unchanged — a getter returning
+					// the source object (or another value from its graph) would share that graph
+					// by reference. Wrap both halves symmetrically around the receiver: call the
+					// original with the copy as `this` (so a this-based pair round-trips through the
+					// copy's own backing fields, and closure-backed pairs behave as before), then
+					// map a source-graph result through `deep` (`seen` already maps source→copy,
+					// so a self-reference resolves to the copy) while returning a copy-graph
+					// result as-is. When the receiver call throws — a private-field accessor on
+					// a copy created without private slots — fall back to a per-copy shadow slot
+					// (getter: the deep-cloned source value; setter: the cloned value written),
+					// so reads/writes round-trip on the copy instead of throwing or reaching the source.
 					const { get, set } = desc;
+					let shadow: unknown;
+					let hasShadow = false;
+					const mapResult = (result: unknown): unknown => {
+						if (result === null || typeof result !== "object") return result;
+						if (copyToSource.has(result)) return result;
+						return deep(result);
+					};
+					const receiverOf = (self: unknown): object => (self !== null && (typeof self === "object" || typeof self === "function") ? (self as object) : copy);
 					Object.defineProperty(copy, key, {
 						enumerable: desc.enumerable,
 						configurable: desc.configurable,
 						...(get
 							? {
 									get: function (this: unknown) {
-										return deep(get.call(source));
+										let result: unknown;
+										try {
+											result = get.call(receiverOf(this));
+										} catch {
+											if (!hasShadow) {
+												shadow = mapResult(get.call(source));
+												hasShadow = true;
+											}
+											return shadow;
+										}
+										return mapResult(result);
 									},
 								}
 							: {}),
 						...(set
 							? {
 									set: function (this: unknown, value: unknown) {
-										set.call(this, deep(value));
+										const cloned = deep(value);
+										try {
+											set.call(receiverOf(this), cloned);
+										} catch {
+											shadow = cloned;
+											hasShadow = true;
+										}
 									},
 								}
 							: {}),
@@ -519,6 +552,7 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 				// F-143: keep length/holes and any extra own properties on the array.
 				const copy: unknown[] = new Array(value.length);
 				seen.set(value, copy);
+				copyToSource.set(copy, value);
 				copyOwn(copy, value, true);
 				return copy;
 			}
@@ -533,39 +567,61 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 				else copy = value.slice(0);
 				if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
 				seen.set(value, copy);
+				copyToSource.set(copy, value);
 				if (value instanceof Map) for (const [k, v] of value) (copy as Map<unknown, unknown>).set(deep(k), deep(v));
 				if (value instanceof Set) for (const v of value) (copy as Set<unknown>).add(deep(v));
 				copyOwn(copy, value);
 				return copy;
 			}
 			if (proto !== Object.prototype && proto !== null) {
-				// F-128: never share a non-plain nested value with the cache entry. Clone it
-				// individually (class instances structuredClone can handle); if even that
-				// throws, deep-copy own properties (by descriptor, F-142) onto the same prototype.
-				try {
-					const copy = structuredClone(value);
-					seen.set(value, copy);
-					return copy;
-				} catch {
-					// Uncloneable native objects (Promise, WeakMap, URL, ...) cannot be faked
-					// with `Object.create` without dropping internal slots: preserve the
-					// original reference rather than an emptied, corrupt shell.
-					for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p) as object | null) {
-						// F-144: only an own `constructor` counts at each level — an inherited
-						// native `Object` via a plain prototype must not mark this non-native.
-						const desc = Object.getOwnPropertyDescriptor(p, "constructor");
-						if (!desc) continue;
-						const ctor = "value" in desc ? desc.value : desc.get?.call(p);
-						if (typeof ctor === "function" && Function.prototype.toString.call(ctor).includes("[native code]")) return value;
-					}
-					const copy: Record<string | symbol, unknown> = Object.create(proto) as Record<string | symbol, unknown>;
-					seen.set(value, copy);
-					copyOwn(copy, value);
-					return copy;
+				// F-128/F-152: never share a non-plain nested value with the cache entry, and
+				// never hand it to `structuredClone` on its own — that drops its prototype and
+				// its symbol/non-enumerable/accessor properties, and objects inside it are not
+				// registered in `seen`, so a nested value shared with the rest of the reply
+				// would be duplicated. Preservation must not depend on whether this value
+				// happens to be uncloneable: always rebuild it here by descriptor (F-142) on
+				// the same prototype, through `deep`, so shared references stay shared.
+				// The exception is a value whose nearest own `constructor` is native
+				// (Promise, WeakMap, URL, direct Error, ...): an `Object.create` shell has no
+				// internal slots and is corrupt, so structured-clone it as a real instance
+				// (overlaying own properties by descriptor), or — if even that throws —
+				// preserve the original reference rather than an emptied shell.
+				let native = false;
+				for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p) as object | null) {
+					// F-144: only an own `constructor` counts, and only the nearest one —
+					// an inherited native `Object` (or a native base class of a JS subclass)
+					// must not mark this value native.
+					const desc = Object.getOwnPropertyDescriptor(p, "constructor");
+					if (!desc) continue;
+					const ctor = "value" in desc ? desc.value : desc.get?.call(p);
+					native = typeof ctor === "function" && Function.prototype.toString.call(ctor).includes("[native code]");
+					break;
 				}
+				if (native) {
+					try {
+						const copy = structuredClone(value);
+						seen.set(value, copy);
+						copyToSource.set(copy, value);
+						try {
+							copyOwn(copy, value);
+						} catch {
+							// Some slot-bearing copies reject redefinition of slot-backed
+							// own keys; the structured-cloned instance already stands.
+						}
+						return copy;
+					} catch {
+						return value;
+					}
+				}
+				const copy: Record<string | symbol, unknown> = Object.create(proto) as Record<string | symbol, unknown>;
+				seen.set(value, copy);
+				copyToSource.set(copy, value);
+				copyOwn(copy, value);
+				return copy;
 			}
 			const copy: Record<string | symbol, unknown> = proto === null ? (Object.create(null) as Record<string | symbol, unknown>) : {};
 			seen.set(value, copy);
+			copyToSource.set(copy, value);
 			copyOwn(copy, value);
 			return copy;
 		};

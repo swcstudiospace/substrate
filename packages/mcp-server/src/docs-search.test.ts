@@ -1258,6 +1258,75 @@ describe("a docs reply names who served it", () => {
 		(got.self as { content: string }).content = "mutated";
 		expect(chunk.content).toBe("c");
 	});
+
+	test("withInferredDegraded fallback preserves a cloneable non-plain value, shared refs and this/private accessors (F-152/F-154)", () => {
+		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
+		const sym = Symbol("s");
+		const shared = { n: 1 };
+		class Box {
+			_x = 1;
+			shared = shared;
+			get x() {
+				return this._x;
+			}
+			set x(v: number) {
+				this._x = v;
+			}
+			method() {
+				return this._x;
+			}
+		}
+		const box = new Box();
+		Object.defineProperty(box, sym, { value: { n: 5 }, enumerable: true, configurable: true, writable: true });
+		Object.defineProperty(box, "hidden", { value: { n: 6 }, enumerable: false, configurable: true, writable: true });
+		Object.defineProperty(box, "ownX", {
+			enumerable: true,
+			configurable: true,
+			get(this: Box) {
+				return this._x;
+			},
+			set(this: Box, v: number) {
+				this._x = v;
+			},
+		});
+		class Priv {
+			#v = 1;
+			get pv() {
+				return this.#v;
+			}
+			set pv(v: number) {
+				this.#v = v;
+			}
+			constructor() {
+				Object.defineProperty(this, "pv", Object.getOwnPropertyDescriptor(Priv.prototype, "pv")!);
+			}
+		}
+		const priv = new Priv();
+		const chunk = { content: "c", box, priv, sharedRef: shared, fn: () => 1 };
+		const reply = { ...base, chunks: [chunk] as unknown as SearchReply["chunks"], degraded: false as const };
+		const cloned = withInferredDegraded(reply) as unknown as { chunks: Array<{ box: Box & { ownX: number }; priv: Priv; sharedRef: { n: number } }> };
+		const got = cloned.chunks[0]!;
+		expect(got.box).toBeInstanceOf(Box);
+		expect(got.box.method()).toBe(1);
+		expect((got.box as unknown as Record<symbol, { n: number }>)[sym]?.n).toBe(5);
+		expect(Object.getOwnPropertyDescriptor(got.box, "hidden")?.enumerable).toBe(false);
+		expect(got.box.shared).toBe(got.sharedRef);
+		expect(got.box.shared).not.toBe(shared);
+		got.box.shared.n = 99;
+		expect(shared.n).toBe(1);
+		got.box.x = 2;
+		expect(got.box.x).toBe(2);
+		got.box._x = 3;
+		expect(got.box.x).toBe(3);
+		got.box.ownX = 4;
+		expect(got.box.ownX).toBe(4);
+		expect(got.box._x).toBe(4);
+		expect(box._x).toBe(1);
+		expect(got.priv.pv).toBe(1);
+		got.priv.pv = 2;
+		expect(got.priv.pv).toBe(2);
+		expect(priv.pv).toBe(1);
+	});
 });
 
 describe("search graph metadata (LightRAG path)", () => {
