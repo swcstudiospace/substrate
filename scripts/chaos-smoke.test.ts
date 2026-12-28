@@ -72,6 +72,9 @@ describe("degraded reads", () => {
 		expect(degradedIn({ degraded_datasets: "boom" })).toBe(false);
 		expect(degradedIn({ chunks: [], degraded_datasets: { dataset: "d" } })).toBe(true);
 		expect(degradedIn({ chunks: [], degraded_datasets: "boom" })).toBe(true);
+		// F-149: explicit health from a newer server wins over a malformed/unrelated marker shape.
+		expect(degradedIn({ chunks: [{}], backend: "index", degraded: false, degraded_datasets: "boom" })).toBe(false);
+		expect(degradedIn({ chunks: [], backend: "index", degraded: false, fallback: null })).toBe(false);
 		// F-139: invariants win over a contradictory `degraded: false`, as at the server
 		// boundary — a fallback/`hindsight`/`none`/`degraded_datasets` marker is an outage
 		// whatever the flag claims; a false flag with no markers stays healthy.

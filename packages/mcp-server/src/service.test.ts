@@ -1214,6 +1214,16 @@ describe("append-mode enforcement", () => {
 		});
 	});
 
+	test("healthz.docs coerces a legacy undefined-degraded last search to a boolean while off (F-148)", async () => {
+		const { greptime } = ledger(false);
+		const substrate = new Substrate(loadConfig({}), { index: null, greptime: greptime as never });
+		(substrate as unknown as { docsLast: unknown }).docsLast = { served_by: "index", at: "2026-01-01T00:00:00.000Z", degraded: undefined };
+		const { docs } = await substrate.health();
+		expect(docs.state).toBe("off");
+		expect(typeof docs.degraded).toBe("boolean");
+		expect(docs.degraded).toBe(false);
+	});
+
 	test("healthz.planeRoster lists all 12 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
 		const { greptime } = ledger(false);
 		const lightragFetch = async (): Promise<Response> => {

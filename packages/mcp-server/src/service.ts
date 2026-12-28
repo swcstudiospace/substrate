@@ -18129,6 +18129,9 @@ export class Substrate {
 		// (not-yet-known is not known-degraded); `off` after a search keeps that
 		// search's flag beside its served_by/reason/at, so a boolean-only consumer
 		// never reads a known-failed last search as healthy. `unknown` likewise `false`.
+		// F-148: coerce at this boundary — a legacy `docsLast` entry may carry an undefined
+		// `degraded`, and boolean-only `/healthz` consumers must always read true/false.
+		const lastDegraded = last?.degraded === true;
 		if (!ready) {
 			if (last === null) return { backend, state: "off", degraded: false };
 			// `docsLast.reason` is already classified (`docsReasonClass` at write time); pick fields
@@ -18136,7 +18139,7 @@ export class Substrate {
 			return {
 				backend,
 				state: "off",
-				degraded: last.degraded,
+				degraded: lastDegraded,
 				...(last.served_by !== undefined ? { served_by: last.served_by } : {}),
 				...(last.reason !== undefined ? { reason: last.reason } : {}),
 				...(last.at !== undefined ? { at: last.at } : {}),
@@ -18147,8 +18150,8 @@ export class Substrate {
 		// `docsLast` can never leak into the unauthenticated `/healthz` shape via a spread.
 		return {
 			backend,
-			state: last.degraded ? "degraded" : "ok",
-			degraded: last.degraded,
+			state: lastDegraded ? "degraded" : "ok",
+			degraded: lastDegraded,
 			...(last.served_by !== undefined ? { served_by: last.served_by } : {}),
 			...(last.reason !== undefined ? { reason: last.reason } : {}),
 			...(last.at !== undefined ? { at: last.at } : {}),

@@ -479,7 +479,35 @@ function cloneRagResult(result: RagLightragResult): RagLightragResult {
 				if (skipLength && key === "length") continue;
 				const desc = Object.getOwnPropertyDescriptor(source, key);
 				if (!desc) continue;
-				Object.defineProperty(copy, key, "value" in desc ? { ...desc, value: deep(desc.value) } : desc);
+				if ("value" in desc) {
+					Object.defineProperty(copy, key, { ...desc, value: deep(desc.value) });
+				} else {
+					// F-146: never pass an accessor through unchanged — a getter returning
+					// the source object (or another value from its graph) would share that
+					// graph by reference and let a holder mutate the cached entry. Wrap it:
+					// read from the source graph and map the result through `deep`, whose
+					// `seen` already maps source→copy here, so a self-reference resolves
+					// to the copy and terminates instead of recursing or sharing.
+					const { get, set } = desc;
+					Object.defineProperty(copy, key, {
+						enumerable: desc.enumerable,
+						configurable: desc.configurable,
+						...(get
+							? {
+									get: function (this: unknown) {
+										return deep(get.call(source));
+									},
+								}
+							: {}),
+						...(set
+							? {
+									set: function (this: unknown, value: unknown) {
+										set.call(this, deep(value));
+									},
+								}
+							: {}),
+					});
+				}
 			}
 		};
 		const deep = (value: unknown): unknown => {
@@ -557,11 +585,11 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 	// entry) so future cache reads are sound; set/get clone nested chunks/graph/state, so holders
 	// cannot mutate the entry through a returned (or stored) reference.
 	const corrected = withInferredDegraded(entry.result);
-	// F-140: evict whenever the corrected verdict is degraded/fallback — not only when the
-	// flag changed. A mutated entry already carrying `degraded: true` (or fallback set with
-	// the flag unchanged) must never be replayed as a healthy cached result, exactly as
-	// `setCachedRagResult` refuses such entries at the store boundary.
-	if (corrected.degraded === true || corrected.fallback !== undefined) {
+	// F-140/F-147: evict solely on the normalised verdict — not only when the flag changed,
+	// and not on `fallback` alone: a fallback marker `withInferredDegraded` has already
+	// normalised to `degraded: false` is the caller's legitimate replayable result, while
+	// one it normalised to `degraded: true` evicts here exactly as the store boundary refuses.
+	if (corrected.degraded === true) {
 		ragResultCache.delete(key);
 		return undefined;
 	}
@@ -580,7 +608,9 @@ export function setCachedRagResult(key: string, result: RagLightragResult): void
 	// `hindsight` (no fallback marker) DOES imply degraded (F-100: never a configured backend, so
 	// `withInferredDegraded` marks it degraded and it is refused/evicted here, not replayed healthy).
 	result = withInferredDegraded(result);
-	if (result.degraded === true || result.fallback !== undefined) return;
+	// F-147: refuse solely on the normalised verdict, as in `getCachedRagResult` — a
+	// `fallback` marker already normalised to `degraded: false` stays replayable.
+	if (result.degraded === true) return;
 	if (ragResultCache.size >= RAG_RESULT_CAP) {
 		const oldest = ragResultCache.keys().next();
 		if (!oldest.done) ragResultCache.delete(oldest.value);

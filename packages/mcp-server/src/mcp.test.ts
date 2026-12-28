@@ -201,6 +201,29 @@ describe("the LightRAG replay cache (F-80)", () => {
 		expect(again.sparse.extra.n).toBe(4);
 		expect((again.map.get("k") as { n: number }).n).toBe(5);
 	});
+
+	test("clone fallback deep-clones an accessor returning the source itself (F-146)", () => {
+		const chunk: Record<string, unknown> = { content: "c", title: "t", sourceUrl: "u", score: 1, fn: () => 1 };
+		Object.defineProperty(chunk, "self", { enumerable: true, configurable: true, get: () => chunk });
+		const result = {
+			backend: "index" as const,
+			chunks: [chunk],
+			graph: { entities: 1, relations: 2 },
+			state: { state: "IDLE" as const, updatedAt: "2026-01-01T00:00:00.000Z", consecutiveFailures: 0, consecutiveSuccesses: 1, stateHash: "h" },
+			degraded: false as const,
+		} as never;
+		setCachedRagResult("f146-test-key", result);
+		type Got = { content: string; self: unknown };
+		const first = getCachedRagResult("f146-test-key") as unknown as { chunks: Got[] } | undefined;
+		if (first === undefined) throw new Error("expected a cached rag result");
+		const got = first.chunks[0]!;
+		expect(got.self).toBe(got);
+		(got.self as Got).content = "mutated";
+		expect(chunk.content).toBe("c");
+		const second = getCachedRagResult("f146-test-key") as unknown as { chunks: Got[] } | undefined;
+		expect(second?.chunks[0]?.content).toBe("c");
+		expect(second?.chunks[0]?.self).toBe(second?.chunks[0]);
+	});
 });
 
 /** A ledger stub recording what was appended and what was asked of it. */

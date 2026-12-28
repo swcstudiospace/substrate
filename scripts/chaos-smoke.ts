@@ -147,10 +147,13 @@ export function degradedIn(body: unknown): boolean {
 	// Fail closed on present-but-malformed markers only on docs-search bodies
 	// (presence of `chunks`); the same keys on an unrelated shape with different
 	// semantics are not a docs outage signal. Valid markers below still infer.
+	// F-149: an explicit `degraded: false` from a newer server that signals health wins
+	// over malformed/unrelated marker shapes — only the valid invariants below override it.
 	const isDocsSearch = Array.isArray(reply.chunks);
-	if (isDocsSearch && reply.degraded !== undefined && typeof reply.degraded !== "boolean") return true;
-	if (isDocsSearch && reply.fallback !== undefined && reply.fallback !== "hindsight") return true;
-	if (isDocsSearch && reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) return true;
+	const explicitlyHealthy = reply.degraded === false;
+	if (!explicitlyHealthy && isDocsSearch && reply.degraded !== undefined && typeof reply.degraded !== "boolean") return true;
+	if (!explicitlyHealthy && isDocsSearch && reply.fallback !== undefined && reply.fallback !== "hindsight") return true;
+	if (!explicitlyHealthy && isDocsSearch && reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) return true;
 	if (reply.fallback === "hindsight") return true;
 	if (reply.backend === "hindsight" || reply.backend === "none") return true;
 	if (Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0) return true;

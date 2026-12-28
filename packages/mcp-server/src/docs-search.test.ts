@@ -1238,6 +1238,26 @@ describe("a docs reply names who served it", () => {
 		expect(Object.getOwnPropertyDescriptor(cloned, "hiddenTop")?.enumerable).toBe(false);
 		expect(cloned.hiddenTop.n).toBe(8);
 	});
+
+	test("withInferredDegraded fallback deep-clones accessors returning the source itself (F-146)", () => {
+		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
+		const map = new Map<string, unknown>();
+		map.set("self", map);
+		Object.defineProperty(map, "viaGetter", { enumerable: true, configurable: true, get: () => map });
+		const chunk: Record<string, unknown> = { content: "c", fn: () => 1, map };
+		Object.defineProperty(chunk, "self", { enumerable: true, configurable: true, get: () => chunk });
+		const reply = { ...base, chunks: [chunk] as unknown as SearchReply["chunks"], degraded: false as const };
+		const cloned = withInferredDegraded(reply) as unknown as {
+			chunks: Array<{ content: string; self: unknown; map: Map<string, unknown> & { viaGetter: unknown } }>;
+		};
+		const got = cloned.chunks[0]!;
+		// A self-referencing getter resolves to the copy, never the shared source.
+		expect(got.self).toBe(got);
+		expect(got.map.get("self")).toBe(got.map);
+		expect(got.map.viaGetter).toBe(got.map);
+		(got.self as { content: string }).content = "mutated";
+		expect(chunk.content).toBe("c");
+	});
 });
 
 describe("search graph metadata (LightRAG path)", () => {

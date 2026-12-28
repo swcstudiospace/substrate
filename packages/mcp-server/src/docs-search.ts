@@ -268,7 +268,35 @@ export function withInferredDegraded<
 				if (skipLength && key === "length") continue;
 				const desc = Object.getOwnPropertyDescriptor(source, key);
 				if (!desc) continue;
-				Object.defineProperty(copy, key, "value" in desc ? { ...desc, value: deep(desc.value) } : desc);
+				if ("value" in desc) {
+					Object.defineProperty(copy, key, { ...desc, value: deep(desc.value) });
+				} else {
+					// F-146: never pass an accessor through unchanged — a getter returning
+					// the source object (or another value from its graph) would share that
+					// graph by reference and let a holder mutate the cached entry. Wrap it:
+					// read from the source graph and map the result through `deep`, whose
+					// `seen` already maps source→copy here, so a self-reference resolves
+					// to the copy and terminates instead of recursing or sharing.
+					const { get, set } = desc;
+					Object.defineProperty(copy, key, {
+						enumerable: desc.enumerable,
+						configurable: desc.configurable,
+						...(get
+							? {
+									get: function (this: unknown) {
+										return deep(get.call(source));
+									},
+								}
+							: {}),
+						...(set
+							? {
+									set: function (this: unknown, value: unknown) {
+										set.call(this, deep(value));
+									},
+								}
+							: {}),
+					});
+				}
 			}
 		};
 		const deep = (value: unknown): unknown => {
