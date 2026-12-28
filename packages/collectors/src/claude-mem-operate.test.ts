@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyProfile, checkProfile, profileFrom, type Profile, SILENCE_WINDOW_MS, wantedSettings } from "./claude-mem-profile.ts";
-import { discoverProjects, mergeEnv, renderService, repoFromOrigin } from "./claude-mem-service.ts";
+import { discoverProjects, mergeEnv, ownedBy, renderService, repoFromOrigin } from "./claude-mem-service.ts";
 
 const NOW = Date.parse("2026-12-28T06:00:00.000Z");
 const profile: Profile = { llmUrl: "http://model.test/v1", llmModel: "distil:latest" };
@@ -74,6 +74,15 @@ describe("the claude-mem profile", () => {
 		expect(await failed()).toEqual([]);
 	});
 
+	test("does not hold prompts from before the running worker against it", async () => {
+		applyProfile({ dataDir }, profile);
+		activity(3, 0, NOW - 60_000);
+		writeFileSync(join(dataDir, "worker.pid"), JSON.stringify({ port: 37700, startedAt: new Date(NOW - 30_000).toISOString() }));
+		expect(await failed()).toEqual([]);
+		writeFileSync(join(dataDir, "worker.pid"), JSON.stringify({ port: 37700, startedAt: new Date(NOW - 90_000).toISOString() }));
+		expect(await failed()).toEqual(["notes"]);
+	});
+
 	test("names an unreachable model server, a missing model and drifted settings", async () => {
 		applyProfile({ dataDir }, profile);
 		activity(0, 0);
@@ -112,6 +121,14 @@ describe("the bridge service", () => {
 			{ name: "substrate", repo: "acme/substrate" },
 		]);
 		expect(found.skipped).toHaveLength(2);
+	});
+
+	test("keeps only the named owners' repositories", () => {
+		const found = ownedBy(discover(["/r/substrate", "/r/Core"]), ["ACME"]);
+		expect(found.projects).toHaveLength(2);
+		const none = ownedBy(discover(["/r/substrate"]), ["someone-else"]);
+		expect(none.projects).toEqual([]);
+		expect(none.skipped.at(-1)).toContain("another owner");
 	});
 
 	test("a folder name claimed by two repositories is left out", () => {

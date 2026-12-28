@@ -73,7 +73,8 @@ bun packages/collectors/src/claude-mem-profile.ts check             # exit 1 whe
 
 `apply` changes only its own keys in `settings.json` and `telemetry.json`, and keeps the settings from before the first apply in
 `settings.json.before-substrate`. `check` compares the settings, asks claude-mem's worker and the model server
-whether they answer, and fails when prompts arrived in the last 24 hours and no note did. `CLAUDE_MEM_DATA_DIR`
+whether they answer, and fails when prompts arrived in the last 24 hours (or since the worker started, if later)
+and no note did. `CLAUDE_MEM_DATA_DIR`
 is honoured, as claude-mem itself does.
 
 The prompts and tool output of your sessions are sent to that server. Use one you control, on a network you
@@ -82,15 +83,16 @@ trust: a plain `http` address is not encrypted by this program.
 ## Running it as a service
 
 ```sh
-bun packages/collectors/src/claude-mem-service.ts plan --repos ~/src/repos      # prints the map and the unit
-bun packages/collectors/src/claude-mem-service.ts install --repos ~/src/repos   # writes them, starts nothing
-bun packages/collectors/src/claude-mem-service.ts install --repos ~/src/repos --enable
+bun packages/collectors/src/claude-mem-service.ts plan --repos ~/src/repos --owner <you>      # prints the map and the unit
+bun packages/collectors/src/claude-mem-service.ts install --repos ~/src/repos --owner <you>   # writes them, starts nothing
+bun packages/collectors/src/claude-mem-service.ts install --repos ~/src/repos --owner <you> --enable
 ```
 
 It is a systemd user service, so it needs no root; enable lingering (`loginctl enable-linger`) if it should run
 while you are logged out. The project map comes from the folders: each git checkout directly under `--repos` with
 a github.com `origin` is mapped from its folder name. Two different repositories sharing a folder name are both
-left out. Rerun `install` after adding a project; it replaces its own two lines of the env file and keeps any others. The unit reads `~/.config/substrate/claude-mem.env` and keeps
+left out. `--owner` (repeatable) keeps only that owner's repositories, so clones of other people's projects stay
+out. The service runs the code in this checkout, on whatever branch it is on. Rerun `install` after adding a project; it replaces its own two lines of the env file and keeps any others. The unit reads `~/.config/substrate/claude-mem.env` and keeps
 its offsets under `~/.local/state/substrate`. Review the `plan` output first: every listed project's distilled
 notes become memory that every agent working in that repository can recall.
 

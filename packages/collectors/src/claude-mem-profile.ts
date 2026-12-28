@@ -150,12 +150,27 @@ async function checkModel(profile: Profile, fetcher: Fetch): Promise<Finding> {
 	}
 }
 
+/**
+ * Where the flow check starts looking: 24 hours back, or the worker's start when that is later, so prompts typed
+ * under settings that have since been changed are not held against the ones running now.
+ */
+function windowStart(paths: Paths, now: number): number {
+	let started: unknown;
+	try {
+		started = readObject(join(paths.dataDir, "worker.pid"))["startedAt"];
+	} catch {
+		started = undefined; // An unreadable pid file is the worker check's business.
+	}
+	const at = typeof started === "string" ? Date.parse(started) : Number.NaN;
+	return Math.max(now - SILENCE_WINDOW_MS, Number.isFinite(at) && at <= now ? at : 0);
+}
+
 function checkNotes(paths: Paths, now: number): Finding {
 	let db: Database | undefined;
 	try {
 		db = new Database(join(paths.dataDir, "claude-mem.db"), { readonly: true });
 		db.run("PRAGMA busy_timeout = 5000");
-		const since = now - SILENCE_WINDOW_MS;
+		const since = windowStart(paths, now);
 		const count = (statement: string): number => {
 			const row: unknown = db?.query(statement).get(since);
 			return isRecord(row) && typeof row["n"] === "number" ? row["n"] : 0;
@@ -163,7 +178,8 @@ function checkNotes(paths: Paths, now: number): Finding {
 		const prompts = count("SELECT COUNT(*) AS n FROM user_prompts WHERE created_at_epoch >= ?");
 		const notes = count("SELECT COUNT(*) AS n FROM observations WHERE created_at_epoch >= ?");
 		const ok = prompts === 0 || notes > 0;
-		return { name: "notes", ok, detail: ok ? `${notes} notes for ${prompts} prompts in the last 24 hours` : `${prompts} prompts and no note in the last 24 hours` };
+		const span = since > now - SILENCE_WINDOW_MS ? "since the worker started" : "in the last 24 hours";
+		return { name: "notes", ok, detail: ok ? `${notes} notes for ${prompts} prompts ${span}` : `${prompts} prompts and no note ${span}` };
 	} catch (cause) {
 		return { name: "notes", ok: false, detail: `claude-mem's database cannot be read: ${describeError(cause)}` };
 	} finally {

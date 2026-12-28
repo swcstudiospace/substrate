@@ -8,7 +8,8 @@
  *
  * The project map is read from the folders themselves: claude-mem names a project after its folder, so each git
  * checkout directly under `--repos` with a GitHub `origin` becomes `folder=owner/repo`. A folder name claimed by
- * two different repositories is left out, never guessed. Nothing is started without `--enable`.
+ * two different repositories is left out, never guessed. `--owner` (repeatable) keeps only that GitHub owner's
+ * repositories, so checkouts of other people's projects are not forwarded. Nothing is started without `--enable`.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -32,6 +33,17 @@ export interface Discovery {
 	projects: Array<{ name: string; repo: string }>;
 	/** Folders left out, each with the reason. */
 	skipped: string[];
+}
+
+/** Keeps the repositories of the named owners; every other one is listed as skipped. No owner named keeps all. */
+export function ownedBy(discovery: Discovery, owners: readonly string[]): Discovery {
+	if (owners.length === 0) return discovery;
+	const wanted = new Set(owners.map((owner) => owner.toLowerCase()));
+	const mine = (repo: string): boolean => wanted.has(repo.slice(0, repo.indexOf("/")).toLowerCase());
+	return {
+		projects: discovery.projects.filter(({ repo }) => mine(repo)),
+		skipped: [...discovery.skipped, ...discovery.projects.filter(({ repo }) => !mine(repo)).map(({ name, repo }) => `${name}: ${repo} belongs to another owner`)],
+	};
 }
 
 /** `origin` answers with a checkout's origin URL, or null when it has none. */
@@ -144,19 +156,23 @@ function writeFile(path: string, text: string): void {
 	renameSync(temp, path);
 }
 
-const USAGE = "usage: claude-mem-service.ts plan|install --repos <dir> [--checkout <dir>] [--enable (with install)]\n";
+const USAGE = "usage: claude-mem-service.ts plan|install --repos <dir> [--owner <name>]... [--checkout <dir>] [--enable (with install)]\n";
 
 function main(): number {
 	const [command, ...rest] = process.argv.slice(2);
 	let repos = "";
 	let checkout = resolve(import.meta.dir, "../../..");
 	let enable = false;
+	const owners: string[] = [];
 	for (let index = 0; index < rest.length; index += 1) {
 		const arg = rest[index];
 		const value = rest[index + 1];
 		if (arg === "--enable") enable = true;
 		else if (arg === "--repos" && value) [repos, index] = [resolve(value), index + 1];
-		else if (arg === "--checkout" && value) [checkout, index] = [resolve(value), index + 1];
+		else if (arg === "--owner" && value) {
+			owners.push(value);
+			index += 1;
+		} else if (arg === "--checkout" && value) [checkout, index] = [resolve(value), index + 1];
 		else {
 			process.stderr.write(USAGE);
 			return 2;
@@ -169,7 +185,7 @@ function main(): number {
 	const folders = readdirSync(repos, { withFileTypes: true })
 		.filter((entry) => entry.isDirectory())
 		.map((entry) => join(repos, entry.name));
-	const discovery = discoverProjects(folders, originOf);
+	const discovery = ownedBy(discoverProjects(folders, originOf), owners);
 	const config = join(homedir(), ".config");
 	const envPath = join(config, "substrate", "claude-mem.env");
 	const unitPath = join(config, "systemd", "user", UNIT);
