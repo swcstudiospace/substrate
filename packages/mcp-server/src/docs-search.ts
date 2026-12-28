@@ -58,7 +58,8 @@ import type { DocIndexRetrieval } from "./docs-index/index.ts";
 import { datasetIdentity } from "./dataset-identity.ts";
 import { CORPUS_DATASET, parseCorpusDocumentName, sourceUrl as corpusSourceUrl } from "@substrate/corpus";
 import type { CitationGraphProvenance, EventInput, PlanningGraphHint, SearchGraphStats, Surface } from "./types.ts";
-export { UNTRUSTED_DOCS_NOTICE } from "./docs-notice.ts";
+import { UNTRUSTED_DOCS_NOTICE } from "./docs-notice.ts";
+export { UNTRUSTED_DOCS_NOTICE };
 
 /** Snippets are redacted and capped before reply (D25-04). */
 export const SNIPPET_CAP = 1200;
