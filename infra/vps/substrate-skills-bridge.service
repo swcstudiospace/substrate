@@ -11,7 +11,7 @@ ConditionPathExists=/opt/agent-substrate/current/packages/miner/src/substrate_mi
 # One tick, started by substrate-skills-bridge.timer (D-10): group ~/.hermes/pending/skills by
 # skill name, propose library skills and new foreground-created skills through
 # POST 127.0.0.1:7410/skills/propose with the hermes surface bearer (read per request
-# following the token.ts order), hold everything else for the owner, then drain the Omp
+# from the tokens directory), hold everything else for the owner, then drain the Omp
 # and Grok queued-proposal dirs. Never reads ~/.hermes/pending/memory. Log and held state:
 # /var/lib/substrate/miner/bridge-log.jsonl and bridge-held.json.
 Type=oneshot

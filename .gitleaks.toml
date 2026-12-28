@@ -1,0 +1,36 @@
+title = "agent-substrate"
+
+[extend]
+useDefault = true
+
+# Redaction tests need credential-shaped input. A finding is allowed only when it sits in a test
+# or golden fixture AND the value itself is visibly fake; a real key in a test file still fails.
+[[allowlists]]
+description = "Visibly fake credentials in tests and golden fixtures"
+condition = "AND"
+paths = [
+  '''\.test\.ts$''',
+  '''(^|/)tests?/''',
+  '''(^|/)test_[^/]*\.py$''',
+  '''^fixtures/docs-golden/''',
+]
+regexes = [
+  '''(?i)abcdefghij''',
+  '''(?i)0123456789abcdef''',
+  '''ghp_a{36}''',
+  '''Z9y8X7w6V5u4''',
+  '''A1b2C3d4E5f6''',
+  '''9f8e7d6c5b4a3210''',
+  '''CANARY''',
+  '''AKIAIOSFODNN7EXAMPLE''',
+  '''eyJzdWIiOiIxMjM0NTY3ODkwIn0''',
+]
+
+[[allowlists]]
+description = "Capability-token test vectors signed with throwaway keys"
+paths = ['''^packages/mcp-server/src/fabric-vectors\.fixture\.json$''']
+
+[[allowlists]]
+description = "did:key identifiers are public keys, not secrets"
+regexTarget = "line"
+regexes = ['''did:key:z[1-9A-HJ-NP-Za-km-z]{40,}''']

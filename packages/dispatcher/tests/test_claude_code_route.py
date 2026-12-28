@@ -9,17 +9,16 @@ hermes path uses watches it. No routing-logic diffs — test doubles only.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import httpx
 import pytest
 
-from substrate_dispatcher.dispatch import COMMENT_PREFIX, MARKERS
+from substrate_dispatcher.dispatch import MARKERS
 from substrate_dispatcher.host import HostClient, RemoteTask
 from substrate_dispatcher.sessions import SessionRegistry
 
 from test_dispatch import EventMcp  # noqa: F401 — shared fake
-from test_dispatch import FakeLinear, FakeMcp, cand, env_file, run_tick  # noqa: F401
+from test_dispatch import FakeLinear, FakeMcp, cand, env_file_fixture, run_tick  # noqa: F401
 
 GID = "ut-mugzzzzz-0123abcd"
 FOUND = {

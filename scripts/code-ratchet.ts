@@ -17,9 +17,10 @@
  * 1 and leaves the file untouched. Raising a baseline means deleting the file
  * deliberately, in a reviewed change, and generating it again.
  *
- * Source = every non-`*.test.ts` file under packages/** and scripts/**.
- * Test files (`*.test.ts`) are skipped unless `--with-tests` / `scan(root, { includeTests: true })`
- * asks for them; their counters are informational, are not stored in the baseline and never gate.
+ * Source = every non-test `.ts` file under packages/**, scripts/** and infra/**; a test file is
+ * `*.test.ts` or `*.vitest.ts`. Test files feed one gated counter, `test_skips`. Their other counters
+ * are printed only with `--with-tests` / `scan(root, { includeTests: true })`; those are informational,
+ * are not stored in the baseline and never gate.
  *
  * Counting is syntax-based: every file is parsed once (no parent pointers, ScriptKind.TS) with the
  * TypeScript compiler API and walked with `ts.forEachChild`, so strings, template text, regex literals
@@ -40,6 +41,8 @@
  *   console_calls                console.log/error/warn/info/debug calls in packages/<pkg>/.../src
  *   process_exit_non_entrypoint  process.exit(...) calls in a file that is not a CLI entrypoint
  *   json_parse_casts             `JSON.parse(...) as <Type>` for any type except unknown and const
+ *   oversized_files              a non-test file longer than 1500 lines
+ *   test_skips                   `.skip` and `.only` on test, it or describe, chained forms included, in test files
  *
  * A CLI entrypoint is a file that has a shebang, uses import.meta.main,
  * carries a line comment consisting of the word ratchet-entrypoint (on its own
@@ -65,7 +68,12 @@ export const COUNTER_NAMES = [
 	"console_calls",
 	"process_exit_non_entrypoint",
 	"json_parse_casts",
+	"oversized_files",
+	"test_skips",
 ] as const;
+
+/** A source file longer than this counts towards `oversized_files`. */
+export const OVERSIZED_LINES = 1500;
 
 export type CounterName = (typeof COUNTER_NAMES)[number];
 export type CounterSet = Record<CounterName, number>;
@@ -79,24 +87,28 @@ export const BASELINE_PATH = join(import.meta.dir, "code-ratchet.baseline.json")
 export const LOWER_BASELINE_MESSAGE = "ratchet: lower the baseline in scripts/code-ratchet.baseline.json";
 
 const SKIPPED_DIRECTORIES = new Set(["node_modules", "dist", ".git"]);
-const SCANNED_ROOTS = ["packages", "scripts"];
+const SCANNED_ROOTS = ["packages", "scripts", "infra"];
 
 const TS_SUPPRESSION_PATTERN = /@ts-(?:ignore|expect-error|nocheck)\b/g;
 const LINT_SUPPRESSION_PATTERN = /\b(?:biome-ignore|eslint-disable)/g;
 const ENTRYPOINT_MARKER = /^\/\/[ \t]*ratchet-entrypoint\b/;
 const PACKAGE_SOURCE_PATH = /^packages\/[^/]+\/(?:.+\/)?src\//;
 const CONSOLE_METHODS = new Set(["log", "error", "warn", "info", "debug"]);
+const TEST_FUNCTIONS = new Set(["test", "it", "describe"]);
+const TEST_SKIP_MODIFIERS = new Set(["skip", "only"]);
 /**
  * Cheap pre-check: text with none of these substrings cannot contribute to any counter, so it is not parsed.
  * Deliberately loose (`unknown`, `console`, `exit`, `parse` rather than the exact spellings) so whitespace
  * between `as` and `unknown`, or around a member dot, can never hide a match.
  */
 const COUNTER_HINTS = ["any", "!", "unknown", "@ts-", "biome-ignore", "eslint-disable", "catch", "console", "exit", "parse"];
+/** The pre-check for `test_skips`, the one counter only test files feed. */
+const TEST_SKIP_HINTS = [...TEST_SKIP_MODIFIERS];
 /** A comment can only change a counter or the entrypoint fact when it holds one of these, so the comment scan is skipped without them. */
 const COMMENT_HINTS = ["@ts-", "biome-ignore", "eslint-disable", "ratchet-entrypoint"];
 
 export function isTestFile(relativePath: string): boolean {
-	return relativePath.endsWith(".test.ts");
+	return relativePath.endsWith(".test.ts") || relativePath.endsWith(".vitest.ts");
 }
 
 export function emptyCounterSet(): CounterSet {
@@ -133,6 +145,13 @@ function startsOwnLine(text: string, position: number): boolean {
 	return text.slice(lineStart, position).trim() === "";
 }
 
+/** The identifier a member or call chain starts from: `test` in `test.each(rows).only`. */
+function chainRoot(expression: ts.Expression): string | undefined {
+	let current = expression;
+	while (ts.isPropertyAccessExpression(current) || ts.isCallExpression(current) || ts.isParenthesizedExpression(current)) current = current.expression;
+	return ts.isIdentifier(current) ? current.text : undefined;
+}
+
 type Analysis = { counters: CounterSet; entrypoint: boolean };
 
 /**
@@ -150,6 +169,7 @@ function analyze(relativePath: string, text: string): Analysis {
 	);
 	const counters = emptyCounterSet();
 	const countsConsole = PACKAGE_SOURCE_PATH.test(relativePath);
+	const countsSkips = isTestFile(relativePath);
 	const name = basename(relativePath);
 	let entrypoint =
 		text.startsWith("#!") || relativePath.startsWith("scripts/") || name.endsWith("-run.ts") || name === "index.ts" || name === "main.ts";
@@ -218,6 +238,7 @@ function analyze(relativePath: string, text: string): Analysis {
 			case ts.SyntaxKind.PropertyAccessExpression: {
 				const access = node as ts.PropertyAccessExpression;
 				if (access.name.text === "main" && ts.isMetaProperty(access.expression) && access.expression.keywordToken === ts.SyntaxKind.ImportKeyword) entrypoint = true;
+				if (countsSkips && TEST_SKIP_MODIFIERS.has(access.name.text) && TEST_FUNCTIONS.has(chainRoot(access.expression) ?? "")) counters.test_skips += 1;
 				break;
 			}
 			case ts.SyntaxKind.StringLiteral:
@@ -255,8 +276,18 @@ export function isEntrypoint(relativePath: string, text: string): boolean {
  * A file whose text holds none of the substrings any counter needs is not parsed at all.
  */
 export function countFile(relativePath: string, text: string): CounterSet {
-	if (!COUNTER_HINTS.some((hint) => text.includes(hint))) return emptyCounterSet();
-	return analyze(relativePath, text).counters;
+	const isTest = isTestFile(relativePath);
+	const parse = COUNTER_HINTS.some((hint) => text.includes(hint)) || (isTest && TEST_SKIP_HINTS.some((hint) => text.includes(hint)));
+	const counters = parse ? analyze(relativePath, text).counters : emptyCounterSet();
+	if (!isTest && isOversized(text)) counters.oversized_files = 1;
+	return counters;
+}
+
+/** More than OVERSIZED_LINES lines; a last line without a newline counts. */
+function isOversized(text: string): boolean {
+	let lines = text === "" || text.endsWith("\n") ? 0 : 1;
+	for (let at = text.indexOf("\n"); at !== -1 && lines <= OVERSIZED_LINES; at = text.indexOf("\n", at + 1)) lines += 1;
+	return lines > OVERSIZED_LINES;
 }
 
 function isMissingEntry(error: unknown): boolean {
@@ -290,15 +321,19 @@ export function listFiles(root: string): string[] {
 	return found;
 }
 
-/** Source counters always; test counters only with `includeTests` (informational, never gating). */
+/** Source counters always, `test_skips` among them; test counters only with `includeTests` (informational, never gating). */
 export function scan(root: string, options: { includeTests?: boolean } = {}): Counters {
 	const includeTests = options.includeTests === true;
 	const counters: Counters = { source: emptyCounterSet(), test: includeTests ? emptyCounterSet() : undefined };
 	for (const relativePath of listFiles(root)) {
-		const target = isTestFile(relativePath) ? counters.test : counters.source;
-		if (target === undefined) continue;
+		const isTest = isTestFile(relativePath);
 		const text = readFileSync(join(root, ...relativePath.split("/")), "utf8");
+		// Without includeTests a test file matters only for its skips, so most are never parsed.
+		if (isTest && !includeTests && !TEST_SKIP_HINTS.some((hint) => text.includes(hint))) continue;
 		const fileCounters = countFile(relativePath, text);
+		if (isTest) counters.source.test_skips += fileCounters.test_skips;
+		const target = isTest ? counters.test : counters.source;
+		if (target === undefined) continue;
 		for (const name of COUNTER_NAMES) target[name] += fileCounters[name];
 	}
 	return counters;

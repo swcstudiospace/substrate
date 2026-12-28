@@ -3,6 +3,7 @@
 Run: python3 -m unittest test_bridge_endpoint -v
 """
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -19,9 +20,8 @@ import unittest.mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 TOKEN = "test-bridge-token-0123456789"
-_token_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer")
-_token_file.write(TOKEN + "\n")
-_token_file.close()
+with tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer") as _token_file:
+    _token_file.write(TOKEN + "\n")
 os.environ["BEARER_TOKEN_FILE"] = _token_file.name
 
 import bridge_lifecycle  # noqa: E402
@@ -721,7 +721,8 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertEqual(fake_sock.settimeout_calls, [])
             self.assertEqual(a.gettimeout(), 7)
         finally:
-            a.close(); b.close()
+            a.close()
+            b.close()
 
     def test_dispatch_send_does_not_hold_bridge_state_lock(self):
         os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = "0.5"
@@ -1173,7 +1174,7 @@ class BridgeEndpointTest(unittest.TestCase):
     def test_unreadable_link_token_file_falls_back_to_bearer_token(self):
         import unittest.mock as mock
 
-        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
+        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")  # noqa: SIM115 - delete=False; closed and unlinked by the test
         try:
             bearer_file.write("bearer-token-value\n")
             bearer_file.close()
@@ -1186,16 +1187,14 @@ class BridgeEndpointTest(unittest.TestCase):
                 self.assertEqual(standby._load_bearer_token(), "")
         finally:
             bearer_file.close()
-            try:
+            with contextlib.suppress(FileNotFoundError):
                 os.unlink(bearer_file.name)
-            except FileNotFoundError:
-                pass
 
     def test_link_token_file_preferred_over_bearer_token_file(self):
         import unittest.mock as mock
 
-        link_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".link")
-        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
+        link_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".link")  # noqa: SIM115 - delete=False; closed and unlinked by the test
+        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")  # noqa: SIM115 - delete=False; closed and unlinked by the test
         try:
             link_file.write("link-token-value\n")
             link_file.close()
@@ -1211,10 +1210,8 @@ class BridgeEndpointTest(unittest.TestCase):
             link_file.close()
             bearer_file.close()
             for path in (link_file.name, bearer_file.name):
-                try:
+                with contextlib.suppress(FileNotFoundError):
                     os.unlink(path)
-                except FileNotFoundError:
-                    pass
 
     # --- Hardening of the invoke/event path -------------------------------
 
@@ -1646,7 +1643,7 @@ class BridgeEndpointTest(unittest.TestCase):
         for attempt, outcome in enumerate(({}, {"duplicate_suppressed": True})):
             result = {}
             thread = threading.Thread(
-                target=lambda: result.__setitem__("value", self._request("POST", "/bridge/dispatch", body)))
+                target=lambda result=result: result.__setitem__("value", self._request("POST", "/bridge/dispatch", body)))
             thread.start()
             _send_invoke_result(sock, self._read_invoke(sock),
                                 {"outcome": "accepted", "dispatch_id": "d-r", **outcome})
@@ -1701,9 +1698,9 @@ class BridgeEndpointTest(unittest.TestCase):
         store = _RecordingStore()
         self._with_lifecycle(store)
         self._greeted()
-        with unittest.mock.patch.object(standby, "_try_send_frame", side_effect=RuntimeError("boom")):
-            with self.assertRaises(RuntimeError):
-                standby._bridge_dispatch("p", idempotency_key="k-raise")
+        with unittest.mock.patch.object(standby, "_try_send_frame", side_effect=RuntimeError("boom")), \
+                self.assertRaises(RuntimeError):
+            standby._bridge_dispatch("p", idempotency_key="k-raise")
         self.assertTrue(standby._LIFECYCLE.drain())
         self.assertEqual(store.records, {})
 

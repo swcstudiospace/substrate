@@ -1,7 +1,9 @@
 """python3 -m substrate_miner bridge --once | monitor
 
 bridge --once   one tick of the Hermes pending-skill bridge, then the Omp and Grok queue drains;
-                prints one summary line; exits 1 when the bearer is missing or refused (401)
+                prints one summary line; exits 1 when the bearer is missing or refused (401), and
+                without running when SUBSTRATE_TOKEN or SUBSTRATE_TOKEN_FILE is set or
+                SUBSTRATE_URL would expose the bearer
 monitor         the substrate-skill-miner cron precheck (stable output; no timestamps)
 """
 
@@ -9,10 +11,25 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 def _bridge() -> int:
+    from . import bridge, token
+
+    variable = token.single_token_refusal()
+    if variable:
+        print(f"[skills-bridge] refused: {variable} is set, but one run serves three surfaces; "
+              "unset it (bearers come from the tokens dir)", file=sys.stderr)
+        return 1
+    try:
+        return _tick()
+    except bridge.UnsafeURL as error:
+        print(f"[skills-bridge] refused: {error}", file=sys.stderr)
+        return 1
+
+
+def _tick() -> int:
     from . import bridge
 
     with bridge.ProposeClient() as hermes_client:
@@ -37,7 +54,7 @@ def _bridge() -> int:
 def _monitor() -> int:
     from .monitor import TRANSCRIPTS, monitor_output
 
-    sys.stdout.write(monitor_output(TRANSCRIPTS, datetime.now(timezone.utc).strftime("%Y-%m-%d")))
+    sys.stdout.write(monitor_output(TRANSCRIPTS, datetime.now(UTC).strftime("%Y-%m-%d")))
     return 0
 
 

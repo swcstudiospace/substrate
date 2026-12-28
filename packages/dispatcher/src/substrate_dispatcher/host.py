@@ -16,15 +16,16 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 
 from .launcher import Launched
 
 DEFAULT_HOST_URL = "http://127.0.0.1:7411"
-HOST_TOKEN_ENV = "SUBSTRATE_HOST_API_TOKEN"
+HOST_TOKEN_ENV = "SUBSTRATE_HOST_API_TOKEN"  # noqa: S105 - the variable's name, not a token
 TASKS_DIR = Path("/var/lib/substrate/agentos/tasks")
 # poll() answers None through this many consecutive failed status reads, then 2.
 UNREACHABLE_LIMIT = 3
@@ -116,7 +117,7 @@ class HostClient:
 
     def open_task(
         self, *, identifier: str, graph_id: str, node_id: str, repo: str, worktree: Path | str
-    ) -> dict:
+    ) -> dict[str, Any]:
         """POST /tasks; the task status JSON on 202 (new) or 200 (existing), else HostRefused."""
         body = {
             "graph_id": graph_id,
@@ -146,7 +147,7 @@ class HostClient:
         may_be_open = resp.status_code not in AUTH_REJECTION_STATUSES
         raise HostRefused(reason, "host-unreachable", may_be_open=may_be_open)
 
-    def status(self, graph_id: str, node_id: str) -> dict | None:
+    def status(self, graph_id: str, node_id: str) -> dict[str, Any] | None:
         """GET the task's status JSON; None on 404; HostRefused("host-unreachable") otherwise."""
         try:
             resp = self._client.get(self._task_path(graph_id, node_id), headers=self._headers())

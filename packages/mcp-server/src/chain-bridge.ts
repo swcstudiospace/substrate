@@ -503,7 +503,7 @@ export class AnchorDispatcher {
 	emit(event: AnchorEvent): Promise<boolean> {
 		if (this.seen.has(event.signature)) return Promise.resolve(true);
 		const inFlight = this.inFlight.get(event.signature);
-		if (inFlight) return inFlight;
+		if (inFlight !== undefined) return inFlight;
 		if (this.deferred !== null) {
 			const deferred = this.deferred;
 			return new Promise<boolean>((resolve) => {
@@ -518,7 +518,7 @@ export class AnchorDispatcher {
 		const ev: AnchorEvent = { ...event };
 		if (this.seen.has(ev.signature)) return Promise.resolve(true);
 		const inFlight = this.inFlight.get(ev.signature);
-		if (inFlight) return inFlight;
+		if (inFlight !== undefined) return inFlight;
 		const task = this.chain.then(async (): Promise<boolean> => {
 			if (this.seen.has(ev.signature)) return true;
 			if (this.failed !== null && this.failed.signature !== ev.signature) {

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -472,7 +473,7 @@ def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=Non
     def _run() -> None:
         try:
             _ws_send_frame(wfile, opcode, payload)
-        except BaseException as exc:  # propagated on the calling thread
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the calling thread
             errors.append(exc)
             if aborted.is_set():  # caller already gave up: do not drop silently
                 print(f"bridge send abandoned writer failed: {type(exc).__name__}", flush=True)
@@ -488,10 +489,8 @@ def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=Non
     aborted.set()
     shutdown = getattr(sock, "shutdown", None)
     if shutdown is not None:
-        try:
+        with contextlib.suppress(AttributeError, OSError, ValueError):
             shutdown(socket.SHUT_RDWR)
-        except (AttributeError, OSError, ValueError):
-            pass
     worker.join(timeout=0.25)
     return False, worker
 
@@ -524,10 +523,8 @@ def _poison_bridge_connection(wfile, send_lock, sock=None) -> None:
     """
     shutdown = getattr(sock, "shutdown", None)
     if shutdown is not None:
-        try:
+        with contextlib.suppress(AttributeError, OSError, ValueError):
             shutdown(socket.SHUT_RDWR)
-        except (AttributeError, OSError, ValueError):
-            pass
     with _BRIDGE_STATE_LOCK:
         _BRIDGE_POISONED_LOCKS.add(send_lock)
         if _BRIDGE_LIVE.get("wfile") is wfile and _BRIDGE_LIVE.get("send_lock") is send_lock:
@@ -541,10 +538,8 @@ def _poison_bridge_connection(wfile, send_lock, sock=None) -> None:
 def _release_lock_after_worker(worker, send_lock) -> None:
     def _release() -> None:
         worker.join()
-        try:
+        with contextlib.suppress(RuntimeError):
             send_lock.release()
-        except RuntimeError:
-            pass
         # Writer is finished and the lock is released: prune the poison
         # entry so dead connections cannot accumulate locks forever.
         _discard_poisoned_lock(send_lock)
@@ -604,7 +599,7 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
             try:
                 _poison_bridge_connection(wfile, send_lock, sock)
                 discard_poison = True  # worker finished synchronously
-            except BaseException:
+            except BaseException:  # noqa: BLE001, S110 - best-effort poison must not mask the original outcome
                 pass
             raise
         if not sent:
@@ -616,7 +611,7 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
             try:
                 _poison_bridge_connection(wfile, send_lock, sock)
                 poisoned_ok = True
-            except BaseException:
+            except BaseException:  # noqa: BLE001, S110 - best-effort poison must not mask the original outcome
                 pass
             if worker is not None and worker.is_alive():
                 _release_lock_after_worker(worker, send_lock)
@@ -956,7 +951,7 @@ def _bridge_killed() -> bool:
 
 
 def _ws_accept_key(key: str) -> str:
-    digest = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+    digest = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()  # noqa: S324 - RFC 6455 handshake mandates SHA-1
     return base64.b64encode(digest).decode("ascii")
 
 
@@ -1145,15 +1140,13 @@ class StandbyHandler(BaseHTTPRequestHandler):
         # _bridge_dispatch_timeout_s() is already validated/clamped
         # (default 30 s); the +30 s margin also covers the ~26 s
         # link.ping cadence plus jitter on an idle link.
-        try:
+        with contextlib.suppress(OSError):
             # 120s floor, as the running endpoint has it: the bridge's heartbeat
             # cadence is ~26s and a single invoke can occupy its link loop for
             # ~27s (plane writes), so a short read timeout tears down healthy
             # greeted connections mid-dispatch (§8 finding, 2026-12-22). The
             # second term keeps the timeout above a raised dispatch timeout.
             self.connection.settimeout(max(120.0, _bridge_dispatch_timeout_s() + 30.0))
-        except OSError:
-            pass
         fragments = bytearray()
         greeted = False
         # One lock per connection, created once and reused for every send on
@@ -1278,7 +1271,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             try:
                                 _poison_bridge_connection(self.wfile, send_lock, self.connection)
                                 ack_discard_poison = True  # worker finished synchronously
-                            except BaseException:
+                            except BaseException:  # noqa: BLE001, S110 - best-effort poison must not mask the original outcome
                                 pass
                             raise
                         if not ack_sent:
@@ -1295,7 +1288,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             try:
                                 _poison_bridge_connection(self.wfile, send_lock, self.connection)
                                 poisoned_ok = True
-                            except BaseException:
+                            except BaseException:  # noqa: BLE001, S110 - best-effort poison must not mask the original outcome
                                 pass
                             if ack_worker is not None and ack_worker.is_alive():
                                 _release_lock_after_worker(ack_worker, send_lock)
@@ -1381,7 +1374,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     consumed = True
                 if not consumed:
                     try:
-                        sent = _try_send_frame(
+                        _try_send_frame(
                             self.wfile, send_lock, 0x1, b'{"type":"link.received","accepted":true}', self.connection
                         )
                     except OSError:
@@ -1687,7 +1680,7 @@ def _replay_dispatch(record: dict) -> None:
         status, _ = _bridge_dispatch(**{name: stored[name] for name in _REPLAY_ARGUMENTS if name in stored},
                                      correlation_id=record.get("correlation_id", ""), idempotency_key=record["key"],
                                      replaying=True)
-    except Exception as error:  # no caller to tell: the record stays, for the next start
+    except Exception as error:  # noqa: BLE001 - any fault keeps the record for the next start; there is no caller to tell
         print(f"session provider: could not replay an unsent dispatch ({type(error).__name__})", flush=True)
         return
     print(f"session provider: replayed an unsent dispatch: HTTP {status}", flush=True)
@@ -1715,11 +1708,8 @@ def main() -> int:
         EMBEDDER = load_model(MODEL_NAME)
         print(f"ready http://{args.host}:{args.port} model={MODEL_NAME} dim={DIM}", flush=True)
 
-    with ThreadingHTTPServer((args.host, args.port), StandbyHandler) as server:
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    with ThreadingHTTPServer((args.host, args.port), StandbyHandler) as server, contextlib.suppress(KeyboardInterrupt):
+        server.serve_forever()
     return 0
 
 
