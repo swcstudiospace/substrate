@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { HindsightFake } from "../../../hindsight-fake.ts";
+import { clearEnsuredBanks } from "../../../planes/hindsight.ts";
 import type { SubstrateEvent } from "../../../types.ts";
 import { BankSink } from "../../bank-sink.ts";
 import type { ToolCallReceipt } from "../../contracts.ts";
@@ -140,6 +141,8 @@ describe("derived write drops", () => {
 
 	test("dropped bank retains are replayed from the ledger and settle once the banks hold them", async () => {
 		const time = clock();
+		// Banks another file provisioned against http://fake are still remembered; this fake has none.
+		clearEnsuredBanks();
 		const fake = new HindsightFake();
 		const bank = new BankSink({ mode: "enforce", config: () => ({ url: "http://fake", apiKey: "test-bearer", bankPrefix: "sub-" }), prefix: "sub-", fetchImpl: fake.fetch });
 		const h = testHarness([dropLedgerModule({ bank: () => bank })], { ledger: [receipt("a"), receipt("b")], now: time.now, substrate: idleCounts });
