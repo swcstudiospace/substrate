@@ -1,42 +1,51 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (21/48)","sourcesHash":"89a1465fe7272c88a724d4c05e94212b26570e3d97c99bf1d0394a0a92137260","sourceSha":"5ad399a8319c1974d16cc7914802628fdca3cfda","sources":["packages/mcp-server/src/hindsight-inventory.ts","packages/mcp-server/src/htil-bus-run.ts","packages/mcp-server/src/htil-settings.ts","packages/mcp-server/src/huddle-run.ts","packages/mcp-server/src/huddle.ts","packages/mcp-server/src/iceberg-lakehouse-open.ts","packages/mcp-server/src/iceberg-lakehouse-support.ts","packages/mcp-server/src/iceberg-lakehouse.ts","packages/mcp-server/src/index-archive-spec.ts","packages/mcp-server/src/index-archive-watch.ts","packages/mcp-server/src/index-archive.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (21/48)","sourcesHash":"55ef12ad476bb33ae44147a4cc90c0f094cb588c69d681c53c2fafcfc1d32a23","sourceSha":"6687e3deb9d5d18888a0d0fbfb0d77eaab5d2763","sources":["packages/mcp-server/src/hindsight-inventory.ts","packages/mcp-server/src/htil-bus-run.ts","packages/mcp-server/src/htil-settings.ts","packages/mcp-server/src/huddle-run.ts","packages/mcp-server/src/huddle.ts","packages/mcp-server/src/iceberg-lakehouse-open.ts","packages/mcp-server/src/iceberg-lakehouse-support.ts","packages/mcp-server/src/iceberg-lakehouse.ts","packages/mcp-server/src/index-archive-spec.ts","packages/mcp-server/src/index-archive-watch.ts","packages/mcp-server/src/index-archive.ts"]} -->
 # packages/mcp-server/src (21/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase implements Hindsight inventory probing, HTIL and huddle operator flows, Iceberg lakehouse operations, and verified index archiving.
+This slice provides optional Hindsight inventory probing, HTIL and huddle orchestration, Iceberg lakehouse operations, and verified Postgres index archiving in `packages/mcp-server/src`.
 
 ## Interface
 
-- `packages/mcp-server/src/hindsight-inventory.ts`: exports `loadInventoryConfig`, `hindsightInventoryConfigWarnings`, `safeBankName`, `resolveInventoryBanks`, gauge-name constants, bounds, and class `HindsightInventory` with `last`, `refresh`, `start`, `stop`, `health`, and `gauges`.
-- `packages/mcp-server/src/htil-settings.ts`: exports `htilFromEnv` returning `HtilSettings`. `packages/mcp-server/src/htil-bus-run.ts` is a top-level executable dispatching `ask`, `sweep`, and `queue`; within the provided sources it is not imported.
-- `packages/mcp-server/src/huddle.ts`: exports `parseHuddleMode`, `huddleSession`, `foldHuddle`, `huddleDue`, `huddleAsOf`, `huddleCount`, action constants, and limits. `packages/mcp-server/src/huddle-run.ts` exports `HuddleRunner` with `open`, `say`, `close`, and `status`, calling those fold and due functions through its `HuddlePorts`.
-- `packages/mcp-server/src/iceberg-lakehouse-open.ts`: exports `openLakehouse`. `packages/mcp-server/src/iceberg-lakehouse.ts` exports `manifestRow`, `writePeriod`, `ledgerPeriodsPort`, `exportRecallDay`, `chainParity`, `restoreDrill`, and `DATABEND_LEDGER_EVENTS`. `packages/mcp-server/src/iceberg-lakehouse-support.ts` exports test helpers `chainEvents` and `archiveOf`.
-- `packages/mcp-server/src/index-archive-spec.ts`: exports `ARCHIVE_TABLES`, `ARCHIVE_TABLE_NAMES`, `tableSpec`, `exportedColumns`, `schemaHash`, `rowKey`, `coerceRow`, and `WITHHELD_PLACEHOLDER`. `packages/mcp-server/src/index-archive-watch.ts` exports `IndexArchiveWatch` and `evaluateIndexArchiveSlo`. `packages/mcp-server/src/index-archive.ts` exports `archiveIndex`, `verifyIndexArchive`, `restoreIndexArchive`, `normalizePgUrl`, `refusedScratchUrl`, `parseIndexArgs`, pending-note helpers, and formatting helpers.
+- `packages/mcp-server/src/hindsight-inventory.ts`: `loadInventoryConfig`, `hindsightInventoryConfigWarnings`, `safeBankName`, `resolveInventoryBanks`, gauge-name constants, and `HindsightInventory` with `last()`, `refresh()`, `start()`, `stop()`, `health()`, and `gauges()`.
+- `packages/mcp-server/src/htil-bus-run.ts`: operator executable with `ask --file`, `sweep`, and `queue [--project]`; it builds `Substrate`, runs `index.migrate()`, calls `index.htilBus()`, and emits bus records through `substrate.emit()`.
+- `packages/mcp-server/src/htil-settings.ts`: `htilFromEnv()` returns `{ escalation, routing }`.
+- `packages/mcp-server/src/huddle.ts`: `parseHuddleMode`, `huddleSession`, `foldHuddle`, `huddleDue`, `huddleAsOf`, `huddleCount`, action constants, and limits.
+- `packages/mcp-server/src/huddle-run.ts`: `HuddlePorts`, `HuddleReply`, and `HuddleRunner` with `open()`, `say()`, `close()`, and `status()`; the service supplies the ports.
+- `packages/mcp-server/src/iceberg-lakehouse-open.ts`: `openLakehouse()` returns `OpenedLakehouse`, an error string, or `null`.
+- `packages/mcp-server/src/iceberg-lakehouse-support.ts`: test helpers `chainEvents()` and `archiveOf()`.
+- `packages/mcp-server/src/iceberg-lakehouse.ts`: `manifestRow`, `writePeriod`, `ledgerPeriodsPort`, `exportRecallDay`, `chainParity`, `restoreDrill`, and `DATABEND_LEDGER_EVENTS`.
+- `packages/mcp-server/src/index-archive-spec.ts`: `ARCHIVE_TABLES`, `ARCHIVE_TABLE_NAMES`, `WITHHELD_PLACEHOLDER`, `tableSpec`, `exportedColumns`, `schemaHash`, `rowKey`, and `coerceRow`.
+- `packages/mcp-server/src/index-archive-watch.ts`: `IndexArchiveWatch.read()`/`peekCreatedAt()` and `evaluateIndexArchiveSlo()`.
+- `packages/mcp-server/src/index-archive.ts`: `archiveIndex`, `verifyIndexArchive`, `restoreIndexArchive`, `assertArchiveDir`, `sweepStaleSnapshots`, snapshot/manifest formatters, pending-note helpers, `normalizePgUrl`, `refusedScratchUrl`, and `parseIndexArgs`.
 
 ## Contracts
 
-- `loadInventoryConfig` enables inventory only for trimmed lowercase `on`; interval input must match digits, defaults to 60, clamps to 30..3600, and records warnings. `resolveInventoryBanks` deduplicates and caps at 16; drift name lists cap at 20 and names are sanitized by `safeBankName` to 64 characters.
-- `HindsightInventory.refresh` returns `null` when disabled, joins an in-flight probe, reuses a report younger than `memoMs` unless forced, and stores failures as reports via `probe` paths for `unconfigured`, `circuit-open`, and plane error kinds. `probe` uses one `AbortSignal.timeout(budgetMs)`, checks `breakerOpen` between per-bank calls, marks later banks `skipped` after halting kinds `network`, `timeout`, `server`, or `rate-limit`, and treats a truncated listing's absent bank as `present: null` until `bankStats` returns `not-found`.
-- `htilFromEnv` enables each switch only when the trimmed lowercase value equals `on`.
-- `foldHuddle` ignores opened notes failing its field checks, selects the latest valid opened note, counts distinct turn numbers, and derives state through the phase node. `HuddleRunner` serializes work per `graphId` via promise lanes, returns 503 when notes are unreadable or a note write returns `null`, 404 for a mismatched current huddle, 403 for non-participants or prohibited closers, and 409 for closed, held, or already-open conflicts in the branches shown.
-- `openLakehouse` returns `null` when Iceberg mode is off or catalog URL is `null`, returns a string for missing bucket or R2 endpoint, and otherwise constructs catalog, lake, and archive ports. `writePeriod` returns the refusal from `verifyPeriod` without appending; `exportRecallDay` throws `IcebergError` for an unended day or a failed ClickHouse page; `chainParity` throws for an invalid database identifier or day.
-- `tableSpec` throws for names outside `ARCHIVE_TABLES`. `coerceRow` requires exact exported-column keys in order, rejects `null` keys, and validates each `ColumnType`, including microsecond UTC timestamps and bigint string form. `archiveIndex` validates page size, directory, mount, and free-space gates before creation, verifies row counts against the snapshot, and removes partial output on failure. `verifyIndexArchive` returns mismatches instead of throwing on findings. `restoreIndexArchive` verifies first, requires empty scratch tables, and throws `RestoreMismatch` inside the transaction when counts or digests differ. `refusedScratchUrl` rejects unreadable URLs and a normalized target equal to production host, port, and database.
-- `IndexArchiveWatch.read` shares one in-flight refresh, memoizes success and failure for the TTL, and recomputes age per call; `peekCreatedAt` may start a background refresh and returns the last seen archive time.
+- Inventory is off unless parsed flag is exactly `on` (case-insensitive after trim); disabled `refresh()` returns `null` without probing. Probes are single-flight, memoised for 60s by default, capped at 16 configured banks, and `refresh()` never rejects. Gauge samples include only present banks and non-null values; drift names are bounded by `dedupeBounded` and `safeBankName`.
+- `htilFromEnv` enables each switch only for trimmed, lowercased `on`; every other value is false.
+- `HuddleRunner` serialises work per `graphId` through `lane()`. `open`, `say`, and first `close` write a ledger note before posting; note failure returns 503. `mine()` enforces current-huddle, participation, guest-override, and landed-state rules. Guest surfaces are filtered from wake receipts and status wake fields.
+- `foldHuddle` selects the newest valid `huddle.opened` note, deduplicates turns and wake receipts by turn, and derives state through `createPhaseNode`. `huddleDue` holds only active huddles at deadline or turn limit.
+- `writePeriod` calls `verifyPeriod` before any lake append. `exportRecallDay` rejects an unfinished UTC day and throws before appending if a ClickHouse page fails. `chainParity` rejects an invalid database identifier or day.
+- `ARCHIVE_TABLES` is a closed whitelist: `tableSpec` throws for unknown names. `coerceRow` requires exactly the exported columns in order, rejects null keys, and validates each `ColumnType`.
+- `IndexArchiveWatch.read()` memoises successes and failures, shares one in-flight read, and never throws. Completeness requires the snapshot name pattern, a parseable manifest within the size cap, and every archived table file present at the manifest-listed size.
+- `archiveIndex` validates directory, mount, free-space, and page-size gates before creation; writes `.part` files, enforces time/byte bounds and exact row shape, renames data files before `manifest.json`, and removes incomplete output on failure. `restoreIndexArchive` verifies offline first, requires empty scratch tables, loads in table order inside one transaction, and throws `RestoreMismatch` on count/digest differences.
 
 ## Connections
 
-- `packages/mcp-server/src/hindsight-inventory.ts` depends on `bankConfig`, `bankStats`, and `listBanks` from the Hindsight plane module and on timer seams from the recall snapshot module.
-- `packages/mcp-server/src/htil-bus-run.ts` depends on `loadConfig`, `GreptimeClient`, and `Substrate`; `packages/mcp-server/src/huddle-run.ts` depends on `packages/mcp-server/src/huddle.ts` and surface helpers; `packages/mcp-server/src/huddle.ts` depends on `createPhaseNode` from `@​continuum/kernel`.
-- The lakehouse files depend on S3/R2 blob stores, period-archive verification, Iceberg catalog and schema modules, ClickHouse and Databend planes, and event canonicalization.
-- The index-archive files depend on each other, on `IndexStore` snapshot and restore seams, on ledger-archive mount and free-space helpers, on `redact`, and on `zod`.
+- `packages/mcp-server/src/hindsight-inventory.ts` depends on `./planes/hindsight.ts` for `listBanks`, `bankStats`, `bankConfig`, and on `./recall-snapshot.ts` for timer/deadline seams.
+- `packages/mcp-server/src/htil-bus-run.ts` depends on `./config.ts`, `./greptime.ts`, `./service.ts`, and types from `./loop-htil-bus.ts`.
+- `packages/mcp-server/src/huddle-run.ts` and `packages/mcp-server/src/huddle.ts` depend on `./huddle.ts`, `./room-wake.ts`, `./types.ts`, and `@​continuum/kernel`.
+- `packages/mcp-server/src/iceberg-lakehouse-open.ts` depends on `./blob-store-s3.ts`, `./config.ts`, `./ledger-period-archive.ts`, `./ledger-period-archive-s3.ts`, `./planes/iceberg.ts`, and `./r2.ts`.
+- `packages/mcp-server/src/iceberg-lakehouse.ts` depends on ClickHouse, Databend, Iceberg schema/format/ledger modules, `verifyPeriod`, `canonicalJson`, and recall telemetry constants.
+- `packages/mcp-server/src/index-archive.ts` depends on `./index-store.ts` seams, `./index-archive-spec.ts`, `./ledger-archive.ts`, `./redact.ts`, `zod`, and Node filesystem APIs.
 
 ## Review notes
 
-- Check bound changes together: bank caps, drift caps, memo and budget values, page sizes, line limits, and manifest size limits are enforced in multiple places.
-- Check any change to `ARCHIVE_TABLES`, column order, keys, withheld lists, or placeholders against `schemaHash`, `coerceRow`, manifest generation, restore comparison, and `IndexArchiveWatch.dataFilesPresent`, which uses the closed table list.
-- Check `HindsightInventory.probe` ordering when adding plane calls: listing, presence resolution, `bankStats`, then `bankConfig`, with breaker, abort, and halting checks between stages.
-- Check guest and participant branches in both `HuddleRunner.mine` and `close`, and lane cleanup when changing per-graph serialization.
-- Check operator executables for exit behavior: `packages/mcp-server/src/htil-bus-run.ts` exits 2 for usage errors and 1 when emit failures were recorded; archive argument errors use `IndexUsageError` and `ArchiveRefused` paths shown.
+- Check inventory bounds, breaker/deadline handling, `skipped` versus halting errors, and that new plane fields cannot become gauge labels or unsanitised drift names.
+- Check huddle changes against guest visibility, opener/participant authorisation, held/landed transitions, note-before-post ordering, and per-graph serialisation.
+- Check any `ARCHIVE_TABLES` change against `IndexStore.migrate()`, foreign-key order, `schemaHash()`, withheld columns, placeholders, and identity handling.
+- Check archive changes for manifest-last publication, cleanup after failure, private file modes, stale-snapshot sweeping, and scratch-URL canonicalisation before restore.
+- Check lakehouse changes for verify-before-write, unfinished-day refusal, pagination termination, and digest comparison in `restoreDrill`.
 
 <!-- openwiki:generated -->
 

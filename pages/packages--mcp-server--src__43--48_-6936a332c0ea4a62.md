@@ -1,41 +1,36 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (43/48)","sourcesHash":"05bd3a21efb6ce634299ba7114b8a784d9aa7441fa5be98c876d99979e21fa5b","sourceSha":"5ad399a8319c1974d16cc7914802628fdca3cfda","sources":["packages/mcp-server/src/route-policy.ts","packages/mcp-server/src/server.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (43/48)","sourcesHash":"9e54e9ca3a7590b700d5799b8faf0ddd3440dfcc99ce9de652c944c029c52f10","sourceSha":"6687e3deb9d5d18888a0d0fbfb0d77eaab5d2763","sources":["packages/mcp-server/src/room-wake.ts","packages/mcp-server/src/room-watch.ts","packages/mcp-server/src/route-policy.ts","packages/mcp-server/src/server.ts"]} -->
 # packages/mcp-server/src (43/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase declares which REST routes and MCP tools scoped callers may reach and implements the HTTP request entry, authentication, and dispatch pre-checks in `packages/mcp-server/src/server.ts`.
+This part of the codebase implements room wake and watch notifications, scoped route and tool declarations, and the HTTP entry point that enforces authentication, admission, audit, and dispatch.
 
 ## Interface
 
-- `packages/mcp-server/src/route-policy.ts` exports `Declaration`, `REST_ROUTE_POLICY`, `MCP_TOOL_POLICY`, `restDeclaration(path)`, and `toolDeclaration(tool)`.
-- `Declaration` is `{ kind: "repo-gated", by: string }` or `{ kind: "global", reason: string }`.
-- `restDeclaration` and `toolDeclaration` return the matching declaration or `undefined`, using `Object.hasOwn` lookups; the derivation of the REST lookup key is redacted in the provided source.
-- `packages/mcp-server/src/server.ts` imports both lookup functions; in the part provided, `restDeclaration` is called by `handleRequest` inside `createHttpServer(substrate, config, observability, options)`.
-- Other exports from the provided part of `packages/mcp-server/src/server.ts` include `createHttpServer`, `AnonymousCallerLog`, `HttpServerOptions`, `BodyTooLargeError`, `refusalShape`, `stderrCause`, `streamRefusal`, `publicEdgeNeedsBearer`, `isLoopbackRemote`, `healthStatus`, `memoryWriter`, `memoryWriteStatus`, `PUBLIC_EDGE_HEADER`, `STREAM_POLL_MS`, `STREAM_IDLE_MS`, `STREAM_BATCH`, and `STREAM_MAX_BACKLOG_BYTES`.
-- Handlers visible in this part cover `/livez`, `/healthz`, `/metrics`, `/slo`, `/slo/history`, `/superset/alert`, `/superset/view`, `/.well-known/agent-card.json`, `/evidence`, `/brief`, and the beginning of `/events`.
+- `packages/mcp-server/src/room-wake.ts` exports `ROOM_WAKE_SESSIONS_MAX` (8), `ROOM_WAKE_BUDGET_MS` (2000), `ROOM_WAKE_FRESH_MS` (15 minutes), types `WakeReason`, `SurfaceWake`, and `WakeReceipt`, and functions `unwoken`, `roomWakeFresh`, `roomNotice`, `huddleNotice`, `huddleClosedNotice`, and `roomWakeTargets`. No caller is shown in the provided sources.
+- `packages/mcp-server/src/room-watch.ts` exports `ROOM_WATCH_THREADS_MAX` (32), `ROOM_WATCH_BACKOFF_MIN_MS`, `ROOM_WATCH_BACKOFF_MAX_MS`, types `WatchedThread`, `WatchedMessage`, `WatchSink`, and `RoomWatchPorts`, and class `RoomWatcher` with public `follow`, `resume`, and `stop`. All external effects go through the injected `RoomWatchPorts`.
+- `packages/mcp-server/src/route-policy.ts` exports type `Declaration`, records `REST_ROUTE_POLICY` and `MCP_TOOL_POLICY`, and lookups `restDeclaration` and `toolDeclaration`.
+- `packages/mcp-server/src/server.ts` (part 1 only) exports `AnonymousCallerLog`, `HttpServerOptions`, `BodyTooLargeError`, stream constants, `refusalShape`, `stderrCause`, `streamRefusal`, `publicEdgeNeedsBearer`, `isLoopbackRemote`, `healthStatus`, `memoryWriter`, `memoryWriteStatus`, and `createHttpServer`. Within the shown code, `createHttpServer` uses `restDeclaration`; `toolDeclaration` is imported but its use is not shown.
 
 ## Contracts
 
-- In `packages/mcp-server/src/route-policy.ts`, the REST policy is keyed by path only, not by method; no `/steering/` route appears in it, and `/mcp` is declared `global` while individual tools are listed separately in `MCP_TOOL_POLICY`.
-- When `config.repoScope.enforced` is true and `restDeclaration(url.pathname)` is `undefined`, `packages/mcp-server/src/server.ts` calls `substrate.refuseUndeclared` and returns its status and body before admission or handlers.
-- Requests with a missing or malformed Host or target get `400`; a disallowed Host gets `421`; a disallowed Origin gets `403`.
-- Fabric refusal returns `401`; a failed fail-closed fabric audit append returns `503`; bearer, public-edge, and unmapped-bearer failures return `401`; guest refusal returns `403`; a non-JSON body on a listed JSON POST route returns `415`.
-- `auditedRest` returns `false` and sends `503` when `auditRest` produces a denial; unexpected audit errors deny only fail-closed tools and allow fail-open tools.
-- `readBody` throws `BodyTooLargeError` when the body exceeds its byte limit, with a default `MAX_BODY_BYTES` of `1_000_000`.
-- `memoryWriter` ignores its body-writer argument and returns `surface ?? "unknown"`.
-- `healthStatus` returns `503` when a configured ledger is not writable, or when neither index nor Greptime is healthy; otherwise it returns `200`.
+- `roomWakeFresh` returns true only when `last_seen_at` is defined and parses to within `ROOM_WAKE_FRESH_MS` of `now`. `roomWakeTargets` filters sessions to recipient surfaces, sorts by `last_seen_at ?? updated_at` descending with `session_id` as tie-break, and slices to 8. The three notice functions interpolate only `graphId`, `huddleId`, and `from` arguments; they accept no post-body argument.
+- `RoomWatcher.hold` re-inserts an already-held thread without restarting it, and evicts and aborts oldest entries above 32. `resume` retries `threads()` with exponential backoff until non-null. `connect` throws when `seen()` returns null. Pre-`live()` messages are buffered; on `live`, a baselined thread delivers only messages after the last known id, otherwise it marks the backlog as a baseline. `deliver` sends one `notice` per sender per batch, marks each message after its notice, and any false result sets failure, aborts the inner signal, and triggers reconnect. `stop` aborts the stopping controller and all held controllers, then awaits running promises.
+- `route-policy.ts` records map exact route paths and tool names to a `repo-gated` declaration with a `by` string or a `global` declaration with a `reason` string; the lookups return `undefined` for names not present as own properties. The records themselves perform no gating in the shown code.
+- In `server.ts`, `handleRequest` answers 400 for malformed Host or target, 421 for a disallowed Host, and 403 for a disallowed Origin, before resolving authorization. A fabric refusal answers 401. Unmapped bearers, public-edge requests without a surface, and non-anonymous requests without a surface answer 401. JSON-body POST routes answer 415 for non-JSON media types. When `config.repoScope.enforced` is true and `restDeclaration` returns undefined, the handler calls `substrate.refuseUndeclared` and answers with its status and body before dispatch. Admission refusals are sent before handlers. `auditedRest` answers 503 and blocks the handler when `auditRest` returns a denial; an unexpected audit throw denies only when `auditMode(tool)` is `"fail-closed"`. `healthStatus` returns 503 when a ledger is configured and events are not writable. `memoryWriter` ignores its body-writer argument and returns the token surface or `"unknown"`.
 
 ## Connections
 
-- `packages/mcp-server/src/route-policy.ts` imports `routeKey` from `packages/mcp-server/src/insights/route.ts`.
-- `packages/mcp-server/src/server.ts` depends on `./config.ts`, `./fabric-auth.ts`, `./admission.ts`, `./observe.ts`, `./mcp.ts`, `./repo-scope.ts`, `./service.ts`, `./superset/routes.ts`, `./superset/sign-in.ts`, `./insights/serve.ts`, and many other local modules, plus `@​substrate/audit`, `@​substrate/corpus`, `@​substrate/observability`, `zod`, Node HTTP/crypto, and the MCP SDK transport types.
+- `room-wake.ts` depends only on type `LiveSessionMetadata` from `packages/mcp-server/src/planning/steering-sessions-store.ts`.
+- `room-watch.ts` has no imports in the shown source; it depends on caller-supplied `RoomWatchPorts` for streaming, persistence, notice delivery, delay, and logging.
+- `route-policy.ts` imports `routeKey` from `packages/mcp-server/src/insights/route.ts`.
+- `server.ts` depends on `Substrate`, `SubstrateConfig`, and `Observability` objects and imports from `packages/mcp-server/src/config.ts`, `packages/mcp-server/src/admission.ts`, `packages/mcp-server/src/observe.ts`, `packages/mcp-server/src/route-policy.ts`, `packages/mcp-server/src/fabric-auth.ts`, `packages/mcp-server/src/mcp.ts`, and many feature modules.
 
 ## Review notes
 
-- Check any new or renamed REST path or MCP tool against both policy records; under enforced scoping, an undeclared REST path is refused before its handler runs.
-- Check changes to check ordering in `handleRequest`: Host/Origin, fabric auth, `/livez`, bearer, guest, content type, scope declaration, admission, then handlers.
-- Check route exemptions carefully: `/healthz` can be open, `/livez` is local-peer only, and several monitoring routes are not audited in the provided code.
-- Only part 1 of `packages/mcp-server/src/server.ts` was provided, so this page makes no claim about the rest of that file.
+- Check that notice constructors never gain a post-content parameter, that freshness and target ordering match the constants above, and that `RoomWatcher` still notices before marking and never marks later messages after a failed step.
+- Check that any new route or tool is added to the policy records with the handler behaviour it names, since undeclared names are refused under scoping.
+- Check ordering changes in `handleRequest`: Host/Origin, bearer, guest, media-type, undeclared-route, and admission checks precede handlers, and audit denials still block dispatch.
 
 <!-- openwiki:generated -->
 
@@ -64,5 +59,7 @@ This part of the codebase declares which REST routes and MCP tools scoped caller
 
 ## Files
 
+- `packages/mcp-server/src/room-wake.ts`
+- `packages/mcp-server/src/room-watch.ts`
 - `packages/mcp-server/src/route-policy.ts`
 - `packages/mcp-server/src/server.ts`

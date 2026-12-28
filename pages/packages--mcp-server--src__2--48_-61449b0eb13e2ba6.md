@@ -1,45 +1,41 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (2/48)","sourcesHash":"6655e2005a5b3e47c9dfa06ead304a1f6966f9ccd6908e8ffdf7c766ebf47e8d","sourceSha":"80e308c5185f960b8129f3933853b4ef4b187409","sources":["packages/mcp-server/src/anchor.ts","packages/mcp-server/src/anda-attention.ts","packages/mcp-server/src/anda-docs-producer.ts","packages/mcp-server/src/anda-docs.ts","packages/mcp-server/src/anda-fake.ts","packages/mcp-server/src/anda-playbook.ts","packages/mcp-server/src/anda-sleep.ts","packages/mcp-server/src/anomaly-ewma.ts","packages/mcp-server/src/artefact-store.ts","packages/mcp-server/src/attestation.ts","packages/mcp-server/src/backfill-run.ts","packages/mcp-server/src/backfill.ts","packages/mcp-server/src/blackboard.ts","packages/mcp-server/src/blob-store-s3.ts","packages/mcp-server/src/blob-store.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (2/48)","sourcesHash":"9aa460b992b70308de9a69ffbb496cdc46472502e7df2a6e8a4c5985c7e66abb","sourceSha":"6687e3deb9d5d18888a0d0fbfb0d77eaab5d2763","sources":["packages/mcp-server/src/anchor.ts","packages/mcp-server/src/anda-attention.ts","packages/mcp-server/src/anda-docs-producer.ts","packages/mcp-server/src/anda-docs.ts","packages/mcp-server/src/anda-fake.ts","packages/mcp-server/src/anda-playbook.ts","packages/mcp-server/src/anda-sleep.ts","packages/mcp-server/src/anda-write-journal.ts","packages/mcp-server/src/anomaly-ewma.ts","packages/mcp-server/src/artefact-store.ts","packages/mcp-server/src/attestation.ts","packages/mcp-server/src/audit-alarm.ts","packages/mcp-server/src/backfill-run.ts","packages/mcp-server/src/backfill.ts"]} -->
 # packages/mcp-server/src (2/48)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase implements Solana hourly anchoring, Anda/Nexus cognition integrations, scheduled doc-refresh and sleep jobs, anomaly detection, and scoped content-addressed storage for `packages/mcp-server/src`.
+This slice of `packages/mcp-server/src` implements hourly ledger anchoring, Anda/Nexus cognition adapters, scheduled background jobs, and scoped storage, identity, audit, and backfill helpers.
 
 ## Interface
 
-- `packages/mcp-server/src/anchor.ts`: exports `runAnchorJob`, `parseAnchorArgs`, `UsageError`, `anchorDedupeKey`, `buildGraphHeads`, `readHourHeads`, `anchorMemo`, and limit/cluster constants; injected `AnchorDeps` are supplied by its entry point caller.
-- `packages/mcp-server/src/anda-attention.ts`: exports `attentionScore`, `orderByScore`, `attentionSteering`, `observeGraphState`, and `mergeSteeringItems` over a `NexusPort`.
-- `packages/mcp-server/src/anda-docs-producer.ts`: exports `runDocRefreshPollCycle`, `runDocRefreshPollOnce`, and `registerDocRefreshProducer`; `packages/mcp-server/src/anda-docs.ts` exports `createDocFormation` and `docEventKey`.
-- `packages/mcp-server/src/anda-playbook.ts`: exports `settleLaneOutcome`; `packages/mcp-server/src/anda-sleep.ts` exports `runAndaSleepTick`, `registerAndaSleepJob`, `readAndaSleepInput`, and `INTERVAL_JOB_SCHEDULER`.
-- `packages/mcp-server/src/anda-fake.ts`: exports `AndaFake`, a `fetch`-compatible recording fake with `failNext`, `provision`, `seed`, and `seedCommitment`.
-- `packages/mcp-server/src/anomaly-ewma.ts`: exports `newEwmaState`, `observe`, `newAnomalyState`, and `runAnomalyScan`.
-- `packages/mcp-server/src/artefact-store.ts`: exports `parseArtefactSettings`, `parsePut`, and `ArtefactStore`; `packages/mcp-server/src/blob-store.ts` exports `BlobStore`, `LocalBlobStore`, `BlobStoreError`, `sha256Digest`, and `assertDigest`; `packages/mcp-server/src/blob-store-s3.ts` exports `S3BlobStore` and `normalizePrefix`.
-- `packages/mcp-server/src/attestation.ts`: exports `summarizeIds`, `buildTrackRecord`, `buildAttestation`, `signAttestation`, `isAttestationShape`, and `verifyAttestation`.
-- `packages/mcp-server/src/backfill.ts`: exports `toSurface`, `nodeIdFromTitle`, `identifierFromLinearUrl`, `toNodeState`, and `mapNotionRows`; `packages/mcp-server/src/backfill-run.ts` is its executable loader over `Substrate.registerGraph`.
-- `packages/mcp-server/src/blackboard.ts`: exports `parseBlackboardMode`, `isBlackboardKind`, and `distil`.
+- `packages/mcp-server/src/anchor.ts`: exports `DEVNET_GENESIS_HASH`, `MAX_HOURS_PER_RUN`, `ANCHOR_LOOKBACK_MS`, `ADDRESS_MEMO_LIMIT`, `REQUIRED_BALANCE_LAMPORTS`, `ANCHOR_SENT_SUBJECT`, `ANCHOR_FAILED_SUBJECT`, `anchorPlaneOptions`, `startAnchorPlane`, `runOnAnchorPlane`, `anchorDedupeKey`, `parseAnchorArgs`, `UsageError`, `buildGraphHeads`, `readHourHeads`, `anchorMemo`, and `runAnchorJob`; `AnchorDeps` injects Greptime, substrate, runner, RPC, environment, clock, options, `onAnchored`, and `publish`.
+- `packages/mcp-server/src/anda-attention.ts`: exports `ATTENTION_DIRECTIVE_PREFIX`, `ATTENTION_DUE_SCORE`, `ATTENTION_COMMITMENT_SCORE`, `attentionScore`, `orderByScore`, `attentionSteering`, `observeGraphState`, and `mergeSteeringItems`.
+- `packages/mcp-server/src/anda-docs-producer.ts`: exports `DOC_REFRESH_JOB_NAME`, `DOC_REFRESH_POLL_INTERVAL_MS`, `runDocRefreshPollCycle`, `runDocRefreshPollOnce`, and `registerDocRefreshProducer`.
+- `packages/mcp-server/src/anda-docs.ts`: exports `DOC_FORMATION_CONSUMER`, `docEventKey`, and `createDocFormation`, which returns `null` when disabled or a `DocFormation` whose `form` consumes each distinct reference.
+- `packages/mcp-server/src/anda-fake.ts`: exports `AndaFake` with `fetch`, `failNext`, `provision`, `seed`, `seedCommitment`, and recorded `requests`.
+- `packages/mcp-server/src/anda-playbook.ts`: exports `settleLaneOutcome`; `packages/mcp-server/src/anda-sleep.ts` exports `ANDA_SLEEP_*` constants, `INTERVAL_JOB_SCHEDULER`, `runAndaSleepTick`, `registerAndaSleepJob`, and `readAndaSleepInput`; `packages/mcp-server/src/anda-write-journal.ts` exports `ANDA_JOURNAL_*` constants, `surfaceOfSpace`, `eventKind`, `writerOf`, `andaWriteJournalRow`, and `createAndaWriteJournal`.
+- `packages/mcp-server/src/anomaly-ewma.ts`: exports `ANOMALY_*` constants, `newEwmaState`, `observe`, `newAnomalyState`, and `runAnomalyScan`.
+- `packages/mcp-server/src/artefact-store.ts`: exports `ARTEFACT_*` constants, `parseArtefactSettings`, `parsePut`, `ArtefactStore` with `list`, `put`, and `get`, and re-exports `BlobStoreError`.
+- `packages/mcp-server/src/attestation.ts`: exports `ATTESTATION_VERSION`, `TRACK_RECORD_LATEST`, `RECEIPTS_WINDOW`, `summarizeIds`, `buildTrackRecord`, `buildAttestation`, `signAttestation`, `isAttestationShape`, and `verifyAttestation`.
+- `packages/mcp-server/src/audit-alarm.ts`: exports `AUDIT_ALARM_WINDOW_MS`, `AUDIT_ALARM_TOOL_MAX`, and `createAuditUnwrittenAlarm`.
+- `packages/mcp-server/src/backfill.ts`: exports `toSurface`, `nodeIdFromTitle`, `identifierFromLinearUrl`, `toNodeState`, and `mapNotionRows`; `packages/mcp-server/src/backfill-run.ts` is an executable loader that parses argv/stdin or a file, maps rows, registers graphs, and sets exit codes.
 
 ## Contracts
 
-- `runAnchorJob` anchors at most `MAX_HOURS_PER_RUN` non-empty closed hours within `ANCHOR_LOOKBACK_MS`; `--period` bypasses the sweep skip to adopt or re-check one hour. Bad-hour digests emit `anchor.failed` and continue only if that warning stored; store, RPC, signer, cluster, funding, and send failures stop before the next send. Adopt/alarm/send paths write leaves before the anchor row via `storeAnchor`, and a stored row is never resent for a lost note.
-- `attentionSteering` returns `[]` for no space, a thrown read, or a non-ok read; `mergeSteeringItems` preserves existing order and drops attention ids already present. `observeGraphState` and `settleLaneOutcome` map null inputs to `input-refused` and non-object/thrown receipts to `unavailable`.
-- Doc-refresh cycles never reject; a held poll leaves the cursor untouched, the stored cursor is capped at `oldestPending - 1` and never moves backwards, and `registerDocRefreshProducer` returns `null` when disabled and flushes on cancel.
-- `runAndaSleepTick` writes the `due` row before requesting settlement and returns `null` without settling if that write fails; it never rejects. `readAndaSleepInput` returns `null` on error or deadline expiry.
-- `observe` scores before updating EWMA state, ignores non-finite values, suppresses alerts during warm-up, and re-arms only below half the threshold. `runAnomalyScan` returns `skipped` when disabled, `unavailable` on a failed/late/non-rows read, dedupes buckets per series, and counts rather than throws publish failures.
-- `ArtefactStore.put` serialises per scope, keeps the first `(scope, digest)` manifest via hard link, and enforces per-scope and total quotas; `get` returns `null` for another scope's digest. `LocalBlobStore` and `S3BlobStore` re-hash bytes on `get` and throw `BlobStoreError` with rule `corrupt` on mismatch.
-- `isAttestationShape` requires version, surface, sections, and `key_id` agreement with the signature header; `verifyAttestation` returns `malformed` otherwise and delegates all other verdicts to `verifyHandoff`.
-- `mapNotionRows` skips rows without a Graph ID or node id, maps unknown surfaces/states to `null`, and creates placeholder nodes for orphan sub-issues. `distil` promotes only decision/fact/warning kinds, newest per `(kind, subject)`, capped at `PROMOTION_MAX`.
+`runAnchorJob` processes only non-empty digests, caps candidates at 24, distinguishes data errors via `isHourDataError`, stops on systemic or store failures, re-checks stored anchors before sending, verifies sent memos against digest and heads root, and makes dry runs write and send nothing. `parseAnchorArgs` accepts only `--dry-run` and whole-hour `--period` values, otherwise throwing `UsageError`. `buildGraphHeads` groups by graph/session, sorts members by ID, derives chain order, and emits deterministic records and leaves; `readHourHeads` throws if returned member count differs from requested IDs.
+
+`attentionSteering` returns `[]` for an unmapped surface or failed/refused read; `mergeSteeringItems` preserves existing order and drops attention IDs already present. `observeGraphState` and `settleLaneOutcome` map invalid input to `input-refused`, exceptions or malformed receipts to `unavailable`, and otherwise return the Nexus reason. Doc-refresh cycles never reject, leave the cursor unchanged on held polls, never move it backwards, and clamp it before the oldest pending coalescer event. Sleep ticks record `due` before settlement and return `null` when input is unavailable or that insert fails.
+
+`newEwmaState` throws `RangeError` for invalid alpha, warmup, or threshold; `observe` ignores non-finite values, scores against prior state, and re-arms only below half threshold. Disabled anomaly scans return `skipped` without reading or publishing; failed reads return `unavailable`, and publish failures are counted.
+
+`ArtefactStore.put` serializes puts per scope, deduplicates by scope/digest, enforces per-scope and total quotas, and creates manifests with `link`, returning the existing manifest on `EEXIST`; `get` re-checks manifest scope and delegates digest verification to the blob store. Attestation shape checks require version, surface, timestamp, valid sections, and matching `key_id`/signature key; unsigned attestations must have both fields null. The audit alarm allows one alarm per window, carries suppressed counts forward, and swallows enqueue and stderr failures.
 
 ## Connections
 
-- `anchor.ts` depends on `@​substrate/ledger` memo/root/RPC/runner helpers, plus local `event.ts`, `greptime.ts`, `redact.ts`, and `service.ts` types.
-- Anda modules depend on `anda/graph-cognition.ts`, `anda/session-cognition.ts`, `anda/formation.ts`, and `anda/port.ts`; docs modules also use `planes/doc-refresh.ts`, `fabric-consumer.ts`, and `fabric-outbox.ts`.
-- `anomaly-ewma.ts` uses `@​substrate/observability`, `fabric-outbox.ts` `Publish`, and `recall-snapshot.ts` deadline helpers. `artefact-store.ts` builds on `blob-store.ts` and `repo-scope.ts`; `attestation.ts` delegates to `handoff.ts`.
+`packages/mcp-server/src/anchor.ts` depends on `@​substrate/ledger`, `packages/mcp-server/src/event.ts`, `packages/mcp-server/src/greptime.ts`, `packages/mcp-server/src/redact.ts`, `packages/mcp-server/src/config.ts`, `packages/mcp-server/src/planes/nats.ts`, and `packages/mcp-server/src/service.ts`. Anda modules depend on `packages/mcp-server/src/anda/graph-cognition.ts`, `packages/mcp-server/src/anda/port.ts`, `packages/mcp-server/src/anda/formation.ts`, `packages/mcp-server/src/anda/session-cognition.ts`, `packages/mcp-server/src/fabric-consumer.ts`, `packages/mcp-server/src/fabric-outbox.ts`, `packages/mcp-server/src/planes/doc-refresh.ts`, and `packages/mcp-server/src/greptime.ts`. Anomaly code uses `@​substrate/observability` and `packages/mcp-server/src/recall-snapshot.ts`; artefacts use `packages/mcp-server/src/blob-store.ts`; attestations use `packages/mcp-server/src/handoff.ts`; backfill uses `packages/mcp-server/src/types.ts`, `packages/mcp-server/src/config.ts`, and `packages/mcp-server/src/service.ts`.
 
 ## Review notes
 
-- Check any change to hour selection, `isHourDataError`, adopt/read-back matching, or dedupe keys against double-anchor and lost-row cases, including dry-run and `--period` paths.
-- Check cursor, quota, and index updates in doc-refresh and artefact code for monotonicity under concurrent puts, partial failures, and cancellation.
-- Check EWMA warm-up/hysteresis, blob digest/path validation, attestation shape/key agreement, and fake KIP responses against the pinned wire behaviour they mirror.
+Check anchor failure classification, dedupe keys, adopt/alarm branching, cursor and sleep-journal monotonicity, deterministic ordering, quota accounting after failed puts, scope re-checks on every artefact read/list path, bounded tool/actor strings, and that new Nexus writes preserve idempotency keys and fail-open or fail-closed behaviour matching neighbouring functions.
 
 <!-- openwiki:generated -->
 
@@ -75,11 +71,10 @@ This part of the codebase implements Solana hourly anchoring, Anda/Nexus cogniti
 - `packages/mcp-server/src/anda-fake.ts`
 - `packages/mcp-server/src/anda-playbook.ts`
 - `packages/mcp-server/src/anda-sleep.ts`
+- `packages/mcp-server/src/anda-write-journal.ts`
 - `packages/mcp-server/src/anomaly-ewma.ts`
 - `packages/mcp-server/src/artefact-store.ts`
 - `packages/mcp-server/src/attestation.ts`
+- `packages/mcp-server/src/audit-alarm.ts`
 - `packages/mcp-server/src/backfill-run.ts`
 - `packages/mcp-server/src/backfill.ts`
-- `packages/mcp-server/src/blackboard.ts`
-- `packages/mcp-server/src/blob-store-s3.ts`
-- `packages/mcp-server/src/blob-store.ts`
