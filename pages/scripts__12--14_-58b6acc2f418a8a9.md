@@ -37,6 +37,10 @@ This module provides operator-facing command-line scripts for promotion advice, 
 
 <!-- openwiki:generated -->
 
+## Used by
+
+- `packages/mcp-server/src/dataplane/features/lakehouse/drift.ts`
+
 ## Files
 
 - `scripts/promote-advisor.ts`

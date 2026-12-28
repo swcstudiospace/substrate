@@ -48,6 +48,13 @@ Review notes
 - `packages/mcp-server/src/cross-layer-reconcile-run.ts`
 - `packages/mcp-server/src/cross-resource-run.ts`
 - `packages/mcp-server/src/dataplane-router.ts`
+- `packages/mcp-server/src/dataplane/features/events/health.ts`
+- `packages/mcp-server/src/dataplane/features/substrate/calls.ts`
+- `packages/mcp-server/src/dataplane/features/substrate/completeness.ts`
+- `packages/mcp-server/src/dataplane/features/substrate/derived-queue.ts`
+- `packages/mcp-server/src/dataplane/hooks/rooms.ts`
+- `packages/mcp-server/src/dataplane/hooks/substrate.ts`
+- `packages/mcp-server/src/dataplane/hooks/tool-dispatch.ts`
 - `packages/mcp-server/src/extra-planes.ts`
 - `packages/mcp-server/src/mcp.ts`
 - `packages/mcp-server/src/planes/cloud.ts`
@@ -57,7 +64,6 @@ Review notes
 - `scripts/expiry-dry-run.ts`
 - `scripts/fabric-coverage-check.ts`
 - `scripts/fabric-replay.ts`
-- `scripts/residency-inventory.ts`
 
 ## Files
 

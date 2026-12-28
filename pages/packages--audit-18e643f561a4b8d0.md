@@ -1,47 +1,39 @@
-<!-- openwiki:v1 {"module":"packages/audit","sourcesHash":"e4eb33398a32daf11582090efe5f314fb105cb48cafadabeb45d3b300e233844","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/audit/src/index.ts","packages/audit/src/log.ts","packages/audit/src/policy.ts","packages/audit/src/record.ts","packages/audit/src/test-support.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/audit","sourcesHash":"7d5b7b4914074c2def3d336b93bcbc9e5ffcebc31d54b8ba1ad2ffa6e5ef4c33","sourceSha":"9b097148c709f1a02b5623f67d0b5259e12d346a","sources":["packages/audit/src/index.ts","packages/audit/src/log.ts","packages/audit/src/policy.ts","packages/audit/src/record.ts","packages/audit/src/test-support.ts"]} -->
 # packages/audit
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module provides a hash-chained, append-only record of tool calls, their allow/deny decisions, and whether recording failure blocks the call.
+This package provides a hash-chained audit trail of tool calls, with file persistence, chain verification, and fail-open/fail-closed policy decisions.
 
-## Interface
+Interface
 
-`packages/audit/src/index.ts` re-exports the public surface from three files and defines no logic itself.
+`packages/audit/src/index.ts` re-exports all public names from `packages/audit/src/record.ts`, `packages/audit/src/log.ts`, and `packages/audit/src/policy.ts`.
 
-`packages/audit/src/record.ts` exports record construction and verification: `buildRecord`, `sealRecord`, `recordHash`, `argDigest`, `sanitizeField`, `canonicalJson`, `sha256Hex`, `isAuditRecord`, `verifyAuditChain`, `ChainWalker`, `StatsAccumulator`, `auditStats`, constants `MAX_IDENTIFIER`, `MAX_TOOL_NAME`, `MAX_ARG_KEYS`, `MAX_ARG_KEY`, `MAX_RECORD_BYTES`, `NO_POSITION`, and types `AuditRecord`, `AuditRecordInput`, `AuditDecision`, `AuditMode`, `AuditTransport`, `AuditStats`, `ChainVerdict`, `VerifyChainOptions`.
+From `packages/audit/src/record.ts`: `canonicalJson`, `sha256Hex`, `sanitizeField`, `argDigest`, `recordHash`, `sealRecord`, `buildRecord`, `isAuditRecord`, `verifyAuditChain`, `ChainWalker`, `StatsAccumulator`, `auditStats`, constants `AUDIT_DECISIONS`, `AUDIT_TRANSPORTS`, `MAX_IDENTIFIER`, `MAX_TOOL_NAME`, `MAX_ARG_KEYS`, `MAX_ARG_KEY`, `MAX_RECORD_BYTES`, `NO_POSITION`, and types `AuditDecision`, `AuditMode`, `AuditTransport`, `AuditRecordInput`, `AuditRecord`, `ChainVerdict`, `VerifyChainOptions`, `AuditStats`.
 
-`packages/audit/src/log.ts` exports the file sink `AuditLog` with `open`, `append`, `recent`, `readAll`, `scan`, `verify`, `report`, and `verifiedView`, plus `AuditUnavailableError`, segment helpers `segmentPath`, `parseSegmentName`, `orderSegments`, `listAuditSegments`, `walkAuditFiles`, `verifyAuditSegments`, `rolloverBytesFromEnv`, `MAX_WALK_ATTEMPTS`, and types `AuditAppend`, `AuditLogOptions`, `AuditReport`, `AuditSegment`, `MissingHistory`.
+From `packages/audit/src/log.ts`: `AuditLog` with `open`, `append`, `recent`, `readAll`, `scan`, `verify`, `report`, `verifiedView` and getters `path`, `rolloverLimit`, `durable`, `seq`, `tip`, `missingHistory`; plus `AuditUnavailableError`, `segmentPath`, `parseSegmentName`, `orderSegments`, `listAuditSegments`, `rolloverBytesFromEnv`, `walkAuditFiles`, `verifyAuditSegments`, `MAX_WALK_ATTEMPTS`, and types `AuditAppend`, `AuditLogOptions`, `AuditReport`, `AuditSegment`, `MissingHistory`. Internally, `append` calls `buildRecord`, and `scan`, `verify`, and `report` use `ChainWalker`, `StatsAccumulator`, and `walkAuditFiles`.
 
-`packages/audit/src/policy.ts` exports `FAIL_CLOSED_TOOLS`, `FAIL_OPEN_TOOLS`, `auditMode`, `decideClaim`, and types `ClaimDecision`, `ClaimVerdict`. `packages/audit/src/test-support.ts` exports `defined`, which throws when a value is `null` or `undefined`.
+From `packages/audit/src/policy.ts`: `FAIL_CLOSED_TOOLS`, `FAIL_OPEN_TOOLS`, `auditMode`, `decideClaim`, and types `ClaimDecision`, `ClaimVerdict`. `packages/audit/src/test-support.ts` exports only `defined` for tests.
 
-Within the shown code, `AuditLog` calls `buildRecord`, `ChainWalker`, and `StatsAccumulator`; `walkAuditFiles` is called by both `AuditLog.scan` and `verifyAuditSegments`; `verifiedView` calls `scan`. No callers outside this module are shown.
+Contracts
 
-## Contracts
+`buildRecord` redacts then length-caps every caller-supplied field via `sanitizeField`, defaults missing `surface` to `"unknown"` and `tool` to `"unnamed"`, defaults `transport` to `"mcp"`, stores only sorted top-level argument names via `argDigest`, and stores `arg_digest` as the SHA-256 of the canonical JSON of the arguments as submitted. `recordHash` hashes canonical JSON of all fields except `hash`, with `prev` included; `sealRecord` attaches it.
 
-Records are sealed by `recordHash`: SHA-256 over `canonicalJson` of every field except `hash`, including `prev`. `canonicalJson` sorts object keys recursively, drops `undefined` values, and preserves array order.
+`ChainWalker.push` counts every pushed value, records only the first failure, and fails on: a value failing `isAuditRecord`, a hash mismatch, a first record not at `seq: 1` with `prev: null` when genesis is required, a `prev` mismatching the preceding hash, or a `seq` not equal to the expected next value. `verifyAuditChain` folds an array through the same walker.
 
-`buildRecord` redacts then truncates `surface`, `tool`, `reason`, `graph_id`, `node_id`, `session_id`, and `actor` via `sanitizeField`; empty results become `null`, with `surface` and `tool` falling back to `"unknown"` and `"unnamed"`. `argDigest` stores sorted, deduplicated, truncated argument key names and a digest of the arguments as submitted; argument values are not stored in the record.
+`AuditLog.append` builds the record at `chainSeq + 1` with `prev` set to the current tip, and advances `chainSeq`, `chainTip`, and retained records only through `commit` after a successful write or for a memory-only log. On write failure it returns `written: false` for fail-open inputs and throws `AuditUnavailableError` for `mode: "fail-closed"`; the same throw occurs when `refuseWrites` is set. `open` sets `refuseWrites` when a non-empty file yields no readable record and no checkpoint fallback exists. Checkpoint/file disagreement at `open`, and anchor hash mismatch during `scan`, set `lostHistory` as `missing` or `rewritten`; `judgeVerdict` then returns `ok: false` with `brokenAt: NO_POSITION`. A verdict also fails when `unparseable > 0` and the walker otherwise passes. `requireGenesis` is false only for a memory-only log whose retained count no longer equals `chainSeq`.
 
-`isAuditRecord` requires a string `hash`, integer `seq`, `prev` as string or `null`, and `graph_id` as string, `null`, or `undefined`. `ChainWalker` counts every pushed value, records only the first failure, and reports shape failures at `NO_POSITION`, hash mismatches, genesis failures when the first record is not `seq` 1 with `prev: null`, `prev` mismatches, and `seq` jumps.
+`rollover` renames the active file to `segmentPath(path, firstSeq, lastSeq)` only when `activeFirstSeq` is non-null and not greater than `chainSeq`, and never overwrites an existing segment path; a failed rename leaves the active file in place. `parseSegmentName` accepts only `<​basename>.<​firstSeq>-<​lastSeq>.jsonl` with positive integers and `firstSeq <​= lastSeq`.
 
-`AuditLog.append` builds the record at `chainSeq + 1` with `prev` set to the current tip, and advances `chainSeq`, `chainTip`, and the retained buffer only in `commit`, after a successful write or for a memory-only chain. On write failure it returns `written: false` for fail-open inputs and throws `AuditUnavailableError` for inputs whose `mode` is `"fail-closed"`. When `open` cannot establish the position because the file holds bytes but no readable record and no usable checkpoint, `refuseWrites` is set and the same split applies. A checkpoint that is ahead of the recovered record, or whose hash differs from the record at its `seq`, sets `lostHistory` to `missing` or `rewritten` and resumes from the checkpoint position; `judgeVerdict` then forces `ok: false` at `NO_POSITION` regardless of the walk, and any unparseable line also forces `ok: false` when the chain itself is sound.
+`auditMode` returns `"fail-open"` only for names in `FAIL_OPEN_TOOLS`; every other name, listed or not, returns `"fail-closed"`. `decideClaim` returns `contended` when `claimed` is false, `revoked` with `quarantineReason: "unrecorded-claim"` when `requireRecorded` is true and `recorded` is false, otherwise `granted`.
 
-`auditMode` returns `"fail-open"` only for names in `FAIL_OPEN_TOOLS`; every other name, listed or not, returns `"fail-closed"`. `decideClaim` returns `contended` when `claimed` is false, `revoked` with `quarantineReason: "unrecorded-claim"` when `requireRecorded` is true and `recorded` is false, and `granted` otherwise.
+Connections
 
-Retention and collection are bounded: `retained` is trimmed to `maxRetained`, `scan` keeps only the most recent `maxCollected` matches, and `StatsAccumulator` collapses breakdown keys past its cap into `_overflow` while totals remain exact.
+`packages/audit/src/log.ts` depends on `node:fs` and `node:path` synchronous APIs, on `Bun.file(path).stream()` in `readLines`, and on `record.ts` for building, validating, walking, and tallying records. `packages/audit/src/record.ts` uses `Bun.CryptoHasher` for SHA-256. `packages/audit/src/policy.ts` imports only the `AuditMode` type from `record.ts`. `AuditLog` receives `redact` and `now` as injected options with identity and current-time defaults, and reads rollover configuration from `SUBSTRATE_AUDIT_ROLLOVER_BYTES` when `rolloverBytes` is undefined.
 
-## Connections
+Review notes
 
-`packages/audit/src/log.ts` depends on `node:fs` synchronous file operations and `node:path`, imports record helpers from `packages/audit/src/record.ts`, and reads file lines through `Bun.file(path).stream()`. `packages/audit/src/record.ts` hashes through `Bun.CryptoHasher`. `packages/audit/src/policy.ts` imports only the `AuditMode` type from `packages/audit/src/record.ts`.
-
-`AuditLog` takes injected dependencies through `AuditLogOptions`: a `redact` function defaulting to identity, a `now` clock defaulting to `new Date()`, and a path that may be `null` for a memory-only chain. Rollover size comes from `AuditLogOptions.rolloverBytes` or, when undefined, from `SUBSTRATE_AUDIT_ROLLOVER_BYTES` via `rolloverBytesFromEnv`, which returns `null` for unset, zero, or non-positive-integer values.
-
-## Review notes
-
-Check any change to field caps or `MAX_RECORD_BYTES` against the recovery window in `AuditLog`: `tailBytes` is forced to at least `MAX_RECORD_BYTES + 1024` and `maxScanBytes` to at least `tailBytes`, and recovery depends on the last record fitting that scan.
-
-Check changes to `open`, `writeCheckpoint`, `readCheckpointFile`, or the anchor check in `scan` together, since `missing` and `rewritten` detection spans all four. Check rollover changes against `segmentPath`, `parseSegmentName`, `orderSegments`, and `walkAuditFiles`, including the retry limit `MAX_WALK_ATTEMPTS` and the rule that a file holding no committed record is not rolled. Check additions to either tool set in `packages/audit/src/policy.ts` against `auditMode`'s default, and check `ChainWalker` changes in both entry points, `verifyAuditChain` and streaming `scan`.
+Check any new tool name against `FAIL_OPEN_TOOLS` and `FAIL_CLOSED_TOOLS` in `packages/audit/src/policy.ts`, since unlisted names default to fail-closed via `auditMode`. Check field-cap changes in `record.ts` against `MAX_RECORD_BYTES`, because `AuditLog` floors `tailBytes` at `MAX_RECORD_BYTES + 1024` and recovery correctness depends on that relationship. Check changes to segment naming, `listAuditSegments`, or `walkAuditFiles` for ordering, the `MAX_WALK_ATTEMPTS` retry on rollover races, and continuity of `seq`/`prev` across segment boundaries. Check checkpoint writes and `readCheckpointFile` validation, since `open`, `scan`, and `verifyAuditSegments` all derive missing/rewritten history from the stored `seq` and `hash`. Check `scan` changes for the bounded ring behaviour: `matched` and `stats` must cover all matches while `records` keeps only the most recent `maxCollected`.
 
 <!-- openwiki:generated -->
 

@@ -35,6 +35,10 @@ Check changes to size caps, child timeout and buffer, env parsing, unit-key list
 
 <!-- openwiki:generated -->
 
+## Used by
+
+- `packages/mcp-server/src/dataplane/features/lakehouse/drift.ts`
+
 ## Files
 
 - `scripts/deploy-preflight.ts`

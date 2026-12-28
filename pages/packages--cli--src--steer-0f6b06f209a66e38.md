@@ -45,6 +45,7 @@ This module implements the `substrate steer` terminal commands for live-session 
 - `packages/cli/src/index.ts`
 - `packages/cli/src/session/command.ts`
 - `packages/cli/src/session/hook.ts`
+- `packages/projector/src/dataplane/pretool.ts`
 
 ## Files
 

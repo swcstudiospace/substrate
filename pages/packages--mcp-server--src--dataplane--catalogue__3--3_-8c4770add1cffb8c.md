@@ -45,6 +45,29 @@ For `threads.ts`, check extensions of imported room, huddle, delivery, wake, and
 
 <!-- openwiki:generated -->
 
+## Used by
+
+- `packages/mcp-server/src/config.ts`
+- `packages/mcp-server/src/dataplane/engine/engine.ts`
+- `packages/mcp-server/src/dataplane/engine/pg-store.ts`
+- `packages/mcp-server/src/dataplane/engine/types.ts`
+- `packages/mcp-server/src/dataplane/features/core/anchor.ts`
+- `packages/mcp-server/src/dataplane/features/core/breaker.ts`
+- `packages/mcp-server/src/dataplane/features/core/budget.ts`
+- `packages/mcp-server/src/dataplane/features/core/control.ts`
+- `packages/mcp-server/src/dataplane/features/core/delivery.ts`
+- `packages/mcp-server/src/dataplane/features/core/hitl.ts`
+- `packages/mcp-server/src/dataplane/features/core/lease.ts`
+- `packages/mcp-server/src/dataplane/features/core/outbox.ts`
+- `packages/mcp-server/src/dataplane/features/core/planning.ts`
+- `packages/mcp-server/src/dataplane/features/core/rollback.ts`
+- `packages/mcp-server/src/dataplane/features/core/shared.ts`
+- `packages/mcp-server/src/dataplane/features/core/windows.ts`
+- `packages/mcp-server/src/dataplane/features/events/causality.ts`
+- `packages/mcp-server/src/dataplane/features/events/dead-letter.ts`
+- `packages/mcp-server/src/dataplane/features/events/gap.ts`
+- `packages/mcp-server/src/dataplane/features/events/health.ts`
+
 ## Files
 
 - `packages/mcp-server/src/dataplane/catalogue/threads.ts`

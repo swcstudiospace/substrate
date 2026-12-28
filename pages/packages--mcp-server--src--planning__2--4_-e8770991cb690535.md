@@ -48,23 +48,23 @@ This part of `packages/mcp-server/src/planning` implements the observer that pub
 - `packages/cli/src/docs/ingest-all.ts`
 - `packages/mcp-server/src/config.ts`
 - `packages/mcp-server/src/dataplane/catalogue/steering.ts`
+- `packages/mcp-server/src/dataplane/features/core/planning.ts`
+- `packages/mcp-server/src/dataplane/features/core/repo.ts`
+- `packages/mcp-server/src/dataplane/features/core/test-support.ts`
+- `packages/mcp-server/src/dataplane/features/steering/boundary.ts`
+- `packages/mcp-server/src/dataplane/features/steering/contention.ts`
+- `packages/mcp-server/src/dataplane/features/steering/context.ts`
+- `packages/mcp-server/src/dataplane/features/steering/delivery.ts`
+- `packages/mcp-server/src/dataplane/features/steering/directive.ts`
+- `packages/mcp-server/src/dataplane/features/steering/fanout.ts`
+- `packages/mcp-server/src/dataplane/features/steering/lib.ts`
+- `packages/mcp-server/src/dataplane/features/steering/liveness.ts`
+- `packages/mcp-server/src/dataplane/features/steering/supersede.ts`
+- `packages/mcp-server/src/dataplane/features/steering/testkit.ts`
+- `packages/mcp-server/src/dataplane/hooks/steering.ts`
 - `packages/mcp-server/src/docs-allmarkdown.ts`
 - `packages/mcp-server/src/docs-datasets.ts`
 - `packages/mcp-server/src/docs-index/repo-datasets.ts`
-- `packages/mcp-server/src/docs-migrate.ts`
-- `packages/mcp-server/src/docs-search.ts`
-- `packages/mcp-server/src/index-store.ts`
-- `packages/mcp-server/src/index.ts`
-- `packages/mcp-server/src/live-session-consumer.test-support.ts`
-- `packages/mcp-server/src/loop-gsd-feed.ts`
-- `packages/mcp-server/src/mcp-http.ts`
-- `packages/mcp-server/src/mcp.ts`
-- `packages/mcp-server/src/memory-push.ts`
-- `packages/mcp-server/src/metrics-history.ts`
-- `packages/mcp-server/src/rag-flow.ts`
-- `packages/mcp-server/src/room-wake.ts`
-- `packages/mcp-server/src/server.ts`
-- `packages/mcp-server/src/service/adapters.ts`
 
 ## Files
 

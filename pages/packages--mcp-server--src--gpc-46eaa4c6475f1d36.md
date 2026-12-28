@@ -26,6 +26,8 @@ Check any change to record-id formation, `orderTransitions`, or the `heads` orde
 ## Used by
 
 - `packages/mcp-server/src/config.ts`
+- `packages/mcp-server/src/dataplane/features/core/control.ts`
+- `packages/mcp-server/src/dataplane/features/core/shared.ts`
 
 ## Files
 

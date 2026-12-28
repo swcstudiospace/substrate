@@ -49,14 +49,14 @@ This part of the codebase implements the Anda Cognitive Nexus integration: domai
 - `packages/mcp-server/src/canary-parity.ts`
 - `packages/mcp-server/src/cognition-runtime.ts`
 - `packages/mcp-server/src/config.ts`
+- `packages/mcp-server/src/dataplane/features/memory/early/forget.ts`
+- `packages/mcp-server/src/dataplane/features/memory/late/claims.ts`
+- `packages/mcp-server/src/dataplane/features/memory/late/mirror.ts`
+- `packages/mcp-server/src/dataplane/features/memory/late/testkit.ts`
 - `packages/mcp-server/src/episode-consolidation.ts`
 - `packages/mcp-server/src/fabric/types.ts`
 - `packages/mcp-server/src/golden-recall-eval.ts`
 - `packages/mcp-server/src/greptime-recall.ts`
-- `packages/mcp-server/src/insights/batch6.ts`
-- `packages/mcp-server/src/lessons.ts`
-- `packages/mcp-server/src/memory-contradiction.ts`
-- `packages/mcp-server/src/memory-search.ts`
 
 ## Files
 
