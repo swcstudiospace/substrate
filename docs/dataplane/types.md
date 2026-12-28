@@ -1,6 +1,6 @@
 # Types
 
-`mcp/` is `packages/mcp-server/src/`. **In code** means the type exists at base `04655e66` or in this milestone’s pilot. **Design** means it is proposed here and no code defines it yet.
+`mcp/` is `packages/mcp-server/src/`. **In code** means the type exists at base `04655e66` or in this milestone’s pilot code, which lands in its own pull requests: substrate #652, swcstudiospace/ultrathink#696 and swcstudiospace/swarm#268. **Design** means it is proposed here and no code defines it yet.
 
 ## Identifiers
 

@@ -131,8 +131,9 @@ const CALL_MS = 30_000;
 export interface RestCatalogOptions {
 	url: string;
 	warehouse: string | null;
-	/** Sent as a bearer token when set. */
+	/** Sent as a bearer token when set. A provider is asked instead when one is given, so a minted token can be refreshed. */
 	token?: string | undefined;
+	tokenProvider?: (() => Promise<string>) | undefined;
 	namespace?: string | undefined;
 	fetchImpl?: typeof fetch | undefined;
 }
@@ -151,10 +152,12 @@ export function createRestCatalog(options: RestCatalogOptions): IcebergCatalog {
 		try {
 			const headers: Record<string, string> = { accept: "application/json" };
 			if (body !== undefined) headers["content-type"] = "application/json";
-			if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
+			const token = options.tokenProvider !== undefined ? await options.tokenProvider() : options.token;
+			if (token !== undefined) headers.authorization = `Bearer ${token}`;
 			response = await fetchImpl(url, { method, headers, redirect: "error", signal: AbortSignal.timeout(CALL_MS), ...(body === undefined ? {} : { body: stringifyWide(body) }) });
 			payload = await response.text();
-		} catch {
+		} catch (cause) {
+			if (cause instanceof IcebergError) throw cause;
 			throw new IcebergError("unavailable", "the Iceberg catalog did not answer");
 		}
 		if (!response.ok) return { status: response.status, body: null };

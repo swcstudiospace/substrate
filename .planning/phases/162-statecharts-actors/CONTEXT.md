@@ -1,6 +1,6 @@
 # Phase 162: Statecharts and actors
 
-Milestone v1.23 Continuum data plane v2. Wave 2. Run scope: pilot: Swarm and Ultrathink charts only.
+Milestone v1.23 Continuum data plane v2. Wave 2. Run scope: pilot of the Swarm and Ultrathink charts only; code in swcstudiospace/swarm#268 and swcstudiospace/ultrathink#696.
 
 ## Goal
 

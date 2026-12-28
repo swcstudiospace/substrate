@@ -222,11 +222,17 @@ function firstHashMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | 
 }
 
 /**
- * The first event that breaks the hash chain in archive order, or null when the chain holds. An archive is in
- * `(ts, id)` order, so each event must follow its predecessor in that order and, within its session, its `prev`
- * must name the prior event's hash. The first event of a session may reach outside the archive, so its `prev`
- * is unchecked. A prefix deletion inside a session is therefore not caught here alone; the TTL path's live
- * full-set anchor (liveHeadRefusal) is the external check that catches it before expiry.
+ * The first event that breaks the computed hash chain in archive order, or null when the chain holds. The
+ * estate's ledger chain is computed, not stored: Greptime events mostly carry `prev = null`, and
+ * `wh_v_ledger_chain` (planes/databend.ts) derives each event's expected prev as the hash of the previous
+ * event in its session in `(ts, event_id)` order. This check therefore recomputes that chain over the
+ * archive's `(ts, id)` order and treats a stored `prev` as advisory evidence against it: an absent `prev`
+ * is not a break, but a present one that disagrees with the computed prev is (owner ruling D7,
+ * 2026-12-29: verify against the computed chain; stored prevs are not backfilled). The first event of a session
+ * in the archive may reach outside the archive, so its `prev` is unchecked; the `(ts, id)` order itself is
+ * still checked exactly. What this cannot catch is a rewrite of events whose stored prevs are absent,
+ * re-sealed with recomputed hashes and a fresh manifest; the TTL path's live full-set anchor
+ * (liveHeadRefusal) is the external check that catches it before expiry.
  */
 function firstChainMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | null {
 	const lastBySession = new Map<string | null, SubstrateEvent>();
@@ -234,7 +240,7 @@ function firstChainMismatch(events: readonly SubstrateEvent[]): SubstrateEvent |
 		const prior = events[index - 1];
 		if (prior !== undefined && byTsThenId(prior, event) >= 0) return event;
 		const priorInSession = lastBySession.get(event.session_id);
-		if (priorInSession !== undefined && event.prev !== priorInSession.hash) return event;
+		if (priorInSession !== undefined && event.prev !== null && event.prev !== priorInSession.hash) return event;
 		lastBySession.set(event.session_id, event);
 	}
 	return null;

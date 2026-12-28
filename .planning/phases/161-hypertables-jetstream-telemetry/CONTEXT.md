@@ -1,6 +1,6 @@
 # Phase 161: Hypertables, JetStream and telemetry
 
-Milestone v1.23 Continuum data plane v2. Wave 2. Run scope: pilot: hypertable part only.
+Milestone v1.23 Continuum data plane v2. Wave 2. Run scope: pilot of the hypertable part only; code in substrate #652.
 
 ## Goal
 
@@ -72,7 +72,8 @@ Statechart transitions append to their own hypertable.
 - Given two transitions of one actor, When read by seq, Then order is preserved
 
 ```sql
-CREATE TABLE IF NOT EXISTS actor_transitions (at timestamptz NOT NULL, actor_id text NOT NULL, seq bigint NOT NULL, machine text NOT NULL, event text NOT NULL, from_state jsonb, to_state jsonb, PRIMARY KEY (actor_id, seq, at));\nSELECT create_hypertable('actor_transitions', by_range('at'), if_not_exists => TRUE);
+CREATE TABLE IF NOT EXISTS actor_transitions (at timestamptz NOT NULL, actor_id text NOT NULL, seq bigint NOT NULL, machine text NOT NULL, event text NOT NULL, from_state jsonb, to_state jsonb, PRIMARY KEY (actor_id, seq, at));
+SELECT create_hypertable('actor_transitions', by_range('at'), if_not_exists => TRUE);
 ```
 
 ### CDP-161-04: Fix unwired hypertable code

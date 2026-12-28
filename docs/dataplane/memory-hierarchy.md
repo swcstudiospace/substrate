@@ -16,7 +16,7 @@ Full name: `<HINDSIGHT_BANK_PREFIX>topic-ct2-<key>`, for example `sub-topic-ct2-
 |---|---|
 | Top (1) | `continuum` |
 | Areas (5) | `area-cognition`, `area-orchestration`, `area-execution`, `area-learning`, `area-knowledge` |
-| Leaves (20) | see the diagram |
+| Leaves (21) | see the diagram |
 
 ```mermaid
 flowchart BT

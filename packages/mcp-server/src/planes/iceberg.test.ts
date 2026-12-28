@@ -54,6 +54,34 @@ describe("the REST catalog", () => {
 		await expect(lake.health()).rejects.toMatchObject({ rule: "storage", message: "the lakehouse bucket did not answer" });
 		await expect(createRestCatalog({ url: "https://c.test", warehouse: null, fetchImpl: (async () => Promise.reject(new Error("https://c.test sentinel"))) as unknown as typeof fetch }).probe()).rejects.toMatchObject({ message: "the Iceberg catalog did not answer" });
 	});
+	test("a token provider is asked on each call, so the token a later call rides can be a refreshed one", async () => {
+		const seen: (string | null)[] = [];
+		let minted = 0;
+		const catalog = createRestCatalog({
+			url: "https://c.test",
+			warehouse: null,
+			tokenProvider: async () => `minted-${++minted}`,
+			fetchImpl: (async (_input: string, init: RequestInit) => {
+				seen.push(new Headers(init.headers).get("authorization"));
+				return new Response("{}");
+			}) as unknown as typeof fetch,
+		});
+		await catalog.probe();
+		await catalog.probe();
+		expect(seen).toEqual(["Bearer minted-1", "Bearer minted-2"]);
+		expect(minted).toBe(2);
+	});
+	test("a token provider's refusal reaches the caller as its own typed error", async () => {
+		const catalog = createRestCatalog({
+			url: "https://c.test",
+			warehouse: null,
+			tokenProvider: async () => {
+				throw new IcebergError("unavailable", "the Iceberg catalog token could not be minted");
+			},
+			fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch,
+		});
+		await expect(catalog.probe()).rejects.toMatchObject({ rule: "unavailable", message: "the Iceberg catalog token could not be minted" });
+	});
 	test("a 64-bit snapshot id from another writer survives the read, the assertion and the write", async () => {
 		const wideId = "8744736658442914487";
 		const sent: string[] = [];

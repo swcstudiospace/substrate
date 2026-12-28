@@ -252,7 +252,7 @@ export const MEMORY_FEATURES = [
 		authz: "operator only",
 		degradation: "Hindsight unreachable leaves the generation in PROVISIONING; recall keeps the previous generation.",
 		acceptance: [
-			"Given a manifest of 26 banks, when it is applied twice, then the second apply creates nothing",
+			"Given a manifest of 27 banks, when it is applied twice, then the second apply creates nothing",
 			"Given one edge deleted by hand, when reconcile runs, then the generation reports DRIFTED and names the edge",
 			"Given two operators applying different manifests at once, when both commit, then one is refused on manifest hash",
 		],

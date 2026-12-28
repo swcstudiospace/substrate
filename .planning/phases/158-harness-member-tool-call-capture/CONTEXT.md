@@ -1,6 +1,6 @@
 # Phase 158: Harness and member tool-call capture
 
-Milestone v1.23 Continuum data plane v2. Wave 2. Run scope: pilot: built this run.
+Milestone v1.23 Continuum data plane v2. Wave 2. Run scope: pilot; code in substrate #652.
 
 ## Goal
 

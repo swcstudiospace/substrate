@@ -1,6 +1,6 @@
 # Phase 156: Data contracts and capture spine
 
-Milestone v1.23 Continuum data plane v2. Wave 1. Run scope: pilot: built this run.
+Milestone v1.23 Continuum data plane v2. Wave 1. Run scope: pilot; code in substrate #652.
 
 ## Goal
 
