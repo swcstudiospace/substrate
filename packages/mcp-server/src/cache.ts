@@ -1475,8 +1475,13 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 	}
 	if (klass === "docs-search") {
 		if (!value || typeof value !== "object") return false;
-		const reply = value as { chunks?: unknown; untrusted?: unknown; degraded?: unknown; fallback?: unknown; degraded_datasets?: unknown };
+		const reply = value as { chunks?: unknown; untrusted?: unknown; degraded?: unknown; fallback?: unknown; degraded_datasets?: unknown; backend?: unknown; reason?: unknown };
 		if (!Array.isArray(reply.chunks) || typeof reply.untrusted !== "string") return false;
+		// F-85: a chunk entry that is an array (or non-object) is corrupt, not a citable chunk — a miss, never rehydrated-and-served.
+		if (!reply.chunks.every((chunk) => chunk !== null && typeof chunk === "object" && !Array.isArray(chunk))) return false;
+		// F-86: `backend` is required and must name a real backend; `reason`, when present, is text. A missing/non-string/unknown backend rehydrated `degraded: false` and masked degradation.
+		if (reply.backend !== "lightrag" && reply.backend !== "index" && reply.backend !== "hindsight" && reply.backend !== "none") return false;
+		if (reply.reason !== undefined && typeof reply.reason !== "string") return false;
 		// F-53: strict degradation fields, so a malformed legacy/corrupt entry is rejected, not rehydrated-and-served.
 		if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") return false;
 		if (reply.fallback !== undefined && reply.fallback !== "hindsight") return false;
@@ -1577,7 +1582,7 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 		let value: unknown = parsed.v;
 		let validated = false;
 		if (klass === "docs-search" && value !== null && typeof value === "object") {
-			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown; chunks?: unknown };
+			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown; chunks?: unknown; graph?: unknown; context?: unknown; tandem?: unknown };
 			if (!shapeOk(klass, value)) return { ok: false };
 			validated = true;
 			const implied =
@@ -1588,15 +1593,24 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 			// F-77: always clone the nested arrays and their entries on this path, not only
 			// chunks when the flag flips — a holder mutating a returned `degraded_datasets`
 			// (or chunk) entry must never reach the object the envelope parsed.
+			// F-85/F-87: clone every nested entry, excluding arrays; graph/context/tandem entries must not share the parsed envelope's objects.
+			const isRecord = (entry: unknown): entry is Record<string, unknown> => entry !== null && typeof entry === "object" && !Array.isArray(entry);
+			const cloneEntry = (entry: unknown): unknown => (isRecord(entry) ? { ...entry } : entry);
+			const context = isRecord(reply.context)
+				? {
+						...reply.context,
+						...(Array.isArray(reply.context.memories) ? { memories: reply.context.memories.map(cloneEntry) } : {}),
+						...(Array.isArray(reply.context.events) ? { events: reply.context.events.map(cloneEntry) } : {}),
+					}
+				: undefined;
 			value = {
 				...reply,
 				degraded,
-				...(Array.isArray(reply.chunks)
-					? { chunks: reply.chunks.map((chunk) => (chunk !== null && typeof chunk === "object" ? { ...(chunk as object) } : chunk)) }
-					: {}),
-				...(Array.isArray(reply.degraded_datasets)
-					? { degraded_datasets: reply.degraded_datasets.map((entry) => ({ ...(entry as { dataset: string; reason: string }) })) }
-					: {}),
+				...(Array.isArray(reply.chunks) ? { chunks: reply.chunks.map(cloneEntry) } : {}),
+				...(Array.isArray(reply.degraded_datasets) ? { degraded_datasets: reply.degraded_datasets.map(cloneEntry) } : {}),
+				...(isRecord(reply.graph) ? { graph: { ...reply.graph } } : {}),
+				...(context !== undefined ? { context } : {}),
+				...(isRecord(reply.tandem) ? { tandem: { ...reply.tandem } } : {}),
 			};
 		}
 		if (!validated && !shapeOk(klass, value)) return { ok: false };

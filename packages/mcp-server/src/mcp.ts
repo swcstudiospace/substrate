@@ -490,7 +490,8 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 			ragResultCache.delete(key);
 			return undefined;
 		}
-		entry.result = corrected;
+		// F-88: clone at the store boundary — `corrected` shares nested chunks/graph/state with the pre-correction entry.
+		entry.result = cloneRagResult(corrected);
 	}
 	return cloneRagResult(entry.result);
 }

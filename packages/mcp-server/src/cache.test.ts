@@ -2304,6 +2304,54 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(second?.degraded_datasets[0]).not.toBe(first?.degraded_datasets[0]);
 	});
 
+	test("docs-search corrupt backend/reason/array-chunk entries are misses; graph/context rehydration clones nested entries (F-85/F-86/F-87)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const arrayChunk = { repo: "acme/app", q: "array-chunk" };
+		const missingBackend = { repo: "acme/app", q: "missing-backend" };
+		const badBackend = { repo: "acme/app", q: "bad-backend" };
+		const badReason = { repo: "acme/app", q: "bad-reason" };
+		const nested = { repo: "acme/app", q: "nested-clone" };
+		await cache.put("docs-search", "cursor", arrayChunk, { chunks: [["x"]], untrusted: "n", backend: "index" }, 300);
+		await cache.put("docs-search", "cursor", missingBackend, { chunks: [], untrusted: "n" }, 300);
+		await cache.put("docs-search", "cursor", badBackend, { chunks: [], untrusted: "n", backend: 123 }, 300);
+		await cache.put("docs-search", "cursor", badReason, { chunks: [], untrusted: "n", backend: "index", reason: { x: 1 } }, 300);
+		await cache.put(
+			"docs-search",
+			"cursor",
+			nested,
+			{
+				chunks: [{ title: "t" }],
+				untrusted: "notice",
+				backend: "index",
+				graph: { entities: 1, relations: 2 },
+				context: { memories: [{ id: "m1", text: "hi" }], events: [{ id: "e1", summary: "s" }], untrusted: "n" },
+			},
+			300,
+		);
+		type Reply = {
+			chunks: Array<{ title: string }>;
+			untrusted: string;
+			backend: string;
+			degraded: boolean;
+			graph: { entities: number; relations: number };
+			context: { memories: Array<{ id: string; text: string }>; events: Array<{ id: string; summary: string }>; untrusted: string };
+		};
+		expect(await cache.peek<Reply>("docs-search", "cursor", arrayChunk)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", missingBackend)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badBackend)).toBeFalsy();
+		expect(await cache.peek<Reply>("docs-search", "cursor", badReason)).toBeFalsy();
+		const first = await cache.peek<Reply>("docs-search", "cursor", nested);
+		first!.graph.entities = 99;
+		first!.context.memories[0]!.text = "mutated";
+		first!.context.events[0]!.summary = "mutated";
+		const second = await cache.peek<Reply>("docs-search", "cursor", nested);
+		expect(second?.graph.entities).toBe(1);
+		expect(second?.context.memories[0]?.text).toBe("hi");
+		expect(second?.context.events[0]?.summary).toBe("s");
+		expect(second?.context.memories[0]).not.toBe(first?.context.memories[0]);
+		expect(second?.graph).not.toBe(first?.graph);
+	});
+
 	test("the warehouse class carries the 300s ceiling, its gen key and its key builder", () => {
 		expect(CACHE_CLASSES as readonly string[]).toContain("warehouse");
 		expect(CACHE_TTL.warehouse).toBe(300);
