@@ -11,7 +11,7 @@ import type { EndpointClass } from "../db-endpoints.ts";
 import { IndexStore, indexPoolSettingsFromEnv, indexSqlOptions } from "../index-store.ts";
 import { CloudPlane } from "./cloud.ts";
 // readOnlySql is exported for the plane's own transaction wrapper below.
-import { PLANE_DEFAULT_DEADLINE_MS, PlaneArgumentError, type PlaneBreakerSettings, type PlaneCallResult } from "./plane-kit.ts";
+import { PLANE_DEFAULT_DEADLINE_MS, PlaneArgumentError, type PlaneBreakerSettings, type PlaneCallAuditor, type PlaneCallResult } from "./plane-kit.ts";
 
 /** A statement or client call the read copy refuses to send. Names the rule, never the statement. */
 export class CloudWriteRefused extends PlaneArgumentError {
@@ -176,6 +176,7 @@ export interface TimescaleCloudOptions {
 	breaker?: PlaneBreakerSettings | undefined;
 	now?: (() => number) | undefined;
 	reprobeMs?: number | undefined;
+	audit?: PlaneCallAuditor | undefined;
 }
 
 export class TimescaleCloudPlane extends CloudPlane {

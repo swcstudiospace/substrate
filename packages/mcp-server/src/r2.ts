@@ -76,9 +76,19 @@ export function countedR2Client(client: S3Like, counters: R2Counters): S3Like {
 		}
 	};
 	return {
-		write: (key, data) => call("a", () => client.write(key, data)),
+		write: async (key, data) => {
+			const written = await call("a", () => client.write(key, data));
+			counters.transferred("in", data.byteLength);
+			return written;
+		},
 		exists: (key) => call("b", () => client.exists(key)),
-		file: (key) => ({ arrayBuffer: () => call("b", () => client.file(key).arrayBuffer()) }),
+		file: (key) => ({
+			arrayBuffer: async () => {
+				const read = await call("b", () => client.file(key).arrayBuffer());
+				counters.transferred("out", read.byteLength);
+				return read;
+			},
+		}),
 		delete: (key) => call("free", () => client.delete(key)),
 	};
 }
@@ -97,6 +107,10 @@ export interface R2Usage {
 	readonly classB: number;
 	/** Start of what was counted: this process's start, or the start of the UTC month when that is later. */
 	readonly since: string;
+	/** Bytes uploaded by writes that succeeded. Absent until one did. */
+	readonly bytesIn?: number;
+	/** Bytes downloaded by reads that succeeded. Absent until one did. */
+	readonly bytesOut?: number;
 }
 
 /**
@@ -106,6 +120,8 @@ export interface R2Usage {
 export class R2Counters {
 	private classA = 0;
 	private classB = 0;
+	private bytesIn: number | null = null;
+	private bytesOut: number | null = null;
 	private since: Date;
 	private readonly now: () => number;
 
@@ -120,6 +136,8 @@ export class R2Counters {
 		if (this.since.getTime() >= month) return;
 		this.classA = 0;
 		this.classB = 0;
+		this.bytesIn = null;
+		this.bytesOut = null;
 		this.since = new Date(month);
 	}
 
@@ -129,9 +147,15 @@ export class R2Counters {
 		else if (kind === "b") this.classB += 1;
 	}
 
+	transferred(direction: "in" | "out", bytes: number): void {
+		this.roll();
+		if (direction === "in") this.bytesIn = (this.bytesIn ?? 0) + bytes;
+		else this.bytesOut = (this.bytesOut ?? 0) + bytes;
+	}
+
 	read(): R2Usage {
 		this.roll();
-		return { classA: this.classA, classB: this.classB, since: this.since.toISOString() };
+		return { classA: this.classA, classB: this.classB, since: this.since.toISOString(), ...(this.bytesIn === null ? {} : { bytesIn: this.bytesIn }), ...(this.bytesOut === null ? {} : { bytesOut: this.bytesOut }) };
 	}
 }
 

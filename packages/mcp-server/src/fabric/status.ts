@@ -24,6 +24,7 @@ import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
 import { hasAnchorGap } from "../loop-anchor-economics.ts";
 import type { NatsMode, NatsSnapshot } from "../planes/nats.ts";
 import { R2_BUDGET_WARN, R2_FREE_CLASS_A, R2_FREE_CLASS_B, type R2Usage } from "../r2.ts";
+import { residencyView } from "./governance.ts";
 import type { PlaneBreakerState, PlaneMode, PlaneSnapshot } from "../planes/plane-kit.ts";
 import {
 	DB_PLANES,
@@ -112,7 +113,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(Array.isArray(facts.planes) && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.cloud !== undefined && facts.cloud.length > 0 ? { cloud: facts.cloud } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}), ...(Array.isArray(facts.showback) ? { showback: facts.showback } : {}), ...(facts.r2 !== undefined ? { r2: facts.r2 } : {}), ...(facts.anchor !== undefined ? { anchor: anchorRow(facts.anchor, at) } : {}) , ...(facts.lag !== undefined ? { lag: facts.lag } : {}) };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(Array.isArray(facts.planes) && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.cloud !== undefined && facts.cloud.length > 0 ? { cloud: facts.cloud } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}), ...(Array.isArray(facts.showback) ? { showback: facts.showback } : {}), ...(facts.storeEndpoints !== undefined ? { residency: residencyView(facts) } : {}), ...(facts.r2 !== undefined ? { r2: facts.r2 } : {}), ...(facts.anchor !== undefined ? { anchor: anchorRow(facts.anchor, at) } : {}) , ...(facts.lag !== undefined ? { lag: facts.lag } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */

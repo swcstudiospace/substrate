@@ -10,7 +10,7 @@
 import type { BreakerReading, CorpusSourceReading, DragonflyReadinessVerdict, FabricCostView, FabricFacts, FabricSources, ServiceName, ServiceReading } from "./types.ts";
 import { PLANE_RESOURCES, archiveRow, natsRow, outboxRow, planeRow, r2Row, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
 import { LAG_BUDGET_S, LAG_PLANES, lagRow, type LagSources, type PlaneLagRow } from "./lag.ts";
-import { showbackRow, showbackRowFromSnapshot } from "./governance.ts";
+import { showbackRow, showbackRowFromSnapshot, type ShowbackRow } from "./governance.ts";
 
 /** The per-plane deadline for each read the fabric makes, in ms. */
 export const FABRIC_SOURCE_DEADLINE_MS = 1500;
@@ -281,7 +281,18 @@ export async function gatherFabricFacts(
 	const cloud = ((): ReturnType<NonNullable<FabricSources["cloudRows"]>> | undefined => { try { return sources.cloudRows?.(checkedAt); } catch { return undefined; } })();
 	const planeSnapshotMap = sources.planeSnapshots?.() ?? undefined;
 	// Mirror `planes` below (`name in snaps`, null included): a gathered plane with a null snapshot gets a showback row with unmeasured counts, so its absence means "not gathered", never "gathered but null".
-	const showbackRows = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => { const snap = planeSnapshotMap[name]; return snap != null ? showbackRowFromSnapshot(name, snap) : showbackRow({ plane: name, requests: Number.NaN, bytesIn: null, bytesOut: null }); });
+	const planeShowback = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => { const snap = planeSnapshotMap[name]; return snap != null ? showbackRowFromSnapshot(name, snap) : showbackRow({ plane: name, requests: Number.NaN, bytesIn: null, bytesOut: null }); });
+	// The traffic-serving stores without a plane snapshot (XFD-85). NATS off serves nothing; a throwing source is not gathered.
+	const otherShowback = ((): ShowbackRow[] => {
+		try {
+			const nats = sources.natsSnapshot?.();
+			const natsReading = nats == null || nats.mode === "off" ? [] : [{ plane: "nats", requests: nats.published + (nats.otherSucceeded ?? 0) + nats.failed, bytesIn: nats.bytesIn ?? null, bytesOut: nats.bytesOut ?? null }];
+			return [...natsReading, ...(sources.showbackReadings?.() ?? [])].map(showbackRow);
+		} catch {
+			return [];
+		}
+	})();
+	const showbackRows = planeShowback === undefined && otherShowback.length === 0 ? undefined : [...(planeShowback ?? []), ...otherShowback];
 
 	return {
 		checkedAt,
@@ -311,6 +322,7 @@ export async function gatherFabricFacts(
 		nats: natsRow(sources.natsSnapshot?.() ?? { mode: "off", probe: null, lastCall: null, breaker: "closed", published: 0, failed: 0, skipped: 0 }, checkedAt, sources.subjectRegistry?.() ?? null),
 		planes: (() => { if (planeSnapshotMap === undefined) return undefined; return PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => planeRow(name, planeSnapshotMap[name] ?? null, checkedAt)); })(),
 		...(showbackRows !== undefined ? { showback: showbackRows } : {}),
+		...(config.storeEndpoints !== undefined ? { storeEndpoints: config.storeEndpoints } : {}),
 		recallEnhance: sources.recallEnhanceStats?.() ?? undefined,
 		cognition: sources.cognitionStats?.() ?? undefined,
 		analytics: sources.analyticsStats?.() ?? undefined,

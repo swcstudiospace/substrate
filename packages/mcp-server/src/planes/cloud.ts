@@ -8,7 +8,7 @@
 import { TODAY, placeRoute, type CloudStoreName, type DataClass } from "../dataplane-router.ts";
 import type { EndpointClass } from "../db-endpoints.ts";
 import { cloudState, type CloudReason, type CloudSnapshot } from "../fabric/status.ts";
-import { PlaneCore, type PlaneCallResult, type PlaneCoreOptions, type PlaneProbeResult } from "./plane-kit.ts";
+import { PlaneCore, type PlaneCallResult, type PlaneCallSizes, type PlaneCoreOptions, type PlaneProbeResult } from "./plane-kit.ts";
 
 export const CLOUD_REPROBE_MS = 30_000;
 
@@ -36,7 +36,7 @@ export class CloudPlane extends PlaneCore {
 	}
 
 	/** Every call and probe goes through here, so the reason always belongs to the last outcome. A thrown `TimeoutError` reads as a timeout. */
-	protected override async run<T>(work: (signal: AbortSignal) => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
+	protected override async run<T>(work: (signal: AbortSignal) => Promise<T>, ms?: number, op?: string, sizes?: PlaneCallSizes<T>): Promise<PlaneCallResult<T>> {
 		let timedOut = false;
 		const deadline = ms ?? this.deadlineMs;
 		const startedAt = performance.now();
@@ -52,7 +52,7 @@ export class CloudPlane extends PlaneCore {
 					timedOut = cause instanceof Error && cause.name === "TimeoutError";
 					throw cause;
 				}
-			}, ms);
+			}, ms, op, sizes);
 			if (result.ok) this.lastFailure = null;
 			// A refusal at the in-flight cap says nothing about the copy, so it keeps the last real failure.
 			else if (result.outcome === "failed" && result.reason !== "overloaded") this.lastFailure = timedOut || result.reason === "timeout" || performance.now() - startedAt >= deadline ? "timeout" : result.reason;

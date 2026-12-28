@@ -338,7 +338,7 @@ import { ConsumerLagSweep, createConsumerLagMonitor, jetStreamConsumerReader, ty
 import { ConsolidationWatchSweep, createConsolidationWatch } from "./consolidation-watch.ts";
 import { divergenceSources, type EvmPorts } from "./anchor-verify-deps.ts";
 import { EVM_RPC_TIMEOUT_MS } from "./evm-anchor.ts";
-import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot } from "./planes/plane-kit.ts";
+import { parsePlaneMode, PlaneBreaker, type PlaneSnapshot, type PlaneCallAuditor } from "./planes/plane-kit.ts";
 import type { TimerApi } from "./metrics-history.ts";
 import { TimescaleLedger } from "./timescale-ledger.ts";
 // phase-115m:end
@@ -496,6 +496,7 @@ import { type LagSources, outboxFreshAt, warehouseFreshAt } from "./fabric/lag.t
 import { counterGateRefusal, counterInvariant, makeDragonflyProbe, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
 import { type CloudStatusRow, cloudCacheRow, cloudRow } from "./fabric/status.ts";
 import { CLOUD_REPROBE_MS, CloudPlane, readPlaced } from "./planes/cloud.ts";
+import { auditRecordForResult, storeEndpointsOf, type PlaneAuditRecord, type ShowbackReading } from "./fabric/governance.ts";
 import { databendCloudConfig, withWarehouseCloud } from "./planes/databend-cloud.ts";
 import { type ReadCopyPort, sqlReadCopyPort, TimescaleCloudPlane } from "./planes/timescale-cloud.ts";
 import { SHARED_PREFIX } from "./fabric/shared-context.ts";
@@ -1468,6 +1469,8 @@ export interface SubstrateObserver {
 	plane?(sample: PlaneSample): void;
 	/** One call on a fabric plane (NATS, Qdrant, Redpanda, ClickHouse, Superset; XFD-41). Spans only: these planes have no availability objective. */
 	fabricPlaneCall?(sample: PlaneCallSample): void;
+	/** One call on a hosted plane, for the audit chain (XFD-88): the plane and a closed outcome. */
+	planeAudit?(record: PlaneAuditRecord): void;
 	/** Offered once at construction (XFD-42): `read` answers the breakers, the outbox depth and the sync lags. It bounds each read and does not reject. */
 	planeGauges?(source: { read(): Promise<PlaneGaugeReading> }): void;
 	/** One admission budget decision (uplift-3 N3), as `server.ts` took it. */
@@ -2800,6 +2803,7 @@ export class Substrate {
 				mode: hosted.mode,
 				endpointClass: hosted.endpointClass,
 				deadlineMs: timeoutMs,
+				audit: this.auditCloudCall,
 				probePort: async () => {
 					const answer = await twin.probe(timeoutMs);
 					if (answer.ok) return;
@@ -2816,7 +2820,7 @@ export class Substrate {
 			this.databendClient = localWarehouse;
 		}
 		const hostedIndex = config.cloudPlanes.index;
-		this.indexCloud = hostedIndex === null ? null : new TimescaleCloudPlane({ port: stores?.indexCloudPort ?? sqlReadCopyPort(hostedIndex.url), endpointClass: hostedIndex.endpointClass });
+		this.indexCloud = hostedIndex === null ? null : new TimescaleCloudPlane({ port: stores?.indexCloudPort ?? sqlReadCopyPort(hostedIndex.url), endpointClass: hostedIndex.endpointClass, audit: this.auditCloudCall });
 		this.continuum = this.buildContinuum();
 		// Shadow and enforce both construct a live client; off (or no Anda URL) keeps the null-configured
 		// client, which sends nothing at all. A per-feature mode on its own constructs it too: the Wave B
@@ -2906,7 +2910,7 @@ export class Substrate {
 		// phase-114b:end
 		this.extraPlanes = stores?.extraPlanes ?? null;
 		this.superset = config.superset === null ? null : new SupersetPlane({ port: stores?.supersetPort ?? createSupersetPort(config.superset), observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
-		this.spacetime = config.spacetime === null ? null : new SpacetimePlane({ settings: config.spacetime, fetch: stores?.spacetimeFetch, observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
+		this.spacetime = config.spacetime === null ? null : new SpacetimePlane({ settings: config.spacetime, fetch: stores?.spacetimeFetch, observe: (sample) => this.observer.fabricPlaneCall?.(sample), audit: this.auditCloudCall });
 		// phase-120a:begin
 		// v1.18 phase 120 (NF10-NF15): built only when a recall intelligence switch is on; otherwise null and the memory search is unchanged.
 		this.recallEnhancer = !anyRecallEnhance(config.recallEnhance)
@@ -9151,6 +9155,24 @@ export class Substrate {
 		if (this.config.cacheEnabled && this.config.dbEndpoints.classes.dragonfly === "cloud-tls") rows.push(cloudCacheRow(this.cache.health(), this.planes.gate("cache").breaker?.snapshot().state ?? null, checkedAt));
 		return rows;
 	}
+
+	/** XFD-85: usage of the hosted copies and R2. The hosted cache counts no requests here, so its row reads unmeasured. */
+	private showbackReadings(): ShowbackReading[] {
+		const readings: ShowbackReading[] = [this.indexCloud, this.databendCloud].flatMap((plane) => {
+			if (plane === null) return [];
+			const { succeeded, failed, bytesIn = null, bytesOut = null } = plane.snapshot();
+			return [{ plane: plane.store, requests: succeeded + failed, bytesIn, bytesOut }];
+		});
+		if (this.config.cacheEnabled && this.config.dbEndpoints.classes.dragonfly === "cloud-tls") readings.push({ plane: "dragonfly-cloud", requests: Number.NaN, bytesIn: null, bytesOut: null });
+		if (this.config.fabricDataplane.r2 !== null) {
+			const { classA, classB, bytesIn = null, bytesOut = null } = this.r2Counters.read();
+			readings.push({ plane: "r2", requests: classA + classB, bytesIn, bytesOut });
+		}
+		return readings;
+	}
+
+	/** XFD-88: the plane kit's audit hook for the hosted planes: the record is the plane and a closed outcome. */
+	private readonly auditCloudCall: PlaneCallAuditor = (plane, result) => this.observer.planeAudit?.(auditRecordForResult(plane, result));
 
 	/** XFD-24: why `SUBSTRATE_DRAGONFLY_GATE=enforce` may not boot on this cache, or null. Reads the cache only under `enforce` with the cache on. */
 	async counterGateRefusal(): Promise<ReturnType<typeof counterGateRefusal>> {
@@ -18517,6 +18539,7 @@ export class Substrate {
 			...(this.cognition !== null ? { cognitionStats: () => this.cognition?.stats() ?? null } : {}),
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			cloudRows: (checkedAt) => this.cloudRows(checkedAt),
+			showbackReadings: () => this.showbackReadings(),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
 			subjectRegistry: () => this.subjectRegistry?.view() ?? null,
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
@@ -18751,6 +18774,7 @@ export class Substrate {
 				corpusEnabled: this.config.corpus.enabled,
 				docsSlo: { ...this.config.docsSlo },
 				databendFreshnessS: this.config.databendFreshnessS,
+				storeEndpoints: storeEndpointsOf(this.config, this.icebergConfigured ? (process.env.SUBSTRATE_ICEBERG_CATALOG_URL?.trim() ?? null) : null),
 			},
 		};
 	}
