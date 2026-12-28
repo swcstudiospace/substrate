@@ -462,6 +462,18 @@ export function createObservability(
 		fabricPlaneCall(sample) {
 			if (tracesPlanes) recordPlaneSpan(tracer, sample);
 		},
+		// XFD-88: fail-open, because the call has already happened; an unwritten record is counted and alarmed.
+		planeAudit({ plane, outcome }) {
+			const tool = `plane_call.${plane}`;
+			void audit
+				.append({ surface: "substrate", tool, decision: "allowed", mode: "fail-open", reason: outcome })
+				.then((appended) => appended.written)
+				.catch(() => false)
+				.then((written) => {
+					instruments.recordAudit({ decision: "allowed", written });
+					if (!written) api.onAuditUnwritten?.({ tool, surface: "substrate" });
+				});
+		},
 		planeGauges(source) {
 			if (gaugesPlanes) readPlaneGauges = source.read;
 		},
@@ -574,7 +586,7 @@ export function createObservability(
 		return flushing;
 	}
 
-	return {
+	const api: Observability = {
 		instruments,
 		tracer,
 		audit,
@@ -663,6 +675,7 @@ export function createObservability(
 			}
 		},
 	};
+	return api;
 }
 
 // ── MCP audit gate ───────────────────────────────────────────────────────────

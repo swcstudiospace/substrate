@@ -13,6 +13,9 @@ import { createFakeRedpandaPort, RedpandaPlane } from "../planes/redpanda.ts";
 import { NatsPlane, type NatsPort } from "../planes/nats.ts";
 import { FakeGate } from "../planes/plane-kit.ts";
 import { healthyFacts, unconfiguredFacts } from "./fixtures.ts";
+import { DATA_CLASSES, PLACEMENT } from "../dataplane-router.ts";
+import { CloudPlane } from "../planes/cloud.ts";
+import { buildFabricStatus } from "./status.ts";
 import {
 	AUDIT_OUTCOMES,
 	auditRecordForResult,
@@ -22,6 +25,9 @@ import {
 	RETENTION_TABLE,
 	residencyInventory,
 	STORE_CLASSIFICATION,
+	placementResidency,
+	UnclassifiedStoreError,
+	UNREGISTERED_STORES,
 	showbackRow,
 	showbackRowFromSnapshot,
 } from "./governance.ts";
@@ -67,7 +73,7 @@ describe("showback rows (XFD-85)", () => {
 describe("residency inventory (XFD-86 minimal)", () => {
 	test("every store in the existing registry is classified, and the ledger and index are authoritative", () => {
 		const rows = residencyInventory(healthyFacts());
-		expect(rows.map((row) => row.resource)).toEqual([...FABRIC_RESOURCES]);
+		expect(rows.map((row) => row.resource)).toEqual([...FABRIC_RESOURCES, ...UNREGISTERED_STORES]);
 		for (const row of rows) expect(STORE_CLASSIFICATION[row.resource]).toBe(row.storeClass);
 		expect(rows.find((row) => row.resource === "greptime")).toMatchObject({ storeClass: "authoritative", egress: "tailscale" });
 		expect(rows.find((row) => row.resource === "timescaledb-index")).toMatchObject({ storeClass: "authoritative", egress: "none-loopback" });
@@ -98,10 +104,71 @@ describe("residency inventory (XFD-86 minimal)", () => {
 	});
 
 	test("an unconfigured store egresses nowhere, and a direct endpoint is direct-internet", () => {
-		expect(residencyInventory(unconfiguredFacts()).every((row) => row.egress === "unconfigured")).toBe(true);
+		expect(residencyInventory({ ...unconfiguredFacts(), storeEndpoints: {} }).every((row) => row.egress === "unconfigured")).toBe(true);
 		expect(egressOf("direct")).toBe("direct-internet");
 		expect(egressOf(undefined)).toBe("unconfigured");
 		expect(egressOf("bogus" as never)).toBe("unknown");
+	});
+});
+
+describe("residency under placement (XFD-86)", () => {
+	test("every PLACEMENT data class has a class, and every store it may name has a class and an egress", () => {
+		const facts = { ...healthyFacts(), storeEndpoints: { qdrant: "loopback", "timescaledb-cloud": "cloud-tls", nats: null } } as const;
+		const rows = placementResidency(residencyInventory(facts));
+		expect(rows.map((row) => row.dataClass).sort()).toEqual([...DATA_CLASSES].sort());
+		for (const row of rows) {
+			expect(row.stores.map((entry) => entry.store)).toEqual([...PLACEMENT[row.dataClass].stores]);
+			for (const entry of row.stores) expect(["none-loopback", "tailscale", "direct-internet", "unconfigured", "unknown"]).toContain(entry.egress);
+		}
+		expect(rows.find((row) => row.dataClass === "ledger")).toMatchObject({ residency: "local-only", storeClass: "authoritative" });
+		expect(rows.find((row) => row.dataClass === "index-read")?.stores).toEqual([
+			{ store: "timescaledb-cloud", storeClass: "derived", egress: "direct-internet" },
+			{ store: "timescaledb", storeClass: "authoritative", egress: "none-loopback" },
+		]);
+		expect(rows.find((row) => row.dataClass === "vector-recall")?.stores[0]).toEqual({ store: "qdrant", storeClass: "derived", egress: "none-loopback" });
+		expect(rows.find((row) => row.dataClass === "telemetry-olap")?.stores.find((entry) => entry.store === "clickhouse")?.egress).toBe("unconfigured");
+	});
+
+	test("a store nobody classified fails instead of being guessed", () => {
+		const placement = { ledger: { dataClass: "ledger", residency: "local-only", stores: ["mystery" as never] } } as const;
+		expect(() => placementResidency([], placement)).toThrow(UnclassifiedStoreError);
+	});
+
+	test("status serves the view only when the store endpoints were gathered", () => {
+		expect(buildFabricStatus(healthyFacts()).residency).toBeUndefined();
+		expect(buildFabricStatus({ ...healthyFacts(), storeEndpoints: {} }).residency?.placement).toHaveLength(DATA_CLASSES.length);
+	});
+});
+
+describe("cloud-plane audit hook (XFD-88)", () => {
+	const cloudPlane = (records: unknown[], probePort: () => Promise<void>) =>
+		new CloudPlane({ name: "databend-cloud", mode: "enforce", endpointClass: "cloud-tls", probePort, closePort: async () => {}, audit: (plane, result) => records.push(auditRecordForResult(plane, result)) });
+
+	test("a failed cloud call leaves exactly the plane and the outcome", async () => {
+		const records: unknown[] = [];
+		await cloudPlane(records, async () => {}).read(async () => {
+			throw new Error("https://user:secret@warehouse.example refused");
+		});
+		expect(records).toEqual([{ plane: "databend-cloud", outcome: "failed-error" }]);
+	});
+
+	test("a probe records as a probe and a read as a success", async () => {
+		const records: unknown[] = [];
+		const plane = cloudPlane(records, async () => {});
+		await plane.probe();
+		await plane.read(async () => 1);
+		expect(records).toEqual([
+			{ plane: "databend-cloud", outcome: "probed-ok" },
+			{ plane: "databend-cloud", outcome: "succeeded" },
+		]);
+	});
+});
+
+describe("measured bytes (XFD-85)", () => {
+	test("a plane that knows its payload sizes reports them on its showback row", async () => {
+		const plane = new RedpandaPlane({ mode: "shadow", port: createFakeRedpandaPort() });
+		await plane.publish("fabric-events", { key: "k", value: "héllo", dedupeKey: "d" });
+		expect(showbackRowFromSnapshot("redpanda", plane.snapshot())).toMatchObject({ requests: 1, bytesIn: 6, bytesOut: null });
 	});
 });
 

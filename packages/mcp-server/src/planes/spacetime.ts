@@ -7,7 +7,7 @@
  * string sent is redacted again here, the last step before it leaves the host, and capped to what the module stores.
  */
 import { redact } from "../redact.ts";
-import { bounded, PlaneConfigError, PlaneCore, type PlaneCallObserver } from "./plane-kit.ts";
+import { bounded, PlaneConfigError, PlaneCore, type PlaneCallObserver, type PlaneCallAuditor } from "./plane-kit.ts";
 
 export const SPACETIME_MODES = ["off", "shadow", "on"] as const;
 export type SpacetimeMode = (typeof SPACETIME_MODES)[number];
@@ -60,6 +60,7 @@ export class SpacetimePlane extends PlaneCore {
 		fetch?: SpacetimeFetch | undefined;
 		deadlineMs?: number | undefined;
 		observe?: PlaneCallObserver | undefined;
+		audit?: PlaneCallAuditor | undefined;
 	}) {
 		const { settings } = options;
 		const send: SpacetimeFetch = options.fetch ?? fetch;
@@ -85,6 +86,7 @@ export class SpacetimePlane extends PlaneCore {
 			closePort: async () => {},
 			deadlineMs,
 			observe: options.observe,
+			audit: options.audit,
 		});
 		this.request = request;
 		this.report = options.observe ?? null;
