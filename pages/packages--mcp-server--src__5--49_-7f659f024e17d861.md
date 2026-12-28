@@ -1,56 +1,75 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (5/49)","sourcesHash":"4b8483ded643f8fa1d24872c3e1ee09196a4873c9a7773d5c0a28dcc28378e6c","sourceSha":"911a366021bced02490f8ee00aadeae907880b09","sources":["packages/mcp-server/src/canary-parity.ts","packages/mcp-server/src/capability-routing.ts","packages/mcp-server/src/capsule.ts","packages/mcp-server/src/cdc-relay.ts","packages/mcp-server/src/chain-bridge-publisher.ts","packages/mcp-server/src/chain-bridge-run.ts","packages/mcp-server/src/chain-bridge.ts","packages/mcp-server/src/checkpoint-verify.ts","packages/mcp-server/src/clickhouse-migrations.ts","packages/mcp-server/src/client-registry.ts","packages/mcp-server/src/cognition-runtime.ts","packages/mcp-server/src/cognition-settings.ts","packages/mcp-server/src/confidence-calibration.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (5/49)","sourcesHash":"93873bdc37029337bc4c1663213c6006d63ec5a6fd80d2d2d0896d9b9cc9dc22","sourceSha":"b128a95d61b4f4f78008cae3ef044cf2c984f6e9","sources":["packages/mcp-server/src/canary-parity.ts","packages/mcp-server/src/capability-routing.ts","packages/mcp-server/src/capsule.ts","packages/mcp-server/src/cdc-relay.ts","packages/mcp-server/src/chain-bridge-publisher.ts","packages/mcp-server/src/chain-bridge-run.ts","packages/mcp-server/src/chain-bridge.ts","packages/mcp-server/src/checkpoint-verify.ts","packages/mcp-server/src/clickhouse-migrations.ts","packages/mcp-server/src/client-registry.ts","packages/mcp-server/src/cognition-runtime.ts","packages/mcp-server/src/cognition-settings.ts","packages/mcp-server/src/confidence-calibration.ts"]} -->
 # packages/mcp-server/src (5/49)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` implements canary recall scoring, capability routing, memory capsules, CDC and chain-bridge publishing, checkpoint verification, ClickHouse migration checks, client lookup, and in-process cognition and calibration tracking.
+This chunk of `packages/mcp-server/src` contains scoring, routing, capsule, relay, chain-bridge, verification, migration, registry, and cognition logic.
 
-Interface
+## Interface
 
-- `packages/mcp-server/src/canary-parity.ts` exports `IntentParity` and `parityByIntent(golden, answers, k)`; no call site is shown in the supplied source.
-- `packages/mcp-server/src/capability-routing.ts` exports `CAPABILITY_REGISTRY_ENV`, `CAPABILITY_MODES`, `CAPABILITY_MAX_PER_SURFACE`, `CAPABILITY_MAX_REQUIRES`, `CapabilityProfile`, `CapabilitySettings`, `parseCapabilityMode`, `parseCapabilityRegistry`, `requirementsOf`, `missingCapabilities`, `RankedSurface`, `Routing`, `routeFor`, `ClaimVerdict`, and `claimVerdict`; no call site is shown.
-- `packages/mcp-server/src/capsule.ts` exports capsule constants, `CapsuleError`, `CapsuleEntry`, `CapsuleManifest`, `CapsuleOutput`, `ImportedCapsule`, `ImportResult`, `ExportOptions`, `isTombstone`, `parseCapsuleRecord`, `sha256Bytes`, `exportCapsule`, `importCapsule`, `tombstoneCapsule`, and the `memory.capsule.*` payload parsers and event builders; internal calls chain `exportCapsule`/`tombstoneCapsule` through `parseCapsuleRecord`, `seal`, and `readCapsule`.
-- `packages/mcp-server/src/cdc-relay.ts` exports `CDC_TOPIC_PREFIX`, `CdcSubjectError`, `CdcPublishError`, `topicForSubject`, `keyForPayload`, `redpandaPublisher`, `cdcLagMs`, `dedupingConsumer`, and re-exports `ProduceRecord`.
-- `packages/mcp-server/src/chain-bridge-publisher.ts` exports `NatsEndpoint`, `endpointFromUrl`, `buildHeaderBlock`, `isWireSafe`, `resetCachedEndpoint`, `resolveEndpoint`, `infoEntitlesCredential`, `PubAck`, and `publishJetStream`; `packages/mcp-server/src/chain-bridge-run.ts` is the shown caller of `resolveEndpoint` and `publishJetStream`.
-- `packages/mcp-server/src/chain-bridge.ts` exports subject and timing constants, payload builders, `parseAnchorLine`, `SoonHealthTracker`, `journalScanSince`, `BridgeState`, `emptyBridgeState`, `parseBridgeState`, `eventsAfterCursor`, `AnchorDispatcher`, and `ChainBridgeCore`; `packages/mcp-server/src/chain-bridge-run.ts` constructs `ChainBridgeCore` and drives `scanJournal`, `pollSoon`, `emitAnchor`, and `skipFailedAnchor`.
-- `packages/mcp-server/src/checkpoint-verify.ts` exports `CHECKPOINT_VERIFY_STATUSES`, `DEFAULT_ANCHOR_LAG_MS`, `DEFAULT_MAX_LEAVES`, `CheckpointVerifyError`, dependency and result types, `verifyCheckpoint`, and `verifyEventAnchor`; no call site is shown.
-- `packages/mcp-server/src/clickhouse-migrations.ts` exports `ClickHouseMigration`, `CLICKHOUSE_MIGRATIONS`, and `migrationProblem`.
-- `packages/mcp-server/src/client-registry.ts` exports `readClientSurfaces` and `registeredClients`, the latter caching the former.
-- `packages/mcp-server/src/cognition-settings.ts` exports `CognitionSettings` and `loadCognitionSettings`; `packages/mcp-server/src/cognition-runtime.ts` exports `CognitionStats`, `CognitionDeps`, `CONSOLIDATION_WINDOW`, `CognitionRuntime`, and `anyCognition`, and internally calls `planHintFor`, `runConsolidation`, and `dueReinforcements`.
-- `packages/mcp-server/src/confidence-calibration.ts` exports `CalibrationReport`, `CALIBRATION_MIN_SAMPLES`, `CalibrationTracker`, and `armBelief`; `CognitionRuntime.observeVerdict` and `stats` call the tracker.
+- `packages/mcp-server/src/canary-parity.ts`: `IntentParity`, `parityByIntent(golden, answers, k)`. No caller is shown in this chunk.
+- `packages/mcp-server/src/capability-routing.ts`: `CAPABILITY_REGISTRY_ENV`, `CAPABILITY_MODES`, `CapabilityMode`, `CAPABILITY_MAX_PER_SURFACE`, `CAPABILITY_MAX_REQUIRES`, `CapabilityProfile`, `CapabilitySettings`, `parseCapabilityMode`, `parseCapabilityRegistry`, `requirementsOf`, `missingCapabilities`, `RankedSurface`, `Routing`, `routeFor`, `ClaimVerdict`, `claimVerdict`. No caller is shown.
+- `packages/mcp-server/src/capsule.ts`: `CAPSULE_VERSION`, `CAPSULE_SCHEMA`, `MAX_CAPSULE_BYTES`, `MAX_CAPSULE_RECORDS`, `CAPSULE_EXPORT_ACTION`, `CAPSULE_REDACT_ACTION`, `CapsuleRule`, `CapsuleError`, `CapsuleEntry`, `CapsuleManifest`, `CapsuleOutput`, `ImportedCapsule`, `ImportResult`, `ExportOptions`, `isTombstone`, `parseCapsuleRecord`, `sha256Bytes`, `exportCapsule`, `importCapsule`, `RedactedCapsule`, `tombstoneCapsule`, `CapsuleExportPayload`, `CapsuleRedactPayload`, `CapsuleEventPayload`, `CapsuleEventDraft`, `parseCapsuleExportPayload`, `parseCapsuleRedactPayload`, `buildCapsuleExportEvent`, `capsuleExportEvent`, `buildCapsuleRedactEvent`, `capsuleRedactEvent`. No external caller is shown.
+- `packages/mcp-server/src/cdc-relay.ts`: `CDC_TOPIC_PREFIX`, `CdcSubjectError`, `CdcPublishError`, `topicForSubject`, `keyForPayload`, `redpandaPublisher`, `cdcLagMs`, `dedupingConsumer`, re-exported `ProduceRecord`.
+- `packages/mcp-server/src/chain-bridge-publisher.ts`: `NatsEndpoint`, `endpointFromUrl`, `buildHeaderBlock`, `isWireSafe`, `resetCachedEndpoint`, `resolveEndpoint`, `infoEntitlesCredential`, `PubAck`, `publishJetStream`. Called by `packages/mcp-server/src/chain-bridge-run.ts`.
+- `packages/mcp-server/src/chain-bridge.ts`: subject and timing constants, `AnchorEvent`, `parseAnchorLine`, dedupe-key and payload builders, `shouldEmitSlot`, health types, `SoonHealthTracker`, `journalScanSince`, `BridgeState`, `emptyBridgeState`, `parseBridgeState`, `eventsAfterCursor`, `AnchorDispatcher`, `ChainBridgeCore`. Called by `packages/mcp-server/src/chain-bridge-run.ts`.
+- `packages/mcp-server/src/chain-bridge-run.ts`: executable entry point with no exported names; it wires state, RPC, journal, timers, publisher, and `ChainBridgeCore`.
+- `packages/mcp-server/src/checkpoint-verify.ts`: `CHECKPOINT_VERIFY_STATUSES`, `CheckpointVerifyStatus`, `DEFAULT_ANCHOR_LAG_MS`, `DEFAULT_MAX_LEAVES`, `CheckpointVerifyError`, record/read/config/deps/evidence/result types, `verifyCheckpoint`, `verifyEventAnchor`. No caller is shown.
+- `packages/mcp-server/src/clickhouse-migrations.ts`: `ClickHouseMigration`, `CLICKHOUSE_MIGRATIONS`, `migrationProblem`.
+- `packages/mcp-server/src/client-registry.ts`: `readClientSurfaces(path)`, `registeredClients()`.
+- `packages/mcp-server/src/cognition-runtime.ts`: `CognitionStats`, `CognitionDeps`, `CONSOLIDATION_WINDOW`, `CognitionRuntime` with `noteClass`, `hintFor`, `observeVerdict`, `consolidationRound`, `reinforcementDue`, `stats`, plus `anyCognition`.
+- `packages/mcp-server/src/cognition-settings.ts`: `CognitionSettings`, `loadCognitionSettings(env)`.
+- `packages/mcp-server/src/confidence-calibration.ts`: `CalibrationReport`, `CALIBRATION_MIN_SAMPLES`, `CalibrationTracker`, `armBelief`.
 
-Contracts
+## Contracts
 
-- `parityByIntent` skips rows without `intent`, groups in first-seen order, omits planes whose answer is not `ok` or whose expected set is empty, deduplicates expected ids, counts `missingQueries` when no result matches `row.query`, and computes `recallAtK` as hits over total expected after `slice(0, k)`.
-- `parseCapabilityRegistry` and `requirementsOf` return `{ok:false, problem}` on the first invalid key, token, type, or size limit; `parseCapabilityMode` maps only `advisory`/`enforce` (trimmed, lowercased) to those modes and everything else to `off`. `routeFor` excludes undeclared guest surfaces, sorts `partial` by missing count then name, and `claimVerdict` passes empty requirements or a profile holding all requirements.
-- `exportCapsule` throws `CapsuleError` for empty, oversized, duplicate-id, malformed, or hash-mismatched input and sorts by `id`; `importCapsule` returns `{ok:false, error}` for `CapsuleError` and rethrows other errors. `readCapsule` enforces byte and record limits, canonical JSON lines, strict ascending ids, `records_sha256`, count, per-record content hash via `parseCapsuleRecord`, and Merkle root. `tombstoneCapsule` throws on unknown ids or empty `ids`, preserves `created_at`, `count`, and root, and lists only newly tombstoned ids.
-- `topicForSubject` throws `CdcSubjectError` unless the subject has at least three dot-separated tokens starting with `fabric`; `redpandaPublisher` throws `CdcPublishError` when the plane result is not `ok`. `dedupingConsumer` skips already-seen `dedupeKey` values, refreshes their position, and evicts oldest beyond capacity (minimum 1).
-- `endpointFromUrl` returns `null` for non-`nats:`/`nats+tls:`/`tls:` URLs, bad ports, or missing host; `resolveEndpoint` caches only a successful parse and tries `CHAIN_BRIDGE_NATS_URL` then `SUBSTRATE_NATS_URL`. `publishJetStream` resolves `null` for wire-unsafe subject/dedupe key, timeout, socket error, `-ERR`, oversized buffer, malformed framing, ack error, or a PUBACK lacking string `stream` and numeric `seq`, and it requires `infoEntitlesCredential` before writing CONNECT credentials on a plaintext endpoint.
-- `SoonHealthTracker` emits one `down` per episode, `up` only under its failure/stall recovery rules, ignores slot advances greater than `MAX_SLOT_ADVANCE` and regressions. `parseBridgeState` returns `emptyBridgeState` on unparseable input and drops invalid signatures, non-wire-safe dedupe keys, and out-of-range counts/slots/timestamps, capping held anchors at 256. `AnchorDispatcher` serializes publishes on one promise chain, defers emits during `beginBatch`, holds later anchors behind a failed anchor up to `MAX_HELD_ANCHORS`, and `skipFailed` clears that block without publishing it. `ChainBridgeCore.pollSoon` and `scanJournal` are single-flight via `pollInFlight`/`scanInFlight`.
-- `verifyCheckpoint` and `verifyEventAnchor` throw `CheckpointVerifyError` for invalid ref/config, not-found, ref mismatch, and (for checkpoints) non-checkpoint payloads; other outcomes return one of `anchored`, `pending`, `unanchored`, `unverified`, or `mismatch`. Dependency read failures and unreachable chain reads produce `unverified`; `mismatch` requires the stored-hash, leaf, root, memo, proof, signer, or transaction checks to disagree after the relevant read succeeds.
-- `migrationProblem` returns the first violation string or `null`, requiring ascending `NNNN-name` ids, non-empty up/down, single statements naming a `${CLICKHOUSE_TABLE_PREFIX}` table without `;`, expand statements that only add, and down statements that undo up at table/column/index level.
-- `readClientSurfaces` returns `null` on read/parse/shape errors, any non-string `surface`/`state`, or an empty kept set, and excludes `not-installed` and `dormant*` states.
-- `CalibrationTracker.observe` ignores non-finite or out-of-[0,1] belief; `report` returns `unknown` below 30 samples. `CognitionRuntime.consolidationRound` returns `null` when off and an all-zero round on empty/embed-mismatch input, catching errors; `reinforcementDue` returns `[]` when off, on null/empty classes, or on error; `hintFor` returns `null` when off.
+`parityByIntent` groups by defined `intent` in first-seen map order, drops planes whose `answer.state !== "ok"` or whose deduplicated expected total is zero, slices result ids to `k`, counts missing query results in `missingQueries`, and emits no intent with zero stores.
 
-Connections
+`parseCapabilityRegistry` and `requirementsOf` return `{ok:false, problem}` on the first validation failure shown; successful capabilities and requirements are deduplicated and sorted. `routeFor` puts undeclared non-guest surfaces in `undeclared`, fully matching declared surfaces in `eligible`, and sorts `partial` by missing count then surface name. `claimVerdict` allows empty requirements for any surface.
 
-- `packages/mcp-server/src/canary-parity.ts` depends on types and `PARITY_STORES` from `packages/mcp-server/src/anda/reliability.ts`, `RecallIntent`, and canary golden types.
-- `packages/mcp-server/src/capability-routing.ts` depends on `ParseOutcome`, `SURFACES`, `Surface`, and `isGuestSurface`.
-- `packages/mcp-server/src/capsule.ts` depends on `@​substrate/ledger` hashing/Merkle helpers, `canonicalJson`, memory-record hash matching, `isMemoryKind`, and core actor/trust/event types.
-- `packages/mcp-server/src/cdc-relay.ts` depends on the outbox `Publish` type and Redpanda plane types.
-- The chain-bridge files depend on Node `net`/`tls`/`crypto`, child-process `journalctl`, filesystem state persistence, and injected publish/fetch functions.
-- `packages/mcp-server/src/checkpoint-verify.ts` depends on `@​substrate/ledger` hour/Merkle/signer helpers, `eventHash`, Greptime anchor rows and ingest lag, session-event parsing, and `redact`.
-- `packages/mcp-server/src/clickhouse-migrations.ts` depends on recall telemetry DDL and the ClickHouse table prefix; `packages/mcp-server/src/cognition-runtime.ts` and `packages/mcp-server/src/cognition-settings.ts` depend on Nexus port, consolidation, plan-hint, reinforcement, memory-class, calibration, env-flag, and plane-mode modules.
+`exportCapsule` throws `CapsuleError` for empty, oversized, duplicate-id, malformed, or content-hash-mismatched records; it sorts entries by `id`. `importCapsule` returns `{ok:false, error}` for `CapsuleError` and rethrows other errors. `readCapsule` checks byte/record limits, UTF-8, manifest canonical form, `records_sha256`, line count, per-line canonical form, strict ascending ids, content hashes, and Merkle root. `tombstoneCapsule` throws for unknown ids or empty `ids`, keeps manifest `created_at`, `count`, and root fields via resealing, and throws if the root changes.
 
-Review notes
+`topicForSubject` throws `CdcSubjectError` unless the subject has at least three valid dot-separated tokens starting with `fabric`. `redpandaPublisher` throws `CdcPublishError` when `plane.publish` returns non-`ok`. `dedupingConsumer` skips already-seen `dedupeKey` values and evicts oldest entries above capacity.
 
-- Check parity grouping, plane omission, deduplication, and `k` slicing against rows with repeated expected ids and missing query results.
-- Check capability token validation, surface/guest handling, and `enforce`-relevant `claimVerdict` paths for undeclared and `null` surfaces.
-- Check capsule canonicalization, sort/duplicate handling, hash/root recomputation, tombstone idempotence, and payload strictness after any field or limit change.
-- Check CDC subject parsing, entity-key field precedence, publish-failure propagation, and dedupe eviction order.
-- Check chain-bridge state restore bounds, cursor fallback, held/failed anchor ordering, health dedupe-key uniqueness, publisher credential gating, and wire-safety rejection.
-- Check checkpoint status precedence so read failures stay `unverified` and do not become `mismatch`.
-- Check migration inverse checks, cognition fail-open catches, and calibration sample thresholds.
+`publishJetStream` returns `null` for wire-unsafe subject/dedupe key, socket errors, timeouts, oversized buffer, broker errors, malformed acks, and unentitled plaintext credentials; it resolves a `PubAck` only when the ack has string `stream` and numeric `seq`.
+
+`SoonHealthTracker` emits one `down` per episode and `up` only under its failure/stall recovery conditions; advances are ignored when regressed or more than `MAX_SLOT_ADVANCE` ahead. `parseBridgeState` returns `emptyBridgeState()` on JSON/shape failure and filters persisted signatures, health entries, held anchors, slots, and timestamps through its validators and caps. `AnchorDispatcher` serializes publishes through one promise chain, defers during batches, holds later anchors behind the first failed anchor up to `MAX_HELD_ANCHORS`, and persists failed/held/cursor state through `saveState`.
+
+`verifyCheckpoint` throws `CheckpointVerifyError` for invalid ref/config, not-found, not-a-checkpoint, and ref-mismatch. Other outcomes are one of `anchored`, `pending`, `unanchored`, `unverified`, or `mismatch`; dependency read failures in `verifyAnchoredEvent` produce `unverified` in the paths shown.
+
+`migrationProblem` returns the first problem string or `null`; it requires ascending `NNNN-` ids, non-empty `up`/`down`, single statements targeting the configured prefix without `;`, expand-only additions, and matching up/down inverses for tables, columns, and indexes.
+
+`readClientSurfaces` returns sorted unique surfaces excluding `not-installed` and `dormant*`, and returns `null` on read/parse/shape failure or when no surface remains. `registeredClients` caches the first result per process.
+
+`CognitionRuntime.consolidationRound` and `reinforcementDue` catch errors and return the accumulated round or `[]`; `hintFor` returns `null` when `settings.planHint` is false. `CalibrationTracker.observe` ignores non-finite or out-of-`[0,1]` beliefs; `report` sorts by source and uses sample count plus Brier thresholds for its verdict.
+
+## Connections
+
+`packages/mcp-server/src/canary-parity.ts` imports types and `PARITY_STORES` from `packages/mcp-server/src/anda/reliability.ts`, `RecallIntent` from `packages/mcp-server/src/brief-recall-intent.ts`, and canary types from `packages/mcp-server/src/canary-golden.ts`.
+
+`packages/mcp-server/src/capability-routing.ts` imports `ParseOutcome` from `packages/mcp-server/src/repo-scope.ts` and surface helpers/types from `packages/mcp-server/src/types.ts`.
+
+`packages/mcp-server/src/capsule.ts` imports ledger hashing helpers from `@​substrate/ledger`, `canonicalJson` from `packages/mcp-server/src/event.ts`, record helpers/types from `packages/mcp-server/src/memory-record.ts`, `isMemoryKind` from `packages/mcp-server/src/memory-policy.ts`, and actor/trust/event types from `packages/mcp-server/src/types.ts`. It uses `Bun.CryptoHasher` in `sha256Bytes`.
+
+`packages/mcp-server/src/cdc-relay.ts` imports `Publish` from `packages/mcp-server/src/fabric-outbox.ts` and Redpanda types from `packages/mcp-server/src/planes/redpanda.ts`.
+
+`packages/mcp-server/src/chain-bridge-publisher.ts` uses `node:crypto`, `node:net`, and `node:tls`. `packages/mcp-server/src/chain-bridge-run.ts` uses Node child-process, filesystem, string-decoder, and path APIs, plus `packages/mcp-server/src/chain-bridge.ts` and `packages/mcp-server/src/chain-bridge-publisher.ts`.
+
+`packages/mcp-server/src/checkpoint-verify.ts` imports ledger anchor/Merkle helpers from `@​substrate/ledger`, `eventHash` from `packages/mcp-server/src/event.ts`, ingest/anchor types from `packages/mcp-server/src/greptime.ts`, and types/helpers from `packages/mcp-server/src/anchor-quorum.ts`, `packages/mcp-server/src/evm-anchor.ts`, `packages/mcp-server/src/redact.ts`, `packages/mcp-server/src/session-events.ts`, and `packages/mcp-server/src/types.ts`.
+
+`packages/mcp-server/src/clickhouse-migrations.ts` imports recall DDL/table from `packages/mcp-server/src/recall-telemetry.ts` and the table prefix from `packages/mcp-server/src/planes/clickhouse.ts`. `packages/mcp-server/src/client-registry.ts` uses `node:fs` and a repo-relative `infra/identity/clients.json` URL.
+
+`packages/mcp-server/src/cognition-runtime.ts` imports `NexusPort`, calibration, settings, consolidation, memory-class, plan-hint, reinforcement, and memory-entry types from sibling modules. `packages/mcp-server/src/cognition-settings.ts` imports `packages/mcp-server/src/env-flag.ts` and plane-mode parsing from `packages/mcp-server/src/planes/plane-kit.ts`.
+
+## Review notes
+
+Check parity changes against empty expected sets, duplicate expected ids, duplicate query entries, `k` truncation, first-seen intent order, and planes missing from `answers`. Check capability changes for fail-fast registry errors, deduplication/sorting, guest-surface exclusion in `routeFor`, and empty-requirement claims.
+
+Check capsule changes for canonical-byte stability, strict key sets, id ordering, tombstone/root preservation, size/count limits, and the distinction between returned `ImportResult` errors and thrown `CapsuleError`s. Check CDC and publisher changes for subject token validation, entity-key fallback order, thrown publish failures, dedupe LRU eviction, wire-safety rejection, credential gating, and ack parsing.
+
+Check chain-bridge changes for batch deferral order, failed-anchor blocking and held-queue caps, state restore filtering, health-episode transitions, pending-health identity removal, and slot-emission gating. Check checkpoint changes for the throw-versus-status boundary, hour closure/lag handling, leaf-limit behavior, memo/root/count comparisons, signer-window checks, and redacted reason truncation.
+
+Check migration changes for statement-target parsing, expand restrictions, contract inverse completeness, and created-table tracking across migrations. Check registry, cognition, and calibration changes for `null` versus empty results, per-process caching, fail-open catches, cooldown scheduling state, and invalid-belief filtering.
 
 <!-- openwiki:generated -->
 

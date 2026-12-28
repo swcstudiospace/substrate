@@ -1,43 +1,45 @@
-<!-- openwiki:v1 {"module":"packages/fleet","sourcesHash":"fddb41934dadf0ec3e72a8704aabc7bff9ca67559273c8fff5bfb8094c52deb8","sourceSha":"974b60ddfae85b5e65b36df515cd24bfec36c633","sources":["packages/fleet/src/claims.ts","packages/fleet/src/classify.ts","packages/fleet/src/config.ts","packages/fleet/src/conflicts.ts","packages/fleet/src/disk.ts","packages/fleet/src/git.ts","packages/fleet/src/ignored.ts","packages/fleet/src/index.ts","packages/fleet/src/inventory.ts","packages/fleet/src/pool.ts","packages/fleet/src/pr.ts","packages/fleet/src/report.ts","packages/fleet/src/size.ts","packages/fleet/src/testkit.ts","packages/fleet/src/workspace-guard.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/fleet","sourcesHash":"5a9bcbf786bb206f7a62564ed8e6d6116cd07d7dc1c3ce5edf9f60b7d37f1ef9","sourceSha":"b128a95d61b4f4f78008cae3ef044cf2c984f6e9","sources":["packages/fleet/src/claims.ts","packages/fleet/src/classify.ts","packages/fleet/src/config.ts","packages/fleet/src/conflicts.ts","packages/fleet/src/disk.ts","packages/fleet/src/git.ts","packages/fleet/src/ignored.ts","packages/fleet/src/index.ts","packages/fleet/src/inventory.ts","packages/fleet/src/pool.ts","packages/fleet/src/pr.ts","packages/fleet/src/report.ts","packages/fleet/src/size.ts","packages/fleet/src/testkit.ts","packages/fleet/src/workspace-guard.ts"]} -->
 # packages/fleet
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-`packages/fleet` is a TypeScript library for discovering git worktrees and deciding, reporting, and guarding against their removal based on gathered facts.
+This library inventories git worktrees under configured roots and gathers facts to classify them for pruning, forecast merge conflicts, report them to a registry, and guard workspace removal.
 
 ## Interface
 
-- `packages/fleet/src/index.ts` re-exports `classify.ts`, `claims.ts`, `config.ts`, `conflicts.ts`, `disk.ts`, `git.ts`, `ignored.ts`, `inventory.ts`, `pool.ts`, `pr.ts`, `report.ts`, `size.ts`, and `workspace-guard.ts`; `testkit.ts` is not re-exported.
-- `packages/fleet/src/claims.ts` exports `LiveClaim`, `ClaimsLookup`, `ClaimsFn`, `ClaimStatus`, `NOT_CHECKED`, `parseClaimsBody`, `claimStatus`, `CLAIM_CONCURRENCY`, and `sessionOfClaims`; `report.ts` calls `claimStatus` and `sessionOfClaims`, and `classify.ts` consumes `ClaimStatus`.
-- `packages/fleet/src/classify.ts` exports `PruneClass`, `PruneClassification`, `PruneContext`, and `classifyForPrune`, which takes a `WorktreeInfo`, a context, and an optional `ClaimStatus` defaulting to `NOT_CHECKED`.
-- `packages/fleet/src/inventory.ts` exports `parseWorktreePorcelain`, `listWorktrees`, `reloadWorktree`, `discoverRepos`, `inspectWorktree`, `collectInventory`, `localRepoLabel`, `resolveDefaultRef`, `createPrShared`, and related types; `disk.ts` and `workspace-guard.ts` call its functions internally.
-- `packages/fleet/src/conflicts.ts` exports `changedFiles`, `forecastConflicts`, `suggestMergeOrder`, `parseGitVersion`, `supportsMergeTree`, and `parseStatusZ`; `inventory.ts` calls `changedFiles` when file listing is requested.
-- `packages/fleet/src/report.ts` exports `buildReport`, `buildReports`, `claimedSessions`, and report-size constants; `packages/fleet/src/disk.ts` exports `DiskFloorError`, `freeBytes`, `assertDiskFloor`, and `diskPressure`; `packages/fleet/src/workspace-guard.ts` exports `validateWorkspaceRoot`, `workspaceGuard`, and refusal constants.
-- `packages/fleet/src/git.ts` exports `spawnRunner`, `spawnGit`, `spawnGh`, and `gitOut`; `packages/fleet/src/pool.ts` exports `mapLimit`; `packages/fleet/src/pr.ts` exports `Gate`, `lookupPr`, and `parsePrList`; `packages/fleet/src/ignored.ts` exports `findIgnoredWork` and `sameContent`; `packages/fleet/src/size.ts` exports `measureTree` and `exclusiveBytes`; `packages/fleet/src/config.ts` exports environment readers `worktreeRootsFromEnv`, `minFreeGbFromEnv`, `idleDaysFromEnv`, and `sessionIdFromEnv`.
+- `packages/fleet/src/index.ts` re-exports all public modules except `packages/fleet/src/testkit.ts`.
+- `packages/fleet/src/inventory.ts`: `discoverRepos`, `listWorktrees`, `reloadWorktree`, `inspectWorktree`, `collectInventory`, and `localRepoLabel` produce `WorktreeInfo`; `collectInventory` calls the other inventory functions, and `diskPressure` and report builders consume its output.
+- `packages/fleet/src/classify.ts`: `classifyForPrune(info, ctx, claim)` returns `PruneClassification` with class `safe`, `review`, or `never`.
+- `packages/fleet/src/claims.ts`: `parseClaimsBody`, `claimStatus`, and `sessionOfClaims` interpret an injected `ClaimsFn`; `claimedSessions` in `packages/fleet/src/report.ts` calls the latter two.
+- `packages/fleet/src/conflicts.ts`: `changedFiles`, `forecastConflicts`, `suggestMergeOrder`, `parseGitVersion`, `supportsMergeTree`, `parseStatusZ`, and `parseMergeTree`; `inspectWorktree` reuses `changedFiles` when `files` is requested.
+- `packages/fleet/src/report.ts`: `buildReport`, `buildReports`, and `claimedSessions` build `WorktreeReport` bodies bounded by `MAX_REPORT_WORKTREES` and `MAX_REPORT_BYTES`.
+- `packages/fleet/src/disk.ts`: `assertDiskFloor` throws `DiskFloorError`; `diskPressure` returns free space and sized worktrees.
+- `packages/fleet/src/workspace-guard.ts`: `validateWorkspaceRoot` and `workspaceGuard` return ordered refusal strings.
+- `packages/fleet/src/config.ts`: `worktreeRootsFromEnv`, `minFreeGbFromEnv`, `idleDaysFromEnv`, and `sessionIdFromEnv` read an injected environment object.
+- `packages/fleet/src/git.ts`: `spawnRunner`, `spawnGit`, `spawnGh`, and `gitOut` provide the injected `GitRunner`/`CommandRunner` used throughout. `packages/fleet/src/pr.ts` provides `lookupPr`, `parsePrList`, and `Gate`. `packages/fleet/src/pool.ts` provides order-preserving `mapLimit`. `packages/fleet/src/size.ts` provides `measureTree` and `exclusiveBytes`. `packages/fleet/src/ignored.ts` provides `findIgnoredWork` and `sameContent`.
 
 ## Contracts
 
-- `classifyForPrune` in `packages/fleet/src/classify.ts` returns `never` for primary, cwd-containing, locked, live-claimed, or dirty worktrees, and for unpushed heads unless the head is a merged PR head; it returns `review` for prunable-but-missing worktrees, unverified claims, ignored work, insufficient idleness, or unproven merge status, and `safe` only when no `never` or `review` reason was collected.
-- `claimStatus` in `packages/fleet/src/claims.ts` maps a failed lookup to `unverified`, an empty claim list to `none`, and a non-empty list to `live`; `parseClaimsBody` returns `null` for any malformed claim or mismatched `graph_id`, and `sessionOfClaims` returns a session only for a `live` status where every claim has a holder, all holders share one session id, and that id passes `isWorktreeLabel`.
-- `spawnRunner` in `packages/fleet/src/git.ts` runs an argv array without a shell, scrubs redirecting `GIT_*` variables, and returns exit code 124 on timeout, 125 on stdout overflow, and 127 on spawn failure instead of throwing.
-- `findIgnoredWork` in `packages/fleet/src/ignored.ts` returns `UNKNOWN_IGNORED` when listing fails or budgets on files, visited entries, or time are exhausted, and counts files as work when the primary checkout does not hold identical bytes or link targets.
-- `measureTree` in `packages/fleet/src/size.ts` returns null `bytes` and `lastActivityMs` when entry or time caps are hit, counts each hardlinked inode once, and never follows symlinks.
-- `workspaceGuard` in `packages/fleet/src/workspace-guard.ts` returns `ok: false` with refusal lines for invalid roots, discovery failures, primary checkouts inside the workspace, loose entries, dirty or unpushed members, submodules, ignored work, or `.planning` changes reported by git.
-- `assertDiskFloor` in `packages/fleet/src/disk.ts` throws `DiskFloorError` when free bytes are below the configured floor; `buildReports` in `packages/fleet/src/report.ts` skips rows that `checkWorktreeRow` rejects and packs remaining rows within item and byte limits.
+- `packages/fleet/src/classify.ts` returns `never` for primary, cwd-containing, locked, dirty, live-claimed, or unpushed worktrees; a missing prunable directory returns `review`; `safe` requires no `never` or `review` reasons, including idle thresholds and merged proof by default-branch ancestry or merged PR head.
+- `packages/fleet/src/claims.ts` maps a failed lookup to `unverified`, an empty list to `none`, and any claim to `live`; `sessionOfClaims` returns a session only when every claim has the same holder and `isWorktreeLabel` accepts it.
+- `packages/fleet/src/git.ts` never throws for spawn failure, timeout, or output overflow; it returns codes `127`, `124`, or `125` with empty stdout.
+- `packages/fleet/src/inventory.ts` sets `dirty: true` when `git status` fails, and leaves unreadable facts as `null` or empty rather than assuming values.
+- `packages/fleet/src/ignored.ts` and `packages/fleet/src/size.ts` return sentinel or `null` results when file, entry, or time budgets are exhausted.
+- `packages/fleet/src/workspace-guard.ts` returns `ok: true` only when `refusals` is empty; failed probes each add a refusal.
+- `packages/fleet/src/report.ts` skips individual rows failing `checkWorktreeRow` and splits bodies by item count and UTF-8 byte length.
 
 ## Connections
 
-- `packages/fleet/src/claims.ts` and `packages/fleet/src/inventory.ts` import from `../../mcp-server/src/worktree-registry.ts`; `packages/fleet/src/report.ts` also imports `checkWorktreeRow` and limits from that file and `graphIdForWorktree` from `../../collectors/src/worktree-graph.ts`.
-- Modules depend on Node APIs (`node:fs`, `node:path`, `node:crypto`) and on `Bun.spawn`/`Bun.Subprocess` in `packages/fleet/src/git.ts` and `Bun.spawnSync` in `packages/fleet/src/testkit.ts`.
-- Internal wiring: `inventory.ts` uses `pool.ts`, `pr.ts`, `ignored.ts`, `size.ts`, and `conflicts.ts`; `conflicts.ts`, `report.ts`, and `workspace-guard.ts` use `pool.ts`; `disk.ts` uses `inventory.ts`.
+- `packages/fleet/src/claims.ts`, `packages/fleet/src/inventory.ts`, and `packages/fleet/src/report.ts` import from `../../mcp-server/src/worktree-registry.ts`; `packages/fleet/src/report.ts` also imports `graphIdForWorktree` from `../../collectors/src/worktree-graph.ts`.
+- Modules depend on Node builtins (`node:fs`, `node:path`, `node:crypto`), `Bun.spawn`/`Bun.Subprocess` in `packages/fleet/src/git.ts` and `packages/fleet/src/testkit.ts`, and external `git` and `gh` processes via injected runners.
 
 ## Review notes
 
-- Check that any new removal path routes through `classifyForPrune` with a real `ClaimStatus` rather than the `NOT_CHECKED` default, and that `unverified` never reaches `safe`.
-- Check that changes to `WorktreeInfo` fields in `packages/fleet/src/inventory.ts` update `classify.ts` and `report.ts` together, since both consume the same gathered facts.
-- Check budget and cap changes in `ignored.ts` and `size.ts` for their failure direction: exhaustion must produce unknown results, not empty ones.
-- Check `git.ts` changes for the scrubbed environment list, timeout and output caps, and the invented exit codes callers rely on.
-- Check `workspace-guard.ts` ordering and determinism, since refusals are sorted and every member is probed even when earlier refusals exist.
+- Check NUL-delimited parsing in `parseWorktreePorcelain`, `parseStatusZ`, and porcelain handling when paths contain newlines.
+- Check that `null`, empty, and sentinel values keep their distinct meanings in `WorktreeInfo.files`, `Measurement`, and `UNKNOWN_IGNORED`.
+- Check realpath-based containment in `classifyForPrune` and `workspaceGuard` when symlinks cross roots.
+- Check `Gate` slot handover and `mapLimit` ordering under concurrency changes.
+- Check report byte accounting, including the envelope and comma bytes, against route limits.
 
 <!-- openwiki:generated -->
 

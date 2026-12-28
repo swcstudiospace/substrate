@@ -1,50 +1,46 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (25/49)","sourcesHash":"7a3ccdfa57d9b9bdf2ee3af1273110342d0478519cc07cd823d476ef1a9049af","sourceSha":"19db5a78223694b016a0ad0871b2e3a13f70070d","sources":["packages/mcp-server/src/ledger-period-archive-greptime.ts","packages/mcp-server/src/ledger-period-archive-live.ts","packages/mcp-server/src/ledger-period-archive-s3.ts","packages/mcp-server/src/ledger-period-archive.ts","packages/mcp-server/src/ledger-run.ts","packages/mcp-server/src/ledger-source.ts","packages/mcp-server/src/legacy-env.ts","packages/mcp-server/src/lesson-content.ts","packages/mcp-server/src/lessons.ts","packages/mcp-server/src/linear.ts","packages/mcp-server/src/live-session-consumer.test-support.ts","packages/mcp-server/src/loop-actions-queue-watch.ts","packages/mcp-server/src/loop-actions-queue.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (25/49)","sourcesHash":"9f882d92132d891bdc367f52c50f1968f8c2935fa6c3c8322b52fc9905da200a","sourceSha":"b128a95d61b4f4f78008cae3ef044cf2c984f6e9","sources":["packages/mcp-server/src/ledger-period-archive-greptime.ts","packages/mcp-server/src/ledger-period-archive-live.ts","packages/mcp-server/src/ledger-period-archive-s3.ts","packages/mcp-server/src/ledger-period-archive.ts","packages/mcp-server/src/ledger-run.ts","packages/mcp-server/src/ledger-source.ts","packages/mcp-server/src/legacy-env.ts","packages/mcp-server/src/lesson-content.ts","packages/mcp-server/src/lessons.ts","packages/mcp-server/src/linear.ts","packages/mcp-server/src/live-session-consumer.test-support.ts","packages/mcp-server/src/loop-actions-queue-watch.ts","packages/mcp-server/src/loop-actions-queue.ts"]} -->
 # packages/mcp-server/src (25/49)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This slice provides the verifiable one-day ledger archive and TTL gate, its CLI runner, lesson-write helpers, the Linear claim-mirror client, and the Muse work-order queue with its wake watcher.
+This part of `packages/mcp-server/src` implements verifiable daily ledger archiving and TTL gating, governed lesson writes, a Linear client and freshness alerter, and an event-driven work-order queue with its wake-signal watcher.
 
-## Interface (exported names and what calls them)
+## Interface
 
-- `packages/mcp-server/src/ledger-period-archive.ts` exports `PeriodArchivePorts`, `PeriodReadError`, `ArchiveManifestSchema`, `dayStartMs`, `ttlWindowMs`, `chainHeadOf`, `manifestKey`, `exportPeriod`, `verifyPeriod`, `verifyTtlWindow`, and `restorePeriod`.
-- `packages/mcp-server/src/ledger-period-archive-greptime.ts` exports `ExportWindowSource`, `GreptimePeriodReadOptions`, and `greptimePeriodReader`, which implements `PeriodArchivePorts["readPeriod"]`.
-- `packages/mcp-server/src/ledger-period-archive-live.ts` exports `livePeriods`, `liveHead`, `runPeriodCommand`, `archiveGateWiring`, and `periodPorts`; `packages/mcp-server/src/ledger-run.ts` calls `periodPorts` and `runPeriodCommand` for `export-period` and `verify-period`, and also handles `coverage`, `hour-leaves`, `archive`, and `verify-archive`.
-- `packages/mcp-server/src/ledger-period-archive-s3.ts` exports `ArchiveStoreError`, `S3ArchiveObjectStore`, and `createBunS3ArchiveStore`, used by `archivePorts` in `packages/mcp-server/src/ledger-period-archive-live.ts`.
-- `packages/mcp-server/src/ledger-source.ts` exports `resolveLedgerSource`; `packages/mcp-server/src/legacy-env.ts` exports `LEGACY_ENV_KEYS`.
-- `packages/mcp-server/src/lesson-content.ts` exports `lessonContentIssue`, `isLessonHeader`, `isLessonSubject`, `isLessonWrite`, `lessonProse`, and `lessonWriteIssue`.
-- `packages/mcp-server/src/lessons.ts` exports `parseLessonsMode`, `distillLessons`, `writeLesson`, and `writeLaneLesson`.
-- `packages/mcp-server/src/linear.ts` exports `LinearError`, `LinearClient`, `FreshnessAlerter`, `firstStartedStateId`, `firstUnstartedStateId`, and `inReviewStateId`.
-- `packages/mcp-server/src/loop-actions-queue.ts` exports `ActionsQueue`, `ActionsQueueError`, `InMemoryActionsQueueDriver`, `PostgresActionsQueueDriver`, and the action, engine, trigger, and status constants; `packages/mcp-server/src/loop-actions-queue-watch.ts` exports `renderWakeSignal`, `writeWakeSignal`, `refreshWakeSignal`, and `watchActionsQueue`.
-- `packages/mcp-server/src/live-session-consumer.test-support.ts` exports test helpers including `RecordingLedger`, `serveLive`, `settle`, `cleanupLiveHarness`, `call`, and `toolValue`.
+- `packages/mcp-server/src/ledger-period-archive.ts`: exports `PeriodArchivePorts`, `ArchiveObjectStore`, `PeriodReadError`, `PeriodArchiveRefusal`/`PERIOD_ARCHIVE_REFUSALS`, `ArchiveGateWiring`, `ArchiveManifestSchema`, `dayStartMs`, `ttlWindowMs`, `manifestKey`, `chainHeadOf`, `exportPeriod`, `verifyPeriod`, `verifyTtlWindow`, and `restorePeriod`.
+- `packages/mcp-server/src/ledger-period-archive-greptime.ts`: exports `ExportWindowSource`, `GreptimePeriodReadOptions`, and `greptimePeriodReader`, which returns a `PeriodArchivePorts["readPeriod"]`.
+- `packages/mcp-server/src/ledger-period-archive-live.ts`: exports `LiveLedgerSource`, `LiveRange`, `livePeriods`, `liveHead`, `PeriodCommand`, `PeriodCommandReport`, `runPeriodCommand`, `ArchiveGateSettings`, `ArchiveGateDeps`, `archiveGateWiring`, and `periodPorts`.
+- `packages/mcp-server/src/ledger-period-archive-s3.ts`: exports `ArchiveStoreError`, `S3ArchiveObjectStore`, `createBunS3ArchiveStore`, and related option/store types.
+- `packages/mcp-server/src/ledger-run.ts`: an executable script dispatching `coverage`, `hour-leaves`, `archive`, `verify-archive`, `export-period`, and `verify-period`; `export-period`/`verify-period` go through `periodPorts` and `runPeriodCommand`.
+- `packages/mcp-server/src/ledger-source.ts`: exports `LedgerSource` and `resolveLedgerSource`. `packages/mcp-server/src/legacy-env.ts`: exports `LegacyEnvKey` and `LEGACY_ENV_KEYS`.
+- `packages/mcp-server/src/lesson-content.ts`: exports `lessonContentIssue`, `isLessonHeader`, `isLessonSubject`, `isLessonWrite`, `lessonProse`, and `lessonWriteIssue`. `packages/mcp-server/src/lessons.ts`: exports `parseLessonsMode`, `LESSON_SUBJECT_PREFIX`, read/write deadline constants, `distillLessons`, `writeLesson`, and `writeLaneLesson`.
+- `packages/mcp-server/src/linear.ts`: exports `LinearError`, `LINEAR_API_URL`, state resolvers `firstStartedStateId`/`firstUnstartedStateId`/`inReviewStateId`, `LinearClient` (`graphql`, `issueContext`, `issueState`, `issueText`, `ensureLabel`, `updateIssue`, `createComment`, `createIssue`, `issueRelations`, `createIssueRelation`, `deleteIssueRelation`), and `FreshnessAlerter`.
+- `packages/mcp-server/src/loop-actions-queue.ts`: exports queue action/status/engine constants, `ActionsQueueError`, `InMemoryActionsQueueDriver`, `PostgresActionsQueueDriver`, and `ActionsQueue` with `open`, `claim`, `complete`, `fail`, `get`, and `queue`. `packages/mcp-server/src/loop-actions-queue-watch.ts`: exports `renderWakeSignal`, `writeWakeSignal`, `refreshWakeSignal`, and `watchActionsQueue`.
+- `packages/mcp-server/src/live-session-consumer.test-support.ts`: exports test constants, `RecordingLedger`, `History`, `serveLive`, `settle`, `cleanupLiveHarness`, `call`, `toolValue`, and `responseFingerprint`.
 
-## Contracts (invariants and failure behaviour the code enforces)
+## Contracts
 
-- Periods must match `YYYY-MM-DD`; `exportPeriod` sorts by `(ts, id)`, refuses empty periods, checks `eventHash`, writes the blob before the manifest, and converts `PeriodReadError` to `read_refused`.
-- `verifyPeriod` checks manifest shape and period, blob presence, SHA-256, canonical NDJSON, event hashes, chain order, count, `first_seq === 1`, `last_seq === count`, and `chain_head`; with `liveHead: true` it also requires live head and full live event-set equality.
-- `verifyTtlWindow` refuses when `livePeriods` is absent or fails, when any expiring period fails verification, or when a required retention check returns false or throws.
-- `greptimePeriodReader` pages with a cursor, refuses non-advancing cursors, and throws `PeriodReadError` with rule `invalid_period`, `truncated`, `timeout`, or `unavailable`; defaults are page size 1000, `maxRows` 1,000,000, page timeout 10,000 ms, and deadline 300,000 ms.
-- `livePeriods` validates a finite non-empty range, requests `maxDays + 1` rows, and throws `truncated` above the cap.
-- `S3ArchiveObjectStore` validates keys before prefixing and wraps client failures in `ArchiveStoreError`; `read` returns `null` only after `exists` reports absence.
-- `lessonContentIssue` returns an issue for null, empty, placeholder, or clause-less title-like text; `writeLesson` returns typed `LessonResult` values rather than throwing for provenance, admission, port, governance, and verification failures shown in the code.
-- `LinearClient.graphql` throws `LinearError` for fetch failure, non-OK status, non-JSON, GraphQL errors, missing data, or schema mismatch; state helpers throw when the required state is absent.
-- `ActionsQueue.open` validates repo, task, requester, engine, ref, head SHA, trigger, and optional `order_id`, and scans task, evidence, and requester text with `scanWorkbook`; `claim` delegates the conditional claim to the driver and rejects `stale_after_ms` below `ACTIONS_CLAIM_STALE_MS`; `#close` requires the standing claimant.
+- Periods must match `YYYY-MM-DD`. `greptimePeriodReader` pages by cursor in one UTC day; exceeding `maxRows`, exceeding per-page or overall time bounds, a page failure, or a non-advancing cursor throws `PeriodReadError` with `truncated`, `timeout`, or `unavailable`. `livePeriods` refuses invalid ranges, failed listing, non-timestamp days, and results over `maxDays`.
+- `exportPeriod` sorts by `(ts, id)`, refuses empty periods and events whose stored hash differs from `eventHash` of the remaining fields, writes the blob before the manifest, and sets `first_seq` to 1 and `last_seq` to `count`. `verifyPeriod` requires canonical newline-terminated NDJSON that re-encodes identically, a matching digest, matching count/ordinals/chain head, and, when `liveHead: true` is passed, equality with live head, live count, and ordered live hashes/ids/prevs. `verifyTtlWindow` verifies every live period starting before `now - ttlMs` and the retention port when present; any failure refuses the whole window.
+- `S3ArchiveObjectStore` validates keys before prefixing and throws `ArchiveStoreError` (`bad_key` or `io`); `read` returns `null` only when `exists` reports absence.
+- `lessonContentIssue` returns an issue for null, empty, placeholder, or clause-less title-like text; `writeLesson` refuses missing provenance or input before port calls, returns typed refusals for deadline/port, admission, unverified, conflict, and governance outcomes, and in `off` mode returns `off` in `writeLesson` after input checks, while `writeLaneLesson` returns `off` immediately.
+- `LinearClient.graphql` applies `AbortSignal.timeout`, throws `LinearError` on transport, HTTP, non-JSON, envelope, GraphQL-error, missing-data, and schema failures. State resolvers throw when the required state is absent. `issueRelations` throws when pagination does not advance.
+- `ActionsQueue` validates repo, ids, refs, head SHA, trigger, timestamps, claimant/actor, and result fields; drivers make claim and close conditional on stored status/claimant. `claim` rejects `stale_after_ms` below `ACTIONS_CLAIM_STALE_MS`. Emit failures are returned as `emit_error` after the driver write.
 
-## Connections (what it depends on)
+## Connections
 
-- Archive code depends on `packages/mcp-server/src/greptime.ts`, `packages/mcp-server/src/service.ts` (`rowToEvent`), `packages/mcp-server/src/blob-store.ts`, `packages/mcp-server/src/blob-store-s3.ts`, `packages/mcp-server/src/event.ts`, `packages/mcp-server/src/r2.ts`, and `zod`.
-- `packages/mcp-server/src/ledger-run.ts` depends on `packages/mcp-server/src/config.ts`, `packages/mcp-server/src/greptime.ts`, `packages/mcp-server/src/ledger-archive.ts`, `packages/mcp-server/src/service.ts`, `packages/mcp-server/src/redact.ts`, and `@​substrate/ledger`.
-- `packages/mcp-server/src/lessons.ts` depends on admission, contradiction, policy, governed-write, event, and redaction modules named in its imports.
-- `packages/mcp-server/src/loop-actions-queue.ts` depends on Bun `SQL`, `node:crypto`, and `scanWorkbook`; the watcher depends on `node:fs/promises` and the queue's notify channel.
+- The archive core depends on `blob-store.ts` (`BlobStore`, `sha256Digest`), `event.ts` (`canonicalJson`, `eventHash`, `parseStoredLine`, `StoredEvent`), and `zod`. The Greptime reader depends on `greptime.ts` types and `rowToEvent` from `service.ts`; the live adapter also uses `epochMsAnyUnit`, the S3 adapter stores, and `r2RetentionProbe` from `r2.ts`.
+- `ledger-run.ts` depends on `config.ts`, `greptime.ts`, `ledger-archive.ts`, `ledger-period-archive-live.ts`, `service.ts`, `redact.ts`, and `@​substrate/ledger`.
+- `lessons.ts` depends on `anda/write-admission.ts`, `event.ts`, `memory-contradiction.ts`, `memory-policy.ts`, `memory-write.ts`, and `redact.ts`. `live-session-consumer.test-support.ts` builds on `config.ts`, `greptime.ts`, `observe.ts`, `server.ts`, `service.ts`, `cache.ts`, and planning test support.
+- The queue depends on `loop-workbook-registry.ts` (`scanWorkbook`) and Bun `SQL`; the watcher depends on the queue's notify channel and Node filesystem promises.
 
-## Review notes (what to check when it changes)
+## Review notes
 
-- Check that archive reads still refuse rather than return partial periods on row cap, timeout, deadline, page failure, or stuck cursor.
-- Check that manifest writes remain after blob writes, digest and chain checks remain in `verifyPeriod`, and the TTL path still uses the full live-set comparison.
-- Check key validation and prefix handling in `packages/mcp-server/src/ledger-period-archive-s3.ts`, and that missing-object `null` is not broadened to other failures.
-- Check lesson provenance, idempotency-key inputs, admission mode, contradiction handling, and deadline behaviour when changing `packages/mcp-server/src/lessons.ts`.
-- Check that Linear label updates remain additive in the shown payload construction, state resolution still filters by type or exact `In Review` name, and pagination still rejects non-advancing cursors.
-- Check that queue claims and closes remain driver-conditional, emit failures surface as `emit_error` without undoing the shown write path, and the watcher still re-reads the queue after each NOTIFY hint.
+- Check that any change to paging, timeouts, `maxRows`/`maxDays`, or cursor handling still refuses rather than returning partial periods or lists, and that `withinPage` still clears its timer.
+- Check manifest/blob ordering in `exportPeriod`, canonical-form checks in `decodeNdjson`, and that `verifyPeriod` without `liveHead: true` is not treated by callers as a live comparison; check `verifyTtlWindow` still verifies the full live set for expiring periods.
+- Check S3 key validation, prefix normalization, and the R2 versus `Bun.S3Client` branch in `createBunS3ArchiveStore`; check `archiveGateWiring` still returns `{flag:"off"}` without building ports when the gate is off and an `unavailable` wiring when the bucket is null.
+- Check lesson mode parsing, provenance normalization, deadline handling, and the superseding-subjects hint passed to `governMemoryWrite`; check Linear mutations still send only the fields constructed in `updateIssue` and that label caching remains keyed by team and name.
+- Check parity between `InMemoryActionsQueueDriver` and `PostgresActionsQueueDriver` for insert, claim, and close preconditions, and that the watcher still refreshes at startup, coalesces concurrent hints, and writes via a same-directory temp file plus rename.
 
 <!-- openwiki:generated -->
 
