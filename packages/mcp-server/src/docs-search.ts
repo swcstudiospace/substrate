@@ -1100,7 +1100,7 @@ async function searchDocsPlane(deps: SearchDeps, question: string, surface: Surf
 		backend,
 		// F-50: derive from both signals so `degraded_datasets` can never ride a healthy reply.
 		degraded: lexicalReason !== undefined || (degradedDatasets?.length ?? 0) > 0,
-		...(lexicalReason !== undefined ? { reason: lexicalReason, degraded_datasets: degradedDatasets } : {}),
+		...(lexicalReason !== undefined ? { reason: lexicalReason, degraded_datasets: readable.map((dataset) => ({ dataset: dataset.name, reason: lexicalReason })) } : {}),
 		...(graph !== undefined ? { graph } : {}),
 		...(tandem !== undefined ? { tandem } : {}),
 	};
