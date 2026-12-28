@@ -18720,7 +18720,11 @@ function icebergCatalogProbe(env: Record<string, string | undefined>, fetchImpl:
 		const polaris = loadPolarisSettings(env);
 		const tokens = polaris === null ? null : new PolarisTokenSource({ catalogUrl, clientId: polaris.clientId, clientSecret: polaris.clientSecret, scope: polaris.scope, fetchImpl });
 		const catalog = createRestCatalog({ url: catalogUrl, warehouse, ...(tokens !== null ? { tokenProvider: () => tokens.token() } : { token: loadFabricDataplaneSettings(env).r2?.apiToken ?? undefined }), fetchImpl });
-		return () => catalog.probe();
+		return () =>
+			catalog.probe().catch((error: unknown) => {
+				tokens?.invalidate();
+				throw error;
+			});
 	} catch (error) {
 		// Settings errors name the variable only.
 		process.stderr.write(`[substrate] iceberg: the catalog cannot be probed: ${error instanceof Error ? error.message : "bad settings"}\n`);

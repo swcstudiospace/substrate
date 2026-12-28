@@ -1351,6 +1351,23 @@ describe("append-mode enforcement", () => {
 			setSystemTime();
 		}
 		expect({ mints, configs }).toEqual({ mints: 1, configs: 2 });
+		// A restarted catalog refuses the old token: that probe reads down, and the next one mints a new token and reads up.
+		let issued = 0;
+		let accepted = "t1";
+		const restarting = rosterOf(icebergEnv, (async (input: string | URL | Request, init?: RequestInit) => {
+			if (new URL(String(input)).pathname.endsWith("/v1/oauth/tokens")) return Response.json({ access_token: `t${++issued}`, expires_in: 3600 });
+			return new Headers(init?.headers).get("authorization") === `Bearer ${accepted}` ? Response.json({ defaults: {}, overrides: {} }) : new Response("", { status: 401 });
+		}) as typeof fetch);
+		try {
+			expect((await restarting())?.state).toBe("up");
+			accepted = "t2";
+			setSystemTime(new Date(start + 2 * HEALTHZ_PROBE_WINDOW_MS + 10_000));
+			expect((await restarting())?.state).toBe("down");
+			setSystemTime(new Date(start + 3 * HEALTHZ_PROBE_WINDOW_MS + 15_000));
+			expect((await restarting())?.state).toBe("up");
+		} finally {
+			setSystemTime();
+		}
 
 		expect((await rosterOf(icebergEnv, catalog(() => new Response("", { status: 503 })))())?.state).toBe("down");
 		const unreachable = (async () => {
@@ -1373,6 +1390,16 @@ describe("append-mode enforcement", () => {
 			expect(await stateOf()).toBe("unknown");
 		} finally {
 			await extraPlanes.stop();
+		}
+		// A server that answers `/ping` but refuses the credentials cannot serve a query, so the plane is down.
+		const refused = await ExtraPlanes.start(config.extraPlanes, {
+			fetchImpl: (async (input: string | URL | Request) =>
+				new URL(String(input)).pathname === "/ping" ? new Response("Ok.\n") : new Response("", { status: 403 })) as unknown as typeof fetch,
+		});
+		try {
+			expect(await stateOf(refused)).toBe("down");
+		} finally {
+			await refused.stop();
 		}
 	});
 
