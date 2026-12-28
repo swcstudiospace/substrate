@@ -7,7 +7,8 @@
  * canonical call into a hash chain, records the response exactly as returned,
  * and issues a proof-carrying receipt — the chain entry itself, whose hash
  * links it to every entry before it. The reader (`verifyVerifierChain`)
- * re-derives the whole chain and names the first gap, edit or reorder.
+ * re-derives the whole chain and names the first gap, edit or reorder; handed
+ * an expected head (the anchoring leg's view), it also names a truncation.
  *
  * The descriptor and skill checks are a conformance TWIN of the Rattle
  * programmes in the Cosmo kernel (`core/tool_call`, `core/skill_call` —
@@ -27,8 +28,12 @@
  * in this order, with no gaps and no after-the-fact edits; the recorded
  * response is the response that returned; a skill artefact is bit-for-bit
  * the registered SKILL.json. It does NOT prove the tool did its work rightly
- * behind the envelope. This is hash-chain verification; it is not
- * zero-knowledge proofing, and nothing here may be described as that.
+ * behind the envelope. The chain is unsigned until the anchoring leg
+ * (SUBSTRATE-406, gated) covers it: on its own it proves internal
+ * consistency, and a truncation is detectable only against an expected head
+ * held elsewhere — which is what anchoring provides. This is hash-chain
+ * verification; it is not zero-knowledge proofing, and nothing here may be
+ * described as that.
  *
  * Pure but for the injected chain store; no environment, no clock — the
  * caller hands `recorded_at` in. Wiring follows the memory-receipts pattern
@@ -43,6 +48,10 @@ export const MAX_TOOL_NAME = 128;
 export const MAX_SKILL_ID = 256;
 /** The most required names, and the most typed members, of a descriptor (kernel `MAX_ARGUMENTS`). */
 export const MAX_ARGUMENTS = 256;
+/** The most bytes of an envelope text — the kernel port frame bound (1 MiB). */
+export const MAX_ENVELOPE_BYTES = 1_048_576;
+/** The deepest nesting an envelope or a canonicalised value may have. */
+export const MAX_DEPTH = 128;
 /** The chain's genesis link: the `prev_hash` of entry 0. */
 export const GENESIS_HASH = "0".repeat(64);
 
@@ -67,6 +76,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Set a member without ever touching a prototype: `__proto__` becomes an own data property. */
+function setMember(obj: Record<string, unknown>, key: string, value: unknown): void {
+	if (key === "__proto__") {
+		Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+	} else {
+		obj[key] = value;
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /* Strict JSON envelope parsing (repeated keys refused, as the kernel  */
 /* evidence module refuses them) + canonicalisation.                   */
@@ -83,9 +101,15 @@ export class EnvelopeParseError extends Error {
 /**
  * Parse JSON text strictly: a repeated object key is an error (the kernel's
  * evidence module answers a repeated key `Bad` after unescaping), trailing
- * data is an error, and the grammar is JSON's own — nothing wider.
+ * data is an error, an unpaired surrogate escape is an error, and the
+ * grammar is JSON's own — nothing wider. Bounded: at most
+ * `MAX_ENVELOPE_BYTES` of text and `MAX_DEPTH` of nesting, so a crafted
+ * envelope cannot exhaust the stack of whatever path runs the verifier.
  */
 export function parseEnvelope(text: string): unknown {
+	if (Buffer.byteLength(text, "utf8") > MAX_ENVELOPE_BYTES) {
+		throw new EnvelopeParseError(`envelope over ${MAX_ENVELOPE_BYTES} bytes`, 0);
+	}
 	let at = 0;
 	const fail = (message: string): never => {
 		throw new EnvelopeParseError(message, at);
@@ -128,8 +152,22 @@ export function parseEnvelope(text: string): unknown {
 				} else if (esc === "u") {
 					const hex = text.slice(at + 1, at + 5);
 					if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail("bad unicode escape");
-					out += String.fromCharCode(parseInt(hex, 16));
+					const unit = parseInt(hex, 16);
 					at += 5;
+					if (unit >= 0xd800 && unit <= 0xdbff) {
+						// A high surrogate must be followed by its low half; the pair unescapes together.
+						if (text[at] !== "\\" || text[at + 1] !== "u") fail("unpaired surrogate escape");
+						const lowHex = text.slice(at + 2, at + 6);
+						if (!/^[0-9a-fA-F]{4}$/.test(lowHex)) fail("bad unicode escape");
+						const low = parseInt(lowHex, 16);
+						if (low < 0xdc00 || low > 0xdfff) fail("unpaired surrogate escape");
+						out += String.fromCharCode(unit, low);
+						at += 6;
+					} else if (unit >= 0xdc00 && unit <= 0xdfff) {
+						fail("unpaired surrogate escape");
+					} else {
+						out += String.fromCharCode(unit);
+					}
 				} else {
 					fail("bad escape");
 				}
@@ -148,7 +186,8 @@ export function parseEnvelope(text: string): unknown {
 		if (!Number.isFinite(value)) fail("number out of range");
 		return value;
 	}
-	function parseValue(): unknown {
+	function parseValue(depth: number): unknown {
+		if (depth > MAX_DEPTH) fail(`nesting over ${MAX_DEPTH}`);
 		skipWs();
 		const ch = text[at];
 		if (ch === "{") {
@@ -167,7 +206,7 @@ export function parseEnvelope(text: string): unknown {
 				skipWs();
 				if (text[at] !== ":") fail("expected ':'");
 				at++;
-				obj[key] = parseValue();
+				setMember(obj, key, parseValue(depth + 1));
 				skipWs();
 				if (text[at] === ",") {
 					at++;
@@ -189,7 +228,7 @@ export function parseEnvelope(text: string): unknown {
 				return arr;
 			}
 			for (;;) {
-				arr.push(parseValue());
+				arr.push(parseValue(depth + 1));
 				skipWs();
 				if (text[at] === ",") {
 					at++;
@@ -217,7 +256,7 @@ export function parseEnvelope(text: string): unknown {
 		}
 		return parseNumber();
 	}
-	const value = parseValue();
+	const value = parseValue(0);
 	skipWs();
 	if (at !== text.length) fail("trailing data");
 	return value;
@@ -228,8 +267,15 @@ export function parseEnvelope(text: string): unknown {
  * code-unit order), arrays in order, no whitespace, strings JSON-escaped,
  * integers plain, other finite numbers in shortest round-trip form, -0 as 0.
  * The same value always canonicalises to the same bytes, whoever built it.
+ * Nesting beyond `MAX_DEPTH` is refused — which also refuses a cyclic
+ * value, whose nesting never ends.
  */
 export function canonicaliseJson(value: unknown): string {
+	return canonicaliseAt(value, 0);
+}
+
+function canonicaliseAt(value: unknown, depth: number): string {
+	if (depth > MAX_DEPTH) throw new Error(`canonicaliseJson: nesting over ${MAX_DEPTH}`);
 	if (value === null) return "null";
 	if (value === true) return "true";
 	if (value === false) return "false";
@@ -239,10 +285,10 @@ export function canonicaliseJson(value: unknown): string {
 		return JSON.stringify(value);
 	}
 	if (typeof value === "string") return JSON.stringify(value);
-	if (Array.isArray(value)) return `[${value.map((item) => canonicaliseJson(item)).join(",")}]`;
+	if (Array.isArray(value)) return `[${value.map((item) => canonicaliseAt(item, depth + 1)).join(",")}]`;
 	if (isPlainObject(value)) {
 		const keys = Object.keys(value).sort();
-		return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicaliseJson(value[key])}`).join(",")}}`;
+		return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicaliseAt(value[key], depth + 1)}`).join(",")}}`;
 	}
 	throw new Error(`canonicaliseJson: unsupported type ${typeof value}`);
 }
@@ -297,6 +343,9 @@ function kindMatches(kind: ExpectedKind, value: unknown): boolean {
 /**
  * The descriptor made of these values, if it is valid — else null (the
  * kernel answers an invalid descriptor `Ok(None)`; the twin returns null).
+ * Names are labels on both sides of the descriptor: a required name, and a
+ * typed member's name, each at most `MAX_TOOL_NAME` bytes with no control
+ * characters, and no name twice in `required`.
  */
 export function parseToolDescriptor(value: unknown): ToolDescriptor | null {
 	if (!isPlainObject(value)) return null;
@@ -308,6 +357,7 @@ export function parseToolDescriptor(value: unknown): ToolDescriptor | null {
 		if (!Array.isArray(value.required) || value.required.length > MAX_ARGUMENTS) return null;
 		for (const name of value.required) {
 			if (!isLabel(name, MAX_TOOL_NAME)) return null;
+			if (required.includes(name)) return null;
 			required.push(name);
 		}
 	}
@@ -315,6 +365,7 @@ export function parseToolDescriptor(value: unknown): ToolDescriptor | null {
 	if (value.types !== undefined) {
 		if (!isPlainObject(value.types) || Object.keys(value.types).length > MAX_ARGUMENTS) return null;
 		for (const [name, kind] of Object.entries(value.types)) {
+			if (!isLabel(name, MAX_TOOL_NAME)) return null;
 			if (typeof kind !== "string" || !EXPECTED_KINDS.includes(kind)) return null;
 			types[name] = kind as ExpectedKind;
 		}
@@ -420,6 +471,36 @@ export interface VerifierChainEntry {
 	entry_hash: string;
 }
 
+/** Whether a value is shaped like a chain entry, with every field of the right kind. */
+export function isChainEntry(value: unknown): value is VerifierChainEntry {
+	if (!isPlainObject(value)) return false;
+	return (
+		typeof value.seq === "number" &&
+		Number.isInteger(value.seq) &&
+		value.seq >= 0 &&
+		typeof value.prev_hash === "string" &&
+		SHA256_HEX.test(value.prev_hash) &&
+		typeof value.principal === "string" &&
+		(value.kind === "tool" || value.kind === "skill") &&
+		typeof value.name === "string" &&
+		typeof value.decision === "string" &&
+		typeof value.call_hash === "string" &&
+		SHA256_HEX.test(value.call_hash) &&
+		(value.response_hash === null || (typeof value.response_hash === "string" && SHA256_HEX.test(value.response_hash))) &&
+		typeof value.recorded_at === "string" &&
+		typeof value.entry_hash === "string" &&
+		SHA256_HEX.test(value.entry_hash)
+	);
+}
+
+/** A chain store that could not be read as a chain. The read fails closed; no content reaches the error. */
+export class ChainStoreError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ChainStoreError";
+	}
+}
+
 /** Where chain entries are kept. `list` returns them in append order. */
 export interface VerifierChainStore {
 	append(entry: VerifierChainEntry): Promise<void>;
@@ -439,20 +520,37 @@ export class InMemoryVerifierChainStore implements VerifierChainStore {
 
 /**
  * The chain store over an append-only JSONL file: one canonical entry per
- * line, appended, never rewritten. A line that does not parse fails the
- * read closed — a damaged chain is a broken chain, not a shorter one.
+ * line, appended, never rewritten. Appends from this process are serialised
+ * (a promise queue), so two calls in one process cannot read the same head
+ * and fork the chain; writers in OTHER processes are out of scope — the
+ * chain has one writer by deployment, as the audit gate has one server.
+ * A line that does not parse strictly, or is not shaped like an entry,
+ * fails the read closed: a damaged chain is a broken chain, not a shorter
+ * one, and the error names no line's content.
  */
 export class JsonlVerifierChainStore implements VerifierChainStore {
 	constructor(readonly path: string) {}
+	#tail: Promise<void> = Promise.resolve();
 	async append(entry: VerifierChainEntry): Promise<void> {
-		appendFileSync(this.path, `${canonicaliseJson(entry)}\n`, "utf8");
+		const run = this.#tail.then(() => {
+			appendFileSync(this.path, `${canonicaliseJson(entry)}\n`, "utf8");
+		});
+		this.#tail = run.catch(() => {});
+		return run;
 	}
 	async list(): Promise<VerifierChainEntry[]> {
 		if (!existsSync(this.path)) return [];
 		const out: VerifierChainEntry[] = [];
 		for (const line of readFileSync(this.path, "utf8").split("\n")) {
 			if (line.trim() === "") continue;
-			out.push(JSON.parse(line) as VerifierChainEntry);
+			let parsed: unknown;
+			try {
+				parsed = parseEnvelope(line);
+			} catch {
+				throw new ChainStoreError("chain line does not parse");
+			}
+			if (!isChainEntry(parsed)) throw new ChainStoreError("chain line is not an entry");
+			out.push(parsed);
 		}
 		return out;
 	}
@@ -475,15 +573,34 @@ function entryHashOf(entry: Omit<VerifierChainEntry, "entry_hash">): string {
 	return hashOfValue(entry);
 }
 
+function deriveChain(entries: VerifierChainEntry[]): ChainVerification {
+	let prevHash = GENESIS_HASH;
+	for (let seq = 0; seq < entries.length; seq++) {
+		const entry = entries[seq] as VerifierChainEntry;
+		if (!isChainEntry(entry)) return { verdict: "broken", at_seq: seq, reason: "malformed" };
+		if (entry.seq !== seq) return { verdict: "broken", at_seq: seq, reason: "seq-gap" };
+		if (entry.prev_hash !== prevHash) return { verdict: "broken", at_seq: seq, reason: "prev-mismatch" };
+		const { entry_hash, ...rest } = entry;
+		if (entryHashOf(rest) !== entry_hash) return { verdict: "broken", at_seq: seq, reason: "hash-mismatch" };
+		prevHash = entry_hash;
+	}
+	return { verdict: "verified", count: entries.length };
+}
+
 /**
  * Append one verified call to the chain and return its receipt: the entry
- * itself. The chain is read first so the new entry links to the true head;
- * a store that cannot be read or written throws, and the wiring below
- * answers that `failed` — a call whose receipt did not land is never
- * silently unrecorded where the wiring is on.
+ * itself. The chain is re-derived first and a broken chain is REFUSED —
+ * the writer never silently extends a fork or an edit — then the new entry
+ * links to the true head. A store that cannot be read or written throws,
+ * and the wiring below answers that `failed`: a call whose receipt did not
+ * land is never silently unrecorded where the wiring is on.
  */
 export async function recordVerifiedCall(store: VerifierChainStore, input: RecordCallInput): Promise<VerifierChainEntry> {
 	const existing = await store.list();
+	const prior = deriveChain(existing);
+	if (prior.verdict === "broken") {
+		throw new ChainStoreError(`refusing to extend a broken chain (${prior.reason} at ${prior.at_seq})`);
+	}
 	const prev = existing[existing.length - 1];
 	const base: Omit<VerifierChainEntry, "entry_hash"> = {
 		seq: existing.length,
@@ -503,26 +620,35 @@ export async function recordVerifiedCall(store: VerifierChainStore, input: Recor
 
 export type ChainVerification =
 	| { verdict: "verified"; count: number }
-	| { verdict: "broken"; at_seq: number; reason: "seq-gap" | "prev-mismatch" | "hash-mismatch" };
+	| { verdict: "broken"; at_seq: number; reason: "seq-gap" | "prev-mismatch" | "hash-mismatch" | "malformed" | "head-mismatch" };
+
+/** The head an outside holder (the anchoring leg) last saw: how many entries, and the last entry's hash. */
+export interface ExpectedHead {
+	count: number;
+	head_hash: string;
+}
 
 /**
  * Re-derive the whole chain: sequence with no gaps from 0, every
  * `prev_hash` the previous entry's hash, every `entry_hash` the hash of
- * its fields. The first break is named by seq and reason; an edit, a
- * removal and a reorder each break it in a named way.
+ * its fields, every entry shaped like an entry. The first break is named
+ * by seq and reason; an edit, a removal and a reorder each break it in a
+ * named way. A chain on its own cannot prove it was not truncated — hand
+ * `expectedHead` (what an outside holder last anchored) and a shorter
+ * chain, or one ending at a different hash, is `head-mismatch`.
  */
-export async function verifyVerifierChain(store: VerifierChainStore): Promise<ChainVerification> {
+export async function verifyVerifierChain(store: VerifierChainStore, expectedHead?: ExpectedHead): Promise<ChainVerification> {
 	const entries = await store.list();
-	let prevHash = GENESIS_HASH;
-	for (let seq = 0; seq < entries.length; seq++) {
-		const entry = entries[seq] as VerifierChainEntry;
-		if (entry.seq !== seq) return { verdict: "broken", at_seq: seq, reason: "seq-gap" };
-		if (entry.prev_hash !== prevHash) return { verdict: "broken", at_seq: seq, reason: "prev-mismatch" };
-		const { entry_hash, ...rest } = entry;
-		if (entryHashOf(rest) !== entry_hash) return { verdict: "broken", at_seq: seq, reason: "hash-mismatch" };
-		prevHash = entry_hash;
+	const derived = deriveChain(entries);
+	if (derived.verdict === "broken") return derived;
+	if (expectedHead !== undefined) {
+		const head = entries[entries.length - 1];
+		const headHash = head === undefined ? GENESIS_HASH : head.entry_hash;
+		if (entries.length !== expectedHead.count || headHash !== expectedHead.head_hash) {
+			return { verdict: "broken", at_seq: Math.min(entries.length, expectedHead.count), reason: "head-mismatch" };
+		}
 	}
-	return { verdict: "verified", count: entries.length };
+	return derived;
 }
 
 /* ------------------------------------------------------------------ */
@@ -541,17 +667,20 @@ export type RecordCallOutcome = "off" | "recorded" | "failed";
 /**
  * Record one call's receipt through the wiring. Never throws: a store
  * error is `failed`, and a caller running the verifier in enforce mode
- * answers the call denied on it — never silently unrecorded.
+ * answers the call denied on it — never silently unrecorded. The error's
+ * kind (its constructor name) rides along so a failure can be told from
+ * another; no content reaches it — a call, a response and a store's row
+ * are all content, and none is named.
  */
 export async function recordCallReceipt(
 	wiring: ToolcallVerifierWiring | undefined,
 	input: RecordCallInput,
-): Promise<{ outcome: RecordCallOutcome; receipt: VerifierChainEntry | null }> {
+): Promise<{ outcome: RecordCallOutcome; receipt: VerifierChainEntry | null; error?: string }> {
 	if (wiring === undefined || !wiring.enabled) return { outcome: "off", receipt: null };
 	try {
 		const receipt = await recordVerifiedCall(wiring.store, input);
 		return { outcome: "recorded", receipt };
-	} catch {
-		return { outcome: "failed", receipt: null };
+	} catch (err) {
+		return { outcome: "failed", receipt: null, error: err instanceof Error ? err.name : "Error" };
 	}
 }

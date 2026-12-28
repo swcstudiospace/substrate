@@ -189,7 +189,7 @@ describe("wiring (memory-receipts pattern)", () => {
 				return [];
 			},
 		};
-		expect(await recordCallReceipt({ enabled: true, store: broken }, input())).toEqual({ outcome: "failed", receipt: null });
+		expect(await recordCallReceipt({ enabled: true, store: broken }, input())).toMatchObject({ outcome: "failed", receipt: null });
 	});
 	test("on records and returns the receipt", async () => {
 		const store = new InMemoryVerifierChainStore();
@@ -197,5 +197,83 @@ describe("wiring (memory-receipts pattern)", () => {
 		expect(outcome).toBe("recorded");
 		expect(receipt?.entry_hash).toHaveLength(64);
 		expect(receipt?.call_hash).toBe(hashOfValue(input().call));
+	});
+});
+
+describe("review-fix hardening", () => {
+	test("a __proto__ key is an own property, never a prototype", () => {
+		const value = parseEnvelope('{"__proto__":{"polluted":true},"a":1}') as Record<string, unknown>;
+		expect(Object.hasOwn(value, "__proto__")).toBe(true);
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+		expect(canonicaliseJson(value)).toBe('{"__proto__":{"polluted":true},"a":1}');
+		expect(() => parseEnvelope('{"__proto__":1,"__proto__":2}')).toThrow(EnvelopeParseError);
+	});
+	test("nesting and size are bounded", () => {
+		const deep = "[".repeat(200) + "]".repeat(200);
+		expect(() => parseEnvelope(deep)).toThrow(EnvelopeParseError);
+		expect(() => parseEnvelope('{"a":"' + "x".repeat(1_100_000) + '"}')).toThrow(EnvelopeParseError);
+		const cyclic: Record<string, unknown> = {};
+		cyclic.self = cyclic;
+		expect(() => canonicaliseJson(cyclic)).toThrow();
+	});
+	test("unpaired surrogate escapes are refused; pairs unescape", () => {
+		expect(() => parseEnvelope('{"a":"\\ud83d"}')).toThrow(EnvelopeParseError);
+		expect(() => parseEnvelope('{"a":"\\ude00"}')).toThrow(EnvelopeParseError);
+		expect(parseEnvelope('{"a":"\\ud83d\\ude00"}')).toEqual({ a: "😀" });
+	});
+	test("descriptor names are labels on both sides; required names never repeat", () => {
+		expect(parseToolDescriptor({ name: "t", class: "read", decision: "allow", required: ["a", "a"] })).toBeNull();
+		expect(parseToolDescriptor({ name: "t", class: "read", decision: "allow", types: { "": "string" } })).toBeNull();
+		expect(parseToolDescriptor({ name: "t", class: "read", decision: "allow", types: { ok: "string" } })).not.toBeNull();
+	});
+	test("a malformed entry is a named break, not a throw", async () => {
+		const store = new InMemoryVerifierChainStore();
+		await recordVerifiedCall(store, input());
+		store.entries.push({ seq: 1 } as never);
+		expect(await verifyVerifierChain(store)).toEqual({ verdict: "broken", at_seq: 1, reason: "malformed" });
+	});
+	test("the writer refuses to extend a broken chain", async () => {
+		const store = new InMemoryVerifierChainStore();
+		const first = await recordVerifiedCall(store, input());
+		store.entries[0] = { ...first, decision: "deny" };
+		await expect(recordVerifiedCall(store, input())).rejects.toThrow();
+	});
+	test("a truncation shows against an expected head", async () => {
+		const store = new InMemoryVerifierChainStore();
+		await recordVerifiedCall(store, input());
+		const head = await recordVerifiedCall(store, input());
+		store.entries.pop();
+		expect(await verifyVerifierChain(store, { count: 2, head_hash: head.entry_hash })).toEqual({
+			verdict: "broken",
+			at_seq: 1,
+			reason: "head-mismatch",
+		});
+		expect(await verifyVerifierChain(store)).toEqual({ verdict: "verified", count: 1 });
+	});
+	test("a JSONL line with a repeated key fails the read closed", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w6-verifier-"));
+		try {
+			const path = join(dir, "chain.jsonl");
+			const store = new JsonlVerifierChainStore(path);
+			const entry = await recordVerifiedCall(store, input());
+			const { appendFileSync } = await import("node:fs");
+			appendFileSync(path, `{"seq":1,"seq":2,"entry_hash":"${entry.entry_hash}"}\n`, "utf8");
+			await expect(store.list()).rejects.toThrow();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+	test("a failed record names the error kind, never content", async () => {
+		const broken: VerifierChainStore = {
+			async append() {
+				throw new Error("store down");
+			},
+			async list() {
+				return [];
+			},
+		};
+		const result = await recordCallReceipt({ enabled: true, store: broken }, input());
+		expect(result.outcome).toBe("failed");
+		expect(result.error).toBe("Error");
 	});
 });
