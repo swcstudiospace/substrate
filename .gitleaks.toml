@@ -29,3 +29,8 @@ regexes = [
 [[allowlists]]
 description = "Capability-token test vectors signed with throwaway keys"
 paths = ['''^packages/mcp-server/src/fabric-vectors\.fixture\.json$''']
+
+[[allowlists]]
+description = "did:key identifiers are public keys, not secrets"
+regexTarget = "line"
+regexes = ['''did:key:z[1-9A-HJ-NP-Za-km-z]{40,}''']
