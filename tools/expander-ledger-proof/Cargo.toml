@@ -19,7 +19,7 @@ gkr_engine = { git = "https://github.com/PolyhedraZK/Expander", branch = "main" 
 serdes = { git = "https://github.com/PolyhedraZK/Expander", branch = "main" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10.8"
+sha2 = "0.11.3"
 hex = "0.4"
 
 [workspace]
