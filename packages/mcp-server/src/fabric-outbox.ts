@@ -90,6 +90,8 @@ export interface FabricStore {
 	pendingLag(): Promise<PendingLag>;
 	/** Pending row counts by subject, when the adapter can split the backlog (the shed gate's authoritative depth). */
 	pendingSubjectCounts?(): Promise<ReadonlyMap<string, number>>;
+	/** How many messages consumers have dead-lettered. Rejects when the store cannot answer: the caller reads that as a failure, never as zero. */
+	deadLetterCount(): Promise<number>;
 }
 
 /** The outbox's backlog: unpublished rows, and the creation time (epoch ms) of the oldest, null when none is pending. */
@@ -178,6 +180,11 @@ export class FabricOutbox {
 	/** Pending counts by subject, or null when the store cannot split the backlog. Rejects when a store that can, cannot answer. */
 	async pendingBySubject(): Promise<ReadonlyMap<string, number> | null> {
 		return this.store.pendingSubjectCounts === undefined ? null : this.store.pendingSubjectCounts();
+	}
+
+	/** How many messages consumers have dead-lettered. Rejects when the store cannot answer. */
+	deadLetterCount(): Promise<number> {
+		return this.store.deadLetterCount();
 	}
 
 	/** Which of these dedupe keys the outbox already holds (G2's sweep). Rejects when the store cannot answer. */
@@ -588,6 +595,10 @@ export class MemoryFabricStore implements FabricStore {
 			}));
 	}
 
+	async deadLetterCount(): Promise<number> {
+		return this.committed.deadLetters.size;
+	}
+
 	/** Committed dead letters, for tests. */
 	deadLetters(): DeadLetter[] {
 		return [...this.committed.deadLetters.values()];
@@ -738,6 +749,13 @@ export class PostgresFabricStore implements FabricStore {
 			where published_at is null
 			group by subject`) as Array<{ subject: string; pending: number | string }>;
 		return new Map(rows.map((row) => [row.subject, Number(row.pending)]));
+	}
+
+	async deadLetterCount(): Promise<number> {
+		const rows = (await this.sql`select count(*) as dead from fabric_dlq`) as Array<{ dead: number | string }>;
+		const row = rows[0];
+		if (row === undefined) throw new Error("dead letter count read returned no row");
+		return Number(row.dead);
 	}
 
 	async pendingLag(): Promise<PendingLag> {

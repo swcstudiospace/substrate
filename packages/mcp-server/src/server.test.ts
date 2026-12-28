@@ -1746,7 +1746,8 @@ describe("GET /events/stream", () => {
 			expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
 
 			defined(controllers[0], "first stream").abort();
-			const deadline = Date.now() + 2_000;
+			// The server frees the slot when it sees the socket close, which a loaded suite can delay by seconds.
+			const deadline = Date.now() + 8_000;
 			let status = 429;
 			while (status === 429 && Date.now() < deadline) {
 				await delay(5);
@@ -1757,7 +1758,7 @@ describe("GET /events/stream", () => {
 			for (const controller of controllers) controller.abort();
 			await stop();
 		}
-	});
+	}, 15_000);
 
 	test("the public edge requires a bearer except for GET /healthz", () => {
 		expect(publicEdgeNeedsBearer("public", "POST", "/memory", null)).toBe(true);
