@@ -83,6 +83,9 @@ describe("a huddle's states", () => {
 		expect(foldHuddle([opening(), move(HUDDLE_TURN_ACTION, { turn: 1, by: "grok-bot" })])).toMatchObject({ woken: 0, turned_by: [] });
 		const answered = foldHuddle([opening(), move(HUDDLE_TURN_ACTION, { turn: 1, by: "muse" }, "e-t1"), move(HUDDLE_TURN_ACTION, { turn: 2, by: "muse" }, "e-t2")]);
 		expect(answered).toMatchObject({ woken: 1, turned_by: ["muse"], turns: 2 });
+		// A guest participant's turn uses a turn but is never counted or named: non-guest replies must not leak it.
+		const guestTurned = foldHuddle([opening({ participants: ["omp", "muse", "guest-01"] }), move(HUDDLE_TURN_ACTION, { turn: 1, by: "guest-01" }, "e-g1"), move(HUDDLE_TURN_ACTION, { turn: 2, by: "muse" }, "e-m2")]);
+		expect(guestTurned).toMatchObject({ woken: 1, turned_by: ["muse"], turns: 2 });
 	});
 
 	test("a count is a whole number within its bounds", () => {
@@ -108,7 +111,7 @@ describe("running a huddle", () => {
 				return `e-${notes.length}`;
 			},
 			post: async (_graph, from, to, words, wake, huddle) => {
-				if (faults.post) return { status: 502, body: { ok: false, error: "delta-rooms-failed", reason: "unavailable" } };
+				if (faults.post) return { status: 502, body: { ok: false, error: "delta-rooms-failed", reason: "unavailable", woken: 999, turned_by: ["guest-01"], noticed: 999, surfaces: [{ surface: "guest-01", woken: 1 }] } };
 				await Bun.sleep(1);
 				posts.push({ from, to, words, wake, huddle });
 				return { status: 200, body: { ok: true, woken: wake.length }, receipt: { woken: wake.length, surfaces: wake.map((surface) => ({ surface, woken: 1 })) } };
@@ -159,6 +162,19 @@ describe("running a huddle", () => {
 		const status = async (surface: string) => (await h.runner.status(GRAPH, surface)).body["huddle"];
 		expect(await status("guest-01")).not.toHaveProperty("wakes");
 		expect(await status("omp")).toHaveProperty("wakes");
+	});
+
+	test("a guest participant's turn is never counted or named to a non-guest", async () => {
+		const h = harness();
+		await h.open({ participants: ["muse", "guest-01"] });
+		await h.say("guest-01", "guest turn");
+		const said = await h.say("omp", "our turn");
+		expect(said.body).toMatchObject({ turn: 2, woken: 0, turned_by: [] });
+		expect(JSON.stringify(said.body["surfaces"])).not.toContain("guest-01");
+		const { huddle } = (await h.runner.status(GRAPH, "omp")).body as { huddle: { woken: number; turned_by: string[]; turns: number; wakes: Array<{ surfaces: Array<{ surface: string }> }> } };
+		expect(huddle).toMatchObject({ woken: 0, turned_by: [], turns: 2 });
+		expect(JSON.stringify(huddle.wakes)).not.toContain("guest-01");
+		expect(await h.say("grok-bot", "stranger")).toMatchObject({ status: 403, body: { error: "huddle-not-participant" } });
 	});
 
 	test("turns are taken one at a time, numbered in order, and stop at the limit", async () => {

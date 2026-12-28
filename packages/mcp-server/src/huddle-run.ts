@@ -96,8 +96,10 @@ export class HuddleRunner {
 	private async receipt(graphId: string, surface: string, huddleId: string, turn: number, receipt: WakeReceipt | undefined): Promise<{ noticed?: number; surfaces?: SurfaceWake[] }> {
 		if (receipt === undefined) return {};
 		// The note names the count `noticed`: on a huddle, `woken` is a turn taken, and a receipt can only prove a notice was queued.
-		await this.ports.note(graphId, `huddle ${huddleId}: wake at turn ${turn}`, { action: HUDDLE_WAKE_ACTION, huddle_id: huddleId, turn, at: new Date(this.now()).toISOString(), ...(receipt.woken === undefined ? {} : { noticed: receipt.woken }), surfaces: receipt.surfaces }).catch(() => null);
-		return isGuestSurface(surface) ? {} : { ...(receipt.woken === undefined ? {} : { noticed: receipt.woken }), surfaces: receipt.surfaces };
+		// A guest surface has no line in a receipt: never store or return one, whatever the port handed back.
+		const surfaces = receipt.surfaces.filter((line) => !isGuestSurface(line.surface));
+		await this.ports.note(graphId, `huddle ${huddleId}: wake at turn ${turn}`, { action: HUDDLE_WAKE_ACTION, huddle_id: huddleId, turn, at: new Date(this.now()).toISOString(), ...(receipt.woken === undefined ? {} : { noticed: receipt.woken }), surfaces }).catch(() => null);
+		return isGuestSurface(surface) ? {} : { ...(receipt.woken === undefined ? {} : { noticed: receipt.woken }), surfaces };
 	}
 
 	open(input: { graphId: string; surface: string; question: string; participants: readonly string[]; minutes: number; turns: number }): Promise<HuddleReply> {
@@ -154,10 +156,13 @@ export class HuddleRunner {
 			const turn = huddle.turns + 1;
 			if ((await this.ports.note(graphId, `huddle ${huddleId}: turn ${turn} by ${surface}`, { action: HUDDLE_TURN_ACTION, huddle_id: huddleId, turn, by: surface })) === null) return unrecorded();
 			const sent = await this.ports.post(graphId, surface, null, `Huddle ${huddleId}, turn ${turn} of ${huddle.max_turns}:\n\n${words}`, huddle.participants.filter((name) => name !== surface), huddleId);
+			// Mirror foldHuddle exactly, so this reply and the next status agree: only a non-opener, non-guest participant counts.
 			const turnedBy = [...huddle.turned_by];
-			if (surface !== huddle.opened_by && !turnedBy.includes(surface)) turnedBy.push(surface);
+			if (surface !== huddle.opened_by && !isGuestSurface(surface) && huddle.participants.includes(surface) && !turnedBy.includes(surface)) turnedBy.push(surface);
 			const woken = isGuestSurface(surface) ? {} : { woken: turnedBy.length, turned_by: turnedBy };
-			if (sent.status !== 200) return { status: sent.status, body: { ...sent.body, turn, turns_left: huddle.max_turns - turn, ...woken } };
+			// The post's own wake fields never ride along: on failure they would leak a guest caller a count, and a non-guest one a stale count.
+			const { woken: _sentWoken, turned_by: _sentTurnedBy, noticed: _sentNoticed, surfaces: _sentSurfaces, ...failure } = sent.body;
+			if (sent.status !== 200) return { status: sent.status, body: { ...failure, turn, turns_left: huddle.max_turns - turn, ...woken } };
 			return { status: 200, body: { ok: true, huddle_id: huddleId, turn, turns_left: huddle.max_turns - turn, ...woken, ...(await this.receipt(graphId, surface, huddleId, turn, sent.receipt)) } };
 		});
 	}

@@ -12,6 +12,7 @@
  */
 import { createPhaseNode } from "@continuum/kernel";
 import type { SurfaceWake, WakeReceipt } from "./room-wake.ts";
+import { isGuestSurface } from "./types.ts";
 
 export type HuddleMode = "off" | "on";
 
@@ -68,9 +69,9 @@ export interface Huddle {
 	closed_by: string | null;
 	/** The id of the note that closed it, the source its summary is kept under; null while open. */
 	closed_event: string | null;
-	/** How many addressed surfaces have actually woken: taken a turn in this huddle. Delivery and a queued notice never count. */
+	/** How many addressed surfaces have actually woken: taken a turn in this huddle. Delivery and a queued notice never count. A guest participant's turn counts toward `turns` but never here: a guest has no sessions to wake and is never named in `turned_by`, so no reply leaks that a guest took part by turning. */
 	woken: number;
-	/** The surfaces counted in `woken`, in the order they first took a turn. The opener is never one of them. */
+	/** The surfaces counted in `woken`, in the order they first took a turn. The opener and every guest surface are never among them. */
 	turned_by: string[];
 	/** The newest {@link HUDDLE_WAKES_MAX} wake receipts, newest first. */
 	wakes: HuddleWake[];
@@ -152,7 +153,7 @@ export function foldHuddle(notes: readonly HuddleNote[]): Huddle | null {
 	const turnedBy: string[] = [];
 	for (const note of turnNotes) {
 		const by = text(note.payload?.["by"]);
-		if (by !== null && by !== found.opened_by && found.participants.includes(by) && !turnedBy.includes(by)) turnedBy.push(by);
+		if (by !== null && by !== found.opened_by && !isGuestSurface(by) && found.participants.includes(by) && !turnedBy.includes(by)) turnedBy.push(by);
 	}
 	return {
 		...found,

@@ -100,7 +100,8 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
   sessions that only hold the notice) and, when none was woken, a `reason`: `no_repo`, `no_live_session`, `stale`, `not_granted`, `refused`
   (`detail` is the queue's code), `messaging_off`, `budget` or `error`. `noticed` is absent when it is not known (`messaging_off`, `budget`).
 - **Woken means a turn.** A huddle's own `woken` is stricter than a receipt: it counts the addressed surfaces that have actually taken a
-  turn in the huddle, and `turned_by` names them. A notice queued for a surface with no resident session to consume it, or consumed by a
+  turn in the huddle, and `turned_by` names them. A guest participant's turn still uses a turn but is never counted or named there (nor in a
+  receipt's `surfaces`): guests have no sessions to wake, and no reply reveals a guest turn by naming or counting it. A notice queued for a surface with no resident session to consume it, or consumed by a
   resident that never answers, leaves `woken` at 0 however many sessions were noticed. The huddle's notice is also its own: it names the
   poster (any turn, not only the opener's) and the `huddle_say` call that answers it, so a resident woken by it can act at once. The closing
   summary's notice instead names the closed huddle and its inbox, with no `huddle_say` instruction, since a landed huddle takes no turn.
