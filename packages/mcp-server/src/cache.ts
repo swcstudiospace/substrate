@@ -1578,8 +1578,10 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 			if (chunk.superseded_by !== undefined && chunk.superseded_by !== null && typeof chunk.superseded_by !== "string") return false;
 			if (chunk.derived !== undefined && chunk.derived !== true) return false;
 			if (chunk.provenance !== undefined) {
+				if (typeof chunk.provenance !== "object" || chunk.provenance === null) return false;
+				const prov = chunk.provenance as Record<string, unknown>;
 				for (const f of ["bank", "document_id", "graph_id", "session_id", "node_id", "file_path", "chunk_id"] as const) {
-					if (chunk.provenance[f] !== undefined && typeof chunk.provenance[f] !== "string") return false;
+					if (prov[f] !== undefined && typeof prov[f] !== "string") return false;
 				}
 			}
 		}
