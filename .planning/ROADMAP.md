@@ -188,6 +188,7 @@ Huddle Continuum, phases 139–144 ([plan](milestones/v1.20-huddle-continuum.md)
 - 139 live fabric repair: HC-01..03 merged (#536). The 24-hour probe check, the largest burn source and HC-04..06 (deploy, sign-ins) are operator steps.
 - 140 Delta threads as a data plane: HC-10..13 merged (#501).
 - 141 wake and steering: HC-20 (#497), HC-22 (#517), HC-21 and HC-23 (#537) merged.
+- 142 huddle wake leg (runners-upgrade W1, 2026-12-28): `woken` counts turns taken, never notices held; huddle posts wake with a huddle notice naming `huddle_say`. Merged #580, deployed release-20261228-6687e3d, live-proven (huddle hd-b74fe184b432be24: omp turned with no human relay, `woken: 1`). Record: phases/142-huddle-wake-leg/.
 - 142 huddle continuum: HC-30..33 merged (#504).
 - 143 recall: HC-40 merged (#534), behind `SUBSTRATE_HUDDLE_RECALL`.
 - 144 Web3 within what can run: open (#477, #481, separate sessions); HC-52 and HC-53 are owner decisions.
