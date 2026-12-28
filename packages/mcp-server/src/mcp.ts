@@ -475,7 +475,8 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
 	// Rehydrate/enforce invariants at this store boundary: a contradictory `degraded: false` on a
-	// fallback/`none`/`hindsight` reply must never enter (or be replayed from) the replay cache healthy.
+	// fallback/`none` reply must never enter (or be replayed from) the replay cache healthy. Bare
+	// `hindsight` (no fallback marker) stays replayable, as it was pre-Phase-145 (F-48).
 	result = withInferredDegraded(result);
 	if (result.degraded === true || result.fallback !== undefined) return;
 	if (ragResultCache.size >= RAG_RESULT_CAP) {

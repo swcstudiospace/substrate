@@ -204,23 +204,24 @@ export interface SearchReply {
 
 /**
  * The single rehydration of `degraded` for a reply stored before it became required. Degradation is
- * implied by an explicit `fallback` marker, any `degraded_datasets`, or a `backend` that cannot have
- * served the whole answer: `none` (the pre-Phase-145 `failed()` shape — no backend answered) and
- * `hindsight` (never a configured primary; only the fallback serves under that name, so without an
- * explicit healthy marker it was fallback-served). Such replies were never storable, so rehydrating
- * them `degraded: true` keeps `searchReplyStorable`/health from replaying a failed answer as healthy.
- * A primary-named reply (`index`/`lightrag`) without other markers rehydrates healthy, and replies
- * already carrying a boolean pass through untouched.
+ * implied by an explicit `fallback` marker, any `degraded_datasets`, or `backend: "none"` (the
+ * pre-Phase-145 `failed()` shape — no backend answered, so it cannot have served the whole answer).
+ * Bare `backend: "hindsight"` does NOT imply it (F-46/F-48): `DocsBackend` is only `lightrag`/`index`,
+ * every in-repo Hindsight fallback constructor sets `fallback` (and `degraded: true`), and a bare
+ * `hindsight` reply was storable/replayable pre-Phase-145 — inferring degraded would misreport a
+ * directly-configured Hindsight deployment and change legacy replay. A primary-named reply
+ * (`index`/`lightrag`) without other markers rehydrates healthy, and replies already carrying a
+ * boolean pass through untouched.
  */
 export function withInferredDegraded<
 	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined },
 >(reply: T): Omit<T, "degraded"> & { degraded: boolean } {
-	// Invariants win over a present boolean: a `fallback` marker, a `none`/`hindsight` backend or any
+	// Invariants win over a present boolean: a `fallback` marker, a `none` backend or any
 	// `degraded_datasets` means the configured backend did not serve the whole answer, so a contradictory
 	// `degraded: false` (e.g. a replayed failed reply) is corrected, never trusted. A tandem reply carries
 	// no `fallback` marker (its primary served), so it is unaffected.
 	const implied =
-		reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0;
+		reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
 	if (reply.degraded === degraded) return reply as Omit<T, "degraded"> & { degraded: boolean };
 	return { ...reply, degraded };
@@ -274,8 +275,9 @@ export function searchReplyStorable(reply: SearchReply): boolean {
 	// forgotten text for every later caller, and a replay would do the same. It is per call, like `context`.
 	if (Object.hasOwn(reply, "tandem")) return false;
 	// Store boundary: enforce the same backend/fallback invariants as `withInferredDegraded`, so a
-	// contradictory `degraded: false` on a fallback/`none`/`hindsight` reply is never stored or replayed healthy.
-	if (reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight") return false;
+	// contradictory `degraded: false` on a fallback/`none` reply is never stored or replayed healthy.
+	// Bare `hindsight` (no fallback) is not hard-rejected (F-46): it falls through to the flag check.
+	if (reply.fallback !== undefined || reply.backend === "none") return false;
 	return reply.degraded !== true && (reply.degraded_datasets === undefined || reply.degraded_datasets.length === 0);
 }
 

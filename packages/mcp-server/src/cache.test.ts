@@ -2235,17 +2235,6 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(classOf(cacheKey("memory-search", "cursor", "0", {}))).toBe("memory-search");
 		expect(classOf(cacheKey("graph-view", "cursor", "0", {}))).toBe("graph-view");
 		expect(classOf(cacheKey("docs-search", "cursor", "0", {}))).toBe("docs-search");
-	});
-
-	test("docs-search legacy entries without `degraded` are rehydrated on read, not missed (F-36)", async () => {
-		const cache = cacheOf(new FakeRedis());
-		const healthy = { repo: "acme/app", q: "healthy" };
-		const failed = { repo: "acme/app", q: "failed" };
-		await cache.put("docs-search", "cursor", healthy, { chunks: [], untrusted: "notice", backend: "lightrag" }, 300);
-		await cache.put("docs-search", "cursor", failed, { chunks: [], untrusted: "notice", backend: "hindsight" }, 300);
-		type Reply = { chunks: unknown[]; untrusted: string; backend: string; degraded: boolean };
-		expect(await cache.peek<Reply>("docs-search", "cursor", healthy)).toMatchObject({ degraded: false, backend: "lightrag" });
-		expect(await cache.peek<Reply>("docs-search", "cursor", failed)).toMatchObject({ degraded: true, backend: "hindsight" });
 		expect(classOf(snapshotKey("brief-snapshot", "cursor", {}))).toBe("brief-snapshot");
 		expect(classOf(MEMORY_GENERATION_KEY)).toBe("gen");
 		expect(classOf(graphGenerationKey("ut-1"))).toBe("gen");
@@ -2255,6 +2244,21 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(classOf("substrate:v1:__proto__:abc")).toBeNull();
 		expect(classOf("substrate:v1:warehouse:3:coverage:abc")).toBe("warehouse");
 		expect(classOf(warehouseCacheKey("3", "coverage", "abc"))).toBe("warehouse");
+	});
+
+	test("docs-search legacy entries without `degraded` are rehydrated on read, not missed (F-36)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const healthy = { repo: "acme/app", q: "healthy" };
+		const failed = { repo: "acme/app", q: "failed" };
+		const hindsight = { repo: "acme/app", q: "hindsight" };
+		await cache.put("docs-search", "cursor", healthy, { chunks: [], untrusted: "notice", backend: "lightrag" }, 300);
+		await cache.put("docs-search", "cursor", failed, { chunks: [], untrusted: "notice", backend: "hindsight", fallback: "hindsight" }, 300);
+		await cache.put("docs-search", "cursor", hindsight, { chunks: [], untrusted: "notice", backend: "hindsight" }, 300);
+		type Reply = { chunks: unknown[]; untrusted: string; backend: string; degraded: boolean };
+		expect(await cache.peek<Reply>("docs-search", "cursor", healthy)).toMatchObject({ degraded: false, backend: "lightrag" });
+		expect(await cache.peek<Reply>("docs-search", "cursor", failed)).toMatchObject({ degraded: true, backend: "hindsight" });
+		// Bare `hindsight` with no fallback marker was storable pre-Phase-145: it rehydrates healthy (F-46/F-48).
+		expect(await cache.peek<Reply>("docs-search", "cursor", hindsight)).toMatchObject({ degraded: false, backend: "hindsight" });
 	});
 
 	test("the warehouse class carries the 300s ceiling, its gen key and its key builder", () => {

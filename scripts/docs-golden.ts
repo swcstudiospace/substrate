@@ -123,7 +123,7 @@ export interface ScoredReply {
  * omits `degraded` on healthy replies (the old `degraded?: true` wire shape), so the required-boolean
  * type would otherwise lie at runtime (`undefined`); degraded replies carried `degraded: true` then too.
  * Inference mirrors `withInferredDegraded` (`docs-search.ts`): missing flag + `fallback`, a
- * `none`/`hindsight` backend, or any `degraded_datasets` ⇒ degraded, else healthy.
+ * `none` backend, or any `degraded_datasets` ⇒ degraded, else healthy (bare `hindsight` included).
  */
 export function normalizeScoredReply(raw: unknown): ScoredReply {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("docs/search reply must be a JSON object");
@@ -133,7 +133,7 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 	if (!Array.isArray(reply.chunks)) throw new Error("docs/search reply must carry a chunks array");
 	if (reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) throw new Error("docs/search reply degraded_datasets must be an array");
 	const implied =
-		reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0;
+		reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
 	if (reply.degraded === degraded) return reply;
 	return { ...reply, degraded };

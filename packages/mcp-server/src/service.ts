@@ -18122,13 +18122,17 @@ export class Substrate {
 		const backend = this.config.docsBackend;
 		const ready = this.docsBackendReady();
 		const last = this.docsLast;
-		// Phase 145 plan §3: `off` (backend not set up) ⇒ `true`; `unknown` (no search yet, backend ready) ⇒
-		// `false`. Otherwise the last search's flag.
-		const degradedNow = !ready ? true : last?.degraded ?? false;
-		if (!ready) return { backend, state: "off", degraded: true };
-		if (last === null) return { backend, state: "unknown", degraded: false };
+		// Phase 145 plan §3, as amended by review F-44/F-45: `off` (backend not set up) ⇒ `true`, still carrying
+		// the last search's served_by/reason/at when one ran; `unknown` (no search yet, backend ready) ⇒
+		// `degraded` absent — not-yet-known must not read as affirmatively healthy. Otherwise the last flag.
+		if (!ready) {
+			if (last === null) return { backend, state: "off", degraded: true };
+			const { degraded: _lastDegraded, ...rest } = last;
+			return { ...rest, backend, state: "off", degraded: true };
+		}
+		if (last === null) return { backend, state: "unknown" };
 		const { degraded: _lastDegraded, ...rest } = last;
-		return { ...rest, backend, state: degradedNow ? "degraded" : "ok", degraded: degradedNow };
+		return { ...rest, backend, state: last.degraded ? "degraded" : "ok", degraded: last.degraded };
 	}
 
 	/**
@@ -19124,8 +19128,8 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
-	/** Always present (Phase 145 plan §3): `true` while `off` or when the last search was not served whole by the configured backend; `false` while `unknown` (no search yet) and after a whole answer. While `off`, no `served_by`/`reason`/`at` from an earlier search is carried, so the object cannot contradict itself. */
-	degraded: boolean;
+	/** Phase 145 plan §3 as amended (F-44/F-45): `true` while `off` or when the last search was not served whole; `false` after a whole answer; absent while `unknown` (no search yet — not-yet-known is not healthy). While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
+	degraded?: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;
 	at?: string;

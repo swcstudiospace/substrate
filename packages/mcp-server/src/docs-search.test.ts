@@ -1094,15 +1094,16 @@ describe("a docs reply names who served it", () => {
 		expect(primaryDidNotServe(reply, "index")).toBe(false);
 	});
 
-	test("withInferredDegraded is the one rehydration: fallback/degraded_datasets/none/hindsight imply degraded; a primary backend alone does not (Phase 145 F-24/F-25)", () => {
+	test("withInferredDegraded is the one rehydration: fallback/degraded_datasets/none imply degraded; bare hindsight does not (Phase 145 F-24/F-25, F-46)", () => {
 		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
 		expect(withInferredDegraded({ ...base }).degraded).toBe(false);
 		expect(withInferredDegraded({ ...base, degraded_datasets: [{ dataset: "agent-substrate", reason: "boom" }] }).degraded).toBe(true);
 		expect(withInferredDegraded({ ...base, backend: "hindsight" as const, fallback: "hindsight" as const }).degraded).toBe(true);
-		// A pre-Phase-145 `none` reply was a failed answer, and `hindsight` is only ever the fallback's
-		// name: omitting the flag, both rehydrate degraded and therefore not storable (never replayed healthy).
-		expect(withInferredDegraded({ ...base, backend: "hindsight" as const }).degraded).toBe(true);
-		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "hindsight" as const }))).toBe(false);
+		// A pre-Phase-145 `none` reply was a failed answer, so it rehydrates degraded. Bare `hindsight`
+		// (no fallback marker) was storable then and every fallback constructor sets `fallback`, so it
+		// rehydrates healthy and stays storable/replayable (F-46/F-48).
+		expect(withInferredDegraded({ ...base, backend: "hindsight" as const }).degraded).toBe(false);
+		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "hindsight" as const }))).toBe(true);
 		expect(withInferredDegraded({ ...base, backend: "none" as const }).degraded).toBe(true);
 		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "none" as const }))).toBe(false);
 		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "hindsight" as const, fallback: "hindsight" as const }))).toBe(false);
@@ -1111,10 +1112,10 @@ describe("a docs reply names who served it", () => {
 		// Invariants win over a contradictory present boolean (F-29): a failed reply replayed with
 		// `degraded: false` is corrected and never storable, whatever the stored flag claimed.
 		expect(withInferredDegraded({ ...base, backend: "none" as const, degraded: false }).degraded).toBe(true);
-		expect(withInferredDegraded({ ...base, backend: "hindsight" as const, degraded: false }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, backend: "hindsight" as const, degraded: false }).degraded).toBe(false);
 		expect(withInferredDegraded({ ...base, fallback: "hindsight" as const, degraded: false }).degraded).toBe(true);
 		expect(searchReplyStorable({ ...base, backend: "none" as const, degraded: false })).toBe(false);
-		expect(searchReplyStorable({ ...base, backend: "hindsight" as const, degraded: false })).toBe(false);
+		expect(searchReplyStorable({ ...base, backend: "hindsight" as const, degraded: false })).toBe(true);
 		expect(searchReplyStorable({ ...base, fallback: "hindsight" as const, degraded: false })).toBe(false);
 	});
 });

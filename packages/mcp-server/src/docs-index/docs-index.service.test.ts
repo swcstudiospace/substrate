@@ -98,7 +98,7 @@ describe("the index backend", () => {
 		const { substrate } = server(flaky, memoryPlanningHashStore(), async (input, init) => (embedding ? teiFetch(input, init) : new Response("busy", { status: 503 })), { SUBSTRATE_DOCS_SEARCH_BUDGET_MS: "2500" });
 		const restore = withoutHindsightEnv();
 		try {
-			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "unknown", degraded: false });
+			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "unknown" });
 
 			await substrate.searchDocs({ question: "first" }, "omp");
 			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "ok", degraded: false, served_by: "index", at: expect.any(String) });
@@ -117,6 +117,10 @@ describe("the index backend", () => {
 			const missed = await substrate.searchDocs({ question: "third" }, "omp");
 			expect(missed).toMatchObject({ backend: "none", degraded: true, reason: "deadline (2500 ms docs budget)" });
 			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", degraded: true, served_by: "none", reason: "timeout" });
+
+			// `off` after a search still carries who last served and why (F-45).
+			spyOn(substrate, "docsBackendReady").mockReturnValue(false);
+			expect((await substrate.health()).docs).toMatchObject({ backend: "index", state: "off", degraded: true, served_by: "none", reason: "timeout", at: expect.any(String) });
 		} finally {
 			restore();
 		}

@@ -1537,14 +1537,15 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 		// be rehydrated here, where every reader (`getOrLoad` hit/stale, `peek`, `peekMany`, persist round-trip)
 		// passes through — not only in `service.searchDocs`. Rehydration runs BEFORE `shapeOk`: an absent-flag
 		// legacy entry must reach it (and be a hit), never a shape rejection/miss. Invariants (fallback/`none`/
-		// `hindsight`/`degraded_datasets`) win over a contradictory stored boolean, mirroring `withInferredDegraded`.
+		// `degraded_datasets`) win over a contradictory stored boolean, mirroring `withInferredDegraded`;
+		// bare `hindsight` does not imply degraded (F-46: it was storable/replayable pre-Phase-145 and every
+		// fallback constructor sets `fallback`).
 		let value: unknown = parsed.v;
 		if (klass === "docs-search" && value !== null && typeof value === "object") {
 			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown };
 			const implied =
 				reply.fallback !== undefined ||
 				reply.backend === "none" ||
-				reply.backend === "hindsight" ||
 				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 			const degraded = implied || reply.degraded === true;
 			if (reply.degraded !== degraded) value = { ...reply, degraded };
