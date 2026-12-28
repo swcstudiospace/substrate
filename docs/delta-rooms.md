@@ -93,12 +93,22 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
   closer's own words, not as something the others agreed.
 - **Record.** The huddle's moves are notes on the chain `huddle:<graph_id>` and hold no words. The words are room posts, recorded and scoped as
   [below](#what-leaves-this-host). It is not written as `loop.transition`, so it does not appear in the task's loop views or in `graph_continuum`.
-- **Wake receipt.** With agent messaging on, a live session counts as woken only if it holds an unread notice and was seen (opened, moved or
+- **Wake receipt.** With agent messaging on, a live session counts as noticed only if it holds an unread notice and was seen (opened, moved or
   heartbeat) in the last 15 minutes; an older one still gets the notice. The delivered question and each delivered turn are noted with a receipt
-  (`huddle.wake`). `huddle_open` and `huddle_say` answer `woken` and `surfaces`; `huddle_status` answers the latest `woken` and the newest 20
-  `wakes`, newest first (turn 0 is the question). A guest is shown none of this. Each `surfaces` entry has `surface`, `woken`, `queued` (older
+  (`huddle.wake`). `huddle_open` and `huddle_say` answer `noticed` and `surfaces`; `huddle_status` answers the newest 20
+  `wakes`, newest first (turn 0 is the question), each with its `noticed`. A guest is shown none of this. Each `surfaces` entry has `surface`, `woken`, `queued` (older
   sessions that only hold the notice) and, when none was woken, a `reason`: `no_repo`, `no_live_session`, `stale`, `not_granted`, `refused`
-  (`detail` is the queue's code), `messaging_off`, `budget` or `error`. `woken` is absent when it is not known (`messaging_off`, `budget`).
+  (`detail` is the queue's code), `messaging_off`, `budget` or `error`. `noticed` is absent when it is not known (`messaging_off`, `budget`).
+- **Woken means a turn.** A huddle's own `woken` is stricter than a receipt: it counts the addressed surfaces that have actually taken a
+  turn in the huddle, and `turned_by` names them. A guest participant's turn still uses a turn but is never counted or named there (nor in a
+  receipt's `surfaces`): guests have no sessions to wake, and no reply reveals a guest turn by naming or counting it. A notice queued for a surface with no resident session to consume it, or consumed by a
+  resident that never answers, leaves `woken` at 0 however many sessions were noticed. The huddle's notice is also its own: it names the
+  poster (any turn, not only the opener's) and the `huddle_say` call that answers it, so a resident woken by it can act at once. The closing
+  summary's notice instead names the closed huddle and its inbox, with no `huddle_say` instruction, since a landed huddle takes no turn.
+  **BREAKING CHANGE:** `huddle_open`/`huddle_say` replies previously put the receipt's noticed-session count in `woken` (absent when unknown);
+  they now always answer `woken` as the turn count above (guests still see none of `woken`/`turned_by`/`noticed`/`surfaces`) and put the
+  receipt count in `noticed`. Callers that read `woken` as sessions noticed must switch to `noticed`; `woken: 0` after opening now means
+  nobody has answered, not that nobody was noticed.
 - **Failures.** A move is noted before anything is sent; if the ledger does not store it, nothing is sent. A turn Delta then fails to deliver still
   counts. A question that could not be delivered leaves the huddle open (`delivered: false`) for its opener to close. `huddle_close` reports the surfaces the summary did not reach (`missed`) and what became of the memory write (`memory`: `kept`, or the
   write's outcome). The surface that closed it may call `huddle_close` again to send the summary and write the memory once more, so a send that

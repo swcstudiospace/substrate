@@ -4262,8 +4262,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	const huddleReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
 	const huddleId = z.string().describe("the id huddle_open answered");
 	const wakeNote =
-		"`woken` counts the recipients' live sessions that hold an unread notice and were seen in the last 15 minutes, so can act on it; it is absent when that is not known. " +
-		"`surfaces` says per surface how many, how many older sessions only hold the notice (`queued`), and why none was woken (`reason`).";
+		"`woken` counts the addressed surfaces that have actually taken a turn in the huddle (`turned_by` names them; a guest surface's turn is never counted or named there); delivery and a queued notice never count, so a huddle nobody has answered reads `woken: 0`. " +
+		"`noticed` and `surfaces` report the wake notices instead: per surface, how many live sessions seen in the last 15 minutes hold an unread notice, how many older sessions only hold it (`queued`), and why none holds one (`reason`). " +
+		"BREAKING CHANGE from the earlier receipt-count meaning of `woken`: callers that read `woken` as sessions noticed must use `noticed` instead — `woken: 0` on open/say now means nobody has yet taken a turn, not that nobody was noticed.";
 
 	server.registerTool(
 		"huddle_open",
@@ -4312,7 +4313,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		{
 			title: "Show a task's huddle",
 			description:
-				"The task's newest huddle: who is in it, turns used, deadline, and whether it is active, held (and why) or landed. Null when there is none. `wakes` holds the newest 20 wake receipts (turn 0 is the question), newest first, and `woken` the latest one's count." +
+				"The task's newest huddle: who is in it, turns used, deadline, and whether it is active, held (and why) or landed. Null when there is none. `woken` counts the addressed surfaces that have taken a turn (`turned_by` names them), and `wakes` holds the newest 20 wake receipts (turn 0 is the question), newest first, each with its `noticed` count of sessions holding a notice." +
 				(peopleNote === "" ? "" : ` \`human_messages\` holds what people typed into the room since it opened.${peopleNote}`),
 			inputSchema: { graph_id: roomGraph },
 			// With operators listed it reads the room from Delta and notes each typed message on the ledger once, so it is not read-only.

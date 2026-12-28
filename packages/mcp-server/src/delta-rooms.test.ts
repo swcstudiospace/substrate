@@ -638,8 +638,34 @@ describe("waking a room's recipients", () => {
 		expect(opened.body).toMatchObject({ woken: 0, surfaces: [{ surface: "muse", woken: 0, queued: 1, reason: "stale" }] });
 		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
 		await h.authority.heartbeat(h.peer.access);
-		expect((await h.substrate.huddleSay("omp", { graph_id: GRAPH, huddle_id: opened.body["huddle_id"], text: "t" })).body).toMatchObject({ woken: 1, surfaces: [{ surface: "muse", woken: 1 }] });
+		const said = await h.substrate.huddleSay("omp", { graph_id: GRAPH, huddle_id: opened.body["huddle_id"], text: "t" });
+		expect(said.body).toMatchObject({ noticed: 1, surfaces: [{ surface: "muse", woken: 1 }] });
+		// The opener's own turn wakes nobody: `woken` counts only addressed surfaces that have taken a turn.
+		expect(said.body).toMatchObject({ woken: 0, turned_by: [] });
+		expect(h.queued(h.peer.sessionId)[0]?.body).toContain("huddle_say");
 		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
+	});
+
+	test("a turn notice names its poster, not the opener, and the closing notice names no huddle_say", async () => {
+		// Both posters must be agent principals here, or the inbox refuses their notices before any session is woken.
+		const h = await harness({ SUBSTRATE_HUDDLE: "on", [STEERING_AGENT_PRINCIPALS_ENV]: "omp,muse" });
+		const mark = async (surface: "omp" | "muse", session: { sessionId: string; sessionBinding: string }) => {
+			const last = h.queued(session.sessionId).slice(-1)[0];
+			if (last !== undefined) await h.substrate.steeringMarkRead({ surface, isOperator: false }, { directive_id: last.id, session_id: session.sessionId, session_binding: session.sessionBinding });
+		};
+		const opened = await h.substrate.huddleOpen("omp", { graph_id: GRAPH, question: "q", surfaces: ["muse"] });
+		const id = opened.body["huddle_id"];
+		expect(h.queued(h.peer.sessionId)[0]?.body).toContain("omp posted in huddle");
+		expect(h.queued(h.peer.sessionId)[0]?.body).not.toContain("opened huddle");
+		await mark("muse", h.peer);
+		await h.substrate.huddleSay("muse", { graph_id: GRAPH, huddle_id: id, text: "t" });
+		expect(h.queued(h.own.sessionId)[0]?.body).toContain("muse posted in huddle");
+		expect(h.queued(h.own.sessionId)[0]?.body).not.toContain("muse opened huddle");
+		await mark("omp", h.own);
+		await h.substrate.huddleClose("omp", { graph_id: GRAPH, huddle_id: id, summary: "done" });
+		const closing = h.queued(h.peer.sessionId).slice(-1)[0]?.body ?? "";
+		expect(closing).toContain(`closed huddle ${id}`);
+		expect(closing).not.toContain("huddle_say");
 	});
 
 	test("with agent messaging off the reply has no woken and nothing is queued", async () => {
