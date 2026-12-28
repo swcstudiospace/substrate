@@ -58,9 +58,10 @@ describe("evaluateBudget", () => {
 });
 
 describe("settings and signatures", () => {
-	test("off unless exactly on; the halt signature names the loop, scope and limit", () => {
+	test("on for 1, true, yes or on, else off; the halt signature names the loop, scope and limit", () => {
 		expect(loopBudgetFromEnv(" ON ")).toBe(true);
-		expect(loopBudgetFromEnv("true")).toBe(false);
+		expect(loopBudgetFromEnv("true")).toBe(true);
+		expect(loopBudgetFromEnv("enabled")).toBe(false);
 		expect(budgetHaltSignature("g1", { scope: "phase:p2", binding: "cost_usd" })).toBe("g1|over-budget|phase:p2|cost_usd");
 	});
 });

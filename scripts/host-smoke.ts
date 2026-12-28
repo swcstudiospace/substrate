@@ -124,6 +124,7 @@ export function fakeVmPool(pool: Map<string, FakeActor>): (graphId: string) => V
 				readHistory: async () => ({ events: [] }),
 				cancelPrompt: async () => undefined,
 				unload: async () => undefined,
+				delete: async () => undefined,
 			},
 			respondPermission: async () => ({ status: "not_pending" as const }),
 		};
@@ -222,6 +223,7 @@ export function workedVm(actor: WorkedActor): VmHandle {
 			readHistory: async () => ({ events: [] }),
 			cancelPrompt: async () => undefined,
 			unload: async () => undefined,
+			delete: async () => undefined,
 		},
 		respondPermission: async () => {
 			actor.permissionCalls += 1;

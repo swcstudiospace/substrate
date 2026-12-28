@@ -14,7 +14,6 @@ from substrate_dispatcher.worktree import (
     DEFAULT_MIN_FREE_GB,
     MIN_FREE_ENV,
     ROOTS_ENV,
-    WORKTREE_ROOTS_ENV,
     WORKTREES_ROOT,
     WorktreeRefused,
     creation_root,
@@ -22,7 +21,6 @@ from substrate_dispatcher.worktree import (
     min_free_bytes,
     repo_checkout,
     validate_graph_id,
-    worktree_root,
     worktree_roots,
 )
 
@@ -33,7 +31,6 @@ MIN_FREE_BYTES = DEFAULT_MIN_FREE_GB * 1024**3
 def _clean_floor_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv(MIN_FREE_ENV, raising=False)
     monkeypatch.delenv(ROOTS_ENV, raising=False)
-    monkeypatch.delenv(WORKTREE_ROOTS_ENV, raising=False)
     # Keep the host's real checkouts out of discovery; each test places its own under tmp_path.
     monkeypatch.setattr("substrate_dispatcher.worktree.REPOS_ROOT", tmp_path / "no-repos-root")
 
@@ -291,20 +288,14 @@ def test_ensure_worktree_floor_follows_env(repo: Path, tmp_path: Path, monkeypat
         ("/x//y/../z: /w ", Path("/x/z")),
     ],
 )
-def test_worktree_root_is_the_first_absolute_entry(raw, expected):
+def test_creation_root_is_the_first_absolute_entry(raw, expected):
     env = {} if raw is None else {ROOTS_ENV: raw}
-    assert worktree_root(env) == expected
+    assert creation_root(env) == expected
 
 
 def test_worktree_roots_keeps_order_drops_relative_and_duplicates():
     env = {ROOTS_ENV: "/a:rel:/a/:/b:/b/../c"}
     assert worktree_roots(env) == [Path("/a"), Path("/b"), Path("/c")]
-
-
-def test_worktree_root_reads_the_environment_at_call_time(monkeypatch: pytest.MonkeyPatch):
-    assert worktree_root() == WORKTREES_ROOT
-    monkeypatch.setenv(ROOTS_ENV, "/mnt/fleet:/srv/other")
-    assert worktree_root() == Path("/mnt/fleet")
 
 
 def test_ensure_worktree_creates_under_the_configured_root(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -339,7 +330,7 @@ def test_ensure_worktree_floor_is_read_on_the_configured_root_filesystem(repo: P
 def test_worktree_roots_keep_absolute_entries_in_order_once(tmp_path: Path):
     first, second = tmp_path / "first", tmp_path / "second"
     value = f"relative/one::{first}:  :./x:{second}:{first}/"
-    assert worktree_roots({WORKTREE_ROOTS_ENV: value}) == [first, second]
+    assert worktree_roots({ROOTS_ENV: value}) == [first, second]
 
 
 def test_worktree_roots_are_empty_when_unset():
@@ -348,18 +339,18 @@ def test_worktree_roots_are_empty_when_unset():
 
 @pytest.mark.parametrize("value", [None, "", "relative/only", "rel:also-rel:"])
 def test_creation_root_falls_back_to_the_default(value):
-    env = {} if value is None else {WORKTREE_ROOTS_ENV: value}
+    env = {} if value is None else {ROOTS_ENV: value}
     assert creation_root(env) == WORKTREES_ROOT
 
 
 def test_creation_root_is_the_first_configured_root(tmp_path: Path):
     first, second = tmp_path / "first", tmp_path / "second"
-    assert creation_root({WORKTREE_ROOTS_ENV: f"{first}:{second}"}) == first
+    assert creation_root({ROOTS_ENV: f"{first}:{second}"}) == first
 
 
 def test_ensure_worktree_creates_under_the_first_configured_root(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     first, second = tmp_path / "first", tmp_path / "second"
-    monkeypatch.setenv(WORKTREE_ROOTS_ENV, f"{first}:{second}")
+    monkeypatch.setenv(ROOTS_ENV, f"{first}:{second}")
 
     path = ensure_worktree(repo, GID, "main", run=Recorder(), disk_usage=plenty)
 
@@ -369,7 +360,7 @@ def test_ensure_worktree_creates_under_the_first_configured_root(repo: Path, tmp
 
 
 def test_disk_floor_checks_the_filesystem_of_the_chosen_root(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(WORKTREE_ROOTS_ENV, str(tmp_path / "volume" / "worktrees"))
+    monkeypatch.setenv(ROOTS_ENV, str(tmp_path / "volume" / "worktrees"))
     checked: list[str] = []
 
     def usage(path: str) -> Usage:
@@ -383,7 +374,7 @@ def test_disk_floor_checks_the_filesystem_of_the_chosen_root(repo: Path, tmp_pat
 
 def test_low_disk_on_the_chosen_root_refuses_before_any_git_command(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     root = tmp_path / "wt"
-    monkeypatch.setenv(WORKTREE_ROOTS_ENV, str(root))
+    monkeypatch.setenv(ROOTS_ENV, str(root))
     run = Recorder()
 
     def usage(_path: str) -> Usage:
@@ -398,7 +389,7 @@ def test_low_disk_on_the_chosen_root_refuses_before_any_git_command(repo: Path, 
 
 
 def test_low_disk_comment_names_the_checked_path_when_roots_are_set(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(WORKTREE_ROOTS_ENV, str(tmp_path / "volume" / "worktrees"))
+    monkeypatch.setenv(ROOTS_ENV, str(tmp_path / "volume" / "worktrees"))
 
     def usage(_path: str) -> Usage:
         return Usage(100 * 1024**3, 0, 1024**3)
@@ -441,7 +432,7 @@ def test_ensure_worktree_reuses_a_checkout_under_a_later_root_without_adding(rep
     first, second = tmp_path / "first", tmp_path / "second"
     second.mkdir()
     git(repo, "worktree", "add", "-b", f"substrate/{GID}", str(second / GID), "main")
-    monkeypatch.setenv(WORKTREE_ROOTS_ENV, f"{first}:{second}")
+    monkeypatch.setenv(ROOTS_ENV, f"{first}:{second}")
     run = Recorder()
 
     path = ensure_worktree(repo, GID, "main", run=run, disk_usage=plenty)
@@ -456,7 +447,7 @@ def test_ensure_worktree_refuses_a_missing_checkout_under_a_later_root(repo: Pat
     second.mkdir()
     git(repo, "worktree", "add", "-b", f"substrate/{GID}", str(second / GID), "main")
     shutil.rmtree(second / GID)
-    monkeypatch.setenv(WORKTREE_ROOTS_ENV, f"{first}:{second}")
+    monkeypatch.setenv(ROOTS_ENV, f"{first}:{second}")
     run = Recorder()
 
     with pytest.raises(WorktreeRefused) as err:
@@ -482,7 +473,7 @@ def test_ensure_worktree_ignores_a_later_root_symlink_to_the_primary_checkout(re
     first, second = tmp_path / "first", tmp_path / "second"
     second.mkdir()
     (second / GID).symlink_to(repo)
-    monkeypatch.setenv(WORKTREE_ROOTS_ENV, f"{first}:{second}")
+    monkeypatch.setenv(ROOTS_ENV, f"{first}:{second}")
     run = Recorder()
 
     path = ensure_worktree(repo, GID, "main", run=run, disk_usage=plenty)
@@ -499,7 +490,7 @@ def test_ensure_worktree_ignores_a_later_root_sibling_symlink(repo: Path, tmp_pa
     second.mkdir()
     git(repo, "worktree", "add", "-b", f"substrate/{other}", str(second / other), "main")
     (second / GID).symlink_to(second / other)
-    monkeypatch.setenv(WORKTREE_ROOTS_ENV, f"{first}:{second}")
+    monkeypatch.setenv(ROOTS_ENV, f"{first}:{second}")
     run = Recorder()
 
     path = ensure_worktree(repo, GID, "main", run=run, disk_usage=plenty)
@@ -522,3 +513,12 @@ def test_ensure_worktree_refuses_a_creation_root_symlink_to_another_graph(repo: 
 
     assert err.value.marker == "invalid-graph-id"
     assert run.adds() == []
+
+
+def test_a_hung_git_command_refuses_as_git_failed(repo: Path, tmp_path: Path):
+    def run(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    with pytest.raises(WorktreeRefused) as err:
+        ensure_worktree(repo, GID, "main", root=tmp_path / "wt", run=run, disk_usage=plenty)
+    assert err.value.marker == "git-failed"

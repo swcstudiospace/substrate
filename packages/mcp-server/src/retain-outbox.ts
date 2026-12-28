@@ -256,7 +256,7 @@ export class RetainOutbox {
 	 * no attempt is consumed.
 	 */
 	drain(deliver: (entry: RetainOutboxEntry) => Promise<RetainDeliveryOutcome>, options: { all?: boolean } = {}): Promise<void> {
-		if (this.draining) return this.draining;
+		if (this.draining !== null) return this.draining;
 		this.draining = this.runDrain(deliver, options.all === true).finally(() => {
 			this.draining = null;
 		});

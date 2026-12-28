@@ -331,6 +331,8 @@ describe("the gate matches the CI workflow", () => {
 		const sameRepoOnly = "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)";
 		// A deliberate table: adding, removing or editing a job's condition must be reflected here.
 		const expected: Record<string, string> = {
+			"python-quality": `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
+			"secret-scan": "vars.CI_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))",
 			verify: `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 			"dependency-audit": "vars.CI_ENABLED == 'true' && github.event_name != 'pull_request'",
 			"boot-gate": `vars.CI_ENABLED == 'true' && vars.BOOT_GATE == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,

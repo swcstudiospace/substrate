@@ -105,8 +105,15 @@ describe("traceFrom and refsFor", () => {
 });
 
 describe("settings", () => {
-	test("off unless exactly on", () => {
+	test("on for 1/true/yes/on (any case, trimmed); off otherwise", () => {
 		expect(verdictsFromEnv(" ON ")).toBe(true);
-		expect(verdictsFromEnv("yes")).toBe(false);
+		expect(verdictsFromEnv("yes")).toBe(true);
+		expect(verdictsFromEnv("1")).toBe(true);
+		expect(verdictsFromEnv("True")).toBe(true);
+		expect(verdictsFromEnv("onn")).toBe(false);
+		expect(verdictsFromEnv("enabled")).toBe(false);
+		expect(verdictsFromEnv("2")).toBe(false);
+		expect(verdictsFromEnv("0")).toBe(false);
+		expect(verdictsFromEnv("")).toBe(false);
 	});
 });

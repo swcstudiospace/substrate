@@ -41,7 +41,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { alertRoute, viewRoute } from "./superset/routes.ts";
 import { BASIC_CHALLENGE, effectiveAuthorization, isSupersetWebhook, offersBrowserSignIn, SUPERSET_WEBHOOK_SURFACE } from "./superset/sign-in.ts";
 import { withProvenanceExport } from "./recall-provenance-export.ts";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import { auditMode } from "@substrate/audit";
 import { MAX_NEARDUP_ITEMS, MAX_NEARDUP_TEXT_CHARS } from "@substrate/corpus";
 import {
@@ -374,9 +374,7 @@ const JSON_BODY_ROUTES: Record<string, true> = {
 };
 
 /**
- * A body over the route's cap. Final for that body: the routes named in the
- * request handler's catch answer it 413. Every other route still answers it
- * with the generic 500 it always has.
+ * A body over the route's cap. Final for that body: every route answers it 413.
  */
 export class BodyTooLargeError extends Error {
 	constructor() {
@@ -405,6 +403,8 @@ const DEAD_LETTER_NEEDS_OPERATOR = "events_dead_letter needs an operator token; 
 const LIST_NEEDS_SURFACE = "skills_list needs an authenticated surface";
 /** Why an anonymous ingest is refused, even on a run that allows anonymous callers. */
 const INGEST_NEEDS_SURFACE = "docs_ingest needs an authenticated surface; nothing was ingested";
+/** Why a non-operator ingest is refused: a page overwrites a shared corpus every agent reads. */
+const INGEST_NEEDS_OPERATOR = "docs_ingest needs an operator token; nothing was ingested";
 /** Why an anonymous corpus request is refused, even on a run that allows anonymous callers. */
 const CORPUS_NEEDS_SURFACE = "the corpus needs an authenticated surface; nothing was read or changed";
 
@@ -502,24 +502,58 @@ export const STREAM_MAX_BACKLOG_BYTES = 1_000_000;
 export function streamRefusal(
 	surface: Surface | null,
 	remoteAddress: string | undefined,
+	headers: IncomingHttpHeaders = {},
 ): { status: number; error: string } | null {
 	if (surface === null) return { status: 401, error: STREAM_NEEDS_SURFACE };
-	if (!isLoopbackRemote(remoteAddress)) {
+	if (!isLoopbackRemote(remoteAddress) || isProxied(headers)) {
 		return { status: 403, error: "events stream is a loopback route; the caller is not loopback" };
 	}
 	return null;
 }
 
-/**
- * Whether the request arrived over the loopback interface.
- *
- * The whole 127/8 in every notation (`::ffff:`-mapped IPv6 included) plus
- * `::1` — the same loopback set `parseRedisUrl` refuses plaintext redis
- * outside of. Node writes IPv4 remotes as a dotted quad and IPv6 remotes
- * either bare or v4-mapped; a DNS name never appears in `remoteAddress`.
- */
+/** Most `/events/stream` connections one surface may hold at once. */
+export const STREAM_MAX_PER_SURFACE = 8;
+/** Most `/events/stream` connections the server holds at once, over all surfaces. */
+export const STREAM_MAX_TOTAL = 64;
+/** `Retry-After` of a refused stream: a slot frees when a client leaves or idles out, which has no computed wait. */
+const STREAM_RETRY_AFTER_S = 5;
+
+/** The open-stream slots of one server: a cap per surface and one over all. */
+export class StreamSlots {
+	private readonly total = new LongPollSlots(STREAM_MAX_TOTAL);
+	private readonly surfaces = new Map<Surface, LongPollSlots>();
+
+	/** Takes one slot and returns its release (safe to call twice), or null when either cap is full. */
+	acquire(surface: Surface): (() => void) | null {
+		let own = this.surfaces.get(surface);
+		if (own === undefined) {
+			own = new LongPollSlots(STREAM_MAX_PER_SURFACE);
+			this.surfaces.set(surface, own);
+		}
+		const releaseOwn = own.acquire();
+		if (releaseOwn === null) return null;
+		const releaseTotal = this.total.acquire();
+		if (releaseTotal === null) {
+			releaseOwn();
+			return null;
+		}
+		return () => {
+			releaseOwn();
+			releaseTotal();
+		};
+	}
+}
+
 /** Set by the public nginx vhost only. Local clients never send it, so the anonymous bridge stays on loopback. */
 export const PUBLIC_EDGE_HEADER = "x-substrate-edge";
+
+/** Headers a reverse proxy or the public edge adds. Their presence means the socket peer is the proxy, not the caller. */
+const PROXY_HEADERS = ["x-forwarded-for", "x-real-ip", "forwarded", PUBLIC_EDGE_HEADER] as const;
+
+/** Whether the request was relayed, so a loopback `remoteAddress` says nothing about where the caller is. */
+function isProxied(headers: IncomingHttpHeaders): boolean {
+	return PROXY_HEADERS.some((name) => headers[name] !== undefined);
+}
 
 /**
  * A request that arrived through the public edge without a surface token.
@@ -537,6 +571,14 @@ export function publicEdgeNeedsBearer(
 	return !((method ?? "GET") === "GET" && pathname === "/healthz");
 }
 
+/**
+ * Whether the request arrived over the loopback interface.
+ *
+ * The whole 127/8 in every notation (`::ffff:`-mapped IPv6 included) plus
+ * `::1` — the same loopback set `parseRedisUrl` refuses plaintext redis
+ * outside of. Node writes IPv4 remotes as a dotted quad and IPv6 remotes
+ * either bare or v4-mapped; a DNS name never appears in `remoteAddress`.
+ */
 export function isLoopbackRemote(remoteAddress: string | undefined): boolean {
 	const address = (remoteAddress ?? "").toLowerCase().replace(/^::ffff:/, "");
 	if (address === "::1") return true;
@@ -930,6 +972,7 @@ export function createHttpServer(
 	});
 	// The held long polls: their own slots, not a token of the shared budget (`admission.ts`, `LongPollSlots`).
 	const longPolls = new LongPollSlots();
+	const streams = new StreamSlots();
 	// The configured public origin, parsed once. When it does not parse, only loopback is answered.
 	const publicOrigin = parsePublicOrigin(config.publicOrigin);
 	// XFD-41: a scope per request, so the plane calls it makes are children of its span.
@@ -1102,7 +1145,7 @@ export function createHttpServer(
 		// to); anyone else falls through to the checks below. It reads the lag
 		// monitor and the process clock and touches no store, plane, cache or audit
 		// chain, so a store outage can never fail it. No agent action is behind it.
-		if (req.method === "GET" && url.pathname === "/livez" && !isGuestSurface(surface) && isLocalPeer(req.socket.remoteAddress, req.socket.localAddress)) {
+		if (req.method === "GET" && url.pathname === "/livez" && !isGuestSurface(surface) && isLocalPeer(req.socket.remoteAddress, req.socket.localAddress) && !isProxied(req.headers)) {
 			selfProbe = true;
 			sendJson(res, 200, livezBody(loopLag));
 			return;
@@ -1717,11 +1760,20 @@ export function createHttpServer(
 			// and no emit path ever touches subscriber state, so a broken or vanished
 			// subscriber costs the server a bounded backlog and nothing else.
 			if (req.method === "GET" && url.pathname === "/events/stream") {
-				const refusal = streamRefusal(surface, req.socket.remoteAddress);
-				if (refusal) {
-					sendJson(res, refusal.status, { error: refusal.error });
+				const refusal = streamRefusal(surface, req.socket.remoteAddress, req.headers);
+				// The refusal already answers 401 to a caller with no surface; the null check only narrows the type.
+				if (refusal || surface === null) {
+					sendJson(res, refusal?.status ?? 401, { error: refusal?.error ?? STREAM_NEEDS_SURFACE });
 					return;
 				}
+				// A client gone before this point has already emitted `close`, so a slot taken now would never be released.
+				if (res.destroyed) return;
+				const releaseStream = streams.acquire(surface);
+				if (releaseStream === null) {
+					send(res, 429, JSON.stringify({ error: "too many open event streams" }), "application/json", { "retry-after": String(STREAM_RETRY_AFTER_S) });
+					return;
+				}
+				res.once("close", releaseStream);
 				// Last-Event-ID is what an EventSource sends back on reconnect;
 				// `?cursor=` is the same name for a consumer that cannot set headers.
 				const headerId = req.headers["last-event-id"];
@@ -2014,6 +2066,10 @@ export function createHttpServer(
 			if (req.method === "POST" && url.pathname === "/docs/ingest") {
 				if (surface === null) {
 					sendJson(res, 401, { error: INGEST_NEEDS_SURFACE });
+					return;
+				}
+				if (!caller.isOperator) {
+					sendJson(res, 403, { error: INGEST_NEEDS_OPERATOR });
 					return;
 				}
 				const parsed: unknown = JSON.parse(await readBody(req, DOCS_MAX_BODY_BYTES));
@@ -2456,8 +2512,8 @@ export function createHttpServer(
 				return;
 			}
 
-			// SPE-19388: the RAG machine snapshot for pollers. Exempt like
-			// `/healthz`: it carries counters and a hash, no lesson content.
+			// SPE-19388: the RAG machine snapshot for pollers. Behind the bearer like
+			// any other route; it carries counters and a hash, no lesson content.
 			// Pollers detect change by comparing `stateHash`.
 			if (req.method === "GET" && url.pathname === "/rag/state") {
 				sendJson(res, 200, ragMachine.snapshot());
@@ -2487,7 +2543,7 @@ export function createHttpServer(
 					sendJson(res, 401, { error: MERGE_TRIGGER_NEEDS_SURFACE });
 					return;
 				}
-				if (!isLoopbackRemote(req.socket.remoteAddress)) {
+				if (!isLoopbackRemote(req.socket.remoteAddress) || isProxied(req.headers)) {
 					sendJson(res, 403, { error: "docs merge-trigger is a loopback route; the caller is not loopback" });
 					return;
 				}
@@ -2892,8 +2948,7 @@ export function createHttpServer(
 			if (cause instanceof LiveSessionBoundaryError) { sendSteeringResult(res, cause.refusal); return; }
 			if (cause instanceof SteeringReadUnavailableError) { sendJson(res, 503, cause.result); return; }
 			if (cause instanceof ZodError) { sendJson(res, 400, { error: "invalid request fields" }); return; }
-			if (cause instanceof BodyTooLargeError && url.pathname.startsWith("/steering/")) { sendJson(res, 413, { error: "request body too large" }); return; }
-			if (cause instanceof BodyTooLargeError && (url.pathname === "/skills/propose" || url.pathname === "/skills/approve" || url.pathname === "/docs/ingest" || url.pathname === "/docs/feedback" || url.pathname === "/corpus/plan" || url.pathname === "/corpus/neardup" || url.pathname === "/corpus/ingest" || url.pathname === "/corpus/reconcile" || url.pathname === "/corpus/reflect" || url.pathname === "/mcp" || url.pathname === "/memory" || url.pathname === "/worktrees/report")) {
+			if (cause instanceof BodyTooLargeError) {
 				sendJson(res, 413, { error: cause.message });
 				return;
 			}

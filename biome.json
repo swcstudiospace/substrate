@@ -17,6 +17,7 @@
 			"preset": "recommended",
 			"suspicious": {
 				"noExplicitAny": "error",
+				"noImportCycles": "error",
 				"noProto": "error",
 				"noPrototypeBuiltins": "error",
 				"noUselessEscapeInString": "error",
@@ -26,6 +27,10 @@
 				"noUnusedImports": "error",
 				"noUnusedVariables": "error",
 				"noUnusedFunctionParameters": "error"
+			},
+			"nursery": {
+				"noFloatingPromises": "error",
+				"noMisusedPromises": "error"
 			},
 			"style": {
 				"useConst": "error",
@@ -41,6 +46,28 @@
 			}
 		}
 	},
+	"overrides": [
+		{
+			"includes": [
+				"packages/mcp-server/src/cache.ts",
+				"packages/mcp-server/src/fabric/dragonfly-readiness.ts",
+				"packages/mcp-server/src/index-sweep.ts",
+				"packages/mcp-server/src/memory-policy.ts",
+				"packages/mcp-server/src/memory-retain.ts",
+				"scripts/chaos-planes.ts",
+				"scripts/docs-eval.ts",
+				"scripts/docs-golden.ts",
+				"scripts/rehearsal.ts"
+			],
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noImportCycles": "off"
+					}
+				}
+			}
+		}
+	],
 	"assist": {
 		"enabled": false
 	}

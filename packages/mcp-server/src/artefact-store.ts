@@ -15,6 +15,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { link, mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertDigest, BlobStoreError, LocalBlobStore, sha256Digest } from "./blob-store.ts";
+import { envFlag } from "./env-flag.ts";
 import type { ParseOutcome } from "./repo-scope.ts";
 
 export const ARTEFACT_MAX_BYTES_DEFAULT = 4 * 1024 * 1024;
@@ -46,9 +47,9 @@ export interface ArtefactManifest {
 	created_at: string;
 }
 
-/** `SUBSTRATE_ARTEFACTS` (off unless exactly `on`), `SUBSTRATE_ARTEFACT_DIR`, `SUBSTRATE_ARTEFACT_MAX_BYTES`, `SUBSTRATE_ARTEFACT_QUOTA_BYTES`, `SUBSTRATE_ARTEFACT_TOTAL_BYTES`. */
+/** `SUBSTRATE_ARTEFACTS` (off unless 1, true, yes or on), `SUBSTRATE_ARTEFACT_DIR`, `SUBSTRATE_ARTEFACT_MAX_BYTES`, `SUBSTRATE_ARTEFACT_QUOTA_BYTES`, `SUBSTRATE_ARTEFACT_TOTAL_BYTES`. */
 export function parseArtefactSettings(env: Record<string, string | undefined>): ParseOutcome<ArtefactSettings> {
-	const enabled = (env.SUBSTRATE_ARTEFACTS?.trim().toLowerCase() ?? "") === "on";
+	const enabled = envFlag(env.SUBSTRATE_ARTEFACTS);
 	const dir = env.SUBSTRATE_ARTEFACT_DIR?.trim() || null;
 	const number = (name: string, fallback: number | null): ParseOutcome<number | null> => {
 		const raw = env[name]?.trim();

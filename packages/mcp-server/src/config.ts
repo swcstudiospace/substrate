@@ -29,6 +29,7 @@ import { ADMISSION_BREAKER_POLICIES, ADMISSION_MODES, type AdmissionBreakerPolic
 import { classifyEndpoint, cloudEndpoint, hasEndpointTarget, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback, pgUrlHasHostRedirect, type CloudSuffixes, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
 import { parseWriteAdmissionMode, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
+import { envFlag } from "./env-flag.ts";
 import { loadInventoryConfig, type InventoryConfig } from "./hindsight-inventory.ts";
 import { normalizeTtlSeconds } from "./lease.ts";
 import { parseNatsMode, type NatsMode } from "./planes/nats.ts";
@@ -407,7 +408,7 @@ function andaUrlFrom(env: Record<string, string | undefined>): { url: string; va
 	return null;
 }
 
-/** The Anda cognition switches (v1.17 phase 114). Each is `on` or off; any other value is off, so a typo never switches a feature on. */
+/** The Anda cognition switches (v1.17 phase 114). Each is off unless an `envFlag` on spelling, so a typo never switches a feature on. */
 export interface AndaCognitionSettings {
 	/** `SUBSTRATE_ANDA_DOCS`: doc references become Nexus observations through the consumer kit (MF14). */
 	docs: boolean;
@@ -420,12 +421,11 @@ export interface AndaCognitionSettings {
 }
 
 export function andaCognitionFromEnv(env: Record<string, string | undefined> = process.env): AndaCognitionSettings {
-	const on = (value: string | undefined): boolean => (value?.trim().toLowerCase() ?? "") === "on";
 	return {
-		docs: on(env.SUBSTRATE_ANDA_DOCS),
-		attention: on(env.SUBSTRATE_ANDA_ATTENTION),
-		playbook: on(env.SUBSTRATE_ANDA_PLAYBOOK),
-		exactRead: on(env.SUBSTRATE_ANDA_EXACT_READ),
+		docs: envFlag(env.SUBSTRATE_ANDA_DOCS),
+		attention: envFlag(env.SUBSTRATE_ANDA_ATTENTION),
+		playbook: envFlag(env.SUBSTRATE_ANDA_PLAYBOOK),
+		exactRead: envFlag(env.SUBSTRATE_ANDA_EXACT_READ),
 	};
 }
 
@@ -448,7 +448,7 @@ export function andaFromEnv(env: Record<string, string | undefined> = process.en
 	};
 }
 
-/** The embedding cache switch and TTL: `SUBSTRATE_EMBED_CACHE` is `on` or off (anything else is off), the TTL is seconds. */
+/** The embedding cache switch and TTL: `SUBSTRATE_EMBED_CACHE` is off unless an `envFlag` on spelling, the TTL is seconds. */
 export interface EmbedCacheSettings {
 	enabled: boolean;
 	ttlS: number;
@@ -456,7 +456,7 @@ export interface EmbedCacheSettings {
 
 export function embedCacheFromEnv(env: Record<string, string | undefined> = process.env): EmbedCacheSettings {
 	return {
-		enabled: (env.SUBSTRATE_EMBED_CACHE?.trim().toLowerCase() ?? "") === "on",
+		enabled: envFlag(env.SUBSTRATE_EMBED_CACHE),
 		ttlS: boundedInt(env.SUBSTRATE_EMBED_CACHE_TTL_S, DEFAULT_EMBED_CACHE_TTL_S, 60, 2_592_000),
 	};
 }
@@ -847,7 +847,7 @@ export interface SubstrateConfig {
 	/** The unrecognised `SUBSTRATE_SKILLS_GOVERNANCE` value, for the boot warning; null when the key parsed or was unset. */
 	skillsGovernanceRejected: string | null;
 	/**
-	 * The worktree registry (phase 68). `mode` is `SUBSTRATE_WORKTREE_REGISTRY`: `off` (the default, and anything that is not `on`)
+	 * The worktree registry (phase 68). `mode` is `SUBSTRATE_WORKTREE_REGISTRY`: `off` (the default, and anything that is not an `envFlag` on spelling)
 	 * answers `POST /worktrees/report`, `GET /worktrees` and `worktree_list` with 503 `worktrees.disabled` and writes nothing.
 	 * `ttlS` is `SUBSTRATE_WORKTREE_REGISTRY_TTL_S`, the age at which a report sweeps its own host's unrefreshed rows. `idleDays`
 	 * is `SUBSTRATE_WORKTREE_IDLE_DAYS`, how long a worktree's last commit may age before a listing calls it `stale`.
@@ -1564,7 +1564,7 @@ function isEvmNetwork(name: string): name is EvmNetwork {
  * `problem` (variable names and rules, never values) and chain B is then not touched. An unreadable quorum is 2, the stricter.
  */
 function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig | null {
-	if (!/^(1|true|yes|on)$/i.test(env.SUBSTRATE_EVM_ANCHOR?.trim() ?? "")) return null;
+	if (!envFlag(env.SUBSTRATE_EVM_ANCHOR)) return null;
 	const problems: string[] = [];
 	const named = env.SUBSTRATE_EVM_ANCHOR_NETWORK?.trim().toLowerCase() || "amoy";
 	const network: EvmNetwork = isEvmNetwork(named) ? named : "amoy";
@@ -1743,19 +1743,19 @@ function repoScopeOrRefuse(env: Record<string, string | undefined>): RepoScope {
 
 /** The memory scope from the environment. A problem is a boot refusal: a registry that cannot be read must not default to ungoverned. */
 // phase-F15:begin
-/** `SUBSTRATE_MEMORY_DIGEST` (off unless exactly `on`) and the optional boot seed `SUBSTRATE_MEMORY_SUBSCRIPTIONS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_MEMORY_DIGEST` (off unless an `envFlag` on spelling) and the optional boot seed `SUBSTRATE_MEMORY_SUBSCRIPTIONS`; a malformed seed refuses the boot. */
 function memoryDigestOrRefuse(env: Record<string, string | undefined>): MemoryDigestSettings {
 	const parsed = parseSubscriptionSeed(env.SUBSTRATE_MEMORY_SUBSCRIPTIONS, new Date().toISOString());
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
-	return { enabled: (env.SUBSTRATE_MEMORY_DIGEST?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+	return { enabled: envFlag(env.SUBSTRATE_MEMORY_DIGEST), seed: parsed.value };
 }
 // phase-F15:end
 // phase-F13:begin
-/** `SUBSTRATE_SESSION_SHADOW` (off unless exactly `on`) and the boot seed `SUBSTRATE_SHADOW_GRANTS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_SESSION_SHADOW` (off unless an `envFlag` on spelling) and the boot seed `SUBSTRATE_SHADOW_GRANTS`; a malformed seed refuses the boot. */
 function sessionShadowOrRefuse(env: Record<string, string | undefined>): SessionShadowSettings {
 	const parsed = parseShadowGrantSeed(env.SUBSTRATE_SHADOW_GRANTS);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
-	return { enabled: (env.SUBSTRATE_SESSION_SHADOW?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+	return { enabled: envFlag(env.SUBSTRATE_SESSION_SHADOW), seed: parsed.value };
 }
 // phase-F13:end
 
@@ -1778,11 +1778,11 @@ function artefactsOrRefuse(env: Record<string, string | undefined>): ArtefactSet
 // phase-F12:end
 
 // phase-F16:begin
-/** `SUBSTRATE_SKILL_LENDING` (off unless `on`, case-insensitive, surrounding whitespace ignored) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_SKILL_LENDING` (off unless an `envFlag` on spelling) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
 function skillLendingOrRefuse(env: Record<string, string | undefined>): SkillLendingSettings {
 	const parsed = parseSkillLendSeed(env.SUBSTRATE_SKILL_LENDING_GRANTS);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
-	return { enabled: (env.SUBSTRATE_SKILL_LENDING?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+	return { enabled: envFlag(env.SUBSTRATE_SKILL_LENDING), seed: parsed.value };
 }
 // phase-F16:end
 
@@ -2062,7 +2062,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 				.filter((token) => token.length > 0),
 		),
 		operatorScopes: readOperatorScopes(env.SUBSTRATE_OPERATOR_SCOPES),
-		allowDeduplicatingLedger: /^(1|true|yes)$/i.test(env.SUBSTRATE_ALLOW_DEDUPLICATING_LEDGER?.trim() ?? ""),
+		allowDeduplicatingLedger: envFlag(env.SUBSTRATE_ALLOW_DEDUPLICATING_LEDGER),
 		memoryReviewTokens: readReviewTokens(env.SUBSTRATE_MEMORY_REVIEW_TOKENS),
 		memoryGrants: parseGrants(env.SUBSTRATE_MEMORY_GRANTS, (message) =>
 			process.stderr.write(`[substrate] ${message}\n`),
@@ -2091,24 +2091,24 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		cacheSwr: cacheSwrOr(env.SUBSTRATE_CACHE_SWR),
 		cacheSwrWindowS: Math.min(300, positiveOr(env.SUBSTRATE_CACHE_SWR_WINDOW_S, 30)),
 		// phase-113a:begin (v117 phase 113, recall intelligence; off by default)
-		recallFeedback: (env.SUBSTRATE_RECALL_FEEDBACK?.trim().toLowerCase() ?? "") === "on",
+		recallFeedback: envFlag(env.SUBSTRATE_RECALL_FEEDBACK),
 		// phase-113g:begin
 		recallGreptime: recallGreptimeMode !== "off",
 		recallGreptimeMode,
 		recallGreptimeEvidence: greptimeEvidenceRow(env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE) ?? undefined,
 		// phase-113g:end
 		// phase-121e:begin
-		recallReplay: (env.SUBSTRATE_RECALL_REPLAY?.trim().toLowerCase() ?? "") === "on",
+		recallReplay: envFlag(env.SUBSTRATE_RECALL_REPLAY),
 		// phase-121e:end
 		recallBandit: recallBanditOr(env.SUBSTRATE_RECALL_BANDIT),
 		recallBanditFloor: unitIntervalOr(env.SUBSTRATE_RECALL_BANDIT_FLOOR, 0.05),
 		recallBanditMinSamples: nonNegativeOr(env.SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES, 30),
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
-		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		recallDecay: envFlag(env.SUBSTRATE_RECALL_DECAY),
 		bankTopology: bankTopologyMode(env.HINDSIGHT_BANK_TOPOLOGY),
 		// phase-F37:begin
-		phaseRetrieval: (env.SUBSTRATE_PHASE_RETRIEVAL?.trim().toLowerCase() ?? "") === "on",
+		phaseRetrieval: envFlag(env.SUBSTRATE_PHASE_RETRIEVAL),
 		// phase-F37:end
 		// phase-F5:begin
 		memoryCourt: parseCourtMode(env.SUBSTRATE_MEMORY_COURT),
@@ -2126,7 +2126,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		capabilityRouting: capabilityRoutingOrRefuse(env),
 		// phase-F6:end
 		// phase-F18:begin
-		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
+		planningCoedit: envFlag(env.SUBSTRATE_PLANNING_COEDIT),
 		// phase-F18:end
 		// phase-F21:begin
 		loopCheckpoint: parseCheckpointMode(env.SUBSTRATE_LOOP_CHECKPOINT),
@@ -2138,7 +2138,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		eventIdDeterministic: eventIdDeterministicFromEnv(env.SUBSTRATE_EVENT_ID),
 		// phase-G4:end
 		// phase-G16:begin
-		eventBatch: (env.SUBSTRATE_EVENT_BATCH?.trim().toLowerCase() ?? "") === "on",
+		eventBatch: envFlag(env.SUBSTRATE_EVENT_BATCH),
 		// phase-G16:end
 		// phase-G13:begin
 		eventGate: parseEventGateMode(env.SUBSTRATE_EVENT_GATE),
@@ -2226,10 +2226,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		leaseFence: parseFenceMode(env.SUBSTRATE_LEASE_FENCE),
 		// phase-F23:end
 		// phase-F8:begin
-		governedForget: (env.SUBSTRATE_GOVERNED_FORGET?.trim().toLowerCase() ?? "") === "on",
+		governedForget: envFlag(env.SUBSTRATE_GOVERNED_FORGET),
 		// phase-F8:end
 		// phase-F4:begin
-		handoffV2: (env.SUBSTRATE_HANDOFF_V2?.trim().toLowerCase() ?? "") === "on",
+		handoffV2: envFlag(env.SUBSTRATE_HANDOFF_V2),
 		// phase-F4:end
 		// phase-F12:begin
 		artefacts: artefactsOrRefuse(env),
@@ -2242,11 +2242,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F9:end
 		// phase-116c:end
 		// phase-116a:begin (v117 phase 116; off by default)
-		cacheAdaptive: (env.SUBSTRATE_CACHE_ADAPTIVE?.trim().toLowerCase() ?? "") === "on",
-		predictivePrefetch: (env.SUBSTRATE_RECALL_PREFETCH?.trim().toLowerCase() ?? "") === "on",
+		cacheAdaptive: envFlag(env.SUBSTRATE_CACHE_ADAPTIVE),
+		predictivePrefetch: envFlag(env.SUBSTRATE_RECALL_PREFETCH),
 		// phase-116a:end
 		// phase-117b:begin (v117 phase 117, MF29 anomaly detection; off by default)
-		anomalyDetect: (env.SUBSTRATE_ANOMALY_DETECT?.trim().toLowerCase() ?? "") === "on",
+		anomalyDetect: envFlag(env.SUBSTRATE_ANOMALY_DETECT),
 		// phase-117b:end
 		dragonflyGate: dragonflyGateOr(env.SUBSTRATE_DRAGONFLY_GATE),
 		cachePreload,
@@ -2255,7 +2255,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// v1.6 phase 57c
 		contextualRecall: loadContextualRecallSettings(env),
 		// MF7 / MF10: the recall intent router and causal enrichment, both off unless on
-		recallRouting: { intent: toggleOn(env.SUBSTRATE_RECALL_INTENT), causal: toggleOn(env.SUBSTRATE_RECALL_CAUSAL) },
+		recallRouting: { intent: envFlag(env.SUBSTRATE_RECALL_INTENT), causal: envFlag(env.SUBSTRATE_RECALL_CAUSAL) },
 		// uplift-2 R5
 		ledger: loadLedgerSettings(env),
 		// uplift-4 S2
@@ -2287,6 +2287,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 			banksSet: (env.HINDSIGHT_BANKS?.trim() ?? "") !== "",
 		},
 		// uplift-2 R6
+		// Exact, not envFlag: this switch enables deletion.
 		docsPruneSuperseded: (env.SUBSTRATE_DOCS_PRUNE_SUPERSEDED?.trim() ?? "") === "1",
 		corpus: loadCorpusSettings(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
@@ -2301,8 +2302,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F3:begin
 		memoryPush: memoryPushFromEnv(env),
 		// phase-F3:end
-		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
-		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),
+		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on, as is any `envFlag` on spelling; every other word is off.
+		planningHashStore: !env.SUBSTRATE_PLANNING_HASH_STORE?.trim() || envFlag(env.SUBSTRATE_PLANNING_HASH_STORE),
 		docsReflect: loadDocsReflectSettings(env),
 		reconcile: loadReconcileSettings(env),
 		docsSlo: loadSloThresholds(env),
@@ -2322,7 +2323,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		realmStateDir: typeof env.SUBSTRATE_REALM_STATE_DIR === "string" && env.SUBSTRATE_REALM_STATE_DIR.trim() !== "" ? env.SUBSTRATE_REALM_STATE_DIR.trim() : null,
 		...hashVersionFromEnv(env.SUBSTRATE_HASH_VERSION),
 		...memoryLifecycleFromEnv(env.SUBSTRATE_MEMORY_LIFECYCLE),
-		memoryReflect: (env.SUBSTRATE_MEMORY_REFLECT?.trim().toLowerCase() ?? "") === "on",
+		memoryReflect: envFlag(env.SUBSTRATE_MEMORY_REFLECT),
 		memoryContradictions: parseContradictionMode(env.SUBSTRATE_MEMORY_CONTRADICTIONS),
 		memoryAdmission: parseWriteAdmissionMode(env.SUBSTRATE_MEMORY_ADMISSION),
 		writeGuard: loadWriteGuardForBoot(env),
@@ -2331,8 +2332,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		lessons: parseLessonsMode(env.SUBSTRATE_LESSONS),
 		// phase-117c:end
 		// phase-117a:begin (v117 phase 117A; off by default)
-		memoryHealth: (env.SUBSTRATE_MEMORY_HEALTH?.trim().toLowerCase() ?? "") === "on",
-		canaryGolden: (env.SUBSTRATE_CANARY_GOLDEN?.trim().toLowerCase() ?? "") === "on",
+		memoryHealth: envFlag(env.SUBSTRATE_MEMORY_HEALTH),
+		canaryGolden: envFlag(env.SUBSTRATE_CANARY_GOLDEN),
 		canaryGoldenFile: env.SUBSTRATE_CANARY_GOLDEN_FILE?.trim() || null,
 		// phase-117a:end
 		// uplift-5 S5a
@@ -2361,7 +2362,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F15:end
 		// Phase 68
 		worktreeRegistry: {
-			mode: (env.SUBSTRATE_WORKTREE_REGISTRY?.trim().toLowerCase() ?? "") === "on" ? "on" : "off",
+			mode: envFlag(env.SUBSTRATE_WORKTREE_REGISTRY) ? "on" : "off",
 			ttlS: boundedInt(env.SUBSTRATE_WORKTREE_REGISTRY_TTL_S, DEFAULT_WORKTREE_REGISTRY_TTL_S, 60, 31_536_000),
 			idleDays: positiveNumberOr(env.SUBSTRATE_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_IDLE_DAYS),
 		},
@@ -2369,7 +2370,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		...sloCheckpointFromEnv(env.SUBSTRATE_SLO_CHECKPOINT, probes),
 		sloCheckpointS: boundedInt(env.SUBSTRATE_SLO_CHECKPOINT_S, 60, 0, 86_400),
 		sloNotify: {
-			enabled: (env.SUBSTRATE_SLO_NOTIFY?.trim() ?? "") === "1",
+			enabled: envFlag(env.SUBSTRATE_SLO_NOTIFY),
 			intervalS: boundedInt(env.SUBSTRATE_SLO_NOTIFY_S, 60, 5, 86_400),
 			sustainS: boundedInt(env.SUBSTRATE_SLO_NOTIFY_SUSTAIN_S, 300, 0, 86_400),
 			webhookUrl: /^https?:\/\//i.test(sloWebhookUrl) ? sloWebhookUrl : null,
@@ -2405,18 +2406,18 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		steeringAuditTable: steeringAuditTableEnabled(env),
 		steeringRegistered: steeringToolsRegistered(env),
 		// Historical schema selection, authoritative live lease, long-poll bound and public brief sections.
-		steeringSessionsTable: toggleOn(env.SUBSTRATE_STEERING_SESSIONS_TABLE),
-		// MF21 memory receipts: on only when the value is exactly `on` (case- and space-insensitive); unset is off.
-		memoryReceipts: env.SUBSTRATE_MEMORY_RECEIPTS?.trim().toLowerCase() === "on",
-		recallAnchorProof: env.SUBSTRATE_RECALL_ANCHOR_PROOF?.trim().toLowerCase() === "on",
-		recallAsOf: env.SUBSTRATE_RECALL_AS_OF?.trim().toLowerCase() === "on",
+		steeringSessionsTable: envFlag(env.SUBSTRATE_STEERING_SESSIONS_TABLE),
+		// MF21 memory receipts: off unless an `envFlag` on spelling.
+		memoryReceipts: envFlag(env.SUBSTRATE_MEMORY_RECEIPTS),
+		recallAnchorProof: envFlag(env.SUBSTRATE_RECALL_ANCHOR_PROOF),
+		recallAsOf: envFlag(env.SUBSTRATE_RECALL_AS_OF),
 		liveSessionLeaseS: clampedIntOr(env.SUBSTRATE_LIVE_SESSION_LEASE_S, { min: 60, max: 86_400, fallback: 3_600 }),
 		steeringWaitMaxMs: boundedInt(env.SUBSTRATE_STEERING_WAIT_MAX_MS, 30_000, 1_000, 120_000),
-		briefSessions: toggleOn(env.SUBSTRATE_BRIEF_SESSIONS),
-		andaSleep: toggleOn(env.SUBSTRATE_ANDA_SLEEP),
-		andaWriteJournal: toggleOn(env.SUBSTRATE_ANDA_WRITE_JOURNAL),
-		andaBrief: toggleOn(env.SUBSTRATE_ANDA_BRIEF),
-		sessionSnapshot: toggleOn(env.SUBSTRATE_SESSION_SNAPSHOT),
+		briefSessions: envFlag(env.SUBSTRATE_BRIEF_SESSIONS),
+		andaSleep: envFlag(env.SUBSTRATE_ANDA_SLEEP),
+		andaWriteJournal: envFlag(env.SUBSTRATE_ANDA_WRITE_JOURNAL),
+		andaBrief: envFlag(env.SUBSTRATE_ANDA_BRIEF),
+		sessionSnapshot: envFlag(env.SUBSTRATE_SESSION_SNAPSHOT),
 		// Phase 58 (live steering): the acknowledgement deadline and the expiry sweep interval. Environment only; a bad value is a typed result.
 		steeringExpiry: loadSteeringExpirySettings(env),
 		// Phase 58: the durable observer baseline directory and the liveness interval. Environment only; a bad value is a typed result.
@@ -2840,17 +2841,17 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		natsUrl,
 		natsStreamMaxBytes,
 		natsStream: env.SUBSTRATE_NATS_STREAM?.trim() || null,
-		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
-		fabricConsumer: (env.SUBSTRATE_FABRIC_CONSUMER?.trim().toLowerCase() ?? "") === "on",
+		fabricOutbox: envFlag(env.SUBSTRATE_FABRIC_OUTBOX),
+		fabricConsumer: envFlag(env.SUBSTRATE_FABRIC_CONSUMER),
 		subjectRegistryFile: env.SUBSTRATE_FABRIC_REGISTRY_FILE?.trim() || null,
-		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
+		ledgerArchiveGate: envFlag(env.SUBSTRATE_LEDGER_ARCHIVE_GATE),
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
 		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",
 		r2: loadR2SettingsForBoot(env),
-		r2BudgetAlert: (env.SUBSTRATE_R2_BUDGET_ALERT?.trim().toLowerCase() ?? "") === "on",
-		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
-		consumerLagAlert: (env.SUBSTRATE_CONSUMER_LAG_ALERT?.trim().toLowerCase() ?? "") === "on",
-		consolidationWatch: (env.SUBSTRATE_CONSOLIDATION_WATCH?.trim().toLowerCase() ?? "") === "on",
+		r2BudgetAlert: envFlag(env.SUBSTRATE_R2_BUDGET_ALERT),
+		ledgerDivergence: envFlag(env.SUBSTRATE_LEDGER_DIVERGENCE),
+		consumerLagAlert: envFlag(env.SUBSTRATE_CONSUMER_LAG_ALERT),
+		consolidationWatch: envFlag(env.SUBSTRATE_CONSOLIDATION_WATCH),
 		consumerLagThreshold: boundedInt(env.SUBSTRATE_CONSUMER_LAG_THRESHOLD, CONSUMER_LAG_THRESHOLD, 1, 10_000_000),
 		consumerLagCooldownMs: boundedInt(env.SUBSTRATE_CONSUMER_LAG_COOLDOWN_S, CONSUMER_LAG_COOLDOWN_MS / 1000, 60, 604_800) * 1000,
 	};
@@ -2867,7 +2868,7 @@ export async function bootFabricDataplane(settings: FabricDataplaneSettings, sta
 
 export function loadCorpusSettings(env: Record<string, string | undefined>): CorpusSettings {
 	return {
-		enabled: (env.SUBSTRATE_CORPUS?.trim().toLowerCase() ?? "") === "on",
+		enabled: envFlag(env.SUBSTRATE_CORPUS),
 		concurrency: clampedIntOr(env.SUBSTRATE_CORPUS_CONCURRENCY, CORPUS_CONCURRENCY_BOUNDS),
 		batchDocs: clampedIntOr(env.SUBSTRATE_CORPUS_BATCH_DOCS, CORPUS_BATCH_DOCS_BOUNDS),
 		batchBytes: clampedIntOr(env.SUBSTRATE_CORPUS_BATCH_BYTES, CORPUS_BATCH_BYTES_BOUNDS),
@@ -2896,7 +2897,7 @@ export const DOCS_GAP_SCORE_DEFAULT = 0.2;
 export function loadDocsReflectSettings(env: Record<string, string | undefined>): DocsReflectSettings {
 	const rerank = env.SUBSTRATE_DOCS_RERANK?.trim().toLowerCase() ?? "";
 	return {
-		telemetry: (env.SUBSTRATE_DOCS_TELEMETRY?.trim().toLowerCase() ?? "") === "on",
+		telemetry: envFlag(env.SUBSTRATE_DOCS_TELEMETRY),
 		retentionDays: clampedIntOr(env.SUBSTRATE_DOCS_TELEMETRY_RETENTION_DAYS, DOCS_TELEMETRY_RETENTION_BOUNDS),
 		rerank: rerank === "shadow" || rerank === "on" ? rerank : "off",
 		gapScore: unitIntervalOr(env.SUBSTRATE_DOCS_GAP_SCORE, DOCS_GAP_SCORE_DEFAULT),
@@ -3862,11 +3863,6 @@ function boundedInt(raw: string | undefined, fallback: number, min: number, max:
 	const n = Number(raw?.trim());
 	if (raw === undefined || raw.trim() === "" || !Number.isFinite(n)) return fallback;
 	return Math.min(max, Math.max(min, Math.trunc(n)));
-}
-
-/** A switch that is on for `on`, `1`, `true` or `yes` (any case); anything else, unset included, is off. */
-function toggleOn(raw: string | undefined): boolean {
-	return /^(1|true|yes|on)$/i.test(raw?.trim() ?? "");
 }
 
 /**

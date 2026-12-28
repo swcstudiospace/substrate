@@ -176,7 +176,7 @@ describe("the operator command", () => {
 	test("off, which is the default, opens nothing for any command", async () => {
 		const bucket = new MemoryBucket();
 		const server = fakeCatalog("lake");
-		for (const argv of [["health"], ["write-period", DAY], ["export-recall", DAY], ["attribution", DAY], ["chain-parity", DAY], ["maintain", "--apply"], ["drill"]]) {
+		for (const argv of [["health"], ["write-period", DAY], ["write-hours", `${DAY}T00:00Z`, `${NEXT}T00:00Z`], ["export-recall", DAY], ["attribution", DAY], ["chain-parity", DAY], ["maintain", "--apply"], ["drill"]]) {
 			expect(await main(argv, { SUBSTRATE_LEDGER_ARCHIVE_BUCKET: "lake" }, { catalog: server.catalog, store: bucket })).toEqual({ code: 0, stdout: "SUBSTRATE_ICEBERG is off: nothing was opened\n", stderr: "" });
 		}
 		expect([server.requests, bucket.calls]).toEqual([[], []]);
@@ -202,6 +202,36 @@ describe("the operator command", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+	test("write-hours takes a window of whole UTC hours", () => {
+		expect(parseArgs(["write-hours", `${DAY}T00:00Z`, `${DAY}T02:00:00.000Z`])).toMatchObject({ startMs: Date.parse(`${DAY}T00:00:00Z`), endMs: Date.parse(`${DAY}T02:00:00Z`) });
+		for (const window of [[], [`${DAY}T00:00Z`], [DAY, NEXT], [`${DAY}T00:30Z`, `${DAY}T02:00Z`], [`${DAY}T02:00Z`, `${DAY}T02:00Z`], [`${DAY}T24:00Z`, `${NEXT}T02:00Z`]]) expect(parseArgs(["write-hours", ...window])).toBeNull();
+	});
+	test("write-hours: shadow plans the anchored hours, enforce commits them, a foreign RPC or row writes nothing", async () => {
+		const s = await setup();
+		const anchor = (hour: number, cluster = "devnet") => ({ period_start: `${DAY}T0${hour}:00:00.000Z`, period_end: `${DAY}T0${hour + 1}:00:00.000Z`, root: "a".repeat(64), event_count: 4, memo: "m", tx_sig: `sig${hour}`, signer: "s", cluster, slot: 1, anchored_at: `${DAY}T05:00:00.000Z`, stale_hashes: null });
+		let anchors = [anchor(0), anchor(1)];
+		const windows: number[][] = [];
+		const ledger = {
+			anchorsBetween: async (from: number, to: number) => {
+				windows.push([from, to]);
+				return anchors;
+			},
+		};
+		const deps = { catalog: s.server.catalog, store: s.bucket, ledger, now: () => Date.parse("2026-12-05T00:00:00Z") };
+		const argv = ["write-hours", `${DAY}T00:00Z`, `${DAY}T02:00Z`];
+		expect(await main(argv, { ...ENV, SUBSTRATE_ICEBERG: "shadow" }, deps)).toEqual({ code: 0, stdout: "ledger_periods: would commit (shadow), 2 rows\n", stderr: "" });
+		expect(windows).toEqual([[Date.parse(`${DAY}T00:00:00Z`), Date.parse(`${DAY}T02:00:00Z`)]]);
+		const refused = await main(argv, { ...ENV, SOLANA_RPC_URL: "https://api.mainnet-beta.solana.com" }, deps);
+		expect(refused).toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("SOLANA_RPC_URL refused") });
+		expect(windows).toHaveLength(1);
+		anchors = [anchor(0), anchor(1, "mainnet-beta")];
+		expect(await main(argv, ENV, deps)).toMatchObject({ code: 1, stdout: "" });
+		expect(s.server.tables.size).toBe(0);
+		anchors = [anchor(0), anchor(1)];
+		expect(await main(argv, ENV, deps)).toEqual({ code: 0, stdout: "ledger_periods: committed, 2 rows\n", stderr: "" });
+		expect(await s.rows(LEDGER_PERIODS)).toEqual([0, 1].map((hour) => expect.objectContaining({ grain: "hour", tx_sig: `sig${hour}`, cluster: "devnet", verdict: "anchored" })));
+		expect(await main(argv, ENV, deps)).toMatchObject({ code: 0, stdout: "ledger_periods: already there, 2 rows\n" });
 	});
 	test("missing settings and a failing catalog are named without a value", async () => {
 		expect(await main(["health"], { ...ENV, SUBSTRATE_LEDGER_ARCHIVE_BUCKET: "" })).toMatchObject({ code: 2, stderr: expect.stringContaining("SUBSTRATE_LEDGER_ARCHIVE_BUCKET") });

@@ -51,6 +51,7 @@
  * was failing on the deployment being healthy — which is the one thing a rehearsal
  * assumes.
  */
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 
 export const CHAOS_PLANES = ["greptime", "index", "hindsight", "cache"] as const; // LightRAG is retired: `--plane lightrag` is refused as usage, on purpose.
 export type ChaosPlane = (typeof CHAOS_PLANES)[number];
@@ -182,7 +183,7 @@ async function main(argv: string[]): Promise<number> {
 	const SESSION_ID = `chaos-${Date.now().toString(36)}`;
 	const NODE_ID = "n1";
 	/** Allows a green run against a healthy deployment, for checking the script itself. */
-	const REHEARSAL = /^(1|true|yes)$/i.test(process.env.CHAOS_REHEARSAL?.trim() ?? "");
+	const REHEARSAL = envFlag(process.env.CHAOS_REHEARSAL);
 
 	const headers = (): Record<string, string> => {
 		const token = process.env.SUBSTRATE_TOKEN?.trim();

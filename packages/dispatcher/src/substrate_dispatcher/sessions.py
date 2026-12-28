@@ -15,15 +15,17 @@ the issue before launch. 02-05's graph_complete ends in index.releaseNode, which
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import sys
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 from . import dispatch
 from .host import TASKS_DIR, HostClient, HostRefused, RemoteTask
@@ -35,6 +37,8 @@ HERMES_RATE_LIMIT_BACKOFF_SECONDS = 600
 CLAIM_TIMEOUT_SECONDS = 900
 # Hermes was seen ignoring SIGTERM (02-09 tracer): terminate, then kill once this has passed.
 TERMINATE_GRACE_SECONDS = 10
+# Wall-clock cap on a session that claimed: past it the session is terminated, then killed.
+MAX_SESSION_SECONDS = 4 * 3600
 LANDED_STATES = frozenset({"started_review", "completed"})
 # D43-A: a persisted VM task that substrate-host stays unreachable for is dropped after this many
 # failed re-adoption attempts in a row.
@@ -103,7 +107,7 @@ def _new_claim_session(session: Session, bodies: Iterable[str]) -> str | None:
     return next((sid for sid in ids if sid not in session.prior_claim_sessions), None)
 
 
-def _claim_is_fresh(node: dict, now: float) -> bool:
+def _claim_is_fresh(node: dict[str, Any], now: float) -> bool:
     """True unless the node's ``lease_expires_at`` is present and in the past.
 
     A stored ``claimed_by`` outlives its lease when no reaper clears it; only
@@ -121,7 +125,7 @@ def _claim_is_fresh(node: dict, now: float) -> bool:
 
 
 def landed_claim(
-    session: Session, node: dict | None, bodies: Iterable[str], *, now: float | None = None
+    session: Session, node: dict[str, Any] | None, bodies: Iterable[str], *, now: float | None = None
 ) -> tuple[str, str | None] | None:
     """The landed-claim rule: (evidence, claim session id or None), or None without evidence."""
     node = node or {}
@@ -164,7 +168,7 @@ def _vm_record(
     *, issue_id: str, identifier: str, graph_id: str, node_id: str, dispatch_label_id: str,
     surface: str, repo: str, started_at: float, launch_state: str | None,
     prior_claim_sessions: frozenset[str],
-) -> dict:
+) -> dict[str, Any]:
     """The persisted launch record: ids, the start time, the node state at launch and prior claim
     session ids only."""
     return {
@@ -188,14 +192,12 @@ def _write_private_json(path: Path, payload: object) -> None:
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except OSError:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
 
 
-def read_held(state_dir: Path, log: Log) -> dict[str, dict]:
+def read_held(state_dir: Path, log: Log) -> dict[str, dict[str, Any]]:
     """The persisted held records by Linear issue id; the legacy given-up list while none exist."""
     for name in (HELD_FILE, LEGACY_GIVEN_UP_FILE):
         try:
@@ -222,7 +224,7 @@ def read_held(state_dir: Path, log: Log) -> dict[str, dict]:
     return {}
 
 
-def find_held(held: dict[str, dict], ref: str) -> str | None:
+def find_held(held: dict[str, dict[str, Any]], ref: str) -> str | None:
     """The issue id of the held record named by issue id or Linear identifier."""
     if ref in held:
         return ref
@@ -256,17 +258,16 @@ class SessionRegistry:
     ) -> None:
         self.max_sessions = max_sessions
         self._sessions: dict[str, Session] = {}
-        self.held: dict[str, dict] = {}
+        self.held: dict[str, dict[str, Any]] = {}
         self._log: Log = log or (lambda line: print(f"[substrate-dispatcher] {line}", file=sys.stderr))
         self._host = host
-        self._vm_tasks: dict[str, dict] = {}
+        self._vm_tasks: dict[str, dict[str, Any]] = {}
         self._vm_failures: dict[str, int] = {}
         self._state_dir = Path(state_dir) if state_dir is not None else None
         self._vm_tasks_path = self._state_dir / VM_TASKS_FILE if self._state_dir is not None else None
         if self._state_dir is not None:
             self.held = read_held(self._state_dir, self._log)
-        if self._vm_tasks_path is not None:
-            self._load_vm_tasks()
+        self._load_vm_tasks()
 
     def _save_held(self) -> None:
         """Atomically persist the held records (0600); the legacy list goes once they are on disk."""
@@ -280,7 +281,8 @@ class SessionRegistry:
 
     def _load_vm_tasks(self) -> None:
         """Re-read the persisted VM task records before the first tick (D43-A); corrupt starts empty."""
-        assert self._vm_tasks_path is not None
+        if self._vm_tasks_path is None:
+            return
         try:
             raw = self._vm_tasks_path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -300,7 +302,8 @@ class SessionRegistry:
 
     def _save_vm_tasks(self) -> None:
         """Atomically persist the VM task records (0600); a failed save can leave a stale record."""
-        assert self._vm_tasks_path is not None
+        if self._vm_tasks_path is None:
+            return
         try:
             _write_private_json(self._vm_tasks_path, self._vm_tasks)
         except OSError as exc:
@@ -438,10 +441,9 @@ class SessionRegistry:
         """A launch that raised drops its pending record."""
         self._forget_vm_task(issue_id)
 
-    def _put_vm_record(self, record: dict) -> None:
+    def _put_vm_record(self, record: dict[str, Any]) -> None:
         self._vm_tasks[_vm_key(record["graph_id"], record["node_id"])] = record
-        if self._vm_tasks_path is not None:
-            self._save_vm_tasks()
+        self._save_vm_tasks()
 
     def _remember_claim(self, session: Session) -> None:
         """Persist the landed-claim evidence so a restarted dispatcher keeps it."""
@@ -450,8 +452,7 @@ class SessionRegistry:
             return
         record["claimed_at"] = session.claimed_at
         record["claim_session"] = session.claim_session
-        if self._vm_tasks_path is not None:
-            self._save_vm_tasks()
+        self._save_vm_tasks()
 
     def _drop_session(self, issue_id: str) -> None:
         """A session leaves the registry; its launch record leaves with it (D43-A)."""
@@ -465,8 +466,7 @@ class SessionRegistry:
         for key in keys:
             del self._vm_tasks[key]
             self._vm_failures.pop(key, None)
-        if self._vm_tasks_path is not None:
-            self._save_vm_tasks()
+        self._save_vm_tasks()
 
     def get(self, issue_id: str) -> Session | None:
         return self._sessions.get(issue_id)
@@ -587,7 +587,7 @@ class SessionRegistry:
                 log(f"{session.identifier}: pid {session.pid} survived SIGTERM; sent SIGKILL")
             return
 
-        node: dict | None = None
+        node: dict[str, Any] | None = None
         node_read = False
         if session.claimed_at is None:
             try:
@@ -602,6 +602,10 @@ class SessionRegistry:
 
         if session.claimed_at is not None:
             if code is None:
+                if now - session.started_at >= MAX_SESSION_SECONDS:
+                    log(f"{session.identifier}: session exceeded {MAX_SESSION_SECONDS} s; terminating pid {session.pid}")
+                    session.proc.terminate()
+                    session.terminated_at = now
                 return
             if session.claim_session is None:
                 try:
@@ -712,7 +716,7 @@ class SessionRegistry:
         return True
 
 
-def _node(graph: dict | None, node_id: str) -> dict:
+def _node(graph: dict[str, Any] | None, node_id: str) -> dict[str, Any]:
     """The node from a graph_get reply; an absent graph or node yields no evidence."""
     for node in (graph or {}).get("nodes") or []:
         if isinstance(node, dict) and node.get("node_id") == node_id:

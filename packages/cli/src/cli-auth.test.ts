@@ -87,6 +87,15 @@ describe("CLI bearer", () => {
 		expect(stub.seen).toEqual(["Bearer tok-env"]);
 	});
 
+	test("skills resolves the claude-code tokens-dir bearer", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "auth-"));
+		writeFileSync(join(dir, "claude-code"), "tok-skills\n");
+		stub.reset();
+		const { stdout, stderr } = await runCli(["skills", "list"], { SUBSTRATE_URL: stub.url, SUBSTRATE_TOKENS_DIR: dir });
+		expect(stub.seen).toEqual(["Bearer tok-skills"]);
+		expect(stdout + stderr).not.toContain("tok-skills");
+	});
+
 	test("absent everywhere sends no header", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "auth-"));
 		stub.reset();

@@ -16,6 +16,9 @@ import { FakeTree } from "./planning/tree.fixtures.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import {
 	STREAM_BATCH,
+	STREAM_MAX_PER_SURFACE,
+	STREAM_MAX_TOTAL,
+	StreamSlots,
 	createHttpServer,
 	healthStatus,
 	isLoopbackRemote,
@@ -553,7 +556,7 @@ describe("routes", () => {
 		const repos = repoSeam();
 		const { post, stop } = await serve(
 			greptime,
-			{ ...repos.env, SUBSTRATE_TOKEN_OMP: "tok-omp", LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k" },
+			{ ...repos.env, SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_OPERATOR_TOKENS: "tok-omp", LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k" },
 			{ lightragFetch: fake.fetch, ...repos.stores },
 		);
 		try {
@@ -576,7 +579,7 @@ describe("routes", () => {
 
 	test("POST /docs/ingest refuses an anonymous caller before reading the body", async () => {
 		const { greptime } = ledger();
-		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp" });
+		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_OPERATOR_TOKENS: "tok-omp" });
 		try {
 			const response = await post("/docs/ingest", { dataset: "agent-substrate", pages: [] });
 			expect(response.status).toBe(401);
@@ -585,9 +588,50 @@ describe("routes", () => {
 		}
 	});
 
-	test("POST /docs/ingest refuses an empty dataset name with unknown-dataset, before any ingest", async () => {
+	test("POST /docs/ingest refuses a non-operator token with 403", async () => {
 		const { greptime } = ledger();
 		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp" });
+		try {
+			const response = await post("/docs/ingest", { dataset: "agent-substrate", pages: [] }, { authorization: "Bearer tok-omp" });
+			expect(response.status).toBe(403);
+			expect(String(((await response.json()) as Record<string, unknown>).error)).toContain("operator token");
+		} finally {
+			await stop();
+		}
+	});
+
+	test("an oversize body is 413 on a route with no special handling", async () => {
+		const { greptime } = ledger();
+		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp" });
+		try {
+			const response = await post("/brief", { pad: "y".repeat(1_000_001) }, { authorization: "Bearer tok-omp" });
+			expect(response.status).toBe(413);
+			expect(await response.json()).toEqual({ error: "request body too large" });
+		} finally {
+			await stop();
+		}
+	});
+
+	test("loopback-only routes refuse a request a local proxy relayed", async () => {
+		const { greptime } = ledger();
+		const { get, post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp" });
+		try {
+			for (const header of ["x-forwarded-for", "x-real-ip", "forwarded", "x-substrate-edge"]) {
+				const relayed = { authorization: "Bearer tok-omp", [header]: "203.0.113.9" };
+				expect((await get("/events/stream", relayed)).status).toBe(403);
+				expect((await post("/docs/merge-trigger", { commit: "c", content_sha256: "s" }, relayed)).status).toBe(403);
+				// No bearer: only the liveness exemption could answer 200.
+				expect((await get("/livez", { [header]: "203.0.113.9" })).status).not.toBe(200);
+			}
+			expect((await get("/livez")).status).toBe(200);
+		} finally {
+			await stop();
+		}
+	});
+
+	test("POST /docs/ingest refuses an empty dataset name with unknown-dataset, before any ingest", async () => {
+		const { greptime } = ledger();
+		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_OPERATOR_TOKENS: "tok-omp" });
 		try {
 			const response = await post(
 				"/docs/ingest",
@@ -603,7 +647,7 @@ describe("routes", () => {
 
 	test("POST /docs/ingest refuses a body without pages", async () => {
 		const { greptime } = ledger();
-		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp" });
+		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_OPERATOR_TOKENS: "tok-omp" });
 		try {
 			const response = await post("/docs/ingest", { dataset: "agent-substrate" }, { authorization: "Bearer tok-omp" });
 			expect(response.status).toBe(400);
@@ -617,7 +661,7 @@ describe("routes", () => {
 		const fake = lightragFake();
 		const { post, stop } = await serve(
 			greptime,
-			{ SUBSTRATE_TOKEN_OMP: "tok-omp", LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k" },
+			{ SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_OPERATOR_TOKENS: "tok-omp", LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k" },
 			{ lightragFetch: fake.fetch },
 		);
 		try {
@@ -638,7 +682,7 @@ describe("routes", () => {
 
 	test("POST /docs/ingest answers 413 past the route body cap", async () => {
 		const { greptime } = ledger();
-		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp" });
+		const { post, stop } = await serve(greptime, { SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_OPERATOR_TOKENS: "tok-omp" });
 		try {
 			const response = await post(
 				"/docs/ingest",
@@ -657,7 +701,7 @@ describe("routes", () => {
 		const repos = repoSeam();
 		const { post, stop } = await serve(
 			greptime,
-			{ ...repos.env, SUBSTRATE_TOKEN_OMP: "tok-omp", LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k" },
+			{ ...repos.env, SUBSTRATE_TOKEN_OMP: "tok-omp", SUBSTRATE_OPERATOR_TOKENS: "tok-omp", LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k" },
 			{ lightragFetch: fake.fetch, ...repos.stores },
 		);
 		try {
@@ -1191,6 +1235,7 @@ describe("routes", () => {
 		const auth = { authorization: "Bearer tok-omp" };
 		const LIGHTRAG_ENV = {
 			SUBSTRATE_TOKEN_OMP: "tok-omp",
+			SUBSTRATE_OPERATOR_TOKENS: "tok-omp",
 			LIGHTRAG_URL: "http://lightrag.test",
 			SUBSTRATE_RAG_MAX_RETRIES: "0",
 			SUBSTRATE_RAG_HALF_OPEN_MS: "0",
@@ -1669,6 +1714,52 @@ describe("GET /events/stream", () => {
 		expect(String(streamRefusal("omp" as Surface, "10.1.2.3")?.error)).toContain("loopback");
 		expect(streamRefusal("omp" as Surface, "127.9.240.1")).toBeNull();
 		expect(streamRefusal("omp" as Surface, "::1")).toBeNull();
+	});
+
+	test("stream slots are capped per surface and in total, and a release frees exactly one", () => {
+		const slots = new StreamSlots();
+		const held = Array.from({ length: STREAM_MAX_PER_SURFACE }, () => defined(slots.acquire("omp"), "slot"));
+		expect(slots.acquire("omp")).toBeNull();
+		const release = defined(held[0], "first slot");
+		release();
+		release();
+		expect(slots.acquire("omp")).not.toBeNull();
+		expect(slots.acquire("omp")).toBeNull();
+
+		let total = STREAM_MAX_PER_SURFACE;
+		for (const surface of SWARM_SURFACES) {
+			while (slots.acquire(surface) !== null) total += 1;
+		}
+		expect(total).toBe(Math.min(STREAM_MAX_TOTAL, SWARM_SURFACES.length * STREAM_MAX_PER_SURFACE));
+	});
+
+	test("a surface past its stream cap is answered 429 with Retry-After until one closes", async () => {
+		const stub = streamLedger([]);
+		const { get, stop } = await serve(stub, { SUBSTRATE_TOKEN_OMP: "tok-omp" }, {}, { streamPollMs: 10, streamIdleMs: 60_000 });
+		const controllers: AbortController[] = [];
+		const open = () => {
+			const controller = new AbortController();
+			controllers.push(controller);
+			return get("/events/stream", { authorization: "Bearer tok-omp" }, controller.signal);
+		};
+		try {
+			for (let i = 0; i < STREAM_MAX_PER_SURFACE; i += 1) expect((await open()).status).toBe(200);
+			const refused = await open();
+			expect(refused.status).toBe(429);
+			expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
+
+			defined(controllers[0], "first stream").abort();
+			const deadline = Date.now() + 2_000;
+			let status = 429;
+			while (status === 429 && Date.now() < deadline) {
+				await delay(5);
+				status = (await open()).status;
+			}
+			expect(status).toBe(200);
+		} finally {
+			for (const controller of controllers) controller.abort();
+			await stop();
+		}
 	});
 
 	test("the public edge requires a bearer except for GET /healthz", () => {

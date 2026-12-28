@@ -223,6 +223,28 @@ describe("substrate-host API", () => {
 		expect(fake.calls.length).toBe(before);
 	});
 
+	test("an oversized POST body is 413 and never reaches the service", async () => {
+		const before = fake.calls.length;
+		const res = await post("/tasks", JSON.stringify({ pad: "a".repeat(1_000_000) }));
+		expect(res.status).toBe(413);
+		expect(fake.calls.length).toBe(before);
+	});
+
+	test("an internal error answers 500 with a correlation id and none of the cause", async () => {
+		const secret = `lin_api_${"a".repeat(24)}`;
+		const list = fake.service.list;
+		fake.service.list = async () => {
+			throw new Error(`upstream refused ${secret}`);
+		};
+		try {
+			const res = await get("/tasks");
+			expect(res.status).toBe(500);
+			expect(await res.json()).toEqual({ error: "internal error", correlation_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+		} finally {
+			fake.service.list = list;
+		}
+	});
+
 	test("a malformed Host is 400, and the listener still serves the next request", async () => {
 		const bad = await get("/tasks", { host: "a b" });
 		expect(bad.status).toBe(400);

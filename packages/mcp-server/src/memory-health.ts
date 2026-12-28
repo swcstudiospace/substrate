@@ -12,6 +12,7 @@
  * Flag off: {@link memoryHealthScorecard} returns `{ state: "disabled" }` and never touches the port.
  */
 import { withDeadline } from "./docs-freshness.ts";
+import { envFlag } from "./env-flag.ts";
 
 
 const DAY_MS = 86_400_000;
@@ -71,9 +72,9 @@ export type HealthScorecard =
 	| { state: "disabled" }
 	| { state: "ok"; banks: BankScore[]; unavailable: { bank: string; reason: HealthUnavailableReason }[] };
 
-/** `on` (case- and space-insensitive) turns the scorecard on; anything else, blank included, is off. */
+/** `1`, `true`, `yes` or `on` (case- and space-insensitive) turns the scorecard on; anything else, blank included, is off. */
 export function parseMemoryHealthFlag(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 /** A fraction over its denominator, or `null` when the denominator is zero. */

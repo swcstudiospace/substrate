@@ -14,8 +14,8 @@ import substrate_dispatcher.__main__ as cli
 from substrate_dispatcher.dispatch import make_launch_fn
 from substrate_dispatcher.sessions import SessionRegistry
 from substrate_dispatcher.worktree import WorktreeRefused
-from test_dispatch import (  # noqa: F401 — env_file is a fixture
-    GID, FakeLinear, FakeMcp, cand, env_file, launched, session,
+from test_dispatch import (  # noqa: F401 — env_file_fixture provides env_file
+    GID, FakeLinear, FakeMcp, cand, env_file_fixture, launched, session,
 )
 
 
@@ -125,7 +125,7 @@ def test_launch_through_the_loop_uses_make_launch_fn_and_registers_the_session(e
     assert order == ["checkout", "ensure", "launch"]
     got = registry.get("i-1")
     assert got is not None and got.dispatch_label_id == "l-hermes" and got.pid == 77
-    launch_lines = [l for l in stream.getvalue().splitlines() if "launched hermes for" in l]
+    launch_lines = [line for line in stream.getvalue().splitlines() if "launched hermes for" in line]
     assert len(launch_lines) == 1
     assert launch_lines[0].startswith(
         f"[substrate-dispatcher] launched hermes for SWC-1 graph {GID} node n1 pid 77"

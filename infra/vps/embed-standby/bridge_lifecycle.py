@@ -99,7 +99,7 @@ class SubstrateEmitter:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects())
 
     def __call__(self, event: dict) -> None:
-        request = urllib.request.Request(self._url, data=json.dumps(event).encode(), method="POST", headers={
+        request = urllib.request.Request(self._url, data=json.dumps(event).encode(), method="POST", headers={  # noqa: S310 - __init__ allows only https, or http to loopback
             "Authorization": f"Bearer {self._token}", "Content-Type": "application/json"})
         with self._opener.open(request, timeout=self._timeout) as response:
             response.read()
@@ -194,7 +194,7 @@ class Lifecycle:
             return [], []
         try:
             records = self.store.load()
-        except Exception as error:  # a broker fault must not stop the bridge
+        except Exception as error:  # noqa: BLE001 - any broker fault: start empty; must not stop the bridge
             _log(f"could not load dispatch records ({type(error).__name__}); starting empty")
             return [], []
         accepted = [r for r in records if r.get("state") == "accepted" and r.get("dispatch_id")]
@@ -214,7 +214,7 @@ class Lifecycle:
                 handler, args = self._settle, ()
             try:
                 handler(*args)
-            except Exception as error:  # one failed step must not end the thread
+            except Exception as error:  # noqa: BLE001 - the worker thread must outlive a failed step
                 _log(f"{handler.__name__} failed: {type(error).__name__}")
 
     def _write(self, key: str, record: dict | None) -> bool:
@@ -227,7 +227,7 @@ class Lifecycle:
                 self.store.drop(key)
             else:
                 self.store.put(key, record)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - any broker fault: the write is kept and repeated
             what = "drop a dispatch record" if record is None else f"store a {record['state']} dispatch"
             _log(f"could not {what} ({type(error).__name__}); trying again later")
             self._owed[key] = record  # in this process only; after a restart the local notes are what holds
@@ -316,7 +316,7 @@ class Lifecycle:
                     return
             except (OSError, http.client.HTTPException):  # unreachable, or an answer that is not HTTP
                 pass
-            except Exception as error:  # not something a retry mends
+            except Exception as error:  # noqa: BLE001 - any other fault is reported as unsent, not raised: a retry will not mend it
                 self._unsent(event, type(error).__name__)
                 return
             if attempt < _EVENT_ATTEMPTS:

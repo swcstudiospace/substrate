@@ -5,9 +5,11 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -224,13 +226,12 @@ def test_launch_propagates_spawn_failure_and_closes_log(tmp_path: Path):
 
 
 def test_prompt_curls_carry_runtime_bearer_path_and_no_issue_text_or_value():
-    from substrate_dispatcher.launcher import HERMES_TOKEN_PATH, MCP_CURL
+    from substrate_dispatcher.launcher import MCP_CURL
 
     prompt = render_prompt(**IDS)
     assert prompt.count("Authorization: Bearer $(cat") == 5
     assert "$SUBSTRATE_TOKENS_DIR/hermes" in prompt and "/etc/substrate/tokens/hermes" in prompt
-    assert HERMES_TOKEN_PATH == "/etc/substrate/tokens/hermes"
-    assert "$SUBSTRATE_TOKENS_DIR/hermes" in MCP_CURL and HERMES_TOKEN_PATH in MCP_CURL
+    assert "$SUBSTRATE_TOKENS_DIR/hermes" in MCP_CURL and "/etc/substrate/tokens/hermes" in MCP_CURL
     for secret in ("lin_api_secret_value", "substrate-bearer-value", "gg-"):
         assert secret not in prompt
     assert "Secret Feature Title" not in prompt and "UNTRUSTED" in prompt
@@ -240,3 +241,39 @@ def test_child_env_passes_through_a_custom_tokens_dir():
     env = child_env({"PATH": "/usr/bin", "SUBSTRATE_TOKENS_DIR": "/custom/tokens"})
     assert env["SUBSTRATE_TOKENS_DIR"] == "/custom/tokens"
     assert "SUBSTRATE_TOKEN" not in env and "LINEAR_API_KEY" not in child_env({"LINEAR_API_KEY": "k"})
+
+
+def test_an_unparsable_turn_or_budget_override_falls_back_to_the_default(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("SUBSTRATE_DISPATCH_MAX_TURNS", "sixty")
+    monkeypatch.setenv("SUBSTRATE_DISPATCH_RUN_BUDGET", "90")
+    argv = build_argv("/p.md")
+    assert argv[argv.index("--max-turns") + 1] == "60"
+    assert argv[argv.index("--run-budget") + 1] == "90"
+
+
+def test_kill_reaches_the_childrens_process_group(tmp_path: Path):
+    # The fake hermes leaves a child that ignores SIGTERM and then exits on it itself.
+    hermes = tmp_path / "hermes"
+    hermes.write_text("#!/bin/sh\n(trap '' TERM; exec sleep 60) &\nsleep 0.2\necho ready\nexec sleep 60\n")
+    hermes.chmod(0o700)
+    launched = launch(
+        **{**IDS, "worktree": tmp_path}, state_dir=tmp_path / "state",
+        environ={"PATH": os.environ["PATH"]}, hermes_bin=str(hermes),
+    )
+    def wait_for(done) -> None:
+        deadline = time.monotonic() + 5
+        while not done():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+    try:
+        wait_for(lambda: "ready" in launched.log_path.read_text())
+        assert os.getpgid(launched.pid) == launched.pid
+        launched.proc.terminate()
+        wait_for(lambda: launched.proc._proc.poll() is not None)
+        assert launched.proc.poll() is None  # the child still holds the group
+        launched.proc.kill()
+        wait_for(lambda: launched.proc.poll() is not None)
+        assert launched.proc.poll() == -signal.SIGTERM
+    finally:
+        launched.proc.kill()

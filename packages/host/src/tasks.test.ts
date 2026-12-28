@@ -9,6 +9,7 @@ import {
 	hostCallTarget,
 	interruptedTasks,
 	isHostSandboxLabel,
+	loadProxySecret,
 	MAX_RESUMES,
 	MemoryTaskStore,
 	parseApprovalTimeoutMs,
@@ -54,6 +55,7 @@ function harness(opts: {
 	claimed?: boolean;
 	graphGetThrows?: string;
 	openThrows?: string;
+	proxySecret?: string;
 	modelRouteThrows?: string;
 	/** ensureModelRoute throws only for this graph id (the others succeed). */
 	modelRouteThrowsFor?: string;
@@ -64,6 +66,9 @@ function harness(opts: {
 	sessionState?: string;
 	store?: TaskStoreLike;
 	leases?: LeaseStoreLike;
+	route?: TaskServiceDeps["route"];
+	/** The sidecar's durable sessions (id → creation options); pass one map to two harnesses to model a restart. */
+	sessions?: Map<string, string>;
 	/** Lease id the fake claim grants (default fixed test value; plant high-entropy for log scans). */
 	leaseId?: string;
 	/** claimAndPersist grants without persisting (the missing-lease path). */
@@ -92,6 +97,7 @@ function harness(opts: {
 	let pending = Promise.withResolvers<{ stopReason: string }>();
 	let promptInFlight = false;
 	const files = new Map<string, string>();
+	const durable = opts.sessions ?? new Map<string, string>();
 	const handle: VmHandle = {
 		filesystem: {
 			mkdir: async (path, options) => {
@@ -107,6 +113,11 @@ function harness(opts: {
 			open: async (input) => {
 				record("sessions.open", input);
 				if (opts.openThrows) throw new Error(opts.openThrows);
+				// Like agentos 0.2.21: a stored session's creation options are immutable.
+				const options = JSON.stringify(input);
+				const stored = durable.get(input.sessionId);
+				if (stored !== undefined && stored !== options) throw new Error(`session_conflict: ${input.sessionId}`);
+				durable.set(input.sessionId, options);
 			},
 			prompt: (input) => {
 				record("sessions.prompt", input);
@@ -127,6 +138,10 @@ function harness(opts: {
 			},
 			unload: async (input) => {
 				record("sessions.unload", input);
+			},
+			delete: async (input) => {
+				record("sessions.delete", input);
+				durable.delete(input.sessionId);
 			},
 		},
 		respondPermission: async (input) => {
@@ -196,13 +211,14 @@ function harness(opts: {
 				throw new Error(`route failed after save for ${graphId}`);
 			}
 		},
-		route: ROUTE,
+		route: opts.route ?? ROUTE,
 		testsRoute: "sandbox",
 		model: "grok-4.6",
 		skills: [{ name: "ultrathink-sync", files: [{ rel: "SKILL.md", content: "# sync" }] }],
 		trackers: { notionDataSourceUrl: "https://www.notion.so/x", linearTeam: "SWC" },
 		log: (line) => logs.push(line),
 		now: () => new Date("2026-09-25T12:00:00Z"),
+		...(opts.proxySecret !== undefined ? { proxySecret: opts.proxySecret } : {}),
 		...(opts.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: opts.approvalTimeoutMs } : {}),
 	};
 	const service = new TaskService(deps);
@@ -847,6 +863,49 @@ describe("interruptedTasks", () => {
 });
 
 describe("TaskService.resumeInterrupted", () => {
+	test("a resume rewrites the VM's MCP config and restores the stored session without reopening it", async () => {
+		const store = new MemoryTaskStore();
+		const sessions = new Map<string, string>();
+		const route = parseRoute("a:loopback,b:prompt_hostfn,c:hostfn_commit,s:mcp");
+		const first = harness({ store, sessions, route, proxySecret: "host-secret" });
+		await first.service.openTask(openBody());
+		first.service.beginShutdown();
+
+		const h = harness({ store, sessions, route, proxySecret: "host-secret" });
+		h.files.set("/home/agentos/.claude.json", JSON.stringify({ projects: { kept: true }, mcpServers: {} }));
+		expect(await h.service.resumeInterrupted()).toBe(1);
+		const config = JSON.parse(h.files.get("/home/agentos/.claude.json") ?? "{}");
+		expect(config.projects).toEqual({ kept: true });
+		expect(config.mcpServers.substrate.headers).toEqual({ "x-substrate-proxy-secret": "host-secret" });
+		expect(h.named("sessions.unload")).toHaveLength(1);
+		expect(h.named("sessions.open")).toHaveLength(0);
+		expect(h.logs.join("\n")).not.toContain("host-secret");
+		await h.settlePrompt("end_turn");
+	});
+
+	test("repropose replaces a stored session whose creation options lack the current proxy header", async () => {
+		const store = new MemoryTaskStore();
+		store.save(taskRecord({ turn_in_flight: false, released: true, exit_code: 1, phase: "held", hold_reason: "lease lost" }));
+		const sessions = new Map([[NID, "opened without the header"]]);
+		const h = harness({ store, sessions, route: parseRoute("a:loopback,b:prompt_hostfn,c:hostfn_commit,s:mcp"), proxySecret: "host-secret" });
+		expect((await h.service.repropose(GID, NID)).status).toBe(202);
+		expect(sessions.get(NID)).toContain("host-secret");
+		await h.settlePrompt("end_turn");
+	});
+
+	test("the proxy secret is created 0600 and reused by the next boot", () => {
+		const dir = mkdtempSync(join(tmpdir(), "substrate-secret-"));
+		try {
+			const path = join(dir, "proxy-secret");
+			const secret = loadProxySecret(path);
+			expect(secret).toMatch(/^[0-9a-f]{64}$/);
+			expect(statSync(path).mode & 0o777).toBe(0o600);
+			expect(loadProxySecret(path)).toBe(secret);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("one interrupted record gets one continuation prompt keyed resume:1; approvals of the dead turn become stale", async () => {
 		const store = new MemoryTaskStore();
 		store.save(

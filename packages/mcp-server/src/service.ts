@@ -18187,8 +18187,6 @@ export class Substrate {
 			verdict("anda", this.andaClient.configured, probed.anda),
 			verdict("databend", this.databendClient.configured, probed.databend),
 			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
-			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
-			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
 			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
 			own("superset", this.superset?.snapshot(), this.superset !== null),
 			{ name: "iceberg", state: this.icebergConfigured ? "unknown" : "off" },
@@ -19185,7 +19183,7 @@ export interface SubstrateHealth {
 	stateFreshness: StateFreshnessReading;
 }
 
-export type PlaneRosterName = PlaneName | AuxPlaneName | "nats" | "qdrant" | "redpanda" | "clickhouse" | "superset" | "iceberg";
+export type PlaneRosterName = PlaneName | AuxPlaneName | "nats" | "clickhouse" | "superset" | "iceberg";
 
 /**
  * One `/healthz.planeRoster` row. `off`: not configured or disabled. `unknown`: configured, nothing observed yet. `down`:

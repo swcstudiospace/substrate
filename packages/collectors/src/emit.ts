@@ -86,8 +86,12 @@ export const COUNTERS_KEY = "counters";
 export type EmitOutcome =
 	| { kind: "stored" }
 	| { kind: "refused"; status: number; error?: string | undefined }
-	/** `spooled` is set when the event was parked for replay: the live attempt failed, the event is not lost. */
-	| { kind: "failed"; status?: number; error?: string | undefined; spooled?: true };
+	/**
+	 * `spooled` is set when the event was parked for replay: the live attempt failed, the event is not lost.
+	 * `maybeReceived` is set when there was no answer but the connection got past connecting (reset, closed
+	 * early), so the server may hold the event. A timeout is reported by `error` instead.
+	 */
+	| { kind: "failed"; status?: number; error?: string | undefined; spooled?: true; maybeReceived?: true };
 
 export interface PostEventOptions {
 	/** Per-call bound; collectors pass 3000, hooks at most 1500. */
@@ -367,6 +371,19 @@ export function prepareEvent(event: EventInput, opts: { collector?: string; idem
 	return { event: stamped, key, body: JSON.stringify({ ...stamped, idempotency_key: key }) };
 }
 
+/** `fetch` error codes (Bun and Node names) that mean no request left this process. */
+const NEVER_CONNECTED: Record<string, true> = {
+	ConnectionRefused: true,
+	ECONNREFUSED: true,
+	ENOTFOUND: true,
+	EAI_AGAIN: true,
+	EHOSTUNREACH: true,
+	ENETUNREACH: true,
+	EADDRNOTAVAIL: true,
+	FailedToOpenSocket: true,
+	ERR_INVALID_URL: true,
+};
+
 /** A failure worth replaying: no answer at all, or a 5xx (503 `stored:false` included). A 4xx and any other status are not. */
 function retryable(outcome: { status?: number }): boolean {
 	return outcome.status === undefined || outcome.status >= 500;
@@ -435,8 +452,10 @@ export async function postEvent(event: EventInput, opts: PostEventOptions = {}):
 	} catch (cause) {
 		// AbortSignal.timeout() rejects with a DOMException named TimeoutError;
 		// anything else transport-shaped is an outage, without its details.
-		const name = (cause as { name?: unknown } | null)?.name;
-		return failed({ kind: "failed", error: name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable" });
+		const { name, code } = (cause ?? {}) as { name?: unknown; code?: unknown };
+		if (name === "TimeoutError" || name === "AbortError") return failed({ kind: "failed", error: "timeout" });
+		const connected = typeof code === "string" && !Object.hasOwn(NEVER_CONNECTED, code);
+		return failed({ kind: "failed", error: "unreachable", ...(connected ? { maybeReceived: true } : {}) });
 	}
 }
 

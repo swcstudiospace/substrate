@@ -143,8 +143,8 @@ class RecordingLaunch:
         return launched(1000 + len(self.calls))
 
 
-@pytest.fixture
-def env_file(tmp_path: Path) -> Path:
+@pytest.fixture(name="env_file")
+def env_file_fixture(tmp_path: Path) -> Path:
     path = tmp_path / "substrate.env"
     path.write_text("LINEAR_API_KEY=secret\n")
     return path
@@ -264,7 +264,7 @@ def test_make_launch_fn_without_a_host_client_refuses_claude_code_as_unreachable
 
 
 def test_claude_code_is_dispatchable_and_launches_with_capacity(env_file):
-    assert DISPATCHABLE_SURFACES == frozenset({"hermes", "claude-code"})
+    assert frozenset({"hermes", "claude-code"}) == DISPATCHABLE_SURFACES
     linear, mcp = FakeLinear([cand(surface="claude-code")]), FakeMcp()
     decisions, _, registry, launch_fn = run_tick(linear, mcp, env_file=env_file)
     assert [d.action for d in decisions] == ["launch"]
@@ -390,7 +390,7 @@ def test_graph_find_error_is_logged_and_next_candidate_still_processed(env_file)
     mcp = FakeMcp({"i-bad": RuntimeError("mcp down")})
     decisions, lines, registry, launch_fn = run_tick(linear, mcp, env_file=env_file)
     assert mcp.calls == ["i-bad", "i-good"]
-    assert any(l.startswith("SWC-1: RuntimeError: mcp down") for l in lines)
+    assert any(line.startswith("SWC-1: RuntimeError: mcp down") for line in lines)
     assert [c.issue_id for c, _ in launch_fn.calls] == ["i-good"]
     assert [d.candidate.issue_id for d in decisions] == ["i-good"]
     assert registry.active_issue_ids() == {"i-good"}
@@ -436,7 +436,7 @@ def test_prelaunch_comment_read_failure_launches_nothing_and_next_tick_decides_a
     _, lines, registry, launch_fn = run_tick(linear, mcp, env_file=env_file)
     assert launch_fn.calls == [] and registry.active_issue_ids() == set()
     assert linear.named("comment") == []
-    assert any(l.startswith("SWC-1: not launched: comment_bodies failed") for l in lines)
+    assert any(line.startswith("SWC-1: not launched: comment_bodies failed") for line in lines)
 
     linear.fail.clear()
     run_tick(linear, mcp, env_file=env_file, registry=registry, launch_fn=launch_fn)

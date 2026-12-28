@@ -2,6 +2,7 @@
  * The v1.18 phase 121 cognition switches (NF16-NF20), read once at boot. Every value defaults off; off is byte-identical to v1.17.
  * A bad mode value refuses boot, naming the variable only.
  */
+import { envFlag } from "./env-flag.ts";
 import { type PlaneMode, parsePlaneMode } from "./planes/plane-kit.ts";
 
 export interface CognitionSettings {
@@ -17,14 +18,12 @@ export interface CognitionSettings {
 	reinforce: boolean;
 }
 
-const on = (raw: string | undefined): boolean => (raw?.trim().toLowerCase() ?? "") === "on";
-
 export function loadCognitionSettings(env: Record<string, string | undefined>): CognitionSettings {
 	return {
 		retainClass: parsePlaneMode("SUBSTRATE_RETAIN_CLASS", env.SUBSTRATE_RETAIN_CLASS),
 		consolidate: parsePlaneMode("SUBSTRATE_CONSOLIDATE", env.SUBSTRATE_CONSOLIDATE),
-		planHint: on(env.SUBSTRATE_PLAN_HINT),
-		calibration: on(env.SUBSTRATE_CALIBRATION),
-		reinforce: on(env.SUBSTRATE_REINFORCE),
+		planHint: envFlag(env.SUBSTRATE_PLAN_HINT),
+		calibration: envFlag(env.SUBSTRATE_CALIBRATION),
+		reinforce: envFlag(env.SUBSTRATE_REINFORCE),
 	};
 }

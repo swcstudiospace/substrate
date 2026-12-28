@@ -1,7 +1,9 @@
 /**
- * HTIL escalation fabric switches (Substrate 40 F19, SPE-51527). Each is `on` or off; any other value is off, so a typo never
+ * HTIL escalation fabric switches (Substrate 40 F19, SPE-51527). Each is on (1, true, yes, on) or off; any other value is off, so a typo never
  * switches a behaviour on. With both off the bus behaves exactly as it did before F19.
  */
+import { envFlag } from "./env-flag.ts";
+
 export interface HtilSettings {
 	/** `SUBSTRATE_HTIL_ESCALATION`: `htil_escalate` and the escalating `htil_sweep` are available. */
 	escalation: boolean;
@@ -10,6 +12,5 @@ export interface HtilSettings {
 }
 
 export function htilFromEnv(env: Record<string, string | undefined> = process.env): HtilSettings {
-	const on = (value: string | undefined): boolean => (value?.trim().toLowerCase() ?? "") === "on";
-	return { escalation: on(env.SUBSTRATE_HTIL_ESCALATION), routing: on(env.SUBSTRATE_HTIL_ROUTING) };
+	return { escalation: envFlag(env.SUBSTRATE_HTIL_ESCALATION), routing: envFlag(env.SUBSTRATE_HTIL_ROUTING) };
 }

@@ -12,6 +12,7 @@
  * a service. The access decisions (the sender's own session binding, the target live in the same repository, who may read receipts) are the
  * service's.
  */
+import { envFlag } from "./env-flag.ts";
 import type { SteeringRecord } from "./planning/steering.ts";
 
 export const MESSAGE_QUEUED_ACTION = "steering.message.queued";
@@ -29,7 +30,7 @@ export interface SteeringMessagingSettings {
 }
 
 export function steeringMessagingFromEnv(env: Record<string, string | undefined> = process.env): SteeringMessagingSettings {
-	return { enabled: (env.SUBSTRATE_STEERING_MESSAGING?.trim().toLowerCase() ?? "") === "on" };
+	return { enabled: envFlag(env.SUBSTRATE_STEERING_MESSAGING) };
 }
 
 /** One message this process sent: who, to whom, and when. Carries no body. */

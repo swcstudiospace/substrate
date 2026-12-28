@@ -466,7 +466,7 @@ export class EventBuffer {
 	 * is left alone for the rest of the pass, so a session's events are never delivered out of order.
 	 */
 	drain(deliver: (event: SubstrateEvent) => Promise<EventDelivery>, options: { all?: boolean } = {}): Promise<void> {
-		if (this.draining) return this.draining;
+		if (this.draining !== null) return this.draining;
 		this.draining = this.runDrain(deliver, options.all === true, null).finally(() => {
 			this.draining = null;
 		});
@@ -480,7 +480,7 @@ export class EventBuffer {
 	 * attempt per session. A pass already running is awaited first, so one event is never delivered by two passes at once.
 	 */
 	async drainSession(sessionId: string, deliver: (event: SubstrateEvent) => Promise<EventDelivery>): Promise<void> {
-		while (this.draining) await this.draining;
+		while (this.draining !== null) await this.draining;
 		this.draining = this.runDrain(deliver, true, sessionId).finally(() => {
 			this.draining = null;
 		});

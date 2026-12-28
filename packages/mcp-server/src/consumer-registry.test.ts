@@ -26,9 +26,9 @@ describe("parseRegister", () => {
 		expect(parseRegister({ ...ok, kinds: "note" }, KINDS).ok).toBe(false);
 	});
 
-	test("off unless exactly on", () => {
-		expect(consumersFromEnv("on")).toBe(true);
-		for (const other of [undefined, "", "true", "1"]) expect(consumersFromEnv(other)).toBe(false);
+	test("on for 1/true/yes/on, off otherwise", () => {
+		for (const spelling of ["on", "1", "true", " YES "]) expect(consumersFromEnv(spelling)).toBe(true);
+		for (const other of [undefined, "", "off", "0", "onn", "enabled", "2"]) expect(consumersFromEnv(other)).toBe(false);
 	});
 });
 

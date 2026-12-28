@@ -443,6 +443,15 @@ export async function pass(repos: string[], state: MuseState, now: string = new 
 	saveState(state);
 }
 
+/** One `--watch` iteration. A failed pass is journalled; it never ends the loop. */
+export async function watchRound(repos: string[], load: () => MuseState = loadState): Promise<void> {
+	try {
+		await pass(repos, load());
+	} catch (cause) {
+		journal(`pass failed: ${String(cause)}`);
+	}
+}
+
 if (import.meta.main) {
 	let repos: string[];
 	try {
@@ -459,7 +468,7 @@ if (import.meta.main) {
 		process.stdout.write(`[muse-collector] watching ${repos.length} repo(s) every ${POLL_MS}ms\n`);
 		for (;;) {
 			await Bun.sleep(POLL_MS);
-			await pass(repos, loadState());
+			await watchRound(repos);
 		}
 	}
 }

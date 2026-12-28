@@ -21,8 +21,8 @@ Notion and Linear stay the source of truth for intent; GitHub for the change. Ca
 | Anda (cognition) | `planes/anda.ts` | `SUBSTRATE_ANDA` | Deployed (sidecars running, 2026-12-21 read-back) — supersedes the "Not deployed" row below |
 | Databend (derived warehouse) | `planes/databend.ts` | `DATABEND_URL`, `DATABEND_USER`, `DATABEND_PASSWORD`, `SUBSTRATE_DATABEND_DB` | Deployed, derived only and fail-open (see the Databend section below) |
 | NATS JetStream (events) | `planes/nats.ts` | `SUBSTRATE_NATS`, `SUBSTRATE_NATS_URL`, `SUBSTRATE_FABRIC_OUTBOX` | Implemented default-off; no substrate broker wired yet |
-| Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | Implemented default-off; live promotion pending |
-| Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | Implemented default-off; live promotion pending |
+| Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | RETIRED by owner ruling 2026-12-28 (data-planes audit F-15): never deployed on Texas; `/healthz` roster entry removed; row kept as history |
+| Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | RETIRED by owner ruling 2026-12-28 (data-planes audit F-35): never adopted — JetStream is the event bus; `/healthz` roster entry removed; row kept as history |
 | ClickHouse (derived analytics) | `planes/clickhouse.ts` | `SUBSTRATE_CLICKHOUSE`, `SUBSTRATE_CLICKHOUSE_URL` | Implemented default-off; live promotion pending |
 | Superset (read-only ops views over the warehouse) | `planes/superset.ts`, `infra/superset` | `SUBSTRATE_SUPERSET`, `SUBSTRATE_SUPERSET_URL` | Implemented default-off; not deployed ([runbook](runbooks/superset-twin.md)) |
 | Iceberg on R2 (derived archive tables) | `planes/iceberg.ts`, `r2.ts` | `SUBSTRATE_ICEBERG`, `SUBSTRATE_ICEBERG_CATALOG_URL`, `SUBSTRATE_R2_ENDPOINT` | Implemented default-off; no account or bucket exists |
@@ -291,6 +291,10 @@ Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsB
 
 ## Qdrant, Redpanda and ClickHouse planes (Phase 119)
 
+> Retirement note (2026-12-28, data-planes audit F-15/F-35): Qdrant and Redpanda are retired by owner ruling —
+> their `/healthz` planeRoster entries are removed and neither plane will be promoted. ClickHouse is unaffected.
+> The configuration rows below remain as the historical record of the dormant machinery.
+
 Three derived planes, all off by default; off changes no behavior and the fabric status output is byte-identical. None is
 authoritative. See ADR 0022.
 
@@ -338,8 +342,8 @@ set. They did not run in this phase.
 - **Recall router.** With `SUBSTRATE_DATAPLANE_ROUTER=on`, `memory_search` does not call a derived store (Qdrant, LightRAG, the Nexus)
   whose state is `unavailable`, `unconfigured` or `unknown`. The answer names each one in `skipped_stores` with that reason. `degraded`
   is still asked, so a half-open breaker can close. The index always answers. An answer that missed a store for an outage is not cached.
-- **Iceberg.** `SUBSTRATE_ICEBERG` exists and accepts only `off`: the `ledger_periods` rows are built and tested, and the catalog and
-  the writer are phase 130.
+- **Iceberg.** `SUBSTRATE_ICEBERG` is `off` (the default), `shadow` or `enforce`. The anchored-hour rows of `ledger_periods` are written by
+  `bun scripts/iceberg-lakehouse.ts write-hours START END` ([runbook](runbooks/iceberg-lakehouse.md)); no job runs it.
 
 Events added, all published straight to the NATS plane and only while `SUBSTRATE_NATS` is not `off`:
 

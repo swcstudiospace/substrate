@@ -25,10 +25,10 @@ describe("parseAck", () => {
 		expect(parseAck({ event_id: ID, outcome: "applied", reason: 7 }).ok).toBe(false);
 	});
 
-	test("the chain is named by the acknowledged event, and the switch is exactly on", () => {
+	test("the chain is named by the acknowledged event, and the switch is on for 1/true/yes/on", () => {
 		expect(ackSession(ID)).toBe(`ack:${ID}`);
-		expect(eventAckFromEnv("on")).toBe(true);
-		expect(eventAckFromEnv("true")).toBe(false);
+		for (const spelling of ["on", "1", "true", "yes"]) expect(eventAckFromEnv(spelling)).toBe(true);
+		for (const other of ["onn", "enabled", "2", "", "off", "0"]) expect(eventAckFromEnv(other)).toBe(false);
 		expect(eventAckFromEnv(undefined)).toBe(false);
 	});
 });

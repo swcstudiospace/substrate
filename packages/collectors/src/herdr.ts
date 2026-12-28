@@ -171,17 +171,24 @@ export class HerdrCollector {
 			clearTimeout(this.timer);
 			this.timer = undefined;
 		}
-		if (!this.dirty && !this.pumping) return;
+		if (!this.dirty && this.pumping === null) return;
 		this.dirty = true;
 		await this.pump();
 	}
 
 	private pump(): Promise<void> {
-		if (this.pumping) return this.pumping;
+		if (this.pumping !== null) return this.pumping;
 		this.pumping = (async () => {
 			while (this.dirty && !this.stopped) {
 				this.dirty = false;
-				await this.runPass();
+				try {
+					await this.runPass();
+				} catch (cause) {
+					// The pass did not happen: stay dirty, and let the next push or poll retry.
+					this.dirty = true;
+					this.journal(`pass failed: ${String(cause)}`);
+					return;
+				}
 			}
 		})().finally(() => {
 			this.pumping = null;
@@ -206,7 +213,7 @@ export class HerdrCollector {
 		const drain = this.drain;
 		if (drain === null || this.drainTimer) return;
 		this.drainTimer = setInterval(() => {
-			if (this.stopped || this.draining) return;
+			if (this.stopped || this.draining !== null) return;
 			this.draining = drain()
 				.catch(() => undefined)
 				.finally(() => {

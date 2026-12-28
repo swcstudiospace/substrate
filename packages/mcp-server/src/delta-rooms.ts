@@ -17,6 +17,7 @@
 import { mkdtempSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { envFlag } from "./env-flag.ts";
 import { guestGraphOwner } from "./guest-tenants.ts";
 import { isSurfaceName } from "./repo-scope.ts";
 import type { Surface } from "./types.ts";
@@ -77,9 +78,9 @@ const WATCH_TIMEOUT_MS = 30_000;
 /** The most unread output a command may hold before it is stopped. A stream taken line by line holds only its unfinished line. */
 const OUTPUT_MAX_BYTES = 4 * 1024 * 1024;
 
-/** `SUBSTRATE_DELTA_ROOMS`: off unless `on` (case- and space-insensitive). */
+/** `SUBSTRATE_DELTA_ROOMS`: off unless `1`, `true`, `yes` or `on` (case- and space-insensitive). */
 export function parseDeltaRoomsMode(raw: string | undefined): DeltaRoomsMode {
-	return raw?.trim().toLowerCase() === "on" ? "on" : "off";
+	return envFlag(raw) ? "on" : "off";
 }
 
 export function parseDeltaRoomsConfig(env: Record<string, string | undefined>): DeltaRoomsConfig {
@@ -96,8 +97,8 @@ export function parseDeltaRoomsConfig(env: Record<string, string | undefined>): 
 		invitees: addresses,
 		refusedInvitees: invitees.length - addresses.length,
 		operators,
-		trustServerAccount: env.SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT?.trim().toLowerCase() === "on",
-		watch: env.SUBSTRATE_DELTA_WATCH?.trim().toLowerCase() === "on",
+		trustServerAccount: envFlag(env.SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT),
+		watch: envFlag(env.SUBSTRATE_DELTA_WATCH),
 	};
 }
 

@@ -387,7 +387,8 @@ function tokensDir(env: Env): string {
 
 /**
  * The bearer for surface omp, or null. Same order as substrate-skills.ts resolveBearer and
- * packages/cli/src/token.ts: SUBSTRATE_TOKEN, then SUBSTRATE_TOKEN_FILE, then the tokens-dir file named omp.
+ * packages/cli/src/token.ts: SUBSTRATE_TOKEN, then SUBSTRATE_TOKEN_FILE, then the SUBSTRATE_TOKENS_DIR
+ * file named omp, or with that unset the built-in dir and then ~/.config/substrate/omp.token.
  * Resolved per probe; the value is never stored.
  */
 export function resolveToken(env: Env, readFile: ReadFile): string | null {
@@ -399,7 +400,10 @@ export function resolveToken(env: Env, readFile: ReadFile): string | null {
 		if (viaFile) return viaFile;
 	}
 	const fromDir = readFile(join(tokensDir(env), SURFACE))?.trim();
-	return fromDir ? fromDir : null;
+	if (fromDir) return fromDir;
+	const home = (env.HOME ?? "").trim();
+	if ((env.SUBSTRATE_TOKENS_DIR ?? "").trim() || !home) return null;
+	return readFile(join(home, ".config", "substrate", `${SURFACE}.token`))?.trim() || null;
 }
 
 interface JsonFailure {
@@ -487,7 +491,7 @@ export function applySnapshot(state: State, snapshot: Snapshot, at: number): voi
  * refresh returns that same promise, so every caller sees the result of the poll already running.
  */
 export function refresh(state: State, deps: ProbeDeps = {}): Promise<void> {
-	if (state.inFlight) return state.inFlight;
+	if (state.inFlight !== null) return state.inFlight;
 	const now = deps.now ?? Date.now;
 	state.lastPollAt = now();
 	const task = (async (): Promise<void> => {
@@ -605,7 +609,7 @@ const USAGE_CAPTION = `usage: IN_USE = an omp read or write counted by the subst
 /** The one hint line for an auth failure. It names where the token comes from and never includes its value. */
 function authHint(reason: string): string {
 	if (reason === AUTH_REQUIRED) {
-		return "hint: set SUBSTRATE_TOKEN, SUBSTRATE_TOKEN_FILE, or the omp file in SUBSTRATE_TOKENS_DIR";
+		return "hint: set SUBSTRATE_TOKEN or SUBSTRATE_TOKEN_FILE, or put the omp token in ~/.config/substrate/omp.token";
 	}
 	return "hint: the omp token was refused; check SUBSTRATE_TOKEN, SUBSTRATE_TOKEN_FILE, or the omp token file";
 }

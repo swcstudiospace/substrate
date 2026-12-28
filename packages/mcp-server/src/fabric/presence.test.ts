@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { collectionNameForBank } from "../vector-collections.ts";
 import { QdrantPlane, createFakeQdrantPort } from "../planes/qdrant.ts";
-import { qdrantEntryProbe } from "./consistency-live.ts";
-import { type PresenceItem, type PresenceProbe, type PresenceRead, sampleParity, verifyForget } from "./presence.ts";
+import type { MemoryEntry } from "../types.ts";
+import { type EntryItem, databendEntryProbe, hindsightEntryProbe, lightragDocumentProbe, qdrantEntryProbe } from "./consistency-live.ts";
+import { type PresenceProbe, type PresenceRead, sampleParity, verifyForget } from "./presence.ts";
 
 const TEXT = "the document text that must never leave a plane";
-const memory = (id: string): PresenceItem => ({ id, cls: "memory" });
-const doc = (id: string): PresenceItem => ({ id, cls: "document" });
+const memory = (id: string): EntryItem => ({ id, cls: "memory", kind: "fact" });
+const doc = (id: string): EntryItem => ({ id, cls: "document", kind: "document" });
 
 /** A fake plane: it holds texts by id, and answers with ids alone. */
 function fake(plane: string, held: readonly string[], carries: PresenceProbe["carries"] = ["memory"]): PresenceProbe & { store: Map<string, string> } {
@@ -99,5 +100,69 @@ describe("governed-forget propagation (XFD-38)", () => {
 		port.failNext(5);
 		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane)])).verdict).toBe("incomplete");
 		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(null)])).planes[0]?.state).toBe("off");
+	});
+});
+
+describe("the live presence probes of the Databend, Hindsight and docs planes", () => {
+	const items = [memory("m1"), memory("m2")];
+	const documents = [doc("d1"), doc("d2")];
+
+	test("the Databend probe reports the ids the warehouse returns, is off unconfigured, and fails a read the warehouse refused", async () => {
+		const held = new Set(["m1"]);
+		let refuse = false;
+		const databend = {
+			configured: true,
+			snapshot: () => ({ version: null, database: "substrate", latencyMs: null }),
+			query: async (sql: string) =>
+				refuse ? { ok: false as const, reason: "timeout" as const } : { ok: true as const, rows: [...held].filter((id) => sql.includes(`'${id}'`)).map((entry_id) => ({ entry_id })) },
+		};
+		const probe = databendEntryProbe(databend);
+		expect(await probe.present(items)).toEqual({ state: "read", present: new Set(["m1"]) });
+		held.clear();
+		expect((await verifyForget("fg_1", items, [probe])).verdict).toBe("confirmed");
+		refuse = true;
+		const refused = await verifyForget("fg_1", items, [probe]);
+		expect(refused.planes[0]?.state).toBe("failed");
+		expect(refused.verdict).toBe("incomplete");
+		expect(await databendEntryProbe({ ...databend, configured: false }).present(items)).toEqual({ state: "off" });
+	});
+
+	test("the Hindsight probe finds the writer's document, excuses one a live entry shares, and fails an unanswered read", async () => {
+		const config = { url: "http://hindsight.test", apiKey: "test-key", bankPrefix: "sub-" };
+		const entry = (id: string): MemoryEntry => ({
+			id, scope: "global", kind: "fact", text: TEXT, writer: "desk", actor: "agent", trust: "agent-claimed", ttl: "permanent",
+			created: "2026-01-01T00:00:00.000Z", version: 1, entry_hash: `h-${id}`, needs_reverification: false, idempotency_key: `key-${id}`,
+		});
+		const entries = new Map(["m1", "m2"].map((id) => [id, entry(id)]));
+		const held = new Set(["/v1/default/banks/sub-desk/documents/key-m1"]);
+		let status = 200;
+		const fetchImpl = async (input: string | URL | Request) => {
+			if (status !== 200) return Response.json({}, { status });
+			const path = new URL(String(input)).pathname;
+			return held.has(path) ? Response.json({ id: path }) : Response.json({}, { status: 404 });
+		};
+		const probe = hindsightEntryProbe(config, entries, async () => false, fetchImpl);
+		expect(await probe.present(items)).toEqual({ state: "read", present: new Set(["m1"]) });
+		expect(await hindsightEntryProbe(config, entries, async () => true, fetchImpl).present(items)).toEqual({ state: "read", present: new Set() });
+		held.clear();
+		expect((await verifyForget("fg_1", items, [probe])).verdict).toBe("confirmed");
+		status = 401;
+		const unanswered = await verifyForget("fg_1", items, [probe]);
+		expect(unanswered.planes[0]?.state).toBe("failed");
+		expect(unanswered.verdict).toBe("incomplete");
+		expect(await hindsightEntryProbe(null, entries, async () => false, fetchImpl).present(items)).toEqual({ state: "off" });
+	});
+
+	test("the docs probe reports present and absent documents, and is off without a plane", async () => {
+		const probe = lightragDocumentProbe({ lookupDocument: async (id) => (id === "d1" ? "present" : "absent") });
+		expect(await probe.present(documents)).toEqual({ state: "read", present: new Set(["d1"]) });
+		expect(await lightragDocumentProbe(null).present(documents)).toEqual({ state: "off" });
+	});
+
+	test("an 'unknown' docs answer is a failed read, never absence, so the forget stays incomplete", async () => {
+		const probe = lightragDocumentProbe({ lookupDocument: async (id) => (id === "d1" ? "absent" : "unknown") });
+		const report = await verifyForget("fg_1", documents, [fake("clean", [], ["document"]), probe]);
+		expect(report.planes.map((plane) => [plane.plane, plane.state, plane.confirmed])).toEqual([["clean", "read", true], ["lightrag", "failed", false]]);
+		expect(report.verdict).toBe("incomplete");
 	});
 });

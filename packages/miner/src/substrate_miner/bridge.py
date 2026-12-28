@@ -28,23 +28,27 @@ file holding exactly the propose body, written when the substrate was unreachabl
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+from . import token
 
 PENDING_SKILLS = Path("/root/.hermes/pending/skills")
 HERMES_SKILLS = Path("/root/.hermes/skills")
 LIBRARY = Path("/root/agent-skills")
 BRIDGE_LOG = Path("/var/lib/substrate/miner/bridge-log.jsonl")
 HELD_STATE = Path("/var/lib/substrate/miner/bridge-held.json")
-DEFAULT_TOKENS_DIR = Path("/etc/substrate/tokens")
 SUBSTRATE_URL = os.environ.get("SUBSTRATE_URL") or "http://127.0.0.1:7410"
 ROUTE_MAX_BYTES = 1_000_000
 QUIET_S = 120
@@ -55,57 +59,8 @@ GROK_QUEUE = Path("/root/.grok/plugin-data/skill-autonomy/pending")
 SURFACE = "hermes"
 # Same literal as SKILL_NAME_RE in packages/mcp-server/src/skills/propose.ts.
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-# A token file holds one short value; anything larger is not one.
-MAX_TOKEN_FILE_BYTES = 4096
-FINAL_STATUSES = frozenset({"opened", "existing", "unchanged", "declined"})
-OVERSIZE = "oversize"
-HERMES_LOCAL = "hermes-local"
-
-
-def first_line(path: Path | str) -> str | None:
-    """The first line of a token file, trimmed, or None when there is nothing usable.
-
-    Missing paths, directories, oversize or unreadable files, and empty first
-    lines all mean None. Never raises, never logs: an unreadable token file
-    leaves the previous keep-for-next-tick behaviour rather than failing one.
-    """
-    try:
-        candidate = Path(path)
-        size = candidate.stat().st_size
-        if not candidate.is_file() or size == 0 or size > MAX_TOKEN_FILE_BYTES:
-            return None
-        line = candidate.read_text(encoding="utf-8").split("\n", 1)[0].strip()
-        return line or None
-    except OSError:
-        return None
-
-
-def resolve_bearer(
-    surface: str = SURFACE,
-    env: dict[str, str] | os._Environ[str] | None = None,
-    read: Any = first_line,
-) -> str | None:
-    """The bearer for a surface, or None when none is configured.
-
-    Same order as packages/cli/src/token.ts: the SUBSTRATE_TOKEN value in the
-    environment, else the first line of the file named by SUBSTRATE_TOKEN_FILE,
-    else the first line of the per-surface file in the tokens dir
-    (SUBSTRATE_TOKENS_DIR or the built-in default), else no bearer. The value
-    is never logged here; callers must not log it either.
-    """
-    source = os.environ if env is None else env
-    direct = (source.get("SUBSTRATE_TOKEN") or "").strip()
-    if direct:
-        return direct
-    token_file = (source.get("SUBSTRATE_TOKEN_FILE") or "").strip()
-    if token_file:
-        via_file = read(token_file)
-        if via_file:
-            return via_file
-    if not SKILL_NAME_RE.fullmatch(surface):
-        return None
-    directory = (source.get("SUBSTRATE_TOKENS_DIR") or "").strip() or str(DEFAULT_TOKENS_DIR)
-    return read(str(Path(directory) / surface))
+# Tailscale's CGNAT range: plain HTTP to these peers travels inside WireGuard.
+TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
 FINAL_STATUSES = frozenset({"opened", "existing", "unchanged", "declined"})
 OVERSIZE = "oversize"
 HERMES_LOCAL = "hermes-local"
@@ -121,6 +76,10 @@ class BridgeError(RuntimeError):
 
 class BearerMissing(BridgeError):
     """No bearer is configured for the surface: records are kept for the next tick."""
+
+
+class UnsafeURL(ValueError):
+    """SUBSTRATE_URL would carry the bearer in clear text to an untrusted host."""
 
 
 @dataclass(frozen=True)
@@ -149,7 +108,7 @@ class RunResult:
 
 def _under_pending_memory(directory: Path) -> bool:
     parts = directory.absolute().parts
-    return any(a == "pending" and b == "memory" for a, b in zip(parts, parts[1:]))
+    return any(a == "pending" and b == "memory" for a, b in pairwise(parts))
 
 
 def load_pending(directory: Path | str = PENDING_SKILLS) -> list[Record]:
@@ -161,7 +120,9 @@ def load_pending(directory: Path | str = PENDING_SKILLS) -> list[Record]:
     for path in sorted(root.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
+            print(f"[skills-bridge] skipped unreadable record {path.name}: {type(error).__name__}",
+                  file=sys.stderr, flush=True)
             continue
         if not isinstance(data, dict) or data.get("subsystem") != "skills":
             continue
@@ -367,6 +328,29 @@ def proposal_for(base: dict[str, str], replayed: dict[str, str]) -> tuple[dict[s
 # --- propose client ---------------------------------------------------------------------------
 
 
+def _checked_url(url: str) -> httpx.URL:
+    """``url`` parsed as httpx will send it: https anywhere, http only to loopback or the tailnet."""
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        raise UnsafeURL("SUBSTRATE_URL is not a valid URL") from None
+    host = parsed.host.rstrip(".")
+    if parsed.scheme == "https" and host:
+        return parsed
+    if parsed.scheme == "http":
+        if host == "localhost" or host.endswith(".ts.net"):
+            return parsed
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            if address.is_loopback or address in TAILNET_V4:
+                return parsed
+    raise UnsafeURL(f"refusing to send a bearer to {parsed.scheme or 'no-scheme'}://{host}: "
+                    "use https, or http to loopback, *.ts.net or 100.64.0.0/10")
+
+
 class ProposeClient:
     """POST /skills/propose as a host caller: the bearer is resolved per request, sent only as a header."""
 
@@ -381,10 +365,12 @@ class ProposeClient:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.url = url.rstrip("/") + "/skills/propose"
+        scheme = _checked_url(self.url).scheme
         self.surface = surface
         self._bearer = bearer
         self._tokens_dir = tokens_dir
-        kwargs: dict[str, Any] = {"timeout": timeout}
+        # An HTTP_PROXY would receive a plain-HTTP bearer, so only https honours the environment.
+        kwargs: dict[str, Any] = {"timeout": timeout, "trust_env": scheme == "https"}
         if transport is not None:
             kwargs["transport"] = transport
         self._client = httpx.Client(**kwargs)
@@ -399,16 +385,14 @@ class ProposeClient:
         self.close()
 
     def bearer(self) -> str:
-        """The bearer for this client's surface, following the token.ts order. Never logged."""
+        """The bearer for this client's surface, from the tokens dir only. Never logged."""
         if self._bearer:
             return self._bearer
-        env: dict[str, str] = dict(os.environ)
-        if self._tokens_dir is not None:
-            env["SUBSTRATE_TOKENS_DIR"] = str(self._tokens_dir)
-        token = resolve_bearer(self.surface, env=env)
-        if not token:
+        env = None if self._tokens_dir is None else {token.TOKENS_DIR_VAR: str(self._tokens_dir)}
+        bearer = token.resolve(self.surface, env)
+        if not bearer:
             raise BearerMissing(f"no bearer for surface {self.surface}")
-        return token
+        return bearer
 
     def post(self, body: bytes) -> tuple[int, dict[str, Any]]:
         headers = {"content-type": "application/json", "authorization": f"Bearer {self.bearer()}"}
@@ -427,14 +411,29 @@ class ProposeClient:
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _log(log_path: Path, entry: dict[str, Any]) -> None:
-    log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"ts": _now_iso(), **entry}, ensure_ascii=False, sort_keys=True) + "\n")
+def _log(log_path: Path, entry: dict[str, Any]) -> bool:
+    """Append one line; on OSError report to stderr and return False so the tick goes on."""
+    try:
+        log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"ts": _now_iso(), **entry}, ensure_ascii=False, sort_keys=True) + "\n")
+    except OSError as error:
+        print(f"[skills-bridge] log write failed ({type(error).__name__}); status={entry.get('status')}",
+              file=sys.stderr, flush=True)
+        return False
+    return True
+
+
+def _unlink(path: Path, log_path: Path) -> None:
+    """Remove a settled file; a failure is logged and the file is posted again next tick."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        _log(log_path, {"file": path.name, "status": "unlink-failed", "error": type(error).__name__})
 
 
 def _load_held(path: Path) -> dict[str, str]:
@@ -514,14 +513,16 @@ def run_once(
             result.held += 1
             if held.get(record.id) == reason:
                 continue
-            held[record.id] = reason
-            _log(log_path, {"name": name, "id": record.id, "status": "held", "reason": reason,
-                            "resolve": resolve_hint(record.id, library_skill=library_skill,
-                                                    local_skill=reason == HERMES_LOCAL)})
+            logged = _log(log_path, {"name": name, "id": record.id, "status": "held", "reason": reason,
+                                     "resolve": resolve_hint(record.id, library_skill=library_skill,
+                                                             local_skill=reason == HERMES_LOCAL)})
+            # An oversize hold also stops the resend, so it is remembered even when unlogged.
+            if logged or reason == OVERSIZE:
+                held[record.id] = reason
 
     def finish(group: list[Record], entry: dict[str, Any]) -> None:
         for record in group:
-            record.path.unlink(missing_ok=True)
+            _unlink(record.path, log_path)
             held.pop(record.id, None)
         _log(log_path, entry)
 
@@ -581,10 +582,18 @@ def run_once(
     return result
 
 
-def _reject_queued(path: Path) -> None:
+def _reject_queued(path: Path, log_path: Path) -> None:
+    """Move ``path`` to rejected/ under a name no earlier rejected file holds."""
     rejected = path.parent / "rejected"
-    rejected.mkdir(mode=0o700, exist_ok=True)
-    os.replace(path, rejected / path.name)
+    try:
+        rejected.mkdir(mode=0o700, exist_ok=True)
+        target, n = rejected / path.name, 0
+        while os.path.lexists(target):
+            n += 1
+            target = rejected / f"{path.stem}.{n}{path.suffix}"
+        os.replace(path, target)
+    except OSError as error:
+        _log(log_path, {"file": path.name, "status": "reject-failed", "error": type(error).__name__})
 
 
 def drain_queue(
@@ -609,24 +618,24 @@ def drain_queue(
     for index, path in enumerate(files):
         base = {"queue": expected_surface, "file": path.name}
         try:
+            if path.stat().st_size > ROUTE_MAX_BYTES:
+                _reject_queued(path, log_path)
+                _log(log_path, {**base, "status": "rejected", "error": "body over the propose route's 1 MB cap"})
+                result.rejected += 1
+                continue
             raw = path.read_bytes()
             body = json.loads(raw)
         except (OSError, ValueError):
-            _reject_queued(path)
+            _reject_queued(path, log_path)
             _log(log_path, {**base, "status": "rejected", "error": "unreadable or invalid JSON"})
             result.rejected += 1
             continue
         if not isinstance(body, dict) or body.get("surface") != expected_surface:
-            _reject_queued(path)
+            _reject_queued(path, log_path)
             _log(log_path, {**base, "status": "rejected", "error": f"surface is not {expected_surface}"})
             result.rejected += 1
             continue
         base["name"] = str(body.get("name", ""))[:80]
-        if len(raw) > ROUTE_MAX_BYTES:
-            _reject_queued(path)
-            _log(log_path, {**base, "status": "rejected", "error": "body over the propose route's 1 MB cap"})
-            result.rejected += 1
-            continue
         try:
             status, reply = client.post(raw)
         except BearerMissing:
@@ -637,11 +646,11 @@ def drain_queue(
             result.kept += 1
             continue
         if status == 200 and reply.get("status") in FINAL_STATUSES:
-            path.unlink(missing_ok=True)
+            _unlink(path, log_path)
             _log(log_path, {**base, "status": reply["status"], "pr_url": reply.get("pr_url")})
             result.proposed += 1
         elif status in (400, 413):
-            _reject_queued(path)
+            _reject_queued(path, log_path)
             rules = sorted({str(f.get("rule")) for f in reply.get("findings") or [] if isinstance(f, dict)})
             _log(log_path, {**base, "status": "rejected", "error": str(reply.get("error", ""))[:400],
                             "http_status": status, "rules": rules})

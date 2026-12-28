@@ -3832,8 +3832,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			description:
 				"Publish pages into a substrate docs dataset (agent-substrate, programming-desk, agent-skills) " +
 				"through the configured docs backend (LightRAG, or lightrag as the legacy fallback). Fail-closed: a redactor finding, a missing source URL, an out-of-roots path, " +
-				"an over-cap page, an unauthenticated caller or a VM guest is refused and nothing is uploaded. " +
-				"Needs an authenticated surface. Unchanged content hashes answer `unchanged`, changed ones are " +
+				"an over-cap page, a caller without an operator token or a VM guest is refused and nothing is uploaded. " +
+				"Operators only: pages overwrite a shared corpus. Unchanged content hashes answer `unchanged`, changed ones are " +
 				"replaced. `dataset` names a configured dataset; raw ids are never accepted.",
 			inputSchema: {
 				dataset: z.string().describe("Dataset name to ingest into."),
@@ -3860,6 +3860,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { destructiveHint: false, openWorldHint: true },
 		},
 		async ({ dataset, commit, pages, session_id }) => {
+			if (!isOperator) return { ...json({ ok: false, refused: true, reason: "operator-required", problem: "docs_ingest needs an operator token; nothing was ingested" }), isError: true };
 			// SPE-19388: the ingest path refreshes context through the same
 			// machine as search, so the RAG replacement stays observable.
 			// The outcome is unchanged — only transitions are reported.
