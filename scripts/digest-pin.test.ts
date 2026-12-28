@@ -357,7 +357,7 @@ describe("digest-pin inventory (XFD-87)", () => {
 
 	test("a default carrying both a tag and a digest is inventoried, not dropped", () => {
 		const ref = "greptime/greptimedb:v1.1.4@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8";
-		expect(imageReferences(`GREPTIME_IMAGE="\${GREPTIME_IMAGE:-${ref}}"`)).toContain(ref);
+		expect(imageReferences(`EXAMPLE_IMAGE="\${EXAMPLE_IMAGE:-${ref}}"`)).toContain(ref);
 		expect(imageReferences(`docker run ${ref}`)).toContain(ref);
 	});
 
