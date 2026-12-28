@@ -1316,7 +1316,7 @@ describe("search graph metadata (LightRAG path)", () => {
 			"where is the plan?",
 		);
 		expect(lightragListings).toBe(0);
-		expect(reply.degraded ?? false).toBe(false);
+		expect(reply.degraded).toBe(false);
 		expect(reply.chunks).toHaveLength(1);
 	});
 });

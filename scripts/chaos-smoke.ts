@@ -125,7 +125,7 @@ export function planeOutageIn(body: unknown, plane: ChaosPlane): boolean {
 
 /** Whether a read answered `degraded: true` — the fail-open shape recall and docs search share. */
 export function degradedIn(body: unknown): boolean {
-	return body !== null && typeof body === "object" && "degraded" in body && body.degraded === true;
+	return body !== null && typeof body === "object" && (body as Record<string, unknown>).degraded === true;
 }
 
 /** The read that must degrade while `plane` is down, if any; the brief covers the rest. */

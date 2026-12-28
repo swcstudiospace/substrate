@@ -6,7 +6,7 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ### Docs replies always carry `degraded` (Phase 145, breaking for typed consumers)
 
-- `SearchReply.degraded` (`docs_search`) and `RagLightragResult.degraded` (`docs_lightrag_query`, MCP and REST) are now a required `boolean` — `false` on a healthy answer that previously omitted the field — instead of the old `degraded?: true`. External TypeScript consumers typed against `degraded?: true` who tested `degraded === undefined` for health must migrate to `degraded === false`. `/healthz.docs.degraded` is likewise always present.
+- `SearchReply.degraded` (`docs_search`) and `RagLightragResult.degraded` (`docs_lightrag_query`, MCP and REST) are now a required `boolean` — `false` on a healthy answer that previously omitted the field — instead of the old `degraded?: true`. External TypeScript consumers typed against `degraded?: true` who tested `degraded === undefined` for health must migrate to `degraded === false`. `/healthz.docs.degraded` is likewise always present. The internal `ScoredReply.degraded` in `scripts/docs-golden.ts` follows the same required-boolean shape; in-repo consumers already tested `degraded === true`, which is unchanged in meaning.
 
 ## 2026-12-24
 
