@@ -47,8 +47,25 @@ export const dataDirFrom = (env: Record<string, string | undefined>): string => 
 export function profileFrom(env: Record<string, string | undefined>): Profile | string {
 	const llmUrl = (env["SUBSTRATE_CLAUDE_MEM_LLM_URL"]?.trim() ?? "").replace(/\/+$/, "");
 	const llmModel = env["SUBSTRATE_CLAUDE_MEM_LLM_MODEL"]?.trim() ?? "";
-	if (!/^https?:\/\/[^/]+.*\/v1$/.test(llmUrl)) return "SUBSTRATE_CLAUDE_MEM_LLM_URL must be an http(s) URL ending in /v1";
-	if (!llmModel) return "SUBSTRATE_CLAUDE_MEM_LLM_MODEL must name the model the server lists";
+	let parsed: URL | null = null;
+	try {
+		parsed = new URL(llmUrl);
+	} catch {
+		parsed = null;
+	}
+	const hasWhitespaceOrControl = (value: string): boolean => /[\s\p{Cc}]/u.test(value);
+	if (
+		parsed === null ||
+		hasWhitespaceOrControl(llmUrl) ||
+		(parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+		!parsed.hostname ||
+		!parsed.pathname.endsWith("/v1") ||
+		parsed.search !== "" ||
+		parsed.hash !== ""
+	) {
+		return "SUBSTRATE_CLAUDE_MEM_LLM_URL must be an http(s) URL ending in /v1";
+	}
+	if (!llmModel || hasWhitespaceOrControl(llmModel)) return "SUBSTRATE_CLAUDE_MEM_LLM_MODEL must name the model the server lists";
 	return { llmUrl, llmModel };
 }
 

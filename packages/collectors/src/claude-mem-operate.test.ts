@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyProfile, checkProfile, profileFrom, type Profile, SILENCE_WINDOW_MS, wantedSettings } from "./claude-mem-profile.ts";
@@ -38,6 +39,10 @@ describe("the claude-mem profile", () => {
 		expect(profileFrom({})).toContain("SUBSTRATE_CLAUDE_MEM_LLM_URL");
 		expect(profileFrom({ SUBSTRATE_CLAUDE_MEM_LLM_URL: "http://model.test/v1/" })).toContain("SUBSTRATE_CLAUDE_MEM_LLM_MODEL");
 		expect(profileFrom({ SUBSTRATE_CLAUDE_MEM_LLM_URL: "http://model.test/v1/", SUBSTRATE_CLAUDE_MEM_LLM_MODEL: "distil:latest" })).toEqual(profile);
+		expect(profileFrom({ SUBSTRATE_CLAUDE_MEM_LLM_URL: "http://exa mple.test/v1", SUBSTRATE_CLAUDE_MEM_LLM_MODEL: "distil:latest" })).toContain("SUBSTRATE_CLAUDE_MEM_LLM_URL");
+		expect(profileFrom({ SUBSTRATE_CLAUDE_MEM_LLM_URL: "http://exa\u0007mple.test/v1", SUBSTRATE_CLAUDE_MEM_LLM_MODEL: "distil:latest" })).toContain("SUBSTRATE_CLAUDE_MEM_LLM_URL");
+		expect(profileFrom({ SUBSTRATE_CLAUDE_MEM_LLM_URL: "http://model.test/v1", SUBSTRATE_CLAUDE_MEM_LLM_MODEL: "distil latest" })).toContain("SUBSTRATE_CLAUDE_MEM_LLM_MODEL");
+		expect(profileFrom({ SUBSTRATE_CLAUDE_MEM_LLM_URL: "http://model.test/v1", SUBSTRATE_CLAUDE_MEM_LLM_MODEL: "distil\nlatest" })).toContain("SUBSTRATE_CLAUDE_MEM_LLM_MODEL");
 	});
 
 	test("writes its own keys, keeps the rest, copies the old file and is idempotent", () => {
@@ -131,6 +136,32 @@ describe("the bridge service", () => {
 	test("a reinstall keeps the operator's own lines in the env file", () => {
 		const merged = mergeEnv('SUBSTRATE_URL="http://substrate.test"\nSUBSTRATE_CLAUDE_MEM_PROJECTS="old=a/b"\n', 'SUBSTRATE_CLAUDE_MEM_PROJECTS="new=a/c"\n');
 		expect(merged).toBe('SUBSTRATE_URL="http://substrate.test"\nSUBSTRATE_CLAUDE_MEM_PROJECTS="new=a/c"\n');
+	});
+
+	test("plan follows a symlinked checkout and shows skipped reasons when rendering fails", () => {
+		const gitCheckout = (dir: string, origin: string): void => {
+			mkdirSync(dir, { recursive: true });
+			for (const args of [["init", "-q", dir], ["-C", dir, "remote", "add", "origin", origin]] as const) {
+				const result = spawnSync("git", [...args], { encoding: "utf8" });
+				if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr}`);
+			}
+		};
+		const plan = (repos: string) =>
+			Bun.spawnSync([process.execPath, join(import.meta.dir, "claude-mem-service.ts"), "plan", "--repos", repos], { env: process.env });
+		const linkedRepos = join(dataDir, "linked-repos");
+		mkdirSync(linkedRepos, { recursive: true });
+		gitCheckout(join(dataDir, "real-checkout"), "https://github.com/acme/substrate.git");
+		symlinkSync(join(dataDir, "real-checkout"), join(linkedRepos, "symlinked"), "dir");
+		const linked = plan(linkedRepos);
+		expect(linked.exitCode).toBe(0);
+		expect(linked.stdout.toString()).toContain("symlinked -> acme/substrate");
+		const clashedRepos = join(dataDir, "clashed-repos");
+		gitCheckout(join(clashedRepos, "App"), "https://github.com/acme/one.git");
+		gitCheckout(join(clashedRepos, "app"), "https://github.com/acme/two.git");
+		const clashed = plan(clashedRepos);
+		expect(clashed.exitCode).toBe(1);
+		expect(clashed.stdout.toString()).toContain("two repositories use this folder name");
+		expect(clashed.stderr.toString()).toContain("no project");
 	});
 
 	test("refuses an empty map and a path systemd would split", () => {
