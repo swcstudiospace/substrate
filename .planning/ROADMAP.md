@@ -183,7 +183,7 @@ Closeout: merged 2026-11-21 as PR #223 after a full green local gate (12615 pass
 
 ### 🚧 v1.20 Huddle Continuum and operator programme (opened 2026-12-24)
 
-Huddle Continuum, phases 139–144 ([plan](milestones/v1.20-huddle-continuum.md)). Merged, with no phase SUMMARY or VERIFICATION and no live proof yet:
+Huddle Continuum, phases 139–144 ([plan](milestones/v1.20-huddle-continuum.md)). Merged; verified 2026-12-28 by the SI Waves W4.1 lane (per-phase VERIFICATION records under each phase directory; STATE.md, "SI Waves W4.1 verification"): phases 140–143 pass, phase 139 is partial (its 24-hour soak was never recorded; HC-04 to HC-06 are owner steps), and phase 144 stays open:
 
 - 139 live fabric repair: HC-01..03 merged (#536). The 24-hour probe check, the largest burn source and HC-04..06 (deploy, sign-ins) are operator steps.
 - 140 Delta threads as a data plane: HC-10..13 merged (#501).
