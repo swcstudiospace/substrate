@@ -6,11 +6,11 @@
 // id. The record on disk is what survives a host restart; the live session state is read from the
 // VM on every status call and folded into exit_code by the pure pollCode.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { TEST_RUN_LABEL, type Route, sessionEnv, type TestsRoute, trackerRoute, worktreeFor } from "./options.ts";
-import { SUBSTRATE_PROXY_URL } from "./substrate-proxy.ts";
+import { PROXY_SECRET_HEADER, SUBSTRATE_PROXY_URL } from "./substrate-proxy.ts";
 import { GRAPH_LABEL, isValidGraphId } from "./sandbox-options.ts";
 import {
 	ADDITIONAL_INSTRUCTIONS,
@@ -19,8 +19,10 @@ import {
 	isValidRepoSlug,
 	renderPrompt,
 	type Skill,
+	mcpServerEntries,
 	seedFiles,
 	type TrackerLocators,
+	VM_HOME,
 	VM_WORK,
 } from "./seed.ts";
 import {
@@ -518,6 +520,28 @@ export async function reconcileSandboxes(deps: SandboxReconcileDeps): Promise<Sa
 	return result;
 }
 
+/**
+ * The loopback proxies' secret, generated once and kept 0600 at `path`. It must outlive a boot: a stored
+ * session replays the MCP headers it was opened with, so a new value would 403 every restored session.
+ */
+export function loadProxySecret(path: string): string {
+	try {
+		const stored = readFileSync(path, "utf8").trim();
+		if (/^[0-9a-f]{64}$/.test(stored)) {
+			chmodSync(path, 0o600);
+			return stored;
+		}
+	} catch (cause) {
+		if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+	}
+	const secret = randomBytes(32).toString("hex");
+	const tmp = `${path}.tmp`;
+	rmSync(tmp, { force: true });
+	writeFileSync(tmp, `${secret}\n`, { mode: 0o600 });
+	renameSync(tmp, path);
+	return secret;
+}
+
 /** The slice of a rivet VM handle TaskService drives; vm.ts's client handle satisfies it. */
 export type VmHandle = {
 	filesystem: {
@@ -544,6 +568,7 @@ export type VmHandle = {
 		readHistory(input: { sessionId: string }): Promise<{ events: unknown[] }>;
 		cancelPrompt(input: { sessionId: string }): Promise<unknown>;
 		unload(input: { sessionId: string }): Promise<void>;
+		delete(input: { sessionId: string }): Promise<void>;
 	};
 	/** Present on the client handle; only the a:hostfn_proxy model relay (vm.ts) uses it. */
 	process?: {
@@ -606,6 +631,8 @@ export type TaskServiceDeps = {
 	model: string;
 	skills: Skill[];
 	trackers: TrackerLocators;
+	/** The host proxies' secret; goes only into the VM's MCP config and session options, never to records or logs. */
+	proxySecret?: string | undefined;
 	/** D-10 backstop; absent means no tracker sync on this host. */
 	sync?: HostSyncLike | undefined;
 	log?: (line: string) => void;
@@ -936,6 +963,7 @@ export class TaskService {
 				nodeId: nid,
 				route: this.deps.route,
 				prompt,
+				proxySecret: this.deps.proxySecret,
 			});
 			const seeded: SeededFile[] = [];
 			const dirs = new Set(files.map((f) => f.path.slice(0, f.path.lastIndexOf("/"))));
@@ -949,20 +977,13 @@ export class TaskService {
 			}
 
 			if (previous) {
-				// The held attempt's session may still be loaded or prompting; both calls are best effort.
+				// The held attempt's session may still be prompting, and its creation options (MCP headers, env,
+				// instructions) are immutable: opening over it is a session_conflict once any differ, so it is
+				// deleted. Both calls are best effort.
 				await handle.sessions.cancelPrompt({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} cancel: ${String(cause)}`));
-				await handle.sessions.unload({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} unload: ${String(cause)}`));
+				await handle.sessions.delete({ sessionId: nid }).catch((cause: unknown) => this.log(`[substrate-host] repropose ${gid}/${nid} delete: ${String(cause)}`));
 			}
-			await handle.sessions.open({
-				sessionId: nid,
-				agent: "claude",
-				cwd: VM_WORK,
-				env: sessionEnv({ model: this.deps.model, graphId: gid, nodeId: nid }),
-				mcpServers:
-					this.deps.route.s === "mcp" ? [{ type: "http", name: "substrate", url: SUBSTRATE_PROXY_URL, headers: [] }] : [],
-				permissionPolicy: "ask",
-				additionalInstructions: ADDITIONAL_INSTRUCTIONS,
-			});
+			await this.openSession(handle, gid, nid);
 
 			const record: TaskRecord = {
 				graph_id: gid,
@@ -1161,6 +1182,7 @@ export class TaskService {
 			try {
 				handle = this.deps.vmFor(gid);
 				await this.deps.ensureModelRoute(handle, gid);
+				await this.refreshMcpConfig(handle, gid, nid);
 			} catch (cause) {
 				this.holdFailed(gid, nid, String(cause));
 				await this.releaseOnce(gid, nid);
@@ -1193,6 +1215,35 @@ export class TaskService {
 			sent += 1;
 		}
 		return sent;
+	}
+
+	private openSession(handle: VmHandle, graphId: string, nodeId: string): Promise<void> {
+		const secret = this.deps.proxySecret;
+		const headers = secret === undefined ? [] : [{ name: PROXY_SECRET_HEADER, value: secret }];
+		return handle.sessions.open({
+			sessionId: nodeId,
+			agent: "claude",
+			cwd: VM_WORK,
+			env: sessionEnv({ model: this.deps.model, graphId, nodeId }),
+			mcpServers: this.deps.route.s === "mcp" ? [{ type: "http", name: "substrate", url: SUBSTRATE_PROXY_URL, headers }] : [],
+			permissionPolicy: "ask",
+			additionalInstructions: ADDITIONAL_INSTRUCTIONS,
+		});
+	}
+
+	/**
+	 * Rewrite the VM's MCP entries with the host's proxy secret (keeping whatever else Claude Code stored
+	 * in .claude.json) and unload the session, so the next prompt restores it and re-reads them. The
+	 * session is not reopened: its creation options are immutable and the prompt restores them.
+	 */
+	private async refreshMcpConfig(handle: VmHandle, graphId: string, nodeId: string): Promise<void> {
+		if (this.deps.proxySecret === undefined) return;
+		const path = `${VM_HOME}/.claude.json`;
+		const config: unknown = JSON.parse(new TextDecoder().decode(await handle.filesystem.readFile(path)));
+		if (typeof config !== "object" || config === null || Array.isArray(config)) throw new Error(`${path} does not hold a JSON object`);
+		const next = { ...config, mcpServers: mcpServerEntries(this.deps.proxySecret) };
+		await handle.filesystem.writeFile(path, `${JSON.stringify(next, null, 2)}\n`);
+		await handle.sessions.unload({ sessionId: nodeId }).catch((cause: unknown) => this.log(`[substrate-host] resume ${graphId}/${nodeId} unload: ${String(cause)}`));
 	}
 
 	/** End a turn that cannot continue: failed for the dispatcher, held for a later repropose. */

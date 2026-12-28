@@ -56,7 +56,7 @@ function ledger(rows: Array<Record<string, unknown>> = []) {
 /** A connected client and the substrate behind it. Closed by the test runner's teardown. */
 async function connect(
 	greptime: unknown,
-	surface: Surface | null = "omp",
+	surface: Surface | { surface: Surface; isOperator: boolean } | null = "omp",
 	env: Record<string, string> = {},
 	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null }; index?: Pick<IndexStore, "actionsQueue">; docIndex?: DocIndexStore; teiFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response> } = {},
 ) {
@@ -1205,6 +1205,15 @@ const LIGHTRAG_QUERY_ENV = { LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_RAG
 const LIGHTRAG_INGEST_ENV = { LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_RAG_HALF_OPEN_MS: "60000" };
 const LIGHTRAG_BREAKER_ENV = { LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_RAG_MAX_RETRIES: "0", SUBSTRATE_RAG_HALF_OPEN_MS: "60000" };
 
+const OPERATOR = { surface: "omp", isOperator: true } as const;
+
+test("docs_ingest refuses a caller that is not an operator and uploads nothing", async () => {
+	const { client } = await connect(ledger().greptime, "omp");
+	const refused = await call(client, "docs_ingest", { dataset: "agent-substrate", pages: [PAGE_FOR_INGEST] });
+	expect(refused.isError).toBe(true);
+	expect(refused.json()).toMatchObject({ ok: false, reason: "operator-required" });
+});
+
 describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	const realFetch = globalThis.fetch;
 	beforeEach(() => resetRagMachine());
@@ -1216,7 +1225,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	test("several version.stale and outside-roots refusals leave the machine out of ERROR, and the next query is served", async () => {
 		const plane = stubFetch(async () => lightragAnswer());
 		const seam = reposSeam(["agent-substrate"]);
-		const { client } = await connect(ledger().greptime, "omp", { ...LIGHTRAG_INGEST_ENV, ...seam.env }, seam.stores);
+		const { client } = await connect(ledger().greptime, OPERATOR, { ...LIGHTRAG_INGEST_ENV, ...seam.env }, seam.stores);
 		const stale = { path: "docs/data-planes.md", source_url: "https://example.com/agent-substrate/data-planes", body: "A page.", expected_version: 1 };
 		const outside = { path: "secrets/keys.md", source_url: "https://example.com/agent-substrate/keys", body: "Keys." };
 
@@ -1243,7 +1252,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	test("a plane error still counts: three failed uploads open the breaker", async () => {
 		stubFetch(async () => new Response("upstream down", { status: 500 }));
 		const seam = reposSeam(["agent-substrate"]);
-		const { client } = await connect(ledger().greptime, "omp", { ...LIGHTRAG_INGEST_ENV, ...seam.env }, seam.stores);
+		const { client } = await connect(ledger().greptime, OPERATOR, { ...LIGHTRAG_INGEST_ENV, ...seam.env }, seam.stores);
 
 		for (const n of [1, 2, 3]) {
 			const failed = await call(client, "docs_ingest", {
@@ -1256,7 +1265,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 	});
 
 	test("a refusal for a dataset with no lightrag configured never reaches a plane, so the machine stays out of ERROR", async () => {
-		const { client } = await connect(ledger().greptime, "omp", { SUBSTRATE_DOCS_BACKEND: "lightrag" });
+		const { client } = await connect(ledger().greptime, OPERATOR, { SUBSTRATE_DOCS_BACKEND: "lightrag" });
 
 		for (const n of [1, 2, 3, 4]) {
 			const refused = await call(client, "docs_ingest", {
@@ -1287,7 +1296,7 @@ describe("docs_ingest refusals do not count against the RAG breaker", () => {
 			return Response.json({ detail: "no route" }, { status: 404 });
 		}) as unknown as typeof fetch;
 		const seam = reposSeam(["agent-substrate"]);
-		const { client } = await connect(ledger().greptime, "omp", { ...LIGHTRAG_BREAKER_ENV, ...seam.env }, seam.stores);
+		const { client } = await connect(ledger().greptime, OPERATOR, { ...LIGHTRAG_BREAKER_ENV, ...seam.env }, seam.stores);
 		for (const question of ["trip one", "trip two", "trip three"]) {
 			expect((await call(client, "docs_lightrag_query", { question })).json().fallback).toBe("hindsight");
 		}
@@ -1517,7 +1526,7 @@ describe("a half-open probe is settled only by its own report", () => {
 		}) as unknown as typeof fetch;
 		// A zero cooldown has already elapsed, so the query after ERROR is the probe; no timer is needed.
 		const seam = reposSeam(["agent-substrate"]);
-		const { client } = await connect(ledger().greptime, "omp", { ...LIGHTRAG_QUERY_ENV, ...seam.env }, seam.stores);
+		const { client } = await connect(ledger().greptime, OPERATOR, { ...LIGHTRAG_QUERY_ENV, ...seam.env }, seam.stores);
 		for (const question of ["trip one", "trip two", "trip three"]) {
 			expect((await call(client, "docs_lightrag_query", { question })).json().fallback).toBe("hindsight");
 		}

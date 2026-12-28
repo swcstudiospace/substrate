@@ -745,7 +745,7 @@ switch (command) {
 		process.exit(
 			await runSkills(rest, {
 				url: base(),
-				token: process.env.SUBSTRATE_TOKEN?.trim() || undefined,
+				token: resolveBearer("claude-code", process.env) ?? undefined,
 				timeoutMs: skillsTimeout(process.env.SUBSTRATE_SKILLS_TIMEOUT_MS),
 				cwd: process.cwd(),
 				out: (text) => process.stdout.write(text),

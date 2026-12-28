@@ -10,12 +10,13 @@
  *
  * Pure: formatting only. `SUBSTRATE_UI_CARDS=on` makes replies carry cards; off is byte-identical.
  */
+import { envFlag } from "./env-flag.ts";
 import type { LoopHealth } from "./loop-health.ts";
 import type { MessageReceipt, ReceiptKind } from "./steering-messaging.ts";
 
-/** `SUBSTRATE_UI_CARDS`: `on` adds markdown `card` fields to participating replies; anything else is off. */
+/** `SUBSTRATE_UI_CARDS`: a truthy flag (`1`, `true`, `yes`, `on`) adds markdown `card` fields to participating replies; anything else is off. */
 export function uiCardsFromEnv(raw: string | undefined): boolean {
-	return (raw?.trim().toLowerCase() ?? "") === "on";
+	return envFlag(raw);
 }
 
 /**

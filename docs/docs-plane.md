@@ -50,8 +50,9 @@ session's recent events, framed as untrusted. The section "Hybrid retrieval
 and context augmentation" in `docs/docs-search-ingest.md` sets out its
 budgets and degraded reasons.
 
-`docs_ingest` (DOCS-02) is a publication path: only `substrate` and operator
-tokens (anonymous 401 before the body is read, agent surfaces 403). The page
+`docs_ingest` (DOCS-02) is a publication path: only operator tokens
+(anonymous 401 before the body is read, every other token 403, the
+`substrate` token included). The page
 carries `dataset`, `source_url` (canonical
 `https://github.com/<slug>/blob/<commit>/<path>`), `commit` (40-hex),
 `content` (UTF-8 markdown), optional `title` and `dry_run`. The pipeline

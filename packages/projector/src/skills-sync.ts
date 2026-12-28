@@ -21,6 +21,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { redact } from "../../mcp-server/src/redact.ts";
+import { resolveSurfaceToken } from "./skills-governance.ts";
 import { defaultOptions, type EmitWarning, LIBRARY_DIR, postWarning, project } from "./skills.ts";
 
 const RUN_TIMEOUT_MS = 120_000;
@@ -46,11 +47,8 @@ export interface RefreshTarget {
  * guaranteeing itself a 401 every five minutes (the null-block idiom).
  */
 export function refreshTarget(env: NodeJS.ProcessEnv = process.env): RefreshTarget | null {
-	// The shipped unit carries SUBSTRATE_TOKEN_SUBSTRATE — the surface's own
-	// name; the bare SUBSTRATE_TOKEN is the generic spelling some deployments
-	// still hold. The surface token wins, then the generic one, else the
-	// trigger stays off.
-	const token = env.SUBSTRATE_TOKEN_SUBSTRATE?.trim() || env.SUBSTRATE_TOKEN?.trim() || "";
+	// The same bearer as the governance fetch; unset means the trigger stays off.
+	const token = resolveSurfaceToken(env);
 	if (token === "") return null;
 	return { url: (env.SUBSTRATE_URL ?? "http://127.0.0.1:7410").replace(/\/+$/, ""), token };
 }

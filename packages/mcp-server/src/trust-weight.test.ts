@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { applyTrust, recordsBySurface, TRUST_FACTOR_MAX, TRUST_FACTOR_MIN, trustFactor, trustWeightFromEnv } from "./trust-weight.ts";
 
 describe("trustWeightFromEnv", () => {
-	test("off unless exactly `on`", () => {
+	test("on for 1/true/yes/on, off otherwise", () => {
 		expect(trustWeightFromEnv({})).toBe(false);
-		expect(trustWeightFromEnv({ SUBSTRATE_RECALL_TRUST_WEIGHT: "true" })).toBe(false);
+		expect(trustWeightFromEnv({ SUBSTRATE_RECALL_TRUST_WEIGHT: "enabled" })).toBe(false);
+		expect(trustWeightFromEnv({ SUBSTRATE_RECALL_TRUST_WEIGHT: "true" })).toBe(true);
+		expect(trustWeightFromEnv({ SUBSTRATE_RECALL_TRUST_WEIGHT: "1" })).toBe(true);
 		expect(trustWeightFromEnv({ SUBSTRATE_RECALL_TRUST_WEIGHT: "on" })).toBe(true);
 	});
 });

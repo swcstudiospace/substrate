@@ -24,6 +24,7 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 
 export const RELEASE_CURRENT = "/opt/agent-substrate/current";
 export const SHARED_ENV_FILE = "/etc/substrate/substrate.env";
@@ -411,7 +412,7 @@ function restartLoopDetail(unit: Unit, enabled: ReadonlyMap<string, string>): st
 		return `Restart=always while systemd reports ${state}`;
 	}
 	for (const [key, value] of unit.environment) {
-		if (/_DISABLED$/.test(key) && /^(1|true|yes)$/i.test(value)) {
+		if (/_DISABLED$/.test(key) && envFlag(value)) {
 			return `Restart=always while ${key}=${value}`;
 		}
 	}

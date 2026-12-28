@@ -11,6 +11,7 @@
  *
  * Pure: the switches, the subject and message, and the plan of a sweep test without a service.
  */
+import { envFlag } from "./env-flag.ts";
 import type { SubstrateEvent } from "./types.ts";
 
 export const EVENT_SUBJECT_PREFIX = "fabric.ledger.event.";
@@ -28,7 +29,7 @@ export interface EventOutboxSettings {
 export function eventOutboxFromEnv(env: Record<string, string | undefined> = process.env): EventOutboxSettings {
 	const raw = Number(env.SUBSTRATE_EVENT_OUTBOX_SWEEP_S?.trim());
 	const sweepS = env.SUBSTRATE_EVENT_OUTBOX_SWEEP_S === undefined || env.SUBSTRATE_EVENT_OUTBOX_SWEEP_S.trim() === "" || !Number.isFinite(raw) || raw < 0 ? EVENT_OUTBOX_SWEEP_DEFAULT_S : raw === 0 ? 0 : Math.min(86_400, Math.max(30, Math.floor(raw)));
-	return { enabled: (env.SUBSTRATE_EVENT_OUTBOX?.trim().toLowerCase() ?? "") === "on", sweepS };
+	return { enabled: envFlag(env.SUBSTRATE_EVENT_OUTBOX), sweepS };
 }
 
 export function eventDedupeKey(eventId: string): string {
