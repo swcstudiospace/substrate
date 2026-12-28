@@ -1511,7 +1511,7 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 		// F-82: degradation hardening alone is not enough — a corrupt legacy entry whose
 		// nested `graph`/`context`/`tandem` objects are malformed must be a miss, not
 		// rehydrated-and-served by `parseEnvelope`'s spread. Validate their core shapes.
-		const nested = value as { graph?: unknown; context?: unknown; tandem?: unknown; steering?: unknown };
+		const nested = value as { graph?: unknown; context?: unknown; tandem?: unknown; steering?: unknown; rerank?: unknown };
 		const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 		const isFiniteCount = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
 		if (nested.graph !== undefined && (!isRecord(nested.graph) || !isFiniteCount(nested.graph.entities) || !isFiniteCount(nested.graph.relations))) return false;
@@ -1576,6 +1576,13 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 						(e.action === undefined || typeof e.action === "string") &&
 						(e.priority === undefined || typeof e.priority === "string"),
 				))
+		)
+			return false;
+		// F-143: a present `rerank` must be well-formed (boolean `applied`, finite `moved`) —
+		// a miss, never silently stripped on rehydration.
+		if (
+			nested.rerank !== undefined &&
+			(!isRecord(nested.rerank) || typeof nested.rerank.applied !== "boolean" || !isFiniteCount(nested.rerank.moved))
 		)
 			return false;
 		for (const chunk of reply.chunks as Array<Record<string, unknown>>) {
@@ -1716,7 +1723,9 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 			if (steering !== null) normalized.steering = { ...pick(steering, ["count", "untrusted"]), entries: Array.isArray(steering.entries) ? steering.entries.map((e) => { const r = rec(e) ?? {}; return pick(r, ["id", "action", "priority", "age_ms", "body"]); }) : steering.entries };
 			else delete normalized.steering;
 			const rerank = rec(cloned.rerank);
-			if (rerank !== null && rerank.applied === true && typeof rerank.moved === "number") normalized.rerank = pick(rerank, ["applied", "moved"]);
+			// F-143: preserve a well-formed rerank (boolean `applied`, finite `moved` — including
+			// `applied: false`); malformed shapes were already rejected by `shapeOk` above.
+			if (rerank !== null && typeof rerank.applied === "boolean" && typeof rerank.moved === "number" && Number.isFinite(rerank.moved)) normalized.rerank = pick(rerank, ["applied", "moved"]);
 			else delete normalized.rerank;
 			if (typeof cloned.corpus_root !== "string") delete normalized.corpus_root;
 			if (typeof cloned.corpus_count !== "number") delete normalized.corpus_count;

@@ -1141,6 +1141,13 @@ describe("a docs reply names who served it", () => {
 		expect(withInferredDegraded({ ...base, degraded: false, degraded_datasets: "boom" as never }).degraded).toBe(true);
 		expect(withInferredDegraded({ ...base, degraded_datasets: null as never }).degraded).toBe(true);
 		expect(searchReplyStorable({ ...base, degraded: false, degraded_datasets: null as unknown as [] })).toBe(false);
+		// F-142: always a new deep clone — mutating the result's nested chunks cannot reach the input.
+		const input = { ...base, chunks: [{ content: "c" } as never], degraded: false as const };
+		const clonedReply = withInferredDegraded(input);
+		expect(clonedReply).not.toBe(input);
+		expect(clonedReply.chunks).not.toBe(input.chunks);
+		(clonedReply.chunks[0] as { content: string }).content = "mutated";
+		expect((input.chunks[0] as { content: string }).content).toBe("c");
 	});
 });
 

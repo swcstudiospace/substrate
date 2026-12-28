@@ -248,8 +248,18 @@ export function withInferredDegraded<
 	const implied =
 		malformed || reply.fallback === "hindsight" || reply.backend === "hindsight" || reply.backend === "none" || (Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 	const degraded = implied || reply.degraded === true;
-	if (reply.degraded === degraded) return reply as Omit<T, "degraded"> & { degraded: boolean };
-	return { ...reply, degraded };
+	// F-142: always return a new, deep-cloned object — never the input by reference.
+	// Callers sit on replay/cache/store boundaries, so a holder mutating nested
+	// chunks/graph/tandem through the returned reference must not reach the shared
+	// cached/stored object. Fall back to a shallow copy when the value cannot be
+	// structured-cloned (e.g. it carries a function); boundaries that store it
+	// (`setCachedRagResult`) deep-clone again there.
+	try {
+		const cloned = structuredClone(reply) as T;
+		return { ...cloned, degraded };
+	} catch {
+		return { ...reply, degraded };
+	}
 }
 
 /** Why a docs reply was degraded, in words safe for the unauthenticated `/healthz` (the full reason stays in the reply). */

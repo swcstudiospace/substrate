@@ -521,7 +521,9 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 	// entry) so future cache reads are sound; set/get clone nested chunks/graph/state, so holders
 	// cannot mutate the entry through a returned (or stored) reference.
 	const corrected = withInferredDegraded(entry.result);
-	if (corrected !== entry.result) {
+	// F-142: `withInferredDegraded` now always returns a clone, so identity no longer
+	// signals a correction — compare the flag itself.
+	if (corrected.degraded !== entry.result.degraded) {
 		if (corrected.degraded === true || corrected.fallback !== undefined) {
 			ragResultCache.delete(key);
 			return undefined;

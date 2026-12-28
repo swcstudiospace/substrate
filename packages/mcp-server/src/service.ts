@@ -18125,10 +18125,10 @@ export class Substrate {
 		const backend = this.config.docsBackend;
 		const ready = this.docsBackendReady();
 		const last = this.docsLast;
-		// F-129: `off`/`unknown` with no search yet ⇒ `degraded: false` — not-yet-known/off must
-		// not read as known-degraded to boolean-only consumers (a fresh healthy process read
-		// degraded until its first search); `state` distinguishes it. `off` after a search keeps
-		// that search's flag. Otherwise the last flag.
+		// F-129/F-141: `off` always ⇒ `degraded: false` — powered-off/no-backend is not
+		// known-degraded to boolean-only consumers, even if a search ran before it was
+		// turned off; `state` distinguishes it (the prior search's served_by/reason/at
+		// are still carried below). `unknown` with no search yet is likewise `false`.
 		if (!ready) {
 			if (last === null) return { backend, state: "off", degraded: false };
 			// `docsLast.reason` is already classified (`docsReasonClass` at write time); pick fields
@@ -18136,7 +18136,7 @@ export class Substrate {
 			return {
 				backend,
 				state: "off",
-				degraded: last.degraded,
+				degraded: false,
 				...(last.served_by !== undefined ? { served_by: last.served_by } : {}),
 				...(last.reason !== undefined ? { reason: last.reason } : {}),
 				...(last.at !== undefined ? { at: last.at } : {}),
@@ -19146,7 +19146,7 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
-	/** Always present. `false` while `off`/`unknown` with no search yet (F-129: not-yet-known/off is not known-degraded; `state` distinguishes it) and after a whole answer (`ok`); `true` only when the last search was not served whole. While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
+	/** Always present. `false` while `off` (F-129/F-141: off is not known-degraded, even after a search ran before it was turned off) or `unknown` with no search yet, and after a whole answer (`ok`); `true` only when the last search was not served whole while configured. While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
 	degraded: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;
