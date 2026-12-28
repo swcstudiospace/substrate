@@ -319,3 +319,23 @@ describe("review round 2 hardening", () => {
 		expect(parseEnvelope('{"a":1e3}')).toEqual({ a: 1000 });
 	});
 });
+
+describe("review round 3 hardening", () => {
+	test("two JSONL store instances on one path are one chain", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w6-verifier-"));
+		try {
+			const path = join(dir, "chain.jsonl");
+			const a = new JsonlVerifierChainStore(path);
+			const b = new JsonlVerifierChainStore(path);
+			const receipts = await Promise.all([
+				recordVerifiedCall(a, input({ name: "one" })),
+				recordVerifiedCall(b, input({ name: "two" })),
+				recordVerifiedCall(a, input({ name: "three" })),
+			]);
+			expect(receipts.map((r) => r.seq).sort((x, y) => x - y)).toEqual([0, 1, 2]);
+			expect(await verifyVerifierChain(new JsonlVerifierChainStore(path))).toEqual({ verdict: "verified", count: 3 });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

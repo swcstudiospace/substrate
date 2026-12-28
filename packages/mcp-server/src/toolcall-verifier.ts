@@ -40,7 +40,7 @@
  * (`memory-receipts.ts`): absent or disabled wiring makes no store call.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
 
 /** The most bytes of a tool's name (kernel `MAX_NAME`). */
 export const MAX_TOOL_NAME = 128;
@@ -518,6 +518,13 @@ export class ChainStoreError extends Error {
 export interface VerifierChainStore {
 	append(entry: VerifierChainEntry): Promise<void>;
 	list(): Promise<VerifierChainEntry[]>;
+	/**
+	 * The identity records on this store serialise under, when two store
+	 * objects can front the same chain (the JSONL store: its path). Two
+	 * instances with the same key are one chain for serialisation, however
+	 * many objects front it. Absent: the store object itself is the key.
+	 */
+	readonly serialisationKey?: string;
 }
 
 /** The chain store's in-memory twin, for tests and dry runs. */
@@ -541,14 +548,32 @@ export class InMemoryVerifierChainStore implements VerifierChainStore {
  * fails the read closed: a damaged chain is a broken chain, not a shorter
  * one, and the error names no line's content.
  */
+const jsonlTails = new Map<string, Promise<void>>();
+
 export class JsonlVerifierChainStore implements VerifierChainStore {
 	constructor(readonly path: string) {}
-	#tail: Promise<void> = Promise.resolve();
+	get serialisationKey(): string {
+		return `jsonl:${this.path}`;
+	}
 	async append(entry: VerifierChainEntry): Promise<void> {
-		const run = this.#tail.then(() => {
-			appendFileSync(this.path, `${canonicaliseJson(entry)}\n`, "utf8");
+		// Serialised per PATH, not per instance: two store objects fronting
+		// one file are one chain, and their appends queue on the same tail.
+		const tail = jsonlTails.get(this.path) ?? Promise.resolve();
+		const run = tail.then(() => {
+			// Appended and fsynced: a crash leaves the whole line or none of
+			// it, never a torn tail the reader would have to judge.
+			const fd = openSync(this.path, "a");
+			try {
+				writeSync(fd, `${canonicaliseJson(entry)}\n`, null, "utf8");
+				fsyncSync(fd);
+			} finally {
+				closeSync(fd);
+			}
 		});
-		this.#tail = run.catch(() => {});
+		jsonlTails.set(
+			this.path,
+			run.catch(() => {}),
+		);
 		return run;
 	}
 	async list(): Promise<VerifierChainEntry[]> {
@@ -620,12 +645,26 @@ function deriveChain(entries: VerifierChainEntry[]): ChainVerification {
  * and the wiring below answers that `failed`: a call whose receipt did not
  * land is never silently unrecorded where the wiring is on.
  */
-const recordTails = new WeakMap<VerifierChainStore, Promise<unknown>>();
+const recordTails = new WeakMap<object, Promise<unknown>>();
+const recordKeyTails = new Map<string, Promise<unknown>>();
 
 export async function recordVerifiedCall(store: VerifierChainStore, input: RecordCallInput): Promise<VerifierChainEntry> {
-	// Serialised per store: the read-derive-append below spans awaits, and
-	// two calls racing on one store would otherwise read the same head and
-	// fork the chain. One writer per store per process, by construction.
+	// Serialised per chain: the read-derive-append below spans awaits, and
+	// two calls racing on one chain would otherwise read the same head and
+	// fork it. The serialisation runs under the store's own key when it
+	// offers one (the JSONL store: its path — two instances fronting one
+	// file are one chain), else under the store object itself. One writer
+	// per chain per process, by construction.
+	const key = store.serialisationKey;
+	if (key !== undefined) {
+		const tail = recordKeyTails.get(key) ?? Promise.resolve();
+		const run = tail.then(() => recordVerifiedCallOnce(store, input));
+		recordKeyTails.set(
+			key,
+			run.catch(() => {}),
+		);
+		return run;
+	}
 	const tail = recordTails.get(store) ?? Promise.resolve();
 	const run = tail.then(() => recordVerifiedCallOnce(store, input));
 	recordTails.set(
