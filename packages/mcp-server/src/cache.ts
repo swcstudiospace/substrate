@@ -1534,6 +1534,20 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 		// MF22: an envelope with its own expiry is never served at or past it, whatever TTL the store still holds.
 		if (nowMs !== undefined && "exp" in parsed && typeof parsed.exp === "number" && nowMs >= parsed.exp) return { ok: false, expired: true };
 		if (!shapeOk(klass, parsed.v)) return { ok: false };
+		// Phase 145 cache-read boundary: a `docs-search` reply stored before `degraded` was required must
+		// be rehydrated here, where every reader (`getOrLoad` hit/stale, `peek`, `peekMany`, persist round-trip)
+		// passes through — not only in `service.searchDocs`. Invariants (fallback/`none`/`hindsight`/
+		// `degraded_datasets`) win over a contradictory stored boolean, mirroring `withInferredDegraded`.
+		if (klass === "docs-search" && parsed.v !== null && typeof parsed.v === "object") {
+			const reply = parsed.v as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown };
+			const implied =
+				reply.fallback !== undefined ||
+				reply.backend === "none" ||
+				reply.backend === "hindsight" ||
+				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
+			const degraded = implied || reply.degraded === true;
+			if (reply.degraded !== degraded) return { ok: true, value: { ...reply, degraded } as T };
+		}
 		return { ok: true, value: parsed.v as T };
 	} catch {
 		return { ok: false };

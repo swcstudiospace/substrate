@@ -215,15 +215,15 @@ export interface SearchReply {
 export function withInferredDegraded<
 	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined },
 >(reply: T): T & { degraded: boolean } {
-	if (typeof reply.degraded === "boolean") return reply as T & { degraded: boolean };
-	return {
-		...reply,
-		degraded:
-			reply.fallback !== undefined ||
-			reply.backend === "none" ||
-			reply.backend === "hindsight" ||
-			(reply.degraded_datasets?.length ?? 0) > 0,
-	};
+	// Invariants win over a present boolean: a `fallback` marker, a `none`/`hindsight` backend or any
+	// `degraded_datasets` means the configured backend did not serve the whole answer, so a contradictory
+	// `degraded: false` (e.g. a replayed failed reply) is corrected, never trusted. A tandem reply carries
+	// no `fallback` marker (its primary served), so it is unaffected.
+	const implied =
+		reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0;
+	const degraded = implied || reply.degraded === true;
+	if (reply.degraded === degraded) return reply as T & { degraded: boolean };
+	return { ...reply, degraded };
 }
 
 /** Why a docs reply was degraded, in words safe for the unauthenticated `/healthz` (the full reason stays in the reply). */
@@ -273,6 +273,9 @@ export function searchReplyStorable(reply: SearchReply): boolean {
 	// A tandem reply merges Hindsight memory, which can be forgotten at any moment: a stored copy would resurrect
 	// forgotten text for every later caller, and a replay would do the same. It is per call, like `context`.
 	if (Object.hasOwn(reply, "tandem")) return false;
+	// Store boundary: enforce the same backend/fallback invariants as `withInferredDegraded`, so a
+	// contradictory `degraded: false` on a fallback/`none`/`hindsight` reply is never stored or replayed healthy.
+	if (reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight") return false;
 	return reply.degraded !== true && (reply.degraded_datasets === undefined || reply.degraded_datasets.length === 0);
 }
 

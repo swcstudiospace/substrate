@@ -126,13 +126,17 @@ export interface ScoredReply {
  * `none`/`hindsight` backend, or any `degraded_datasets` ⇒ degraded, else healthy.
  */
 export function normalizeScoredReply(raw: unknown): ScoredReply {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("docs/search reply must be a JSON object");
 	const reply = raw as ScoredReply & { backend?: string; fallback?: string };
-	if (typeof reply.degraded === "boolean") return reply;
-	return {
-		...reply,
-		degraded:
-			reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0,
-	};
+	// Validate the minimal `ScoredReply` shape at the fetch boundary: an error-shaped body (e.g. `{error: …}`
+	// from a proxy answering 200) must fail loudly here, not be scored as a healthy/empty reply or throw inside `scoreReply`.
+	if (!Array.isArray(reply.chunks)) throw new Error("docs/search reply must carry a chunks array");
+	if (reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) throw new Error("docs/search reply degraded_datasets must be an array");
+	const implied =
+		reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0;
+	const degraded = implied || reply.degraded === true;
+	if (reply.degraded === degraded) return reply;
+	return { ...reply, degraded };
 }
 
 export interface GoldenScore {

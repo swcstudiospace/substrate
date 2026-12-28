@@ -1108,6 +1108,14 @@ describe("a docs reply names who served it", () => {
 		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "hindsight" as const, fallback: "hindsight" as const }))).toBe(false);
 		expect(searchReplyStorable(withInferredDegraded({ ...base, degraded_datasets: [{ dataset: "agent-substrate", reason: "boom" }] }))).toBe(false);
 		expect(withInferredDegraded({ ...base, degraded: false }).degraded).toBe(false);
+		// Invariants win over a contradictory present boolean (F-29): a failed reply replayed with
+		// `degraded: false` is corrected and never storable, whatever the stored flag claimed.
+		expect(withInferredDegraded({ ...base, backend: "none" as const, degraded: false }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, backend: "hindsight" as const, degraded: false }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, fallback: "hindsight" as const, degraded: false }).degraded).toBe(true);
+		expect(searchReplyStorable({ ...base, backend: "none" as const, degraded: false })).toBe(false);
+		expect(searchReplyStorable({ ...base, backend: "hindsight" as const, degraded: false })).toBe(false);
+		expect(searchReplyStorable({ ...base, fallback: "hindsight" as const, degraded: false })).toBe(false);
 	});
 });
 

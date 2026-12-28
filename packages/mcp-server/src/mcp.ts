@@ -474,6 +474,9 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
+	// Rehydrate/enforce invariants at this store boundary: a contradictory `degraded: false` on a
+	// fallback/`none`/`hindsight` reply must never enter (or be replayed from) the replay cache healthy.
+	result = withInferredDegraded(result);
 	if (result.degraded === true || result.fallback !== undefined) return;
 	if (ragResultCache.size >= RAG_RESULT_CAP) {
 		const oldest = ragResultCache.keys().next();

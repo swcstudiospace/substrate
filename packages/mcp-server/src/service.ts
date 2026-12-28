@@ -18122,13 +18122,14 @@ export class Substrate {
 		const backend = this.config.docsBackend;
 		const ready = this.docsBackendReady();
 		const last = this.docsLast;
-		// Phase 145 plan §3: `off` (backend not set up) ⇒ `true`, `unknown` (no search yet) ⇒ `false`,
-		// otherwise the last search's flag — an off backend must not read as healthy to a `degraded` consumer.
-		const degradedNow = !ready ? true : (last?.degraded ?? false);
-		if (last === null) return { backend, state: ready ? "unknown" : "off", degraded: degradedNow };
+		// Phase 145 plan §3: `off` (backend not set up) ⇒ `true`; `unknown` (no search yet, backend ready) ⇒
+		// `true` as well — nothing has served yet, so `degraded` as a health boolean must not read healthy.
+		// Otherwise the last search's flag.
+		const degradedNow = !ready || last === null ? true : last.degraded;
+		if (!ready) return { backend, state: "off", degraded: true };
+		if (last === null) return { backend, state: "unknown", degraded: degradedNow };
 		const { degraded: _lastDegraded, ...rest } = last;
-		// `off` keeps the last search's `served_by`/`reason`/`at`, as before Phase 145: dropping them would remove fields `/healthz` consumers already read.
-		return { ...rest, backend, state: !ready ? "off" : degradedNow ? "degraded" : "ok", degraded: degradedNow };
+		return { ...rest, backend, state: degradedNow ? "degraded" : "ok", degraded: degradedNow };
 	}
 
 	/**
@@ -19124,7 +19125,7 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
-	/** Always present (Phase 145 plan §3): `true` while `off` or when the last search was not served whole by the configured backend; `false` while `unknown` or after a whole answer. */
+	/** Always present (Phase 145 plan §3): `true` while `off`/`unknown` or when the last search was not served whole by the configured backend; `false` only after a whole answer. While `off`, no `served_by`/`reason`/`at` from an earlier search is carried, so the object cannot contradict itself. */
 	degraded: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;
