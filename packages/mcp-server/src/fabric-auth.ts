@@ -541,7 +541,7 @@ export class FabricViewCache {
 		return parsed;
 	}
 	refresh(nowUnix: number = Math.floor(Date.now() / 1000)): Promise<boolean> {
-		if (this.inFlight) return this.inFlight;
+		if (this.inFlight !== null) return this.inFlight;
 		this.inFlight = this.doRefresh(nowUnix).finally(() => { this.inFlight = null; });
 		return this.inFlight;
 	}

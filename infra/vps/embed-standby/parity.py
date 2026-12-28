@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import sys
 import urllib.error
 import urllib.request
 
@@ -69,24 +68,24 @@ FIXTURES: list[tuple[str, str]] = [
 def post_embeddings(base: str, model: str, text: str) -> tuple[int, list[float] | None]:
     """POST one text to base/v1/embeddings; return (status, vector|None)."""
     body = json.dumps({"input": [text], "model": model}).encode("utf-8")
-    request = urllib.request.Request(
+    request = urllib.request.Request(  # noqa: S310 - operator-supplied --primary/--standby endpoint
         f"{base.rstrip('/')}/v1/embeddings",
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - operator-supplied --primary/--standby endpoint
             payload = json.loads(response.read().decode("utf-8"))
             return response.status, payload["data"][0]["embedding"]
     except urllib.error.HTTPError as exc:
         return exc.code, None
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (urllib.error.URLError, TimeoutError):
         return 0, None
 
 
 def cosine(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(y * y for y in b))
     if na == 0.0 or nb == 0.0:

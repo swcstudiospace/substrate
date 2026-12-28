@@ -2643,7 +2643,7 @@ export class GreptimeClient {
 		if (intervalMs <= 0) return { ...this.probe };
 		const now = this.clock();
 		if (this.probe.lastProbeAt !== null && now - this.probe.lastProbeAt < intervalMs) return { ...this.probe };
-		if (this.probeInFlight) return this.probeInFlight;
+		if (this.probeInFlight !== null) return this.probeInFlight;
 		this.probeInFlight = (async () => {
 			try {
 				await this.writeProbe(timeoutMs);

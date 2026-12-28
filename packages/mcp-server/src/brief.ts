@@ -783,7 +783,7 @@ export async function composeBriefSections(
 	const gateLines = dragonflyGateLines(options.dragonflyGate);
 	section("heading", [headingLine, ...freshnessLines, ...gateLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text })), ...gateLines.map((text) => ({ text }))]);
 
-	const graph: GraphView | null = graphRead ? await graphRead : null;
+	const graph: GraphView | null = graphRead !== null ? await graphRead : null;
 
 	if (graph) {
 		const summary = [
@@ -815,7 +815,7 @@ export async function composeBriefSections(
 		section("graph", [missing], [{ text: missing }]);
 	}
 
-	if (actionsRead) {
+	if (actionsRead !== null) {
 		const rows = await actionsRead;
 		if (rows.length > 0) {
 			const title = `Last ${rows.length} agent action${rows.length === 1 ? "" : "s"} in this repo`;
@@ -827,7 +827,7 @@ export async function composeBriefSections(
 		}
 	}
 
-	if (othersRead) {
+	if (othersRead !== null) {
 		const others = await othersRead;
 		if (others.length > 0) {
 			const described = others.slice(0, 4).map((other) => {
@@ -847,7 +847,7 @@ export async function composeBriefSections(
 		}
 	}
 
-	const memory: MemoryEntry[] = withContradictionMarks(memoryRead ? await memoryRead : [], options.contradictions);
+	const memory: MemoryEntry[] = withContradictionMarks(memoryRead !== null ? await memoryRead : [], options.contradictions);
 	const warnings = memory.filter((entry) => entry.kind === "warning");
 	const decisions = memory.filter((entry) => entry.kind === "decision");
 	if (decisions.length > 0) {

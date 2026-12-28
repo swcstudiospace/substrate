@@ -13,14 +13,15 @@ from substrate_dispatcher.host import HostClient, RemoteTask
 from substrate_dispatcher.sessions import (
     CLAIM_TIMEOUT_SECONDS,
     HERMES_RATE_LIMIT_BACKOFF_SECONDS,
+    MAX_SESSION_SECONDS,
     TERMINATE_GRACE_SECONDS,
     SessionRegistry,
     claim_comment_sessions,
     landed_claim,
     request_resume,
 )
-from test_dispatch import (  # noqa: F401 — env_file is a fixture
-    GID, FakeLinear, FakeMcp, FakeProc, RecordingLaunch, cand, env_file, run_tick, session,
+from test_dispatch import (  # noqa: F401 — env_file_fixture provides env_file
+    GID, FakeLinear, FakeMcp, FakeProc, RecordingLaunch, cand, env_file_fixture, run_tick, session,
 )
 
 
@@ -128,6 +129,20 @@ def test_sigterm_ignoring_session_is_killed_after_grace_and_holds_its_slot(env_f
     assert not any("[exited-unclaimed]" in b for b in posted(linear))
 
 
+def test_a_claimed_session_is_terminated_then_killed_at_the_wall_clock_cap():
+    registry, s, linear, _, reap, _ = setup(claimed_by="hermes", claim_session="s-1")
+    reap(1)
+    reap(MAX_SESSION_SECONDS - 1)
+    assert s.proc.signals == []
+    reap(MAX_SESSION_SECONDS)
+    assert s.proc.signals == ["terminate"]
+    reap(MAX_SESSION_SECONDS + TERMINATE_GRACE_SECONDS)
+    assert s.proc.signals == ["terminate", "kill"]
+    s.proc.code = -9
+    reap(MAX_SESSION_SECONDS + TERMINATE_GRACE_SECONDS + 1)
+    assert registry.active_issue_ids() == set() and registry.held == {}
+
+
 IGNORE_SIGTERM = (
     "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
     "print('ready', flush=True); time.sleep(60)"
@@ -190,7 +205,7 @@ def test_exit_after_observed_claim_is_removed_quietly():
     reap(60)
     assert registry.active_issue_ids() == set() and registry.capacity_left() == 2
     assert_untouched(registry, s, linear)
-    assert any("exited (code 0) after its claim (session S9)" in l for l in lines)
+    assert any("exited (code 0) after its claim (session S9)" in line for line in lines)
 
 
 def test_exit_with_landed_claim_found_at_exit_time_is_removed_quietly():
@@ -316,7 +331,7 @@ def test_unread_evidence_defers_the_decision_to_the_next_reap(broken, trigger):
     reap(now)
     assert_untouched(registry, s, linear)
     assert s.terminated_at is None and registry.active_issue_ids() == {"i-1"}
-    assert any("claim decision deferred" in l for l in lines)
+    assert any("claim decision deferred" in line for line in lines)
 
     mcp.fail = None
     linear.fail.clear()
@@ -398,7 +413,7 @@ def test_remote_task_claimed_by_the_host_then_ended_is_removed_quietly(code):
     assert registry.active_issue_ids() == set() and registry.capacity_left() == 2
     assert posted(linear) == [] and linear.named("remove_label") == [] and registry.held == {}
     assert linear.calls == []  # the claim was proven by graph_get; Linear never consulted
-    assert any(f"pid 0 exited (code {code}) after its claim (session n1)" in l for l in lines)
+    assert any(f"pid 0 exited (code {code}) after its claim (session n1)" in line for line in lines)
     assert host.posts == []
 
 
@@ -413,7 +428,7 @@ def test_remote_task_host_unreachable_three_reaps_after_the_claim_frees_the_slot
     reap(120)
     assert registry.active_issue_ids() == set() and registry.capacity_left() == 2
     assert linear.calls == [] and registry.held == {}
-    assert any("exited (code 2) after its claim" in l for l in lines)
+    assert any("exited (code 2) after its claim" in line for line in lines)
 
 
 def test_unclaimed_remote_task_hits_the_unchanged_claim_timeout_then_terminate_and_kill():

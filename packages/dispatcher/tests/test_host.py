@@ -115,7 +115,7 @@ def test_launch_returns_launched_with_pid_0_a_remote_task_and_the_task_state_pat
     assert isinstance(got.proc, RemoteTask)
     assert (got.proc.graph_id, got.proc.node_id, got.proc.pid) == (GID, "n1", 0)
     assert got.prompt_path == got.log_path == TASKS_DIR / f"{GID}--n1.json"
-    assert TASKS_DIR == Path("/var/lib/substrate/agentos/tasks")
+    assert Path("/var/lib/substrate/agentos/tasks") == TASKS_DIR
     assert host.paths("POST") == ["/tasks"] and lines == []
 
 

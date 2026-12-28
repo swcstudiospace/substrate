@@ -16,7 +16,7 @@ import pytest
 from substrate_dispatcher.dispatch import make_launch_fn
 from substrate_dispatcher.host import HostClient, HostRefused, RemoteTask
 from substrate_dispatcher.sessions import PENDING_GRACE_S, SessionRegistry, landed_claim
-from test_dispatch import FOUND, GID, EventMcp, FakeLinear, FakeMcp, RecordingLaunch, cand, env_file, run_tick  # noqa: F401 — env_file is a fixture
+from test_dispatch import FOUND, GID, EventMcp, FakeLinear, FakeMcp, RecordingLaunch, cand, env_file_fixture, run_tick  # noqa: F401 — env_file_fixture provides env_file
 
 
 def found_for(graph_id: str) -> dict:
