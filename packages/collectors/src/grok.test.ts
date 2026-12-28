@@ -13,6 +13,7 @@ import {
 	logEmitRefusal,
 	pass,
 	resetEmitRefusalLog,
+	watchRound,
 } from "./grok.ts";
 
 afterEach(() => {
@@ -189,13 +190,140 @@ describe("shared emit outcomes", () => {
 
 			expect(result.read).toBe(1);
 			expect(result.emitted).toBe(0);
-			expect(offsets[fixture.logPath]).toBe(Buffer.byteLength(fixture.line));
+			expect(offsets[fixture.logPath]).toBe(0);
 			expect(savedState(fixture.root)["counters"]).toEqual({ stored: 0, refused: 0, failed: 1 });
 			const journal = capture.lines.join("");
 			expect(journal).toContain("unreachable");
 			expect(journal).not.toContain("ECONNREFUSED");
 		} finally {
 			globalThis.fetch = original;
+			capture.restore();
+			restoreEnv();
+		}
+	});
+
+	test("a byte offset past non-ASCII text resumes at the next line", async () => {
+		const fixture = sessionLogFixture({ type: "tool_completed", tool_name: "héllo — ✓✓✓", outcome: "success" });
+		writeFileSync(fixture.logPath, `${JSON.stringify({ type: "turn_started", turn_number: 0 })}\n`, { flag: "a" });
+		const original = globalThis.fetch;
+		globalThis.fetch = (async () => new Response("{}", { status: 202 })) as unknown as typeof fetch;
+		try {
+			const offsets: Record<string, number> = { [fixture.logPath]: Buffer.byteLength(fixture.line) };
+			const result = await pass(offsets, false);
+
+			expect(result).toEqual({ read: 1, emitted: 1 });
+			expect(offsets[fixture.logPath]).toBe(readFileSync(fixture.logPath).length);
+		} finally {
+			globalThis.fetch = original;
+			restoreEnv();
+		}
+	});
+
+	test("a line the server never saw is posted again, once, with the lines after it", async () => {
+		const fixture = sessionLogFixture({ type: "turn_started", turn_number: 0 });
+		writeFileSync(fixture.logPath, `${JSON.stringify({ type: "turn_started", turn_number: 1 })}\n`, { flag: "a" });
+		const capture = captureStderr();
+		const original = globalThis.fetch;
+		const delivered: unknown[] = [];
+		let down = true;
+		globalThis.fetch = (async (_url: string, init: RequestInit) => {
+			if (down) {
+				down = false;
+				throw Object.assign(new TypeError("Unable to connect"), { code: "ConnectionRefused" });
+			}
+			delivered.push(init.body);
+			return new Response("{}", { status: 202 });
+		}) as unknown as typeof fetch;
+		try {
+			const offsets: Record<string, number> = {};
+			await pass(offsets, true);
+			expect(offsets[fixture.logPath]).toBe(0);
+			await pass(offsets, false);
+
+			expect(delivered).toHaveLength(2);
+			expect(new Set(delivered).size).toBe(2);
+			expect(offsets[fixture.logPath]).toBe(readFileSync(fixture.logPath).length);
+		} finally {
+			globalThis.fetch = original;
+			capture.restore();
+			restoreEnv();
+		}
+	});
+
+	test.each([
+		["a buffered 503", async () => new Response(JSON.stringify({ stored: false, buffered: true }), { status: 503 })],
+		[
+			"a timeout",
+			async () => {
+				throw new DOMException("timed out", "TimeoutError");
+			},
+		],
+		[
+			"a reset connection",
+			async () => {
+				throw Object.assign(new TypeError("socket closed"), { code: "ECONNRESET" });
+			},
+		],
+	])("%s is not posted again", async (_name, reply) => {
+		const fixture = sessionLogFixture({ type: "turn_started", turn_number: 0 });
+		const capture = captureStderr();
+		const original = globalThis.fetch;
+		let calls = 0;
+		globalThis.fetch = (async () => {
+			calls += 1;
+			return reply();
+		}) as unknown as typeof fetch;
+		try {
+			const offsets: Record<string, number> = {};
+			await pass(offsets, true);
+			await pass(offsets, false);
+
+			expect(calls).toBe(1);
+			expect(offsets[fixture.logPath]).toBe(Buffer.byteLength(fixture.line));
+		} finally {
+			globalThis.fetch = original;
+			capture.restore();
+			restoreEnv();
+		}
+	});
+
+	test("an outage stops the pass after three posts and keeps the unsent lines", async () => {
+		const fixture = sessionLogFixture({ type: "turn_started", turn_number: 0 });
+		const paths = [fixture.logPath];
+		for (const sessionId of ["sess-2", "sess-3", "sess-4"]) {
+			const dir = join(fixture.root, "sessions", "not-a-path", sessionId);
+			mkdirSync(dir);
+			writeFileSync(join(dir, "events.jsonl"), fixture.line);
+			paths.push(join(dir, "events.jsonl"));
+		}
+		const capture = captureStderr();
+		const original = globalThis.fetch;
+		let calls = 0;
+		globalThis.fetch = (async () => {
+			calls += 1;
+			throw new Error("connect ECONNREFUSED");
+		}) as unknown as typeof fetch;
+		try {
+			const offsets: Record<string, number> = {};
+			await pass(offsets, true);
+
+			expect(calls).toBe(3);
+			expect(paths.map((path) => offsets[path])).toEqual([0, 0, 0, 0]);
+		} finally {
+			globalThis.fetch = original;
+			capture.restore();
+			restoreEnv();
+		}
+	});
+
+	test("a watch round that throws is journalled instead of ending the loop", async () => {
+		sessionLogFixture({ type: "turn_started", turn_number: 0 });
+		const capture = captureStderr();
+		try {
+			// Frozen state makes the pass throw before it reads anything.
+			await watchRound(Object.freeze({}));
+			expect(capture.lines.join("")).toContain("[grok-collector] pass failed");
+		} finally {
 			capture.restore();
 			restoreEnv();
 		}
