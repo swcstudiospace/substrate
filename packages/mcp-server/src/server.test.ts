@@ -1339,7 +1339,7 @@ describe("routes", () => {
 
 				planeHealthy = true;
 				const probed = (await (await post("/docs/search", { question: "the probe" }, auth)).json()) as Record<string, unknown>;
-				expect(probed.degraded).toBeUndefined();
+				expect(probed.degraded).toBe(false);
 				expect(await (await get("/rag/state", auth)).json()).toMatchObject({ state: "IDLE" });
 			} finally {
 				await stop();
@@ -1521,8 +1521,8 @@ describe("routes", () => {
 				healthy = true;
 				const served = await jsonOf(post("/docs/lightrag/query", request, auth));
 				expect(served).toMatchObject({ backend: "lightrag", chunks: [expect.objectContaining({ content: "A LightRAG chunk." })] });
-				expect(served.degraded).toBeUndefined();
-				expect(await jsonOf(post("/docs/lightrag/query", request, auth))).toMatchObject({ backend: "lightrag" });
+				expect(served.degraded).toBe(false);
+				expect(await jsonOf(post("/docs/lightrag/query", request, auth))).toMatchObject({ backend: "lightrag", degraded: false });
 				expect(planeCalls).toBe(2);
 			} finally {
 				await stop();

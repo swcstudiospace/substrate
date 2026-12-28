@@ -705,7 +705,8 @@ export interface RagLightragResult {
 	chunks: RagLightragChunk[];
 	graph: SearchGraphStats;
 	state: RagStateSnapshot;
-	degraded?: true;
+	/** Always present (Phase 145): `true` when a fallback served or nothing could be served, `false` when the named backend served whole. */
+	degraded: boolean;
 	reason?: string;
 	fallback?: "hindsight";
 }

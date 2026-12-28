@@ -113,7 +113,7 @@ export interface ScoredCitation {
 
 export interface ScoredReply {
 	chunks: ScoredCitation[];
-	degraded?: true;
+	degraded: boolean;
 	reason?: string;
 	degraded_datasets?: Array<{ dataset: string; reason: string }>;
 }

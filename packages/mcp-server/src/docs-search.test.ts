@@ -185,7 +185,7 @@ describe("docs_search", () => {
 		const fake = new LightragFake();
 		const { events, search } = harness(fake);
 		const reply = await search("who reads lightrag?");
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.untrusted).toBe(UNTRUSTED_DOCS_NOTICE);
 		expect(reply.chunks.length).toBeGreaterThan(0);
 		expect(reply.chunks.length).toBeLessThanOrEqual(10);
@@ -295,7 +295,7 @@ describe("docs_search wiring", () => {
 			lightragFetch: fake.fetch,
 		});
 		const reply = await live.searchDocs({ question: "who reads lightrag?" }, "omp");
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.chunks.length).toBeGreaterThan(0);
 
 		const bare = new Substrate(loadConfig({ SUBSTRATE_DOCS_BACKEND: "lightrag" }), { index: null, greptime: null });
@@ -445,7 +445,7 @@ describe("docs_search fan-out under one budget (uplift-3 N5)", () => {
 		const { search } = harness(fake);
 		const reply = await search("who reads lightrag?");
 		expect(reply.degraded_datasets).toBeUndefined();
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(searchReplyStorable(reply)).toBe(true);
 		expect(reply.chunks).toHaveLength(6);
 	});
@@ -475,7 +475,7 @@ describe("docs_search fan-out under one budget (uplift-3 N5)", () => {
 		);
 		// The single query probed the plane; success closed the breaker.
 		expect(breaker.state()).toBe("closed");
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.chunks).toHaveLength(6);
 		expect(fake.queries).toHaveLength(1);
 	});
@@ -521,7 +521,7 @@ describe("docs_search fan-out under one budget (uplift-3 N5)", () => {
 			lightragDeps(fake, { lightragFetch: refusingOnce(fake), budgetMs: 2_000, lightragBreakerState: () => "closed" as const, emit: async () => ({ stored: false }) }),
 			"who reads lightrag?",
 		);
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.chunks).toHaveLength(6);
 		// The refused attempt plus the retry.
 		expect(fake.queries).toHaveLength(1);
@@ -767,7 +767,7 @@ describe("LightRAG search and the lightrag plane", () => {
 			"where is the plan?",
 		);
 		expect(retrievals).toBe(1);
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.chunks).toHaveLength(1);
 	});
 
@@ -778,7 +778,7 @@ describe("LightRAG search and the lightrag plane", () => {
 			{ index: null, greptime: null, lightragFetch: serving.fetch },
 		);
 		const reply = await substrate.searchDocs({ question: "where is the plan?" }, "omp");
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.backend).toBe("lightrag");
 		expect(reply.chunks.map((citation) => citation.snippet)).toEqual(["Served by LightRAG."]);
 		expect(serving.queries).toHaveLength(1);
@@ -908,7 +908,7 @@ describe("LightRAG search retries and the Hindsight fallback", () => {
 			"where is the plan?",
 		);
 		expect(attempts).toBe(2);
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.fallback).toBeUndefined();
 		expect(reply.backend).toBe("lightrag");
 		expect(reply.chunks.map((citation) => citation.snippet)).toEqual(["The planner reads the plan."]);
@@ -1085,6 +1085,14 @@ describe("a docs reply names who served it", () => {
 		expect(reply).toMatchObject({ backend: "index", degraded: true, reason: "lexical only: embedding timeout" });
 		expect(primaryDidNotServe(reply, "index")).toBe(false);
 	});
+
+	test("a healthy index answer names the index and carries degraded: false, never an absent flag (Phase 145)", async () => {
+		const reply = await searchDocs({ ...deps, indexRetrieve: async () => ({ ok: true, chunks: [{ content: "the plan lives in PLAN.md", document_name: "PLAN.md", dataset: "agent-substrate", commit: "c0ffee", score: 0.9 }] }) }, "where is the plan?");
+		expect(reply).toMatchObject({ backend: "index", degraded: false });
+		expect(reply.reason).toBeUndefined();
+		expect(reply.chunks).toHaveLength(1);
+		expect(primaryDidNotServe(reply, "index")).toBe(false);
+	});
 });
 
 describe("search graph metadata (LightRAG path)", () => {
@@ -1152,7 +1160,7 @@ describe("search graph metadata (LightRAG path)", () => {
 			},
 			"who reads lightrag?",
 		);
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.graph).toEqual({ entities: 2, relations: 1 });
 		// Both seed headings are hinted, so every citation carries graph
 		// metadata; the relation count rides the source heading only.
@@ -1644,7 +1652,7 @@ describe("docs_search context uses issued live authority", () => {
 		test("proved context keeps the best three memories and last five exact-owner/live ledger rows", async () => {
 			const h = await contextRig(backend);
 			const reply = await h.substrate.searchDocs(h.input, h.caller.surface, h.live);
-			expect(reply.degraded).toBeUndefined();
+			expect(reply.degraded).toBe(false);
 			expect(reply.chunks.length).toBeGreaterThan(0);
 			expect(reply.context?.untrusted).toBe(UNTRUSTED_DOCS_NOTICE);
 			expect(reply.context?.degraded).toBeUndefined();
@@ -1688,7 +1696,7 @@ describe("docs_search context uses issued live authority", () => {
 			const hindsight = recallable(); hindsight.failRecallWith = 503;
 			const h = await contextRig(backend, { hindsight });
 			const reply = await h.substrate.searchDocs(h.input, h.caller.surface, h.live);
-			expect(reply.degraded).toBeUndefined();
+			expect(reply.degraded).toBe(false);
 			expect(reply.chunks.length).toBeGreaterThan(0);
 			expect(reply.context?.memories).toEqual([]);
 			expect(reply.context?.degraded).toStartWith("recall: hindsight recall failed");
@@ -1698,7 +1706,7 @@ describe("docs_search context uses issued live authority", () => {
 		test("ledger failure retains chunks and memories and names unavailable ledger", async () => {
 			const h = await contextRig(backend, { failure: "greptime unreachable" });
 			const reply = await h.substrate.searchDocs(h.input, h.caller.surface, h.live);
-			expect(reply.degraded).toBeUndefined();
+			expect(reply.degraded).toBe(false);
 			expect(reply.chunks.length).toBeGreaterThan(0);
 			expect(reply.context?.memories).toHaveLength(3);
 			expect(reply.context?.events).toEqual([]);
@@ -1855,7 +1863,7 @@ describe("docs_search tandem recall (phase 57c)", () => {
 		});
 		const reply = await run();
 		expect(asked).toEqual(["where is the plan?"]);
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.fallback).toBeUndefined();
 		expect(reply.backend).toBe("lightrag");
 		expect(reply.tandem).toEqual({ lightrag: 2, hindsight: 2, deduplicated: 0, leg: "ok" });
@@ -1936,7 +1944,7 @@ describe("docs_search tandem recall (phase 57c)", () => {
 		]) {
 			const { run, events } = harness({ tandem: ON, recall });
 			const reply = await run();
-			expect(reply.degraded).toBeUndefined();
+			expect(reply.degraded).toBe(false);
 			expect(reply.fallback).toBeUndefined();
 			expect(reply.backend).toBe("lightrag");
 			expect(reply.chunks.map((citation) => citation.snippet)).toEqual(["The planner reads the plan.", "Briefs are cached per graph."]);
@@ -1951,7 +1959,7 @@ describe("docs_search tandem recall (phase 57c)", () => {
 		const started = performance.now();
 		const reply = await run();
 		expect(performance.now() - started).toBeLessThan(2_000);
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.tandem).toEqual({ lightrag: 2, hindsight: 0, deduplicated: 0, leg: "timeout" });
 		expect(reply.chunks).toHaveLength(2);
 		expect(searchReplyStorable(reply)).toBe(false);
@@ -1960,7 +1968,7 @@ describe("docs_search tandem recall (phase 57c)", () => {
 	test("a breaker refusal or an empty recall (no hits) is an empty leg, not a failure of the reply", async () => {
 		const reply = await harness({ tandem: ON, recall: async () => [] }).run();
 		expect(reply.tandem).toEqual({ lightrag: 2, hindsight: 0, deduplicated: 0, leg: "empty" });
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(searchReplyStorable(reply)).toBe(false);
 	});
 

@@ -148,10 +148,11 @@ export interface SearchReply {
 	chunks: SearchCitation[];
 	untrusted: string;
 	/**
-	 * Set whenever the configured backend did not serve the whole answer: it failed or was never reached (a
-	 * Hindsight fallback included), or the index answered with its lexical ranking only. Never stored.
+	 * Always present (Phase 145): `true` whenever the configured backend did not serve the whole answer — it
+	 * failed or was never reached (a Hindsight fallback included), or the index answered with its lexical
+	 * ranking only; `false` when the named `backend` served the whole answer. Never stored when `true`.
 	 */
-	degraded?: true;
+	degraded: boolean;
 	reason?: string;
 	/** Who answered: the configured backend, `hindsight` in its place, or `none` when no backend answered. */
 	backend: DocsBackend | "hindsight" | "none";
@@ -1055,7 +1056,8 @@ async function searchDocsPlane(deps: SearchDeps, question: string, surface: Surf
 		chunks,
 		untrusted: UNTRUSTED_DOCS_NOTICE,
 		backend,
-		...(lexicalReason !== undefined ? { degraded: true as const, reason: lexicalReason, degraded_datasets: readable.map((dataset) => ({ dataset: dataset.name, reason: lexicalReason })) } : {}),
+		degraded: lexicalReason !== undefined,
+		...(lexicalReason !== undefined ? { reason: lexicalReason, degraded_datasets: readable.map((dataset) => ({ dataset: dataset.name, reason: lexicalReason })) } : {}),
 		...(graph !== undefined ? { graph } : {}),
 		...(tandem !== undefined ? { tandem } : {}),
 	};

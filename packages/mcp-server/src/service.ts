@@ -18119,9 +18119,9 @@ export class Substrate {
 	/** `/healthz.docs`: the last docs search of this process, never a probe. `off` while the configured backend is not set up. */
 	private docsHealth(): DocsHealth {
 		const backend = this.config.docsBackend;
-		if (this.docsLast === null) return { backend, state: this.docsBackendReady() ? "unknown" : "off" };
+		if (this.docsLast === null) { const ready = this.docsBackendReady(); return { backend, state: ready ? "unknown" : "off", degraded: !ready }; }
 		const { degraded, ...last } = this.docsLast;
-		return { backend, state: !this.docsBackendReady() ? "off" : degraded ? "degraded" : "ok", ...last };
+		return { backend, state: !this.docsBackendReady() ? "off" : degraded ? "degraded" : "ok", degraded, ...last };
 	}
 
 	/**
@@ -19117,6 +19117,8 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
+	/** Always present (Phase 145): `true` whenever the last docs search was not served whole by the configured backend (or the backend is off). */
+	degraded: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;
 	at?: string;

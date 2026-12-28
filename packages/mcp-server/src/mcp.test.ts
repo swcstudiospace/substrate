@@ -1394,7 +1394,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 
 		planeHealthy = true;
 		const probed = (await call(client, "docs_search", { question: "the probe" })).json();
-		expect(probed.degraded).toBeUndefined();
+		expect(probed.degraded).toBe(false);
 		expect((await call(client, "docs_rag_state")).json().state).toBe("IDLE");
 	});
 
@@ -1425,7 +1425,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		// A zero cooldown has already elapsed, so the search after ERROR is the probe; no timer is needed.
 		const { client } = await connect(ledger().greptime, "omp", LIGHTRAG_QUERY_ENV, { cache: new ReadThroughCache({ redis: new MemoryRedis(), enabled: true, log: () => {} }) });
 		// Populates the cache with a healthy, non-degraded reply for the question the probe repeats.
-		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBeUndefined();
+		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBe(false);
 
 		planeHealthy = false;
 		for (const question of ["search one", "search two", "search three"]) {
@@ -1436,7 +1436,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		planeHealthy = true;
 		const before = planeCalls;
 		const probed = (await call(client, "docs_search", { question: "the cached question" })).json();
-		expect(probed.degraded).toBeUndefined();
+		expect(probed.degraded).toBe(false);
 		expect(planeCalls).toBeGreaterThan(before);
 		expect((await call(client, "docs_rag_state")).json().state).toBe("IDLE");
 	});
@@ -1470,7 +1470,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 		}) as unknown as typeof fetch;
 		const { client } = await connect(ledger().greptime, "omp", LIGHTRAG_BREAKER_ENV, { cache: new ReadThroughCache({ redis: new MemoryRedis(), enabled: true, log: () => {} }) });
 		// Populates the cache with a healthy, non-degraded reply for the question the refused search repeats.
-		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBeUndefined();
+		expect((await call(client, "docs_search", { question: "the cached question" })).json().degraded).toBe(false);
 
 		planeHealthy = false;
 		for (const question of ["search one", "search two", "search three"]) {
@@ -1480,7 +1480,7 @@ describe("a docs_search is the RAG breaker's half-open probe", () => {
 
 		const before = planeCalls;
 		const answered = (await call(client, "docs_search", { question: "the cached question" })).json();
-		expect(answered.degraded).toBeUndefined();
+		expect(answered.degraded).toBe(false);
 		expect(answered.chunks).toHaveLength(1);
 		expect(planeCalls).toBe(before);
 	});
