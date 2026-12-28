@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { request as httpRequest } from "node:http";
 import { scanIngestPages } from "./docs-ingest.ts";
 import type { EventQuery } from "./greptime.ts";
-import { resetRagMachine } from "./mcp.ts";
+import { resetRagMachine } from "./rag-machine.ts";
 import { memoryToolWriter, surfaceClaimRefusal } from "./mcp-attribution.ts";
 import { createObservability } from "./observe.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
