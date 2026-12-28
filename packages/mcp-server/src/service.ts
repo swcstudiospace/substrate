@@ -18156,7 +18156,7 @@ export class Substrate {
 			verdict("anda", this.andaClient.configured, probed.anda),
 			verdict("databend", this.databendClient.configured, probed.databend),
 			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
-			// Deprecated compatibility rows (retired 2026-12-28): kept so consumers that look these names up keep getting a row (off unless still configured) instead of silently losing it; removal deferred past a deprecation window.
+			// Deprecated compatibility rows (retired per ADR 0024): kept so consumers that look these names up keep getting a row (off unless still configured) instead of silently losing it; removal deferred past a deprecation window.
 			own("qdrant", this.extraPlanes?.qdrant?.snapshot(), extraPlanes.qdrant.mode !== "off"),
 			own("redpanda", this.extraPlanes?.redpanda?.snapshot(), extraPlanes.redpanda.mode !== "off"),
 			own("clickhouse", this.extraPlanes?.clickhouse?.snapshot(), extraPlanes.clickhouse.mode !== "off"),
