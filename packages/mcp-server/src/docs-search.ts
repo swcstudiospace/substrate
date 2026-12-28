@@ -282,13 +282,16 @@ export function withInferredDegraded<
 					// copy's own backing fields, and closure-backed pairs behave as before), then
 					// map a source-graph result through `deep` (`seen` already maps source→copy,
 					// so a self-reference resolves to the copy) while returning a copy-graph
-					// result as-is. When the receiver call throws — a private-field accessor on
-					// a copy created without private slots — fall back to a per-copy shadow slot
-					// (getter: the deep-cloned source value; setter: the cloned value written),
-					// so reads/writes round-trip on the copy instead of throwing or reaching the source.
+					// result as-is. When the receiver call throws a private-slot error — a
+					// private-field accessor on a copy created without private slots — fall
+					// back to a per-copy shadow slot (getter: the deep-cloned source value;
+					// setter: the cloned value written), so reads/writes round-trip on the
+					// copy instead of throwing or reaching the source. Any other error
+					// (F-157) is a legitimate getter/setter failure and propagates.
 					const { get, set } = desc;
 					let shadow: unknown;
 					let hasShadow = false;
+					const isPrivateSlotError = (err: unknown): boolean => err instanceof TypeError && /private/.test(err.message);
 					const mapResult = (result: unknown): unknown => {
 						if (result === null || typeof result !== "object") return result;
 						if (copyToSource.has(result)) return result;
@@ -304,7 +307,8 @@ export function withInferredDegraded<
 										let result: unknown;
 										try {
 											result = get.call(receiverOf(this));
-										} catch {
+										} catch (err) {
+											if (!isPrivateSlotError(err)) throw err;
 											if (!hasShadow) {
 												shadow = mapResult(get.call(source));
 												hasShadow = true;
@@ -318,10 +322,13 @@ export function withInferredDegraded<
 						...(set
 							? {
 									set: function (this: unknown, value: unknown) {
-										const cloned = deep(value);
+										// F-163: a value already in the copy graph stays as-is
+										// (mapResult), preserving identity instead of re-cloning.
+										const cloned = mapResult(value);
 										try {
 											set.call(receiverOf(this), cloned);
-										} catch {
+										} catch (err) {
+											if (!isPrivateSlotError(err)) throw err;
 											shadow = cloned;
 											hasShadow = true;
 										}
@@ -340,6 +347,8 @@ export function withInferredDegraded<
 			if (Array.isArray(value)) {
 				// F-143: keep length/holes and any extra own properties on the array.
 				const copy: unknown[] = new Array(value.length);
+				// F-161: restore an Array subclass prototype, as the slot-built-in branch does.
+				if (Object.getPrototypeOf(copy) !== proto) Object.setPrototypeOf(copy, proto);
 				seen.set(value, copy);
 				copyToSource.set(copy, value);
 				copyOwn(copy, value, true);
@@ -399,7 +408,49 @@ export function withInferredDegraded<
 						}
 						return copy;
 					} catch {
-						return value;
+						// F-159: structuredClone failed, likely because this native value
+						// carries an uncloneable own property (e.g. a URL with a function
+						// property). Strip own properties, clone the bare real instance,
+						// restore the source, then overlay cloned own properties by
+						// descriptor — never share the original by reference.
+						try {
+							const stripped: Array<[PropertyKey, PropertyDescriptor]> = [];
+							for (const key of Reflect.ownKeys(value)) {
+								const desc = Object.getOwnPropertyDescriptor(value, key);
+								if (!desc?.configurable) continue;
+								if (Reflect.deleteProperty(value, key)) stripped.push([key, desc]);
+							}
+							let copy: unknown;
+							try {
+								copy = structuredClone(value);
+							} finally {
+								for (const [key, desc] of stripped) {
+									try {
+										Object.defineProperty(value, key, desc);
+									} catch {
+										// Best-effort restore of the source.
+									}
+								}
+							}
+							seen.set(value, copy);
+							copyToSource.set(copy, value);
+							try {
+								copyOwn(copy as object, value);
+							} catch {
+								// The structured-cloned instance already stands.
+							}
+							return copy;
+						} catch {
+							const copy = Object.create(proto) as Record<string | symbol, unknown>;
+							seen.set(value, copy);
+							copyToSource.set(copy, value);
+							try {
+								copyOwn(copy, value);
+							} catch {
+								// Return the fresh shell rather than the shared original.
+							}
+							return copy;
+						}
 					}
 				}
 				const copy: Record<string | symbol, unknown> = Object.create(proto) as Record<string | symbol, unknown>;
