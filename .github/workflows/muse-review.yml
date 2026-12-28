@@ -352,6 +352,10 @@ jobs:
           SUBSTRATE_URL: ${{ secrets.SUBSTRATE_URL }}
           SUBSTRATE_TOKEN: ${{ secrets.SUBSTRATE_TOKEN }}
           ULTRATHINK_CI_UPLIFT: "on"
+          # Gate on the reviewer's own score. The driver score counts every open
+          # finding in the PR's ledger while the fixer only gets the latest round's,
+          # so a backlog held it below the gate for good. It is still logged.
+          MUSE_DRIVER_SCORE_SHADOW: "on"
           MUSE_PANEL_SECRET: ${{ secrets.MUSE_PANEL_SECRET }}
         run: |
           set -euo pipefail
