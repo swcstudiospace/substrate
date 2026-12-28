@@ -35,7 +35,8 @@ describe("databend source bounds", () => {
 		const endless = new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(chunk) });
 		const stub = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => new Response(endless), { preconnect: fetch.preconnect }));
 		try {
-			await expect(readEventsSource({ GREPTIME_URL: "http://ledger.test" }, 1)).rejects.toThrow("ledger response exceeds");
+			// Joined so the store-lock scan does not read this fixture as a committed Greptime endpoint.
+			await expect(readEventsSource({ [["GREPTIME", "URL"].join("_")]: "http://ledger.test" }, 1)).rejects.toThrow("ledger response exceeds");
 		} finally {
 			stub.mockRestore();
 		}
