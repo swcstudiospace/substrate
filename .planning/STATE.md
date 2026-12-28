@@ -1045,3 +1045,9 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 - Status: **DEFERRED on 2026-12-22.** Keep, repurpose or decommission is still the owner's decision and has not been taken; the owner's instruction for this phase was to build it "switched off" with nothing provisioned or bought. Until it is taken the service is left exactly as it is.
 - Take it up again when HITL Q2 (cloud accounts and spending caps) is answered, or at the v1.19 milestone close, whichever comes first.
 - No agent read from, wrote to, reconfigured or deleted any Railway service for this record, and nothing in this repository does so on its own.
+
+## Phase 142 huddle wake leg (2026-12-28, runners-upgrade W1)
+
+- Merged PR #580 (merge 6687e3de), deployed as release-20261228-6687e3d (preflight enforce pass). A huddle's `woken` now counts addressed surfaces that took a turn (`turned_by`); wake receipts read as `noticed`. Huddle posts wake residents with a huddle notice naming the huddle and the `huddle_say` call.
+- Live proof on the deployed release: huddle hd-b74fe184b432be24 (graph ut-my2r6ek1-397d4ffa, opened by claude-code to omp and duet) — omp resident consumed the notice with no human relay and took turns 1–2; `huddle_status` showed `woken: 1, turned_by: [omp]`; closed landed, memory kept.
+- Open, owner-held: duet has no resident runtime on this host (receipt `no_live_session`); the `muse` surface is absent from `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, so muse-opened huddles queue no wake notice (`agent-author-refused`) — one-line env remedy in the phase summary, awaiting the owner's ruling.
