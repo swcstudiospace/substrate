@@ -68,8 +68,9 @@ REQUIRED_ENV = ["S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"]
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 # A Polaris principal role name: letters, digits, '_', '-' and '.' only, so
-# no comma, quote, space or other separator can widen the OAuth scope.
-ROLE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+# no comma, quote, space or other separator can widen the OAuth scope; it
+# must start and end with a letter/digit, so '-' or '.' alone is not a role.
+ROLE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?")
 
 
 def parse_settings(env: dict) -> tuple[dict | None, str | None]:
@@ -93,14 +94,20 @@ def parse_settings(env: dict) -> tuple[dict | None, str | None]:
     settings["ICEBERG_OAUTH_CREDENTIAL"] = credential
     if credential:
         client_id, sep, client_secret = credential.partition(":")
-        if not (sep and client_id and client_secret):
+        client_id, client_secret = client_id.strip(), client_secret.strip()
+        if (
+            not (sep and client_id and client_secret)
+            or any(c.isspace() or not c.isprintable() for c in client_id)
+            or any(c.isspace() or not c.isprintable() for c in client_secret)
+        ):
             return None, "malformed env var: ICEBERG_OAUTH_CREDENTIAL (expected <client-id>:<client-secret>)"
+        settings["ICEBERG_OAUTH_CREDENTIAL"] = f"{client_id}:{client_secret}"
         uri = urlparse(settings["ICEBERG_REST_URI"])
         if uri.scheme != "https" and not (uri.scheme == "http" and uri.hostname in LOOPBACK_HOSTS):
             return None, "insecure env var: ICEBERG_REST_URI must be https:// when ICEBERG_OAUTH_CREDENTIAL is set"
         scope = settings["ICEBERG_OAUTH_SCOPE"].strip()
         role = scope.partition("PRINCIPAL_ROLE:")[2] if scope.startswith("PRINCIPAL_ROLE:") else ""
-        if not ROLE_NAME.fullmatch(role) or role == "ALL":
+        if not ROLE_NAME.fullmatch(role) or role.upper() == "ALL":
             return None, "invalid env var: ICEBERG_OAUTH_SCOPE (expected PRINCIPAL_ROLE:<role>, not ALL, when ICEBERG_OAUTH_CREDENTIAL is set)"
         settings["ICEBERG_OAUTH_SCOPE"] = scope
     return settings, None
@@ -136,7 +143,7 @@ def catalog_props(settings: dict) -> dict:
     credential = settings.get("ICEBERG_OAUTH_CREDENTIAL", "")
     if credential:
         props["credential"] = credential
-        props["scope"] = settings["ICEBERG_OAUTH_SCOPE"]
+        props["scope"] = settings.get("ICEBERG_OAUTH_SCOPE", "")
         props["header.X-Iceberg-Access-Delegation"] = "none"
     return props
 

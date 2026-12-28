@@ -345,7 +345,7 @@ def test_retention_catalog_props_oauth_when_credential_set():
 
 def test_retention_parse_settings_requires_narrow_oauth_scope():
     base = dict(RET_ENV, ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret")
-    for scope in ("", "PRINCIPAL_ROLE:ALL", "PRINCIPAL_ROLE:", "archive-operator", "PRINCIPAL_ROLE:archive operator"):
+    for scope in ("", "PRINCIPAL_ROLE:ALL", "PRINCIPAL_ROLE:all", "PRINCIPAL_ROLE:All", "PRINCIPAL_ROLE:-", "PRINCIPAL_ROLE:.", "PRINCIPAL_ROLE:", "archive-operator", "PRINCIPAL_ROLE:archive operator"):
         settings, error = ir.parse_settings(dict(base, ICEBERG_OAUTH_SCOPE=scope))
         assert settings is None
         assert "ICEBERG_OAUTH_SCOPE" in error
@@ -370,3 +370,70 @@ def test_retention_parse_settings_rejects_credential_over_remote_plain_http():
     settings, error = ir.parse_settings(env)
     assert settings is None
     assert "ICEBERG_REST_URI" in error
+
+
+def test_retention_parse_settings_accepts_https_remote_and_loopback_uris():
+    env = dict(
+        RET_ENV,
+        ICEBERG_OAUTH_CREDENTIAL="client-id:client-secret",
+        ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive-operator",
+    )
+    for uri in (
+        "https://polaris.example/api/catalog",
+        "http://localhost:18181/api/catalog",
+        "http://[::1]:18181/api/catalog",
+        "http://127.0.0.1:18181/api/catalog",
+    ):
+        settings, error = ir.parse_settings(dict(env, ICEBERG_REST_URI=uri))
+        assert error is None
+        assert settings["ICEBERG_REST_URI"] == uri
+    # Fail-closed spellings rejected rather than treated as loopback.
+    for uri in (
+        "http://localhost@evil.com/api/catalog",
+        "http://localhost.:18181/api/catalog",
+        "http://127.1:18181/api/catalog",
+        "http://0.0.0.0:18181/api/catalog",
+    ):
+        settings, error = ir.parse_settings(dict(env, ICEBERG_REST_URI=uri))
+        assert settings is None
+        assert "ICEBERG_REST_URI" in error
+
+
+def test_retention_parse_settings_accepts_colon_in_secret_and_trims_credential_parts():
+    env = dict(
+        RET_ENV,
+        ICEBERG_OAUTH_CREDENTIAL=" client-id : sec:ret:with:colons ",
+        ICEBERG_OAUTH_SCOPE="PRINCIPAL_ROLE:archive-operator",
+    )
+    settings, error = ir.parse_settings(env)
+    assert error is None
+    assert settings["ICEBERG_OAUTH_CREDENTIAL"] == "client-id:sec:ret:with:colons"
+    assert ir.catalog_props(settings)["credential"] == "client-id:sec:ret:with:colons"
+
+
+def test_retention_parse_settings_rejects_whitespace_or_control_in_credential_parts():
+    for bad in (
+        "client id:mark3r-secret",
+        "cli\tent:mark3r-secret",
+        "client-id:mark3r secret",
+        "client-id:mark3r\x01secret",
+    ):
+        settings, error = ir.parse_settings(dict(RET_ENV, ICEBERG_OAUTH_CREDENTIAL=bad))
+        assert settings is None
+        assert "ICEBERG_OAUTH_CREDENTIAL" in error
+        assert "mark3r" not in error
+
+
+def test_retention_catalog_props_missing_scope_key_degrades_to_empty_scope():
+    settings = {
+        "ICEBERG_REST_URI": "https://polaris.example/api/catalog",
+        "ICEBERG_WAREHOUSE": "substrate-archive",
+        "S3_ENDPOINT": "http://127.0.0.1:19000",
+        "S3_ACCESS_KEY_ID": "ak",
+        "S3_SECRET_ACCESS_KEY": "sk",
+        "S3_REGION": "us-east-1",
+        "ICEBERG_OAUTH_CREDENTIAL": "client-id:client-secret",
+    }
+    props = ir.catalog_props(settings)
+    assert props["credential"] == "client-id:client-secret"
+    assert props["scope"] == ""
