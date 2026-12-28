@@ -370,7 +370,8 @@ export async function pass(settings: Settings, deps: Deps, state: CollectorState
 		for (const feed of FEEDS) await forwardTable(run, feed, working[feed]);
 	} catch (cause) {
 		if (!(cause instanceof StopPass)) report.unreadable = true;
-		report.blocked.push(cause instanceof StopPass ? cause.message : `claude-mem database ${settings.dbPath}: ${describeError(cause)}`);
+		// The path comes from the environment, so the whole line is redacted, not only the error's text.
+		report.blocked.push(cause instanceof StopPass ? cause.message : redact(`claude-mem database ${settings.dbPath}: ${describeError(cause)}`));
 	} finally {
 		db?.close();
 	}

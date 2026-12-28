@@ -272,6 +272,8 @@ export const REGISTRY_EXEMPT: readonly { name: string; reason: string }[] = [
 	{ name: "PGSERVICE", reason: "libpq's own variable; the endpoint policy only reads it to refuse a service file that hides an authoritative store's peer" },
 	{ name: "PGSERVICEFILE", reason: "libpq's own variable; read beside PGSERVICE for the same refusal" },
 	{ name: "XDG_RUNTIME_DIR", reason: "platform variable naming the per-user runtime directory" },
+	{ name: "CLAUDE_MEM_DATA_DIR", reason: "claude-mem's own variable naming its data folder" },
+	{ name: "CLAUDE_MEM_WORKER_PORT", reason: "a key in claude-mem's own settings file, not an environment variable of ours" },
 	{ name: "XDG_STATE_HOME", reason: "platform variable naming the per-user state directory; the doc watch only reads it to build its default mirror and spool directories" },
 	{ name: "NOTIFY_SOCKET", reason: "set by systemd for a Type=notify unit; read by the watchdog, never configured" },
 	{ name: "INVOCATION_ID", reason: "set by systemd for every service invocation; the OpenWiki ingest reads it only to record whether a run was the service or a manual invocation in its publication log, never configured" },
@@ -1656,6 +1658,8 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "HERDR_SESSION", kind: "string", plane: "clients", default: "none", allowed: "session name", unset: "the default socket under HOME", readBy: "collectors/herdr.ts", documented: true, doc: "docs/collectors.md" },
 	{ name: "SUBSTRATE_CLAUDE_MEM_PROJECTS", kind: "list", plane: "clients", default: "none", allowed: "comma separated project=owner/repo or project=-", unset: "the claude-mem collector refuses: no project is forwarded unless named", readBy: "collectors/claude-mem.ts", documented: true, doc: "docs/claude-mem.md" },
 	{ name: "SUBSTRATE_CLAUDE_MEM_DB", kind: "path", plane: "clients", default: "~/.claude-mem/claude-mem.db", allowed: "file path", unset: "the database in the running user's claude-mem folder", readBy: "collectors/claude-mem.ts", documented: true, doc: "docs/claude-mem.md" },
+	{ name: "SUBSTRATE_CLAUDE_MEM_LLM_URL", kind: "string", plane: "clients", default: "none", allowed: "OpenAI-compatible base URL ending in /v1", unset: "the claude-mem profile command refuses: no model server is assumed", readBy: "collectors/claude-mem-profile.ts", documented: true, doc: "docs/claude-mem.md" },
+	{ name: "SUBSTRATE_CLAUDE_MEM_LLM_MODEL", kind: "string", plane: "clients", default: "none", allowed: "a model name the server lists", unset: "the claude-mem profile command refuses", readBy: "collectors/claude-mem-profile.ts", documented: true, doc: "docs/claude-mem.md" },
 
 	// ── harness ───────────────────────────────────────────────────────────────
 	{ name: "SUBSTRATE_TEST_PG_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "scratch postgres URL", unset: "the live index tests are skipped", readBy: "scripts/verify.ts, mirror-smoke.ts", documented: true, doc: "docs/ci.md" },

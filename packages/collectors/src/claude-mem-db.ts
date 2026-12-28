@@ -7,7 +7,7 @@
  * reaches this process whole.
  */
 import { Database } from "bun:sqlite";
-import { type FeedName, LIST_COLUMNS, MAX_FIELD_CHARS, MAX_LIST_JSON_CHARS, TEXT_COLUMNS } from "./claude-mem-map.ts";
+import { type FeedName, isSensitiveType, LIST_COLUMNS, MAX_FIELD_CHARS, MAX_LIST_JSON_CHARS, TEXT_COLUMNS } from "./claude-mem-map.ts";
 
 /** Every column this module reads, per table. */
 const REQUIRED: Readonly<Record<string, readonly string[]>> = {
@@ -143,7 +143,7 @@ export class ClaudeMemDb {
 	 * at each stop. It writes an observation once; a later revision of one is its own upkeep, not something new.
 	 */
 	editedRevisions(upTo: number): Map<number, string> {
-		const rows = records(this.db.query("SELECT id, CAST(sync_rev AS TEXT) AS rev FROM session_summaries WHERE id <= ? AND sync_rev <> '1' ORDER BY id").all(upTo));
+		const rows = records(this.db.query("SELECT id, CAST(sync_rev AS TEXT) AS rev FROM session_summaries WHERE id <= ? AND CAST(sync_rev AS TEXT) <> '1' ORDER BY id").all(upTo));
 		const revisions = new Map<number, string>();
 		for (const { id, rev } of rows) if (typeof id === "number" && typeof rev === "string") revisions.set(id, rev);
 		return revisions;
@@ -158,14 +158,19 @@ export class ClaudeMemDb {
 		return found;
 	}
 
-	/** Whether any observation of this session, however old, has `sensitive` anywhere in its type. No text is read. */
+	/**
+	 * Whether any observation of this session, however old, has a type that reads as `sensitive`. The test is the
+	 * mapper's own, so both layers agree on a disguised spelling; SQL's `lower` folds ASCII only. No text is read.
+	 */
 	hasSensitive(contentSessionId: string, memorySessionId: string): boolean {
-		const found = this.db
-			.query(
-				`SELECT 1 AS found FROM observations WHERE instr(lower(type), 'sensitive') > 0 AND memory_session_id IN
-					(SELECT memory_session_id FROM sdk_sessions WHERE content_session_id = ? UNION SELECT ?) LIMIT 1`,
-			)
-			.all(contentSessionId, memorySessionId);
-		return found.length > 0;
+		const types = records(
+			this.db
+				.query(
+					`SELECT DISTINCT substr(type, 1, 500) AS type FROM observations WHERE memory_session_id IN
+						(SELECT memory_session_id FROM sdk_sessions WHERE content_session_id = ? UNION SELECT ?)`,
+				)
+				.all(contentSessionId, memorySessionId),
+		);
+		return types.some(({ type }) => typeof type === "string" && isSensitiveType(type));
 	}
 }
