@@ -47,6 +47,29 @@ blob, `retention_unreadable` that the rules could not be read. Both refuse the T
 
 Rollback: `SUBSTRATE_ICEBERG=off`. To leave R2 as the archive bucket, unset `SUBSTRATE_R2_ENDPOINT`; Bun's S3 environment applies again.
 
+## Turn it on against Polaris (the estate plane, D6)
+
+The estate's own catalog plane replaces the R2 wiring without touching it: while `SUBSTRATE_ICEBERG_CLIENT_ID` is set, the opener
+mints the catalog bearer from that credential and reads the bucket from the warehouse's own S3 endpoint; unset it and the R2 wiring
+above applies again, unchanged.
+
+1. In Polaris, mint a dedicated principal for the lakehouse (never the archive writer's, never root), a principal role for it, and a
+   catalog role on the warehouse catalog holding only what the lakehouse needs on its own namespace: read properties, create, list,
+   read and write its tables. The runs ask for that role by scope (`SUBSTRATE_ICEBERG_OAUTH_SCOPE=PRINCIPAL_ROLE:<role>`).
+2. Make an S3 user for the warehouse bucket with read/write on the lakehouse's table prefix and the archive prefix
+   (`ledger-archive/`), nothing else.
+3. In the shared environment file set `SUBSTRATE_ICEBERG_CLIENT_ID`, `SUBSTRATE_ICEBERG_CLIENT_SECRET`,
+   `SUBSTRATE_ICEBERG_OAUTH_SCOPE`, `SUBSTRATE_ICEBERG_S3_ENDPOINT`, `SUBSTRATE_ICEBERG_S3_ACCESS_KEY_ID`,
+   `SUBSTRATE_ICEBERG_S3_SECRET_ACCESS_KEY` and `SUBSTRATE_ICEBERG_S3_REGION`, plus `SUBSTRATE_LEDGER_ARCHIVE_BUCKET` naming the
+   warehouse bucket, `SUBSTRATE_ICEBERG_CATALOG_URL` (the catalog's base URL; the token endpoint hangs below it) and
+   `SUBSTRATE_ICEBERG_WAREHOUSE`. No bearer token is ever set: the opener mints one per run and refreshes it as it ages. Never
+   print the file.
+4. `SUBSTRATE_ICEBERG=shadow`: run `health`, then `write-period` for one archived day. It must say `would commit`.
+5. `SUBSTRATE_ICEBERG=enforce`: run the same day, then `drill`, then `chain-parity <day>`.
+
+The runs stay manual: no unit schedules them. Rollback: `SUBSTRATE_ICEBERG=off`, or unset `SUBSTRATE_ICEBERG_CLIENT_ID` to fall
+back to the R2 wiring.
+
 ## Reading it from the engines (OPERATOR ONLY, once each)
 
 Databend, for `chain-parity`. The names are the ones the command uses:
