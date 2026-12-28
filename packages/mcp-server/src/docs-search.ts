@@ -202,6 +202,21 @@ export interface SearchReply {
 	corpus_count?: number;
 }
 
+/**
+ * The single rehydration of `degraded` for a reply stored before it became required: fallbacks, a
+ * `none`/`hindsight` backend, or any `degraded_datasets` imply degradation; `reason` alone does not, as
+ * degraded replies were never stored. Replies already carrying a boolean pass through unchanged.
+ */
+export function withInferredDegraded<
+	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined },
+>(reply: T): T & { degraded: boolean } {
+	if (typeof reply.degraded === "boolean") return reply as T & { degraded: boolean };
+	return {
+		...reply,
+		degraded: reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0,
+	};
+}
+
 /** Why a docs reply was degraded, in words safe for the unauthenticated `/healthz` (the full reason stays in the reply). */
 export type DocsReasonClass = "lexical-only" | "timeout" | "breaker-open" | "unavailable" | "backend-error";
 
@@ -461,7 +476,7 @@ function failed(deps: SearchDeps, sessionId: string, reason: string, degradedDat
 	const fallback: Promise<SearchReply | null> =
 		deps.hindsight === undefined ? Promise.resolve(null) : deps.hindsight().catch((): null => null);
 	return fallback.then((held: SearchReply | null) => {
-		const served: SearchReply = held ?? reply;
+		const served: SearchReply = held === null ? reply : withInferredDegraded(held);
 		return deps
 			.emit({
 				surface: deps.surface ?? "claude-code",

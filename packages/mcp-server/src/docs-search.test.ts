@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CircuitBreaker, gatedFetch, type DocsSearchSample, type PlaneGate } from "@substrate/observability";
 import { ReadThroughCache, type CacheRedis } from "./cache.ts";
-import { attachGraphHints, citationProvenanceCounts, lightragDocumentDataset, planningGraphCounts, primaryDidNotServe, searchDocs, searchReplyStorable, SNIPPET_CAP, UNTRUSTED_DOCS_NOTICE, type DatasetPin, type SearchCitation, type SearchReply } from "./docs-search.ts";
+import { attachGraphHints, citationProvenanceCounts, lightragDocumentDataset, planningGraphCounts, primaryDidNotServe, searchDocs, searchReplyStorable, SNIPPET_CAP, UNTRUSTED_DOCS_NOTICE, withInferredDegraded, type DatasetPin, type SearchCitation, type SearchReply } from "./docs-search.ts";
 import { documentProvenance, nodeIo, readSkillsCheckoutPages, skillsCheckoutRoots, type IngestRecord, type ScanIo } from "./docs-ingest.ts";
 import type { FakeChunk } from "./docs-plane-fake.ts";
 import { searchGoldenOffline } from "./docs-golden.ts";
@@ -1092,6 +1092,15 @@ describe("a docs reply names who served it", () => {
 		expect(reply.reason).toBeUndefined();
 		expect(reply.chunks).toHaveLength(1);
 		expect(primaryDidNotServe(reply, "index")).toBe(false);
+	});
+
+	test("withInferredDegraded is the one rehydration: degraded_datasets implies degraded, a healthy shape does not (Phase 145 F-11/F-12)", () => {
+		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
+		expect(withInferredDegraded({ ...base }).degraded).toBe(false);
+		expect(withInferredDegraded({ ...base, degraded_datasets: [{ dataset: "agent-substrate", reason: "boom" }] }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, backend: "hindsight" as const, fallback: "hindsight" as const }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, backend: "none" as const }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, degraded: false }).degraded).toBe(false);
 	});
 });
 

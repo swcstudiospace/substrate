@@ -132,7 +132,7 @@ import { fileStateIngestStore, ingestStateReflectDocument, stateReflectDocumentN
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
-import { augmentQuestionWithSteering, DOCS_CONTEXT_LEDGER_BUDGET_MS, UNTRUSTED_DOCS_NOTICE, citationProvenanceCounts, docsContextEvents, docsContextMemories, normalizeRepoId, primaryDidNotServe, scopedDatasetName, searchDocs, searchReplyStorable, docsReasonClass, type DocsContext, type DocsContextEvent, type DocsContextMemory, type DocsReasonClass, type SearchReply } from "./docs-search.ts";
+import { augmentQuestionWithSteering, DOCS_CONTEXT_LEDGER_BUDGET_MS, UNTRUSTED_DOCS_NOTICE, citationProvenanceCounts, docsContextEvents, docsContextMemories, normalizeRepoId, primaryDidNotServe, scopedDatasetName, searchDocs, searchReplyStorable, withInferredDegraded, docsReasonClass, type DocsContext, type DocsContextEvent, type DocsContextMemory, type DocsReasonClass, type SearchReply } from "./docs-search.ts";
 import {
 	DEFAULT_IDLE_SECONDS,
 	analyzeDrift,
@@ -14459,14 +14459,7 @@ export class Substrate {
 		// Hindsight on the cooling path, so LightRAG is not asked.
 		const configured = this.config.docsBackend === "index" ? this.docsIndex !== null : this.config.lightrag !== null;
 		const loadedReply = prepared !== undefined || typeof input.steering === "string" || question.trim().length === 0 || !configured || input.probe === true ? await load() : await cached();
-		// A reply stored before `degraded` became required has no flag: infer it only from shapes already known
-		// to imply degradation (fallback, none/hindsight backend, degraded_datasets). `reason` alone does not:
-		// under the old `degraded?: true` contract it was independent, and degraded replies were never stored
-		// (`searchReplyStorable`), so an absent flag on a stored reply means healthy.
-		const answer: SearchReply =
-			typeof loadedReply.degraded === "boolean"
-				? loadedReply
-				: { ...loadedReply, degraded: loadedReply.fallback !== undefined || loadedReply.backend === "none" || loadedReply.backend === "hindsight" || (loadedReply.degraded_datasets?.length ?? 0) > 0 };
+		const answer: SearchReply = withInferredDegraded(loadedReply);
 		// A reply joined from a concurrent load is as fresh as one this request computed, so only a stored one says `cached`.
 		const served: SearchReply = fromStore ? { ...answer, cached: true } : answer;
 		// The re-rank reads the answer after the cache, per call, so the stored answer never carries it and a manifest change shows at once.
@@ -18127,12 +18120,13 @@ export class Substrate {
 	/** `/healthz.docs`: the last docs search of this process, never a probe. `off` while the configured backend is not set up. */
 	private docsHealth(): DocsHealth {
 		const backend = this.config.docsBackend;
-		if (this.docsLast === null) { const ready = this.docsBackendReady(); return { backend, state: ready ? "unknown" : "off", degraded: !ready }; }
-		const { degraded, ...last } = this.docsLast;
 		const ready = this.docsBackendReady();
+		const last = this.docsLast;
+		const degradedNow = !ready || (last?.degraded ?? false);
+		if (last === null) return { backend, state: ready ? "unknown" : "off", degraded: degradedNow };
+		const { degraded: _lastDegraded, ...rest } = last;
 		// `off` keeps the last search's `served_by`/`reason`/`at`, as before Phase 145: dropping them would remove fields `/healthz` consumers already read.
-		if (!ready) return { ...last, backend, state: "off", degraded: true };
-		return { ...last, backend, state: degraded ? "degraded" : "ok", degraded };
+		return { ...rest, backend, state: !ready ? "off" : degradedNow ? "degraded" : "ok", degraded: degradedNow };
 	}
 
 	/**

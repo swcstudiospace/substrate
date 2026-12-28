@@ -62,7 +62,7 @@ import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISA
 import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_DISABLED_MESSAGE } from "./session-snapshot.ts";
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
-import { primaryDidNotServe, UNTRUSTED_DOCS_NOTICE } from "./docs-search.ts";
+import { primaryDidNotServe, UNTRUSTED_DOCS_NOTICE, withInferredDegraded } from "./docs-search.ts";
 import {
 	CORRELATION_ID_PATTERN,
 	ISO_TIMESTAMP_PATTERN,
@@ -470,11 +470,7 @@ export function getCachedRagResult(key: string): RagLightragResult | undefined {
 		ragResultCache.delete(key);
 		return undefined;
 	}
-	// A reply cached before `degraded` became required has no flag: infer it only from shapes already known
-	// to imply degradation (fallback, none/hindsight backend). `reason` alone does not: under the old
-	// `degraded?: true` contract it was independent, and degraded replies were never stored, so absent means healthy.
-	if (typeof entry.result.degraded === "boolean") return entry.result;
-	return { ...entry.result, degraded: entry.result.fallback !== undefined || entry.result.backend === "none" || entry.result.backend === "hindsight" };
+	return withInferredDegraded(entry.result);
 }
 
 export function setCachedRagResult(key: string, result: RagLightragResult): void {
