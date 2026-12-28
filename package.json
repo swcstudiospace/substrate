@@ -42,6 +42,7 @@
     "smoke:dispatcher": "bun scripts/dispatcher-smoke.ts",
     "smoke:host": "bun scripts/host-smoke.ts",
     "check:phase-close": "bun scripts/phase-close-check.ts",
+    "hindsight:bank-tree": "bun packages/mcp-server/src/hindsight-bank-tree-run.ts",
     "check:resources": "bun packages/mcp-server/src/cross-resource-run.ts",
     "check:dedupe-keys": "bun scripts/dedupe-key-scan.ts",
     "verify": "bun scripts/verify.ts",

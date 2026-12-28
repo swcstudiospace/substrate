@@ -3,6 +3,7 @@ import { HindsightFake } from "../hindsight-fake.ts";
 import type { MemoryBank, MemoryBankEdge, MemoryBankLinkWrite, MemoryBankStore } from "../memory-banks.ts";
 import { clearEnsuredBanks } from "../planes/hindsight.ts";
 import { applyBankTree, planBankTree, type ProvisionDeps } from "./bank-provision.ts";
+import { BANK_TREE } from "./bank-tree.ts";
 
 class Store implements MemoryBankStore {
 	readonly banks = new Map<string, MemoryBank>();
@@ -62,7 +63,7 @@ describe("provisioning the bank tree", () => {
 		expect(fake.banks.get("sub-topic-ct2-tools")?.mode).toBe("chunks");
 		expect(fake.banks.has("sub-omp")).toBe(false);
 		expect(store.banks.get("sub-topic-ct2-tools")?.readers).toEqual(["*"]);
-		expect(store.banks.get("sub-topic-ct2-continuum")).toMatchObject({ readers: ["*"], mission: expect.any(String) });
+		expect(store.banks.get("sub-topic-ct2-continuum")).toMatchObject({ readers: ["*"], mission: BANK_TREE[0]?.mission });
 		expect(store.banks.get("sub-omp")?.readers).toEqual(["omp"]);
 		expect(await applyBankTree(deps)).toEqual({ created: [], linked: 0, drift: [], failed: [] });
 	});

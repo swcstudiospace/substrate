@@ -62,7 +62,6 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 	idempotence: {
 		48: "a non-transactional step whose do block only checks memory_forgotten_at_idx and raises when it is INVALID; the classifier does not read do blocks, and the build is create … if not exists, so a re-run is safe",
 		73: "the do block only checks that causal_recall_items and retrieval_evals are empty (or absent) and raises otherwise; the classifier does not read do blocks, and the drops are drop table if exists, so a re-run is safe",
-		74: "the do block only calls create_hypertable with if_not_exists where timescaledb is installed; the classifier does not read do blocks, so a re-run is safe",
 	},
 	destructive: {
 		73: "FR-06 / ADR 0031 retires step 52's F6 causal_recall_items and F7 retrieval_evals: a contract step whose up drops both (zero writers, zero readers, zero rows at the 2026-12-27 census) behind a do block that refuses the drop if either holds a row, and whose down recreates them exactly as step 52 defined them, so the drop is reversible and loses no data",

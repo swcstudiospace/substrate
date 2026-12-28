@@ -2,24 +2,24 @@
 /**
  * Provisions the ct2 memory bank tree (see docs/memory-banks.md).
  *
- *   bun scripts/hindsight-bank-tree.ts [plan|apply] [--surfaces a,b] [--as <surface>]
+ *   bun run hindsight:bank-tree [plan|apply] [--surfaces a,b] [--as <surface>]
  *
  * `plan` (the default) writes nothing. `apply` creates missing Hindsight banks and registers missing links; it never
  * deletes. Reads HINDSIGHT_URL, HINDSIGHT_API_KEY, HINDSIGHT_BANK_PREFIX, HINDSIGHT_BANKS, SUBSTRATE_PG_URL and
  * HINDSIGHT_BANK_TOPOLOGY (links need shadow or enforce). No value is printed.
  */
 import { parseArgs } from "node:util";
-import { applyBankTree, planBankTree, type ProvisionDeps } from "../packages/mcp-server/src/dataplane/bank-provision.ts";
-import { IndexStore } from "../packages/mcp-server/src/index-store.ts";
-import { parseBankName } from "../packages/mcp-server/src/memory-banks.ts";
-import { hindsightBanksFromEnv, hindsightFromEnv } from "../packages/mcp-server/src/planes/hindsight.ts";
-import { redact } from "../packages/mcp-server/src/redact.ts";
+import { applyBankTree, planBankTree, type ProvisionDeps } from "./dataplane/bank-provision.ts";
+import { IndexStore } from "./index-store.ts";
+import { parseBankName } from "./memory-banks.ts";
+import { hindsightBanksFromEnv, hindsightFromEnv } from "./planes/hindsight.ts";
+import { redact } from "./redact.ts";
 
 async function main(): Promise<number> {
 	const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), allowPositionals: true, options: { surfaces: { type: "string" }, as: { type: "string" } } });
 	const command = positionals[0] ?? "plan";
 	if (command !== "plan" && command !== "apply") {
-		process.stderr.write("usage: hindsight-bank-tree.ts [plan|apply] [--surfaces a,b] [--as <surface>]\n");
+		process.stderr.write("usage: bun run hindsight:bank-tree [plan|apply] [--surfaces a,b] [--as <surface>]\n");
 		return 2;
 	}
 	const config = hindsightFromEnv();

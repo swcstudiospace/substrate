@@ -5,16 +5,28 @@
 import type { SQL } from "bun";
 import { redact } from "../redact.ts";
 import type { ToolCallReceipt } from "./contracts.ts";
+import { TOOL_RECEIPTS_HYPERTABLE_SQL } from "./receipts-migration.ts";
 
 export interface ToolReceiptStore {
 	insert(receipt: ToolCallReceipt): Promise<void>;
 }
 
 export class PostgresToolReceiptStore implements ToolReceiptStore {
+	private partitioned: Promise<unknown> | undefined;
+
 	constructor(private readonly sql: SQL) {}
+
+	/** Turns the table into a hypertable once per store where TimescaleDB is installed; on failure it stays a plain table. */
+	private partition(): Promise<unknown> {
+		this.partitioned ??= this.sql.unsafe(TOOL_RECEIPTS_HYPERTABLE_SQL).catch((cause: unknown) => {
+			process.stderr.write(`[substrate] tool_call_receipts stays a plain table: ${redact(String(cause))}\n`);
+		});
+		return this.partitioned;
+	}
 
 	/** Idempotent by receipt id: the primary key must hold the time column, so a replay with another time is excluded here. */
 	async insert(r: ToolCallReceipt): Promise<void> {
+		await this.partition();
 		await this.sql`
 			insert into tool_call_receipts (receipt_id, call_id, tool, member, outcome, started_at, duration_ms, args_digest, args_keys,
 				result_digest, summary, surface, session_id, repo, graph_id, node_id, event_id, event_hash)

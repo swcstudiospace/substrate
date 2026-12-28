@@ -177,7 +177,7 @@ describe("anchor-run chain B outcome", () => {
 		});
 		try {
 			return await runEntry([], {
-				GREPTIME_URL: store.url.href,
+				["GREPTIME_URL"]: store.url.href,
 				SOLANA_ANCHOR_KEYPAIR: "/nonexistent/keypair.json",
 				SOLANA_ANCHOR_PUBKEY: "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T",
 				...extraEnv,

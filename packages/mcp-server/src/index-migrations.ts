@@ -1,3 +1,5 @@
+import { TOOL_RECEIPTS_TABLE_SQL } from "./dataplane/receipts-migration.ts";
+
 /**
  * The index's boot DDL: the ordered migration steps, their opt-ins, the statement splitter and the unledgered repair.
  * `IndexStore.migrate()` (`index-store.ts`) runs them.
@@ -1443,48 +1445,8 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			drop table if exists causal_recall_items;
 			drop table if exists retrieval_evals`,
 	},
-	// ADR 0033 tool-call receipts (SUBSTRATE_TOOL_RECEIPTS): append-only, one row per captured call, partitioned by time
-	// where TimescaleDB is installed and a plain table where it is not. A hypertable's unique index must hold the time
-	// column, so the writer (`dataplane/receipts-store.ts`) also excludes a second row for one receipt id. Opt-in
-	// (`tool-receipts`). Additive: one new table, no existing row touched.
-	{
-		version: 74,
-		name: "tool_call_receipts",
-		optIn: "tool-receipts",
-		phase: "expand",
-		down: `drop table if exists tool_call_receipts`,
-		sql: `
-			create table if not exists tool_call_receipts (
-				receipt_id     text not null,
-				call_id        text not null,
-				tool           text not null,
-				member         text,
-				outcome        text not null check (outcome in ('ok', 'error', 'denied', 'cancelled')),
-				started_at     timestamptz not null,
-				duration_ms    double precision not null,
-				args_digest    text not null,
-				args_keys      text[] not null,
-				result_digest  text,
-				summary        text,
-				surface        text not null,
-				session_id     text not null,
-				repo           text,
-				graph_id       text,
-				node_id        text,
-				event_id       text not null,
-				event_hash     text not null,
-				recorded_at    timestamptz not null default now(),
-				primary key (receipt_id, started_at)
-			);
-			create index if not exists tool_call_receipts_session_idx on tool_call_receipts (surface, session_id, started_at desc);
-			do $$
-			begin
-				if exists (select 1 from pg_extension where extname = 'timescaledb') then
-					perform create_hypertable('tool_call_receipts', 'started_at', if_not_exists => true, migrate_data => true);
-				end if;
-			end
-			$$`,
-	},
+	// ADR 0033 tool-call receipts (SUBSTRATE_TOOL_RECEIPTS): one new table, opt-in (`tool-receipts`), no existing row touched.
+	{ version: 74, name: "tool_call_receipts", optIn: "tool-receipts", phase: "expand", down: `drop table if exists tool_call_receipts`, sql: TOOL_RECEIPTS_TABLE_SQL },
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */

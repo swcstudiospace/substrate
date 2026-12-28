@@ -16,10 +16,8 @@
  *   loop must not break because the clock write failed.
  *
  * Migration note: `loop_transitions` and its hypertable are additive DDL
- * (`LOOP_CLOCK_DDL_STATEMENTS` in `loop-clock.ts`, applied by the boot
- * migrator path). No new migration is needed for this unit: the table
- * exists before any insert runs, and the insert runs only when the flag
- * is on.
+ * (`LOOP_CLOCK_DDL_STATEMENTS` in `loop-clock.ts`). No boot path applies it
+ * yet, so the table has to be created before the flag is turned on.
  */
 import { envFlag } from "./env-flag.ts";
 import type { LoopTransition } from "./loop-clock.ts";

@@ -71,8 +71,8 @@ Links are `informs`: each leaf to its area (weight 1) and to `continuum` (0.5), 
 ### Provisioning
 
 ```
-bun scripts/hindsight-bank-tree.ts plan
-bun scripts/hindsight-bank-tree.ts apply
+bun run hindsight:bank-tree plan
+bun run hindsight:bank-tree apply
 ```
 
 `plan` (the default) writes nothing and lists the missing banks, the missing links and any drift. `apply` creates the missing banks and links. Neither deletes anything or overwrites a bank or link that differs. The surfaces linked in are the surface banks in `HINDSIGHT_BANKS`, or those given with `--surfaces omp,codex`. It needs `HINDSIGHT_URL` and `HINDSIGHT_API_KEY`; links also need `SUBSTRATE_PG_URL` and `HINDSIGHT_BANK_TOPOLOGY=shadow` or `enforce`.

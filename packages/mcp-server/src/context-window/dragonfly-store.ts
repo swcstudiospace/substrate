@@ -72,10 +72,17 @@ function entryItem(entry: unknown): ContextItem | null {
 	const fields: unknown = entry[1];
 	if (!Array.isArray(fields) || typeof fields[1] !== "string") return null;
 	try {
-		return JSON.parse(fields[1]) as ContextItem;
+		const parsed: unknown = JSON.parse(fields[1]);
+		return isContextItem(parsed) ? parsed : null;
 	} catch {
 		return null;
 	}
+}
+
+function isContextItem(value: unknown): value is ContextItem {
+	if (value === null || typeof value !== "object") return false;
+	const { id, kind, text, at, truncated } = value as Record<string, unknown>;
+	return typeof id === "string" && (ITEM_KINDS as readonly unknown[]).includes(kind) && typeof text === "string" && typeof at === "number" && typeof truncated === "boolean";
 }
 
 function digest(value: string): string {
