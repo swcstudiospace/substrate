@@ -216,7 +216,7 @@ export interface SearchReply {
  * corrected to `true` (invariants win, F-29).
  */
 export function withInferredDegraded<
-	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined },
+	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined; tandem?: { leg?: unknown } | undefined },
 >(reply: T): Omit<T, "degraded"> & { degraded: boolean } {
 	// Invariants win over a present boolean: a `fallback` marker, a `none` backend or any
 	// `degraded_datasets` means the configured backend did not serve the whole answer, so a contradictory
@@ -226,11 +226,17 @@ export function withInferredDegraded<
 	// other than `"hindsight"` (e.g. `null` from an untyped caller) is corrupt, not healthy: it
 	// rehydrates degraded, so cache boundaries evict/refuse it exactly as `shapeOk` rejects it,
 	// and no path serves it healthy. A valid `fallback: "hindsight"` still implies degraded.
+	const tandemMalformed =
+		reply.tandem !== undefined &&
+		(reply.tandem === null || typeof reply.tandem !== "object" || (reply.tandem.leg !== "ok" && reply.tandem.leg !== "empty" && reply.tandem.leg !== "timeout" && reply.tandem.leg !== "failed"));
 	const malformed =
+		tandemMalformed ||
 		(reply.degraded !== undefined && typeof reply.degraded !== "boolean") ||
 		(reply.fallback !== undefined && reply.fallback !== "hindsight");
+	// F-117: a tandem leg that timed out/failed did not serve, so it implies degraded even absent a flag.
+	const tandemDidNotServe = reply.tandem !== undefined && reply.tandem !== null && typeof reply.tandem === "object" && (reply.tandem.leg === "timeout" || reply.tandem.leg === "failed");
 	const implied =
-		malformed || reply.fallback === "hindsight" || reply.backend === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+		malformed || tandemDidNotServe || reply.fallback === "hindsight" || reply.backend === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
 	if (reply.degraded === degraded) return reply as Omit<T, "degraded"> & { degraded: boolean };
 	return { ...reply, degraded };

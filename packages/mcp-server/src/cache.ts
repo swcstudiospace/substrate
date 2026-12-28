@@ -1511,7 +1511,7 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 		// F-82: degradation hardening alone is not enough — a corrupt legacy entry whose
 		// nested `graph`/`context`/`tandem` objects are malformed must be a miss, not
 		// rehydrated-and-served by `parseEnvelope`'s spread. Validate their core shapes.
-		const nested = value as { graph?: unknown; context?: unknown; tandem?: unknown };
+		const nested = value as { graph?: unknown; context?: unknown; tandem?: unknown; steering?: unknown };
 		const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 		const isFiniteCount = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
 		if (nested.graph !== undefined && (!isRecord(nested.graph) || !isFiniteCount(nested.graph.entities) || !isFiniteCount(nested.graph.relations))) return false;
@@ -1547,6 +1547,42 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 				!isFiniteCount(nested.tandem.deduplicated))
 		)
 			return false;
+		// F-118: malformed `steering` (per-call, never storable) and malformed known chunk
+		// fields are corrupt entries — a miss, not rehydrated-and-served whole. Unknown extra
+		// fields are dropped by `parseEnvelope` normalization below.
+		if (
+			nested.steering !== undefined &&
+			(!isRecord(nested.steering) ||
+				!isFiniteCount(nested.steering.count) ||
+				typeof nested.steering.untrusted !== "string" ||
+				!Array.isArray(nested.steering.entries) ||
+				!nested.steering.entries.every(
+					(e) =>
+						isRecord(e) &&
+						typeof e.id === "string" &&
+						typeof e.body === "string" &&
+						isFiniteCount(e.age_ms) &&
+						(e.action === undefined || typeof e.action === "string") &&
+						(e.priority === undefined || typeof e.priority === "string"),
+				))
+		)
+			return false;
+		for (const chunk of reply.chunks as Array<Record<string, unknown>>) {
+			for (const f of ["title", "source_url", "heading_path", "commit", "dataset_commit", "snippet", "document_id", "chunk_id", "dataset"] as const) {
+				if (chunk[f] !== undefined && typeof chunk[f] !== "string") return false;
+			}
+			if (chunk.score !== undefined && !isFiniteCount(chunk.score)) return false;
+			if (chunk.pin_age_ms !== undefined && !isFiniteCount(chunk.pin_age_ms)) return false;
+			if (chunk.origin !== undefined && chunk.origin !== "lightrag" && chunk.origin !== "hindsight") return false;
+			if (chunk.stale !== undefined && typeof chunk.stale !== "boolean") return false;
+			if (chunk.superseded_by !== undefined && chunk.superseded_by !== null && typeof chunk.superseded_by !== "string") return false;
+			if (chunk.derived !== undefined && chunk.derived !== true) return false;
+			if (chunk.provenance !== undefined) {
+				for (const f of ["bank", "document_id", "graph_id", "session_id", "node_id", "file_path", "chunk_id"] as const) {
+					if (chunk.provenance[f] !== undefined && typeof chunk.provenance[f] !== "string") return false;
+				}
+			}
+		}
 		return true;
 	}
 	if (klass === "emb") {
@@ -1619,24 +1655,69 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 			const reply = value as { degraded?: unknown; fallback?: unknown; backend?: unknown; degraded_datasets?: unknown; chunks?: unknown; graph?: unknown; context?: unknown; tandem?: unknown };
 			if (!shapeOk(klass, value)) return { ok: false };
 			validated = true;
+			const tandemLeg =
+				reply.tandem !== null && typeof reply.tandem === "object" && !Array.isArray(reply.tandem) ? (reply.tandem as { leg?: unknown }).leg : undefined;
 			const implied =
 				reply.fallback === "hindsight" ||
 				reply.backend === "hindsight" ||
 				reply.backend === "none" ||
+				tandemLeg === "timeout" ||
+				tandemLeg === "failed" ||
 				(Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0);
 			const degraded = implied || reply.degraded === true;
 			// F-77/F-85/F-101: deep-clone the whole parsed reply (structuredClone), so a holder
 			// mutating any nested value (chunk provenance/graph hints, context memories, …)
 			// can never reach the object the envelope parsed.
 			// F-111: rehydrate legacy-missing fields on the cloned hit, so a tolerated entry is served whole.
-			const cloned = structuredClone(reply) as typeof reply & { untrusted?: unknown; context?: Record<string, unknown> };
-			if (cloned.untrusted === undefined) cloned.untrusted = UNTRUSTED_DOCS_NOTICE;
+			// F-118: normalize to known fields only — unknown extra top-level/nested chunk,
+			// graph, context, tandem, steering and degraded_datasets fields are dropped,
+			// never served whole; malformed known fields were already rejected by shapeOk.
+			const cloned = structuredClone(reply) as Record<string, unknown> & { untrusted?: unknown; context?: Record<string, unknown> };
+			const pick = (obj: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> => {
+				const out: Record<string, unknown> = {};
+				for (const k of keys) if (obj[k] !== undefined) out[k] = obj[k];
+				return out;
+			};
+			const rec = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+			const normalized: Record<string, unknown> = pick(cloned, ["reason", "backend", "fallback", "graph", "tandem", "steering", "rerank", "corpus_root", "corpus_count"]);
+			normalized.chunks = Array.isArray(cloned.chunks)
+				? cloned.chunks.map((c) => {
+						const chunk = rec(c) ?? {};
+						const out = pick(chunk, ["title", "source_url", "heading_path", "commit", "dataset_commit", "snippet", "score", "document_id", "chunk_id", "pin_age_ms", "origin", "dataset", "stale", "superseded_by", "derived"]);
+						const g = rec(chunk.graph);
+						if (g !== null) out.graph = pick(g, ["entities", "relations"]);
+						const p = rec(chunk.provenance);
+						if (p !== null) out.provenance = pick(p, ["bank", "document_id", "graph_id", "session_id", "node_id", "file_path", "chunk_id"]);
+						return out;
+					})
+				: cloned.chunks;
+			if (Array.isArray(cloned.degraded_datasets)) normalized.degraded_datasets = cloned.degraded_datasets.map((d) => { const r = rec(d) ?? {}; return pick(r, ["dataset", "reason"]); });
+			else if (cloned.degraded_datasets !== undefined) normalized.degraded_datasets = cloned.degraded_datasets;
+			const graph = rec(cloned.graph);
+			if (graph !== null) normalized.graph = pick(graph, ["entities", "relations"]);
+			else delete normalized.graph;
+			const tandem = rec(cloned.tandem);
+			if (tandem !== null) normalized.tandem = pick(tandem, ["leg", "lightrag", "hindsight", "deduplicated"]);
+			else delete normalized.tandem;
+			const steering = rec(cloned.steering);
+			if (steering !== null) normalized.steering = { ...pick(steering, ["count", "untrusted"]), entries: Array.isArray(steering.entries) ? steering.entries.map((e) => { const r = rec(e) ?? {}; return pick(r, ["id", "action", "priority", "age_ms", "body"]); }) : steering.entries };
+			else delete normalized.steering;
+			const rerank = rec(cloned.rerank);
+			if (rerank !== null && rerank.applied === true && typeof rerank.moved === "number") normalized.rerank = pick(rerank, ["applied", "moved"]);
+			else delete normalized.rerank;
+			if (typeof cloned.corpus_root !== "string") delete normalized.corpus_root;
+			if (typeof cloned.corpus_count !== "number") delete normalized.corpus_count;
+			if (cloned.untrusted === undefined) normalized.untrusted = UNTRUSTED_DOCS_NOTICE;
+			else normalized.untrusted = cloned.untrusted;
 			if (cloned.context !== undefined && cloned.context !== null && typeof cloned.context === "object" && !Array.isArray(cloned.context)) {
-				cloned.context.memories ??= [];
-				cloned.context.events ??= [];
-				cloned.context.untrusted ??= UNTRUSTED_DOCS_NOTICE;
+				const ctx = cloned.context as Record<string, unknown>;
+				const nctx = pick(ctx, ["degraded", "untrusted"]);
+				nctx.memories = Array.isArray(ctx.memories) ? ctx.memories.map((m) => { const r = rec(m) ?? {}; return pick(r, ["id", "text", "scope", "repo"]); }) : [];
+				nctx.events = Array.isArray(ctx.events) ? ctx.events.map((e) => { const r = rec(e) ?? {}; return pick(r, ["id", "ts", "kind", "surface", "summary"]); }) : [];
+				nctx.untrusted ??= UNTRUSTED_DOCS_NOTICE;
+				normalized.context = nctx;
 			}
-			value = { ...cloned, degraded };
+			value = { ...normalized, degraded };
 		}
 		if (!validated && !shapeOk(klass, value)) return { ok: false };
 		return { ok: true, value: value as T };

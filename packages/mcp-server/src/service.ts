@@ -19146,7 +19146,7 @@ export interface ReconcileHealth {
 export interface DocsHealth {
 	backend: DocsBackend;
 	state: "ok" | "degraded" | "off" | "unknown";
-	/** Phase 145 plan §3 as amended (F-44/F-45/F-79, F-110): always present. `true` while `off` or when the last search was not served whole; `false` after a whole answer and while `unknown` (no search yet — nothing has shown degradation; `state` distinguishes it from a known-healthy `ok`). While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
+	/** Phase 145 plan §3 as amended (F-44/F-45/F-79, F-110, F-116): always present. `true` while `off`, while `unknown` (no search yet — not-yet-known must never read as affirmatively healthy; `state` distinguishes it from a known-degraded `degraded`), or when the last search was not served whole; `false` only after a whole answer (`ok`). While `off`, a prior search's `served_by`/`reason`/`at` are still carried when one ran. */
 	degraded: boolean;
 	served_by?: SearchReply["backend"];
 	reason?: DocsReasonClass;

@@ -1125,6 +1125,11 @@ describe("a docs reply names who served it", () => {
 		expect(searchReplyStorable({ ...base, backend: "none" as const, degraded: false })).toBe(false);
 		expect(searchReplyStorable({ ...base, backend: "hindsight" as const, degraded: false })).toBe(false);
 		expect(searchReplyStorable({ ...base, fallback: "hindsight" as const, degraded: false })).toBe(false);
+		// F-117: a tandem leg that did not serve implies degraded, flag absent or contradictory.
+		expect(withInferredDegraded({ ...base, tandem: { leg: "timeout", lightrag: 1, hindsight: 0, deduplicated: 0 } }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, degraded: false, tandem: { leg: "failed", lightrag: 1, hindsight: 0, deduplicated: 0 } }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, tandem: { leg: "ok", lightrag: 1, hindsight: 1, deduplicated: 0 } }).degraded).toBe(false);
+		expect(withInferredDegraded({ ...base, tandem: { leg: "bogus" as never, lightrag: 1, hindsight: 0, deduplicated: 0 } }).degraded).toBe(true);
 	});
 });
 

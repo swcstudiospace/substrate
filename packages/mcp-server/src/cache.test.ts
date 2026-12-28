@@ -2378,6 +2378,26 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(second?.graph).not.toBe(first?.graph);
 	});
 
+	test("docs-search tandem timeout/failed rehydrates degraded; unknown/malformed nested fields are dropped or misses (F-117/F-118)", async () => {
+		const cache = cacheOf(new FakeRedis());
+		const tandemArgs = { repo: "acme/app", q: "tandem-timeout" };
+		const extraArgs = { repo: "acme/app", q: "extra-fields" };
+		const badSteering = { repo: "acme/app", q: "bad-steering" };
+		await cache.put("docs-search", "cursor", tandemArgs, { chunks: [], untrusted: "n", backend: "index", tandem: { leg: "timeout", lightrag: 1, hindsight: 0, deduplicated: 0 } }, 300);
+		await cache.put("docs-search", "cursor", extraArgs, { chunks: [{ title: "t", bogus: 1, graph: { entities: ["a"], relations: 1, bogus: 2 } }], untrusted: "n", backend: "index", bogusTop: 1, context: { memories: [], events: [], untrusted: "n", bogus: 3 } }, 300);
+		await cache.put("docs-search", "cursor", badSteering, { chunks: [], untrusted: "n", backend: "index", steering: { count: "x" } }, 300);
+		type Reply = { chunks: Array<Record<string, unknown>>; backend: string; degraded: boolean; tandem?: { leg: string }; bogusTop?: unknown; context?: Record<string, unknown> };
+		const tandemHit = await cache.peek<Reply>("docs-search", "cursor", tandemArgs);
+		expect(tandemHit?.degraded).toBe(true);
+		expect(tandemHit?.tandem?.leg).toBe("timeout");
+		const extraHit = await cache.peek<Reply>("docs-search", "cursor", extraArgs);
+		expect(extraHit?.chunks[0]?.bogus).toBeUndefined();
+		expect((extraHit?.chunks[0]?.graph as Record<string, unknown> | undefined)?.bogus).toBeUndefined();
+		expect(extraHit?.bogusTop).toBeUndefined();
+		expect(extraHit?.context?.bogus).toBeUndefined();
+		expect(await cache.peek("docs-search", "cursor", badSteering)).toBeFalsy();
+	});
+
 	test("the warehouse class carries the 300s ceiling, its gen key and its key builder", () => {
 		expect(CACHE_CLASSES as readonly string[]).toContain("warehouse");
 		expect(CACHE_TTL.warehouse).toBe(300);
