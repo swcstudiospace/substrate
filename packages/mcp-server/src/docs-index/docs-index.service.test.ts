@@ -98,7 +98,7 @@ describe("the index backend", () => {
 		const { substrate } = server(flaky, memoryPlanningHashStore(), async (input, init) => (embedding ? teiFetch(input, init) : new Response("busy", { status: 503 })), { SUBSTRATE_DOCS_SEARCH_BUDGET_MS: "2500" });
 		const restore = withoutHindsightEnv();
 		try {
-			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "unknown", degraded: false });
+			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "unknown", degraded: true });
 
 			await substrate.searchDocs({ question: "first" }, "omp");
 			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "ok", degraded: false, served_by: "index", at: expect.any(String) });

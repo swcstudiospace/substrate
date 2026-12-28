@@ -18122,10 +18122,10 @@ export class Substrate {
 		const backend = this.config.docsBackend;
 		const ready = this.docsBackendReady();
 		const last = this.docsLast;
-		// Phase 145 plan §3, as amended by review F-44/F-45/F-79 and F-110: `off` (backend not set up) ⇒ `true`, still carrying
+		// Phase 145 plan §3 (F-114): `off` (backend not set up) ⇒ `true`, still carrying
 		// the last search's served_by/reason/at when one ran; `unknown` (no search yet, backend ready) ⇒
-		// `degraded: false` — no search has shown degradation yet, so the boolean alone must not fire a
-		// degradation alert (the `unknown` state still distinguishes it from a known-healthy `ok`).
+		// `degraded: true` — not-yet-known must never read as affirmatively healthy (the `unknown`
+		// state distinguishes it from a known-degraded `degraded`).
 		// Otherwise the last flag.
 		if (!ready) {
 			if (last === null) return { backend, state: "off", degraded: true };
@@ -18140,7 +18140,7 @@ export class Substrate {
 				...(last.at !== undefined ? { at: last.at } : {}),
 			};
 		}
-		if (last === null) return { backend, state: "unknown", degraded: false };
+		if (last === null) return { backend, state: "unknown", degraded: true };
 		// F-81: pick fields explicitly, exactly as the `off` branch, so a future/raw field on
 		// `docsLast` can never leak into the unauthenticated `/healthz` shape via a spread.
 		return {

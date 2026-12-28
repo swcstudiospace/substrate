@@ -43,6 +43,7 @@ import type { SubstrateConfig } from "./config.ts";
 import { dragonflyGateVerdict } from "./fabric/dragonfly-readiness.ts";
 import { REDACTED, redact } from "./redact.ts";
 import { MAX_RECALL_TTL_S } from "./recall-snapshot.ts";
+import { UNTRUSTED_DOCS_NOTICE } from "./docs-search.ts";
 
 export const CACHE_PREFIX = "substrate:v1";
 
@@ -1476,16 +1477,14 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 	if (klass === "docs-search") {
 		if (!value || typeof value !== "object") return false;
 		const reply = value as { chunks?: unknown; untrusted?: unknown; degraded?: unknown; fallback?: unknown; degraded_datasets?: unknown; backend?: unknown; reason?: unknown };
-		// F-111: legacy entries may lack `untrusted`/`backend` — tolerate *missing* fields (rehydrated in
-		// `parseEnvelope`), reject only present-but-malformed ones, so older producers' healthy hits survive.
+		// F-112/F-115: a *missing* `backend` is a miss (required-backend reply shape; it cannot be
+		// invented on rehydration); a missing `untrusted` alone is tolerated and restored to
+		// `UNTRUSTED_DOCS_NOTICE` in `parseEnvelope`. Present-but-malformed fields are rejected.
 		if (!Array.isArray(reply.chunks) || (reply.untrusted !== undefined && typeof reply.untrusted !== "string")) return false;
 		// F-85: a chunk entry that is an array (or non-object) is corrupt, not a citable chunk — a miss, never rehydrated-and-served.
 		if (!reply.chunks.every((chunk) => chunk !== null && typeof chunk === "object" && !Array.isArray(chunk))) return false;
-		// F-86/F-111: `reason`, when present, is text. A *present* backend must name a real backend (a
-		// non-string/unknown one masked degradation); a *missing* backend is a legacy entry — tolerated
-		// and rehydrated in `parseEnvelope`, not a permanent miss.
+		// F-86/F-112: `reason`, when present, is text. `backend` is required and must name a real backend.
 		if (
-			reply.backend !== undefined &&
 			reply.backend !== "lightrag" &&
 			reply.backend !== "index" &&
 			reply.backend !== "hindsight" &&
@@ -1631,11 +1630,11 @@ function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok:
 			// can never reach the object the envelope parsed.
 			// F-111: rehydrate legacy-missing fields on the cloned hit, so a tolerated entry is served whole.
 			const cloned = structuredClone(reply) as typeof reply & { untrusted?: unknown; context?: Record<string, unknown> };
-			if (cloned.untrusted === undefined) cloned.untrusted = "";
+			if (cloned.untrusted === undefined) cloned.untrusted = UNTRUSTED_DOCS_NOTICE;
 			if (cloned.context !== undefined && cloned.context !== null && typeof cloned.context === "object" && !Array.isArray(cloned.context)) {
 				cloned.context.memories ??= [];
 				cloned.context.events ??= [];
-				cloned.context.untrusted ??= "";
+				cloned.context.untrusted ??= UNTRUSTED_DOCS_NOTICE;
 			}
 			value = { ...cloned, degraded };
 		}

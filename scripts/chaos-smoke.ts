@@ -132,12 +132,13 @@ export function planeOutageIn(body: unknown, plane: ChaosPlane): boolean {
 export function degradedIn(body: unknown): boolean {
 	if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
 	const reply = body as Record<string, unknown>;
-	// F-108: infer degradation like `withInferredDegraded`, so a pre-Phase-145/mixed-version
-	// server that omits `degraded` (or sends it non-boolean) while fallback-serving still
-	// reads as an outage, instead of healthy. Absent flag with no markers stays false.
+	// F-108/F-113: infer degradation only from valid markers, so a pre-Phase-145/mixed-version
+	// server that omits `degraded` while fallback-serving (`fallback: "hindsight"`, a
+	// `hindsight`/`none` backend, or `degraded_datasets`) still reads as an outage. A
+	// non-boolean `degraded` (e.g. proxy-coerced `"false"`) or a `fallback` other than
+	// `"hindsight"` (e.g. `null`) is not a degraded signal (F-76). Absent flag with no markers stays false.
 	if (reply.degraded === true) return true;
-	if ("degraded" in reply && reply.degraded !== undefined && typeof reply.degraded !== "boolean") return true;
-	if (reply.fallback !== undefined) return true;
+	if (reply.fallback === "hindsight") return true;
 	if (reply.backend === "hindsight" || reply.backend === "none") return true;
 	if (Array.isArray(reply.degraded_datasets) && reply.degraded_datasets.length > 0) return true;
 	return false;

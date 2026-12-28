@@ -61,7 +61,10 @@ describe("degraded reads", () => {
 		expect(degradedIn({ chunks: [], backend: "hindsight" })).toBe(true);
 		expect(degradedIn({ chunks: [], backend: "none" })).toBe(true);
 		expect(degradedIn({ chunks: [], degraded_datasets: [{ dataset: "d", reason: "boom" }] })).toBe(true);
-		expect(degradedIn({ degraded: "true" })).toBe(true);
+		expect(degradedIn({ degraded: "true" })).toBe(false);
+		expect(degradedIn({ degraded: "false" })).toBe(false);
+		expect(degradedIn({ chunks: [], fallback: null })).toBe(false);
+		expect(degradedIn({ chunks: [], fallback: "other" })).toBe(false);
 		expect(degradedIn("text")).toBe(false);
 	});
 
