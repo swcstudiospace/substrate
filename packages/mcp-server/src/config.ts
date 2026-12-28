@@ -1317,9 +1317,9 @@ subgraphLibrary: boolean;
 	/** The docs plane's three objectives (v1.7 phase 70): `SUBSTRATE_DOCS_SLO_FRESHNESS_S`, `SUBSTRATE_DOCS_SLO_RECALL5`, `SUBSTRATE_DOCS_SLO_INGEST_DOCS_PER_S`. */
 	docsSlo: SloThresholds;
 	/**
-	 * `SUBSTRATE_PLANNING_HASH_STORE=on` (v1.7 phase 65): the planning refresh keeps its per-page hashes in a store (the index
+	 * `SUBSTRATE_PLANNING_HASH_STORE` (v1.7 phase 65): the planning refresh keeps its per-page hashes in a store (the index
 	 * when there is one, else this process's memory) and loads them at its first pass, so a restart ingests only the pages
-	 * that changed. Off by default: the hashes live in a map in memory, as before, and every restart re-ingests every page.
+	 * that changed. On by default; off keeps the hashes in a map in memory, and every restart re-ingests every page.
 	 */
 	planningHashStore: boolean;
 	/**
@@ -1412,6 +1412,12 @@ subgraphLibrary: boolean;
 	steeringAuditTable: boolean;
 	/** Historical migration-37 selection only; no runtime session cache or live authorization role. */
 	steeringSessionsTable: boolean;
+	/** `SUBSTRATE_TOOL_RECEIPTS`: on lets `migrate()` create `tool_call_receipts` (step 74) and each tool receipt event write one row. Off by default. */
+	toolReceipts: boolean;
+	/** `SUBSTRATE_CONTEXT_WINDOW`: the per-session context window (`context-window/`). Off by default. */
+	contextWindow: boolean;
+	/** `SUBSTRATE_BANK_TREE`: retain events and memory writes into the ct2 bank tree; `shadow` only counts. Off by default. */
+	bankTree: BankTopologyMode;
 	/** `SUBSTRATE_MEMORY_RECEIPTS` (MF21): on lets `migrate()` create `memory_receipts` (step 66) and the gate record one receipt per accepted write. Off by default. */
 	memoryReceipts: boolean;
 	/** `SUBSTRATE_RECALL_ANCHOR_PROOF` (MF17): on attaches `provenance.anchor` to each recall hit from the existing anchors rows. Off by default. */
@@ -2408,6 +2414,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		steeringSessionsTable: envFlag(env.SUBSTRATE_STEERING_SESSIONS_TABLE),
 		// MF21 memory receipts: off unless an `envFlag` on spelling.
 		memoryReceipts: envFlag(env.SUBSTRATE_MEMORY_RECEIPTS),
+		toolReceipts: envFlag(env.SUBSTRATE_TOOL_RECEIPTS),
+		contextWindow: envFlag(env.SUBSTRATE_CONTEXT_WINDOW),
+		bankTree: bankTopologyMode(env.SUBSTRATE_BANK_TREE),
 		recallAnchorProof: envFlag(env.SUBSTRATE_RECALL_ANCHOR_PROOF),
 		recallAsOf: envFlag(env.SUBSTRATE_RECALL_AS_OF),
 		liveSessionLeaseS: clampedIntOr(env.SUBSTRATE_LIVE_SESSION_LEASE_S, { min: 60, max: 86_400, fallback: 3_600 }),

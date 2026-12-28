@@ -1,3 +1,5 @@
+import { TOOL_RECEIPTS_TABLE_SQL } from "./dataplane/receipts-migration.ts";
+
 /**
  * The index's boot DDL: the ordered migration steps, their opt-ins, the statement splitter and the unledgered repair.
  * `IndexStore.migrate()` (`index-store.ts`) runs them.
@@ -39,7 +41,7 @@ export const FIRST_REVERSIBLE_VERSION = 33;
  * A migration that runs only when its named opt-in is on. While the opt-in is off, `migrate()` neither runs
  * nor ledgers the step, so turning the opt-in on later applies it on the next boot.
  */
-export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts" | "doc-index";
+export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts" | "doc-index" | "tool-receipts";
 
 /** Which opt-in migrations run. A missing key is off. */
 export type MigrationOptIns = Readonly<Partial<Record<MigrationOptIn, boolean>>>;
@@ -1443,6 +1445,8 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			drop table if exists causal_recall_items;
 			drop table if exists retrieval_evals`,
 	},
+	// ADR 0033 tool-call receipts (SUBSTRATE_TOOL_RECEIPTS): one new table, opt-in (`tool-receipts`), no existing row touched.
+	{ version: 74, name: "tool_call_receipts", optIn: "tool-receipts", phase: "expand", down: `drop table if exists tool_call_receipts`, sql: TOOL_RECEIPTS_TABLE_SQL },
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */

@@ -110,6 +110,7 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 		memory_receipts: "step 66 is the MF21 memory receipt table (opt-in memory-receipts, SUBSTRATE_MEMORY_RECEIPTS): one row per accepted memory write, checked by the verifier against the chain and the anchors; it is a plain index table written only while the flag is on, and adding it to the closed archive list would change the schema hash every earlier archive was verified against",
 		doc_index_documents: "step 70 is an opt-in (doc-index) document index (ADR 0029): every row is derived from the repositories' own files and rebuilt by re-ingest, so it is not archive data, and adding a table changes the schema hash every earlier archive was verified against",
 		doc_index_chunks: "step 70 holds the document index's chunks and embeddings (opt-in doc-index), rebuilt with their documents by re-ingest; it stays outside the archive's closed table list for the same reason as doc_index_documents",
+		tool_call_receipts: "step 74 is an opt-in (tool-receipts) table of tool-call receipts, each derived from a ledgered and anchored tool.call event, so it is not archive data, and adding a table changes the schema hash every earlier archive was verified against",
 	},
 };
 

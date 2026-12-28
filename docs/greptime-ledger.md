@@ -496,9 +496,17 @@ or reuses its nonce and an hour is never anchored twice. Only the recorded 0-val
 self-transaction with the recorded nonce and memo is adopted, and nothing is
 resent while its nonce is still pending. A reverted transaction is
 not recorded as anchored and the hour is sent again. A lost hash is searched for
-300 blocks per run; meanwhile later hours are still sent. A chain B failure is
-logged as `[anchor-evm] …` and never changes the job's exit code. `--dry-run`
-skips chain B.
+300 blocks per run; meanwhile later hours are still sent. A chain B send or read
+failure is logged as `[anchor-evm] …` and does not change the job's exit code.
+`--dry-run` skips chain B.
+
+**Refused configuration.** With `SUBSTRATE_EVM_ANCHOR` on, a configuration the
+job cannot send with (a value it refuses, such as `expchain` with no
+`SUBSTRATE_EVM_GENESIS`, or no keystore or password file) is logged as
+`[anchor-evm] …` naming the variable, and the job exits 1 after the Solana pass
+has finished, so the unit fails. A `SUBSTRATE_EVM_ANCHOR` value that is neither
+on (`on|1|true|yes`) nor off (`off|0|false|no`) leaves chain B off; the job
+warns and its exit code is unchanged.
 
 **Setup.**
 

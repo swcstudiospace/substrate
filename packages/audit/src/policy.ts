@@ -200,6 +200,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"steering_wait", // Phase 71: one private read held until delivery or timeout.
 	// Phase 67 (live steering GA): the cross-session digest. A bounded, redacted read of presence, claims and the ledger; it writes nothing.
 	"session_context",
+	// The context window is derived and expiring, and both calls sit inside a turn: an unwritable audit file must not fail it.
+	"context_append",
+	"context_window",
 	// Phase 68 (FLEET-02): the worktree registry read, as an MCP tool and the `GET /worktrees` route under one name. Inspection only.
 	"worktree_list",
 	// Phase 83 (E1): the live-session registry read. Inspection only, and a failed read degrades to last-known instead of refusing.

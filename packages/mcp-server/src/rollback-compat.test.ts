@@ -642,6 +642,7 @@ const STEPS_ADDED_SINCE_REFERENCE: Readonly<Record<number, string>> = {
 	41: "worktrees_repo_lower_seen_idx",
 	72: "actions_work_orders_trigger_kinds_widened",
 	73: "retire_f6_f7_tables",
+	74: "tool_call_receipts",
 };
 /** The highest `MIGRATION_STEPS` version when the pin above was written (commit 9aec7a1). */
 const LAST_STEP_AT_PIN = 32;

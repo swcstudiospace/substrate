@@ -106,6 +106,7 @@ const KNOWN_ROUTES = [
 	"/corpus/reflect",
 	"/corpus/gaps",
 	"/memory/recall",
+	"/context/append",
 	"/slo/history",
 	"/livez",
 	"/steering/sessions",
@@ -840,6 +841,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"steering_wait",
 	"live_session_discovery",
 	"session_context",
+	"context_append",
+	"context_window",
 	"session_snapshot",
 	"worktree_list",
 	// F37 (SPE-51555): semantic phase retrieval.

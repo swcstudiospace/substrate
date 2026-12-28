@@ -89,6 +89,7 @@ import type { McpCaller } from "./mcp.ts";
 import { ingestThroughRag, queryLightragThroughRag, searchThroughRag } from "./rag-flow.ts";
 import { ragMachine, withLightragNotice } from "./rag-machine.ts";
 import { attributedSurface, surfaceClaimRefusal } from "./mcp-attribution.ts";
+import { APPEND_INPUT, CONTEXT_WINDOW_DISABLED, contextWindowFor } from "./context-window/tool.ts";
 import { isLightragQueryMode } from "./planes/lightrag.ts";
 import {
 	buildGraphEvidence,
@@ -306,6 +307,7 @@ const JSON_BODY_ROUTES: Record<string, true> = {
 	"/events/query": true,
 	"/memory": true,
 	"/memory/recall": true,
+	"/context/append": true,
 	"/handoff": true,
 	"/drift": true,
 	"/verify": true,
@@ -730,7 +732,7 @@ export function createHttpServer(
 			// decides after this gate, and reconcile reads no operator authority from the route.
 			"/corpus/status": "corpus_status", "/corpus/plan": "corpus_status", "/corpus/neardup": "corpus_status", "/corpus/gaps": "corpus_status", "/corpus/root": "corpus_status", "/corpus/proof": "corpus_status", "/corpus/anchor": "corpus_status",
 			"/skills/propose": "skills_propose", "/skills/approve": "skills_approve", "/skills": "skills_list",
-			"/session/context": "session_context", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
+			"/session/context": "session_context", "/context/append": "context_append", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
 			"/cross-repo/fanout": "cross_repo_fanout", "/cross-repo/status": "cross_repo_status", "/cross-repo/compensate": "cross_repo_compensate",
 			"/repo-scope/status": "repo_scope_status", "/insights": "insight_list",
 		};
@@ -1539,6 +1541,24 @@ export function createHttpServer(
 		// A read inside an agent's turn: fail-open, so anonymous callers reach
 		// the audit gate like every other read and an unreachable plane
 		// answers degraded rather than refusing the turn.
+		// The door for a client hook with no MCP session; the same service `context_append` calls.
+		if (req.method === "POST" && url.pathname === "/context/append") {
+			if (surface === null) {
+				sendJson(res, 401, { error: "the context window needs an authenticated surface" });
+				return;
+			}
+			const input = APPEND_INPUT.safeParse(JSON.parse(await readBody(req)));
+			if (!input.success) {
+				sendJson(res, 400, { error: input.error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ") });
+				return;
+			}
+			// The text is never audited: the record names the session and the kind only.
+			if (!(await auditedRest(res, observability, surface, "context_append", { session_id: input.data.session_id, kind: input.data.kind ?? "output" }))) return;
+			const result = await contextWindowFor(substrate.config).append(surface, input.data);
+			sendJson(res, result.ok ? 200 : result.reason === CONTEXT_WINDOW_DISABLED ? 503 : 403, result);
+			return;
+		}
+
 		if (req.method === "POST" && url.pathname === "/memory/recall") {
 			const parsed: unknown = JSON.parse(await readBody(req));
 			if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {

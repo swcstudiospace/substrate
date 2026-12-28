@@ -63,6 +63,10 @@ describe("mapping a row", () => {
 		expect(mapped.request.text).toContain("Files modified: src/lease.ts");
 	});
 
+	test("names the claude-mem row as the source, so the accepted write can be retained", () => {
+		expect(mapRow(row({ id: 7 }), projects)).toMatchObject({ kind: "write", request: { source_event: "claude-mem:observations:7" } });
+	});
+
 	test("never writes a decision or a warning, whatever claude-mem called it", () => {
 		for (const type of ["decision", "security_alert", "security_note"]) expect(mapRow(row({ type }), projects)).toMatchObject({ kind: "write", request: { kind: "fact" } });
 	});

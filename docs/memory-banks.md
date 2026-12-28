@@ -53,3 +53,42 @@ memory_bank_link from_bank=sub-topic-releases to_bank=sub-omp kind=informs to_re
 ```
 
 Linking records relationships only. It does not copy memories or choose which bank a `memory_write` is retained in.
+
+## The ct2 bank tree
+
+27 topic banks named `sub-topic-ct2-<key>` in three levels: `continuum` at the top; the areas `area-cognition`, `area-orchestration`, `area-execution`, `area-learning` and `area-knowledge`; and twenty-one leaves.
+
+| Area | Leaves |
+| --- | --- |
+| cognition | ultrathink, core, plans, research |
+| orchestration | swarm, continuums, steering, handoffs, threads |
+| execution | substrate, realm, tools, ledger |
+| learning | skills, lessons-learnt, teachable-moments, decisions, warnings |
+| knowledge | docs, facts, observability |
+
+Links are `informs`: each leaf to its area (weight 1) and to `continuum` (0.5), each area to `continuum` (1), and each linked surface bank to `lessons-learnt`, `decisions`, `tools` and `continuum` (1). Recall follows links one hop. Older banks are untouched.
+
+### Provisioning
+
+```
+bun run hindsight:bank-tree plan
+bun run hindsight:bank-tree apply
+```
+
+`plan` (the default) writes nothing and lists the missing banks, the missing links and any drift. `apply` creates the missing banks and links. Neither deletes anything or overwrites a bank or link that differs. The surfaces linked in are the surface banks in `HINDSIGHT_BANKS`, or those given with `--surfaces omp,codex`. It needs `HINDSIGHT_URL` and `HINDSIGHT_API_KEY`; links also need `SUBSTRATE_PG_URL` and `HINDSIGHT_BANK_TOPOLOGY=shadow` or `enforce`.
+
+### Filling it: `SUBSTRATE_BANK_TREE`
+
+- `off` (default): nothing is retained into the tree.
+- `shadow`: counts what would be retained.
+- `enforce`: retains in the background. A full queue drops and counts. Content the redactor would change is refused, and guest surfaces and guest instances send nothing. The tree banks are readable by every surface, so what only some surfaces may read is refused too: an `agent:` memory; a memory in a scope registered in `SUBSTRATE_MEMORY_SCOPE_REGISTRY`; with any scope registered, every ledger event; and with repository scope enforced, every ledger event and every memory that names a repository or a graph.
+
+| Source | Banks |
+| --- | --- |
+| tool receipt | the member's leaf (ultrathink, core, swarm, substrate, realm) and `tools`; leaves only |
+| accepted memory write | one leaf, its area and `continuum`, under one document id so a replay replaces all three. Leaf: `decision` to decisions, `warning` to warnings, `handoff` to handoffs, `todo` to plans, `fact` to facts; a subject `lessons:*` (to lessons-learnt), `teachable:*` (to teachable-moments), `research:*` (to research) or `docs:*` (to docs) overrides the kind |
+| ledger events (leaves only) | `steering.*` to steering; `room.*` and `huddle.*` to threads; `loop.transition` and `gpc.*` to continuums; `anchor` to ledger; `skills` to skills; an event of kind `warning` also to observability |
+
+### Tool receipts: `SUBSTRATE_TOOL_RECEIPTS`
+
+When on, each ledgered `tool.call` event with `payload.action: "tool.receipt"` also writes one row to `tool_call_receipts` (a TimescaleDB hypertable where the extension is installed). Arguments and results are stored as digests and key names only. A failed write never fails the event. A receipt is the caller's report: no harness signs it, so it does not prove that the call happened or ended as stated.

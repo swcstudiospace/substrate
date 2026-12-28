@@ -334,6 +334,8 @@ export function mapRow(row: FeedRow, projects: ReadonlyMap<string, string>, with
 			// Said outright: a model's reading of a session has not been confirmed by anyone.
 			trust: "agent-claimed",
 			...(row.sessionId ? { session_id: row.sessionId } : {}),
+			// The claude-mem row the text was imported from.
+			source_event: `claude-mem:${row.feed}:${row.id}`,
 			idempotency_key: idempotencyKeyFor(row, repo, surface),
 		},
 	};

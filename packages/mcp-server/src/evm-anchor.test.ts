@@ -66,13 +66,13 @@ class FakeRpc implements EvmRpc {
 const solanaRow: AnchorRow = { period_start: PERIOD, period_end: hourIso(H + HOUR_MS), root: "0".repeat(64), event_count: 2, memo: MEMO, tx_sig: "5".repeat(88), signer: "S", cluster: "devnet", slot: 1, anchored_at: PERIOD, stale_hashes: null };
 const intent: EvmAnchorRow = { period_start: PERIOD, chain_id: 80002, memo: MEMO, tx_hash: "", sender: ME, nonce: 5, from_block: 99, block_number: null, anchored_at: PERIOD };
 
-function job(seed: EvmAnchorRow | null = null, hours: AnchorRow[] = [solanaRow]) {
+function job(seed: EvmAnchorRow | null = null, hours: AnchorRow[] = [solanaRow], keystoreAddress = ME) {
 	const rpc = new FakeRpc();
 	const stored: EvmAnchorRow[] = seed === null ? [] : [seed];
 	const argvs: string[][] = [];
 	const runner: Runner = async (argv) => {
 		argvs.push([...argv]);
-		if (argv[1] === "wallet") return { code: 0, stdout: `${ME}\n`, stderr: "" };
+		if (argv[1] === "wallet") return { code: 0, stdout: `${keystoreAddress}\n`, stderr: "" };
 		rpc.txs.set(HASH, tx());
 		return { code: 0, stdout: `${HASH}\n`, stderr: "" };
 	};
@@ -190,13 +190,24 @@ describe("chain B job", () => {
 		expect(w.stored.at(-1)).toMatchObject({ period_start: later.period_start, block_number: 100 });
 	});
 
+	test("a keystore for another address is refused; an unreachable endpoint only fails", async () => {
+		const wrong = job(null, [solanaRow], `0x${"2".repeat(40)}`);
+		expect(await wrong.run()).toMatchObject({ failed: 1, refused: true });
+		expect(wrong.sends()).toHaveLength(0);
+		const down = job();
+		down.rpc.down = true;
+		const result = await down.run();
+		expect(result).toMatchObject({ failed: 1 });
+		expect(result.refused).toBeUndefined();
+	});
+
 	test.each([
 		["a mainnet", 137],
 		["another", 11155111],
 	])("sends nothing to %s chain id", async (_name, id) => {
 		const w = job();
 		w.rpc.id = id;
-		expect(await w.run()).toMatchObject({ failed: 1, anchored: 0 });
+		expect(await w.run()).toMatchObject({ failed: 1, anchored: 0, refused: true });
 		expect(w.sends()).toHaveLength(0);
 		expect(w.stored).toHaveLength(0);
 	});
