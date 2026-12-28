@@ -2196,7 +2196,8 @@ export function createHttpServer(
 								chunks: answered.chunks,
 								graph: ragGraphCounts(answered.chunks, entityList, relationList),
 								state,
-								...(answered.partial === undefined ? {} : { degraded: true as const, reason: answered.partial }),
+								degraded: answered.partial !== undefined,
+								...(answered.partial === undefined ? {} : { reason: answered.partial }),
 							};
 							// A partial answer is not kept for replay: the next call may have the whole ranking.
 							if (answered.partial === undefined) setCachedRagResult(key, result);

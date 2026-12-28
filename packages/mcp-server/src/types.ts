@@ -697,7 +697,9 @@ export interface RagLightragChunk {
  * What `docs_lightrag_query` / `POST /docs/lightrag/query` answers: the
  * LightRAG REST JSON result with graph coverage, the serving state, and —
  * when the plane failed and Hindsight answered instead — `fallback:
- * "hindsight"`. `degraded` is set only when nothing could be served.
+ * "hindsight"`. `degraded` is always present (Phase 145): `true` when a
+ * fallback served or nothing could be served, `false` when the named
+ * backend served whole.
  */
 export interface RagLightragResult {
 	/** Who answered: the docs backend, `hindsight` in its place (with `fallback`), or `none` when neither did. */
@@ -705,7 +707,8 @@ export interface RagLightragResult {
 	chunks: RagLightragChunk[];
 	graph: SearchGraphStats;
 	state: RagStateSnapshot;
-	degraded?: true;
+	/** Always present (Phase 145): `true` when a fallback served or nothing could be served, `false` when the named backend served whole. */
+	degraded: boolean;
 	reason?: string;
 	fallback?: "hindsight";
 }
