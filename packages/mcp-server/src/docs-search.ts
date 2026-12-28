@@ -210,8 +210,11 @@ export interface SearchReply {
  * every in-repo Hindsight fallback constructor sets `fallback` (and `degraded: true`), and a bare
  * `hindsight` reply was storable/replayable pre-Phase-145 — inferring degraded would misreport a
  * directly-configured Hindsight deployment and change legacy replay. A primary-named reply
- * (`index`/`lightrag`) without other markers rehydrates healthy, and replies already carrying a
- * boolean pass through untouched.
+ * (`index`/`lightrag`) without other markers rehydrates healthy. A present boolean is trusted
+ * only when it agrees with the invariants above: `degraded: true` stays true, and
+ * `degraded: false` stays false absent a `fallback` marker, a `none` backend, or any
+ * `degraded_datasets` — but a contradictory `degraded: false` alongside any of those is
+ * corrected to `true` (invariants win, F-29).
  */
 export function withInferredDegraded<
 	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined },
