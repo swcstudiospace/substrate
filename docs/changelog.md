@@ -4,6 +4,14 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-28
 
+### All 12 data planes up (owner request)
+
+- `/healthz.planeRoster` probes ClickHouse, Superset and Iceberg when read, so they show `up` or `down` instead of `unknown`.
+- A TEI standby that cannot be reached no longer shows TEI as `down` while another member answers.
+- LightRAG runs again for plane health only. Documents are still served by the Postgres document index (`SUBSTRATE_DOCS_BACKEND=index`).
+- ClickHouse now runs as a loopback container on `127.0.0.1:28123` (`infra/vps/substrate-prod-clickhouse.service`, `SUBSTRATE_CLICKHOUSE=shadow`). Nothing treats it as the record.
+- Superset runs again (compose in `/data/continuum/superset`), and Iceberg is live on the host's Polaris catalog and S3 store (`SUBSTRATE_ICEBERG=enforce`). Qdrant and Redpanda stay retired.
+
 ### claude-mem bridge service finds the user's tokens
 
 - `claude-mem-service.ts install` names `~/.config/substrate/tokens` in the env file when it exists and no token is named, so a fresh install can write without a hand edit.

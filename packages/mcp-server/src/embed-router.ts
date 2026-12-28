@@ -339,27 +339,29 @@ export function createEmbedRouter(deps: EmbedRouterDeps): EmbedRouter {
 	const healthCall = (timeoutMs?: number): Promise<TeiHealthResult> => attempt((client) => client.health(timeoutMs));
 
 	/**
-	 * Probes every configured member and refreshes each one's health
-	 * from its own verdict; ok when embedding can be relied on from at
-	 * least one plane. With nothing configured, the first member's own
-	 * answer stands (`not-configured`).
+	 * Probes every configured member concurrently and refreshes each
+	 * one's health from its own verdict as it settles; ok as soon as any
+	 * member answers ok, so a slow or unreachable peer never delays a
+	 * healthy one. If all fail, the first configured member's failure is
+	 * the answer. With nothing configured, the first member's own answer
+	 * stands (`not-configured`).
 	 */
 	async function probe(timeoutMs?: number): Promise<{ ok: true } | { ok: false; reason: TeiReason }> {
 		const configured = deps.members.filter((member) => member.client.configured);
 		if (configured.length === 0) return (deps.members[0] as EmbedRouterMember).client.probe(timeoutMs);
-		let firstFailure: { ok: false; reason: TeiReason } | null = null;
-		let anyOk = false;
-		for (const member of configured) {
+		const verdicts = configured.map(async (member) => {
 			const result = await member.client.probe(timeoutMs);
-			if (result.ok) {
-				markUp(member);
-				anyOk = true;
-			} else {
-				markDown(member, result.reason);
-				if (firstFailure === null) firstFailure = result;
-			}
-		}
-		return anyOk ? { ok: true } : (firstFailure ?? { ok: false, reason: "not-configured" });
+			if (result.ok) markUp(member);
+			else markDown(member, result.reason);
+			return result;
+		});
+		const oks = verdicts.map(async (verdict) => {
+			const result = await verdict;
+			if (!result.ok) throw result;
+			return result;
+		});
+		// Rejects only once every member has failed; the first member's verdict then stands.
+		return Promise.any(oks).catch(() => verdicts[0] as (typeof verdicts)[number]);
 	}
 
 	function snapshot(): TeiSnapshot {

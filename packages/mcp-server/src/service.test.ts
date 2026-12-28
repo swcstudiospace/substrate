@@ -11,6 +11,7 @@ import { EVENT_SOURCES } from "./event-sources.ts";
 import { createEventBus, MAX_HINT_BYTES, type EventBus, type EventBusClient, type EventHint } from "./event-bus.ts";
 import { FRESHNESS_ALERT_WINDOW_MS, HEALTHZ_PROBE_WINDOW_MS, HEALTH_PROBE_MS, Substrate, SkillProposalDenied, VERIFY_RESPONSE_MARGIN_MS, freshnessAlerterFromConfig, type EmitResult, type SkillProposalRequest } from "./service.ts";
 import { CORPUS_PROTOCOL, corpusDocumentName } from "@substrate/corpus";
+import { ExtraPlanes } from "./extra-planes.ts";
 import { ingestCorpus } from "./corpus/ingest.ts";
 import { FakePlane, FakeStore, makeDocument, sha256Hex } from "./corpus/testkit.ts";
 import { IngestLagTracker } from "@substrate/observability";
@@ -1294,6 +1295,85 @@ describe("append-mode enforcement", () => {
 		const substrate = new Substrate(loadConfig({ SUBSTRATE_NATS: "shadow", SUBSTRATE_NATS_URL: "nats://127.0.0.1:1" }), { index: null, greptime: greptime as never });
 		await substrate.startFabricDataplane("nats://127.0.0.1:1");
 		expect((await substrate.health()).planeRoster.find((row) => row.name === "nats")).toEqual({ name: "nats", state: "down" });
+	});
+
+	test("healthz.planeRoster probes Superset: up when it answers, down when it does not", async () => {
+		const { greptime } = ledger(false);
+		const env = { SUBSTRATE_SUPERSET: "on", SUBSTRATE_SUPERSET_URL: "http://127.0.0.1:8088", SUBSTRATE_SUPERSET_USER: "u", SUBSTRATE_SUPERSET_PASSWORD: "p" };
+		const stateOf = async (probe: () => Promise<void>) => {
+			const substrate = new Substrate(loadConfig(env), { index: null, greptime: greptime as never, supersetPort: { probe } as never });
+			return (await substrate.health()).planeRoster.find((row) => row.name === "superset")?.state;
+		};
+
+		expect(await stateOf(async () => {})).toBe("up");
+		expect(
+			await stateOf(async () => {
+				throw new Error("superset 503");
+			}),
+		).toBe("down");
+	});
+
+	test("healthz.planeRoster probes the Iceberg catalog with one minted token: up when it answers, down when it refuses or is unreachable, off in mode off", async () => {
+		const { greptime } = ledger(false);
+		const icebergEnv = {
+			SUBSTRATE_ICEBERG: "enforce",
+			SUBSTRATE_ICEBERG_CATALOG_URL: "http://127.0.0.1:18181/api/catalog",
+			SUBSTRATE_ICEBERG_WAREHOUSE: "w",
+			SUBSTRATE_ICEBERG_CLIENT_ID: "id",
+			SUBSTRATE_ICEBERG_CLIENT_SECRET: "secret",
+			SUBSTRATE_ICEBERG_S3_ENDPOINT: "http://127.0.0.1:9000",
+			SUBSTRATE_ICEBERG_S3_ACCESS_KEY_ID: "k",
+			SUBSTRATE_ICEBERG_S3_SECRET_ACCESS_KEY: "s",
+		};
+		let mints = 0;
+		let configs = 0;
+		const catalog = (config: () => Response) =>
+			(async (input: string | URL | Request, init?: RequestInit) => {
+				if (new URL(String(input)).pathname.endsWith("/v1/oauth/tokens")) {
+					mints += 1;
+					return Response.json({ access_token: "t", expires_in: 3600 });
+				}
+				configs += 1;
+				return new Headers(init?.headers).get("authorization") === "Bearer t" ? config() : new Response("", { status: 401 });
+			}) as typeof fetch;
+		const rosterOf = (env: Record<string, string>, icebergFetch: typeof fetch) => {
+			const substrate = new Substrate(loadConfig({}), { index: null, greptime: greptime as never, icebergEnv: env, icebergFetch });
+			return async () => (await substrate.health()).planeRoster.find((row) => row.name === "iceberg");
+		};
+
+		const answering = rosterOf(icebergEnv, catalog(() => Response.json({ defaults: {}, overrides: {} })));
+		const start = Date.now();
+		try {
+			expect(await answering()).toEqual({ name: "iceberg", state: "up" });
+			setSystemTime(new Date(start + HEALTHZ_PROBE_WINDOW_MS + 5_000));
+			expect(await answering()).toEqual({ name: "iceberg", state: "up" });
+		} finally {
+			setSystemTime();
+		}
+		expect({ mints, configs }).toEqual({ mints: 1, configs: 2 });
+
+		expect((await rosterOf(icebergEnv, catalog(() => new Response("", { status: 503 })))())?.state).toBe("down");
+		const unreachable = (async () => {
+			throw new Error("connect ECONNREFUSED polaris.test");
+		}) as unknown as typeof fetch;
+		expect((await rosterOf(icebergEnv, unreachable)())?.state).toBe("down");
+		expect((await rosterOf({ ...icebergEnv, SUBSTRATE_ICEBERG: "off" }, unreachable)())?.state).toBe("off");
+	});
+
+	test("healthz.planeRoster probes a shadow ClickHouse plane: up when it answers, unknown until the plane is built", async () => {
+		const { greptime } = ledger(false);
+		const config = loadConfig({ SUBSTRATE_CLICKHOUSE: "shadow", SUBSTRATE_CLICKHOUSE_URL: "http://127.0.0.1:8123" });
+		const stateOf = async (extraPlanes?: ExtraPlanes) => {
+			const substrate = new Substrate(config, { index: null, greptime: greptime as never, ...(extraPlanes ? { extraPlanes } : {}) });
+			return (await substrate.health()).planeRoster.find((row) => row.name === "clickhouse")?.state;
+		};
+		const extraPlanes = await ExtraPlanes.start(config.extraPlanes, { fetchImpl: (async () => new Response("Ok.\n")) as unknown as typeof fetch });
+		try {
+			expect(await stateOf(extraPlanes)).toBe("up");
+			expect(await stateOf()).toBe("unknown");
+		} finally {
+			await extraPlanes.stop();
+		}
 	});
 
 	test("healthz anda operations is a copy of the client snapshot counts, zero-filled while unconfigured", async () => {
