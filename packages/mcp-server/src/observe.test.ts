@@ -563,6 +563,30 @@ describe("createObservability", () => {
 	});
 });
 
+describe("the SLO window across a restart", () => {
+	test("is restored from the checkpoint, and a checkpoint without one judges nothing it cannot date", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "substrate-slo-window-"));
+		const path = join(directory, "slo-checkpoint.json");
+		const config = loadConfig({ SUBSTRATE_SLO_CHECKPOINT: path });
+		const emitSuccess = (observed: Observability) => defined(observed.evaluate().find((result) => result.id === "emit.success"));
+		try {
+			const first = createObservability(config, {});
+			for (let i = 0; i < 30; i++) first.instruments.recordEmit({ surface: "omp", kind: "shell", stored: false, durationMs: 1 });
+			await first.flush();
+			expect(emitSuccess(createObservability(config, {}))).toMatchObject({ status: "breached", samples: 30 });
+
+			const { ratios: _ratios, ...old } = JSON.parse(readFileSync(path, "utf8"));
+			writeFileSync(path, JSON.stringify(old));
+			const upgraded = createObservability(config, {});
+			expect(upgraded.history().epoch).toBe(2);
+			expect(emitSuccess(upgraded)).toMatchObject({ status: "insufficient-data", samples: 0 });
+			expect(emitSuccess(createObservability(config, { SUBSTRATE_SLO_WINDOW_S: "0" }))).toMatchObject({ status: "breached", samples: 30 });
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("buildGraphEvidence", () => {
 	test("reports an unverifiable app chain as unknown, not as broken", async () => {
 		// `ok: false` would read as tampering. With no ledger configured there is simply

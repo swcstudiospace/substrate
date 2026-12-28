@@ -4,8 +4,8 @@
  *   substrate docs ingest-all --state-dir DIR [--roots DIR,DIR] [--group NAME] [--dry-run | --apply]
  *
  * Every `*.md` file under the roots' repo checkouts and worktrees is gated the way the guarded ingest gates it. The pages
- * that pass go through `Substrate.ingestDocs`, one LightRAG dataset per repo. The roots default to `~/src/repos` and
- * `~/src/worktrees`. Without `--apply` the job writes `report.json`, `summary.md` and `leave-out.json` into `--state-dir`
+ * that pass go through `Substrate.ingestDocs`, one LightRAG dataset per repo. The roots default to `~/src/repos`
+ * only; linked worktrees are copies of their repo and are named with `--roots` when wanted. Without `--apply` the job writes `report.json`, `summary.md` and `leave-out.json` into `--state-dir`
  * and sends nothing. Refused pages are listed in the leave-out file by path, rule names and content hash only.
  *
  * This runs in the CLI process with the operator's environment, and only when the `substrate` dispatcher calls it. The
@@ -59,7 +59,7 @@ export async function runDocsIngestAll(argv: string[], deps: IngestAllDeps): Pro
 	const roots = str(args.roots)
 		?.split(",")
 		.map((entry) => entry.trim())
-		.filter((entry) => entry.length > 0) ?? [reposRoot, join(home, "src", "worktrees")];
+		.filter((entry) => entry.length > 0) ?? [reposRoot];
 	const only = str(args.group);
 	const generatedAt = new Date().toISOString();
 	try {

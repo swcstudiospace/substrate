@@ -6,10 +6,12 @@
 
 ## Context
 
-Chain B exists and is live: hourly hour-roots are memo-anchored on the EXPChain testnet
-(`SUBSTRATE_EVM_ANCHOR=on`, `packages/mcp-server/src/evm-anchor.ts`), with a pinned genesis,
-a witness endpoint that corroborates mined anchor transactions at verify time, and the
-`anchors_evm` ledger table. That leg provides memo anchoring and witness corroboration.
+Chain B is built and configured for the EXPChain testnet, not live: nothing has been anchored
+there and no genesis hash is pinned. With `SUBSTRATE_EVM_ANCHOR=auto` it switches itself on
+when the testnet answers (`packages/mcp-server/src/evm-anchor.ts`). The leg consists of hourly
+memo anchoring of hour-roots, genesis pinning, a witness endpoint that corroborates mined anchor
+transactions at verify time, and the `anchors_evm` ledger table. It provides memo anchoring and
+witness corroboration.
 It provides **no zero-knowledge verification**: there is no zkBridge messaging and no
 Expander proving anywhere in the anchor path, and no code in this repository calls either.
 

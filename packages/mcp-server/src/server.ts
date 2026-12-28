@@ -42,7 +42,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { MAX_NEARDUP_ITEMS, MAX_NEARDUP_TEXT_CHARS } from "@substrate/corpus";
 import {
 	classifyEventRefusal,
-	evaluateAdmissionSlo,
 	evaluateDocsFreshnessSlo,
 	evaluateErrorBurnFromSnapshot,
 	type ErrorBurnResult,
@@ -791,11 +790,13 @@ export function createHttpServer(
 		// What the transport establishes about the caller, before any request body is
 		// read. A signed handoff's sender and a forced release's authority are decided
 		// from this and never from an argument.
+		const operatorScope = operatorScopeFor(config, surface);
 		const caller: McpCaller = {
 			surface,
-			// FR-19: a scoped operator credential's authority names REST operations; on the
-			// MCP surface it is a plain surface token and no tool inherits operator from it.
-			isOperator: fabric.isOperator && operatorScopeFor(config, surface) === undefined,
+			// FR-19: a scoped operator holds operator authority on a route whose operation is in
+			// its scope. On /mcp and the exempt routes (no operation) it is a plain surface token
+			// and no tool inherits operator from it.
+			isOperator: fabric.isOperator && (operatorScope === undefined || (fabricOperation !== undefined && operatorScope.has(fabricOperation))),
 			...(fabric.attribution ? { fabric: fabric.attribution } : {}),
 			// Only while the bridge is on. A bare local run keeps the MCP defaults.
 			...(anonymousBridge(config) ? { tokenedSurfaces: new Set([...tokenedSurfaces(config), ...(surface !== null ? [surface] : [])]) } : {}),
@@ -1048,7 +1049,7 @@ export function createHttpServer(
 				const planes = observability.evaluatePlanes(substrate.planesConfigured());
 				// The admission refusal rate (uplift-3 N3) rides beside the catalogue
 				// the same way: one objective, `insufficient-data` under 100 decisions.
-				const admissionSlo = evaluateAdmissionSlo(observability.snapshot());
+				const admissionSlo = observability.evaluateAdmission();
 				// The docs-search latency objective (uplift-3 N5) rides beside it too:
 				// one row, `docs.search.p95`, in the catalogue's entry shape, never
 				// folded into `breached`.

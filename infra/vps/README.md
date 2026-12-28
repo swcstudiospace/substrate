@@ -158,6 +158,30 @@ Only once every day that a TTL would expire has a verified manifest is `SUBSTRAT
 
 Rollback: `systemctl disable --now substrate-index-archive.timer`, remove the unit files and drop-in, `daemon-reload`. Snapshots already written are left alone; the code never deletes one.
 
+### Redpanda (recall telemetry)
+
+`substrate-prod-redpanda.service` runs one Redpanda broker (2 GiB, no extra swap, 1.5 CPUs, volume `substrate-prod-redpanda-data`) with the HTTP Proxy on `127.0.0.1:28082` and the admin API on `127.0.0.1:29644`. The owner redeployed it on 2026-12-28. It holds derived analytics copies only (recall telemetry on its way to ClickHouse `substrate_recall_events`), never the queue (NATS) or the ledger. Installing is an operator step.
+
+1. Install and start the unit, then wait until `docker inspect -f '{{.State.Health.Status}}' substrate-prod-redpanda` answers `healthy`.
+2. Create the topic (the HTTP Proxy creates none): `docker exec substrate-prod-redpanda rpk topic create fabric-telemetry.recall -p 3 -c retention.ms=604800000`.
+3. Make sure the ClickHouse table exists ([runbook](../../docs/runbooks/clickhouse-telemetry.md)).
+4. Set in `/etc/substrate/substrate.env` and restart `substrate-mcp`:
+
+```
+SUBSTRATE_REDPANDA=shadow
+SUBSTRATE_REDPANDA_PROXY_URL=http://127.0.0.1:28082
+SUBSTRATE_RECALL_TELEMETRY=on
+SUBSTRATE_TELEMETRY_SINK=on
+```
+
+`SUBSTRATE_CDC_RELAY` stays off: nothing consumes `fabric-cdc.*`.
+
+Rollback: set `SUBSTRATE_REDPANDA=off` (and `SUBSTRATE_RECALL_TELEMETRY`, `SUBSTRATE_TELEMETRY_SINK` off), restart `substrate-mcp`, then `systemctl disable --now substrate-prod-redpanda.service`. The volume stays; it holds nothing authoritative.
+
+### Postgres and Hindsight sizing
+
+`substrate-prod-pg` runs with 4 GiB of memory and these `ALTER SYSTEM` settings: `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=16MB`, `maintenance_work_mem=256MB`. `hindsight-api` and the Hindsight worker run with `HINDSIGHT_API_RERANKER_PROVIDER=rrf`.
+
 ### Root and ProtectHome=false
 
 These two exceptions stay, and they are the reason `User=` is unset (the process runs as root) and `ProtectHome=false` is set:

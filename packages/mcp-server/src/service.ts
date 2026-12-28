@@ -556,7 +556,7 @@ import type { LaneOutcome } from "./anda/session-cognition.ts";
 import { registerDocRefreshProducer, runDocRefreshPollOnce as runDocRefreshPollOnceImpl, type DocRefreshCycleDeps, type DocRefreshPollOutcome } from "./anda-docs-producer.ts";
 import type { IngestFn } from "./planes/doc-refresh.ts";
 // phase-114c:end
-import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
+import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery, sealOnto } from "./event-buffer.ts";
 import { DeadLetterStore as DocRefreshDeadLetterStore } from "./event-dead-letter.ts";
 import {
 	RecallPrefetcher,
@@ -6307,48 +6307,54 @@ export class Substrate {
 		if (sessionId !== null) await this.settleParkedSession(sessionId);
 		// An event whose session has parked events chains onto the newest of them, never onto the ledger: a direct write
 		// would fork the chain those parked events are about to extend (event-buffer.ts).
-		const parkedTip = sessionId === null ? null : this.eventBuffer.tipOf(sessionId);
-		let prev: string | null = parkedTip;
+		let parkedTip: string | null;
+		let prev: string | null;
 		let tipError: string | null = null;
-		if (parkedTip === null && this.greptime && sessionId) {
-			// A tip that cannot be read is not an empty session: a null prev here would start a second
-			// chain beside the stored one. Only an answered read yields a prev; a failed one refuses the write.
-			try {
-				prev = await this.greptime.lastHash(sessionId);
-			} catch (cause) {
-				tipError = redact(String(cause));
-			}
-		}
 		// phase-G5:begin
 		let seq: number | undefined;
 		let seqError: string | null = null;
-		if (this.config.eventSeq && sessionId !== null && this.greptime && tipError === null) {
-			try {
-				seq = await this.nextEventSeq(sessionId, prev);
-			} catch (cause) {
-				seqError = redact(String(cause));
-			}
-		}
 		// phase-G5:end
+		// Read again when a drain pass sealed or delivered the parked tail while the sequence number was awaited.
+		do {
+			parkedTip = sessionId === null ? null : this.eventBuffer.tipOf(sessionId);
+			prev = parkedTip;
+			tipError = null;
+			if (parkedTip === null && this.greptime && sessionId) {
+				// A tip that cannot be read is not an empty session: a null prev written here would start a second
+				// chain beside the stored one. The event is parked unsealed instead.
+				try {
+					prev = await this.greptime.lastHash(sessionId);
+				} catch (cause) {
+					tipError = redact(String(cause));
+				}
+			}
+			// phase-G5:begin
+			seq = undefined;
+			seqError = null;
+			if (this.config.eventSeq && sessionId !== null && this.greptime && tipError === null) {
+				try {
+					seq = await this.nextEventSeq(sessionId, prev);
+				} catch (cause) {
+					seqError = redact(String(cause));
+				}
+			}
+			// phase-G5:end
+		} while (sessionId !== null && this.eventBuffer.tipOf(sessionId) !== parkedTip);
 		const event = normalizeEvent(input, prev, idem === null ? undefined : { key: idem.key }, { ...(seq === undefined ? {} : { seq }), ...(this.config.eventIdDeterministic ? { deterministicId: true } : {}), ...(this.config.eventTypedFields ? { typedFields: true } : {}) });
 		// phase-G5:begin
 		if (seq !== undefined && sessionId !== null) this.rememberSeq(sessionId, event.hash, seq);
-		if (seqError !== null) {
-			process.stderr.write(`[substrate] event ${event.id} not stored — sequence unreadable: ${seqError}\n`);
-			return { event, stored: false, error: `sequence unreadable: ${seqError}` };
-		}
 		// phase-G5:end
 		if (!this.greptime) return { event, stored: false, error: "GREPTIME_URL is not set" };
 		if (parkedTip !== null) return this.parkEvent(event, "an earlier event of this session has not reached the ledger", false);
-		if (tipError !== null) {
-			process.stderr.write(`[substrate] event ${event.id} not stored — chain tip unreadable: ${tipError}\n`);
-			return { event, stored: false, error: `chain tip unreadable: ${tipError}` };
-		}
+		if (tipError !== null) return this.parkEvent(event, `chain tip unreadable: ${tipError}`, true, true);
+		if (seqError !== null) return this.parkEvent(event, `sequence unreadable: ${seqError}`, true, true);
 
 		// Fail closed: a ledger that may deduplicate does not get the write unless an
 		// operator has explicitly accepted that loss.
 		const appendOnly = await this.greptime.ensureAppendMode().catch(() => null);
 		if (appendOnly !== true && !this.config.allowDeduplicatingLedger) {
+			// An unanswered append-mode read is an outage, not a refusal: a session's event waits for the answer.
+			if (appendOnly === null && sessionId !== null) return this.parkEvent(event, APPEND_MODE_UNKNOWN, true, true);
 			const error = appendOnly === false ? NOT_APPEND_ONLY : APPEND_MODE_UNKNOWN;
 			process.stderr.write(`[substrate] event ${event.id} not stored — ${error}\n`);
 			return { event, stored: false, error };
@@ -6378,9 +6384,10 @@ export class Substrate {
 	 * Park an event the ledger did not take (phase 76). `attempted` is true when the write that just failed spent the
 	 * first attempt, and false when the event waits behind an earlier one of its session and was never tried. The caller
 	 * gets `stored: false` either way: `buffered` means it will be retried, `deadLettered` that it will not.
+	 * `unchained` marks an event whose chain position is not confirmed: delivery seals it first.
 	 */
-	private parkEvent(event: SubstrateEvent, error: string, attempted: boolean): EmitResult {
-		if (this.eventBuffer.enqueue(event, error, attempted) === "dead-lettered") {
+	private parkEvent(event: SubstrateEvent, error: string, attempted: boolean, unchained = false): EmitResult {
+		if (this.eventBuffer.enqueue(event, error, attempted, unchained) === "dead-lettered") {
 			process.stderr.write(`[substrate] event ${event.id} not stored (dead-lettered) — ${error}\n`);
 			return { event, stored: false, deadLettered: true, error: `${error}; dead-lettered` };
 		}
@@ -9478,9 +9485,10 @@ export class Substrate {
 
 	/**
 	 * One delivery attempt for a parked event. It answers and never throws: a failure is a reason the buffer records,
-	 * and the buffer decides when the event is dead-lettered.
+	 * and the buffer decides when the event is dead-lettered. `write` is the ledger write, run inside the graph turn
+	 * for a judged transition: a caller that also needs the session turn takes it there, the lock order `emit` keeps.
 	 */
-	private async deliverBufferedEvent(greptime: GreptimeClient, event: SubstrateEvent): Promise<EventDelivery> {
+	private async deliverBufferedEvent(greptime: GreptimeClient, event: SubstrateEvent, write = () => this.writeBufferedEvent(greptime, event)): Promise<EventDelivery> {
 		const continuum = this.continuum;
 		if (continuum?.mode === "enforce" && couldBeLoopTransition(event)) {
 			// The buffered path is an emit by another door: parked, pre-enforce or dead-lettered transitions are
@@ -9495,7 +9503,7 @@ export class Substrate {
 				const refused = await continuum.refusal(graphId, [candidate]);
 				// Ledger/history outages are transient (retry); machine refusals are deterministic — dead-letter now.
 				if (refused !== null) return refused.code === "ledger-unavailable" || refused.code === "history-unreadable" || refused.code === "history-truncated" ? { transient: `continuum: ${refused.code}: ${refused.detail}` } : { refused: `continuum: ${refused.code}: ${refused.detail}` };
-				const delivery = await this.writeBufferedEvent(greptime, event);
+				const delivery = await write();
 				if (delivery === "delivered") {
 					this.noteDocsCanary(event);
 					this.publishHint(event);
@@ -9505,7 +9513,7 @@ export class Substrate {
 				return delivery;
 			});
 		}
-		const delivery = await this.writeBufferedEvent(greptime, event);
+		const delivery = await write();
 		// `emit` runs these callbacks only for an append that stored, and no earlier attempt of a parked event stored. So a landed
 		// event runs them here, once: the buffer removes a delivered entry, and no later pass reaches it again.
 		if (delivery === "delivered") {
@@ -9538,6 +9546,20 @@ export class Substrate {
 			// Fail closed, as on the direct path: a ledger that may deduplicate does not get the write.
 			const appendOnly = await greptime.ensureAppendMode().catch(() => null);
 			if (appendOnly !== true && !this.config.allowDeduplicatingLedger) return { transient: appendOnly === false ? NOT_APPEND_ONLY : APPEND_MODE_UNKNOWN };
+			// An event parked without a chain position is sealed onto the stored tip now, its successors with it; a replayed
+			// dead letter that never got one is sealed alone. A read that fails here is transient and leaves them unsealed.
+			const dead = this.deadLetters.get(event.id);
+			if (event.session_id !== null && (dead?.unchained || this.eventBuffer.isUnchained(event.id))) {
+				const tip = await greptime.lastHash(event.session_id);
+				const seq = this.config.eventSeq ? await this.nextEventSeq(event.session_id, tip) : undefined;
+				if (dead === undefined) {
+					// A shutdown can abandon the buffer during the reads above: the event is unsealed, so it is not written.
+					if (this.eventBuffer.rechain(event.id, tip, seq) === null) return { transient: "left the buffer before it was sealed" };
+				} else {
+					sealOnto(event, tip, seq);
+					dead.hash = event.hash;
+				}
+			}
 			await greptime.insertEvent(event);
 			return "delivered";
 		} catch (cause) {
@@ -9690,13 +9712,30 @@ export class Substrate {
 	 * `eventStored` first, so an event whose original write landed answers delivered and its record is
 	 * removed without a second INSERT. A failure re-parks the record with the new error and the spent
 	 * attempt counted, so the dead letter survives the retry and stays replayable. Never throws.
+	 *
+	 * An `unchained` record is sealed onto the ledger's tip by the delivery, so it takes its session's turn like an
+	 * append, and waits while the session has parked events: those already chain onto that tip.
 	 */
 	async replayDeadLetter(id: string): Promise<DeadLetterReplayResult> {
 		const record = this.deadLetters.get(id);
 		if (record === undefined) return { ok: false, id, reason: "not-found", error: `no dead-lettered event with id ${id}` };
 		const greptime = this.greptime;
 		if (greptime === null) return { ok: false, id, reason: "no-ledger", error: "GREPTIME_URL is not set; the event stays in the dead-letter store" };
-		const delivery = await this.deliverBufferedEvent(greptime, record.event);
+		const session = record.unchained ? record.event.session_id : null;
+		let sessionParked = false;
+		const delivery = await this.deliverBufferedEvent(
+			greptime,
+			record.event,
+			session === null
+				? undefined
+				: () =>
+						this.withSessionTurn(session, async () => {
+							await this.settleParkedSession(session);
+							sessionParked = this.eventBuffer.tipOf(session) !== null;
+							return sessionParked ? "held" : this.writeBufferedEvent(greptime, record.event);
+						}),
+		);
+		if (sessionParked) return { ok: false, id, reason: "held", error: "earlier events of this session are still parked; the event stays in the dead-letter store" };
 		if (delivery === "delivered") {
 			this.deadLetters.remove(id);
 			return { ok: true, id, stored: true };
@@ -17904,6 +17943,7 @@ export class Substrate {
 			verdict("anda", this.andaClient.configured, probed.anda),
 			verdict("databend", this.databendClient.configured, probed.databend),
 			this.natsUnreachable && this.natsPlane === null ? { name: "nats", state: "down" } : own("nats", this.natsPlane?.snapshot(), this.natsMode !== "off"),
+			row("redpanda", extraPlanes.redpanda.mode !== "off", probed.redpanda, this.extraPlanes?.redpanda?.snapshot().breaker),
 			row("clickhouse", extraPlanes.clickhouse.mode !== "off", probed.clickhouse, this.extraPlanes?.clickhouse?.snapshot().breaker),
 			row("superset", this.superset !== null, probed.superset, this.superset?.snapshot().breaker),
 			row("iceberg", this.icebergConfigured, probed.iceberg, undefined),
@@ -18524,7 +18564,7 @@ export class Substrate {
 	/** The lazy planes' verdicts as `/healthz` last asked them, and when. */
 	private healthzLazyShare: { at: number; verdicts: Promise<Record<LazyPlaneName, boolean | null>> } | null = null;
 
-	/** TEI, Anda, Databend, ClickHouse, Superset and Iceberg for `/healthz`, reused for `HEALTHZ_PROBE_WINDOW_MS`; the fabric keeps its own window. */
+	/** TEI, Anda, Databend, Redpanda, ClickHouse, Superset and Iceberg for `/healthz`, reused for `HEALTHZ_PROBE_WINDOW_MS`; the fabric keeps its own window. */
 	private healthzLazyProbes(): Promise<Record<LazyPlaneName, boolean | null>> {
 		const now = Date.now();
 		const share = this.healthzLazyShare;
@@ -18541,11 +18581,12 @@ export class Substrate {
 			within(this.teiProbe(FABRIC_HEALTH_WINDOW_MS)),
 			within(this.andaProbe(FABRIC_HEALTH_WINDOW_MS)),
 			within(this.databendProbe(FABRIC_HEALTH_WINDOW_MS)),
-			// Null for a configured ClickHouse whose plane `startExtraPlanes` has not built: nothing to ask.
+			// Null for a configured Redpanda or ClickHouse whose plane `startExtraPlanes` has not built: nothing to ask.
+			within(this.extraPlanes?.redpanda?.probe().then((answer) => answer.ok) ?? Promise.resolve(null)),
 			within(this.extraPlanes?.clickhouse?.probe().then((answer) => answer.ok) ?? Promise.resolve(null)),
 			within(this.superset?.probe().then((answer) => answer.ok) ?? Promise.resolve(null)),
 			within(this.icebergProbe?.().then(() => true) ?? Promise.resolve(null)),
-		]).then(([tei, anda, databend, clickhouse, superset, iceberg]) => ({ tei, anda, databend, clickhouse, superset, iceberg }));
+		]).then(([tei, anda, databend, redpanda, clickhouse, superset, iceberg]) => ({ tei, anda, databend, redpanda, clickhouse, superset, iceberg }));
 		this.healthzLazyShare = { at: now, verdicts };
 		return verdicts;
 	}
@@ -18909,7 +18950,7 @@ export interface SubstrateHealth {
 }
 
 /** The planes `/healthz` probes on its own shared window. */
-type LazyPlaneName = AuxPlaneName | "clickhouse" | "superset" | "iceberg";
+type LazyPlaneName = AuxPlaneName | "redpanda" | "clickhouse" | "superset" | "iceberg";
 
 export type PlaneRosterName = PlaneName | LazyPlaneName | "nats";
 

@@ -12,7 +12,9 @@
  *
  * With `SUBSTRATE_EVM_ANCHOR` on, chain B runs after chain A. A chain B send or
  * read failure leaves the exit code alone; a configuration chain B refuses makes
- * a run that would otherwise exit 0 exit 1, after chain A has finished.
+ * a run that would otherwise exit 0 exit 1, after chain A has finished. With
+ * `auto`, chain B is skipped with one `waiting:` line until an endpoint
+ * answers; a genesis that no longer matches the pinned one is refused.
  *
  * With `SUBSTRATE_NATS` not off the job also publishes one `fabric.ledger.anchor.*`
  * envelope per hour (XFD-66), straight to the plane: it holds no outbox, so an
@@ -22,8 +24,8 @@
 import { createEvmRpc, createRpc, execFileRunner, isClosed } from "@substrate/ledger";
 import { ANCHOR_USAGE, UsageError, parseAnchorArgs, runAnchorJob, runOnAnchorPlane, startAnchorPlane } from "./anchor.ts";
 import type { AnchorCliOptions } from "./anchor.ts";
-import { loadConfig } from "./config.ts";
-import { EVM_RPC_TIMEOUT_MS, evmToggleWarning, runEvmAnchorJob } from "./evm-anchor.ts";
+import { loadConfig, readEvmAnchor } from "./config.ts";
+import { EVM_RPC_TIMEOUT_MS, evmToggleWarning, preflightAutoEvm, runEvmAnchorJob, type EvmAnchorConfig } from "./evm-anchor.ts";
 import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
 import { startNatsPlane } from "./planes/nats.ts";
 import { PlaneBreaker } from "./planes/plane-kit.ts";
@@ -89,15 +91,28 @@ try {
 const toggleWarning = evmToggleWarning(process.env.SUBSTRATE_EVM_ANCHOR);
 if (toggleWarning !== null) process.stderr.write(`[anchor-evm] ${toggleWarning}\n`);
 let exitCode: number = result.code;
-const evm = config.evmAnchor;
+// At quorum 1 the boot view hides `auto` before a genesis is pinned; this job is what pins it.
+const evm = config.evmAnchor ?? readEvmAnchor(process.env);
 if (evm !== null && flags.dryRun !== true) {
 	try {
 		if (evm.problem !== null) {
 			process.stderr.write(`[anchor-evm] not usable: ${evm.problem}\n`);
 			exitCode ||= 1;
 		} else {
-			const chainB = await runEvmAnchorJob({ ledger: greptime, rpc: createEvmRpc({ url: evm.rpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS }), runner: execFileRunner, config: evm, breaker: new PlaneBreaker() });
-			if (chainB.refused) exitCode ||= 1;
+			let usable: EvmAnchorConfig | null = evm;
+			if (evm.auto !== undefined) {
+				const preflight = await preflightAutoEvm(evm);
+				usable = preflight.state === "ready" ? preflight.config : null;
+				if (preflight.state === "waiting") process.stderr.write(`[anchor-evm] waiting: ${preflight.reason}\n`);
+				if (preflight.state === "refused") {
+					process.stderr.write(`[anchor-evm] ${evm.network} ${preflight.reason}\n`);
+					exitCode ||= 1;
+				}
+			}
+			if (usable !== null) {
+				const chainB = await runEvmAnchorJob({ ledger: greptime, rpc: createEvmRpc({ url: usable.rpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS }), runner: execFileRunner, config: usable, breaker: new PlaneBreaker() });
+				if (chainB.refused) exitCode ||= 1;
+			}
 		}
 	} catch {
 		process.stderr.write("[anchor-evm] job failed before completing\n");

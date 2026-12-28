@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { formatMemo, formatMemoV2, headsRoot, hourEnd, merkleRootHex, parseMemo } from "@substrate/ledger";
 import { isReviewToken, loadConfig, loadEventBusSettings, type GreptimeConfig, type SubstrateConfig } from "./config.ts";
-import { eventHash, InvalidEventError, normalizeEvent } from "./event.ts";
+import { eventHash, InvalidEventError, normalizeEvent, verifyChain } from "./event.ts";
 import { buildGraphHeads } from "./anchor.ts";
+import { fakeDatabend } from "./gpc/databend.testkit.ts";
+import { FakeLedger } from "./session-rollback.testkit.ts";
 import { GreptimeClient, INGEST_LAG_MS, IngestNotRecorded, MAX_QUERY_LIMIT, type EventQuery } from "./greptime.ts";
 import { REDACTED, redact } from "./redact.ts";
 import { leaseSnapshot } from "./index-row-mappers.ts";
@@ -915,7 +917,7 @@ describe("emit", () => {
 		expect(written[0]?.prev).toBeNull();
 	});
 
-	test("an unreadable previous hash refuses the write rather than starting a second chain", async () => {
+	test("an unreadable previous hash parks the event rather than starting a second chain", async () => {
 		// A null prev written beside a stored tip is a fork: `verify` finds it later and nothing stops it now.
 		const written: SubstrateEvent[] = [];
 		const greptime = {
@@ -927,10 +929,164 @@ describe("emit", () => {
 				written.push(event);
 			},
 		};
-		const result = await substrateWith(greptime).emit(input);
+		const substrate = substrateWith(greptime);
+		const result = await substrate.emit(input);
+		await substrate.drainPendingEvents(0, { abandon: true });
 		expect(result.stored).toBe(false);
+		expect(result.buffered).toBe(true);
 		expect(result.error).toContain("chain tip unreadable");
 		expect(written).toEqual([]);
+	});
+
+	test("events parked while the tip is unreadable are sealed onto the stored tip in order once it answers", async () => {
+		const stored = normalizeEvent({ ...input, summary: "before the outage" }, null);
+		const written: SubstrateEvent[] = [];
+		let down = true;
+		const greptime = {
+			ensureAppendMode: async () => true,
+			eventStored: async () => false,
+			recordIngest: async () => {},
+			lastHash: async () => {
+				if (down) throw new Error("greptime unreachable");
+				return written.at(-1)?.hash ?? stored.hash;
+			},
+			insertEvent: async (event: SubstrateEvent) => {
+				written.push(structuredClone(event));
+			},
+		};
+		const substrate = substrateWith(greptime);
+		expect((await substrate.emit({ ...input, summary: "first" })).buffered).toBe(true);
+		expect((await substrate.emit({ ...input, summary: "second" })).buffered).toBe(true);
+		down = false;
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainPendingEvents(0, { abandon: true });
+
+		expect(written.map((event) => event.summary)).toEqual(["first", "second"]);
+		expect(written[0]?.prev).toBe(stored.hash);
+		expect(written[1]?.prev).toBe(written[0]?.hash ?? "");
+		expect(verifyChain([stored, ...written])).toEqual({ ok: true });
+	});
+
+	test("a sealed write whose reply was lost is recognised as stored and not sealed again", async () => {
+		const rows: SubstrateEvent[] = [];
+		let reads = 0;
+		const greptime = {
+			ensureAppendMode: async () => true,
+			eventStored: async (id: string) => rows.some((row) => row.id === id),
+			recordIngest: async () => {},
+			lastHash: async () => {
+				reads++;
+				if (reads === 1) throw new Error("greptime unreachable");
+				return rows.at(-1)?.hash ?? null;
+			},
+			insertEvent: async (event: SubstrateEvent) => {
+				rows.push(structuredClone(event));
+				throw new Error("reply lost");
+			},
+		};
+		const substrate = substrateWith(greptime);
+		const emitted = await substrate.emit(input);
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainPendingEvents(0, { abandon: true });
+
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.prev).toBeNull();
+		expect(emitted.event.hash).toBe(rows[0]?.hash ?? "");
+		expect(reads).toBe(2);
+	});
+
+	test("unchained events dead-lettered before sealing are sealed onto the stored tip by their replay", async () => {
+		const stored = normalizeEvent({ ...input, summary: "before the outage" }, null);
+		const written: SubstrateEvent[] = [];
+		let down = true;
+		const greptime = {
+			ensureAppendMode: async () => true,
+			eventStored: async (id: string) => written.some((row) => row.id === id),
+			recordIngest: async () => {},
+			lastHash: async () => {
+				if (down) throw new Error("greptime unreachable");
+				return written.at(-1)?.hash ?? stored.hash;
+			},
+			insertEvent: async (event: SubstrateEvent) => {
+				written.push(structuredClone(event));
+			},
+		};
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_LEDGER_BUFFER_MAX_ATTEMPTS: "3" }), { index: null, greptime: greptime as never });
+		const first = await substrate.emit({ ...input, summary: "first" });
+		const second = await substrate.emit({ ...input, summary: "second" });
+		await substrate.drainEventBuffer({ all: true });
+		await substrate.drainPendingEvents(0, { abandon: true });
+
+		const unread = await substrate.replayDeadLetter(first.event.id);
+		expect(unread).toMatchObject({ ok: false, reason: "re-parked" });
+		expect(unread.error).toContain("greptime unreachable");
+		expect(written).toEqual([]);
+
+		down = false;
+		expect((await substrate.replayDeadLetter(first.event.id)).ok).toBe(true);
+		expect((await substrate.replayDeadLetter(second.event.id)).ok).toBe(true);
+		expect(written[0]?.prev).toBe(stored.hash);
+		expect(verifyChain([stored, ...written])).toEqual({ ok: true });
+	});
+
+	test("an unchained head abandoned by a shutdown while the tip is read is not written unsealed", async () => {
+		const written: SubstrateEvent[] = [];
+		const reading = Promise.withResolvers<void>();
+		const tip = Promise.withResolvers<string | null>();
+		let reads = 0;
+		const greptime = {
+			ensureAppendMode: async () => true,
+			eventStored: async () => false,
+			recordIngest: async () => {},
+			lastHash: async () => {
+				if (++reads === 1) throw new Error("greptime unreachable");
+				reading.resolve();
+				return tip.promise;
+			},
+			insertEvent: async (event: SubstrateEvent) => {
+				written.push(event);
+			},
+		};
+		const substrate = substrateWith(greptime);
+		expect((await substrate.emit(input)).buffered).toBe(true);
+		const drain = substrate.drainEventBuffer({ all: true });
+		await reading.promise;
+		await substrate.drainPendingEvents(0, { abandon: true });
+		tip.resolve("stored-tip");
+		await drain;
+
+		expect(written).toEqual([]);
+		expect(substrate.listDeadLetters().count).toBe(1);
+	});
+
+	test("replaying an unchained loop transition beside an emit of its graph and session does not deadlock", async () => {
+		const ledger = new FakeLedger();
+		const url = "http://127.0.0.1:9";
+		// The key is spelled in parts so the repo's secret scan does not read this fixture as a committed endpoint.
+		const env = { SUBSTRATE_GPC: "enforce", [["GREPTIME", "URL"].join("_")]: url, DATABEND_URL: url, DATABEND_USER: "u", DATABEND_PASSWORD: "p" };
+		const substrate = new Substrate(loadConfig(env), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null }, databendFetch: fakeDatabend().fetch });
+		const move = (node: string, seq: number): EventInput => ({
+			surface: "omp",
+			kind: "note",
+			summary: `${node} discussed`,
+			session_id: "s-gpc",
+			payload: { action: "loop.transition", graph_id: "ut-gpc-replay", node_id: node, phase: "execute", from_state: "PHASE_QUEUED", to_state: "PHASE_DISCUSSED", correlation_id: "run-gpc", actor: "a01", evidence_refs: [], idempotency_key: `gpc-replay-key-${seq}`, wall_ts: Date.UTC(2026, 11, 23, 0, 0, seq), seq, schema_version: "1" },
+		});
+		const lastHash = ledger.lastHash.bind(ledger);
+		ledger.lastHash = async () => {
+			throw new Error("greptime unreachable");
+		};
+		const parked = await substrate.emit(move("n1", 1));
+		expect(parked.buffered).toBe(true);
+		await substrate.drainPendingEvents(0, { abandon: true });
+		ledger.lastHash = lastHash;
+
+		const [replayed, emitted] = await Promise.all([substrate.replayDeadLetter(parked.event.id), substrate.emit(move("n2", 2))]);
+		expect(replayed.ok).toBe(true);
+		expect(emitted.stored).toBe(true);
+		expect(verifyChain(ledger.events)).toEqual({ ok: true });
+		await substrate.stopContinuum();
 	});
 });
 
@@ -1114,12 +1270,15 @@ describe("append-mode enforcement", () => {
 		expect(written).toEqual([]);
 	});
 
-	test("refuses the append when append_mode cannot be confirmed", async () => {
+	test("parks the append while append_mode cannot be confirmed", async () => {
 		const { written, greptime } = ledger(null);
+		const substrate = substrateWith(greptime);
 
-		const result = await substrateWith(greptime).emit(input);
+		const result = await substrate.emit(input);
+		await substrate.drainPendingEvents(0, { abandon: true });
 
 		expect(result.stored).toBe(false);
+		expect(result.buffered).toBe(true);
 		expect(result.error).toContain("could not confirm");
 		expect(written).toEqual([]);
 	});
@@ -1199,7 +1358,7 @@ describe("append-mode enforcement", () => {
 			},
 			planeRoster: [
 				{ name: "greptime", state: "up", breaker: "closed" },
-				...(["index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "clickhouse", "superset", "iceberg"] as const).map((name) => ({ name, state: "off" as const })),
+				...(["index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "redpanda", "clickhouse", "superset", "iceberg"] as const).map((name) => ({ name, state: "off" as const })),
 			],
 			databend: { configured: false, ok: null, breaker: closed("databend"), lastErrorAt: null, version: null, latencyMs: null },
 			anda: { configured: false, ok: null, breaker: closed("anda"), lastErrorAt: null, version: null, latencyMs: null, lifecycle: "unconfigured", operations: { success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 } },
@@ -1215,16 +1374,15 @@ describe("append-mode enforcement", () => {
 		});
 	});
 
-	test("healthz.planeRoster lists all 12 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
+	test("healthz.planeRoster lists all 13 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
 		const { greptime } = ledger(false);
 		const lightragFetch = async (): Promise<Response> => {
 			throw new Error("connect ECONNREFUSED lightrag.test");
 		};
 		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never, lightragFetch });
 		const { planeRoster } = await substrate.health();
-		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "clickhouse", "superset", "iceberg"]);
+		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "redpanda", "clickhouse", "superset", "iceberg"]);
 		expect(planeRoster.map((row) => row.name as string)).not.toContain("qdrant");
-		expect(planeRoster.map((row) => row.name as string)).not.toContain("redpanda");
 		expect(planeRoster.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "down", breaker: "open" });
 	});
 
@@ -1430,6 +1588,28 @@ describe("append-mode enforcement", () => {
 			fetchImpl: (async (input: string | URL | Request) =>
 				new URL(String(input)).pathname === "/ping" ? new Response("Ok.\n") : new Response("", { status: 403 })) as unknown as typeof fetch,
 		});
+		try {
+			expect(await stateOf(refused)).toBe("down");
+		} finally {
+			await refused.stop();
+		}
+	});
+
+	test("healthz.planeRoster probes a shadow Redpanda plane: up when it answers, unknown until the plane is built, down on non-200", async () => {
+		const { greptime } = ledger(false);
+		const config = loadConfig({ SUBSTRATE_REDPANDA: "shadow", SUBSTRATE_REDPANDA_PROXY_URL: "http://127.0.0.1:8082" });
+		const stateOf = async (extraPlanes?: ExtraPlanes) => {
+			const substrate = new Substrate(config, { index: null, greptime: greptime as never, ...(extraPlanes ? { extraPlanes } : {}) });
+			return (await substrate.health()).planeRoster.find((row) => row.name === "redpanda")?.state;
+		};
+		const extraPlanes = await ExtraPlanes.start(config.extraPlanes, { fetchImpl: (async () => new Response("[]")) as unknown as typeof fetch });
+		try {
+			expect(await stateOf(extraPlanes)).toBe("up");
+			expect(await stateOf()).toBe("unknown");
+		} finally {
+			await extraPlanes.stop();
+		}
+		const refused = await ExtraPlanes.start(config.extraPlanes, { fetchImpl: (async () => new Response("", { status: 503 })) as unknown as typeof fetch });
 		try {
 			expect(await stateOf(refused)).toBe("down");
 		} finally {

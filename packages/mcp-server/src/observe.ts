@@ -24,6 +24,7 @@ import {
 } from "@substrate/audit";
 import type { AuditUnwrittenInfo } from "./audit-alarm.ts";
 import {
+	ADMISSION_SLO,
 	BurnLedger,
 	CapacityRing,
 	CheckpointError,
@@ -32,10 +33,12 @@ import {
 	OtlpExporter,
 	PeriodicExporter,
 	PlaneWindow,
+	SLO_BUCKET_MS,
 	SPAN_KIND,
 	SubstrateInstruments,
 	Tracer,
 	briefBySurfaceObjectives,
+	evaluateAdmissionSlo,
 	evaluateBurnSlos,
 	evaluateCapacitySlos,
 	evaluateDocsSlos,
@@ -48,8 +51,10 @@ import {
 	installPlaneGauges,
 	loadObservabilityConfig,
 	parseTraceparent,
+	ratioSloWindow,
 	recordPlaneSpan,
 	restoreCheckpoint,
+	sampleRatioSlos,
 	serializeCheckpoint,
 	setScopeSpan,
 	sloCatalogue,
@@ -247,7 +252,10 @@ export interface Observability {
 	snapshot(): MetricSnapshot[];
 	/** XFD-42: reads the plane gauges' sources, so the next snapshot is current. With no metrics endpoint set it reads nothing. Never rejects. */
 	refreshPlaneGauges(): Promise<void>;
+	/** The catalogue's verdicts, the ratio objectives over `SUBSTRATE_SLO_WINDOW_S`. Every call is a sample. */
 	evaluate(): SloResult[];
+	/** `admission.limited_rate` over the same window, beside the catalogue. Every call is a sample. */
+	evaluateAdmission(): SloResult;
 	/**
 	 * The per-plane availability verdicts over the rolling hour (uplift-2 R2).
 	 * `configured` says which planes may be judged; the rest report `unconfigured`.
@@ -370,6 +378,19 @@ export function createObservability(
 	const burnLedger = new BurnLedger(undefined, undefined, restored?.burn ?? {});
 	/** The `/healthz` size reads the runway is fitted over. */
 	const capacityRing = new CapacityRing(restored?.capacity ?? []);
+	/**
+	 * The ratio objectives' rolling window; `null` judges the cumulative totals.
+	 * The reading taken now, on top of the seeded registry, is the baseline where
+	 * nothing was restored (a fresh start, or a checkpoint that predates the
+	 * window): what the counters already held is not dated, so it is not judged.
+	 */
+	const ratioWindow = ratioSloWindow(settings.sloWindowS, restored?.ratios);
+	const ratioTargets = [...slos, ADMISSION_SLO];
+	function sampleRatios(): void {
+		if (ratioWindow) sampleRatioSlos(instruments.snapshot(), ratioTargets, ratioWindow);
+	}
+	sampleRatios();
+	let sampleTimer: ReturnType<typeof setInterval> | null = null;
 	/** How much of `tracer.dropped` has already been added to the monotonic counter. */
 	let reportedSpanDrops = 0;
 	// XFD-41: a plane call is a span only when traces have somewhere to go; otherwise the buffer would fill with spans nobody drains.
@@ -538,8 +559,14 @@ export function createObservability(
 	async function writeCheckpoint(): Promise<CheckpointWrite> {
 		const path = config.sloCheckpointPath;
 		if (path === null) return { written: false, bytes: 0, error: null };
+		sampleRatios();
 		const text = serializeCheckpoint(
-			snapshotCheckpoint(instruments, planeWindow, burnLedger, epoch, { since, capacity: capacityRing.samples(), notify: notifyRecords }),
+			snapshotCheckpoint(instruments, planeWindow, burnLedger, epoch, {
+				since,
+				capacity: capacityRing.samples(),
+				notify: notifyRecords,
+				...(ratioWindow ? { ratios: ratioWindow.export() } : {}),
+			}),
 		);
 		const bytes = Buffer.byteLength(text, "utf8");
 		let error: string | null = null;
@@ -605,7 +632,8 @@ export function createObservability(
 		observer,
 		snapshot: () => instruments.snapshot(),
 		refreshPlaneGauges,
-		evaluate: () => evaluateSlos(instruments.snapshot(), slos),
+		evaluate: () => evaluateSlos(instruments.snapshot(), slos, ratioWindow),
+		evaluateAdmission: () => evaluateAdmissionSlo(instruments.snapshot(), ADMISSION_SLO, ratioWindow),
 		evaluatePlanes: (configured) =>
 			evaluatePlaneSlos(instruments.snapshot(), {
 				configured,
@@ -668,11 +696,20 @@ export function createObservability(
 				checkpointTimer = setInterval(() => void checkpointOnce(), config.sloCheckpointS * 1000);
 				checkpointTimer.unref();
 			}
+			// The window needs a reading a bucket whether or not a checkpoint is written or `/slo` read.
+			if (ratioWindow && sampleTimer === null) {
+				sampleTimer = setInterval(sampleRatios, SLO_BUCKET_MS);
+				sampleTimer.unref();
+			}
 			exporter?.start();
 			return warnings;
 		},
 		stop() {
 			exporter?.stop();
+			if (sampleTimer !== null) {
+				clearInterval(sampleTimer);
+				sampleTimer = null;
+			}
 			if (checkpointTimer !== null) {
 				clearInterval(checkpointTimer);
 				checkpointTimer = null;

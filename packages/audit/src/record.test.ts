@@ -515,3 +515,26 @@ describe("StatsAccumulator", () => {
 		expect(new StatsAccumulator().stats()).toEqual(auditStats([]));
 	});
 });
+
+describe("ChainWalker accept", () => {
+	const seal = (seq: number, prev: string | null) =>
+		buildRecord({ surface: "omp", tool: "graph_get", decision: "allowed", mode: "fail-open" }, { seq, prev }, new Date("2026-12-28T00:00:00.000Z"));
+
+	test("excuses a broken link and continues from the accepted record", () => {
+		const walker = new ChainWalker();
+		const head = seal(1, null);
+		const fork = seal(7, "elsewhere");
+		walker.push(head);
+		walker.push(fork, () => true);
+		walker.push(seal(8, fork.hash));
+		expect(walker.verdict()).toEqual({ ok: true, records: 3 });
+		expect(walker.tip).not.toBe(head.hash);
+	});
+
+	test("never excuses contents that do not match the hash", () => {
+		const walker = new ChainWalker();
+		walker.push(seal(1, null));
+		walker.push({ ...seal(2, "elsewhere"), tool: "graph_claim" }, () => true);
+		expect(walker.verdict()).toMatchObject({ ok: false, reason: "hash does not match contents" });
+	});
+});

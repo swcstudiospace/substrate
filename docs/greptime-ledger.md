@@ -473,7 +473,21 @@ and send is gated on the chain id and the genesis hash; mainnet chain ids and
 URLs with userinfo, a query or a fragment are refused, as is plain `http` except
 to loopback. The genesis hash is pinned for `amoy` and `sepolia`; for `expchain`
 set `SUBSTRATE_EVM_GENESIS` to the hash of block 0, taken from a source other
-than the RPC endpoint you configure.
+than the RPC endpoint you configure (or use `auto`, below).
+
+**`auto`.** `SUBSTRATE_EVM_ANCHOR=auto` keeps chain B configured while its
+network is down and switches it on when it returns. Each anchor run asks the
+primary URL, then the witness URL, for the chain id (4 s each). If neither
+answers with the network's id, the job logs one `[anchor-evm] waiting: …` line,
+skips chain B and exits with chain A's code. Otherwise it sends through the first
+that answered and behaves as `on`. With no preset and no `SUBSTRATE_EVM_GENESIS`
+(`expchain`), it reads block 0, and pins it to `SUBSTRATE_EVM_GENESIS_FILE`
+(default `/var/lib/substrate/evm-genesis.json`) only when the block explorer
+reports the same hash; until then it keeps waiting. An endpoint that later reports
+another genesis than the pin is refused and the job exits 1. To accept a reset
+network, delete the pin file. The server makes no request at boot: before a pin
+exists it treats chain B as off at quorum 1 and answers it `unverified` at quorum
+2, and it sees a new pin after a restart.
 
 **Trust.** Chain B reads are not proven: an RPC endpoint is taken at its word for
 the transaction and its receipt. So at quorum 1 an `anchored` from one endpoint
@@ -498,14 +512,15 @@ resent while its nonce is still pending. A reverted transaction is
 not recorded as anchored and the hour is sent again. A lost hash is searched for
 300 blocks per run; meanwhile later hours are still sent. A chain B send or read
 failure is logged as `[anchor-evm] …` and does not change the job's exit code.
-`--dry-run` skips chain B.
+`--dry-run` skips chain B. An address with too little balance is logged with
+`insufficient balance` and the address to fund.
 
 **Refused configuration.** With `SUBSTRATE_EVM_ANCHOR` on, a configuration the
 job cannot send with (a value it refuses, such as `expchain` with no
 `SUBSTRATE_EVM_GENESIS`, or no keystore or password file) is logged as
 `[anchor-evm] …` naming the variable, and the job exits 1 after the Solana pass
 has finished, so the unit fails. A `SUBSTRATE_EVM_ANCHOR` value that is neither
-on (`on|1|true|yes`) nor off (`off|0|false|no`) leaves chain B off; the job
+on (`on|1|true|yes`), `auto` nor off (`off|0|false|no`) leaves chain B off; the job
 warns and its exit code is unchanged.
 
 **Setup.**

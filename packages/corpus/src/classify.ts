@@ -26,6 +26,7 @@ export const DOC_EXTENSIONS = [".md", ".mdx", ".rst", ".adoc"] as const;
 export const EXCLUDED_SEGMENTS: ReadonlySet<string> = new Set([
 	"node_modules",
 	".git",
+	".wt",
 	"dist",
 	"build",
 	"target",

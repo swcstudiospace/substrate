@@ -215,6 +215,12 @@ export class TimescaleLedger {
 		return true;
 	}
 
+	/** Whether this database holds the mirror tables. Only the eval and tests create them, so a server's database may not. */
+	async mirrored(): Promise<boolean> {
+		const found = (await this.sql.unsafe(`SELECT to_regclass('agent_events') IS NOT NULL AND to_regclass('event_ingest') IS NOT NULL AS mirrored`)) as Array<{ mirrored: boolean }>;
+		return found[0]?.mirrored === true;
+	}
+
 	async queryEvents(query: EventQuery = {}): Promise<Array<Record<string, unknown>>> {
 		await this.ensureMode();
 		const columns: string[] = [...(query.includePayload ? EVENT_COLUMNS : EVENT_COLUMNS.filter((c) => c !== "payload"))];
@@ -353,6 +359,7 @@ export class TimescaleLedger {
 	}
 
 	async hourLeaves(startMs: number): Promise<HourLeaf[]> {
+		if (!(await this.mirrored())) return [];
 		await this.ensureMode();
 		const at = (msValue: number): string => new Date(msValue).toISOString();
 		const endMs = startMs + 3_600_000;
