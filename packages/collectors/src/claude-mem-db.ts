@@ -7,7 +7,7 @@
  * reaches this process whole.
  */
 import { Database } from "bun:sqlite";
-import { type FeedName, isSensitiveType, LIST_COLUMNS, MAX_FIELD_CHARS, MAX_LIST_JSON_CHARS, TEXT_COLUMNS } from "./claude-mem-map.ts";
+import { type FeedName, isSensitiveType, LIST_COLUMNS, MAX_FIELD_CHARS, MAX_LIST_JSON_CHARS, MAX_TYPE_CHARS, TEXT_COLUMNS } from "./claude-mem-map.ts";
 
 /** Every column this module reads, per table. */
 const REQUIRED: Readonly<Record<string, readonly string[]>> = {
@@ -19,7 +19,7 @@ const REQUIRED: Readonly<Record<string, readonly string[]>> = {
 
 // Every statement is a fixed string: nothing read from anywhere becomes SQL text. Names are cut at 500 characters.
 const OBSERVATION_HEADS = `SELECT t.id AS id, '1' AS rev, t.created_at_epoch AS created_at_epoch, substr(t.project, 1, 500) AS project,
-	substr(t.merged_into_project, 1, 500) AS merged_into_project, substr(t.branch, 1, 500) AS branch, substr(t.type, 1, 500) AS type,
+	substr(t.merged_into_project, 1, 500) AS merged_into_project, substr(t.branch, 1, 500) AS branch, substr(t.type, 1, ${MAX_TYPE_CHARS + 1}) AS type,
 	substr(t.memory_session_id, 1, 500) AS memory_session_id, substr(s.content_session_id, 1, 500) AS content_session_id, substr(s.platform_source, 1, 500) AS platform_source
 	FROM observations t LEFT JOIN sdk_sessions s ON s.memory_session_id = t.memory_session_id`;
 
@@ -166,7 +166,7 @@ export class ClaudeMemDb {
 		const types = records(
 			this.db
 				.query(
-					`SELECT DISTINCT substr(type, 1, 500) AS type FROM observations WHERE memory_session_id IN
+					`SELECT DISTINCT substr(type, 1, ${MAX_TYPE_CHARS + 1}) AS type FROM observations WHERE memory_session_id IN
 						(SELECT memory_session_id FROM sdk_sessions WHERE content_session_id = ? UNION SELECT ?)`,
 				)
 				.all(contentSessionId, memorySessionId),

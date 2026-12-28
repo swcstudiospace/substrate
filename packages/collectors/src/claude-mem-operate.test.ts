@@ -181,6 +181,12 @@ describe("the bridge service", () => {
 		expect(clashed.stderr.toString()).toContain("no project");
 	});
 
+	test("install refuses to guess whose repositories to forward", () => {
+		const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "claude-mem-service.ts"), "install", "--repos", dataDir], { env: { ...process.env, HOME: dataDir } });
+		expect(result.exitCode).toBe(2);
+		expect(result.stderr.toString()).toContain("--owner");
+	});
+
 	test("refuses an empty map and a path systemd would split", () => {
 		const options = { bun: "/usr/bin/bun", checkout: "/r/substrate", envPath: "/e", stateDir: "/s" };
 		expect(() => renderService({ projects: [], skipped: [] }, options)).toThrow("no project");

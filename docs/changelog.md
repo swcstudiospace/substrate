@@ -4,6 +4,11 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-28
 
+### claude-mem bridge: withhold what cannot be judged; name the owner to install
+
+- An observation type that is not plain ASCII after folding, or longer than 500 characters, is withheld along with its session's summary.
+- `claude-mem-service.ts install` now requires `--owner <name>`. `plan` still lists everything found.
+
 ### claude-mem: keep it distilling, and run the bridge as a service
 
 - `bun packages/collectors/src/claude-mem-profile.ts apply | check` points claude-mem at an Ollama server you name (`SUBSTRATE_CLAUDE_MEM_LLM_URL`, `SUBSTRATE_CLAUDE_MEM_LLM_MODEL`) and fails a check when sessions are recorded but no note is written.

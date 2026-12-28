@@ -143,8 +143,18 @@ export function skeleton(text: string): string {
 	return Array.from(bare, (char) => LATIN_FOR.get(char) ?? char).join("").toLowerCase();
 }
 
-/** claude-mem marks what is not for sharing `sensitive`. Any type that reads as containing the word counts. */
-export const isSensitiveType = (type: string): boolean => skeleton(type).includes("sensitive");
+/** The longest type judged. The database is asked for one character more, so a longer one is seen as longer. */
+export const MAX_TYPE_CHARS = 500;
+
+/**
+ * claude-mem marks what is not for sharing `sensitive`, and its types are plain ASCII words. So a type is withheld
+ * when it reads as containing that word, and also when it cannot be judged: it still holds a non-ASCII character
+ * after folding (no list of look-alike letters is complete), or it is longer than what was read.
+ */
+export function isSensitiveType(type: string): boolean {
+	const read = skeleton(type);
+	return read.includes("sensitive") || /\P{ASCII}/u.test(read) || Array.from(type).length > MAX_TYPE_CHARS;
+}
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value.trim().slice(0, MAX_FIELD_CHARS) : "");
 
