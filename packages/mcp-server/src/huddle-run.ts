@@ -18,7 +18,7 @@ import {
 	huddleAsOf,
 	huddleDue,
 } from "./huddle.ts";
-import type { WakeReceipt } from "./room-wake.ts";
+import type { SurfaceWake, WakeReceipt } from "./room-wake.ts";
 import { isGuestSurface } from "./types.ts";
 
 export interface HuddleReply {
@@ -31,8 +31,8 @@ export interface HuddlePorts {
 	notes(graphId: string): Promise<HuddleNote[] | null>;
 	/** Appends one note and answers its event id, or null when it was not stored. */
 	note(graphId: string, summary: string, payload: Record<string, unknown>): Promise<string | null>;
-	/** Sends `words` through the room as `from`, to one inbox or to the room, noticing only `wake`. */
-	post(graphId: string, from: string, to: string | null, words: string, wake: readonly string[]): Promise<HuddleReply & { receipt?: WakeReceipt }>;
+	/** Sends `words` through the room as `from`, to one inbox or to the room, noticing only `wake`. `huddleId`, when given, makes the notice a huddle notice that names the call that answers it. */
+	post(graphId: string, from: string, to: string | null, words: string, wake: readonly string[], huddleId?: string): Promise<HuddleReply & { receipt?: WakeReceipt }>;
 	/** The room's thread id, or null when Delta cannot say. */
 	thread(graphId: string, surface: string): Promise<string | null>;
 	/** Keeps the summary as task memory and answers what became of it. */
@@ -93,10 +93,11 @@ export class HuddleRunner {
 	 * Notes a delivered post's wake receipt and answers what the caller's reply says of it: nothing for a guest, who is never told of our sessions.
 	 * The post is made by now, so a note the ledger refuses changes nothing else.
 	 */
-	private async receipt(graphId: string, surface: string, huddleId: string, turn: number, receipt: WakeReceipt | undefined): Promise<Partial<WakeReceipt>> {
+	private async receipt(graphId: string, surface: string, huddleId: string, turn: number, receipt: WakeReceipt | undefined): Promise<{ noticed?: number; surfaces?: SurfaceWake[] }> {
 		if (receipt === undefined) return {};
-		await this.ports.note(graphId, `huddle ${huddleId}: wake at turn ${turn}`, { action: HUDDLE_WAKE_ACTION, huddle_id: huddleId, turn, at: new Date(this.now()).toISOString(), ...receipt }).catch(() => null);
-		return isGuestSurface(surface) ? {} : receipt;
+		// The note names the count `noticed`: on a huddle, `woken` is a turn taken, and a receipt can only prove a notice was queued.
+		await this.ports.note(graphId, `huddle ${huddleId}: wake at turn ${turn}`, { action: HUDDLE_WAKE_ACTION, huddle_id: huddleId, turn, at: new Date(this.now()).toISOString(), ...(receipt.woken === undefined ? {} : { noticed: receipt.woken }), surfaces: receipt.surfaces }).catch(() => null);
+		return isGuestSurface(surface) ? {} : { ...(receipt.woken === undefined ? {} : { noticed: receipt.woken }), surfaces: receipt.surfaces };
 	}
 
 	open(input: { graphId: string; surface: string; question: string; participants: readonly string[]; minutes: number; turns: number }): Promise<HuddleReply> {
@@ -133,8 +134,10 @@ export class HuddleRunner {
 			if (event === null) return unrecorded();
 			const others = everyone.filter((name) => name !== surface);
 			const words = `Huddle ${id} opened by ${surface} with ${others.join(", ")}, until ${deadline}, at most ${turns} turns. Speak with huddle_say (graph_id ${graphId}, huddle_id ${id}).\n\n${question}`;
-			const sent = await this.ports.post(graphId, surface, null, words, others);
-			return { status: 200, body: { ok: true, huddle_id: id, graph_id: graphId, participants: everyone, deadline_at: deadline, max_turns: turns, delivered: sent.status === 200, ...(sent.status === 200 ? await this.receipt(graphId, surface, id, 0, sent.receipt) : { reason: sent.body["reason"] ?? sent.body["error"] }) } };
+			const sent = await this.ports.post(graphId, surface, null, words, others, id);
+			// A new huddle has woken nobody: the count grows only when an addressed surface takes a turn.
+			const woken = isGuestSurface(surface) ? {} : { woken: 0, turned_by: [] as string[] };
+			return { status: 200, body: { ok: true, huddle_id: id, graph_id: graphId, participants: everyone, deadline_at: deadline, max_turns: turns, delivered: sent.status === 200, ...(sent.status === 200 ? { ...woken, ...(await this.receipt(graphId, surface, id, 0, sent.receipt)) } : { reason: sent.body["reason"] ?? sent.body["error"] }) } };
 		});
 	}
 
@@ -150,9 +153,12 @@ export class HuddleRunner {
 			if (reason !== null) return refuse(409, "huddle-held", `the huddle is held (${reason}): close it with huddle_close`, { reason });
 			const turn = huddle.turns + 1;
 			if ((await this.ports.note(graphId, `huddle ${huddleId}: turn ${turn} by ${surface}`, { action: HUDDLE_TURN_ACTION, huddle_id: huddleId, turn, by: surface })) === null) return unrecorded();
-			const sent = await this.ports.post(graphId, surface, null, `Huddle ${huddleId}, turn ${turn} of ${huddle.max_turns}:\n\n${words}`, huddle.participants.filter((name) => name !== surface));
+			const sent = await this.ports.post(graphId, surface, null, `Huddle ${huddleId}, turn ${turn} of ${huddle.max_turns}:\n\n${words}`, huddle.participants.filter((name) => name !== surface), huddleId);
 			if (sent.status !== 200) return { status: sent.status, body: { ...sent.body, turn, turns_left: huddle.max_turns - turn } };
-			return { status: 200, body: { ok: true, huddle_id: huddleId, turn, turns_left: huddle.max_turns - turn, ...(await this.receipt(graphId, surface, huddleId, turn, sent.receipt)) } };
+			const turnedBy = [...huddle.turned_by];
+			if (surface !== huddle.opened_by && !turnedBy.includes(surface)) turnedBy.push(surface);
+			const woken = isGuestSurface(surface) ? {} : { woken: turnedBy.length, turned_by: turnedBy };
+			return { status: 200, body: { ok: true, huddle_id: huddleId, turn, turns_left: huddle.max_turns - turn, ...woken, ...(await this.receipt(graphId, surface, huddleId, turn, sent.receipt)) } };
 		});
 	}
 
@@ -191,7 +197,7 @@ export class HuddleRunner {
 		if (read === null) return unreadable();
 		if (read.huddle === null) return { status: 200, body: { ok: true, graph_id: graphId, huddle: null } };
 		const huddle = huddleAsOf(read.huddle, this.now());
-		const { woken: _, wakes: __, ...unwaked } = huddle;
+		const { woken: _, wakes: __, turned_by: ___, ...unwaked } = huddle;
 		return { status: 200, body: { ok: true, graph_id: graphId, huddle: isGuestSurface(surface) ? unwaked : huddle } };
 	}
 }

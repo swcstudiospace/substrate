@@ -638,7 +638,11 @@ describe("waking a room's recipients", () => {
 		expect(opened.body).toMatchObject({ woken: 0, surfaces: [{ surface: "muse", woken: 0, queued: 1, reason: "stale" }] });
 		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
 		await h.authority.heartbeat(h.peer.access);
-		expect((await h.substrate.huddleSay("omp", { graph_id: GRAPH, huddle_id: opened.body["huddle_id"], text: "t" })).body).toMatchObject({ woken: 1, surfaces: [{ surface: "muse", woken: 1 }] });
+		const said = await h.substrate.huddleSay("omp", { graph_id: GRAPH, huddle_id: opened.body["huddle_id"], text: "t" });
+		expect(said.body).toMatchObject({ noticed: 1, surfaces: [{ surface: "muse", woken: 1 }] });
+		// The opener's own turn wakes nobody: `woken` counts only addressed surfaces that have taken a turn.
+		expect(said.body).toMatchObject({ woken: 0, turned_by: [] });
+		expect(h.queued(h.peer.sessionId)[0]?.body).toContain("huddle_say");
 		expect(h.queued(h.peer.sessionId)).toHaveLength(1);
 	});
 

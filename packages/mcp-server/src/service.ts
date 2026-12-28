@@ -458,7 +458,7 @@ import { completionStoreView, type CompletionStoreView } from "./planning/checkp
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
 import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
 import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
-import { ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeFresh, roomWakeTargets, type SurfaceWake, unwoken, type WakeReceipt } from "./room-wake.ts";
+import { huddleNotice, ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeFresh, roomWakeTargets, type SurfaceWake, unwoken, type WakeReceipt } from "./room-wake.ts";
 import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, ROOM_WATCH_ACTION, ROOM_WATCH_SESSION, ROOM_WATCHED_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
 import { RoomWatcher, type WatchedThread } from "./room-watch.ts";
 // phase-F24:begin
@@ -12102,7 +12102,7 @@ export class Substrate {
 	}
 
 	/** Redacts, records, delivers and wakes: the one way words leave for a room. `wake` narrows who is noticed; omitted, the recipients are. */
-	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[]): Promise<{ status: number; body: Record<string, unknown>; receipt?: WakeReceipt }> {
+	private async sendRoomMessage(gate: { rooms: DeltaRooms; surface: Surface; graphId: string }, to: string | null, words: string, wake?: readonly string[], notice?: string): Promise<{ status: number; body: Record<string, unknown>; receipt?: WakeReceipt }> {
 		const text = redact(words);
 		// v1.20 HC-12: a task whose scope is registered has readers it excludes, and the ledger has others, so its words stay out of the record.
 		const stored = this.taskScopeGoverned(gate.graphId) ? { withheld: "registered-scope" } : { text };
@@ -12120,7 +12120,7 @@ export class Substrate {
 		// the notice carries none of its words. The count of our sessions is never told to a guest.
 		const guest = isGuestSurface(gate.surface);
 		if (guest && wake === undefined) return reply;
-		const receipt = await this.wakeRoom(gate.graphId, gate.surface, to, wake);
+		const receipt = await this.wakeRoom(gate.graphId, gate.surface, to, wake, notice);
 		return { status: 200, body: guest || receipt.woken === undefined ? reply.body : { ...reply.body, woken: receipt.woken }, receipt };
 	}
 
@@ -12136,14 +12136,14 @@ export class Substrate {
 	 * wake outlived {@link ROOM_WAKE_BUDGET_MS}, counted from here so that time spent waiting in the lane is part of it. A wake past its budget queues
 	 * nothing more and frees its lane. Never throws: the message is delivered whether or not anyone could be woken.
 	 */
-	private async wakeRoom(graphId: string, from: Surface, to: string | null, only?: readonly string[]): Promise<WakeReceipt> {
+	private async wakeRoom(graphId: string, from: Surface, to: string | null, only?: readonly string[], notice?: string): Promise<WakeReceipt> {
 		// A guest has no sessions of ours to notice, so it has no line in the receipt.
 		const surfaces = (to === null ? this.config.deltaRooms.surfaces.filter((surface) => surface !== from) : [to as Surface]).filter((surface) => !isGuestSurface(surface) && (only === undefined || only.includes(surface)));
 		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return { surfaces: unwoken(surfaces, "messaging_off") };
 		const cutoff = new AbortController();
 		const deadline = sharedDeadline(ROOM_WAKE_BUDGET_MS, "room wake");
 		try {
-			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, surfaces, cutoff.signal)));
+			return await this.roomWakes.serialize(from, graphId, () => deadline.race(this.noticeRoom(graphId, from, to, surfaces, cutoff.signal, notice)));
 		} catch (cause) {
 			cutoff.abort();
 			process.stderr.write(`[substrate] room wake skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
@@ -12157,7 +12157,7 @@ export class Substrate {
 	 * Queues the room notice to the live sessions of the post's recipients, in the task's repository. It rides the steering queue as an agent-authored
 	 * annotate, so the inbox's agent allowlist, hazard filter, rate limits and audit apply.
 	 */
-	private async noticeRoom(graphId: string, from: Surface, to: string | null, surfaces: readonly Surface[], cutoff: AbortSignal): Promise<WakeReceipt> {
+	private async noticeRoom(graphId: string, from: Surface, to: string | null, surfaces: readonly Surface[], cutoff: AbortSignal, notice?: string): Promise<WakeReceipt> {
 		const nobody = (reason: "no_repo" | "not_granted" | "error", detail?: string): WakeReceipt => ({ woken: 0, surfaces: unwoken(surfaces, reason, detail) });
 		const repo = scopeRepoId((await this.index?.getGraph(graphId))?.repo ?? null);
 		// A task with no known repository has no sessions to choose from, and a sender wakes nobody in a repository it is not granted.
@@ -12174,7 +12174,7 @@ export class Substrate {
 			live.push(...listed.sessions);
 			cursor = listed.nextCursor;
 		} while (cursor !== undefined && !cutoff.aborted);
-		const body = roomNotice(graphId, from);
+		const body = notice ?? roomNotice(graphId, from);
 		const inbox = this.steering.inbox;
 		const sessions: string[] = [];
 		const directives: string[] = [];
@@ -12494,12 +12494,12 @@ export class Substrate {
 				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: huddleSession(graphId), ...(repo === "" ? {} : { repo }), summary, payload }).catch(() => null);
 				return written?.stored === true ? written.event.id : null;
 			},
-			post: async (graphId, from, to, words, wake) => {
+			post: async (graphId, from, to, words, wake, huddleId) => {
 				const rooms = this.rooms;
 				if (rooms === null) return { status: 503, body: { ok: false, error: "delta-rooms-unconfigured" } };
 				// A participant's read grant may have been withdrawn since the huddle opened; an inbox send answers to the same check as `room_post`.
 				if (to !== null && (!(this.config.deltaRooms.surfaces as readonly string[]).includes(to) || !mayUseGraphRoom(this.config.guests, to, graphId) || this.memoryScopeGate("room_post", to, `graph:${graphId}`, "read") !== null)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient" } };
-				return this.sendRoomMessage({ rooms, surface: from as Surface, graphId }, to, words, wake);
+				return this.sendRoomMessage({ rooms, surface: from as Surface, graphId }, to, words, wake, huddleId === undefined ? undefined : huddleNotice(graphId, huddleId, from));
 			},
 			thread: async (graphId, surface) => (await this.rooms?.open(graphId, surface))?.room ?? null,
 			remember: async (graphId, surface, huddleId, summary, sourceEvent) => {

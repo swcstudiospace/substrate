@@ -47,7 +47,8 @@ export function huddleSession(graphId: string): string {
 
 export type HeldReason = "deadline" | "turn-limit";
 
-export type HuddleWake = WakeReceipt & { turn: number; at: string };
+/** One post's wake receipt as the fold answers it: `noticed` is the receipt's count of sessions holding a notice (the receipt's own `woken`, renamed here so a huddle's `woken` means only a turn taken). */
+export type HuddleWake = Omit<WakeReceipt, "woken"> & { turn: number; at: string; noticed?: number };
 
 export interface Huddle {
 	huddle_id: string;
@@ -67,8 +68,10 @@ export interface Huddle {
 	closed_by: string | null;
 	/** The id of the note that closed it, the source its summary is kept under; null while open. */
 	closed_event: string | null;
-	/** The latest receipt's count of woken sessions; absent when there is no receipt or it does not know. */
-	woken?: number;
+	/** How many addressed surfaces have actually woken: taken a turn in this huddle. Delivery and a queued notice never count. */
+	woken: number;
+	/** The surfaces counted in `woken`, in the order they first took a turn. The opener is never one of them. */
+	turned_by: string[];
 	/** The newest {@link HUDDLE_WAKES_MAX} wake receipts, newest first. */
 	wakes: HuddleWake[];
 }
@@ -81,7 +84,7 @@ export interface HuddleNote {
 
 const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 
-function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state" | "held_reason" | "closed_by" | "closed_event" | "woken" | "wakes"> | null {
+function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state" | "held_reason" | "closed_by" | "closed_event" | "woken" | "turned_by" | "wakes"> | null {
 	const id = text(payload["huddle_id"]);
 	const graph = text(payload["graph_id"]);
 	const by = text(payload["opened_by"]);
@@ -96,9 +99,12 @@ function opened(payload: Record<string, unknown>): Omit<Huddle, "turns" | "state
 	return { huddle_id: id, graph_id: graph, opened_by: by, participants: names, opened_at: at, deadline_at: deadline, max_turns: max, room_thread: text(payload["room_thread"]) };
 }
 
-function wake({ turn, at, woken, surfaces }: Record<string, unknown>): HuddleWake | null {
+function wake(payload: Record<string, unknown>): HuddleWake | null {
+	const { turn, at, surfaces } = payload;
 	if (typeof turn !== "number" || typeof at !== "string" || !Array.isArray(surfaces)) return null;
-	return { turn, at, ...(typeof woken === "number" ? { woken } : {}), surfaces: surfaces as SurfaceWake[] };
+	// New receipts name the count `noticed`; the notes phase 141 wrote name it `woken`. Both are sessions noticed, never a turn taken.
+	const noticed = typeof payload["noticed"] === "number" ? payload["noticed"] : payload["woken"];
+	return { turn, at, ...(typeof noticed === "number" ? { noticed } : {}), surfaces: surfaces as SurfaceWake[] };
 }
 
 /**
@@ -140,16 +146,24 @@ export function foldHuddle(notes: readonly HuddleNote[]): Huddle | null {
 		if (receipt !== null) byTurn.set(receipt.turn, receipt);
 	}
 	const wakes = [...byTurn.values()].sort((a, b) => b.turn - a.turn).slice(0, HUDDLE_WAKES_MAX);
-	const woken = wakes[0]?.woken;
+	// Woken is a turn taken by an addressed surface, counted from the turn notes alone: a wake receipt can only say a notice was
+	// queued, and a surface with no resident session to consume it was never woken however many notices it holds.
+	const turnNotes = of(HUDDLE_TURN_ACTION).sort((a, b) => (typeof a.payload?.["turn"] === "number" ? a.payload["turn"] : 0) - (typeof b.payload?.["turn"] === "number" ? b.payload["turn"] : 0));
+	const turnedBy: string[] = [];
+	for (const note of turnNotes) {
+		const by = text(note.payload?.["by"]);
+		if (by !== null && by !== found.opened_by && found.participants.includes(by) && !turnedBy.includes(by)) turnedBy.push(by);
+	}
 	return {
 		...found,
 		// By number, so a note stored twice is one turn.
-		turns: new Set(of(HUDDLE_TURN_ACTION).map((note) => note.payload?.["turn"])).size,
+		turns: new Set(turnNotes.map((note) => note.payload?.["turn"])).size,
 		state: state === "landed" || state === "held" ? state : "active",
 		held_reason: heldReason,
 		closed_by: state === "landed" ? text(closed?.payload?.["closed_by"]) : null,
 		closed_event: state === "landed" ? (closed?.id ?? null) : null,
-		...(woken === undefined ? {} : { woken }),
+		woken: turnedBy.length,
+		turned_by: turnedBy,
 		wakes,
 	};
 }
