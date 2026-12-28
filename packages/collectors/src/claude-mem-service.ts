@@ -12,7 +12,7 @@
  * repositories, so checkouts of other people's projects are not forwarded. Nothing is started without `--enable`.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseProjectMap } from "./claude-mem-map.ts";
@@ -182,16 +182,26 @@ function main(): number {
 		process.stderr.write(USAGE);
 		return 2;
 	}
+	// stat follows symlinks: a symlinked checkout is a directory here, though its Dirent is not one.
+	const isDirectory = (name: string): boolean => {
+		try {
+			return statSync(join(repos, name)).isDirectory();
+		} catch {
+			return false;
+		}
+	};
 	const folders = readdirSync(repos, { withFileTypes: true })
-		.filter((entry) => entry.isDirectory())
+		.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+		.filter((entry) => isDirectory(entry.name))
 		.map((entry) => join(repos, entry.name));
 	const discovery = ownedBy(discoverProjects(folders, originOf), owners);
+	// Shown before rendering, so a rendering failure still leaves the skipped reasons on screen.
+	for (const line of discovery.skipped) process.stdout.write(`skipped ${line}\n`);
+	for (const { name, repo } of discovery.projects) process.stdout.write(`${name} -> ${repo}\n`);
 	const config = join(homedir(), ".config");
 	const envPath = join(config, "substrate", "claude-mem.env");
 	const unitPath = join(config, "systemd", "user", UNIT);
 	const files = renderService(discovery, { bun: process.execPath, checkout, envPath, stateDir: join(homedir(), ".local", "state", "substrate") });
-	for (const line of discovery.skipped) process.stdout.write(`skipped ${line}\n`);
-	for (const { name, repo } of discovery.projects) process.stdout.write(`${name} -> ${repo}\n`);
 	if (command === "plan") {
 		process.stdout.write(`\n# ${unitPath}\n${files.unit}`);
 		return 0;
