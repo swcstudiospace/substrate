@@ -29,6 +29,20 @@ progress:
 | v1.19 (129–138) | On `main`; audit `gaps_found`, not completed | 14 gaps (phases 132, 135, 136, 137), 18 parked features; phases 130–133, 135 and 137 not deployed; HITL Q2–Q6 and Q8; cloud-account items merged since (#522), audit not re-run | `v1.19-MILESTONE-AUDIT.md`; `phases/129-*` to `138-*` VERIFICATION.md |
 | v1.20 (139–144 and programme) | Phases 139–143 and the programme merged; not verified; 144 open | Operator steps (deploy, switches, sign-ins, live checks); #477 and #481; HC-52, HC-53 | ROADMAP, "v1.20"; `milestones/v1.20-huddle-continuum.md` |
 
+## Phase 145 (v1.21, runners-upgrade W4) — delivered 2026-12-28
+
+Degraded legs announce themselves: PR #583 merged as `ce04ef39`, deployed as
+release `release-20261228-ce04ef39` (preflight enforce pass 6 ok / 4 warn /
+0 error). Every docs answer (`docs_search`, `docs_lightrag_query` both
+transports, `/healthz` docs object) carries its serving `backend` and a
+required `degraded` boolean; a fallback answer carries the classified
+`reason`. Live acceptance (healthy index `degraded: false`; controlled
+1 ms-budget timeout served by Hindsight, `degraded: true`, reason quoted) is
+recorded verbatim in `phases/145-degraded-legs-announce/145-01-SUMMARY.md`,
+which also states the review outcome exactly (genuine 5/5 on the original
+authored head; merged on all-green CI under the owner's 2026-12-25 ruling;
+no 5/5 claimed for the merged head).
+
 ## Owner decisions on older phases (2026-12-24)
 
 - Phase 46: criterion 2 closed by attesting the operator's 2026-10-25 empty-source check (`milestones/v1.5-phases/46-lightrag-hybrid/SOURCE-EMPTY-ATTESTATION.md`). Still operator-gated: deleting the possibly shared storage services, and graph/hybrid modes (need a real LLM route).
