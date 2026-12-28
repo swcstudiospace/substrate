@@ -1,63 +1,43 @@
-<!-- openwiki:v1 {"module":"packages/observability/src (2/2)","sourcesHash":"688ccd83f18765d9d6ff94af0e2052e6707a4d547a4a0d805afd72ba972d40c9","sourceSha":"affd89186974e332051bc73284587a1ff6cda136","sources":["packages/observability/src/metrics.ts","packages/observability/src/otlp.ts","packages/observability/src/plane-telemetry.ts","packages/observability/src/slo.ts","packages/observability/src/test-support.ts","packages/observability/src/trace.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/observability/src (2/2)","sourcesHash":"b78ff4d82e0f00e4189b05582cf68c6334fbec5dba4b4f29aef94305451aa026","sourceSha":"c6a8aae11067da5ee4ccfb04cf86a2db4a95c303","sources":["packages/observability/src/metrics.ts","packages/observability/src/otlp.ts","packages/observability/src/plane-telemetry.ts","packages/observability/src/slo.ts","packages/observability/src/test-support.ts","packages/observability/src/trace.ts"]} -->
 # packages/observability/src (2/2)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase provides in-process metrics, tracing, OTLP export, and SLO evaluation.
+This part of the codebase provides in-process metrics, tracing, OTLP export, and SLO evaluation for the substrate.
 
 ## Interface
 
-`packages/observability/src/metrics.ts` exports `Counter`, `Histogram`, `Gauge`, and `MetricRegistry`, plus `attributeKey`, `boundValue`, `cleanAttributes`, `limitFor`, `mergeHistogram`, `sumCounter`, `matches`, `exactFractionAtOrBelow`, `exactFractionBelow`, `quantileFromBuckets`, `findCounter`, and `findHistogram`. It also exports `LATENCY_BUCKETS_MS`, `VOLATILE_ATTRIBUTES`, `OVERFLOW`, `DEFAULT_MAX_SERIES`, `HARD_MAX_SERIES`, `MAX_ATTRIBUTE_LENGTH`, `MAX_IDENTIFIER_ATTRIBUTE_LENGTH`, `IDENTIFIER_ATTRIBUTES`, and the snapshot and attribute types.
-
-`packages/observability/src/trace.ts` exports `Tracer`, `SPAN_KIND`, `SPAN_STATUS`, `newTraceId`, `newSpanId`, `parseTraceparent`, `formatTraceparent`, `shouldSample`, `withSpan`, `runInSpanScope`, `setScopeSpan`, and `currentSpanContext`.
-
-`packages/observability/src/otlp.ts` exports `OtlpExporter`, `PeriodicExporter`, `encodeMetrics`, `encodeSpans`, `unixNanoString`, `anyValue`, and `keyValues`.
-
-`packages/observability/src/slo.ts` exports `sloCatalogue`, `DEFAULT_THRESHOLDS`, `evaluateSlos`, `evaluateAdmissionSlo`, `evaluateDocsSlos`, `briefBySurfaceObjectives`, `evaluatePlaneSlos`, `evaluateCapacitySlos`, `evaluateDocsFreshnessSlo`, `evaluatePublishingSlos`, `PlaneWindow`, `CapacityRing`, `sharedPlaneWindow`, and related result types.
-
-`packages/observability/src/plane-telemetry.ts` exports `recordPlaneSpan`, `installPlaneGauges`, `opClass`, `TELEMETRY_PLANES`, and the plane gauge metric names.
-
-`packages/observability/src/test-support.ts` exports `defined`.
-
-Within these sources, `packages/observability/src/slo.ts` calls the snapshot helpers from `packages/observability/src/metrics.ts`, `packages/observability/src/plane-telemetry.ts` calls `Tracer` and `MetricRegistry` methods, and `packages/observability/src/otlp.ts` consumes snapshots and `SpanRecord` values.
+- `packages/observability/src/metrics.ts` exports `Counter`, `Histogram`, `Gauge`, and `MetricRegistry`, snapshot types including `CounterSnapshot`, `HistogramSnapshot`, and `GaugeSnapshot`, and helpers `attributeKey`, `boundValue`, `cleanAttributes`, `limitFor`, `mergeHistogram`, `sumCounter`, `matches`, `exactFractionAtOrBelow`, `exactFractionBelow`, `quantileFromBuckets`, `findCounter`, and `findHistogram`. Constants include `LATENCY_BUCKETS_MS`, `VOLATILE_ATTRIBUTES`, `OVERFLOW`, `DEFAULT_MAX_SERIES`, `HARD_MAX_SERIES`, `MAX_ATTRIBUTE_LENGTH`, `MAX_IDENTIFIER_ATTRIBUTE_LENGTH`, and `IDENTIFIER_ATTRIBUTES`.
+- `packages/observability/src/otlp.ts` exports `OtlpExporter`, `PeriodicExporter`, `encodeMetrics`, `encodeSpans`, `unixNanoString`, `anyValue`, `keyValues`, and the `OtlpConfig`, `OtlpResource`, `ExportResult`, and `FetchLike` types. `PeriodicExporter.flush` calls the injected snapshot and span-drain functions and the exporter's metric and span methods.
+- `packages/observability/src/trace.ts` exports `Tracer`, `Span`, `SpanRecord`, `SpanContext`, `SPAN_KIND`, `SPAN_STATUS`, `newTraceId`, `newSpanId`, `parseTraceparent`, `formatTraceparent`, `shouldSample`, `withSpan`, `runInSpanScope`, `setScopeSpan`, and `currentSpanContext`.
+- `packages/observability/src/slo.ts` exports `sloCatalogue`, `evaluateSlos`, `evaluateAdmissionSlo`, `evaluateDocsSlos`, `briefBySurfaceObjectives`, `evaluatePlaneSlos`, `PlaneWindow`, `evaluateCapacitySlos`, `CapacityRing`, `servedTokensBySurface`, `evaluateDocsFreshnessSlo`, `evaluatePublishingSlos`, `errorBudget`, and `breaches`, with their result and option types.
+- `packages/observability/src/plane-telemetry.ts` exports `recordPlaneSpan`, `opClass`, `installPlaneGauges`, `TELEMETRY_PLANES`, metric-name constants, and the `PlaneCallSample` and `PlaneGaugeReading` types.
+- `packages/observability/src/test-support.ts` exports `defined`.
 
 ## Contracts
 
-In `packages/observability/src/metrics.ts`, `Counter.add` and `Histogram.record` ignore negative and non-finite values. `Histogram.record` assigns a value to the first bound greater than or equal to it, or to the final bucket when no bound matches. `Gauge.set` ignores non-finite values, and gauge observers that throw or return non-finite values produce no point.
-
-Series admission in `packages/observability/src/metrics.ts` is capped. Below `maxSeries`, a new attribute set keeps its attributes. At that cap, volatile attributes collapse to `OVERFLOW`. At `hardMaxSeries`, all attributes collapse to `OVERFLOW`. The `distinct` count tracks series across the live and prior layers. `seedPrior` replaces the prior layer rather than adding to it, folds duplicate restored keys, and applies the same placement rules as live observations. `Counter.seed` skips negative or non-finite restored values. `Histogram.seed` skips points whose bucket count does not match the histogram bounds. `MetricRegistry.seed` skips unknown metrics and histograms whose bounds differ.
-
-`attributeKey` sorts attribute keys and joins keys and values with control characters. `cleanAttributes` drops `null` and `undefined`, and string values are shortened by `boundValue`, which appends a SHA-256 digest prefix when truncating.
-
-In `packages/observability/src/trace.ts`, `parseTraceparent` accepts only version `00`, rejects all-zero trace and span ids, and requires lowercase hex fields of fixed length. `Span.end` is idempotent and clamps `endEpochMs` to at least `startEpochMs`. Unsampled spans are not buffered. When the buffer is full, `Tracer` drops the oldest span and increments `droppedSpans`. `withSpan` marks the span failed, rethrows the cause, and ends the span.
-
-In `packages/observability/src/otlp.ts`, `unixNanoString` returns `"0"` for negative or non-finite input and otherwise builds the nanosecond string from whole milliseconds plus a padded microsecond remainder. `encodeMetrics` omits metrics with no points. `OtlpExporter` returns `{ ok: true, items: 0 }` for an empty endpoint or zero items, increments `consecutiveFailures` on non-OK responses and caught errors, resets it on success, truncates error text to 300 characters after applying the injected `redact`, and does not throw from `send`. `PeriodicExporter.flush` ignores a rejected `beforeSnapshot`.
-
-In `packages/observability/src/slo.ts`, latency results are `insufficient-data` below `minSamples`, `unmeasurable` when the threshold is not a histogram bound, and otherwise decided by `exactFractionAtOrBelow`. Ratio results are `insufficient-data` when the denominator is below `minSamples`. `exactFractionAtOrBelow`, `exactFractionBelow`, and `quantileFromBuckets` return `null` for empty points or, for the first two, a bound that is not present. `quantileFromBuckets` also returns `null` when the quantile lands in the unbounded top bucket.
+- `Counter.add` and `Histogram.record` ignore negative and non-finite values. `Gauge.set` ignores non-finite values. Throwing or non-finite gauge observers produce no point.
+- Instruments collapse volatile attributes to `_overflow` at `maxSeries` and collapse every attribute at `hardMaxSeries`; observations are still recorded. Seeded prior points are merged under the same distinct-series accounting, and reseeding replaces the prior layer.
+- `Histogram.record` places a value in the first bucket whose bound is greater than or equal to it. `exactFractionAtOrBelow`, `exactFractionBelow`, and `quantileFromBuckets` return `null` for empty input; the exact-fraction functions also return `null` when the bound is absent, and `quantileFromBuckets` returns `null` in the unbounded top bucket.
+- SLO latency evaluation returns `insufficient-data` below `minSamples` and `unmeasurable` when the threshold is not a histogram bound. Ratio evaluation returns `insufficient-data` below its denominator floor.
+- `OtlpExporter` returns `{ ok: true, items: 0 }` for an empty endpoint or empty batch, increments `consecutiveFailures` on non-OK responses and caught errors, resets it on success, and truncates error text to 300 characters after applying the optional redactor.
+- `parseTraceparent` accepts only version `00` with non-zero lowercase-hex trace and span ids. `Tracer` buffers only sampled spans, drops the oldest when `maxSpans` is reached, increments `dropped`, and makes `Span.end` idempotent with end time clamped to at least the start time. `withSpan` marks failure and rethrows.
 
 ## Connections
 
-`packages/observability/src/metrics.ts` uses `Bun.CryptoHasher` in `boundValue`.
-
-`packages/observability/src/trace.ts` imports `AsyncLocalStorage` from `node:async_hooks`, `randomBytes` from `node:crypto`, and `cleanAttributes` from `packages/observability/src/metrics.ts`.
-
-`packages/observability/src/otlp.ts` imports snapshot types from `packages/observability/src/metrics.ts` and `SpanRecord` from `packages/observability/src/trace.ts`. It uses the global `fetch` unless a `FetchLike` is injected, and uses `AbortSignal.timeout` with `timeoutMs`.
-
-`packages/observability/src/slo.ts` imports from `packages/observability/src/metrics.ts`, `packages/observability/src/instruments.ts`, `packages/observability/src/burn.ts`, and `packages/observability/src/breaker.ts`.
-
-`packages/observability/src/plane-telemetry.ts` imports from `packages/observability/src/breaker.ts`, `packages/observability/src/metrics.ts`, and `packages/observability/src/trace.ts`.
+- `packages/observability/src/otlp.ts` imports snapshot types from `packages/observability/src/metrics.ts` and `SpanRecord` from `packages/observability/src/trace.ts`.
+- `packages/observability/src/trace.ts` imports `cleanAttributes` and attribute types from `packages/observability/src/metrics.ts`, plus `AsyncLocalStorage` from `node:async_hooks` and `randomBytes` from `node:crypto`.
+- `packages/observability/src/slo.ts` imports metric helpers from `packages/observability/src/metrics.ts`, `METRIC` from `instruments.ts`, burn-ledger helpers from `burn.ts`, and plane types from `breaker.ts` in the same directory.
+- `packages/observability/src/plane-telemetry.ts` imports from `breaker.ts`, `metrics.ts`, and `trace.ts` in the same directory.
+- `packages/observability/src/metrics.ts` uses `Bun.CryptoHasher` in `boundValue`. `OtlpExporter` uses injected `fetch` and `redact` functions when provided.
 
 ## Review notes
 
-When changing `packages/observability/src/metrics.ts`, check series-cap placement, `distinct` accounting across live and prior layers, overflow counting, restored-point folding, and attribute truncation collisions.
-
-When changing `packages/observability/src/otlp.ts`, check that 64-bit integer fields remain strings, empty metrics stay omitted, span parent omission stays conditional, and failure results keep status, item count, redaction, and truncation.
-
-When changing `packages/observability/src/trace.ts`, check traceparent validation, sampled-flag inheritance, buffer eviction, `droppedSpans`, and scope propagation through `AsyncLocalStorage`.
-
-When changing `packages/observability/src/slo.ts`, check numerators, denominators, `where` filters, minimum-sample gates, histogram-bound requirements, and the separate denominators used by `evaluateAdmissionSlo` and `evaluatePlaneSlos`.
-
-When changing `packages/observability/src/plane-telemetry.ts`, check that unknown planes and malformed operation labels still map to `other`, and that gauge readings omit missing or non-finite plane values.
+- Check bucket-bound changes against SLO thresholds, because latency verdicts require the threshold to be an exact bound.
+- Check series-cap changes against both live and seeded-prior paths, including distinct counting and overflow folding.
+- Check OTLP integer fields remain string-encoded and that `startedAt` handling stays consistent for cumulative points.
+- Check new attributes for unbounded values, length bounding, and whether they bypass the volatile or hard caps.
+- Check sampling, traceparent parsing, span-buffer eviction, and gauge observer failures for dropped or misattributed records.
 
 <!-- openwiki:generated -->
 
