@@ -118,6 +118,23 @@ export interface ScoredReply {
 	degraded_datasets?: Array<{ dataset: string; reason: string }>;
 }
 
+/**
+ * Normalize a reply fetched from a deployed server at the fetch boundary. A pre-Phase-145 server
+ * omits `degraded` on healthy replies (the old `degraded?: true` wire shape), so the required-boolean
+ * type would otherwise lie at runtime (`undefined`); degraded replies carried `degraded: true` then too.
+ * Inference mirrors `withInferredDegraded` (`docs-search.ts`): missing flag + `fallback`, a
+ * `none`/`hindsight` backend, or any `degraded_datasets` ⇒ degraded, else healthy.
+ */
+export function normalizeScoredReply(raw: unknown): ScoredReply {
+	const reply = raw as ScoredReply & { backend?: string; fallback?: string };
+	if (typeof reply.degraded === "boolean") return reply;
+	return {
+		...reply,
+		degraded:
+			reply.fallback !== undefined || reply.backend === "none" || reply.backend === "hindsight" || (reply.degraded_datasets?.length ?? 0) > 0,
+	};
+}
+
 export interface GoldenScore {
 	citations: number;
 	precision_at_k: number;
@@ -392,7 +409,7 @@ export async function main(argv: readonly string[], io: GoldenIo): Promise<numbe
 				io.stderr(`${fixture.id}: POST /docs/search answered ${response.status}`);
 				return 3;
 			}
-			reply = (await response.json()) as ScoredReply;
+			reply = normalizeScoredReply(await response.json());
 		} catch (cause) {
 			io.stderr(`${fixture.id}: POST /docs/search failed — ${cause instanceof Error ? cause.message : String(cause)}`);
 			return 3;
@@ -602,7 +619,7 @@ export async function runCanary(io: GoldenIo): Promise<number> {
 				io.stderr(`${fixture.id}: POST /docs/search answered ${response.status}`);
 				return 3;
 			}
-			reply = (await response.json()) as ScoredReply;
+			reply = normalizeScoredReply(await response.json());
 			if (!Array.isArray(reply.chunks)) throw new Error("the reply has no chunks list");
 		} catch (cause) {
 			io.stderr(`${fixture.id}: POST /docs/search failed — ${cause instanceof Error ? cause.message : String(cause)}`);

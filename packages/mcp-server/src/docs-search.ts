@@ -203,12 +203,14 @@ export interface SearchReply {
 }
 
 /**
- * The single rehydration of `degraded` for a reply stored before it became required. Only the routing
- * fields `searchReplyStorable` also keys on imply degradation: an explicit `fallback` marker, or any
- * `degraded_datasets`. The `backend` name alone does not — a stored reply was storable (hence healthy)
- * whatever backend named it, and a `none`/`hindsight` shape omitting the flag (test fixtures, tandem-off
- * empties) must not flip false→true and change storable/health semantics. Genuine fallback replies carry
- * `fallback`/`degraded: true` from their constructor. Replies already carrying a boolean pass through.
+ * The single rehydration of `degraded` for a reply stored before it became required. Degradation is
+ * implied by an explicit `fallback` marker, any `degraded_datasets`, or a `backend` that cannot have
+ * served the whole answer: `none` (the pre-Phase-145 `failed()` shape — no backend answered) and
+ * `hindsight` (never a configured primary; only the fallback serves under that name, so without an
+ * explicit healthy marker it was fallback-served). Such replies were never storable, so rehydrating
+ * them `degraded: true` keeps `searchReplyStorable`/health from replaying a failed answer as healthy.
+ * A primary-named reply (`index`/`lightrag`) without other markers rehydrates healthy, and replies
+ * already carrying a boolean pass through untouched.
  */
 export function withInferredDegraded<
 	T extends { degraded?: boolean | undefined; fallback?: unknown; backend: string; degraded_datasets?: readonly { dataset: string; reason: string }[] | undefined },
@@ -216,7 +218,11 @@ export function withInferredDegraded<
 	if (typeof reply.degraded === "boolean") return reply as T & { degraded: boolean };
 	return {
 		...reply,
-		degraded: reply.fallback !== undefined || (reply.degraded_datasets?.length ?? 0) > 0,
+		degraded:
+			reply.fallback !== undefined ||
+			reply.backend === "none" ||
+			reply.backend === "hindsight" ||
+			(reply.degraded_datasets?.length ?? 0) > 0,
 	};
 }
 

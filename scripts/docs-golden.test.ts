@@ -17,6 +17,7 @@ import {
 	formatScore,
 	loadFixtures,
 	main,
+	normalizeScoredReply,
 	parseArgs,
 	readSloReadings,
 	resolveEmitBearer,
@@ -214,6 +215,15 @@ describe("the CLI", () => {
 		};
 		return { goldenIo, out, err, requests };
 	}
+
+	test("normalizeScoredReply rehydrates an old-wire reply: healthy omits degraded, degraded shapes infer true (F-26)", () => {
+		expect(normalizeScoredReply({ chunks: [], backend: "index" }).degraded).toBe(false);
+		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded: true }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "none" }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "hindsight" }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d", reason: "boom" }] }).degraded).toBe(true);
+		expect(normalizeScoredReply({ chunks: [], backend: "index", degraded: false }).degraded).toBe(false);
+	});
 
 	test("parses its three modes and nothing else", () => {
 		expect(parseArgs([])).toEqual({ mode: "offline" });

@@ -1094,17 +1094,17 @@ describe("a docs reply names who served it", () => {
 		expect(primaryDidNotServe(reply, "index")).toBe(false);
 	});
 
-	test("withInferredDegraded is the one rehydration: only fallback/degraded_datasets imply degraded, backend alone does not (Phase 145 F-22/F-11/F-12)", () => {
+	test("withInferredDegraded is the one rehydration: fallback/degraded_datasets/none/hindsight imply degraded; a primary backend alone does not (Phase 145 F-24/F-25)", () => {
 		const base = { chunks: [], untrusted: "x", backend: "lightrag" as const };
 		expect(withInferredDegraded({ ...base }).degraded).toBe(false);
 		expect(withInferredDegraded({ ...base, degraded_datasets: [{ dataset: "agent-substrate", reason: "boom" }] }).degraded).toBe(true);
 		expect(withInferredDegraded({ ...base, backend: "hindsight" as const, fallback: "hindsight" as const }).degraded).toBe(true);
-		// Backend name alone is not degradation: a stored/fixture `none` or `hindsight` shape omitting the
-		// flag rehydrates healthy, matching `searchReplyStorable` (which keys on degraded/routing fields).
-		expect(withInferredDegraded({ ...base, backend: "hindsight" as const }).degraded).toBe(false);
-		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "hindsight" as const }))).toBe(true);
-		expect(withInferredDegraded({ ...base, backend: "none" as const }).degraded).toBe(false);
-		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "none" as const }))).toBe(true);
+		// A pre-Phase-145 `none` reply was a failed answer, and `hindsight` is only ever the fallback's
+		// name: omitting the flag, both rehydrate degraded and therefore not storable (never replayed healthy).
+		expect(withInferredDegraded({ ...base, backend: "hindsight" as const }).degraded).toBe(true);
+		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "hindsight" as const }))).toBe(false);
+		expect(withInferredDegraded({ ...base, backend: "none" as const }).degraded).toBe(true);
+		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "none" as const }))).toBe(false);
 		expect(searchReplyStorable(withInferredDegraded({ ...base, backend: "hindsight" as const, fallback: "hindsight" as const }))).toBe(false);
 		expect(searchReplyStorable(withInferredDegraded({ ...base, degraded_datasets: [{ dataset: "agent-substrate", reason: "boom" }] }))).toBe(false);
 		expect(withInferredDegraded({ ...base, degraded: false }).degraded).toBe(false);
