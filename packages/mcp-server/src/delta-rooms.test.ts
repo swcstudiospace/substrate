@@ -647,7 +647,8 @@ describe("waking a room's recipients", () => {
 	});
 
 	test("a turn notice names its poster, not the opener, and the closing notice names no huddle_say", async () => {
-		const h = await harness({ SUBSTRATE_HUDDLE: "on" });
+		// Both posters must be agent principals here, or the inbox refuses their notices before any session is woken.
+		const h = await harness({ SUBSTRATE_HUDDLE: "on", [STEERING_AGENT_PRINCIPALS_ENV]: "omp,muse" });
 		const mark = async (surface: "omp" | "muse", session: { sessionId: string; sessionBinding: string }) => {
 			const last = h.queued(session.sessionId).slice(-1)[0];
 			if (last !== undefined) await h.substrate.steeringMarkRead({ surface, isOperator: false }, { directive_id: last.id, session_id: session.sessionId, session_binding: session.sessionBinding });
