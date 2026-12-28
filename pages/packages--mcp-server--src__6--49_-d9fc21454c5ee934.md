@@ -1,37 +1,39 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (6/49)","sourcesHash":"94940fb74fabff63cb1b67083410a6d50ec656364366cc956cee438f31951696","sourceSha":"911a366021bced02490f8ee00aadeae907880b09","sources":["packages/mcp-server/src/config.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (6/49)","sourcesHash":"6beee76d66d896489383e913af7030821834326c135cbe77ddeb445202022b76","sourceSha":"ce04ef39de129ea524fffe4e66d2511cd31bbb80","sources":["packages/mcp-server/src/confidence-calibration.ts","packages/mcp-server/src/config.ts"]} -->
 # packages/mcp-server/src (6/49)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src/config.ts` defines environment-derived configuration types and parsers for the MCP server, including the central `SubstrateConfig` shape.
+This part of the codebase provides in-process confidence calibration for recall sources and environment-derived configuration for the MCP server.
 
 ## Interface
 
-Exported parsers accepting an env map defaulting to `process.env` include `lightragFromEnv`, `teiFromEnv`, `databendFromEnv`, `andaFromEnv`, `andaCognitionFromEnv`, `embedCacheFromEnv`, `railwayHostingFromEnv`, `resolveLightragQueryMode`, `resolveDocsBackend`, `warehouseBriefFromEnv`, `warehouseMemoryMergeFromEnv`, `parseFabricConfig`, `tokenConfig`, `loadRagMachineSettings`, `assertGreptimeEnforceBoot`, and `loadConfig`. `loadConfig` also takes optional `ConfigProbes`; its body is truncated in this part after the `SUBSTRATE_PORT` range check, so its full returned construction is not described here.
-
-Other exported helpers are `docIndexEnabled`, `anonymousBridge`, `tokenedSurfaces`, `tokenEnvName`, and `fabricModeEnvName`. Within the shown code, `lightragFromEnv` is called by `resolveDocsBackend` and `railwayHostingFromEnv`; `resolveDocsBackend`, `parseGreptimeRecallMode`-related greptime checking, `loadDbEndpointSettings`, `tokenConfig`, `cacheSettings`, `loadPlanningSettings`, and other loaders are called by the visible start of `loadConfig`. External callers are not shown.
-
-Exported types and constants include `SubstrateConfig`, `LightragConfig`, `TeiConfig`, `DatabendConfig`, `AndaConfig`, `AndaCognitionSettings`, `EmbedCacheSettings`, `RailwayHostingConfig`, `GreptimeConfig`, `DocsBackend`/`DOCS_BACKENDS`, `WarehouseFeatureMode`, `AndaMode`, `RagMachineSettings`, `SloNotifySettings`, `ConfigProbes`, `ConfigError`, and defaults such as `DEFAULT_TEI_TIMEOUT_MS`, `DEFAULT_DATABEND_TIMEOUT_MS`, `DEFAULT_ANDA_TIMEOUT_MS`, `DEFAULT_SLO_CHECKPOINT_PATH`, `DEFAULT_SKILLS_REPO`, and `DEFAULT_DESKTOP_DIR`. The shown `SubstrateConfig` declares fields for endpoints, tokens, docs planes, recall, planning, steering, event features, admission, SLOs, and many optional feature settings.
+- `packages/mcp-server/src/confidence-calibration.ts` exports `CalibrationReport`, `CALIBRATION_MIN_SAMPLES` (`30`), `CalibrationTracker` with `observe(source, belief, outcome)` and `report()`, and `armBelief(arm)`, which computes `alpha / (alpha + beta)`.
+- `packages/mcp-server/src/config.ts` (only part 1 of 2 shown) exports config types and constants including `SubstrateConfig`, `LightragConfig`, `TeiConfig`, `DatabendConfig`, `AndaConfig`, `RailwayHostingConfig`, `GreptimeConfig`, `DocsBackend`/`DOCS_BACKENDS`, `WarehouseFeatureMode`, `AndaMode`, and `SloNotifySettings`.
+- The same file exports parsers and helpers including `resolveLightragQueryMode`, `lightragFromEnv`, `teiFromEnv`, `databendFromEnv`, `warehouseBriefFromEnv`, `warehouseMemoryMergeFromEnv`, `andaCognitionFromEnv`, `andaFromEnv`, `embedCacheFromEnv`, `resolveDocsBackend`, `docIndexEnabled`, `railwayHostingFromEnv`, `tokenEnvName`, `fabricModeEnvName`, `parseFabricConfig`, `ConfigError`, `tokenConfig`, `anonymousBridge`, `tokenedSurfaces`, `loadRagMachineSettings`, `assertGreptimeEnforceBoot`, and `loadConfig`.
+- Within the shown code, `loadConfig` calls helpers including `parseGreptimeRecallMode`, `assertGreptimeEnforceBoot`, `loadDbEndpointSettings`, `tokenConfig`, `resolveDocsBackend`, `cacheSettings`, `loadCachePreloadSettings`, and `loadPlanningSettings`; `resolveDocsBackend` calls `lightragFromEnv`. Callers outside the shown source are not described here.
 
 ## Contracts
 
-Missing primary URLs make `lightragFromEnv`, `teiFromEnv`, `databendFromEnv`, and `andaFromEnv` return `null`; `andaFromEnv` prefers `ANDA_NEXUS_URL` over `ANDA_BRAIN_URL`. Several numeric settings use `boundedInt`, whose definition is not in this part, with stated fallback values and ranges at call sites, for example TEI timeout `100..120_000`, TEI batch `1..512`, and Anda timeout `100..120_000`. TEI dimension is accepted only when it matches digits and is `1..8192`.
-
-Warehouse and Anda mode parsing maps only recognised `shadow`/`enforce` spellings, case-insensitively after trimming, to those modes; other values become `off`. `andaLedgerThreshold` accepts only finite numbers in `0..1`, otherwise using `DEFAULT_ANDA_LEDGER_THRESHOLD`. `resolveDocsBackend` returns `rejected` for an unrecognised `SUBSTRATE_DOCS_BACKEND` and falls back to `index` when no LightRAG URL is configured, otherwise `lightrag`; `docIndexEnabled` is true only for `docsBackend === "index"` with `docsBackendDefaulted` false.
-
-`railwayHostingFromEnv` returns `null` only when token, project, environment, service, private-domain, effective URL, and project override are all absent. Its `lightrag` field uses the `SUBSTRATE_LIGHTRAG_*` URL override before the base LightRAG URL.
-
-`parseFabricConfig` throws `ConfigError` for an unknown fabric mode, a malformed root fingerprint, any engaged mode without a root fingerprint, a malformed `SUBSTRATE_FABRIC_URL`, a non-origin or credential-bearing URL, and `enforce` combined with non-loopback plain HTTP. `tokenConfig` throws `ConfigError` when a `SUBSTRATE_TOKEN_*` key names no surface in `SURFACES` or when one token value appears under two different token variables. Several internal wrappers — `repoScopeOrRefuse`, `memoryDigestOrRefuse`, `sessionShadowOrRefuse`, `capabilityRoutingOrRefuse`, `artefactsOrRefuse`, `skillLendingOrRefuse`, `fsmBindingsOrRefuse`, `crewPhaseRequiresOrRefuse`, `guestTenantsOrRefuse`, and `memoryScopeOrRefuse` — convert a failed parse result into `ConfigError`.
-
-By contrast, internal `readSkills`, `readEvmAnchor`, and `readSolana` record problems in returned fields rather than throwing in the shown code. `readAnchorSignerSet` returns a null set plus a problem string for empty or invalid signer sets. `allowAnonymousFrom` treats `1|true|yes` as true, `0|false|no` as false, and otherwise returns whether the token count is zero. `assertGreptimeEnforceBoot` rethrows failures from `assertGreptimeEnforceAllowed` as `ConfigError`.
+- `CalibrationTracker.observe` ignores a verdict when `belief` is non-finite or outside `[0, 1]`; otherwise it accumulates count, squared error `(belief - outcome) ** 2`, belief sum, and outcome sum per source in a private `Map`.
+- `CalibrationTracker.report` sorts sources lexicographically and returns `brier` as mean squared error, plus mean belief and mean outcome. Its verdict is `unknown` below 30 samples, `well-calibrated` at Brier `<​= 0.15`, `poor` above `0.25`, and otherwise `fair`.
+- In `packages/mcp-server/src/config.ts`, several URL parsers trim whitespace, strip trailing slashes, and return `null` when the primary URL is empty, including `lightragFromEnv`, `teiFromEnv`, `databendFromEnv`, and `andaFromEnv`; `andaFromEnv` prefers `ANDA_NEXUS_URL` over `ANDA_BRAIN_URL`.
+- Mode parsers shown convert some invalid values to `off`, including `warehouseFeatureMode`, `andaFeatureMode`, the global Anda mode in `andaFromEnv`, and `bankTopologyMode`. `resolveLightragQueryMode` returns `mode: null` and `rejected: true` for a non-empty unrecognised value; `resolveDocsBackend` returns the `LIGHTRAG_URL`-derived fallback and carries the rejected raw value.
+- Other parsers enforce by throwing `ConfigError`: `parseFabricConfig` throws for an unknown fabric mode, a malformed root fingerprint, an engaged mode without a root fingerprint, an invalid fabric URL, a non-origin URL, or non-loopback `http:` with an `enforce` surface. `tokenConfig` throws when a `SUBSTRATE_TOKEN_*` variable names no known surface or when the same token value appears under two different variables.
+- `readSkills`, `readEvmAnchor`, `readSolana`, and `readAnchorSignerSet` (non-exported in the shown part) record problems in returned fields rather than throwing for the invalid combinations they check. The shown start of `loadConfig` throws `ConfigError` when cache preload is requested under the stated cache-off condition and when a parsed `SUBSTRATE_PORT` exceeds `65535`; the rest of `loadConfig` was not shown.
 
 ## Connections
 
-This file imports loaders, parsers, types, and constants from many sibling modules under `packages/mcp-server/src`, including `analytics-settings.ts`, `fabric-auth.ts`, `cognition-settings.ts`, `memory-quota.ts`, `planes/plane-kit.ts`, `planes/cloud-settings.ts`, `write-guard.ts`, `recall-enhance.ts`, `planes/plane-settings.ts`, `planes/superset.ts`, `planes/spacetime.ts`, `gpc/settings.ts`, `r2.ts`, `db-endpoints.ts`, `anda/write-admission.ts`, `docs-ingest.ts`, `env-flag.ts`, `lease.ts`, `planes/nats.ts`, `memory-policy.ts`, `memory-recall.ts`, `greptime-mode.ts`, `planes/docs-wire.ts`, `planes/lightrag.ts`, `railway.ts`, `planes/hindsight.ts`, `recall-snapshot.ts`, `tandem-recall.ts`, `planning/config.ts`, `anda/ledger-submit.ts`, `planning/steering.ts`, and numerous phase-specific modules. It also imports from `@​substrate/ledger`, `@​substrate/corpus`, `@​substrate/observability`, and `node:crypto`. Some referenced helpers, including `boundedInt`, `loadDbEndpointSettings`, `cacheSettings`, and `loadCachePreloadSettings`, are used but not defined in the shown part.
+- `packages/mcp-server/src/confidence-calibration.ts` has no imports in the shown source and keeps its state only in the tracker instance's private map.
+- `packages/mcp-server/src/config.ts` imports many sibling modules under `packages/mcp-server/src`, including settings parsers for analytics, cognition, fabric auth, memory quota, planes, write guard, recall, steering, planning, admission, endpoints, and event features.
+- The same file imports `createHash` and `timingSafeEqual` from `node:crypto`, ledger helpers and types from `@​substrate/ledger`, SLO threshold loading from `@​substrate/corpus`, and admission/breaker helpers from `@​substrate/observability`.
 
 ## Review notes
 
-Check that any new environment variable follows the surrounding pattern shown here: trim input, define the unset behaviour, and choose explicitly between returning `null`, falling back to a default, recording a `problem` or `rejected` field, or throwing `ConfigError`. Verify changed bounds in `boundedInt` and regex-based parsers, mode spellings that must remain fail-closed to `off`, and URL normalisation such as trailing-slash removal. For token or fabric changes, check duplicate-token detection, unknown-surface handling, fingerprint requirements, and URL restrictions in `parseFabricConfig`. For `SubstrateConfig` field additions, confirm the corresponding construction in the unseen remainder of `loadConfig` and any boot-warning handling, which are not visible in this part.
+- Check changes to `CALIBRATION_MIN_SAMPLES` and the Brier thresholds together, since verdicts depend on both sample count and score boundaries.
+- Check `armBelief` callers or inputs when changing it: the shown function has no guard for `alpha + beta` being zero or non-finite.
+- When changing config parsing, preserve the distinction between values that fall back, values carried back as rejected/problem fields, and values that throw `ConfigError` at boot.
+- Review any change to `tokenConfig` and `parseFabricConfig` for error-message content and for duplicate-token or unknown-surface handling.
+- Because only part 1 of `packages/mcp-server/src/config.ts` is shown, do not infer the unseen remainder of `loadConfig` or other later definitions from this page.
 
 <!-- openwiki:generated -->
 
@@ -60,4 +62,5 @@ Check that any new environment variable follows the surrounding pattern shown he
 
 ## Files
 
+- `packages/mcp-server/src/confidence-calibration.ts`
 - `packages/mcp-server/src/config.ts`
