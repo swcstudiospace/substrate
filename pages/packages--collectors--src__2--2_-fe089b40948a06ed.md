@@ -1,45 +1,40 @@
-<!-- openwiki:v1 {"module":"packages/collectors/src (2/2)","sourcesHash":"4b225c96faba2cccab563f6e410f17f819b9f17246c0dc72d0b35637812cd2ae","sourceSha":"a8918ef7bdc15c9877e98e843889f508f05c2a76","sources":["packages/collectors/src/herdr.ts","packages/collectors/src/install-git-hook.ts","packages/collectors/src/muse.ts","packages/collectors/src/spool-test-env.ts","packages/collectors/src/spool.ts","packages/collectors/src/status.ts","packages/collectors/src/transcript-ref.ts","packages/collectors/src/worktree-graph.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/collectors/src (2/2)","sourcesHash":"c3a6aa148b87121cbc8a4d2e1dd70f5923fec623297b43ce10594eb2a578f9bd","sourceSha":"730bb1c7f6bdce0e499e5326c3d2f24893dc08a3","sources":["packages/collectors/src/herdr-map.ts","packages/collectors/src/herdr-state.ts","packages/collectors/src/herdr.ts","packages/collectors/src/install-git-hook.ts","packages/collectors/src/muse.ts","packages/collectors/src/spool-test-env.ts","packages/collectors/src/spool.ts","packages/collectors/src/status.ts","packages/collectors/src/transcript-ref.ts","packages/collectors/src/worktree-graph.ts"]} -->
 # packages/collectors/src (2/2)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/collectors/src` implements the herdr and Muse collectors, the git-hook installer, a shared bounded event spool, read-only status reporting, and helpers that attribute repos, worktrees, and transcript locations.
+This part of the codebase collects substrate events and briefs from herdr, Muse, git hooks and local files, with bounded on-disk spooling and state reconciliation.
 
 ## Interface
 
-- `packages/collectors/src/herdr.ts` exports `POLL_MS`, `DEBOUNCE_MS`, `attributePane`, `GLOBAL_SUBSCRIPTIONS`, `paneSubscription`, `resolveSocketPath`, `makeLineReader`, and `HerdrCollector` with `fromArgs`, `markDirty`, `flush`, `startWatch`, `stop`, and `runPass`; its main block runs one pass or watches.
-- `packages/collectors/src/install-git-hook.ts` exports `CORPUS_HOOKS`, `CORPUS_BLOCK_BEGIN`, `CORPUS_BLOCK_END`, `corpusHookBlock`, `HOOK_STATES`, `HookState`, `HookReport`, `installCorpusHooks`, and `uninstallCorpusHooks`; its main block inspects, installs, refreshes, or only checks hooks per repo.
-- `packages/collectors/src/muse.ts` exports `POLL_MS`, `MARKER_START`, `MARKER_END`, state types, `emptyState`, `stateFile`, `loadState`, `saveState`, `repoList`, `pointerBlock`, `ledgerAvailable`, `fetchBrief`, `writeIfChanged`, `ensurePointer`, `ensureExclude`, `briefPathFor`, `pass`, and `watchRound`; its main block runs `pass` and optionally repeats it via `watchRound`.
-- `packages/collectors/src/spool.ts` exports spool limits, `spoolConfig`, `spoolBackoffMs`, `canonicalJson`, `contentKey`, spool entry/report types, and `EventSpool` with `append`, `drain`, `stats`, `eligible`, `sweepSettled`, and `list`.
-- `packages/collectors/src/status.ts` exports `CollectorCounters`, `RefusedLine`, `StatusSummary`, and `summarize`.
-- `packages/collectors/src/transcript-ref.ts` exports `TRANSCRIPT_REF_NULL_REASONS`, `TranscriptRefResult`, `cursorTranscriptRef`, `grokTranscriptRef`, and `transcriptRefFor`, which dispatches by surface.
-- `packages/collectors/src/worktree-graph.ts` exports `WORKTREE_ROOT`, `worktreeRoots`, and `graphIdForWorktree`, called by `muse.ts` during `pass`.
-- `packages/collectors/src/spool-test-env.ts` exports `SPOOL_TEST_ENV_KEYS`, `isolateSpoolEnv`, and `isolatedChildEnv` for tests.
+- `packages/collectors/src/herdr-map.ts` exports `HERDR_AGENT_SURFACES`, `HERDR_UNMAPPED_AGENTS`, `HERDR_UNMAPPED`, `normalizeWireName`, `isRelease`, `surfaceForHerdrAgent`, `transitionToEvent`, and `mapHerdrEvent`. `transitionToEvent` converts a `HerdrTransition` to an `EventInput`; `mapHerdrEvent` handles only `pane.output_matched`.
+- `packages/collectors/src/herdr-state.ts` exports `HERDR_STATE_VERSION`, `emptyHerdrState`, `paneIdentity`, `defaultHerdrStatePath`, `loadHerdrState`, `saveHerdrState`, `graphOfPane`, `reconcile`, and `commitReconcile`. `HerdrCollector` in `packages/collectors/src/herdr.ts` calls `reconcile` and `commitReconcile` each pass.
+- `packages/collectors/src/herdr.ts` exports `POLL_MS`, `DEBOUNCE_MS`, `attributePane`, `GLOBAL_SUBSCRIPTIONS`, `paneSubscription`, `resolveSocketPath`, `makeLineReader`, and `HerdrCollector` with `markDirty`, `flush`, `startWatch`, `stop`, and `runPass`.
+- `packages/collectors/src/muse.ts` exports `POLL_MS`, `MARKER_START`, `MARKER_END`, `emptyState`, `stateFile`, `loadState`, `saveState`, `repoList`, `pointerBlock`, `ledgerAvailable`, `fetchBrief`, `writeIfChanged`, `ensurePointer`, `ensureExclude`, `briefPathFor`, `pass`, and `watchRound`.
+- `packages/collectors/src/install-git-hook.ts` exports `CORPUS_HOOKS`, `CORPUS_BLOCK_BEGIN`, `CORPUS_BLOCK_END`, `corpusHookBlock`, `HOOK_STATES`, `installCorpusHooks`, and `uninstallCorpusHooks`; its `main` installs or checks the post-commit hook and optionally corpus hooks.
+- `packages/collectors/src/spool.ts` exports `EventSpool` with `append`, `drain`, `stats`, `eligible`, `sweepSettled`, and `list`, plus `spoolConfig`, `spoolBackoffMs`, `canonicalJson`, `contentKey`, and size/TTL/attempt constants. `packages/collectors/src/spool-test-env.ts` exports `SPOOL_TEST_ENV_KEYS`, `isolateSpoolEnv`, and `isolatedChildEnv` for tests.
+- `packages/collectors/src/status.ts` exports `summarize`; `packages/collectors/src/transcript-ref.ts` exports `TRANSCRIPT_REF_NULL_REASONS`, `cursorTranscriptRef`, `grokTranscriptRef`, and `transcriptRefFor`; `packages/collectors/src/worktree-graph.ts` exports `WORKTREE_ROOT`, `worktreeRoots`, and `graphIdForWorktree`.
 
 ## Contracts
 
-- `HerdrCollector` coalesces pushes and polling through `dirty` plus a single `pumping` promise; a failed `runPass` re-marks dirty. `runPass` returns `{emitted: 0, failed: 1}` and does not reconcile when `session.snapshot` fails, posting transitions in order, blocking later transitions for an identity after a non-spooled failure, and treating a spooled failure as an advancing outcome. Socket RPCs time out after 5,000 ms, ignore malformed lines and mismatched `id`s, and `drop` removes only the affected global or pane socket.
-- `install-git-hook.ts` distinguishes `unknown` git failure from `not-a-repo`; existing post-commit hooks that do not contain its marker are left alone, and corpus blocks are rewritten or removed only when exactly one begin marker precedes one end marker. Paths failing its character allowlist stay as placeholders in generated shell.
-- `muse.ts` `repoList` throws for an empty list or any non-absolute entry. `fetchBrief` treats 304 as unchanged only when an etag was sent; empty 200 bodies and other non-OK statuses are failures. `pass` skips repos without a slug, counts ledger unavailability per repo, sends a stored etag only while the brief file exists, and leaves the brief unwritten on fetch failure. `briefPathFor` returns null for a symlinked `.substrate` or one resolving outside the repo, and `ensurePointer` makes no write when a start marker has no matching end.
-- `spool.ts` clamps configured caps to ceilings, rejects bodies over `SPOOL_BODY_CAP_BYTES`, drops oldest entries to satisfy count and byte caps, expires by TTL and attempt count, and reports drops through `onDrop`. `EventSpool.read` treats a missing file as empty but throws `SpoolReadError` for other read failures; `compact` re-reads under an `O_EXCL` lock and merges retry deltas by entry id. `drain` is single-flight per instance, stops after three consecutive retry outcomes, and `hold` and `skip` outcomes do not consume attempts.
-- `status.ts` `summarize` throws on an unparseable `since`, skips non-JSON or ts-less refused lines, and sums object-valued `unmapped` counters into `extras`.
-- `transcript-ref.ts` returns explicit null reasons for missing session ids, missing turn identifiers, invalid fields, cursor locator mismatches, and surfaces outside `SURFACES`; candidates are validated through `parseTranscriptRef`. `worktree-graph.ts` returns null for relative, root-equal, traversal-escaping, or non-matching first-segment paths, and the first containing root decides.
+- In `packages/collectors/src/herdr-state.ts`, `loadHerdrState` returns `firstRun: true` for a missing file, unparseable JSON, or `version !== 2`. `reconcile` with `seed` emits no transitions. A status of `unknown` updates `raw_status` silently; leaving `unknown` compares against the last emitted `status`. A changed agent, missing agent, missing pane, or changed `graph_id` (when a cwd is present) produces `session.end`. `commitReconcile` does not advance an identity after `failed` or `skipped`; `stored`, `refused`, and `spooled` advance it, with `spooled` also incrementing `failed`. `saveHerdrState` writes `${path}.tmp` then renames, returning `false` on failure.
+- In `packages/collectors/src/herdr-map.ts`, unmapped agents return `null` from `surfaceForHerdrAgent`; `mapHerdrEvent` returns `null` for non-`pane.output_matched` names, missing agent, or unmapped surface, and omits `repo`.
+- In `packages/collectors/src/spool.ts`, `append` rejects bodies over `SPOOL_BODY_CAP_BYTES` and lines over `maxBytes`, drops oldest entries on overflow, and never throws. `drain` removes delivered/refused entries, retries others with incremented attempts, stops after 3 consecutive retry failures, and reports `readFailed` without rewriting an unreadable file.
+- In `packages/collectors/src/muse.ts`, `repoList` throws on empty input or a non-absolute entry. `pass` counts `fetch_failed` when the ledger is unavailable, skips repos with no slug as `no_slug`, leaves `BRIEF.md` unchanged on fetch failure or 304, and only sends a stored `etag` while `BRIEF.md` exists. `ensurePointer` returns `orphan` and does not write when a start marker lacks an end. `briefPathFor` returns `null` when `.substrate` is a symlink or resolves outside the repo.
+- In `packages/collectors/src/install-git-hook.ts`, a hook file without exactly one ordered corpus block pair is treated as foreign and left unchanged by install and uninstall. In `packages/collectors/src/transcript-ref.ts`, surfaces other than `cursor`, `grok-build`, `omp`, and `claude-code` return `no-turn-id`, and unknown surfaces return `unsupported-surface`.
 
 ## Connections
 
-- `herdr.ts` depends on `node:net`, `../../cli/src/guards.ts`, `./emit.ts`, `./spool.ts`, `./git-context.ts`, `./herdr-map.ts`, and `./herdr-state.ts`.
-- `muse.ts` depends on `node:fs`, `node:path`, `../../cli/src/guards.ts`, `../../mcp-server/src/redact.ts`, `./git-context.ts`, and `./worktree-graph.ts`.
-- `spool.ts` depends on `node:crypto`, `node:fs`, `node:path`, `../../mcp-server/src/env-flag.ts`, and `../../mcp-server/src/types.ts`.
-- `transcript-ref.ts` depends on `../../mcp-server/src/session-events.ts` and `../../mcp-server/src/types.ts`.
-- `install-git-hook.ts` and parts of `muse.ts` shell out through `boundedGit` from `./git-context.ts`; `status.ts` reads state and refused-emit files from disk; `worktree-graph.ts` uses only string and `posix` path operations.
+- `packages/collectors/src/herdr-map.ts` imports `redact` and `EventInput`/`Surface` types from `packages/mcp-server/src/redact.ts` and `packages/mcp-server/src/types.ts`. `packages/collectors/src/herdr-state.ts` imports from `packages/collectors/src/herdr-map.ts` and `packages/collectors/src/worktree-graph.ts`, and uses `node:fs`/`node:path`.
+- `packages/collectors/src/herdr.ts` uses `node:net`, `isRecord` from `packages/cli/src/guards.ts`, `postEvent`/`drainEventSpool` from `packages/collectors/src/emit.ts`, `spoolConfig` from `packages/collectors/src/spool.ts`, and `repoSlug`/`branchFor` from `packages/collectors/src/git-context.ts`.
+- `packages/collectors/src/muse.ts` depends on `redact`, `boundedGit`/`branchFor`/`repoSlug`, and `graphIdForWorktree`, and fetches `${SUBSTRATE_URL}/healthz` and `/brief`. `packages/collectors/src/transcript-ref.ts` validates through `parseTranscriptRef` from `packages/mcp-server/src/session-events.ts`.
 
 ## Review notes
 
-- Check debounce, single-flight, outage, and blocked-identity behaviour together when touching `herdr.ts`, and verify socket cleanup in `stop` for every start path.
-- When changing generated hooks, test absent, own, foreign, damaged-marker, symlink/non-file, and shebang-only cases, plus paths rejected by the allowlist.
-- For `muse.ts`, test ledger-down, no-slug, 304 with and without a stored etag, deleted brief files, orphan markers, and symlinked `.substrate` cases.
-- For `spool.ts`, test concurrent append during drain, torn tails, oversize files, failed write-backs, stale locks, and merged attempt counts across processes.
-- For `transcript-ref.ts` and `worktree-graph.ts`, keep null-reason and first-root decisions stable for every surface and root ordering.
+- Check prototype-key handling when changing unmapped-agent counting in `packages/collectors/src/herdr-state.ts`: `unmappedCount` uses `Object.hasOwn` and `setUnmappedCount` uses `Object.defineProperty`.
+- Check identity blocking and `spooled` advancement when changing `HerdrCollector.runPass` or `commitReconcile`, since later transitions for a blocked identity become `skipped`.
+- Check lock, torn-line, and delta-merge behaviour when changing `packages/collectors/src/spool.ts`: `rewriteLocked` merges retry deltas against the current file rows, and drops are announced only after a committed rewrite.
+- Check marker, symlink, and ETag conditions when changing `packages/collectors/src/muse.ts`, and damaged-block detection when changing corpus hooks in `packages/collectors/src/install-git-hook.ts`.
 
 <!-- openwiki:generated -->
 
@@ -59,6 +54,8 @@ This part of `packages/collectors/src` implements the herdr and Muse collectors,
 
 ## Files
 
+- `packages/collectors/src/herdr-map.ts`
+- `packages/collectors/src/herdr-state.ts`
 - `packages/collectors/src/herdr.ts`
 - `packages/collectors/src/install-git-hook.ts`
 - `packages/collectors/src/muse.ts`
