@@ -38,6 +38,23 @@ describe("bounded", () => {
 	});
 });
 
+describe("bounded signal", () => {
+	test("aborts the work's signal at the deadline and leaves a settled call's signal alone", async () => {
+		let hung: AbortSignal | undefined;
+		await bounded((signal) => {
+			hung = signal;
+			return new Promise<never>(() => {});
+		}, 10);
+		expect(hung?.aborted).toBe(true);
+		let done: AbortSignal | undefined;
+		await bounded(async (signal) => {
+			done = signal;
+		}, 10);
+		await Bun.sleep(25);
+		expect(done?.aborted).toBe(false);
+	});
+});
+
 describe("PlaneBreaker", () => {
 	test("opens after the threshold, then lets exactly one probe through after openMs", () => {
 		let t = 0;
@@ -101,6 +118,28 @@ describe("PlaneCore", () => {
 		t = 100;
 		expect(await p.go(g)).toEqual({ ok: true, value: 1 });
 		expect(p.snapshot().breaker).toBe("closed");
+	});
+
+	test("work past the cap is refused without reaching the port or the breaker, until a running call settles", async () => {
+		class Capped extends PlaneCore {
+			call(work: () => Promise<void>) {
+				return this.run(work);
+			}
+		}
+		const p = new Capped({ name: "capped", mode: "shadow", probePort: async () => {}, closePort: async () => {}, deadlineMs: 10, maxInFlight: 1, breaker: { failureThreshold: 2 } });
+		const held = Promise.withResolvers<void>();
+		// Times out for the caller, but the work ignores its signal and keeps its slot.
+		expect(await p.call(() => held.promise)).toEqual({ ok: false, outcome: "failed", reason: "timeout" });
+		let reached = 0;
+		const next = async () => {
+			reached += 1;
+		};
+		for (let i = 0; i < 3; i++) expect(await p.call(next)).toEqual({ ok: false, outcome: "failed", reason: "overloaded" });
+		expect(reached).toBe(0);
+		expect(p.snapshot().breaker).toBe("closed");
+		held.resolve();
+		await Bun.sleep(0);
+		expect(await p.call(next)).toEqual({ ok: true, value: undefined });
 	});
 
 	test("probe outcome is recorded and a bad deadline throws", async () => {

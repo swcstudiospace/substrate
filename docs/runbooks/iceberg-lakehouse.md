@@ -11,6 +11,7 @@ Everything is off by default. The server never opens the catalog; one operator c
 | --- | --- |
 | `health` | asks the catalog and the bucket whether they answer |
 | `write-period DAY` | re-verifies one archived UTC day, then adds it to `ledger_events` and `ledger_periods` |
+| `write-hours START END` | adds the anchored hours that start in `[START, END)` to `ledger_periods` as `hour` rows; whole UTC hours, for example `2026-01-31T05:00Z` |
 | `export-recall DAY` | copies one closed UTC day of recall telemetry from ClickHouse to `recall_events` |
 | `attribution DAY` | the recall attribution report, read by ClickHouse from the Iceberg copy |
 | `chain-parity DAY` | `wh_v_ledger_chain` over `wh_events` and over `ledger_events`, both in Databend, with row counts and hashes |
@@ -23,6 +24,10 @@ writes commit. Exit codes: 0 done, 1 refused or mismatched, 2 configuration, 3 a
 
 A write is safe to repeat: a day already there is `already there`. If a day is refused with `batch`, the table holds other content for it (for
 instance the period was exported again, with a new `created_at`). Compare the two before doing anything; the archive is the record.
+
+`write-hours` needs `GREPTIME_URL`, and refuses a non-devnet `SOLANA_RPC_URL` before it reads. It copies what the ledger's `anchors` rows say;
+it does not read the chain again. A repeat is recognised by the first and last hour it wrote, so do not overlap windows: an hour in two different
+windows gets two rows.
 
 ## Turn it on (OPERATOR ONLY; needs the Cloudflare account)
 

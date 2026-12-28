@@ -36,7 +36,7 @@ export class CloudPlane extends PlaneCore {
 	}
 
 	/** Every call and probe goes through here, so the reason always belongs to the last outcome. A thrown `TimeoutError` reads as a timeout. */
-	protected override async run<T>(work: () => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
+	protected override async run<T>(work: (signal: AbortSignal) => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
 		let timedOut = false;
 		const deadline = ms ?? this.deadlineMs;
 		const startedAt = performance.now();
@@ -45,16 +45,17 @@ export class CloudPlane extends PlaneCore {
 			timedOut = true;
 		}, deadline);
 		try {
-			const result = await super.run(async () => {
+			const result = await super.run(async (signal) => {
 				try {
-					return await work();
+					return await work(signal);
 				} catch (cause) {
 					timedOut = cause instanceof Error && cause.name === "TimeoutError";
 					throw cause;
 				}
 			}, ms);
 			if (result.ok) this.lastFailure = null;
-			else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" || performance.now() - startedAt >= deadline ? "timeout" : result.reason;
+			// A refusal at the in-flight cap says nothing about the copy, so it keeps the last real failure.
+			else if (result.outcome === "failed" && result.reason !== "overloaded") this.lastFailure = timedOut || result.reason === "timeout" || performance.now() - startedAt >= deadline ? "timeout" : result.reason;
 			// A skipped outcome (off, or breaker open) carries no fault of its own and must not erase the last real
 			// failure: the timeout-vs-error distinction stands until a call actually succeeds (F-4).
 			return result;
@@ -63,7 +64,7 @@ export class CloudPlane extends PlaneCore {
 		}
 	}
 
-	read<T>(work: () => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
+	read<T>(work: (signal: AbortSignal) => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
 		return this.run(work, ms);
 	}
 
