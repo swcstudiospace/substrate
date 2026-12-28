@@ -223,8 +223,15 @@ export function withInferredDegraded<
 	// `degraded_datasets` means the configured backend did not serve the whole answer, so a contradictory
 	// `degraded: false` (e.g. a replayed failed reply) is corrected, never trusted. A tandem reply carries
 	// no `fallback` marker (its primary served), so it is unaffected.
+	// F-54/F-55: malformed markers fail closed. A present non-boolean `degraded` or a `fallback`
+	// other than `"hindsight"` (e.g. `null` from an untyped caller) is corrupt, not healthy: it
+	// rehydrates degraded, so cache boundaries evict/refuse it exactly as `shapeOk` rejects it,
+	// and no path serves it healthy. A valid `fallback: "hindsight"` still implies degraded.
+	const malformed =
+		(reply.degraded !== undefined && typeof reply.degraded !== "boolean") ||
+		(reply.fallback !== undefined && reply.fallback !== "hindsight");
 	const implied =
-		reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
+		malformed || reply.fallback === "hindsight" || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
 	if (reply.degraded === degraded) return reply as Omit<T, "degraded"> & { degraded: boolean };
 	return { ...reply, degraded };
@@ -281,7 +288,8 @@ export function searchReplyStorable(reply: SearchReply): boolean {
 	// contradictory `degraded: false` on a fallback/`none` reply is never stored or replayed healthy.
 	// Bare `hindsight` (no fallback) is not hard-rejected (F-46): it falls through to the flag check.
 	if (reply.fallback !== undefined || reply.backend === "none") return false;
-	return reply.degraded !== true && (reply.degraded_datasets === undefined || reply.degraded_datasets.length === 0);
+	// F-55: a present non-boolean `degraded` (e.g. `"true"`) is corrupt, never "not true, so healthy".
+	return (reply.degraded === undefined || reply.degraded === false) && (reply.degraded_datasets === undefined || reply.degraded_datasets.length === 0);
 }
 
 

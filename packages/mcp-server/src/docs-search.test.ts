@@ -1114,6 +1114,14 @@ describe("a docs reply names who served it", () => {
 		expect(withInferredDegraded({ ...base, backend: "none" as const, degraded: false }).degraded).toBe(true);
 		expect(withInferredDegraded({ ...base, backend: "hindsight" as const, degraded: false }).degraded).toBe(false);
 		expect(withInferredDegraded({ ...base, fallback: "hindsight" as const, degraded: false }).degraded).toBe(true);
+		// F-54/F-55: malformed markers fail closed — a non-boolean `degraded` or a `fallback`
+		// other than `"hindsight"` rehydrates degraded (evicted/refused at cache boundaries,
+		// matching `shapeOk` rejection), never healthy, and is never storable.
+		expect(withInferredDegraded({ ...base, degraded: "true" as unknown as boolean }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, fallback: null as unknown as "hindsight" }).degraded).toBe(true);
+		expect(withInferredDegraded({ ...base, fallback: "other" as unknown as "hindsight" }).degraded).toBe(true);
+		expect(searchReplyStorable({ ...base, degraded: "true" as unknown as boolean })).toBe(false);
+		expect(searchReplyStorable({ ...base, fallback: null as unknown as "hindsight" })).toBe(false);
 		expect(searchReplyStorable({ ...base, backend: "none" as const, degraded: false })).toBe(false);
 		expect(searchReplyStorable({ ...base, backend: "hindsight" as const, degraded: false })).toBe(true);
 		expect(searchReplyStorable({ ...base, fallback: "hindsight" as const, degraded: false })).toBe(false);

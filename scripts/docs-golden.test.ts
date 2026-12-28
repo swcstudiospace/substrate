@@ -228,6 +228,10 @@ describe("the CLI", () => {
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: "true" })).toThrow("degraded must be a boolean");
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: 1 })).toThrow("degraded must be a boolean");
 		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded: null })).toThrow("degraded must be a boolean");
+		// F-56: malformed `degraded_datasets` entries reject like `cache.ts shapeOk`, not just non-arrays.
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: 1, reason: "boom" }] })).toThrow("degraded_datasets");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [{ dataset: "d" }] })).toThrow("degraded_datasets");
+		expect(() => normalizeScoredReply({ chunks: [], backend: "index", degraded_datasets: [null] })).toThrow("degraded_datasets");
 	});
 
 	test("parses its three modes and nothing else", () => {

@@ -134,7 +134,21 @@ export function normalizeScoredReply(raw: unknown): ScoredReply {
 	// F-52: an absent flag is the legacy healthy shape, but a present non-boolean (e.g. "true"
 	// from a proxy/other server) must reject, never coerce to healthy.
 	if (reply.degraded !== undefined && typeof reply.degraded !== "boolean") throw new Error("docs/search reply degraded must be a boolean");
-	if (reply.degraded_datasets !== undefined && !Array.isArray(reply.degraded_datasets)) throw new Error("docs/search reply degraded_datasets must be an array");
+	// F-56: entries are validated like `cache.ts shapeOk` — a malformed entry (`{dataset: 1}`) rejects
+	// at this fetch boundary instead of implying degraded and flowing into `scoreReply`.
+	if (
+		reply.degraded_datasets !== undefined &&
+		(!Array.isArray(reply.degraded_datasets) ||
+			!reply.degraded_datasets.every(
+				(entry) =>
+					entry !== null &&
+					typeof entry === "object" &&
+					!Array.isArray(entry) &&
+					typeof entry.dataset === "string" &&
+					typeof entry.reason === "string",
+			))
+	)
+		throw new Error("docs/search reply degraded_datasets must be an array of {dataset, reason} strings");
 	const implied =
 		reply.fallback !== undefined || reply.backend === "none" || (reply.degraded_datasets?.length ?? 0) > 0;
 	const degraded = implied || reply.degraded === true;
