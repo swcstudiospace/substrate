@@ -143,7 +143,8 @@ function firstLine(path: string): string | null {
 /**
  * The bearer for surface omp, or null when none is configured. Same order as
  * packages/cli/src/token.ts: SUBSTRATE_TOKEN, then SUBSTRATE_TOKEN_FILE, then
- * the per-surface file in the tokens dir. Read per call and sent only as the
+ * the per-surface file in SUBSTRATE_TOKENS_DIR, or with that unset the built-in
+ * dir and then ~/.config/substrate/omp.token. Read per call and sent only as the
  * Authorization header: never logged, never queued, never in a reason.
  */
 export function resolveBearer(
@@ -159,8 +160,12 @@ export function resolveBearer(
 		if (viaFile) return viaFile;
 	}
 	if (!SKILL_NAME_RE.test(SURFACE)) return null;
-	const dir = (tokensDir ?? (env.SUBSTRATE_TOKENS_DIR ?? "").trim()) || DEFAULT_TOKENS_DIR;
-	return read(join(dir, SURFACE));
+	const configured = tokensDir ?? (env.SUBSTRATE_TOKENS_DIR ?? "").trim();
+	if (configured) return read(join(configured, SURFACE));
+	const shared = read(join(DEFAULT_TOKENS_DIR, SURFACE));
+	if (shared) return shared;
+	const home = (env.HOME ?? "").trim();
+	return home ? read(join(home, ".config", "substrate", `${SURFACE}.token`)) : null;
 }
 
 /** The calling Omp session's id, trimmed and capped, or undefined when unknown; never throws. */
