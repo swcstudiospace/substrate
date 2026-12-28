@@ -729,6 +729,8 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `HERDR_SESSION` | string | none | session name | the default socket under HOME. See `docs/collectors.md` | collectors/herdr.ts | yes |
 | `SUBSTRATE_CLAUDE_MEM_PROJECTS` | list | none | comma separated project=owner/repo or project=- | the claude-mem collector refuses: no project is forwarded unless named. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
 | `SUBSTRATE_CLAUDE_MEM_DB` | path | ~/.claude-mem/claude-mem.db | file path | the database in the running user's claude-mem folder. See `docs/claude-mem.md` | collectors/claude-mem.ts | yes |
+| `SUBSTRATE_CLAUDE_MEM_LLM_URL` | string | none | OpenAI-compatible base URL ending in /v1 | the claude-mem profile command refuses: no model server is assumed. See `docs/claude-mem.md` | collectors/claude-mem-profile.ts | yes |
+| `SUBSTRATE_CLAUDE_MEM_LLM_MODEL` | string | none | a model name the server lists | the claude-mem profile command refuses. See `docs/claude-mem.md` | collectors/claude-mem-profile.ts | yes |
 
 ## Smoke, rehearsal and test harness
 
@@ -832,6 +834,8 @@ Read or touched by the code but not Agent Substrate settings; `flag-registry.tes
 | `PGSERVICE` | libpq's own variable; the endpoint policy only reads it to refuse a service file that hides an authoritative store's peer |
 | `PGSERVICEFILE` | libpq's own variable; read beside PGSERVICE for the same refusal |
 | `XDG_RUNTIME_DIR` | platform variable naming the per-user runtime directory |
+| `CLAUDE_MEM_DATA_DIR` | claude-mem's own variable naming its data folder |
+| `CLAUDE_MEM_WORKER_PORT` | a key in claude-mem's own settings file, not an environment variable of ours |
 | `XDG_STATE_HOME` | platform variable naming the per-user state directory; the doc watch only reads it to build its default mirror and spool directories |
 | `NOTIFY_SOCKET` | set by systemd for a Type=notify unit; read by the watchdog, never configured |
 | `INVOCATION_ID` | set by systemd for every service invocation; the OpenWiki ingest reads it only to record whether a run was the service or a manual invocation in its publication log, never configured |
