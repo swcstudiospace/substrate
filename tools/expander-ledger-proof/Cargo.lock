@@ -112,7 +112,7 @@ dependencies = [
 [[package]]
 name = "arith"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "ark-std",
  "criterion",
@@ -336,7 +336,7 @@ dependencies = [
 [[package]]
 name = "babybear"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
@@ -389,7 +389,7 @@ dependencies = [
 [[package]]
 name = "bin"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "babybear",
@@ -476,7 +476,20 @@ checksum = "06e903a20b159e944f91ec8499fe1e55651480c541ea0a584f5d967c49ad9d99"
 dependencies = [
  "arrayref",
  "arrayvec",
- "constant_time_eq",
+ "constant_time_eq 0.3.1",
+]
+
+[[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq 0.6.2",
+ "cpufeatures 0.3.2",
 ]
 
 [[package]]
@@ -528,6 +541,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5252b3d2648e5eedbc1a6f501e3c795e07025c1e93bbf8bbdd6eef7f447a6d54"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -590,7 +605,7 @@ dependencies = [
 [[package]]
 name = "circuit"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
@@ -598,6 +613,7 @@ dependencies = [
  "ethnum",
  "gkr_engine",
  "gkr_hashers",
+ "libc",
  "log",
  "mpi",
  "rand",
@@ -693,7 +709,7 @@ checksum = "b05b61dc5112cbb17e4b6cd61790d9845d13888356391624cbe7e41efeac1e75"
 [[package]]
 name = "config_macros"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "gkr_engine",
  "gkr_hashers",
@@ -709,6 +725,15 @@ name = "constant_time_eq"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c74b8349d32d297c9134b8c88677813a227df8f779daa29bfc29c183fe3dca6"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "conv"
@@ -740,6 +765,15 @@ name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "cpufeatures"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
@@ -808,7 +842,7 @@ checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
 [[package]]
 name = "crosslayer_prototype"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "env_logger",
@@ -1117,14 +1151,25 @@ checksum = "26145e563e54f2cadc477553f1ec5ee650b00862f0a58bcd12cbdc5f0ea2d2f4"
 dependencies = [
  "cfg-if",
  "libc",
- "r-efi",
+ "r-efi 5.3.0",
  "wasi 0.14.4+wasi-0.2.4",
+]
+
+[[package]]
+name = "getrandom"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "r-efi 6.0.0",
 ]
 
 [[package]]
 name = "gf2"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
@@ -1141,7 +1186,7 @@ dependencies = [
 [[package]]
 name = "gf2_128"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
@@ -1160,7 +1205,7 @@ checksum = "07e28edb80900c19c28f1072f2e8aeca7fa06b23cd4169cefe1af5aa3260783f"
 [[package]]
 name = "gkr"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
@@ -1193,7 +1238,7 @@ dependencies = [
 [[package]]
 name = "gkr_engine"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "babybear",
@@ -1213,7 +1258,7 @@ dependencies = [
 [[package]]
 name = "gkr_hashers"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "halo2curves",
@@ -1231,7 +1276,7 @@ checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 [[package]]
 name = "goldilocks"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
@@ -1727,6 +1772,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobserver"
+version = "0.1.36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.78"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1794,7 +1849,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07033963ba89ebaf1584d767badaa2e8fcec21aedea6b8c0346d487d49c28667"
 dependencies = [
  "cfg-if",
- "windows-targets 0.53.3",
+ "windows-targets 0.48.5",
 ]
 
 [[package]]
@@ -1859,7 +1914,7 @@ dependencies = [
 [[package]]
 name = "mersenne31"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
@@ -2235,10 +2290,11 @@ dependencies = [
 [[package]]
 name = "poly_commit"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
+ "cc",
  "derivative",
  "ethnum",
  "gf2",
@@ -2260,7 +2316,7 @@ dependencies = [
 [[package]]
 name = "polynomials"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
@@ -2327,6 +2383,12 @@ name = "r-efi"
 version = "5.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
+
+[[package]]
+name = "r-efi"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "radium"
@@ -2642,7 +2704,7 @@ dependencies = [
 [[package]]
 name = "serdes"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "ethnum",
  "halo2curves",
@@ -2653,7 +2715,7 @@ dependencies = [
 [[package]]
 name = "serdes_derive"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2667,7 +2729,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
 dependencies = [
  "cfg-if",
- "cpufeatures",
+ "cpufeatures 0.2.17",
  "digest",
 ]
 
@@ -2678,7 +2740,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
- "cpufeatures",
+ "cpufeatures 0.2.17",
  "digest",
 ]
 
@@ -2787,7 +2849,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sumcheck"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "circuit",
@@ -3073,7 +3135,7 @@ dependencies = [
 [[package]]
 name = "transcript"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "gkr_engine",
@@ -3096,10 +3158,12 @@ dependencies = [
 [[package]]
 name = "tree"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 dependencies = [
  "arith",
  "ark-std",
+ "blake3",
+ "rayon",
  "serdes",
  "tiny-keccak",
 ]
@@ -3199,7 +3263,7 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 [[package]]
 name = "utils"
 version = "0.1.0"
-source = "git+https://github.com/PolyhedraZK/Expander?branch=main#01a35d89a83cc4d0ee7f7902ddb5a3b1ab247e42"
+source = "git+https://github.com/PolyhedraZK/Expander?branch=main#096581e1957c05be034857e24bb6ea8e8875e093"
 
 [[package]]
 name = "vcpkg"
@@ -3373,7 +3437,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
