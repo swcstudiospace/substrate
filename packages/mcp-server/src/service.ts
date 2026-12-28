@@ -298,6 +298,9 @@ import { GREPTIME_RECALL_MAX_GRAPHS, GREPTIME_RECALL_MAX_HITS, GREPTIME_RECALL_R
 import { chooseSourceWeights, loadBanditArms, type BanditArm } from "./recall-bandit.ts";
 import { recordIssuedRecall } from "./recall-feedback.ts";
 // phase-113b:end
+import { BankSink, type BankSinkCounts } from "./dataplane/bank-sink.ts";
+import { buildToolCallReceipt } from "./dataplane/receipts.ts";
+import { ReceiptWriter, type ReceiptCounts } from "./dataplane/receipts-store.ts";
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
 import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
@@ -1727,6 +1730,10 @@ export class Substrate {
 	private readonly andaWiring: AndaWiring | null;
 	/** MF21 memory receipts: the wiring the governance gate is handed, undefined while `SUBSTRATE_MEMORY_RECEIPTS` is off. */
 	private readonly memoryReceipts: MemoryReceiptWiring | undefined;
+	/** `SUBSTRATE_BANK_TREE`: retains events and memory writes into the ct2 bank tree; null while off. */
+	private readonly bankSink: BankSink | null;
+	/** `SUBSTRATE_TOOL_RECEIPTS`: writes tool receipt rows; null while off or without an index. */
+	private readonly toolReceipts: ReceiptWriter | null;
 	/** The formation drain tick, armed by the first mirrored write (the retain drain's pattern). */
 	private andaDrainTimer: ReturnType<typeof setInterval> | null = null;
 	// phase-114a:begin
@@ -2135,6 +2142,7 @@ export class Substrate {
 								"steering-audit": config.steeringAuditTable,
 								"steering-sessions": config.steeringSessionsTable,
 								"memory-receipts": config.memoryReceipts,
+								"tool-receipts": config.toolReceipts,
 								// ADR 0029: the document index's tables (and pgvector) exist only when it is the docs backend.
 								"doc-index": docIndexEnabled(config),
 							},
@@ -2166,6 +2174,7 @@ export class Substrate {
 						bankFor: (writer) => receiptBankFor(config.vmGuest ? null : hindsightFromEnv(), writer),
 					}
 				: undefined;
+		this.toolReceipts = config.toolReceipts && this.index !== null ? new ReceiptWriter(this.index.toolReceiptStore()) : null;
 		this.worktreeSeam = stores?.worktrees;
 		// archive-gate:begin (phase 112): SUBSTRATE_LEDGER_ARCHIVE_GATE wiring. Gate off builds nothing and the client gets {flag: "off"}.
 		const archiveGate = archiveGateWiring(
@@ -2207,6 +2216,17 @@ export class Substrate {
 		this.dodGateTest = stores?.dodGate ?? {};
 		this.lightragFetch = gatedFetch(this.planes.gate("lightrag"), stores?.lightragFetch ?? fetch, lightragOp);
 		this.hindsightFetch = gatedFetch(this.planes.gate("hindsight"), stores?.hindsightFetch ?? fetch, hindsightOp);
+		this.bankSink =
+			config.bankTree === "off"
+				? null
+				: new BankSink({
+						mode: config.bankTree,
+						config: () => hindsightFromEnv(),
+						prefix: hindsightBankPrefixFromEnv(),
+						fetchImpl: this.hindsightFetch,
+						vmGuest: config.vmGuest,
+						retainTimeoutMs: config.hindsightBudgets.retainTimeoutMs,
+					});
 		this.corpusSeam = stores?.corpus ?? null;
 		this.planningHashSeam = stores?.planningHashes ?? null;
 		this.reflectSeam = stores?.reflect ?? null;
@@ -3901,9 +3921,29 @@ export class Substrate {
 		if (result.stored) this.noteDocsCanary(result.event);
 		if (result.stored) this.publishHint(result.event);
 		if (result.stored) this.noteAnchorFormation(result.event);
+		if (result.stored) this.noteDataPlane(result.event);
 		// phase-F21:begin
 		if (result.stored && this.config.loopCheckpoint !== "off" && result.event.graph_id !== undefined && result.event.graph_id !== null && result.event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(result.event.graph_id, result.event.id);
 		// phase-F21:end
+	}
+
+	/** The derived writes of one ledgered event: its receipt row and its ct2 leaf banks. Neither waits. */
+	private noteDataPlane(event: SubstrateEvent): void {
+		if (this.toolReceipts !== null) {
+			const receipt = buildToolCallReceipt(event);
+			if (receipt !== null) this.toolReceipts.record(receipt);
+		}
+		this.bankSink?.event(event);
+	}
+
+	/** What the derived data-plane writes have done since boot; null for one that is off. */
+	dataPlaneCounts(): { bankTree: BankSinkCounts | null; toolReceipts: ReceiptCounts | null } {
+		return { bankTree: this.bankSink?.counts() ?? null, toolReceipts: this.toolReceipts?.counts() ?? null };
+	}
+
+	/** Resolves once the derived writes started so far have settled. */
+	async dataPlaneIdle(): Promise<void> {
+		await Promise.all([this.bankSink?.idle(), this.toolReceipts?.idle()]);
 	}
 
 	// phase-G14:begin
@@ -6536,6 +6576,7 @@ export class Substrate {
 		}
 		if (result.outcome === "accepted" && result.verified_persisted && result.entry) {
 			const entry = result.entry;
+			if (!result.deduplicated) this.bankSink?.memory(entry, result.writer);
 			const hindsight = hindsightFromEnv();
 			const run = (): Promise<ForwardOutcome> => {
 				return forwardRetain(this.retainDeps(hindsight), request, result)

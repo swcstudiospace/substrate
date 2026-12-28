@@ -60,6 +60,7 @@ import { ingestThroughRag, queryLightragThroughRag, searchThroughRag } from "./r
 import { ragMachine, withLightragNotice } from "./rag-machine.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
 import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISABLED_MESSAGE } from "./session-context.ts";
+import { contextWindowFor, registerContextWindowTools } from "./context-window/tool.ts";
 import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_DISABLED_MESSAGE } from "./session-snapshot.ts";
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
@@ -5192,6 +5193,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// insights:end
+
+	registerContextWindowTools(server, contextWindowFor(substrate.config), callerSurface);
 
 	// Keep this call last: it removes every tool a guest may not use, so whatever is registered above is covered.
 	if (isGuestSurface(callerSurface)) confineGuestTools(server, substrate, substrate.config.guests, callerSurface);

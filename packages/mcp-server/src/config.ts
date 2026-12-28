@@ -1412,6 +1412,10 @@ subgraphLibrary: boolean;
 	steeringAuditTable: boolean;
 	/** Historical migration-37 selection only; no runtime session cache or live authorization role. */
 	steeringSessionsTable: boolean;
+	/** `SUBSTRATE_TOOL_RECEIPTS`: on lets `migrate()` create `tool_call_receipts` (step 74) and each tool receipt event write one row. Off by default. */
+	toolReceipts: boolean;
+	/** `SUBSTRATE_BANK_TREE`: retain events and memory writes into the ct2 bank tree; `shadow` only counts. Off by default. */
+	bankTree: BankTopologyMode;
 	/** `SUBSTRATE_MEMORY_RECEIPTS` (MF21): on lets `migrate()` create `memory_receipts` (step 66) and the gate record one receipt per accepted write. Off by default. */
 	memoryReceipts: boolean;
 	/** `SUBSTRATE_RECALL_ANCHOR_PROOF` (MF17): on attaches `provenance.anchor` to each recall hit from the existing anchors rows. Off by default. */
@@ -2408,6 +2412,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		steeringSessionsTable: envFlag(env.SUBSTRATE_STEERING_SESSIONS_TABLE),
 		// MF21 memory receipts: off unless an `envFlag` on spelling.
 		memoryReceipts: envFlag(env.SUBSTRATE_MEMORY_RECEIPTS),
+		toolReceipts: envFlag(env.SUBSTRATE_TOOL_RECEIPTS),
+		bankTree: bankTopologyMode(env.SUBSTRATE_BANK_TREE),
 		recallAnchorProof: envFlag(env.SUBSTRATE_RECALL_ANCHOR_PROOF),
 		recallAsOf: envFlag(env.SUBSTRATE_RECALL_AS_OF),
 		liveSessionLeaseS: clampedIntOr(env.SUBSTRATE_LIVE_SESSION_LEASE_S, { min: 60, max: 86_400, fallback: 3_600 }),

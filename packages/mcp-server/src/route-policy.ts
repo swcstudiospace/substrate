@@ -55,6 +55,7 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/superset/view": GLOBAL("an ops dashboard over aggregate warehouse views; they carry no repository content"),
 	"/slo/history": GLOBAL("service-level aggregates over time; they carry no repository content"),
 	"/rag/state": GLOBAL("the RAG state machine snapshot; it names no repository"),
+	"/context/append": GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
 	"/mcp": GLOBAL("the MCP transport; each tool it carries is checked against MCP_TOOL_POLICY before it runs"),
 };
 
@@ -69,6 +70,8 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	memory_bank_list: GATED("listTopology: a memory write grant; a non-operator sees only banks it owns or may read"),
 	memory_receipt_verify: GATED("memoryReceiptVerify: the entry's repository must be granted to the reader (canRead) before its content or receipt verdict is returned"),
 	session_context: GATED("scopedRepoRefusal: the named repository must be granted"),
+	context_append: GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
+	context_window: GLOBAL("reads only the caller's own surface and session context window; it names no repository"),
 	events_emit: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
 	// phase-G16:begin
 	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),

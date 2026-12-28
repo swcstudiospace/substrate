@@ -71,6 +71,12 @@ export async function guardChain<T>(breaker: PlaneBreaker, work: () => Promise<T
 	}
 }
 
+/** The warning for a `SUBSTRATE_EVM_ANCHOR` value that is neither an on nor an off spelling; the value is never echoed. */
+export function evmToggleWarning(raw: string | undefined): string | null {
+	if (/^(|0|1|true|false|yes|no|on|off)$/i.test(raw?.trim() ?? "")) return null;
+	return "SUBSTRATE_EVM_ANCHOR is not a recognised value (on|1|true|yes or off|0|false|no): chain B anchoring is off";
+}
+
 function describe(cause: unknown): string {
 	return redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200);
 }
@@ -91,6 +97,8 @@ export interface EvmJobResult {
 	/** Hours sent but not yet mined; the next run settles them. */
 	pending: number;
 	failed: number;
+	/** Set when the configuration does not let the job send: no later run gets past it. */
+	refused?: true;
 }
 
 /**
@@ -133,10 +141,14 @@ export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 		process.stderr.write(`[anchor-evm] ${config.network} ${safe}\n`);
 		return result;
 	};
+	const refuse = (reason: string): EvmJobResult => {
+		result.refused = true;
+		return fail(reason);
+	};
 	const [address] = config.addresses;
 	const { keystorePath, passwordFile, genesisHash } = config;
-	if (config.problem !== null || genesisHash === null || address === undefined) return fail(`not usable: ${config.problem ?? "incomplete configuration"}`);
-	if (keystorePath === null || passwordFile === null) return fail("SUBSTRATE_EVM_KEYSTORE and SUBSTRATE_EVM_PASSWORD_FILE must be set to send");
+	if (config.problem !== null || genesisHash === null || address === undefined) return refuse(`not usable: ${config.problem ?? "incomplete configuration"}`);
+	if (keystorePath === null || passwordFile === null) return refuse("SUBSTRATE_EVM_KEYSTORE and SUBSTRATE_EVM_PASSWORD_FILE must be set to send");
 	const signer = { cast: config.cast, keystorePath, passwordFile };
 
 	try {

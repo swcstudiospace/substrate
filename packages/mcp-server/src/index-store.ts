@@ -32,6 +32,7 @@ import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, typ
 import { MAX_EDGES_PER_BANK, type BankEdgeKind, type BankKind, type BankNeighbourRow, type MemoryBank, type MemoryBankEdge, type MemoryBankLinkWrite } from "./memory-banks.ts";
 import { grantedToCaller, memoryExpiry, memoryGraphId, type GraphLifetime } from "./memory-policy.ts";
 import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
+import { PostgresToolReceiptStore } from "./dataplane/receipts-store.ts";
 import {
 	DERIVED_KEY_WINDOW_MS,
 	IN_FLIGHT_TIMEOUT_MS,
@@ -393,7 +394,7 @@ export const PLANNING_HASH_TABLE_REPAIR = `
 	create unique index if not exists planning_page_hashes_destination_path_idx on planning_page_hashes (destination, path);
 `;
 
-const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false, "doc-index": false };
+const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false, "doc-index": false, "tool-receipts": false };
 
 
 /** `memory_banks.readers` travels as a JSON array both ways (`array_to_json` out, `jsonb_array_elements_text` in). */
@@ -705,6 +706,11 @@ export class IndexStore implements MemoryStore {
 	 */
 	memoryReceiptStore(): PostgresMemoryReceiptStore {
 		return new PostgresMemoryReceiptStore(this.sql);
+	}
+
+	/** The tool-call receipt store over this store's pool; the table is created by step 74 when its opt-in is on. */
+	toolReceiptStore(): PostgresToolReceiptStore {
+		return new PostgresToolReceiptStore(this.sql);
 	}
 
 	/** Whether the `memory_receipts` table exists (step 66). A catalog read: it creates nothing and changes nothing. */

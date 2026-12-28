@@ -10,6 +10,10 @@
  * and sends nothing — the keypair is only ever a path on a CLI argv. A
  * `SOLANA_RPC_URL` the devnet guard refuses exits 2 the same way.
  *
+ * With `SUBSTRATE_EVM_ANCHOR` on, chain B runs after chain A. A chain B send or
+ * read failure leaves the exit code alone; a configuration chain B refuses makes
+ * a run that would otherwise exit 0 exit 1, after chain A has finished.
+ *
  * With `SUBSTRATE_NATS` not off the job also publishes one `fabric.ledger.anchor.*`
  * envelope per hour (XFD-66), straight to the plane: it holds no outbox, so an
  * envelope the broker did not take is logged and lost, and the anchors row stays
@@ -19,7 +23,7 @@ import { createEvmRpc, createRpc, execFileRunner, isClosed } from "@substrate/le
 import { ANCHOR_USAGE, UsageError, parseAnchorArgs, runAnchorJob, runOnAnchorPlane, startAnchorPlane } from "./anchor.ts";
 import type { AnchorCliOptions } from "./anchor.ts";
 import { loadConfig } from "./config.ts";
-import { EVM_RPC_TIMEOUT_MS, runEvmAnchorJob } from "./evm-anchor.ts";
+import { EVM_RPC_TIMEOUT_MS, evmToggleWarning, runEvmAnchorJob } from "./evm-anchor.ts";
 import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
 import { startNatsPlane } from "./planes/nats.ts";
 import { PlaneBreaker } from "./planes/plane-kit.ts";
@@ -80,14 +84,23 @@ try {
 	process.stderr.write("[anchor] job failed before completing\n");
 	process.exit(1);
 }
-// Chain B (SUBSTRATE_EVM_ANCHOR) follows chain A's rows. Its outcome never changes the exit code.
+// Chain B (SUBSTRATE_EVM_ANCHOR) follows chain A's rows. A refused configuration fails the run once chain A is done, so the
+// unit does not stay green while chain B silently never sends; a send or read failure does not (the next run retries it).
+const toggleWarning = evmToggleWarning(process.env.SUBSTRATE_EVM_ANCHOR);
+if (toggleWarning !== null) process.stderr.write(`[anchor-evm] ${toggleWarning}\n`);
+let exitCode: number = result.code;
 const evm = config.evmAnchor;
 if (evm !== null && flags.dryRun !== true) {
 	try {
-		if (evm.problem !== null) process.stderr.write(`[anchor-evm] not usable: ${evm.problem}\n`);
-		else await runEvmAnchorJob({ ledger: greptime, rpc: createEvmRpc({ url: evm.rpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS }), runner: execFileRunner, config: evm, breaker: new PlaneBreaker() });
+		if (evm.problem !== null) {
+			process.stderr.write(`[anchor-evm] not usable: ${evm.problem}\n`);
+			exitCode ||= 1;
+		} else {
+			const chainB = await runEvmAnchorJob({ ledger: greptime, rpc: createEvmRpc({ url: evm.rpcUrl, timeoutMs: EVM_RPC_TIMEOUT_MS }), runner: execFileRunner, config: evm, breaker: new PlaneBreaker() });
+			if (chainB.refused) exitCode ||= 1;
+		}
 	} catch {
 		process.stderr.write("[anchor-evm] job failed before completing\n");
 	}
 }
-process.exit(result.code);
+process.exit(exitCode);

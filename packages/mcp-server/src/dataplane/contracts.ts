@@ -1,0 +1,130 @@
+/**
+ * Continuum data plane v2 contracts (ADR 0033): the shapes harness capture, memory banks and storage share.
+ * Pure: no I/O and no environment, so harness hooks and the server import the same code.
+ */
+import { createHash } from "node:crypto";
+import { canonicalJson } from "../event.ts";
+
+/** The toolkit members whose tool calls get a memory bank of their own. */
+export const CONTINUUM_MEMBERS = ["ultrathink", "substrate", "swarm", "realm", "core"] as const;
+export type ContinuumMember = (typeof CONTINUUM_MEMBERS)[number];
+
+export const TOOL_OUTCOMES = ["ok", "error", "denied", "cancelled"] as const;
+export type ToolOutcome = (typeof TOOL_OUTCOMES)[number];
+
+/** The `payload.action` of a `tool.call` event whose payload carries a {@link ToolCallCapture}. */
+export const TOOL_RECEIPT_ACTION = "tool.receipt";
+
+/** Bounds on what a harness may report; a capture over any of them is refused. */
+export const CAPTURE_LIMITS = { id: 200, tool: 200, summary: 1000, argsKeys: 64, key: 100 } as const;
+
+/** What a harness reports about one tool call. Arguments and results stay on the host: only digests and key names leave it. */
+export interface ToolCallCapture {
+	call_id: string;
+	tool: string;
+	outcome: ToolOutcome;
+	/** ISO-8601 instant the call started. */
+	started_at: string;
+	duration_ms: number;
+	/** sha256 hex of canonicalJson(args). */
+	args_digest: string;
+	args_keys: string[];
+	result_digest?: string;
+	/** One redacted, bounded line. */
+	summary?: string;
+}
+
+/** A capture after the server stamped identity and ledger position. */
+export interface ToolCallReceipt extends ToolCallCapture {
+	v: 1;
+	receipt_id: string;
+	/** Null for a harness's own tool (bash, read, edit, ...). */
+	member: ContinuumMember | null;
+	surface: string;
+	session_id: string;
+	repo: string | null;
+	graph_id: string | null;
+	node_id: string | null;
+	event_id: string;
+	event_hash: string;
+}
+
+const MEMBER_PREFIXES: ReadonlyArray<readonly [ContinuumMember, readonly string[]]> = [
+	["substrate", ["mcp__substrate__", "mcp__plugin_substrate_", "substrate_"]],
+	["ultrathink", ["mcp__ultrathink", "mcp__plugin_ultrathink", "ultrathink_"]],
+	["swarm", ["mcp__swarm__", "mcp__agent-swarm__", "mcp__plugin_swarm_", "mcp__plugin_agent-swarm_", "swarm_"]],
+	["realm", ["mcp__realm__", "mcp__agent-realm__", "mcp__plugin_agent-realm_", "realm_"]],
+	["core", ["mcp__gsd", "mcp__core__", "gsd_", "gsd-"]],
+];
+
+/** The toolkit member a tool belongs to, or null for a harness's own tool. */
+export function memberForTool(tool: string): ContinuumMember | null {
+	const name = tool.toLowerCase();
+	for (const [member, prefixes] of MEMBER_PREFIXES) {
+		if (prefixes.some((prefix) => name.startsWith(prefix))) return member;
+	}
+	return null;
+}
+
+const SHELL_TOOLS = new Set(["bash", "Bash", "_bash", "shell"]);
+
+/** A harness that mounts MCP servers as shell commands reports the shell tool; name the server tool instead. */
+export function normalizeToolName(tool: string, input: unknown): string {
+	if (!SHELL_TOOLS.has(tool) || input === null || typeof input !== "object") return tool;
+	const command = (input as { command?: unknown }).command;
+	if (typeof command !== "string") return tool;
+	const [head = "", sub = ""] = command.trimStart().split(/\s+/, 2);
+	if (/^mcp__[a-z0-9_-]+$/i.test(head)) return head;
+	const server = /^mcp-([a-z0-9_]+)$/i.exec(head)?.[1];
+	if (server === undefined) return tool;
+	return /^[a-z][a-z0-9_-]*$/i.test(sub) ? `mcp__${server}__${sub.replaceAll("-", "_")}` : `mcp__${server}__`;
+}
+
+const sha256Hex = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** Deterministic, so a retried capture of one call names one receipt. */
+export function receiptId(surface: string, sessionId: string, callId: string): string {
+	return `tcr_${sha256Hex(`${surface}\0${sessionId}\0${callId}`).slice(0, 32)}`;
+}
+
+export const argsDigest = (args: unknown): string => sha256Hex(canonicalJson(args ?? null));
+
+export function argsKeys(args: unknown): string[] {
+	if (args === null || typeof args !== "object" || Array.isArray(args)) return [];
+	return Object.keys(args).sort().slice(0, CAPTURE_LIMITS.argsKeys).map((key) => key.slice(0, CAPTURE_LIMITS.key));
+}
+
+export type ParsedCapture = { ok: true; value: ToolCallCapture } | { ok: false; problem: string };
+
+const DIGEST = /^[0-9a-f]{64}$/;
+const isBounded = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
+
+/** Validates an untrusted `tool.receipt` payload; unknown keys are ignored. */
+export function parseToolCallCapture(payload: Record<string, unknown>): ParsedCapture {
+	const { call_id, tool, outcome, started_at, duration_ms, args_digest, args_keys, result_digest, summary } = payload;
+	if (!isBounded(call_id, CAPTURE_LIMITS.id)) return { ok: false, problem: "call_id" };
+	if (!isBounded(tool, CAPTURE_LIMITS.tool)) return { ok: false, problem: "tool" };
+	if (!(TOOL_OUTCOMES as readonly unknown[]).includes(outcome)) return { ok: false, problem: "outcome" };
+	if (typeof started_at !== "string" || Number.isNaN(Date.parse(started_at))) return { ok: false, problem: "started_at" };
+	if (typeof duration_ms !== "number" || !Number.isFinite(duration_ms) || duration_ms < 0) return { ok: false, problem: "duration_ms" };
+	if (typeof args_digest !== "string" || !DIGEST.test(args_digest)) return { ok: false, problem: "args_digest" };
+	if (!Array.isArray(args_keys) || args_keys.length > CAPTURE_LIMITS.argsKeys || !args_keys.every((key): key is string => isBounded(key, CAPTURE_LIMITS.key))) {
+		return { ok: false, problem: "args_keys" };
+	}
+	if (result_digest !== undefined && (typeof result_digest !== "string" || !DIGEST.test(result_digest))) return { ok: false, problem: "result_digest" };
+	if (summary !== undefined && !(typeof summary === "string" && summary.length <= CAPTURE_LIMITS.summary)) return { ok: false, problem: "summary" };
+	return {
+		ok: true,
+		value: {
+			call_id,
+			tool,
+			outcome: outcome as ToolOutcome,
+			started_at,
+			duration_ms,
+			args_digest,
+			args_keys,
+			...(result_digest !== undefined ? { result_digest } : {}),
+			...(summary !== undefined ? { summary } : {}),
+		},
+	};
+}

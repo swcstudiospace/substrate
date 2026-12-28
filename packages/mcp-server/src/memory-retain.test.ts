@@ -285,6 +285,18 @@ describe("forwardRetain", () => {
 		}
 	});
 
+	test("a write whose request names no source is forwarded with the entry's own", async () => {
+		const { fake, emitted, deps } = setup();
+		const outcome = await forwardRetain(
+			deps,
+			{ scope: "repo:acme/app", kind: "fact", text: "x", writer: "cursor" },
+			accepted({ entry: entry({ source_event: "evt_from_gate" }) }),
+		);
+		expect(outcome.forwarded).toBe(true);
+		expect(fake.retains[0]?.item.metadata).toMatchObject({ source: "evt_from_gate" });
+		expect(emitted).toEqual([]);
+	});
+
 	test("an unsourced write is refused with a locator-only warning", async () => {
 		const { fake, emitted, deps } = setup();
 		const outcome = await forwardRetain(
