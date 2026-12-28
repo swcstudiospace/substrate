@@ -46,6 +46,7 @@ export function recordPlaneSpan(tracer: Tracer, sample: PlaneCallSample): void {
 export const PLANE_BREAKER_METRIC = "substrate.plane.breaker_state";
 export const PLANE_SYNC_LAG_METRIC = "substrate.plane.sync_lag_seconds";
 export const FABRIC_OUTBOX_DEPTH_METRIC = "substrate.fabric.outbox.depth";
+export const FABRIC_DLQ_DEPTH_METRIC = "substrate.fabric.dlq.depth";
 
 const BREAKER_VALUE: Readonly<Record<BreakerState, number>> = { closed: 0, "half-open": 1, open: 2 };
 
@@ -55,6 +56,8 @@ export interface PlaneGaugeReading {
 	lagSeconds: Readonly<Partial<Record<string, number>>>;
 	/** Unpublished outbox rows; null when the outbox is off or was not read. */
 	outboxDepth: number | null;
+	/** Dead-lettered messages; null when the outbox is off or was not read. */
+	dlqDepth: number | null;
 }
 
 /** Points for the known planes only, so the label has at most {@link TELEMETRY_PLANES} values whatever the reading names. */
@@ -65,10 +68,11 @@ function byPlane(values: Readonly<Partial<Record<string, number>>>): Array<{ att
 	});
 }
 
-/** Installs the three gauges. Each reads `latest`, so a reading that is dropped takes its points with it. */
+/** Installs the four gauges. Each reads `latest`, so a reading that is dropped takes its points with it. */
 export function installPlaneGauges(registry: MetricRegistry, latest: () => PlaneGaugeReading | null): void {
 	registry.gauge(PLANE_BREAKER_METRIC, { description: "Circuit breaker per data plane: 0 closed, 1 half-open, 2 open", unit: "1" }).observeSeries = () =>
 		byPlane(Object.fromEntries(Object.entries(latest()?.breakers ?? {}).flatMap(([plane, state]) => (state === undefined ? [] : [[plane, BREAKER_VALUE[state]]]))));
 	registry.gauge(PLANE_SYNC_LAG_METRIC, { description: "Seconds a derived plane is behind its source; no point while it cannot say", unit: "s" }).observeSeries = () => byPlane(latest()?.lagSeconds ?? {});
 	registry.gauge(FABRIC_OUTBOX_DEPTH_METRIC, { description: "Fabric outbox rows not yet published; no point while the outbox is off", unit: "{row}" }).observe = () => latest()?.outboxDepth ?? null;
+	registry.gauge(FABRIC_DLQ_DEPTH_METRIC, { description: "Fabric messages in the dead-letter table; no point while the outbox is off", unit: "{message}" }).observe = () => latest()?.dlqDepth ?? null;
 }

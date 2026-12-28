@@ -393,7 +393,7 @@ import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { DecisionEnvelope } from "./anda/decision-events.ts";
 import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
-import { RECALL_DEFAULT_PLANE_DEADLINES_MS, type SourceHit } from "./anda/recall-compose.ts";
+import { RECALL_DEFAULT_PLANE_DEADLINES_MS, type RecallSourceName, type SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 // phase-114a:begin
@@ -3574,7 +3574,7 @@ export class Substrate {
 		const query = [request.repo, request.branch].filter((part): part is string => typeof part === "string" && part !== "").join(" ");
 		if (wiring === null || query === "") return Promise.resolve(null);
 		return wiring
-			.composeForSearch({ query, surface: request.surface, servedConcepts: [], sources: { indexHits: [], hindsightHits: [], lightragSearch: async () => [] }, persist: false })
+			.composeForSearch({ query, surface: request.surface, servedConcepts: [], sources: { indexHits: [], hindsightHits: [], lightragSearch: async () => [] }, persist: false, ...this.recallPlaneLag(normalizeIdentifier(request.repo) ?? request.repo) })
 			.then((answer) =>
 				answer === null
 					? null
@@ -7191,6 +7191,7 @@ export class Substrate {
 				surface: context.surface,
 				...(context.limit !== undefined ? { limit: context.limit } : {}),
 				skipped: context.skipped.flatMap(({ store, reason }) => (store === "qdrant" ? [] : [{ store, reason }])),
+				...this.recallPlaneLag(context.repo),
 				servedConcepts: context.entries.map((entry) => entry.subject ?? entry.id),
 				sources: {
 					// No per-hit lagMs here: a document's `created` age is not plane sync lag, so deriving lag from it would down-weight old-but-valid entries. Plane lag, when a plane reports it, arrives via `planeLagMs`.
@@ -7234,6 +7235,17 @@ export class Substrate {
 		} catch {
 			return merged;
 		}
+	}
+
+	/**
+	 * XFD-78: the documents plane's sync lag for one recall composition, the project's newest unreflected change. With no
+	 * repository or nothing waiting the lag is unknown and nothing is passed, so nothing is down-weighted. On the document
+	 * index the `index` leg reads the same corpus, so it carries the same lag.
+	 */
+	private recallPlaneLag(repo: string | null | undefined): { planeLagMs?: Partial<Record<RecallSourceName, number>> } {
+		const { lagMs } = readIngestLag(this.ingestLagTracker, repo ?? "");
+		if (lagMs === null) return {};
+		return { planeLagMs: { lightrag: lagMs, ...(this.config.docsBackend === "index" ? { index: lagMs } : {}) } };
 	}
 
 	/** F3 leg: one warehouse memory search (kind-filtered), fail-open to no hits. Never throws. */
@@ -8924,11 +8936,13 @@ export class Substrate {
 			if (breaker !== null) breakers[plane] = breaker.state();
 		}
 		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null, spacetime: this.spacetime?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
-		const [outbox, lag] = await Promise.all([
-			this.fabricOutbox === null ? null : within(() => this.fabricOutboxLag(), FABRIC_SOURCE_DEADLINE_MS),
+		const store = this.fabricOutbox;
+		const [outbox, dead, lag] = await Promise.all([
+			store === null ? null : within(() => this.fabricOutboxLag(), FABRIC_SOURCE_DEADLINE_MS),
+			store === null ? null : within(() => store.deadLetterCount(), FABRIC_SOURCE_DEADLINE_MS),
 			gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }),
 		]);
-		return { breakers, outboxDepth: outbox?.ok ? outbox.value.pending : null, lagSeconds: Object.fromEntries(lag.flatMap((row) => (row.lagS === null ? [] : [[row.resource, row.lagS]]))) };
+		return { breakers, outboxDepth: outbox?.ok ? outbox.value.pending : null, dlqDepth: dead?.ok ? dead.value : null, lagSeconds: Object.fromEntries(lag.flatMap((row) => (row.lagS === null ? [] : [[row.resource, row.lagS]]))) };
 	}
 
 	/** XFD-40: the consistency budgets `GET /slo` serves. Lag is sampled at most once a minute (single-flight, shared across reads), never a live read per request. */

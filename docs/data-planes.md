@@ -275,6 +275,8 @@ Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsB
 - The relay (`FabricRelay`) publishes pending rows. A row stays pending when its publish fails. A pass sets `drained` to true only when it resolves with zero failed publishes.
 - The served `outbox` status row is `ok` only when all four hold: the relay is running; its last pass succeeded; the pending-lag read completed within the 1500 ms deadline; and the oldest pending age is at most 60 s. Above 60 s the row is `degraded`. Any missing piece or failed read is `unknown`. The row is never `ok` without evidence.
 - The oldest pending age is `min(created_at)` over the pending rows.
+- Telemetry exports `substrate.fabric.outbox.depth` (unpublished rows) and `substrate.fabric.dlq.depth` (rows in `fabric_dlq`). Neither has a point while the outbox is off or its read fails.
+- Recall freshness (XFD-78): a repository's newest unreflected corpus change is passed to the recall composition as the `lightrag` plane's lag (also `index` when `SUBSTRATE_DOCS_BACKEND=index`). Over one day, hits from that plane are down-weighted and marked `stale`.
 
 ### Lease events
 

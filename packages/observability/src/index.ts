@@ -65,6 +65,7 @@ export {
 export {
 	type PlaneCallSample,
 	type PlaneGaugeReading,
+	FABRIC_DLQ_DEPTH_METRIC,
 	FABRIC_OUTBOX_DEPTH_METRIC,
 	PLANE_BREAKER_METRIC,
 	PLANE_SYNC_LAG_METRIC,
