@@ -19150,6 +19150,7 @@ export interface SubstrateHealth {
 	stateFreshness: StateFreshnessReading;
 }
 
+/** `qdrant`/`redpanda` are deliberately absent (retired 2026-12-28) — a breaking change from their previous `off` rows: consumers must treat absence as off/retired. */
 export type PlaneRosterName = PlaneName | AuxPlaneName | "nats" | "clickhouse" | "superset" | "iceberg";
 
 /**

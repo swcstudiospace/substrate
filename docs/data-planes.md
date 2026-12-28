@@ -292,7 +292,9 @@ Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsB
 ## Qdrant, Redpanda and ClickHouse planes (Phase 119)
 
 > Retirement note (2026-12-28, data-planes audit F-15/F-35): Qdrant and Redpanda are retired by owner ruling —
-> their `/healthz` planeRoster entries are removed and neither plane will be promoted. ClickHouse is unaffected.
+> neither plane will be promoted. ClickHouse is unaffected. **Breaking change to the public `/healthz` contract:**
+> their `planeRoster` entries are removed, so a consumer looking up `qdrant` or `redpanda` by name now gets no
+> row instead of an `off` row and must treat absence as retired/off.
 > The configuration rows below remain as the historical record of the dormant machinery.
 
 Three derived planes, all off by default; off changes no behavior and the fabric status output is byte-identical. None is
