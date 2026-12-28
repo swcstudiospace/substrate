@@ -4,7 +4,7 @@ Milestone v1.23 Continuum data plane v2. Wave 2. Run scope: pilot: built this ru
 
 ## Goal
 
-Generation ct2: one top bank, five area banks and twenty leaf banks, fed by tool receipts and accepted memory writes, recalled through typed edges.
+Generation ct2: one top bank, five area banks and twenty-one leaf banks, fed by tool receipts and accepted memory writes, recalled through typed edges.
 
 ## Context
 
@@ -21,8 +21,8 @@ const AREAS = {
   orchestration: ["swarm", "continuums", "steering", "handoffs", "threads"],
   execution:     ["substrate", "realm", "tools", "ledger"],
   learning:      ["skills", "lessons-learnt", "teachable-moments", "decisions", "warnings"],
-  knowledge:     ["docs", "observability"],
-} as const;  // top: continuum; areas: area-<name>; 20 leaves + 5 areas + 1 top = 26
+  knowledge:     ["docs", "observability", "facts"],
+} as const;  // top: continuum; areas: area-<name>; 21 leaves + 5 areas + 1 top = 27
 ```
 
 ### Edges (memory_bank_edges, kind informs)
@@ -39,9 +39,9 @@ sub-<surface> -> lessons-learnt | decisions | tools | continuum   // operator ed
 
 ### CDP-157-01: Deterministic bank tree
 
-Build the 26 bank specs and their edges from one table, names at most 63 characters.
+Build the 27 bank specs and their edges from one table, names at most 63 characters.
 
-- Given prefix sub-, When the tree is built, Then it has 26 unique names starting sub-topic-ct2-
+- Given prefix sub-, When the tree is built, Then it has 27 unique names starting sub-topic-ct2-
 - Given the edge list, When checked, Then every leaf has exactly one area parent
 
 ```ts
@@ -64,16 +64,18 @@ memory_bank_link { from_bank, to_bank, kind: "informs", weight, evidence_ref }
 
 ### CDP-157-03: Routing of receipts, writes and events
 
-Route each source to its leaf banks and carry source_event.
+Route each source to its leaf banks, promote governed memory entries to the area bank and continuum, and carry source_event.
 
 - Given a receipt from mcp__realm__exec, When routed, Then targets are realm and tools
 - Given an accepted write of kind handoff, When routed, Then target is handoffs
 
 ```ts
 tool receipt -> member leaf (if any) + tools
-decision -> decisions; warning -> warnings; handoff -> handoffs; todo -> plans
+decision -> decisions; warning -> warnings; handoff -> handoffs; todo -> plans; fact -> facts
 subject lessons:*   -> lessons-learnt
-subject teachable:* -> teachable-moments
+subject teachable:* -> teachable-moments; research:* -> research; docs:* -> docs   // replaces the kind's leaf
+memory entry        -> leaf + area-<area> + continuum (same document_id)
+ledger warning      -> also observability
 steering.* -> steering; room.* | huddle.* -> threads
 loop.transition | gpc.* -> continuums; anchor -> ledger; skills -> skills
 ```

@@ -33,7 +33,7 @@ flowchart BT
     skills; lessons-learnt; teachable-moments; decisions; warnings
   end
   subgraph L4[leaves: knowledge]
-    docs; observability
+    docs; observability; facts
   end
   L0 --> A0[area-cognition]
   L1 --> A1[area-orchestration]
@@ -67,15 +67,15 @@ An item goes to every matching row. Nothing else is routed automatically.
 | Source | Leaf bank |
 |---|---|
 | Tool receipt | the member leaf (`ultrathink`, `substrate`, `swarm`, `realm`, `core`) if the tool has a member, and always `tools` |
-| Accepted memory write, kind `decision` / `warning` / `handoff` / `todo` | `decisions` / `warnings` / `handoffs` / `plans` |
-| Subject `lessons:*` / `teachable:*` | `lessons-learnt` / `teachable-moments` |
+| Accepted memory write, kind `decision` / `warning` / `handoff` / `todo` / `fact` | `decisions` / `warnings` / `handoffs` / `plans` / `facts`, plus that leaf's area bank and `continuum` |
+| Subject `lessons:*` / `teachable:*` / `research:*` / `docs:*` (replaces the kind's leaf) | `lessons-learnt` / `teachable-moments` / `research` / `docs`, plus area and `continuum` |
 | Events `steering.*` | `steering` |
 | Events `room.*`, `huddle.*` | `threads` |
 | Events `loop.transition`, `gpc.*` | `continuums` |
 | Anchor events | `ledger` |
 | Skill events | `skills` |
 
-`research`, `docs` and `observability` have no automatic source in this generation.
+Ledger events of kind `warning` also go to `observability`. Tool receipts and ledger events stay in leaf banks; only governed memory entries are promoted upward, under the same document id, so a replay replaces each copy.
 
 Every retain carries a `source_event` and a deterministic document id, so a retry replaces rather than duplicates. Content is redacted first. Delivery uses a bounded queue with counted drops and never blocks or fails the request that caused it. With the flag off, nothing is routed.
 
@@ -84,4 +84,4 @@ Every retain carries a `source_event` and a deterministic document id, so a retr
 - Under `HINDSIGHT_BANK_TOPOLOGY=enforce`, a recall of a bank also reads the targets of its outgoing edges, one hop, at most 4 neighbour banks, and only where the target lists the caller as a reader. The live setting is `shadow`, so neighbours are not read today.
 - A surface bank therefore reads at most `lessons-learnt`, `decisions`, `tools` and `continuum`.
 - One hop means edges are not chained: a leaf recall reaches its area and `continuum` directly.
-- Edges widen reads; they do not copy content. Routing retains into leaves only, so area banks and `continuum` hold only what is deliberately retained into them. A roll-up job is not part of this pilot.
+- Edges widen reads; they do not copy content. Area banks and `continuum` are filled by promoting governed memory entries at retain time, not by a roll-up job.

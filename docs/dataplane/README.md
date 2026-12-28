@@ -8,7 +8,7 @@ This is a design with pilot code, not a description of a running system. "Live",
 |---|---|
 | [planes.md](planes.md) | Every resource: role, authority, writer, readers, degradation, status |
 | [types.md](types.md) | Envelope, identifiers, receipts, banks, context items, actor snapshots, Delta types |
-| [memory-hierarchy.md](memory-hierarchy.md) | The 26 `ct2` banks, edges, routing and recall |
+| [memory-hierarchy.md](memory-hierarchy.md) | The 27 `ct2` banks, edges, routing and recall |
 | [ledger-proofs.md](ledger-proofs.md) | Receipts, hash chain, anchoring, inclusion proofs, the proposed ZK leg |
 | [statecharts-actors.md](statecharts-actors.md) | XState charts, actors, snapshots, shadow and conformance |
 | [live-state-analytics.md](live-state-analytics.md) | Context windows, SpacetimeDB, telemetry, lakehouse, dashboards |
