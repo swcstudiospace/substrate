@@ -3,7 +3,7 @@
  * The live test runs only when SUBSTRATE_TEST_NATS_URL names a JetStream broker:
  *   SUBSTRATE_TEST_NATS_URL=nats://127.0.0.1:4222 bun test planes/nats
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, spyOn } from "bun:test";
 import { AckPolicy, jetstreamManager } from "@nats-io/jetstream";
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import { gatherOutboxRow } from "../fabric/gather.ts";
@@ -97,6 +97,20 @@ describe("the mode gate and the no-throw contract", () => {
 		const result = await plane.publish("fabric.recall.feedback", { n: 2 }, { dedupeKey: "feedback-2" });
 		expect(result).toEqual({ ok: false, outcome: "failed", reason: "timeout" });
 		expect(Date.now() - startedAt).toBeLessThan(1_000);
+	});
+});
+
+describe("the in-flight cap", () => {
+	test("a publish past the cap fails fast, sends nothing and leaves the breaker closed", async () => {
+		const port = new FakePort();
+		port.behavior = "hang";
+		const plane = new NatsPlane({ mode: "enforce", port, deadlineMs: 20, maxInFlight: 1, breaker: { failureThreshold: 2 } });
+		await plane.publish("fabric.graph.lease", {}, { dedupeKey: "a" });
+		for (let i = 0; i < 3; i++) {
+			expect(await plane.publish("fabric.graph.lease", {}, { dedupeKey: "b" })).toEqual({ ok: false, outcome: "failed", reason: "overloaded" });
+		}
+		expect(port.attempts).toBe(1);
+		expect(plane.snapshot().breaker).toBe("closed");
 	});
 });
 
@@ -351,6 +365,21 @@ describe("the outbox relay", () => {
 		};
 		expect(await relay.tick()).toBeNull();
 		expect(relay.drained).toBe(false);
+	});
+
+	test("a relay with no onError writes a rejected drain to stderr", async () => {
+		const outbox = new FabricOutbox(new MemoryFabricStore());
+		const relay = new FabricRelay({ outbox, publish: async () => undefined, intervalMs: 1_000, deadlineMs: 500 });
+		outbox.drainOnce = async () => {
+			throw new Error("mark failed");
+		};
+		const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await relay.tick();
+			expect(write.mock.calls.map((call) => String(call[0])).join("")).toContain("fabric relay drain failed: mark failed");
+		} finally {
+			write.mockRestore();
+		}
 	});
 
 	test("a relay whose publish always fails (NATS unreachable at boot) keeps draining: rows stay pending with attempts recorded, drained stays false", async () => {

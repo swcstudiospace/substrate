@@ -15,7 +15,7 @@
  * overrides that when the history is actually wanted.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isRecord } from "../../cli/src/guards.ts";
 import { decodeSessionCwd, mapGrokEvent, type GrokEvent } from "./grok-map.ts";
@@ -23,6 +23,8 @@ import { COUNTERS_KEY, countOutcome, drainEventSpool, emptyCounters, postEvent, 
 import { branchFor, repoSlug } from "./git-context.ts";
 
 const POLL_MS = 5000;
+/** This many failed posts in a row is an outage: the pass stops instead of trying every line and log. */
+const OUTAGE_FAILURES = 3;
 /** One line per status and server error, not one per event. A busy session must not flood the unit log. */
 export const REFUSAL_LOG_INTERVAL_MS = 60_000;
 
@@ -205,10 +207,28 @@ function parseGrokEvent(line: string): GrokEvent | null {
 	);
 }
 
+/** The bytes of `path` between two byte offsets (fewer if the file shrank meanwhile). */
+function readRange(path: string, from: number, to: number): Buffer {
+	const fd = openSync(path, "r");
+	try {
+		const bytes = Buffer.allocUnsafe(to - from);
+		let filled = 0;
+		while (filled < bytes.length) {
+			const got = readSync(fd, bytes, filled, bytes.length - filled, from + filled);
+			if (got === 0) break;
+			filled += got;
+		}
+		return bytes.subarray(0, filled);
+	} finally {
+		closeSync(fd);
+	}
+}
+
 export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read: number; emitted: number }> {
 	let read = 0;
 	let emitted = 0;
 	const counters = countersOf(offsets);
+	let failures = 0;
 
 	for (const log of findSessionLogs()) {
 		let size: number;
@@ -229,18 +249,15 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 		// Grok rotates a log by truncating it; a shrunken file means start over.
 		if (from > size) from = 0;
 		if (from === size) continue;
+		// During an outage the remaining logs are only registered above, not read.
+		if (failures >= OUTAGE_FAILURES) continue;
 
-		let text: string;
+		let bytes: Buffer;
 		try {
-			text = readFileSync(log.path, "utf8").slice(from);
+			bytes = readRange(log.path, from, size);
 		} catch {
 			continue;
 		}
-
-		// A trailing partial line is left for the next pass rather than dropped.
-		const lines = text.split("\n");
-		const complete = text.endsWith("\n") ? lines.slice(0, -1) : lines.slice(0, -1);
-		const consumed = complete.reduce((n, line) => n + Buffer.byteLength(line) + 1, 0);
 
 		const cwd = log.cwd;
 		const context = {
@@ -249,10 +266,15 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 			branch: cwd ? branchFor(cwd) : undefined,
 		};
 
-		let lineAt = from;
-		for (const line of complete) {
-			const at = lineAt;
-			lineAt += Buffer.byteLength(line) + 1;
+		// A trailing partial line is left for the next pass rather than dropped.
+		let start = 0;
+		while (failures < OUTAGE_FAILURES) {
+			const newline = bytes.indexOf("\n", start);
+			if (newline === -1) break;
+			const lineStart = start;
+			const at = from + lineStart;
+			const line = bytes.toString("utf8", lineStart, newline);
+			start = newline + 1;
 			if (!line.trim()) continue;
 			read++;
 			const parsed = parseGrokEvent(line);
@@ -261,7 +283,8 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 			if (!event) continue;
 			// The shared emit never throws and records refusals itself; the
 			// collector only counts the outcome and keeps its rate-limited
-			// journal summary. Offsets advance either way: fail-open (D19-06).
+			// journal summary. Offsets advance either way: fail-open (D19-06),
+			// except for a line that never reached the server.
 			const outcome = await postEvent(event, {
 				timeoutMs: 3000,
 				collector: "grok",
@@ -269,12 +292,24 @@ export async function pass(offsets: Offsets, backfill: boolean): Promise<{ read:
 				idempotencyKey: grokEventKey(log.path, log.sessionId, at, line),
 			});
 			countOutcome(counters, outcome);
+			if (outcome.kind === "failed") {
+				failures++;
+				logEmitRefusal(outcome.status ?? 0, outcome.error ?? "unreachable");
+				// Only a line the server never saw is sent again: a spooled one is replayed from the spool,
+				// and after a reply (buffered, dead-lettered) or a timeout a second post would duplicate it.
+				// Nothing after it is posted, so the next pass repeats no delivered line.
+				if (!outcome.spooled && !outcome.maybeReceived && outcome.status === undefined && outcome.error === "unreachable") {
+					start = lineStart;
+					break;
+				}
+				continue;
+			}
+			failures = 0;
 			if (outcome.kind === "stored") emitted++;
-			else if (outcome.kind === "refused") logEmitRefusal(outcome.status, outcome.error);
-			else logEmitRefusal(outcome.status ?? 0, outcome.error ?? "unreachable");
+			else logEmitRefusal(outcome.status, outcome.error);
 		}
 
-		offsets[log.path] = from + consumed;
+		offsets[log.path] = from + start;
 	}
 
 	saveOffsets(offsets);
@@ -294,6 +329,17 @@ async function replaySpool(): Promise<void> {
 	}
 }
 
+/** One `--watch` iteration. A failed pass is journalled; it never ends the loop. */
+export async function watchRound(offsets: Offsets): Promise<void> {
+	try {
+		const round = await pass(offsets, false);
+		if (round.emitted > 0) process.stdout.write(`[grok-collector] emitted ${round.emitted}\n`);
+		await replaySpool();
+	} catch (cause) {
+		process.stderr.write(`[grok-collector] pass failed: ${String(cause)}\n`);
+	}
+}
+
 async function main(): Promise<void> {
 	const args = process.argv.slice(2);
 	const backfill = args.includes("--backfill");
@@ -308,9 +354,7 @@ async function main(): Promise<void> {
 		process.stdout.write(`[grok-collector] watching ${sessionsDir()} every ${POLL_MS}ms\n`);
 		for (;;) {
 			await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-			const round = await pass(offsets, false);
-			if (round.emitted > 0) process.stdout.write(`[grok-collector] emitted ${round.emitted}\n`);
-			await replaySpool();
+			await watchRound(offsets);
 		}
 	}
 }
