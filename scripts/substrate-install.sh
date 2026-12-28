@@ -46,11 +46,11 @@ for arg in "$@"; do
 done
 
 # Pinned images — never `latest`, so installs are deterministic.
-TIMESCALE_IMAGE="${TIMESCALE_IMAGE:-timescale/timescaledb:2.15.3-pg16}"
-GREPTIME_IMAGE="${GREPTIME_IMAGE:-greptime/greptimedb:v1.1.4}"
-DRAGONFLY_IMAGE="${DRAGONFLY_IMAGE:-docker.dragonflydb.io/dragonflydb/dragonfly:v2.1}"
-HINDSIGHT_IMAGE="${HINDSIGHT_IMAGE:-hindsight-api:0.9.1}"
-TEI_IMAGE="${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu}" # also embeds for SUBSTRATE_DOCS_BACKEND=index; an old LightRAG data volume is never deleted here
+TIMESCALE_IMAGE="${TIMESCALE_IMAGE:-timescale/timescaledb@sha256:2f87efeaec6fbdd3ba4a6993b921c05d069cd8e980792cb23c7c5f32a6fe68a7}" # PostgreSQL 16.15, timescaledb up to 2.32.0; never older: 2.15.3 would downgrade existing data
+GREPTIME_IMAGE="${GREPTIME_IMAGE:-greptime/greptimedb:v1.1.4@sha256:9726587eac95d0360755254cd59a528dbf48abfdf268478aea6a644f62afe44c}" # v1.1.4
+DRAGONFLY_IMAGE="${DRAGONFLY_IMAGE:-docker.dragonflydb.io/dragonflydb/dragonfly@sha256:94891bb22ce2fb0f7a5a3ff1bb3b2fbbc5830e2523293e47723d87fa3e5b1184}" # v2.1
+HINDSIGHT_IMAGE="${HINDSIGHT_IMAGE:-ghcr.io/vectorize-io/hindsight-api@sha256:24a079bead8aa58e45d728bf535ea727bfe559d8784024b6b9f89d56646954ab}" # 0.9.1
+TEI_IMAGE="${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference@sha256:50c39e698cda14212ea5bb0c17400ad3c72ee3432e03326a17dc8a096aeb9f33}" # router 1.9.4; also embeds for SUBSTRATE_DOCS_BACKEND=index; an old LightRAG data volume is never deleted here
 TEI_MODEL="${TEI_MODEL:-BAAI/bge-small-en-v1.5}"
 
 valid_service() {

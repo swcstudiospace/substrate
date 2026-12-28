@@ -183,6 +183,19 @@ describe("the committed documents", () => {
 		}
 		expect(runbook).toContain("`planes[]`");
 		expect(runbook).toContain("`resources[]`");
+		// v1.19 planes: each row with its own rollback, so dropping or weakening one fails here.
+		for (const row of [
+			"`cloud[]` entry `timescaledb-cloud` | unset `SUBSTRATE_INDEX_CLOUD_URL`",
+			"`cloud[]` entry `databend-cloud` | set `SUBSTRATE_DATABEND=off`, then unset `DATABEND_CLOUD_URL`",
+			"`cloud[]` entry `dragonfly-cloud` | set `DRAGONFLY_URL` back to the local endpoint",
+			"`SUBSTRATE_R2_BUDGET_ALERT=on`, `fabric_status` has an `r2` row",
+			"Rollback: unset `SUBSTRATE_R2_ENDPOINT`",
+			"bun scripts/iceberg-lakehouse.ts health",
+			"| `3` | a service did not answer",
+			"Rollback: `SUBSTRATE_ICEBERG=off`",
+		]) {
+			expect(runbook).toContain(row);
+		}
 	});
 
 	test("have no broken relative link and every docs page and live planning file has a level-1 title", () => {
