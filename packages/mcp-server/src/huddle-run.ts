@@ -31,8 +31,8 @@ export interface HuddlePorts {
 	notes(graphId: string): Promise<HuddleNote[] | null>;
 	/** Appends one note and answers its event id, or null when it was not stored. */
 	note(graphId: string, summary: string, payload: Record<string, unknown>): Promise<string | null>;
-	/** Sends `words` through the room as `from`, to one inbox or to the room, noticing only `wake`. `huddleId`, when given, makes the notice a huddle notice that names the call that answers it. */
-	post(graphId: string, from: string, to: string | null, words: string, wake: readonly string[], huddleId?: string): Promise<HuddleReply & { receipt?: WakeReceipt }>;
+	/** Sends `words` through the room as `from`, to one inbox or to the room, noticing only `wake`. `huddleId`, when given, makes the notice a huddle notice that names the call that answers it; `huddle === "closed"` (the closing summary) instead gets a closed-huddle notice naming no call, since a landed huddle takes no turn. */
+	post(graphId: string, from: string, to: string | null, words: string, wake: readonly string[], huddleId?: string, huddle?: "closed"): Promise<HuddleReply & { receipt?: WakeReceipt }>;
 	/** The room's thread id, or null when Delta cannot say. */
 	thread(graphId: string, surface: string): Promise<string | null>;
 	/** Keeps the summary as task memory and answers what became of it. */
@@ -184,7 +184,7 @@ export class HuddleRunner {
 			const words = `Huddle ${huddleId} closed by ${surface}${why}.${thread === null ? "" : ` The exchange is in Delta thread ${thread}.`}\n\nSummary, in ${surface}'s own words:\n${summary}`;
 			const missed: string[] = [];
 			for (const name of huddle.participants.filter((participant) => participant !== surface)) {
-				const sent = await this.ports.post(graphId, surface, name, words, [name]);
+				const sent = await this.ports.post(graphId, surface, name, words, [name], huddleId, "closed");
 				if (sent.status !== 200) missed.push(name);
 			}
 			const memory = await this.ports.remember(graphId, surface, huddleId, words, event).catch(() => "failed");

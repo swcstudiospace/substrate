@@ -102,7 +102,12 @@ A huddle is one question to named surfaces, with a deadline and a turn limit, th
 - **Woken means a turn.** A huddle's own `woken` is stricter than a receipt: it counts the addressed surfaces that have actually taken a
   turn in the huddle, and `turned_by` names them. A notice queued for a surface with no resident session to consume it, or consumed by a
   resident that never answers, leaves `woken` at 0 however many sessions were noticed. The huddle's notice is also its own: it names the
-  huddle and the `huddle_say` call that answers it, so a resident woken by it can act at once.
+  poster (any turn, not only the opener's) and the `huddle_say` call that answers it, so a resident woken by it can act at once. The closing
+  summary's notice instead names the closed huddle and its inbox, with no `huddle_say` instruction, since a landed huddle takes no turn.
+  **BREAKING CHANGE:** `huddle_open`/`huddle_say` replies previously put the receipt's noticed-session count in `woken` (absent when unknown);
+  they now always answer `woken` as the turn count above (guests still see none of `woken`/`turned_by`/`noticed`/`surfaces`) and put the
+  receipt count in `noticed`. Callers that read `woken` as sessions noticed must switch to `noticed`; `woken: 0` after opening now means
+  nobody has answered, not that nobody was noticed.
 - **Failures.** A move is noted before anything is sent; if the ledger does not store it, nothing is sent. A turn Delta then fails to deliver still
   counts. A question that could not be delivered leaves the huddle open (`delivered: false`) for its opener to close. `huddle_close` reports the surfaces the summary did not reach (`missed`) and what became of the memory write (`memory`: `kept`, or the
   write's outcome). The surface that closed it may call `huddle_close` again to send the summary and write the memory once more, so a send that

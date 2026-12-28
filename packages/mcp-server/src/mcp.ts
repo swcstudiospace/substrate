@@ -4263,7 +4263,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	const huddleId = z.string().describe("the id huddle_open answered");
 	const wakeNote =
 		"`woken` counts the addressed surfaces that have actually taken a turn in the huddle (`turned_by` names them); delivery and a queued notice never count, so a huddle nobody has answered reads `woken: 0`. " +
-		"`noticed` and `surfaces` report the wake notices instead: per surface, how many live sessions seen in the last 15 minutes hold an unread notice, how many older sessions only hold it (`queued`), and why none holds one (`reason`).";
+		"`noticed` and `surfaces` report the wake notices instead: per surface, how many live sessions seen in the last 15 minutes hold an unread notice, how many older sessions only hold it (`queued`), and why none holds one (`reason`). " +
+		"BREAKING CHANGE from the earlier receipt-count meaning of `woken`: callers that read `woken` as sessions noticed must use `noticed` instead — `woken: 0` on open/say now means nobody has yet taken a turn, not that nobody was noticed.";
 
 	server.registerTool(
 		"huddle_open",
