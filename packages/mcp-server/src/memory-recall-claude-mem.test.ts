@@ -144,6 +144,41 @@ describe("claude-mem routing: fallback and plane-off identity", () => {
 		expect(reply.groups).toBeUndefined();
 	});
 
+	test("a signal-IGNORING hanging connector is still cut by the deadline race (F-8)", async () => {
+		const hanging: ClaudeMemConnector = {
+			search: () => new Promise(() => {}),
+			timeline: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveObservations: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveSessionSummary: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveMemory: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			sessionStart: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+		};
+		const started = Date.now();
+		const reply = await recallMemories(hsDeps(seededHs(), { budgetMs: 50, claudeMem: cmPort("ENFORCE", hanging) }), "quote", "hermes");
+		expect(Date.now() - started).toBeLessThan(1500);
+		expect(reply.results.map((hit) => hit.id)).toEqual(["h1"]);
+		expect(reply.groups).toBeUndefined();
+	});
+
+	test("an unknown surface string gets no leg (F-9), and another surface's project items are filtered out (F-11)", async () => {
+		const cmFake = new ClaudeMemFake();
+		const unknown = await recallMemories(hsDeps(seededHs(), { claudeMem: cmPort("ENFORCE", fakeConnector(cmFake)) }), "quote", "not-a-surface");
+		expect(unknown.groups).toBeUndefined();
+		expect(cmFake.requests).toEqual([]);
+
+		const item = (id: string, project: string | null) => ({ provenance: { plane: "claude-mem" as const, kind: "observation" as const, id }, text: id, project, createdAt: null });
+		const stub: ClaudeMemConnector = {
+			search: () => Promise.resolve({ ok: true, value: [item("a", "hermes"), item("b", "cursor"), item("c", null)] }),
+			timeline: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveObservations: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveSessionSummary: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveMemory: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			sessionStart: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+		};
+		const reply = await recallMemories(hsDeps(seededHs(), { claudeMem: cmPort("ENFORCE", stub) }), "quote", "hermes");
+		expect((reply.claudeMem ?? []).map((entry) => entry.provenance.id).sort()).toEqual(["a", "c"]);
+	});
+
 	test("no claudeMem dep at all: the pre-W3 shape, no groups key", async () => {
 		const reply = await recallMemories(hsDeps(seededHs()), "quote", "hermes");
 		expect("groups" in reply).toBe(false);
@@ -199,6 +234,15 @@ describe("claude-mem status reading (memory-health surface)", () => {
 		expect(status.configured).toBe(true);
 		expect(status.account).toBe("error");
 		expect(status.probe).toEqual({ ok: false, error_kind: "auth" });
+	});
+
+	test("a probe that throws a non-timeout error reads network, not timeout (F-10); a hanging probe reads timeout", async () => {
+		const threw = await claudeMemPlaneStatus({ mode: "shadow", config: CM_CONFIG }, () => Promise.reject(new Error("boom")));
+		expect(threw.account).toBe("error");
+		expect(threw.probe).toEqual({ ok: false, error_kind: "network" });
+		const hung = await claudeMemPlaneStatus({ mode: "shadow", config: CM_CONFIG }, () => new Promise(() => {}), 25);
+		expect(hung.account).toBe("error");
+		expect(hung.probe).toEqual({ ok: false, error_kind: "timeout" });
 	});
 
 	test("configured without a probe: account unknown, probe null", async () => {

@@ -26,6 +26,7 @@ import type { RelationEdge } from "./planes/relations.ts";
 import { decayFactorOf, type DecayPenalty } from "./recall-decay.ts";
 // phase-116c:end
 import { DEFAULT_RECALL_BUDGET_MS as SHARED_RECALL_BUDGET_MS, MAX_RECALL_BUDGET_MS, MIN_RECALL_BUDGET_MS } from "./recall-snapshot.ts";
+import { withDeadline } from "./docs-freshness.ts";
 import { redactValue } from "./redact.ts";
 import { SURFACES } from "./types.ts";
 import { visibleToCaller, type MemoryCaller } from "./memory-policy.ts";
@@ -189,11 +190,29 @@ export function groupClaudeMemItems(items: readonly ClaudeMemItem[]): RecallGrou
  * when the plane is NOT_CONFIGURED/DISABLED or the connector answers an
  * error (fail-open for recall availability). Never throws.
  */
-export async function claudeMemRecallGroups(port: ClaudeMemRecallPort | undefined, query: string, signal?: AbortSignal): Promise<{ groups: RecallGroup[]; items: ClaudeMemItem[] } | null> {
+export async function claudeMemRecallGroups(port: ClaudeMemRecallPort | undefined, query: string, budgetMs: number, callerSurface: string | null = null): Promise<{ groups: RecallGroup[]; items: ClaudeMemItem[] } | null> {
 	if (port === undefined) return null;
-	const out = await recallClaudeMem(port.connector, port.state, query, port.limit, signal);
+	// F-8 (review round 2): the deadline is enforced HERE by racing the leg
+	// against it, not only by the abort signal - a connector that ignores
+	// its signal still cannot extend a recall past its budget. A leg that
+	// loses the race degrades to Hindsight-only, exactly like an error.
+	let out: Awaited<ReturnType<typeof recallClaudeMem>>;
+	try {
+		out = await withDeadline(recallClaudeMem(port.connector, port.state, query, port.limit, AbortSignal.timeout(budgetMs)), budgetMs);
+	} catch {
+		return null;
+	}
 	if (out.outcome !== "ok") return null;
-	return { groups: groupClaudeMemItems(out.items), items: out.items };
+	// F-9/F-11 (review round 2): per-surface filtering, the closest mapping
+	// of the Hindsight bank grants onto the provider account in this wave.
+	// The identity default (W1 census) names one provider project per
+	// surface, after the surface - so an item whose project IS a known
+	// surface other than the caller's is another surface's memory and is
+	// not served. A project that names no surface (a repo/project name like
+	// the fixtures' "demo") makes no surface claim and is kept, as is an
+	// item naming no project.
+	const items = callerSurface === null ? out.items : out.items.filter((item) => item.project === null || item.project === callerSurface || !KNOWN_SURFACES.includes(item.project));
+	return { groups: groupClaudeMemItems(items), items };
 }
 
 /**
@@ -208,7 +227,10 @@ export async function claudeMemRecallGroups(port: ClaudeMemRecallPort | undefine
  * governed facts.
  */
 export function claudeMemLegAllowed(deps: RecallDeps, callerSurface: string | null): boolean {
-	return deps.claudeMem !== undefined && callerSurface !== null && deps.vmGuest !== true;
+	// A KNOWN surface only (F-9, review round 2): an arbitrary attributed
+	// string is not enough - the caller must be one of the substrate's own
+	// surfaces, never a guest surface and never a VM guest.
+	return deps.claudeMem !== undefined && callerSurface !== null && KNOWN_SURFACES.includes(callerSurface) && deps.vmGuest !== true;
 }
 
 export interface RecallDeps {
@@ -639,7 +661,7 @@ export async function recallMemories(
 		// W3: a live claude-mem plane still answers beside the absent
 		// Hindsight plane; with the plane off/refused/in error the reply is
 		// the pre-W3 shape, byte-identical.
-		const cm = claudeMemLegAllowed(deps, callerSurface) ? await claudeMemRecallGroups(deps.claudeMem, query, AbortSignal.timeout(clampRecallBudgetMs(deps.budgetMs))) : null;
+		const cm = claudeMemLegAllowed(deps, callerSurface) ? await claudeMemRecallGroups(deps.claudeMem, query, clampRecallBudgetMs(deps.budgetMs), callerSurface) : null;
 		if (cm === null) return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured" };
 		return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured", groups: cm.groups, claudeMem: cm.items };
 	}
@@ -660,7 +682,7 @@ export async function recallMemories(
 	// F-2 (review round 1): the leg starts WITH the fan-out, not after it,
 	// and shares the recall budget through its own abort signal, so a slow
 	// or hanging connector can never extend a recall past its budget.
-	const cmLeg = claudeMemLegAllowed(deps, callerSurface) ? claudeMemRecallGroups(deps.claudeMem, query, AbortSignal.timeout(budgetMs)) : Promise.resolve(null);
+	const cmLeg = claudeMemLegAllowed(deps, callerSurface) ? claudeMemRecallGroups(deps.claudeMem, query, budgetMs, callerSurface) : Promise.resolve(null);
 	const extras = new Map<string, Neighbour>();
 	let topologyUnread = false;
 	let answered: BankAnswer[];

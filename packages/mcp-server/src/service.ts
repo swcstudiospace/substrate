@@ -7434,7 +7434,7 @@ export class Substrate {
 	 * Banks are the configured Hindsight banks (`HINDSIGHT_BANKS`); with none configured the scorecard is empty. Each bank's read runs under a
 	 * deadline and an unreadable bank is named `unavailable`, never scored.
 	 */
-	async memoryHealth(): Promise<HealthScorecard> {
+	async memoryHealth(probeClaudeMem = false): Promise<HealthScorecard> {
 		const index = this.index;
 		if (!this.config.memoryHealth || index === null) return { state: "disabled" };
 		const banks = hindsightBanksFromEnv() ?? [];
@@ -7444,11 +7444,14 @@ export class Substrate {
 		// W3: the truthful claude-mem plane reading beside the bank scorecard. Configured planes are probed with one
 		// recall-shaped connector call; an empty account reads "connected, account empty (no sync yet)", never an error.
 		const cmConfig = this.config.claudeMem.config;
-		const probe = cmConfig === null ? undefined : async () => {
+		// F-12 (review round 2): this surface takes no caller, so the probe
+		// is operator-opt-in only - by default the reading reports the
+		// configured state without touching the provider account.
+		const probe = cmConfig === null || !probeClaudeMem ? undefined : async () => {
 			const reply = await claudeMemConnectorFromConfig(cmConfig).timeline(1);
 			return reply.ok ? { ok: true as const, value: reply.value } : reply;
 		};
-		return { ...card, claude_mem: await claudeMemPlaneStatus(this.config.claudeMem, probe) };
+		return { ...card, claude_mem: await claudeMemPlaneStatus(this.config.claudeMem, probe, 1_500) };
 	}
 
 	private anomalyState = newAnomalyState({ enabled: false });

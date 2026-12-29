@@ -111,8 +111,14 @@ export async function claudeMemPlaneStatus(settings: ClaudeMemSettingsLike, prob
 	try {
 		// F-4 (review round 1): the probe is deadline-bounded here, so a hanging connector cannot hang the health surface.
 		reply = await withDeadline(probe(), deadlineMs);
-	} catch {
-		return { ...base, configured: true, account: "error", probe: { ok: false, error_kind: "timeout" }, message: "error: claude-mem probe did not answer within its deadline" };
+	} catch (cause) {
+		// F-10 (review round 2): only a deadline expiry is a timeout. Any
+		// other throw (a synchronous connector throw, a fetch throw the
+		// connector did not convert) is a network-class failure, named so.
+		const timedOut = cause instanceof Error && (cause.message === "deadline exceeded" || cause.name === "TimeoutError" || cause.name === "AbortError");
+		return timedOut
+			? { ...base, configured: true, account: "error", probe: { ok: false, error_kind: "timeout" }, message: "error: claude-mem probe did not answer within its deadline" }
+			: { ...base, configured: true, account: "error", probe: { ok: false, error_kind: "network" }, message: "error: claude-mem probe threw" };
 	}
 	if (!reply.ok) return { ...base, configured: true, account: "error", probe: { ok: false, error_kind: reply.error.kind }, message: `error: claude-mem probe failed (${reply.error.kind})` };
 	if (reply.value.length === 0) return { ...base, configured: true, account: "empty", probe: { ok: true }, message: "connected, account empty (no sync yet)" };
