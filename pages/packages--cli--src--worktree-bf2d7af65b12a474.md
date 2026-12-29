@@ -44,6 +44,7 @@ Check that any new flag is added to `VALUE_FLAGS` or `BOOLEAN_FLAGS` and to ever
 ## Used by
 
 - `packages/cli/src/index.ts`
+- `packages/mcp-server/src/delta-resident.ts`
 - `scripts/worktree-report.ts`
 
 ## Files

@@ -48,6 +48,7 @@ This module implements the `substrate warehouse` CLI subcommands for querying an
 - `packages/collectors/src/muse.ts`
 - `packages/collectors/src/plane.ts`
 - `packages/mcp-server/src/dataplane/features/operations/testkit.ts`
+- `packages/mcp-server/src/delta-resident.ts`
 - `packages/projector/src/cursor.ts`
 - `packages/projector/src/dataplane/client.ts`
 - `scripts/docs-eval.ts`
@@ -57,7 +58,6 @@ This module implements the `substrate warehouse` CLI subcommands for querying an
 - `scripts/grok-connector-smoke.ts`
 - `scripts/identity-check.ts`
 - `scripts/monthly-backup-drill.ts`
-- `scripts/offbox-backup.ts`
 
 ## Files
 
