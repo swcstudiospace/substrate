@@ -34,7 +34,9 @@
  */
 import { z } from "zod";
 import { redact } from "../redact.ts";
+import { ANONYMOUS_SURFACE } from "../types.ts";
 import { errnoCode } from "./index.ts";
+import { STEERING_ANONYMOUS_ENV, steeringAnonymousMode } from "./steering-anonymous-mode.ts";
 import { SESSION_ID_RE } from "./presence.ts";
 
 export const STEERING_ENABLED_ENV = "SUBSTRATE_PLANNING_STEERING";
@@ -1049,7 +1051,11 @@ export function loadSteeringSettings(env: Readonly<Record<string, string | undef
 	const errors: SteeringConfigError[] = [];
 	const enabled = booleanSetting(env, STEERING_ENABLED_ENV, false, errors);
 	const allowlist = principalSetting(env, STEERING_PRINCIPALS_ENV, errors);
-	const agentAllowlist = principalSetting(env, STEERING_AGENT_PRINCIPALS_ENV, errors);
+	const listedAgents = principalSetting(env, STEERING_AGENT_PRINCIPALS_ENV, errors);
+	// ADR 0036: while anonymous steering is on, its reserved surface is an agent principal, so it authors under the agent rules
+	// (annotate and redirect only) and never as a human. A malformed mode is refused at boot by the server's own config loader.
+	const anonymous = steeringAnonymousMode(env[STEERING_ANONYMOUS_ENV]);
+	const agentAllowlist = anonymous === null || anonymous === "off" || listedAgents.includes(ANONYMOUS_SURFACE) ? listedAgents : [...listedAgents, ANONYMOUS_SURFACE];
 	const ratePerMin = integerSetting(env, STEERING_RATE_PER_MIN_ENV, DEFAULT_STEERING_RATE_PER_MIN, STEERING_RATE_BOUNDS, errors);
 
 	if (errors.length > 0) return { ok: false, errors };

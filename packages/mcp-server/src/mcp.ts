@@ -85,8 +85,10 @@ import {
 	isSwarmSurface,
 	TRUST_LEVELS,
 	type Surface,
+	ANONYMOUS_SURFACE,
 } from "./types.ts";
-import { confineGuestTools } from "./guest-mcp.ts";
+import { confineGuestTools, confineTools } from "./guest-mcp.ts";
+import { ANONYMOUS_STEERING_TOOLS } from "./planning/steering-anonymous.ts";
 import { attributedSurface, claimAttribution, json, memoryToolWriter, refusal, surfaceClaimRefusal, swarmSessionRefusal, text } from "./mcp-attribution.ts";
 import { bridgeBlock, gateFabricTools } from "./mcp-fabric-grants.ts";
 import { parseWorktreeListQuery, WORKTREE_LIST_DEFAULT_LIMIT, WORKTREE_LIST_MAX_LIMIT, WORKTREE_LIST_STATES } from "./worktree-registry.ts";
@@ -125,6 +127,12 @@ export interface McpCaller {
 	 * record handlers and audits cite. Never the credential itself.
 	 */
 	fabric?: { principalId: string; credentialId: string; operations: readonly string[] };
+	/**
+	 * ADR 0036: an untokened caller admitted to live steering. `confined` reaches the steering tools only; `steering-calls` (the
+	 * anonymous bridge is also on) keeps the bridge's reach and becomes `anonymous` for a request made of steering calls.
+	 * `handleMcp` turns it into the `anonymous` surface before any tool is registered.
+	 */
+	anonymousSteering?: "confined" | "steering-calls";
 }
 
 export function createMcpServer(substrate: Substrate, caller: McpCaller | Surface | null, context?: { preparedLiveDispatch?: PreparedLiveDispatch | undefined }): McpServer {
@@ -5241,6 +5249,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	// ADR 0033: registered only while SUBSTRATE_DATAPLANE is on.
 	if (substrate.dataplane !== null) registerDataplaneTools(server, substrate.dataplane, { surface: callerSurface, isOperator });
 
+	// ADR 0036: the anonymous surface reaches the steering tools only while it is confined to them; the registry is the chokepoint,
+	// so a tool added later is closed without anyone naming it. Keep these two calls last.
+	if (callerSurface === ANONYMOUS_SURFACE) confineTools(server, ANONYMOUS_STEERING_TOOLS);
 	// Keep this call last: it removes every tool a guest may not use, so whatever is registered above is covered.
 	if (isGuestSurface(callerSurface)) confineGuestTools(server, substrate, substrate.config.guests, callerSurface);
 	return server;
