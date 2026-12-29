@@ -185,6 +185,8 @@ export interface DeltaResidentDeps {
 	log: (line: string) => void;
 	/** Aborting stops the loops and the running turn. */
 	signal: AbortSignal;
+	/** Aborts `signal`: run() calls it when one repository's loop fails, so the others end too. */
+	abort: () => void;
 	/** The server's URL and the private directory of the session binding records. */
 	url: string;
 	bindingDirectory: string;
@@ -467,9 +469,19 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 		/** Resolves when every queued turn is over. */
 		settled: () => turns,
 		session,
+		/** Ends once `signal` aborts. A loop that fails stops the others, and its error is thrown after they and the running turn ended. */
 		async run(): Promise<void> {
-			await Promise.all(Object.keys(config.repos).map(listen));
+			const failures: unknown[] = [];
+			await Promise.all(
+				Object.keys(config.repos).map((repo) =>
+					listen(repo).catch((cause: unknown) => {
+						failures.push(cause);
+						deps.abort();
+					}),
+				),
+			);
 			await turns;
+			if (failures.length > 0) throw failures[0];
 		},
 	};
 }
@@ -495,14 +507,18 @@ export async function runResident(
 	const url = substrateUrl(env);
 	// The resident's own home (the unit's state directory), which no turn can read or write.
 	const directory = env.HOME ?? "/var/lib/substrate-delta-waker";
+	// The caller's stop, or one loop's failure.
+	const failed = new AbortController();
+	const signal = AbortSignal.any([io.signal, failed.signal]);
 	const resident = createDeltaResident(settings.config, {
-		client: createSteerClient({ url, token, signalFor: (ms) => AbortSignal.any([AbortSignal.timeout(ms), io.signal]) }),
+		client: createSteerClient({ url, token, signalFor: (ms) => AbortSignal.any([AbortSignal.timeout(ms), signal]) }),
 		mcp: httpCapsuleMcp({ url, token, timeoutMs: MCP_TIMEOUT_MS }),
 		delta: createDeltaRunner(settings.config.cli, { HOME: settings.config.runnerHome }),
 		state: fileStateStore(directory),
 		now: Date.now,
 		log: (line) => io.err(`[substrate] delta resident: ${line}\n`),
-		signal: io.signal,
+		signal,
+		abort: () => failed.abort(),
 		url,
 		bindingDirectory: join(directory, "live-sessions"),
 	});

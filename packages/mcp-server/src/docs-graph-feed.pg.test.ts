@@ -174,6 +174,36 @@ describe.skipIf(!url)("runGraphFeed", () => {
 		expect(await ledger("docs/a.md")).toBeUndefined();
 	});
 
+	test("a page sharing another page's plane document is fed again when the owner changes", async () => {
+		const held = new Map<string, string>();
+		const up = fake();
+		up.deps.plane = {
+			insertBatch: async (docs) =>
+				docs.map((doc): BulkDocumentOutcome => {
+					const original = [...held].find(([, text]) => text === doc.text)?.[0];
+					if (original !== undefined) return { name: doc.name, status: "ingested", documentId: original, reason: "duplicate-content" };
+					const id = lightragDocumentId(doc.name);
+					held.set(id, doc.text);
+					return { name: doc.name, status: "ingested", documentId: id };
+				}),
+			deleteDocuments: async (ids) => {
+				for (const id of ids) held.delete(id);
+				return { deleted: [...ids], failed: [] };
+			},
+		};
+		const only = { maxDocs: 10, paths: [`${root}dup/`] };
+		await put("dup/a.md", "the shared plan");
+		await runGraphFeed(up.deps, only);
+		await put("dup/b.md", "the shared plan");
+		await runGraphFeed(up.deps, only);
+		expect(held.size).toBe(1);
+		await put("dup/a.md", "the revised plan", 2);
+		await runGraphFeed(up.deps, only);
+		await runGraphFeed(up.deps, only);
+		expect([...held.values()].sort()).toEqual(["the revised plan\n\nsecond chunk", "the shared plan\n\nsecond chunk"]);
+		expect(held.get((await ledger("dup/b.md"))?.plane_id ?? "")).toBe("the shared plan\n\nsecond chunk");
+	});
+
 	test("a page outside the path prefixes is left alone", async () => {
 		await put("src/c.md", "not a planning page");
 		const up = fake();

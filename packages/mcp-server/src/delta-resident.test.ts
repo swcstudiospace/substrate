@@ -20,8 +20,9 @@ function directive(body: string, author = "omp"): SteerDirective {
 }
 
 /** The room fake, plus the agent turn `thread create --start` begins: its watch ends idle with `answer`, or never ends when `answer` is null. */
-function world(options: { answer?: string | null; huddle?: Record<string, unknown>; config?: Partial<DeltaResidentConfig>; store?: StateStore; signal?: AbortSignal } = {}) {
+function world(options: { answer?: string | null; huddle?: Record<string, unknown>; config?: Partial<DeltaResidentConfig>; store?: StateStore; signal?: AbortSignal; open?: SteerClient["open"] } = {}) {
 	const delta = fakeDelta();
+	const failed = new AbortController();
 	const answer = options.answer === undefined ? "the answer" : options.answer;
 	const prompts: string[] = [];
 	const stopped: string[] = [];
@@ -50,6 +51,7 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 		{ ...config, ...options.config },
 		{
 			client: {
+				open: options.open,
 				markRead: async (request: { directiveId: string }) => {
 					read.push(request.directiveId);
 					return { ok: true, value: {} };
@@ -67,7 +69,8 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 			state: options.store ?? memoryStore(),
 			now: () => Date.UTC(2026, 11, 29),
 			log: () => undefined,
-			signal: options.signal ?? new AbortController().signal,
+			signal: AbortSignal.any([options.signal ?? new AbortController().signal, failed.signal]),
+			abort: () => failed.abort(),
 			url: "http://127.0.0.1:1",
 			bindingDirectory: "/nonexistent",
 		},
@@ -76,7 +79,7 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 		for (const next of directives) await resident.accept(next, { id: "ls", binding: "b" }, REPO);
 		await resident.settled();
 	};
-	return { deliver, settled: resident.settled, prompts, posts, stopped, read, delta };
+	return { deliver, settled: resident.settled, run: resident.run, prompts, posts, stopped, read, delta };
 }
 
 /** What a restart keeps: a copy of the last save. */
@@ -180,6 +183,23 @@ describe("a turn", () => {
 		const w = world({ config: { turnsPerDay: 1 } });
 		await w.deliver(directive(roomNotice(GRAPH, "omp")), directive(roomNotice(GRAPH, "codex"), "codex"));
 		expect(w.prompts).toHaveLength(1);
+	});
+});
+
+describe("the listening loops", () => {
+	test("one that fails stops the others, and the run rejects", async () => {
+		const opened: string[] = [];
+		const w = world({
+			config: { repos: { [REPO]: "/srv/r", "o/broken": "/srv/b" } },
+			open: async ({ repoId }) => {
+				opened.push(repoId);
+				if (repoId === "o/broken") throw new Error("state not saved");
+				// The healthy loop keeps retrying until it is aborted.
+				return { ok: false, code: "unreachable", message: "no server" };
+			},
+		});
+		await expect(w.run()).rejects.toThrow("state not saved");
+		expect(opened).toEqual([REPO, "o/broken"]);
 	});
 });
 
