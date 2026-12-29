@@ -9,6 +9,10 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 - `delta thread create --start` refuses a thread the resident records, so no turn could start. A turn is now a subthread of a per-turn parent, started by a message from it. Probe a host with `delta-resident-run.ts --probe <owner>/<name>` (`docs/delta-rooms.md`).
 - `SUBSTRATE_DELTA_RUNNER_MODEL` is removed: a turn runs on the account's default agent and model.
 
+### Agents can search the data plane instead of listing it
+
+- `dataplane_describe` takes `search` (and `limit`): a few plain words answer the best matching features with their actions and queries, where listing all of them costs tens of thousands of characters. With `SUBSTRATE_DATAPLANE` on, the brief of every non-guest surface names the search in one `data-plane:` line.
+
 ### The Delta runner resident no longer names an organization on its `--start` create
 
 - The closing sequence proved against the real Delta 0.33.0 CLI that `thread create --start` refuses `--organization` at parse level ("'--start' cannot be used with '--organization'"), while the plain anchor create requires it. The resident's start create no longer passes it — the started thread inherits the anchor's organization. The test fake now models both parse-level refusals, so both create shapes are guarded by tests.
