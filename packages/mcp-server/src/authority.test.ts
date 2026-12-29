@@ -305,9 +305,10 @@ describe("the signed sender is the authenticated caller", () => {
 });
 
 describe("the swarm surfaces", () => {
-	test("are the swarm agents, in A01..A30 order, after the original 12, with substrate last", () => {
+	test("are the swarm agents, in A01..A30 order, after the original 12, substrate then muse-agent at the pre-guest close", () => {
 		expect(SURFACES.slice(12, 12 + SWARM_SURFACES.length)).toEqual([...SWARM_SURFACES]);
-		expect(SURFACES.at(-GUEST_SURFACES.length - 1)).toBe("substrate");
+		expect(SURFACES.at(-GUEST_SURFACES.length - 1)).toBe("muse-agent");
+		expect(SURFACES.at(-GUEST_SURFACES.length - 2)).toBe("substrate");
 		expect(SWARM_SURFACES[0]).toBe("swarm-a01-orch");
 		expect(SWARM_SURFACES[4]).toBe("swarm-a05-be");
 		expect(SWARM_SURFACES.at(-1)).toBe("swarm-a30-custody");
