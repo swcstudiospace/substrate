@@ -51,6 +51,7 @@ This part of `packages/projector/src` writes MCP server configuration into works
 - `packages/mcp-server/src/dataplane/features/collectors/testkit.ts`
 - `packages/projector/omp/substrate-capture.ts`
 - `packages/projector/omp/substrate-context.ts`
+- `packages/projector/omp/substrate-mesh.ts`
 - `scripts/skills-sync-smoke.ts`
 - `scripts/tool-capture-report.ts`
 

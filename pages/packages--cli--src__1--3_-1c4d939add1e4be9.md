@@ -47,6 +47,7 @@ This module is the `substrate` command-line entry point and its per-command argu
 
 ## Used by
 
+- `packages/cli/src/session/hook.ts`
 - `packages/cli/src/session/testkit.ts`
 - `packages/cli/src/worktree/deps.ts`
 - `packages/collectors/src/claude-mem.ts`
@@ -66,7 +67,6 @@ This module is the `substrate` command-line entry point and its per-command argu
 - `scripts/doctor-runtime.ts`
 - `scripts/grok-connector-smoke.ts`
 - `scripts/identity-check.ts`
-- `scripts/monthly-backup-drill.ts`
 
 ## Files
 

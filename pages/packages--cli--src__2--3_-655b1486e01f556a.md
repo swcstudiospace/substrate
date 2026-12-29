@@ -45,6 +45,7 @@ This collection in `packages/cli/src` implements the lessons bank, migration-hea
 
 ## Used by
 
+- `packages/cli/src/session/hook.ts`
 - `packages/cli/src/session/testkit.ts`
 - `packages/cli/src/worktree/deps.ts`
 - `packages/collectors/src/claude-mem.ts`
@@ -64,7 +65,6 @@ This collection in `packages/cli/src` implements the lessons bank, migration-hea
 - `scripts/doctor-runtime.ts`
 - `scripts/grok-connector-smoke.ts`
 - `scripts/identity-check.ts`
-- `scripts/monthly-backup-drill.ts`
 
 ## Files
 

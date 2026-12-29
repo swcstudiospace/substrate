@@ -47,6 +47,7 @@ This module implements the `substrate steer` terminal commands for live-session 
 - `packages/cli/src/session/hook.ts`
 - `packages/cli/src/session/planning-report.ts`
 - `packages/mcp-server/src/delta-resident.ts`
+- `packages/projector/omp/substrate-mesh.ts`
 - `packages/projector/src/dataplane/pretool.ts`
 
 ## Files

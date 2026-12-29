@@ -1,40 +1,42 @@
-<!-- openwiki:v1 {"module":"packages","sourcesHash":"190e1a9fff76c296b086dff1c4287e15f23ad34b03275c80ef13c08505fff461","sourceSha":"5cc60aa12e9404d78ebb4df63415d4b206d71eb7","sources":["packages/continuum-kernel/src/dispatch.machine.ts","packages/continuum-kernel/src/driver.ts","packages/continuum-kernel/src/index.ts","packages/continuum-kernel/src/phase-state.machine.ts","packages/graph/src/frontier.ts"]} -->
+<!-- openwiki:v1 {"module":"packages","sourcesHash":"c6890208182cdf7db797b1039034c35de45327335ea472b4b480665523e2c82a","sourceSha":"971a65ee15b8fdfa765dd0306f0c222e444e309a","sources":["packages/continuum-kernel/src/dispatch.machine.ts","packages/continuum-kernel/src/driver.ts","packages/continuum-kernel/src/index.ts","packages/continuum-kernel/src/phase-state.machine.ts","packages/continuum-kernel/src/work-item.machine.ts","packages/graph/src/frontier.ts"]} -->
 # packages
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This code provides XState lifecycle machines for continuum phases and dispatches, a driver wrapping the phase machine, and pure functions classifying nodes in a projected loop graph.
+This part of the codebase defines XState lifecycle machines for continuum phases, dispatches, and work items, a phase-node driver, and pure frontier calculations over a projected loop graph.
 
 ## Interface
 
-- `packages/continuum-kernel/src/index.ts` re-exports `phaseStateMachine`, `PHASE_MACHINE_VERSION`, `PhaseContext`, `PhaseEvent`, and `PhaseTransitionRecord` from `packages/continuum-kernel/src/phase-state.machine.ts`; `dispatchMachine`, `DISPATCH_MACHINE_VERSION`, `DispatchContext`, and `DispatchEvent` from `packages/continuum-kernel/src/dispatch.machine.ts`; and `createPhaseNode`, `PhaseNode`, and `PhaseState` from `packages/continuum-kernel/src/driver.ts`. It also exports `KERNEL_VERSION = '1.0.0'`.
-- `phaseStateMachine` (`PHASE_MACHINE_VERSION = '1.1.0'`) takes input `{nodeId, title, owner}` and accepts `ACTIVATE`, `GATE`, `GATE_APPROVE`, `GATE_REJECT`, `LAND`, `HOLD`, `BLOCK`, `RESUME`, and `REPROPOSE`, each carrying `at`.
-- `dispatchMachine` (`DISPATCH_MACHINE_VERSION = '1.0.0'`) takes input `{dispatchId}` and accepts `CLAIM`, `START`, `HITL_ASK`, `HITL_ANSWER`, `COMPLETE`, `FAIL`, and `CANCEL`.
-- `createPhaseNode({nodeId, title, owner})` in `packages/continuum-kernel/src/driver.ts` returns `state()`, `holdOrigin()`, `gateQuestion()`, `holdReason()`, and `send(event)`. It is the only caller of `createActor(phaseStateMachine, ...)` shown.
-- `packages/graph/src/frontier.ts` exports `TERMINAL_STATES`, types `NodeId`, `FrontierGraph`, `Blocker`, `BlockedNode`, `Frontier`, `LoopBack`, and `GraphHealth`, and functions `frontier(graph, nowMs)`, `loopBacks(graph)`, and `graphHealth(graph)`. Internally, `frontier` and `graphHealth` call `partition`; `graphHealth` also calls `loopBacks`. No other callers are shown.
+- `packages/continuum-kernel/src/index.ts` re-exports `phaseStateMachine`, `dispatchMachine`, and `workItemMachine`, their version constants and context/event types, `advanceWorkItem`, `createPhaseNode`, `PhaseNode`, `PhaseState`, and `KERNEL_VERSION`. No external callers are shown in the given source.
+- `packages/continuum-kernel/src/phase-state.machine.ts` exports `phaseStateMachine`, `PHASE_MACHINE_VERSION`, `PhaseContext`, `PhaseEvent`, and `PhaseTransitionRecord`. Input is `{ nodeId, title, owner }`.
+- `packages/continuum-kernel/src/driver.ts` exports `createPhaseNode(input)`, returning `PhaseNode` with `state()`, `holdOrigin()`, `gateQuestion()`, `holdReason()`, and `send(event)`. Internally it creates and starts one actor for `phaseStateMachine`.
+- `packages/continuum-kernel/src/dispatch.machine.ts` exports `dispatchMachine`, `DISPATCH_MACHINE_VERSION`, `DispatchContext`, and `DispatchEvent`. Input is `{ dispatchId }`.
+- `packages/continuum-kernel/src/work-item.machine.ts` exports `workItemMachine`, `advanceWorkItem(state, event)`, `WORK_ITEM_MACHINE_VERSION`, `WorkItemEvent`, `WorkItemState`, and `WorkItemStatus`.
+- `packages/graph/src/frontier.ts` exports `TERMINAL_STATES`, `frontier(graph, nowMs)`, `loopBacks(graph)`, `graphHealth(graph)`, and the `NodeId`, `FrontierGraph`, `Blocker`, `BlockedNode`, `Frontier`, `LoopBack`, and `GraphHealth` types.
 
 ## Contracts
 
-- Phase states are `proposed`, `active`, `gated`, `held`, and `landed`; `landed` is `final` and defines no outgoing transitions. Dispatch states are `queued`, `claimed`, `running`, `hitl_wait`, and final `completed`, `failed`, and `cancelled`.
-- The phase machine permits `LAND` only from `active` and only when guard `hasEvidence` sees a non-empty string `evidenceRef`. Every handled phase transition appends a `PhaseTransitionRecord` to `context.history`; actions do not remove prior entries.
-- `HOLD`, `BLOCK`, and `GATE_REJECT` set `holdOrigin` to `active` or `gated` according to the source state and record that value as `origin` on the transition into `held`. In `held`, `RESUME` targets `gated` when `holdOrigin === 'gated'`, otherwise `active`; both resume actions clear `holdReason` and `holdOrigin`. Holds from `gated` and `GATE_REJECT` do not clear `gateQuestion`; `GATE_APPROVE` and `REPROPOSE` clear it.
-- The dispatch machine permits `CLAIM` and `CANCEL` from `queued`, `START` and `CANCEL` from `claimed`, and `HITL_ASK`, `COMPLETE`, `FAIL`, and `CANCEL` from `running`. From `hitl_wait`, only `HITL_ANSWER` (to `running`, clearing `hitlQuestion`), `FAIL`, and `CANCEL` are defined. `setOutcome` stores the completion summary, failure reason, or cancel reason, defaulting a missing cancel reason to `'cancelled'`.
-- `PhaseNode.send` returns `null` without calling `actor.send` when `actor.getSnapshot().can(event)` is false; otherwise it sends the event and returns the last entry of `context.history`, or `null` if that list is empty.
-- In `packages/graph/src/frontier.ts`, a node is terminal only if its state, trimmed and lowercased, is in `TERMINAL_STATES`; a missing state is never terminal. `partition` classifies each iterated node as terminal, ready (no non-terminal direct dependencies), or blocked, and sorts output by node id. Only `depends` edges whose `from` and `to` both exist in the graph contribute dependencies. `frontier` reports each direct blocker with its state (or `null`) and `ageMs`: time from the latest `stateHistory` entry, chosen by highest `seq` then highest `wall_ts`, clamped at `0`, and `0` when no entry exists or its timestamp does not parse.
-- `loopBacks` counts only `loopback` edges, summing counts per pair and treating a non-finite or non-positive `count` as `1`; results are sorted by `from` then `to`. `graphHealth` returns `total` as `graph.nodes.length` and counts from the same partition, plus the summed loopback count.
+- `phaseStateMachine` starts in `proposed`. Only `ACTIVATE` leaves `proposed`; `active` accepts `GATE`, `HOLD`, `BLOCK`, and guarded `LAND`; `gated` accepts `GATE_APPROVE`, `GATE_REJECT`, `HOLD`, and `BLOCK`; `held` accepts `RESUME` and `REPROPOSE`; `landed` is final. `LAND` requires a non-empty string `evidenceRef`. Every accepted transition shown appends a `PhaseTransitionRecord` to `history`, using `event.at` for the event types each action handles and `''` otherwise.
+- Holding from `active` sets `holdOrigin: 'active'`; holding or rejecting from `gated` sets `holdOrigin: 'gated'`. `GATE_REJECT`, `HOLD` from `gated`, and `BLOCK` from `gated` preserve `gateQuestion`. `RESUME` targets `gated` when `holdOrigin === 'gated'`, otherwise `active`, and clears `holdReason` and `holdOrigin`. `REPROPOSE` returns `held` to `proposed` and also clears `gateQuestion`. `GATE_APPROVE` clears `gateQuestion`; `LAND` stores `evidenceRef`.
+- `createPhaseNode.send` returns `null` when `actor.getSnapshot().can(event)` is false; otherwise it sends the event and returns the last `history` entry, or `null` if there is none.
+- `dispatchMachine` starts in `queued`: `queued` accepts `CLAIM` and `CANCEL`; `claimed` accepts `START` and `CANCEL`; `running` accepts `HITL_ASK`, `COMPLETE`, `FAIL`, and `CANCEL`; `hitl_wait` accepts `HITL_ANSWER`, `FAIL`, and `CANCEL`. `completed`, `failed`, and `cancelled` are final. `CANCEL` without `reason` stores outcome `'cancelled'`; `COMPLETE` stores `summary`, `FAIL` stores `reason`, `HITL_ASK` stores `hitlQuestion`, and `HITL_ANSWER` clears it.
+- `workItemMachine` starts in `pending`. Root-level `PUBLISH` first matches `completed`, then `blocked`, then `pending`, then `changed` to `in_progress`; an unchanged `in_progress` publish matches none of these. `TICK` moves `in_progress` to `drifting` only when `stalled`, and `steered` to `drifting` only when `stalled && redirectDue`; `STEERED` moves `drifting` to `steered`. `advanceWorkItem` returns the transitioned value; states `completed` and `blocked` are not declared final.
+- In `packages/graph/src/frontier.ts`, terminal means the node's state, trimmed and lower-cased, is in `TERMINAL_STATES`; `null` or missing state is never terminal. Only `depends` edges with both endpoints present affect readiness, with `from` depending on `to`. A non-terminal node is `ready` when it has no non-terminal direct dependencies, otherwise `blocked` with those blockers sorted by id. All result lists are ordered by node id. Blocker `ageMs` uses the history entry with greatest `seq`, then greatest `wall_ts`, returns `0` for missing or unparseable timestamps, and clamps negative ages to `0`. `loopBacks` counts only `loopback` edges, using `edge.count` when finite and positive and `1` otherwise, sorted by `from` then `to`. `graphHealth` returns node-bucket counts whose sum equals the processed node count, plus summed loopback counts.
 
 ## Connections
 
-- `packages/continuum-kernel/src/phase-state.machine.ts` and `packages/continuum-kernel/src/dispatch.machine.ts` import `assign` and `setup` from `xstate`. `packages/continuum-kernel/src/driver.ts` imports `createActor` from `xstate` and the phase machine and its types from `packages/continuum-kernel/src/phase-state.machine.ts`.
-- `packages/graph/src/frontier.ts` imports only types (`LoopGraphDelta`, `LoopGraphNode`, `LoopStateHistoryEntry`) from `../../mcp-server/src/loop-graph.ts`, relative to that file. `FrontierGraph` is `Pick<​LoopGraphDelta, "nodes" | "edges">`.
+- `packages/continuum-kernel/src/phase-state.machine.ts`, `packages/continuum-kernel/src/dispatch.machine.ts`, and `packages/continuum-kernel/src/work-item.machine.ts` depend on `xstate` (`setup`, `assign`, and additionally `transition` in the work-item machine).
+- `packages/continuum-kernel/src/driver.ts` depends on `createActor` from `xstate` and on `phaseStateMachine`, `PhaseEvent`, and `PhaseTransitionRecord` from `packages/continuum-kernel/src/phase-state.machine.ts`.
+- `packages/graph/src/frontier.ts` type-imports `LoopGraphDelta`, `LoopGraphNode`, and `LoopStateHistoryEntry` from `packages/mcp-server/src/loop-graph.ts`; that file itself is not shown here.
 
 ## Review notes
 
-- Check that any new phase or dispatch event is handled in every state where it should be legal, and that state names hardcoded as `from`/`to` in the phase machine's record actions still match the machine's actual source and target states.
-- Check clearing behaviour for `gateQuestion`, `holdReason`, `holdOrigin`, and `hitlQuestion` on each new transition, especially paths through `held` and `hitl_wait`.
-- Check that `LAND`'s evidence guard and the `RESUME` guard ordering remain as intended if `holdOrigin` can be unset or take new values.
-- Check whether duplicate node ids matter for `packages/graph/src/frontier.ts`: `partition` and `frontier` build `byId` maps that keep the last node per id while iterating all entries in `graph.nodes`.
-- Check version constants against any behavioural change: `KERNEL_VERSION`, `PHASE_MACHINE_VERSION`, and `DISPATCH_MACHINE_VERSION` are exported separately and are not derived from each other.
+- Check any state or event addition against every state's `on` map: unlisted events have no transition, and `landed`, `completed`, `failed`, and `cancelled` in their respective machines have no outgoing transitions shown.
+- Check phase-machine history actions when changing transitions, because `from`, `to`, `origin`, and note fields are hard-coded per action rather than derived from the machine's actual previous state.
+- Check field clearing on phase changes: `gateQuestion` survives holds from `gated` and resumes, but is cleared by `GATE_APPROVE` and `REPROPOSE`; `evidenceRef` is never cleared in the shown actions.
+- Check dispatch context updates when changing events: `setClaimedBy`, `setHitlQuestion`, and `setOutcome` each return `undefined` for non-matching events if reused on another transition.
+- Check `PUBLISH` guard order in `workItemMachine`, since status guards take precedence over the `changed` guard, and check `driver.ts` `can(event)` gating before assuming a refused event mutates history.
+- Check frontier changes for duplicate node ids (the `byId` map keeps the last node with an id while iteration uses all nodes), for skipped unknown dependency endpoints, and for the case-insensitive `TERMINAL_STATES` policy.
 
 <!-- openwiki:generated -->
 
@@ -60,4 +62,5 @@ This code provides XState lifecycle machines for continuum phases and dispatches
 - `packages/continuum-kernel/src/driver.ts`
 - `packages/continuum-kernel/src/index.ts`
 - `packages/continuum-kernel/src/phase-state.machine.ts`
+- `packages/continuum-kernel/src/work-item.machine.ts`
 - `packages/graph/src/frontier.ts`
