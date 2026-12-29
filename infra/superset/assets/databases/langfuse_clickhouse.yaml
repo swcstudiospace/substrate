@@ -1,0 +1,12 @@
+database_name: langfuse_clickhouse
+sqlalchemy_uri: "clickhousedb://superset_reader@clickhouse:8123/default"
+expose_in_sqllab: false
+allow_run_async: false
+allow_ctas: false
+allow_cvas: false
+allow_dml: false
+allow_csv_upload: false
+extra:
+  allows_virtual_table_explore: false
+uuid: 4cb08552-dd37-4b75-a33e-e8b0d721bdfc
+version: "1.0.0"

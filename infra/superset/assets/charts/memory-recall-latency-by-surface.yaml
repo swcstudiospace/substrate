@@ -1,0 +1,23 @@
+slice_name: "Recall p50 and p95 by surface (ms)"
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: at
+  time_grain_sqla: P1D
+  metrics:
+    - p50_ms
+    - p95_ms
+  groupby:
+    - surface
+  adhoc_filters:
+    - clause: WHERE
+      expressionType: SIMPLE
+      subject: at
+      operator: TEMPORAL_RANGE
+      comparator: "Last 30 days"
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: 4d1c9ce1-c8a5-4760-afd3-685d6aef6f6d
+dataset_uuid: 63a30f97-b5c3-4319-8a7d-5e52de2b3a80
+version: "1.0.0"

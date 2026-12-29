@@ -10,9 +10,11 @@ export const ASSETS_DIR = join(import.meta.dir, "..", "infra", "superset", "asse
 
 export interface RepoDataset {
 	uuid: string;
+	/** The folder under `datasets/`, named after the database the dataset reads. */
+	database: string;
 	table: string;
 	schema: string;
-	/** Set only on a virtual dataset, which the check refuses: its SQL could read anything. */
+	/** Set only on a virtual dataset. The warehouse check refuses one: its SQL could read anything. */
 	sql: string | null;
 	columns: string[];
 	metrics: { name: string; expression: string }[];
@@ -46,14 +48,19 @@ function files(dir: string): { where: string; doc: Node }[] {
 
 /** Reads every asset. Throws, naming the file, for one that is not shaped like an export or names an asset that is not there. */
 export function readAssets(dir: string = ASSETS_DIR): RepoAssets {
-	const datasets = files(join(dir, "datasets", "substrate_warehouse")).map(({ where, doc }): RepoDataset => ({
-		uuid: text(doc.uuid, where),
-		table: text(doc.table_name, where),
-		schema: text(doc.schema, where),
-		sql: doc.sql === undefined || doc.sql === null ? null : text(doc.sql, where),
-		columns: list(doc.columns, where).map((column) => text(column.column_name, where)),
-		metrics: list(doc.metrics, where).map((metric) => ({ name: text(metric.metric_name, where), expression: text(metric.expression, where) })),
-	}));
+	const datasets = readdirSync(join(dir, "datasets"))
+		.sort()
+		.flatMap((database) =>
+			files(join(dir, "datasets", database)).map(({ where, doc }): RepoDataset => ({
+				uuid: text(doc.uuid, where),
+				database,
+				table: text(doc.table_name, where),
+				schema: text(doc.schema, where),
+				sql: doc.sql === undefined || doc.sql === null ? null : text(doc.sql, where),
+				columns: list(doc.columns, where).map((column) => text(column.column_name, where)),
+				metrics: list(doc.metrics, where).map((metric) => ({ name: text(metric.metric_name, where), expression: text(metric.expression, where) })),
+			})),
+		);
 	const tableOf = new Map(datasets.map((dataset) => [dataset.uuid, dataset.table]));
 	const charts = new Map(
 		files(join(dir, "charts")).map(({ where, doc }) => {
@@ -88,7 +95,7 @@ export function warehouseRelations(statements: readonly string[]): Map<string, S
 }
 
 /** The column names of a query's outermost SELECT: each item's alias, else the bare column it names. */
-function outputColumns(sql: string): Set<string> {
+export function outputColumns(sql: string): Set<string> {
 	const names = new Set<string>();
 	let depth = 0;
 	let start = -1;

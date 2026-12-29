@@ -7,6 +7,7 @@ import { CDC_TOPIC_PREFIX } from "./cdc-relay.ts";
 import { RECALL_TELEMETRY_GROUP, RECALL_TELEMETRY_TOPIC } from "./recall-telemetry.ts";
 import { RECALL_REPLAY_TOPIC } from "./recall-replay-producer.ts";
 import { REDPANDA_TOPIC_PREFIX } from "./planes/redpanda.ts";
+import { TOOL_TELEMETRY_TOPIC } from "./tool-telemetry.ts";
 
 export interface TopicSpec {
 	name: string;
@@ -26,6 +27,8 @@ export const REDPANDA_TOPICS: readonly TopicSpec[] = [
 	cdc("ledger"),
 	{ ...cdc("recall"), name: RECALL_REPLAY_TOPIC },
 	{ name: RECALL_TELEMETRY_TOPIC, partitions: 3, retentionMs: WEEK_MS, consumer: { group: RECALL_TELEMETRY_GROUP, maxLag: 1_000 } },
+	// One sink drains both telemetry topics, under one group.
+	{ name: TOOL_TELEMETRY_TOPIC, partitions: 3, retentionMs: WEEK_MS, consumer: { group: RECALL_TELEMETRY_GROUP, maxLag: 1_000 } },
 ];
 
 /** What was read from a broker: topic names, and per-topic offsets when its metrics were read. */

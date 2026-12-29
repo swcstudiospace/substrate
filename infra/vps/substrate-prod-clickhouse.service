@@ -14,8 +14,10 @@
 # The first ExecStartPre refuses to start without it: the image would otherwise create the user with an
 # empty password.
 #
-# Memory: 2GiB limit, 4GiB memory-swap. The server reads the cgroup limit and caps itself at 0.9 of it
-# (max_server_memory_usage 1932735283), so no server config file is mounted.
+# Limits: 1.5 CPUs, 2GiB memory, no swap (memory-swap equals memory). The three files under
+# infra/vps/clickhouse/ are mounted read-only from the release (DM-167-01): system logs, memory and pool
+# bounds, query profiling off. Docker resolves `current` when the container starts, so a changed file takes
+# effect on the next restart. A missing file refuses the start: docker would mount an empty directory.
 [Unit]
 Description=Agent Substrate — prod ClickHouse telemetry service (substrate-prod-clickhouse)
 Documentation=https://github.com/swcstudiospace/agent-substrate
@@ -31,8 +33,9 @@ Type=simple
 WorkingDirectory=/opt/agent-substrate/current
 EnvironmentFile=/etc/substrate/substrate.env
 ExecStartPre=/usr/bin/docker run --rm -v substrate-prod-clickhouse-secret:/run/substrate-secret:ro --entrypoint test clickhouse/clickhouse-server@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77 -s /run/substrate-secret/password
+ExecStartPre=/usr/bin/test -f /opt/agent-substrate/current/infra/vps/clickhouse/system-logs.xml -a -f /opt/agent-substrate/current/infra/vps/clickhouse/limits.xml -a -f /opt/agent-substrate/current/infra/vps/clickhouse/users-profile.xml
 ExecStartPre=-/usr/bin/docker rm -f substrate-prod-clickhouse
-ExecStart=/usr/bin/docker run --name substrate-prod-clickhouse --restart unless-stopped --memory 4294967296 --memory-swap 4294967296 --ulimit nofile=262144:262144 --health-cmd "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok" --health-interval 10s --health-timeout 5s --health-retries 20 -p 127.0.0.1:28123:8123 -v substrate-prod-clickhouse-data:/var/lib/clickhouse -v substrate-prod-clickhouse-secret:/run/substrate-secret:ro --env CLICKHOUSE_USER=substrate --env CLICKHOUSE_PASSWORD_FILE=/run/substrate-secret/password clickhouse/clickhouse-server@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
+ExecStart=/usr/bin/docker run --name substrate-prod-clickhouse --restart unless-stopped --cpus 1.5 --memory 2147483648 --memory-swap 2147483648 --ulimit nofile=262144:262144 --health-cmd "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok" --health-interval 10s --health-timeout 5s --health-retries 20 -p 127.0.0.1:28123:8123 -v substrate-prod-clickhouse-data:/var/lib/clickhouse -v substrate-prod-clickhouse-secret:/run/substrate-secret:ro -v /opt/agent-substrate/current/infra/vps/clickhouse/system-logs.xml:/etc/clickhouse-server/config.d/substrate-system-logs.xml:ro -v /opt/agent-substrate/current/infra/vps/clickhouse/limits.xml:/etc/clickhouse-server/config.d/substrate-limits.xml:ro -v /opt/agent-substrate/current/infra/vps/clickhouse/users-profile.xml:/etc/clickhouse-server/users.d/substrate-users-profile.xml:ro --env CLICKHOUSE_USER=substrate --env CLICKHOUSE_PASSWORD_FILE=/run/substrate-secret/password clickhouse/clickhouse-server@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
 ExecStop=/usr/bin/docker stop substrate-prod-clickhouse
 Restart=always
 RestartSec=5

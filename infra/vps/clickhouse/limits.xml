@@ -1,0 +1,28 @@
+<!-- config.d override, DM-167-01: memory and background pools for a small single node (container limit 2 GiB,
+     1.5 CPUs, no replication, no distributed or Kafka tables). -->
+<clickhouse>
+	<!-- Of the cgroup limit: 1.5 GiB for the server, the rest is left to the page cache and the kernel. -->
+	<max_server_memory_usage_to_ram_ratio>0.75</max_server_memory_usage_to_ram_ratio>
+	<merges_mutations_memory_usage_to_ram_ratio>0.5</merges_mutations_memory_usage_to_ram_ratio>
+	<mark_cache_size>268435456</mark_cache_size>
+	<index_mark_cache_size>67108864</index_mark_cache_size>
+	<max_concurrent_queries>32</max_concurrent_queries>
+	<total_memory_profiler_step>0</total_memory_profiler_step>
+
+	<!-- 4 merge threads. Keep size times ratio at 25 or more: the MergeTree number_of_free_entries_in_pool_*
+	     defaults (8, 20, 25) must not exceed it, or the server refuses to create tables. -->
+	<background_pool_size>4</background_pool_size>
+	<background_merges_mutations_concurrency_ratio>8</background_merges_mutations_concurrency_ratio>
+	<background_common_pool_size>2</background_common_pool_size>
+	<background_fetches_pool_size>2</background_fetches_pool_size>
+	<background_move_pool_size>2</background_move_pool_size>
+	<background_schedule_pool_size>32</background_schedule_pool_size>
+	<background_buffer_flush_schedule_pool_size>2</background_buffer_flush_schedule_pool_size>
+	<background_message_broker_schedule_pool_size>2</background_message_broker_schedule_pool_size>
+	<background_distributed_schedule_pool_size>2</background_distributed_schedule_pool_size>
+
+	<merge_tree>
+		<!-- 1 GiB: a larger merge needs more memory than this node has to spare. -->
+		<max_bytes_to_merge_at_max_space_in_pool>1073741824</max_bytes_to_merge_at_max_space_in_pool>
+	</merge_tree>
+</clickhouse>

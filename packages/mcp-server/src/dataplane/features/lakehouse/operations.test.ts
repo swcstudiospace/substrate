@@ -190,6 +190,24 @@ describe("CF-LAKEHOUSE-11 dashboard drift", () => {
 		expect(emitted(w.harness, "lakehouse.dashboard.drift")).toBe(1);
 	});
 
+	test("Given memory-fabric's datasets are hidden from the service account, when swept and diffed, then it is never drift", async () => {
+		const { w, live } = twin();
+		const hidden = live.findIndex((dashboard) => dashboard.slug === "memory-fabric");
+		const dashboard = live[hidden];
+		if (dashboard === undefined) throw new Error("the repository has no memory-fabric dashboard");
+		live[hidden] = { ...dashboard, charts: dashboard.charts.map((chart) => ({ ...chart, dataset: null })) };
+		const diffed = async () => {
+			await w.harness.sweep();
+			const diff = await w.harness.query(OPERATOR, F.drift, "diff");
+			if (!diff.ok) throw new Error(diff.error);
+			return [await w.harness.features.list(F.drift), diff.result];
+		};
+		expect(await diffed()).toEqual([[], []]);
+		// Nor when the account does not see the dashboard at all.
+		live.splice(hidden, 1);
+		expect(await diffed()).toEqual([[], []]);
+	});
+
 	test("Given a widened role, when diffed, then it is flagged above chart drift", async () => {
 		const { w, live } = twin();
 		editChart(live);
