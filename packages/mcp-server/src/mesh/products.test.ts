@@ -19,14 +19,21 @@ describe("data products", () => {
 		expect(WH_VIEWS.filter((view) => productOfView(view) === null)).toEqual([]);
 	});
 
-	test("every Superset warehouse dataset has an owner", () => {
+	test("a single name does not claim its neighbours", () => {
+		expect(productOfView("wh_v_ledger_chain_archive")).toBeNull();
+		expect(productOfView("wh_v_steering_shadow")).toBeNull();
+		expect(productOfSubject("fabric.alert.ledgerx")).toBeNull();
+	});
+
+	test("every Superset warehouse dataset is a warehouse view with an owner", () => {
 		const directory = join(ROOT, "infra/superset/assets/datasets/substrate_warehouse");
 		const views = readdirSync(directory).map((file) => /^table_name:\s*(\S+)/m.exec(readFileSync(join(directory, file), "utf8"))?.[1] ?? file);
 		expect(views.length).toBeGreaterThan(0);
-		expect(views.filter((view) => productOfView(view) === null)).toEqual([]);
+		const warehouse: ReadonlySet<string> = new Set(WH_VIEWS);
+		expect(views.filter((view) => !warehouse.has(view) || productOfView(view) === null)).toEqual([]);
 	});
 
-	test("ids and prefixes are unique, and each owner path exists", () => {
+	test("ids and entries are unique, and each owner path exists", () => {
 		const ids = DATA_PRODUCTS.map((product) => product.id);
 		expect(new Set(ids).size).toBe(ids.length);
 		for (const prefixes of [DATA_PRODUCTS.flatMap((product) => product.currents), DATA_PRODUCTS.flatMap((product) => product.views)]) {
@@ -39,6 +46,9 @@ describe("data products", () => {
 /**
  * The loop ratchet (ADR 0037, rule 3). A new consumer subscribes to a current instead of polling, so the number of interval
  * timers in product code may fall and never rise. Lower the ceiling in the change that removes one.
+ *
+ * It is a total of textual call sites, so it is coarse: a change that removes one timer and adds another passes, and so does a
+ * loop written another way. Review still carries those.
  */
 describe("polling loops", () => {
 	const INTERVAL_CEILING = 68;

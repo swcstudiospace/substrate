@@ -3,8 +3,8 @@
  * serve it. It is the machine-checked half of `docs/data-mesh/README.md`: `products.test.ts` fails when a fabric subject, a
  * warehouse view or a Superset dataset has no owning product, so nothing joins the mesh unowned.
  *
- * Ownership is by prefix, longest wins, so a new subject or view inside a domain's namespace needs no edit here. It reads no
- * store and grants nothing.
+ * A name ending in `.` or `_` is a family: a new subject or view inside it needs no edit here. Any other name is one subject
+ * (and its `.` descendants) or exactly one view. The longest match wins. The registry reads no store and grants nothing.
  */
 
 /** The authoritative writers of ADR 0024 and ADR 0033; a product names the one its facts come from. */
@@ -19,9 +19,9 @@ export interface DataProduct {
 	authority: Authority;
 	/** Repository path of the code that owns the product's contract. */
 	ownedBy: string;
-	/** Fabric subject prefixes it publishes: its event currents. */
+	/** Fabric subjects and subject families it publishes: its event currents. */
 	currents: readonly string[];
-	/** Warehouse view prefixes it serves: its analytical ports. */
+	/** Warehouse views and view families it serves: its analytical ports. */
 	views: readonly string[];
 }
 
@@ -56,7 +56,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		authority: "hindsight",
 		ownedBy: "packages/mcp-server/src/fabric",
 		currents: ["fabric.recall.", "fabric.telemetry.", "fabric.learn.", "fabric.alert.recall", "fabric.alert.consolidation."],
-		views: ["wh_v_memory", "wh_v_recall", "wh_v_contradictions", "wh_v_hindsight_", "wh_v_corpus_", "wh_v_docs_"],
+		views: ["wh_v_memory_", "wh_v_recall_", "wh_v_contradictions", "wh_v_hindsight_", "wh_v_corpus_", "wh_v_docs_"],
 	},
 	{
 		id: "cognition",
@@ -84,14 +84,20 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 	},
 ];
 
-function ownerBy(name: string, prefixes: (product: DataProduct) => readonly string[]): DataProduct | null {
+/** Whether a registry entry covers a name: a family by prefix, a single name by itself and, for subjects, its descendants. */
+function covers(entry: string, name: string, descendant: string | null): boolean {
+	if (entry.endsWith(".") || entry.endsWith("_")) return name.startsWith(entry);
+	return name === entry || (descendant !== null && name.startsWith(entry + descendant));
+}
+
+function ownerBy(name: string, entries: (product: DataProduct) => readonly string[], descendant: string | null): DataProduct | null {
 	let owner: DataProduct | null = null;
 	let longest = 0;
 	for (const product of DATA_PRODUCTS) {
-		for (const prefix of prefixes(product)) {
-			if (prefix.length > longest && name.startsWith(prefix)) {
+		for (const entry of entries(product)) {
+			if (entry.length > longest && covers(entry, name, descendant)) {
 				owner = product;
-				longest = prefix.length;
+				longest = entry.length;
 			}
 		}
 	}
@@ -99,7 +105,7 @@ function ownerBy(name: string, prefixes: (product: DataProduct) => readonly stri
 }
 
 /** The product that publishes a fabric subject (or subject family), or null when the mesh has no owner for it. */
-export const productOfSubject = (subject: string): DataProduct | null => ownerBy(subject, (product) => product.currents);
+export const productOfSubject = (subject: string): DataProduct | null => ownerBy(subject, (product) => product.currents, ".");
 
 /** The product a warehouse view serves, or null when the mesh has no owner for it. */
-export const productOfView = (view: string): DataProduct | null => ownerBy(view, (product) => product.views);
+export const productOfView = (view: string): DataProduct | null => ownerBy(view, (product) => product.views, null);

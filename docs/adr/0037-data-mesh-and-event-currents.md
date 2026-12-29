@@ -33,5 +33,6 @@ Mesh" and "Event Current" were used as names without a definition a test could h
 ## Costs and consequences
 
 - A new subject or view outside every namespace needs a registry line in the same change.
-- The interval ceiling counts call sites, not behaviour. A loop written another way passes it; review still matters.
+- The interval ceiling is one total of textual call sites, not behaviour. A change that removes one timer and adds another
+  passes it, as does a loop written another way; review still matters.
 - Ownership is by module path, not by a person or team.
