@@ -361,7 +361,10 @@ const CONTROL_CHARS = /[^\P{Cc}\t\n\r]/gu;
  * provenance label on every item names this plane as its source.
  */
 function providerText(value: string): string {
-	return redact(value).replace(CONTROL_CHARS, "").slice(0, 8_000);
+	// Strip BEFORE redacting: a control character inside a secret breaks
+	// the redaction pattern's match, so redacting first would leave an
+	// interrupted secret in the clear.
+	return redact(value.replace(CONTROL_CHARS, "")).slice(0, 8_000);
 }
 
 /** The most string characters one captured value may carry outbound. */
@@ -376,7 +379,7 @@ const MAX_CAPTURE_KEYS = 50;
  * through this plane by handing it a raw record.
  */
 function sanitizeCapture(value: unknown, depth = 0): unknown {
-	if (typeof value === "string") return redact(value).replace(CONTROL_CHARS, "").slice(0, MAX_CAPTURE_TEXT_CHARS);
+	if (typeof value === "string") return redact(value.replace(CONTROL_CHARS, "")).slice(0, MAX_CAPTURE_TEXT_CHARS);
 	if (Array.isArray(value)) {
 		if (depth >= 3) return [];
 		return value.slice(0, MAX_CLAUDE_MEM_IDS).map((entry) => sanitizeCapture(entry, depth + 1));
@@ -392,7 +395,7 @@ function sanitizeCapture(value: unknown, depth = 0): unknown {
 		for (const [key, entry] of Object.entries(value).slice(0, MAX_CAPTURE_KEYS)) {
 			// Keys are strings too: a credential or control characters in a
 			// key get the same redaction, strip and cap as in a value.
-			out[redact(key).replace(CONTROL_CHARS, "").slice(0, 200)] = sanitizeCapture(entry, depth + 1);
+			out[redact(key.replace(CONTROL_CHARS, "")).slice(0, 200)] = sanitizeCapture(entry, depth + 1);
 		}
 		return out;
 	}

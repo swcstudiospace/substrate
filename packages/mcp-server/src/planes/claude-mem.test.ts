@@ -182,12 +182,32 @@ describe("capture sanitization", () => {
 		expect(JSON.stringify(call?.args)).toContain("[REDACTED]");
 	});
 
-	test("outbound values lose control characters, and a provider id is sanitized before it labels provenance", async () => {
+	test("outbound values lose control characters before redaction, so an interrupted secret still redacts", async () => {
 		const fake = new ClaudeMemFake();
 		const reply = await saveMemory(CONFIG, { text: "a\u0007b" }, { fetchImpl: fake.fetch });
 		expect(reply.ok).toBe(true);
 		const call = fake.requests.find((request) => request.tool === "save_memory");
 		expect(JSON.stringify(call?.args)).not.toContain("\u0007");
+		const secret = `ghp_${"c".repeat(18)}\u0007${"d".repeat(18)}`;
+		await saveMemory(CONFIG, { text: secret }, { fetchImpl: fake.fetch });
+		const calls = fake.requests.filter((request) => request.tool === "save_memory");
+		expect(JSON.stringify(calls[1]?.args)).not.toContain("ghp_");
+		expect(JSON.stringify(calls[1]?.args)).toContain("[REDACTED]");
+	});
+
+	test("a provider id is sanitized before it labels provenance", async () => {
+		const stub = async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			const rawParsed: unknown = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
+			const parsed: Record<string, unknown> = rawParsed !== null && typeof rawParsed === "object" ? Object.fromEntries(Object.entries(rawParsed)) : {};
+			if (parsed.method === "initialize") return Response.json({ jsonrpc: "2.0", id: parsed.id, result: {} });
+			if (parsed.method === "notifications/initialized") return new Response(null, { status: 202 });
+			const payload = { items: [{ id: "obs-\u00071", text: "x" }] };
+			return Response.json({ jsonrpc: "2.0", id: parsed.id, result: { content: [{ type: "text", text: JSON.stringify(payload) }] } });
+		};
+		const reply = await memorySearch(CONFIG, "x", { fetchImpl: stub });
+		expect(reply.ok).toBe(true);
+		if (!reply.ok) return;
+		expect(reply.value[0]?.provenance.id).toBe("obs-1");
 	});
 
 	test("keys are sanitized too, and a Date keeps its ISO shape", async () => {
