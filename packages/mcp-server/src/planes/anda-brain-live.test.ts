@@ -13,7 +13,6 @@ import { join } from "node:path";
 import { createBrainClient, type BrainClient } from "./anda-brain.ts";
 
 const brainBin = process.env.ANDA_BRAIN_BIN ?? "";
-const describeLive = brainBin === "" ? describe.skip : describe;
 
 const SPACE = "sub-live";
 const COMMITMENT =
@@ -47,7 +46,7 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 	}
 }
 
-describeLive("anda brain client against the pinned binary (live)", () => {
+describe.skipIf(brainBin === "")("anda brain client against the pinned binary (live)", () => {
 	let scratch = "";
 	let url = "";
 	let model: ReturnType<typeof Bun.serve> | null = null;
@@ -111,6 +110,18 @@ describeLive("anda brain client against the pinned binary (live)", () => {
 			ok: true,
 			value: { state: "settled", report: { scope: "daydream", formedSinceLast: 0, corrections: 0, commitmentsDue: 0, archived: 0 } },
 		});
+	}, 60_000);
+
+	test("a forget erases the source and what was formed from it, and blocks mirroring it again", async () => {
+		await idle();
+		const input = { space: SPACE, text: "Review the harbour deploy window.", actor: "live", idempotencyKey: "formation:live-1" };
+		expect(await brain.forget(input)).toEqual({ ok: true, value: { state: "erased" } });
+		expect(await brain.probe(SPACE, "deploy window", 5)).toEqual({ ok: true, value: [] });
+		expect(await brain.forget(input)).toEqual({ ok: true, value: { state: "excluded" } });
+		// Nothing was ever formed from this one: it is still erased, and a late mirror of it is refused.
+		const unmirrored = { ...input, text: "Never observed.", idempotencyKey: "formation:live-2" };
+		expect(await brain.forget(unmirrored)).toEqual({ ok: true, value: { state: "erased" } });
+		expect(await brain.observe(unmirrored)).toMatchObject({ ok: false });
 	}, 60_000);
 
 	test("a hyphenated space id is refused, which is why the client maps it", async () => {

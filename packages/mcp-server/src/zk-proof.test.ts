@@ -129,6 +129,25 @@ describe("the proof job", () => {
 		expect([...state.rows.values()].map((row) => row.tx_sig)).toEqual(["verifysig"]);
 	});
 
+	test("a stored proof that does not decode is proved again", async () => {
+		const { deps, state } = setup();
+		state.sendFails = true;
+		await expect(runZkProofJob(deps)).rejects.toThrow("blockhash not found");
+		for (const [hour, row] of state.rows) state.rows.set(hour, { ...row, proof: "abcd" });
+		state.sendFails = false;
+		expect(await runZkProofJob(deps)).toBe(0);
+		expect(state.proofs).toBe(2);
+		expect([...state.rows.values()].map((row) => [row.proof, row.tx_sig])).toEqual([[PROOF.toString("hex"), "verifysig"]]);
+	});
+
+	test("a proof of the wrong size is neither stored nor sent", async () => {
+		const { deps, state } = setup();
+		const short: ZkJobDeps = { ...deps, prove: async (input) => ({ ...(await deps.prove(input)), proof: PROOF.subarray(1) }) };
+		await expect(runZkProofJob(short)).rejects.toThrow("355 bytes");
+		expect(state.rows.size).toBe(0);
+		expect(state.sends).toEqual([]);
+	});
+
 	test("an unsent proof made for another verifier program is proved again, not resent", async () => {
 		const { deps, state } = setup();
 		state.sendFails = true;

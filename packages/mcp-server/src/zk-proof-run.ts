@@ -18,7 +18,7 @@ import { z } from "zod";
 import { loadConfig } from "./config.ts";
 import { GreptimeClient, type AnchorRow, type ZkAnchorRow } from "./greptime.ts";
 import { redact } from "./redact.ts";
-import { assertZkCluster, createZkChain, decodeZkProof, ZK_PROVER, zkPublicValues, type ZkChain } from "./zk-proof.ts";
+import { assertZkCluster, createZkChain, decodeZkProof, ZK_PROOF_BYTES, ZK_PROVER, zkPublicValues, type ZkChain } from "./zk-proof.ts";
 
 const LOOKBACK_MS = 72 * 3_600_000;
 
@@ -59,7 +59,9 @@ export async function runZkProofJob(deps: ZkJobDeps): Promise<number> {
 	let skipped = false;
 	for (const anchor of todo) {
 		let row = reusable(stored.get(anchor.period_start), anchor, programId);
-		if (row === null) {
+		// A stored proof that does not decode is proved again: resending it could never succeed.
+		let proof = row === null ? null : decodeZkProof(row.proof);
+		if (row === null || proof === null) {
 			const leaves = (await ledger.hourLeaves(Date.parse(anchor.period_start))).map((leaf) => leaf.hash);
 			if (leaves.length === 0 || leaves.length !== anchor.event_count || merkleRootHex(leaves) !== anchor.root) {
 				note(`${anchor.period_start} skipped: the ledger's leaves no longer reproduce the anchored root and count`);
@@ -69,6 +71,8 @@ export async function runZkProofJob(deps: ZkJobDeps): Promise<number> {
 			const hour = hourIso(Date.parse(anchor.period_start));
 			const proved = await deps.prove({ hour, count: anchor.event_count, root: anchor.root, leaves });
 			if (!proved.publicValues.equals(zkPublicValues(anchor.root, anchor.event_count))) throw new Error(`the prover's public values for ${hour} are not the anchored root and count`);
+			if (proved.proof.length !== ZK_PROOF_BYTES) throw new Error(`the prover's proof for ${hour} is ${proved.proof.length} bytes, not ${ZK_PROOF_BYTES}`);
+			proof = proved.proof;
 			row = {
 				period_start: anchor.period_start,
 				root: anchor.root,
@@ -83,8 +87,6 @@ export async function runZkProofJob(deps: ZkJobDeps): Promise<number> {
 			// Before the send: a failed send must not cost another proof.
 			await ledger.insertZkAnchor(row);
 		}
-		const proof = decodeZkProof(row.proof);
-		if (proof === null) throw new Error(`the stored proof of ${row.period_start} is not a Groth16 proof`);
 		await assertZkCluster(chain);
 		const signature = await chain.send(proof, zkPublicValues(row.root, row.event_count), deps.keypairJson);
 		await ledger.insertZkAnchor({ ...row, tx_sig: signature });

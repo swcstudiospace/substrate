@@ -49,6 +49,19 @@ const READ_PAGES = 10;
 const LEDGER_PAGES = 20;
 /** Connections of the lock pool; a waiter for another name queues for one. */
 const LOCK_POOL_MAX = 4;
+/**
+ * Sweeps holding a slot at once; the rest queue. A sweep mostly runs one query at a time and holds at most one lock
+ * connection while it moves a record, so one below the lock pool leaves requests a lock connection, and with it most of
+ * the store's pool (`SUBSTRATE_PG_POOL_MAX`, 8 by default), which they share with the sweeps.
+ */
+export const MAX_RUNNING_SWEEPS = LOCK_POOL_MAX - 1;
+/**
+ * How long a sweep holds its slot. Past it the slot goes to the next in the queue, so sweeps that never return cannot
+ * stall the rest; the sweeper stays busy until its run ends, so it never overlaps itself. A healthy sweep takes seconds
+ * and the store cuts a statement off far sooner, while releasing the slot of a merely slow one only adds it to those
+ * running.
+ */
+export const SWEEP_SLOT_MS = 60_000;
 /** The session of every event the engine emits, followed by the feature and the record key. */
 const SESSION_PREFIX = "dataplane:";
 const SERVER: Actor = { surface: "substrate", isOperator: false, isServer: true };
@@ -80,7 +93,28 @@ export interface FeatureEngineOptions {
 	readonly locks?: Locks;
 	/** Where the engine's own events go. Default: the service's ledger, as the server's own words. */
 	readonly emit?: (event: EventInput) => Promise<EmitResult>;
+	/** Default: the process's own timers, which never keep it alive. */
+	readonly timers?: SweepTimers;
 }
+
+/** How sweeps are scheduled. Each method answers its cancel. */
+export interface SweepTimers {
+	after(ms: number, run: () => void): () => void;
+	every(ms: number, run: () => void): () => void;
+}
+
+const PROCESS_TIMERS: SweepTimers = {
+	after(ms, run) {
+		const timer = setTimeout(run, ms);
+		timer.unref?.();
+		return () => clearTimeout(timer);
+	},
+	every(ms, run) {
+		const timer = setInterval(run, ms);
+		timer.unref?.();
+		return () => clearInterval(timer);
+	},
+};
 
 interface Entry {
 	readonly module: FeatureModule;
@@ -184,8 +218,16 @@ export class FeatureEngine {
 	private readonly sweepers: Sweeper[] = [];
 	private readonly queue: (Observer & { readonly event: SubstrateEvent; readonly depth: number })[] = [];
 	private draining: Promise<void> | null = null;
+	/** Every sweep queued or running, by module. */
 	private readonly sweeping = new Map<FeatureId, Promise<void>>();
-	private timers: ReturnType<typeof setInterval>[] = [];
+	private readonly waiting: { readonly sweeper: Sweeper; readonly since: number; readonly done: () => void }[] = [];
+	/** Sweeps holding a slot: those running that are not yet {@link SWEEP_SLOT_MS} old. */
+	private running = 0;
+	/** Sweep failures and overruns already written to stderr. */
+	private readonly reported = new Set<string>();
+	private readonly scheduler: SweepTimers;
+	/** The cancel of each sweeper's pending first run, later of its interval. */
+	private timers: (() => void)[] = [];
 	private stopped = false;
 	private readonly described = new Map<string, unknown>();
 	private readonly tally: FeatureEngineCounts = { effects: 0, events: 0, observers: 0, dropped: 0, sweeps: 0 };
@@ -195,6 +237,7 @@ export class FeatureEngine {
 		const surfaces = options.deps.config.dataplane.surfaces;
 		this.emit = options.emit ?? ((event) => options.deps.substrate.emit(event, { writer: "server" }));
 		this.locks = options.locks ?? createLocks();
+		this.scheduler = options.timers ?? PROCESS_TIMERS;
 		for (const module of options.modules) {
 			const spec = SPECS.get(module.id);
 			if (spec === undefined) throw new Error(`data plane module ${module.id} is not in the catalogue`);
@@ -322,21 +365,39 @@ export class FeatureEngine {
 		this.drain();
 	}
 
-	/** Starts the sweep timers. They never keep the process alive. */
+	/**
+	 * Starts the sweep timers. The sweepers of one period are spread evenly over it, the first after one slot and the
+	 * last after a whole period, so they never start together.
+	 */
 	start(): void {
 		if (this.stopped || this.timers.length > 0) return;
-		this.timers = this.sweepers.map((sweeper) => {
-			const timer = setInterval(() => void this.runSweep(sweeper), Math.max(1, sweeper.sweep.everySeconds) * 1000);
-			timer.unref?.();
-			return timer;
-		});
+		const periods = Map.groupBy(this.sweepers, (sweeper) => Math.max(1, sweeper.sweep.everySeconds) * 1000);
+		for (const [period, sweepers] of periods) {
+			for (const [index, sweeper] of sweepers.entries()) {
+				const slot = this.timers.length;
+				const tick = () => void this.runSweep(sweeper);
+				this.timers.push(
+					this.scheduler.after(Math.floor((period * (index + 1)) / sweepers.length), () => {
+						this.timers[slot] = this.scheduler.every(period, tick);
+						tick();
+					}),
+				);
+			}
+		}
 	}
 
-	/** Stops the timers, drops what is queued and waits for the handler and sweeps in flight. */
+	/**
+	 * Stops the timers, drops what is queued and waits for the handler and sweeps in flight, overdue ones included: a
+	 * sweep that never returns keeps this pending.
+	 */
 	async stop(): Promise<void> {
 		this.stopped = true;
-		for (const timer of this.timers) clearInterval(timer);
+		for (const cancel of this.timers) cancel();
 		this.timers = [];
+		for (const { sweeper, done } of this.waiting.splice(0)) {
+			this.sweeping.delete(sweeper.id);
+			done();
+		}
 		this.tally.dropped += this.queue.length;
 		this.queue.length = 0;
 		await this.idle();
@@ -348,7 +409,7 @@ export class FeatureEngine {
 		for (const sweeper of this.sweepers) await this.runSweep(sweeper);
 	}
 
-	/** Resolves once no observation or sweep is running. */
+	/** Resolves once no observation or sweep is running or queued. A sweep past its slot is still running. */
 	async idle(): Promise<void> {
 		while (this.draining !== null || this.sweeping.size > 0) await Promise.all([this.draining, ...this.sweeping.values()]);
 	}
@@ -617,18 +678,50 @@ export class FeatureEngine {
 		}
 	}
 
-	/** One run per module at a time: a tick while one runs joins it. */
-	private runSweep({ id, sweep }: Sweeper): Promise<void> {
-		const running = this.sweeping.get(id);
-		if (running !== undefined) return running;
-		const run = Promise.resolve()
-			.then(() => sweep.run(this.context(this.features())))
-			.catch((cause: unknown) => this.fail("sweeps", `${id} sweep`, cause))
-			.finally(() => {
-				this.sweeping.delete(id);
+	/** One run per module at a time: a tick while one is queued or runs joins it. */
+	private runSweep(sweeper: Sweeper): Promise<void> {
+		const pending = this.sweeping.get(sweeper.id);
+		if (pending !== undefined) return pending;
+		const { promise, resolve } = Promise.withResolvers<void>();
+		this.sweeping.set(sweeper.id, promise);
+		this.waiting.push({ sweeper, since: this.options.deps.now().getTime(), done: resolve });
+		this.startWaiting();
+		return promise;
+	}
+
+	/** Runs queued sweeps, oldest first, while a slot is free. */
+	private startWaiting(): void {
+		while (this.running < MAX_RUNNING_SWEEPS) {
+			const job = this.waiting.shift();
+			if (job === undefined) return;
+			const { id, sweep } = job.sweeper;
+			const waited = this.options.deps.now().getTime() - job.since;
+			// Said once: from here on sweepers run less often than their period, and nothing else would show it.
+			if (waited > Math.max(1, sweep.everySeconds) * 1000) {
+				this.reportOnce("sweep backlog", `sweeps fall behind: ${id} waited ${Math.round(waited / 1000)} s for a slot, ${this.waiting.length} more are queued`);
+			}
+			this.running += 1;
+			let holding = true;
+			const release = () => {
+				if (!holding) return;
+				holding = false;
+				this.running -= 1;
+				this.startWaiting();
+			};
+			const cancelDeadline = this.scheduler.after(SWEEP_SLOT_MS, () => {
+				this.reportOnce(`${id} sweep overran`, `${id} sweep still runs after ${SWEEP_SLOT_MS / 1000} s; its slot is released`);
+				release();
 			});
-		this.sweeping.set(id, run);
-		return run;
+			void Promise.resolve()
+				.then(() => sweep.run(this.context(this.features())))
+				.catch((cause: unknown) => this.fail("sweeps", `${id} sweep`, cause))
+				.finally(() => {
+					cancelDeadline();
+					this.sweeping.delete(id);
+					job.done();
+					release();
+				});
+		}
 	}
 
 	private description(entry: Entry): unknown {
@@ -662,8 +755,17 @@ export class FeatureEngine {
 
 	private fail(kind: Exclude<keyof FeatureEngineCounts, "dropped">, what: string, cause: unknown): void {
 		this.tally[kind] += 1;
-		// A down ledger or index fails every call, so after the first only effects, whose work is lost, are said again.
-		if (this.tally[kind] === 1 || kind === "effects") process.stderr.write(`[substrate] data plane ${what} failed: ${redact(String(cause))}\n`);
+		const message = `${what} failed: ${redact(String(cause))}`;
+		// Each sweeper is its own defect, said once. A down ledger or index fails every call, so of the rest only the first
+		// is said, and every effect, whose work is lost.
+		if (kind === "sweeps") this.reportOnce(what, message);
+		else if (this.tally[kind] === 1 || kind === "effects") process.stderr.write(`[substrate] data plane ${message}\n`);
+	}
+
+	private reportOnce(key: string, message: string): void {
+		if (this.reported.has(key)) return;
+		this.reported.add(key);
+		process.stderr.write(`[substrate] data plane ${message}\n`);
 	}
 
 	private unavailable(what: string, cause: unknown): Refusal {

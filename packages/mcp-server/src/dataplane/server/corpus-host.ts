@@ -79,7 +79,7 @@ export function createCorpusHost(deps: CorpusHostDeps): CorpusHost {
 			}),
 		probe: deps.probe,
 		async auditSlice(limit) {
-			const rows = (await sql`select * from corpus_documents where state = 'active' and document_id is not null order by yield_audited_at asc nulls first, repo, path limit ${limit}`) as Array<Record<string, unknown>>;
+			const rows = (await sql`select * from corpus_documents where state = 'active' and docs_document_id is not null order by yield_audited_at asc nulls first, repo, path limit ${limit}`) as Array<Record<string, unknown>>;
 			return rows.flatMap((row) => toManifestRow(row) ?? []);
 		},
 		tombstone: (repo, path, sha256) =>

@@ -3,11 +3,13 @@
  * Extraction is the only step that needs a language model, and it runs here, in the background, a few pages at a time.
  *
  * `doc_graph_feed` records, per indexed page, the content hash last handled and the plane document holding it. Seeding
- * marks everything already indexed as handled, so only later changes are fed. A run writes nothing while the LightRAG
+ * marks everything already indexed as handled, so only later changes are fed. `superseded` holds the plane documents a page
+ * has replaced until their delete succeeds. A run writes nothing while the LightRAG
  * pipeline is busy or the extraction LLM does not answer, so a sick backend never collects a pile of failed documents.
  */
 import type { SQL } from "bun";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import type { LightragConfig } from "./config.ts";
 import { lightragCall, type FetchLike } from "./planes/lightrag.ts";
 import type { LightragBulkPlane } from "./planes/lightrag-bulk.ts";
@@ -18,6 +20,9 @@ import { redact } from "./redact.ts";
 export const GRAPH_FEED_MAX_ATTEMPTS = 3;
 export const GRAPH_FEED_PROBE_TIMEOUT_MS = 30_000;
 const PIPELINE_TIMEOUT_MS = 10_000;
+const PLANE_IDS = z.array(z.string());
+/** The plane document ids of a `superseded` column, as text. */
+const planeIds = (json: string): string[] => PLANE_IDS.parse(JSON.parse(json));
 
 /** The OpenAI-compatible endpoint that stands for the extraction LLM: `url` is its `/v1` base. */
 export interface ExtractProbe {
@@ -47,6 +52,7 @@ export async function ensureGraphFeedLedger(sql: SQL): Promise<void> {
 			sha256 text not null,
 			file_source text,
 			plane_id text,
+			superseded jsonb not null default '[]',
 			state text not null check (state in ('seeded', 'fed', 'failed')),
 			attempts int not null default 0,
 			reason text,
@@ -108,12 +114,15 @@ interface Candidate {
 	state: "seeded" | "fed" | "failed" | null;
 	attempts: number | null;
 	plane_id: string | null;
+	/** JSON array of replaced plane document ids still to delete. */
+	superseded: string;
 }
 
 /**
  * One run: at most `maxDocs` pages no longer indexed are removed from the plane, then at most `maxDocs` changed pages under
  * `paths`, newest first, are each fed and recorded before the next. It stops early when the plane stops answering or
- * settling, or refuses a name, so one sick run costs one attempt and not `maxDocs`.
+ * settling, or refuses a name, so one sick run costs one attempt and not `maxDocs`. It ends by deleting replaced documents,
+ * those of this run and those an earlier run could not delete.
  */
 export async function runGraphFeed(deps: GraphFeedDeps, options: { maxDocs: number; paths: readonly string[] }): Promise<GraphFeedOutcome> {
 	const { sql, plane, log } = deps;
@@ -126,7 +135,7 @@ export async function runGraphFeed(deps: GraphFeedDeps, options: { maxDocs: numb
 	await dropRemovedPages(deps, options.maxDocs);
 
 	const candidates = (await sql`
-		select d.document_id, d.dataset, d.source_url, d.sha256, f.sha256 as fed_sha, f.state, f.attempts, f.plane_id
+		select d.document_id, d.dataset, d.source_url, d.sha256, f.sha256 as fed_sha, f.state, f.attempts, f.plane_id, coalesce(f.superseded, '[]'::jsonb)::text as superseded
 		from doc_index_documents d left join doc_graph_feed f on f.document_id = d.document_id
 		where (f.document_id is null or f.sha256 <> d.sha256 or (f.state = 'failed' and f.attempts < ${GRAPH_FEED_MAX_ATTEMPTS}))
 			and exists (
@@ -152,9 +161,8 @@ export async function runGraphFeed(deps: GraphFeedDeps, options: { maxDocs: numb
 			const id = lightragDocumentId(name);
 			const held = await deps.status(id);
 			if (held === "processed") {
-				await record(sql, row, { name, planeId: id, state: "fed", attempts: 0, reason: null });
+				await record(sql, row, { name, planeId: id, state: "fed", attempts: 0, reason: null, superseded: replaced(row, id) });
 				fed += 1;
-				await dropSuperseded(deps, row.plane_id, id);
 				continue;
 			}
 			if (held === "unknown") {
@@ -172,10 +180,11 @@ export async function runGraphFeed(deps: GraphFeedDeps, options: { maxDocs: numb
 				: [{ name, status: "failed" as const, reason: blocked }];
 		if (outcome?.status === "ingested" && outcome.documentId !== undefined) {
 			// A content duplicate belongs to the document that first stored the text: this page must never delete it.
-			const owned = outcome.documentId === row.plane_id || outcome.reason !== "duplicate-content" ? outcome.documentId : null;
-			await record(sql, row, { name, planeId: owned, state: "fed", attempts: 0, reason: outcome.reason ?? null });
+			const id = outcome.documentId;
+			const mine = id === row.plane_id || planeIds(row.superseded).includes(id);
+			const owned = mine || outcome.reason !== "duplicate-content" ? id : null;
+			await record(sql, row, { name, planeId: owned, state: "fed", attempts: 0, reason: outcome.reason ?? null, superseded: replaced(row, id) });
 			fed += 1;
-			await dropSuperseded(deps, row.plane_id, outcome.documentId);
 			continue;
 		}
 		const reason = redact(outcome?.reason ?? "plane-unavailable").slice(0, 200);
@@ -184,31 +193,61 @@ export async function runGraphFeed(deps: GraphFeedDeps, options: { maxDocs: numb
 		log(`${row.dataset} ${row.source_url}: ${reason}`);
 		if (reason === "timeout" || reason === "plane-unavailable" || reason === "conflict") break;
 	}
+	await dropSuperseded(deps, options.maxDocs);
 	return { status: "ran", fed, failed };
 }
 
-async function dropSuperseded(deps: GraphFeedDeps, previous: string | null, current: string): Promise<void> {
-	if (previous === null || previous === current) return;
-	const removed = await deps.plane.deleteDocuments([previous]);
-	for (const failure of removed.failed) deps.log(`superseded plane document ${failure.id} not deleted: ${failure.reason}`);
+/** What a page still has to delete once `current` holds it. */
+function replaced(row: Candidate, current: string): string[] {
+	const ids = new Set(planeIds(row.superseded));
+	if (row.plane_id !== null) ids.add(row.plane_id);
+	ids.delete(current);
+	return [...ids];
+}
+
+/** Deletes replaced plane documents of at most `limit` pages. An id whose delete failed stays in the ledger for a later run. */
+async function dropSuperseded({ sql, plane, log }: GraphFeedDeps, limit: number): Promise<void> {
+	const rows = (await sql`
+		select document_id, superseded::text as superseded from doc_graph_feed
+		where superseded <> '[]'::jsonb
+		order by updated_at, document_id
+		limit ${limit}`) as { document_id: string; superseded: string }[];
+	if (rows.length === 0) return;
+	const pending = rows.map((row) => ({ document_id: row.document_id, ids: planeIds(row.superseded) }));
+	const kept = new Set<string>();
+	for (const failure of (await plane.deleteDocuments(pending.flatMap((row) => row.ids))).failed) {
+		kept.add(failure.id);
+		log(`superseded plane document ${failure.id} not deleted: ${failure.reason}`);
+	}
+	for (const row of pending) {
+		// `updated_at` moves either way, so a delete that keeps failing does not starve the pages behind it.
+		await sql`
+			update doc_graph_feed set superseded = ${JSON.stringify(row.ids.filter((id) => kept.has(id)))}::text::jsonb, updated_at = now()
+			where document_id = ${row.document_id}`;
+	}
 }
 
 /**
  * Pages the index no longer holds (removed, or replaced under a new `document_id`) leave the graph. A plane document an
- * indexed page's row also names is kept. A row whose delete failed stays for a later run.
+ * indexed page's row also names is kept. A row with a delete that failed, its superseded documents included, stays for a later run.
  */
 async function dropRemovedPages({ sql, plane, log }: GraphFeedDeps, limit: number): Promise<void> {
 	const gone = (await sql`
 		select f.document_id,
 			case when exists (
 				select 1 from doc_graph_feed o join doc_index_documents i on i.document_id = o.document_id where o.plane_id = f.plane_id
-			) then null else f.plane_id end as plane_id
+			) then null else f.plane_id end as plane_id,
+			f.superseded::text as superseded
 		from doc_graph_feed f
 		where not exists (select 1 from doc_index_documents d where d.document_id = f.document_id)
 		order by f.updated_at, f.document_id
-		limit ${limit}`) as { document_id: string; plane_id: string | null }[];
+		limit ${limit}`) as { document_id: string; plane_id: string | null; superseded: string }[];
 	if (gone.length === 0) return;
-	const ids = gone.flatMap((row) => (row.plane_id === null ? [] : [row.plane_id]));
+	const held = gone.map((row) => {
+		const superseded = planeIds(row.superseded);
+		return { document_id: row.document_id, ids: row.plane_id === null ? superseded : [row.plane_id, ...superseded] };
+	});
+	const ids = held.flatMap((row) => row.ids);
 	const kept = new Set<string>();
 	if (ids.length > 0) {
 		for (const failure of (await plane.deleteDocuments(ids)).failed) {
@@ -216,7 +255,7 @@ async function dropRemovedPages({ sql, plane, log }: GraphFeedDeps, limit: numbe
 			log(`removed page's plane document ${failure.id} not deleted: ${failure.reason}`);
 		}
 	}
-	const dropped = gone.filter((row) => row.plane_id === null || !kept.has(row.plane_id)).map((row) => row.document_id);
+	const dropped = held.filter((row) => !row.ids.some((id) => kept.has(id))).map((row) => row.document_id);
 	if (dropped.length === 0) return;
 	await sql`delete from doc_graph_feed where document_id in (select jsonb_array_elements_text(${JSON.stringify(dropped)}::text::jsonb))`;
 }
@@ -224,12 +263,12 @@ async function dropRemovedPages({ sql, plane, log }: GraphFeedDeps, limit: numbe
 async function record(
 	sql: SQL,
 	row: Candidate,
-	entry: { name: string | null; planeId: string | null; state: "seeded" | "fed" | "failed"; attempts: number; reason: string | null },
+	entry: { name: string | null; planeId: string | null; state: "seeded" | "fed" | "failed"; attempts: number; reason: string | null; superseded?: string[] },
 ): Promise<void> {
 	await sql`
-		insert into doc_graph_feed (document_id, sha256, file_source, plane_id, state, attempts, reason, updated_at)
-		values (${row.document_id}, ${row.sha256}, ${entry.name}, ${entry.planeId}, ${entry.state}, ${entry.attempts}, ${entry.reason}, now())
+		insert into doc_graph_feed (document_id, sha256, file_source, plane_id, superseded, state, attempts, reason, updated_at)
+		values (${row.document_id}, ${row.sha256}, ${entry.name}, ${entry.planeId}, ${entry.superseded === undefined ? row.superseded : JSON.stringify(entry.superseded)}::text::jsonb, ${entry.state}, ${entry.attempts}, ${entry.reason}, now())
 		on conflict (document_id) do update set
-			sha256 = excluded.sha256, file_source = excluded.file_source, plane_id = excluded.plane_id,
+			sha256 = excluded.sha256, file_source = excluded.file_source, plane_id = excluded.plane_id, superseded = excluded.superseded,
 			state = excluded.state, attempts = excluded.attempts, reason = excluded.reason, updated_at = excluded.updated_at`;
 }

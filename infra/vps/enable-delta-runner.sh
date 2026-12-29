@@ -5,7 +5,8 @@
 # lingering and masks its user manager so nothing of it runs outside the units, installs and
 # starts the sandboxed runner and the resident's unit, creates each allowlisted repository's checkout and anchor thread, mints the `delta` token
 # (server side in the env file, resident side in a root-only credential file), adds `delta` to the rooms surfaces and the steering agent principals,
-# restarts substrate-mcp and checks health. A failure after the env file changed puts the previous one back. No token value is ever printed.
+# restarts substrate-mcp and checks health. A failure after the env file changed puts the previous one back, and one after the resident's token
+# was written also deletes it and disables the resident's unit. No token value is ever printed.
 # It never sets SUBSTRATE_DELTA_RUNNER: turn it on by hand once a probe turn has run on this host.
 #
 #   --remove    stop and disable the runner units and revoke the token and grants. The user, its files and the user manager mask stay.
@@ -129,25 +130,6 @@ list_edit() {
 	env_set "$name" "${out[*]-}"
 }
 
-
-# list_edit NAME add|drop MEMBER for a comma separated list. An entry holding
-# whitespace is refused rather than split into two credentials.
-list_edit() {
-	local name="$1" op="$2" member="$3" current item out=()
-	local -a items=()
-	current=$(env_get "$name")
-	IFS=, read -r -a items <<<"$current" || true
-	for item in ${items[@]+"${items[@]}"}; do
-		item="${item#"${item%%[![:space:]]*}"}"
-		item="${item%"${item##*[![:space:]]}"}"
-		[[ -n $item && $item != *[[:space:]]* ]] || die "$name holds an empty or spaced entry; edit $ENV_FILE by hand"
-		[[ $item == "$member" ]] || out+=("$item")
-	done
-	[[ $op == add ]] && out+=("$member")
-	local IFS=,
-	env_set "$name" "${out[*]-}"
-}
-
 is_on() {
 	case "$(env_get "$1" | tr '[:upper:]' '[:lower:]')" in
 	on | 1 | true | yes) return 0 ;;
@@ -246,9 +228,16 @@ restart_and_check() {
 }
 
 backup=""
+token_written=""
 rollback_on_exit() {
 	local status=$?
 	trap - EXIT
+	rm -f -- "$TOKEN_FILE.tmp"
+	# The restored env file rejects the new token, so nothing may keep running or start with it.
+	if [[ $status -ne 0 && -n $token_written ]]; then
+		systemctl disable --now "$WAKER_UNIT" || say "could not disable $WAKER_UNIT; do it by hand" >&2
+		rm -f -- "$TOKEN_FILE" || say "could not delete $TOKEN_FILE; do it by hand" >&2
+	fi
 	if [[ $status -ne 0 && -n $backup ]]; then
 		if install_env_file "$backup" && restart_and_check; then
 			say "the previous env file is restored" >&2
@@ -419,6 +408,7 @@ if [[ $mode == remove ]]; then
 	say "done: the runner units are stopped and delta's token and grants are removed"
 else
 	(umask 077 && printf '%s\n' "$token" >"$TOKEN_FILE.tmp" && mv -f -- "$TOKEN_FILE.tmp" "$TOKEN_FILE") || die "cannot write $TOKEN_FILE"
+	token_written=1
 	systemctl enable "$WAKER_UNIT" || die "cannot enable $WAKER_UNIT"
 	systemctl restart "$WAKER_UNIT" || die "cannot start $WAKER_UNIT; check journalctl -u $WAKER_UNIT"
 	trap - EXIT

@@ -128,6 +128,7 @@ The wire, verified against `anda_brain` 0.13.8 (`planes/anda-brain-live.test.ts`
 - Space ids are `[a-z0-9_]{1,64}`: `sub-claude-code` travels as `sub_claude_code`. A space is created on its first observation (`POST /admin/create_space`, tier 4); no host provisioning is needed.
 - Observe: `POST /v1/{space}/memory/sources` (`messages`, `idempotency_key`), then `POST /v1/{space}/memory` (`kip_memory: "2.0"`, `operation: "observe"`, `input.source_ref`).
 - Probe: `POST /v1/{space}/probe` (`query`, `limit`).
+- Forget (the `memory forget` job, layer `anda-brain`): the entry's observation is re-staged under its own key to get its `source_ref`, then `POST /v1/{space}/memory` (`operation: "forget"`, `mode: "semantic"`). The job is incomplete while the space is forming or in maintenance (retry), and stays incomplete when the Brain answers that derived memory could not be verified erased. Observations that are not memory entries (docs, playbooks, attention) are not reached by this job.
 - Maintenance: `GET /v1/{space}/formation_status`, `POST /v1/{space}/maintenance` (`trigger: "scheduled"`, `scope`), then `GET /v1/{space}/memory_status` → `last_settlement`.
 - `/healthz` → `anda.brain` is `ready` or `unreachable` (`GET /info`), present only with a Brain configured.
 - With no `ED25519_PUBKEYS` the Brain accepts any caller, so it must stay on loopback.

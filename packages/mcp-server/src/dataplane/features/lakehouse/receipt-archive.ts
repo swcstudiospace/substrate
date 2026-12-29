@@ -192,7 +192,8 @@ export function receiptModules(ports: Ports): FeatureModule[] {
 			sweep: {
 				everySeconds: 600,
 				run: async (context) => {
-					if (context.deps.sql === null) return;
+					// `tool_call_receipts` is an opt-in migration: with the receipts off the table does not exist.
+					if (!context.deps.config.toolReceipts || context.deps.sql === null) return;
 					const now = context.deps.now().getTime();
 					const open = hourOf(now);
 					const since = new Date(now - LOOKBACK_MS).toISOString();

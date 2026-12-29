@@ -15245,7 +15245,7 @@ export class Substrate {
 	/**
 	 * ADR 0035: with `graph: true` and `SUBSTRATE_DOCS_GRAPH=on`, the graph around the question is read beside the search and
 	 * attached as `graph_context`, after the cached reply, so the cache key and the stored value are unchanged. Under
-	 * repository scoping there is none, since the graph spans every repository. Named `datasets` keep only their sources.
+	 * repository scoping there is none, since the graph spans every repository. Named `datasets` keep only the sources of those the search reads.
 	 */
 	private async searchDocsWithGraph(
 		input: { question?: unknown; datasets?: unknown; session_id?: unknown; steering_session_id?: unknown; steering?: unknown; repo_id?: unknown; planning_hash?: unknown; context?: unknown; probe?: unknown; cooling?: unknown; graph?: unknown },
@@ -15256,10 +15256,13 @@ export class Substrate {
 			return this.searchDocsMeasured(input, callerSurface, prepared);
 		}
 		const lightrag = this.config.lightrag;
-		const datasets = Array.isArray(input.datasets) ? input.datasets.filter((name): name is string => typeof name === "string") : undefined;
+		const named = Array.isArray(input.datasets) ? input.datasets : undefined;
 		const graph: Promise<GraphContext> = lightrag === null
 			? Promise.resolve({ entities: [], relations: [], degraded: "lightrag unconfigured" })
-			: graphContext(lightrag, question, this.lightragFetch, datasets === undefined ? {} : { datasets });
+			: named === undefined
+				? graphContext(lightrag, question, this.lightragFetch)
+				// Only the named datasets the search itself reads: an unknown name returns no page, so no graph source.
+				: this.knownDocsDatasets().then((known) => graphContext(lightrag, question, this.lightragFetch, { datasets: known.filter((name) => named.includes(name)) }));
 		const [reply, graph_context] = await Promise.all([this.searchDocsMeasured(input, callerSurface, prepared), graph]);
 		return { ...reply, graph_context };
 	}

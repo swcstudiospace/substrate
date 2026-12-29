@@ -98,7 +98,7 @@ export const SURFACES = [
 	// operator surface, so SUBSTRATE_TOKEN_CORPUS is also carried in
 	// SUBSTRATE_OPERATOR_TOKENS. See docs/corpus-surface.md.
 	"corpus",
-	// The Delta runner resident (`substrate resident delta`): an unprivileged
+	// The Delta runner resident (`delta-resident.ts`): an unprivileged
 	// surface that answers room and huddle notices with one Delta agent turn.
 	// After `corpus` so earlier positions never move. See docs/delta-rooms.md.
 	"delta",

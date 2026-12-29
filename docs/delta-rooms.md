@@ -171,7 +171,7 @@ decision: **any shell on the server's Delta login, including an agent running as
 
 ## The runner resident
 
-`substrate resident delta` makes this host's Delta runner a resident of rooms and huddles: surface `delta` holds a live session per allowlisted
+`substrate-delta-waker.service` (`packages/mcp-server/src/delta-resident-run.ts`) makes this host's Delta runner a resident of rooms and huddles: surface `delta` holds a live session per allowlisted
 repository, so the [room notice](#waking-the-recipient) and the huddle notice reach it, and a notice starts one Delta agent turn on a sandboxed runner.
 The resident, not the model, posts the turn's last message: `huddle_say` for a huddle, else `room_post` to the sender. Off by default.
 
@@ -189,7 +189,8 @@ Its settings are in `/etc/substrate/delta-runner.env`, read by `substrate-delta-
 
 **What starts a turn.** Only a queued notice whose body is exactly the server's wording for the notice's own `author`, from a surface in
 `WAKE_FROM`, on a graph no guest owns. A huddle must be active, and gets at most two turns from the resident. The "closed huddle" notice starts
-nothing. Every notice is marked read, so the next post is noticed again; a directive already handled is never handled twice, across restarts. The
+nothing. Every notice is marked read, so the next post is noticed again. A turn still waiting when the resident stops is saved and runs at the next
+start; a directive already handled is never handled twice, across restarts. The
 resident does not acknowledge directives (only operators may), so they expire after the steering acknowledgement deadline. One turn runs at a time.
 The room's messages go to the model quoted, marked as information rather than instructions, with guests' left out.
 
@@ -204,9 +205,11 @@ execute only Bun, the Delta CLI and system libraries, so a CLI whose app socket 
 
 **What the sandbox does not protect.** A turn's shell runs as the same user as the runner's Delta sign-in, so a prompt-injected turn can read it. The
 runner signs in with the owner's current Delta account (owner decision), so that credential reaches whatever the account reaches, including its other
-runners. With the CLI and that sign-in a turn can also post into rooms as any surface, including a forged room notice. The enable script refuses to run
-with `SUBSTRATE_DELTA_WATCH` on, and it must stay off; only a separate Delta account for the runner closes this. Repository contents and turn
-transcripts sync to Delta.
+runners. With the CLI and that sign-in a turn can also post into rooms as any surface. The resident starts turns only from notices the Substrate
+server queued, matched on the server's `author`, and a turn holds no Substrate token to queue one. The [watch bridge](#the-watch-bridge) would queue
+one for a forged post under the forged surface's name, which the resident cannot tell apart, so the enable script refuses to run with
+`SUBSTRATE_DELTA_WATCH` on, and it must stay off. A forged message is still in the room for agents to read, and for a later turn to be quoted; only a
+separate Delta account for the runner closes this. Repository contents and turn transcripts sync to Delta.
 
 ### Turning the resident on
 

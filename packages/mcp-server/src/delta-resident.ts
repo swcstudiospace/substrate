@@ -1,5 +1,5 @@
 /**
- * `substrate resident delta`: the Delta runner as a room and huddle resident (docs/delta-rooms.md#the-runner-resident).
+ * The Delta runner as a room and huddle resident (docs/delta-rooms.md#the-runner-resident).
  *
  * It holds one live steering session per allowlisted repository as surface `delta`, so the existing room and huddle notices reach it. A notice from
  * an allowed surface starts one Delta agent turn on this host's sandboxed runner; this code, not the model, posts the turn's final answer back to the
@@ -11,6 +11,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { z } from "zod";
 import {
 	createDeltaRunner,
 	deltaCommand,
@@ -20,17 +21,17 @@ import {
 	DELTA_ROOM_READ_DEFAULT,
 	jsonObjects,
 	type DeltaRunner,
-} from "../../../mcp-server/src/delta-rooms.ts";
-import { envFlag } from "../../../mcp-server/src/env-flag.ts";
-import { guestGraphOwner } from "../../../mcp-server/src/guest-tenants.ts";
-import { isSurfaceName } from "../../../mcp-server/src/repo-scope.ts";
-import { huddleNotice, roomNotice } from "../../../mcp-server/src/room-wake.ts";
-import { isGuestSurface } from "../../../mcp-server/src/types.ts";
-import { httpCapsuleMcp, type CapsuleMcp } from "../capsule.ts";
-import { bindingRecordPath, loadBindingRecord, removeBindingRecord, saveBindingRecord, serverIdentity } from "../steer/binding-record.ts";
-import { createSteerClient, type SteerClient, type SteerDirective } from "../steer/client.ts";
-import { resolveBearer } from "../token.ts";
-import { substrateUrl } from "../worktree/deps.ts";
+} from "./delta-rooms.ts";
+import { envFlag } from "./env-flag.ts";
+import { guestGraphOwner } from "./guest-tenants.ts";
+import { isSurfaceName } from "./repo-scope.ts";
+import { huddleNotice, roomNotice } from "./room-wake.ts";
+import { isGuestSurface } from "./types.ts";
+import { httpCapsuleMcp, type CapsuleMcp } from "../../cli/src/capsule.ts";
+import { bindingRecordPath, loadBindingRecord, removeBindingRecord, saveBindingRecord, serverIdentity } from "../../cli/src/steer/binding-record.ts";
+import { createSteerClient, type SteerClient, type SteerDirective } from "../../cli/src/steer/client.ts";
+import { resolveBearer } from "../../cli/src/token.ts";
+import { substrateUrl } from "../../cli/src/worktree/deps.ts";
 
 export const DELTA_SURFACE = "delta";
 /** The producer source of the anchor threads turns are started from. */
@@ -103,14 +104,16 @@ export function parseDeltaResidentSettings(env: Record<string, string | undefine
 	return { enabled: true, config: { repos, wakeFrom, model, turnsPerDay, turnTimeoutMs, cli, runnerHome } };
 }
 
-export interface NoticeJob {
-	directiveId: string;
-	author: string;
-	graphId: string;
+const NoticeJobSchema = z.object({
+	directiveId: z.string(),
+	author: z.string(),
+	graphId: z.string(),
 	/** Null for a plain room notice. */
-	huddleId: string | null;
-	repo: string;
-}
+	huddleId: z.string().nullable(),
+	repo: z.string(),
+});
+
+export type NoticeJob = z.infer<typeof NoticeJobSchema>;
 
 const ROOM_BODY = /^Delta room notice: \S+ posted about (ut-[a-z0-9]+-[0-9a-f]{8})\. /;
 const HUDDLE_BODY = /^Huddle notice: \S+ posted in huddle (\S+) about (ut-[a-z0-9]+-[0-9a-f]{8}) and is waiting for your turn\. /;
@@ -127,18 +130,22 @@ export function noticeJob(directive: SteerDirective, repo: string, wakeFrom: rea
 	return body === written ? { directiveId: id, author, graphId, huddleId, repo } : null;
 }
 
-export interface ResidentState {
-	/** Directive ids already decided on, newest last. */
-	handled: string[];
+const ResidentStateSchema = z.object({
+	/** Directive ids whose job was taken up, newest last: none of them is run again. */
+	handled: z.array(z.string()).default(() => []),
+	/** Jobs accepted and not yet taken up, oldest first. The next start runs them: their notices are already marked read. */
+	pending: z.array(NoticeJobSchema).default(() => []),
 	/** The UTC day `turns` counts. */
-	day: string;
-	turns: number;
-	huddles: Record<string, number>;
+	day: z.string().default(""),
+	turns: z.number().default(0),
+	huddles: z.record(z.string(), z.number()).default(() => ({})),
 	/** The live session held per repository, so a restart keeps its unread notices. */
-	sessions: Record<string, string>;
-}
+	sessions: z.record(z.string(), z.string()).default(() => ({})),
+});
 
-export const emptyState = (): ResidentState => ({ handled: [], day: "", turns: 0, huddles: {}, sessions: {} });
+export type ResidentState = z.infer<typeof ResidentStateSchema>;
+
+export const emptyState = (): ResidentState => ResidentStateSchema.parse({});
 
 export interface StateStore {
 	load: () => ResidentState;
@@ -157,7 +164,8 @@ export function fileStateStore(directory: string): StateStore {
 				if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return emptyState();
 				throw cause;
 			}
-			return { ...emptyState(), ...(JSON.parse(text) as Partial<ResidentState>) };
+			const stored: unknown = JSON.parse(text);
+			return ResidentStateSchema.parse(stored);
 		},
 		save: (state) => {
 			mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -317,11 +325,15 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 	}
 
 	async function runJob(job: NoticeJob): Promise<void> {
+		// Stopped before it began: it stays pending for the next start.
 		if (deps.signal.aborted) return;
-		// Recorded before any work: a crash mid-turn never posts the same answer twice.
+		// Moved to handled in one write, before any work: a crash mid-turn never posts the same answer twice.
+		state.pending = state.pending.filter((waiting) => waiting.directiveId !== job.directiveId);
 		state.handled.push(job.directiveId);
 		if (state.handled.length > HANDLED_MAX) state.handled.splice(0, state.handled.length - HANDLED_MAX);
 		save();
+		// The allowlists may have changed since a pending job was accepted.
+		if (!Object.hasOwn(config.repos, job.repo) || !config.wakeFrom.includes(job.author)) return deps.log(`skipped ${job.graphId}: ${job.author} or ${job.repo} is no longer allowed`);
 		const today = new Date(deps.now()).toISOString().slice(0, 10);
 		if (state.day !== today) {
 			state.day = today;
@@ -349,15 +361,29 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 		deps.log(`answered ${job.graphId}`);
 	}
 
-	/** Takes one directive off the session: marked read at once (the server sends no second notice before that), then queued when it may start a turn. */
+	const enqueue = (job: NoticeJob) => {
+		turns = turns.then(() => runJob(job)).catch((cause) => deps.log(`turn for ${job.graphId} failed: ${why(cause)}`));
+	};
+
+	/**
+	 * Takes one directive off the session. A job it may start is saved as pending first, then the directive is marked read at once (the server sends
+	 * no second notice before that), then the job is queued, so a stop at any point loses nothing.
+	 */
 	async function accept(directive: SteerDirective, session: HeldSession, repo: string): Promise<void> {
 		if (state.handled.includes(directive.id)) return;
+		const waiting = state.pending.some((job) => job.directiveId === directive.id);
+		const job = waiting ? null : noticeJob(directive, repo, config.wakeFrom);
+		if (job !== null) {
+			state.pending.push(job);
+			save();
+		}
 		const read = await deps.client.markRead({ sessionId: session.id, sessionBinding: session.binding, directiveId: directive.id });
 		if (!read.ok) deps.log(`mark-read failed: ${read.message}`);
-		const job = noticeJob(directive, repo, config.wakeFrom);
-		if (job === null) return;
-		turns = turns.then(() => runJob(job)).catch((cause) => deps.log(`turn for ${job.graphId} failed: ${why(cause)}`));
+		if (job !== null) enqueue(job);
 	}
+
+	// What a previous process accepted and never took up.
+	for (const job of state.pending) enqueue(job);
 
 	/** The session held before a restart when the server still knows it, else a new one. */
 	async function session(repo: string): Promise<HeldSession | null> {
@@ -448,29 +474,22 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 	};
 }
 
-export const RESIDENT_USAGE = "usage: substrate resident delta   (settings: SUBSTRATE_DELTA_RUNNER*, docs/delta-rooms.md; exit 0 stopped or off, 1 no token, 2 usage or bad setting)\n";
-
 export async function runResident(
-	argv: readonly string[],
 	env: Record<string, string | undefined>,
 	io: { out: (text: string) => void; err: (text: string) => void; signal: AbortSignal },
 ): Promise<number> {
-	if (argv.length !== 1 || argv[0] !== "delta") {
-		io.err(RESIDENT_USAGE);
-		return 2;
-	}
 	const settings = parseDeltaResidentSettings(env);
 	if (!settings.enabled) {
-		io.out("substrate resident delta: off (SUBSTRATE_DELTA_RUNNER)\n");
+		io.out("delta resident: off (SUBSTRATE_DELTA_RUNNER)\n");
 		return 0;
 	}
 	if ("errors" in settings) {
-		for (const error of settings.errors) io.err(`substrate resident delta: ${error}\n`);
+		for (const error of settings.errors) io.err(`delta resident: ${error}\n`);
 		return 2;
 	}
 	const token = resolveBearer(DELTA_SURFACE, env);
 	if (token === null) {
-		io.err("substrate resident delta: no delta token (SUBSTRATE_TOKEN_FILE)\n");
+		io.err("delta resident: no delta token (SUBSTRATE_TOKEN_FILE)\n");
 		return 1;
 	}
 	const url = substrateUrl(env);

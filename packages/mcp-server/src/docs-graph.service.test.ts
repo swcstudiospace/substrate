@@ -105,6 +105,14 @@ describe("docs_search graph", () => {
 		expect(reply.graph_context).toEqual({ entities: [], relations: [], degraded: "lightrag 500" });
 	});
 
+	test("named datasets keep only the sources of those the search can read", async () => {
+		const relation = (src_id: string, dataset: string) => ({ src_id, tgt_id: "Ledger", keywords: "uses", file_path: graphFileSource(dataset, `file:///r/${src_id}.md`, "ab".repeat(8)) });
+		const body = { data: { entities: [], relationships: [relation("Ours", "agent-substrate"), relation("Theirs", "programming-desk"), relation("Retired", "retired-repo")] } };
+		const { substrate } = await server({ SUBSTRATE_DOCS_GRAPH: "on" }, () => Response.json(body));
+		const reply = await substrate.searchDocs({ question, graph: true, datasets: ["agent-substrate", "retired-repo"] }, "omp");
+		expect(reply.graph_context?.relations.map((entry) => entry.from)).toEqual(["Ours"]);
+	});
+
 	test("under repository scoping there is no graph", async () => {
 		const { substrate, asked } = await server({ SUBSTRATE_DOCS_GRAPH: "on", SUBSTRATE_REPO_SCOPES: "{}" });
 		expect(await substrate.searchDocs({ question, graph: true }, "omp")).not.toHaveProperty("graph_context");

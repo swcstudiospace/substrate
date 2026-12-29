@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DeltaRunner } from "../../../mcp-server/src/delta-rooms.ts";
-import { fakeDelta } from "../../../mcp-server/src/delta-rooms.test-support.ts";
-import { huddleClosedNotice, huddleNotice, roomNotice } from "../../../mcp-server/src/room-wake.ts";
-import type { SteerClient, SteerDirective } from "../steer/client.ts";
-import { createDeltaResident, emptyState, fileStateStore, noticeJob, parseDeltaResidentSettings, type DeltaResidentConfig, type ResidentState } from "./delta.ts";
+import type { DeltaRunner } from "./delta-rooms.ts";
+import { fakeDelta } from "./delta-rooms.test-support.ts";
+import { huddleClosedNotice, huddleNotice, roomNotice } from "./room-wake.ts";
+import type { SteerClient, SteerDirective } from "../../cli/src/steer/client.ts";
+import { createDeltaResident, emptyState, fileStateStore, noticeJob, parseDeltaResidentSettings, type DeltaResidentConfig, type ResidentState, type StateStore } from "./delta-resident.ts";
 
 const GRAPH = "ut-abc-0123abcd";
 const REPO = "o/r";
@@ -20,7 +20,7 @@ function directive(body: string, author = "omp"): SteerDirective {
 }
 
 /** The room fake, plus the agent turn `thread create --start` begins: its watch ends idle with `answer`, or never ends when `answer` is null. */
-function world(options: { answer?: string | null; huddle?: Record<string, unknown>; config?: Partial<DeltaResidentConfig> } = {}) {
+function world(options: { answer?: string | null; huddle?: Record<string, unknown>; config?: Partial<DeltaResidentConfig>; store?: StateStore; signal?: AbortSignal } = {}) {
 	const delta = fakeDelta();
 	const answer = options.answer === undefined ? "the answer" : options.answer;
 	const prompts: string[] = [];
@@ -45,7 +45,6 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 	};
 	const posts: Array<{ tool: string; args: Record<string, unknown> }> = [];
 	const huddle = options.huddle ?? { huddle_id: "h1", state: "active" };
-	let state: ResidentState = emptyState();
 	const read: string[] = [];
 	const resident = createDeltaResident(
 		{ ...config, ...options.config },
@@ -65,12 +64,10 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 				},
 			},
 			delta: run,
-			state: { load: () => state, save: (next) => {
-				state = structuredClone(next);
-			} },
+			state: options.store ?? memoryStore(),
 			now: () => Date.UTC(2026, 11, 29),
 			log: () => undefined,
-			signal: new AbortController().signal,
+			signal: options.signal ?? new AbortController().signal,
 			url: "http://127.0.0.1:1",
 			bindingDirectory: "/nonexistent",
 		},
@@ -79,7 +76,18 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 		for (const next of directives) await resident.accept(next, { id: "ls", binding: "b" }, REPO);
 		await resident.settled();
 	};
-	return { deliver, prompts, posts, stopped, read, delta };
+	return { deliver, settled: resident.settled, prompts, posts, stopped, read, delta };
+}
+
+/** What a restart keeps: a copy of the last save. */
+function memoryStore(): StateStore {
+	let saved: ResidentState = emptyState();
+	return {
+		load: () => structuredClone(saved),
+		save: (next) => {
+			saved = structuredClone(next);
+		},
+	};
 }
 
 describe("which notices may start a turn", () => {
@@ -131,6 +139,25 @@ describe("a turn", () => {
 		await w.deliver(notice);
 		expect(w.prompts).toHaveLength(1);
 		expect(w.posts).toHaveLength(1);
+	});
+
+	test("a notice still queued at a stop is answered after the restart, once", async () => {
+		const store = memoryStore();
+		const stop = new AbortController();
+		const stopped = world({ store, signal: stop.signal });
+		const notice = directive(roomNotice(GRAPH, "omp"));
+		stop.abort();
+		await stopped.deliver(notice);
+		expect(stopped.read).toEqual([notice.id]);
+		expect(stopped.prompts).toEqual([]);
+
+		const restarted = world({ store });
+		await restarted.deliver(notice);
+		expect(restarted.posts).toHaveLength(1);
+
+		const again = world({ store });
+		await again.settled();
+		expect(again.prompts).toEqual([]);
 	});
 
 	test("one that does not finish is stopped and posts nothing", async () => {

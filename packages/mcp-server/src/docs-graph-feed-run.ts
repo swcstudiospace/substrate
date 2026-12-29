@@ -12,7 +12,9 @@ import { docsGraphFromEnv, lightragFromEnv } from "./config.ts";
 import { pipelineState, probeExtractLlm, runGraphFeed, seedGraphFeed } from "./docs-graph-feed.ts";
 import { createLightragBulkPlane, lightragDocumentStatus } from "./planes/lightrag-bulk.ts";
 
-const log = (line: string): void => console.log(`doc-graph-feed: ${line}`);
+const log = (line: string): void => {
+	process.stdout.write(`doc-graph-feed: ${line}\n`);
+};
 
 async function main(): Promise<void> {
 	const settings = docsGraphFromEnv(process.env);

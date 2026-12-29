@@ -1,11 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import { loadConfig } from "../../config.ts";
 import type { RepoScope } from "../../repo-scope.ts";
 import type { Substrate } from "../../service.ts";
 import type { EventInput, SubstrateEvent } from "../../types.ts";
 import { FEATURES } from "../catalogue/index.ts";
-import { FeatureEngine, serviceLedger } from "./engine.ts";
+import { FeatureEngine, MAX_RUNNING_SWEEPS, serviceLedger, SWEEP_SLOT_MS, type SweepTimers } from "./engine.ts";
 import { createLocks, type LockPool } from "./locks.ts";
 import { MemoryFeatureStore } from "./memory-store.ts";
 import { testHarness } from "./testing.ts";
@@ -300,6 +300,175 @@ describe("sweeps", () => {
 		await harness.sweep();
 		expect(await harness.features.get(ID, "stale-a")).toMatchObject({ state: SECOND, data: { note: "swept" } });
 		expect(await harness.features.get(ID, "fresh")).toMatchObject({ state: FIRST });
+	});
+});
+
+describe("sweep scheduling", () => {
+	/** A virtual clock: `advance` fires what falls due, in order, and lets the sweeps it started run. */
+	const clock = () => {
+		let now = 0;
+		const due = new Set<{ at: number; readonly period: number | null; readonly run: () => void }>();
+		const add = (ms: number, period: number | null, run: () => void) => {
+			const task = { at: now + ms, period, run };
+			due.add(task);
+			return () => void due.delete(task);
+		};
+		const timers: SweepTimers = { after: (ms, run) => add(ms, null, run), every: (ms, run) => add(ms, ms, run) };
+		const advance = async (ms: number) => {
+			const until = now + ms;
+			for (;;) {
+				const next = [...due].filter((task) => task.at <= until).sort((a, b) => a.at - b.at)[0];
+				if (next === undefined) break;
+				now = next.at;
+				if (next.period === null) due.delete(next);
+				else next.at += next.period;
+				next.run();
+				await Bun.sleep(0);
+			}
+			now = until;
+		};
+		return { timers, advance, now: () => now, pending: () => due.size };
+	};
+
+	const sweeping = (periods: readonly number[], timers: SweepTimers, run: (index: number) => Promise<void> | void) => {
+		const modules = periods.map((everySeconds, index): FeatureModule => {
+			const spec = FEATURES[index];
+			if (spec === undefined) throw new Error("the catalogue is too small");
+			return feature<Data>({
+				id: spec.id,
+				create: creation<Data, { name: string }>({ role: "server", input: z.object({ name: z.string().max(64) }), key: (value) => value.name, data: () => ({ note: "" }) }),
+				actions: {},
+				sweep: { everySeconds, run: async () => run(index) },
+			});
+		});
+		return new FeatureEngine({ modules, store: new MemoryFeatureStore(), deps: deps(), timers });
+	};
+
+	/** Sweeps that stay running until released. */
+	const held = () => {
+		const gate = Promise.withResolvers<void>();
+		const started: number[] = [];
+		let running = 0;
+		let peak = 0;
+		const run = async (index: number) => {
+			started.push(index);
+			running += 1;
+			peak = Math.max(peak, running);
+			await gate.promise;
+			running -= 1;
+		};
+		return { run, started, peak: () => peak, release: () => gate.resolve() };
+	};
+
+	// A short period: each falls due several times before a slot's deadline.
+	const many = Array.from({ length: MAX_RUNNING_SWEEPS + 4 }, () => 10);
+
+	test("sweepers of one period are spread over it and then keep it", async () => {
+		const time = clock();
+		const runs: number[][] = [[], [], [], [], []];
+		const engine = sweeping([60, 60, 60, 30, 30], time.timers, (index) => void runs[index]?.push(time.now()));
+		engine.start();
+		await time.advance(120_000);
+		expect(runs).toEqual([
+			[20_000, 80_000],
+			[40_000, 100_000],
+			[60_000, 120_000],
+			[15_000, 45_000, 75_000, 105_000],
+			[30_000, 60_000, 90_000, 120_000],
+		]);
+		await engine.stop();
+		expect(time.pending()).toBe(0);
+	});
+
+	test("no more than the limit run at once, and a queued sweeper is not queued twice", async () => {
+		const time = clock();
+		const sweeps = held();
+		const engine = sweeping(many, time.timers, sweeps.run);
+		engine.start();
+		await time.advance(50_000);
+		expect(sweeps.started).toHaveLength(MAX_RUNNING_SWEEPS);
+		sweeps.release();
+		await engine.idle();
+		expect([...sweeps.started].sort((a, b) => a - b)).toEqual(many.map((_, index) => index));
+		expect(sweeps.peak()).toBe(MAX_RUNNING_SWEEPS);
+		await engine.stop();
+	});
+
+	test("stop drops the queued sweeps and every timer, waiting only for those running", async () => {
+		const time = clock();
+		const sweeps = held();
+		const engine = sweeping(many, time.timers, sweeps.run);
+		engine.start();
+		// Some sweepers are on their interval by now and some still await their first run.
+		await time.advance(7_000);
+		let stopped = false;
+		const stop = engine.stop().then(() => {
+			stopped = true;
+		});
+		await Bun.sleep(0);
+		expect(stopped).toBe(false);
+		sweeps.release();
+		await stop;
+		expect(time.pending()).toBe(0);
+		expect(sweeps.started).toHaveLength(MAX_RUNNING_SWEEPS);
+	});
+
+	test("hung sweeps give up their slots at the deadline and are never run over themselves", async () => {
+		const time = clock();
+		const hung = Promise.withResolvers<void>();
+		const later = Promise.withResolvers<void>();
+		const starts = many.map(() => 0);
+		let released = false;
+		let running = 0;
+		const engine = sweeping(many, time.timers, async (index) => {
+			starts[index] = (starts[index] ?? 0) + 1;
+			if (!released) {
+				if (index < MAX_RUNNING_SWEEPS) await hung.promise;
+				return;
+			}
+			running += 1;
+			await later.promise;
+		});
+		const written = spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			engine.start();
+			await time.advance(SWEEP_SLOT_MS);
+			expect(starts.slice(MAX_RUNNING_SWEEPS)).toEqual([0, 0, 0, 0]);
+			await time.advance(30_000);
+			expect(starts.slice(0, MAX_RUNNING_SWEEPS)).toEqual(Array.from({ length: MAX_RUNNING_SWEEPS }, () => 1));
+			expect(starts.slice(MAX_RUNNING_SWEEPS).every((count) => count > 0)).toBe(true);
+			let idle = false;
+			const waited = engine.idle().then(() => {
+				idle = true;
+			});
+			await Bun.sleep(0);
+			expect(idle).toBe(false);
+			released = true;
+			hung.resolve();
+			await waited;
+			// A run that ends after its deadline frees no second slot.
+			await time.advance(10_000);
+			expect(running).toBe(MAX_RUNNING_SWEEPS);
+			later.resolve();
+			await engine.stop();
+		} finally {
+			written.mockRestore();
+		}
+	});
+
+	test("each failing sweeper is reported once, and every failure counted", async () => {
+		const engine = sweeping([60, 60], clock().timers, (index) => {
+			throw new Error(`broken ${index}`);
+		});
+		const written = spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await engine.sweep();
+			await engine.sweep();
+			expect(written.mock.calls.map(([line]) => String(line).match(/broken \d/)?.[0])).toEqual(["broken 0", "broken 1"]);
+			expect(engine.counts().sweeps).toBe(4);
+		} finally {
+			written.mockRestore();
+		}
 	});
 });
 

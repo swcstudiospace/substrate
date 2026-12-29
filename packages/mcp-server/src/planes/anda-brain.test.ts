@@ -29,6 +29,7 @@ function scriptedBrain(over: Partial<BrainClient>): BrainClient {
 	return {
 		observe: async () => ({ ok: true, value: { receiptRef: "r" } }),
 		probe: async () => ({ ok: true, value: [] }),
+		forget: async () => ({ ok: true, value: { state: "erased" } }),
 		maintain: async () => ({ ok: true, value: { state: "absent" } }),
 		ready: async () => true,
 		...over,
@@ -136,4 +137,38 @@ test("an earlier settlement, or one that recorded an error, is never restated as
 	expect(await brain.maintain(SPACE, "quick")).toEqual({ ok: false, reason: "bad-response" });
 	settlement = { ...counts, settled_at: 1_000 };
 	expect(await brain.maintain(SPACE, "quick")).toEqual({ ok: true, value: { state: "settled", report: { scope: "quick", formedSinceLast: 1, corrections: 4, commitmentsDue: 1, archived: 0 } } });
+});
+
+test("a forget claims derived memory gone only when the Brain verified it, and changes nothing while forming", async () => {
+	let forming = true;
+	let outcome: Record<string, unknown> = {};
+	let excluded = false;
+	const posted: string[] = [];
+	const fetch: PlaneFetch = async (input, init) => {
+		const url = String(input);
+		if (url.endsWith("/formation_status")) return Response.json({ result: { formation_processing: forming } });
+		posted.push(String(init?.body));
+		if (url.endsWith("/sources")) {
+			return excluded ? Response.json({ error: { message: "this source is excluded from memory by an earlier forget" } }, { status: 404 }) : Response.json({ result: { source_ref: "src-1" } });
+		}
+		return Response.json({ status: outcome.status, result: outcome });
+	};
+	const brain = createBrainClient({ url: "http://brain.test:8043", timeoutMs: 1_000 }, { fetch });
+	const forget = async () => {
+		const answer = await brain.forget({ space: SPACE, text: "tides turn at noon", actor: "claude-code", idempotencyKey: "formation:m-1" });
+		return answer.ok ? answer.value.state : answer.reason;
+	};
+	expect(await forget()).toBe("busy");
+	expect(posted).toEqual([]);
+	forming = false;
+	outcome = { status: "completed", summary: "Erased 3 element(s)" };
+	expect(await forget()).toBe("erased");
+	outcome = { status: "partial", summary: "ConstraintViolation: semantic erasure completion requires explicit source roots" };
+	expect(await forget()).toBe("erased");
+	outcome = { status: "partial", summary: "some source outputs have no complete ownership trace or are still processing" };
+	expect(await forget()).toBe("unverified");
+	outcome = { status: "failed" };
+	expect(await forget()).toBe("unavailable");
+	excluded = true;
+	expect(await forget()).toBe("excluded");
 });

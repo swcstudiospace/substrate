@@ -1,4 +1,4 @@
-# The Delta runner resident (`substrate resident delta`, docs/delta-rooms.md#the-runner-resident): holds the `delta` live sessions, starts one turn per
+# The Delta runner resident (docs/delta-rooms.md#the-runner-resident): holds the `delta` live sessions, starts one turn per
 # accepted notice and posts the answer. It holds the Substrate token; the runner unit, which runs the turns, cannot read it. Same user as the runner
 # (it talks to that app's unix socket) and bound to it. A turn can write the runner's home, so this unit has a home of its own that the runner unit
 # cannot see, gives the runner's home to the CLI alone and may execute nothing but bun and that CLI: no Delta app starts outside the sandbox.
@@ -25,7 +25,7 @@ Environment=SUBSTRATE_DELTA_CLI=/opt/delta-runner/bin/delta
 Environment=BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 LoadCredential=token:/etc/substrate/delta-runner.token
 Environment=SUBSTRATE_TOKEN_FILE=%d/token
-ExecStart=/usr/local/bin/bun packages/cli/src/index.ts resident delta
+ExecStart=/usr/local/bin/bun packages/mcp-server/src/delta-resident-run.ts
 # Off exits 0 and stays stopped; a bad setting exits 2 and is not retried.
 Restart=on-failure
 RestartPreventExitStatus=2

@@ -10,6 +10,10 @@
  * - An observation is staged (`POST /v1/{s}/memory/sources`) and then observed (`POST /v1/{s}/memory`), both under
  *   the caller's key. No `observed_at` is sent: a replay must be byte-identical, and the Brain stamps the capture.
  * - `POST /v1/{s}/probe` answers entity names and types, never body text.
+ * - `POST /v1/{s}/memory` `forget` on a source ref erases the staged bytes and excludes the source for good: staging
+ *   it again answers 404, so an answer that left derived memory behind cannot be re-run. `semantic` erases what was
+ *   formed too and answers `completed`; `partial` with "requires explicit source roots" means nothing was formed, and
+ *   any other `partial` (formation still running) can leave derived memory in the graph.
  * - `POST /v1/{s}/maintenance` runs a deterministic settlement, persisted as `memory_status.last_settlement`, ahead
  *   of its model cycle. It is refused (400) while a formation or maintenance is processing.
  * - `formation_status.maintenance_at.<scope>` is the formation id the last completed cycle of that scope covered.
@@ -63,9 +67,18 @@ export function toBrainSpace(space: string): string | null {
 /** What one maintenance request did to one space. `absent` holds nothing on the Brain; `busy` ran nothing. */
 export type BrainMaintenance = { state: "settled"; report: SettlementReport } | { state: "busy" } | { state: "absent" };
 
+/**
+ * What a forget left behind. `erased`: neither the source nor anything formed from it remains. `unverified`: the
+ * source is erased, but memory derived from it may remain. `excluded`: an earlier forget already took the source,
+ * and its outcome cannot be read back. `busy`: the space is forming or in maintenance, and nothing was changed.
+ */
+export type BrainForgetState = "erased" | "unverified" | "excluded" | "busy";
+
 export interface BrainClient {
 	/** Stage and observe one observation, creating the space first. Idempotent per `input.idempotencyKey`. */
 	observe(input: ObserveInput): Promise<NexusResult<{ receiptRef: string }>>;
+	/** Erase the observation `observe(input)` stored, and what was formed from it; also blocks a later mirror of it. */
+	forget(input: ObserveInput): Promise<NexusResult<{ state: BrainForgetState }>>;
 	/** The entities the space's graph matches `query` with; a space the Brain does not hold matches nothing. */
 	probe(space: string, query: string, limit: number): Promise<NexusResult<RecallHit[]>>;
 	/** Run one maintenance at `scope` and read its settlement. Never creates a space. */
@@ -147,7 +160,8 @@ export function createBrainClient(config: BrainClientConfig, deps: { fetch: Plan
 		return null;
 	}
 
-	async function observe(input: ObserveInput): Promise<NexusResult<{ receiptRef: string }>> {
+	/** The Brain space `input` may be stored in, created if need be, or why it cannot be stored. */
+	async function spaceFor(input: ObserveInput): Promise<NexusResult<string>> {
 		const space = toBrainSpace(input.space);
 		if (space === null) return { ok: false, reason: "space-refused" };
 		const key = input.idempotencyKey;
@@ -155,10 +169,19 @@ export function createBrainClient(config: BrainClientConfig, deps: { fetch: Plan
 			return { ok: false, reason: "input-refused" };
 		}
 		const refused = await ensureSpace(space);
-		if (refused !== null) return { ok: false, reason: refused };
-		const staged = resultOf(
-			await call(`v1/${space}/memory/sources`, { messages: [{ role: "user", name: input.actor, content: input.text }], idempotency_key: key }),
-		);
+		return refused === null ? { ok: true, value: space } : { ok: false, reason: refused };
+	}
+
+	/** Staging is idempotent: the same key and bytes answer the same source ref. */
+	const stage = (space: string, input: ObserveInput): Promise<Answer> =>
+		call(`v1/${space}/memory/sources`, { messages: [{ role: "user", name: input.actor, content: input.text }], idempotency_key: input.idempotencyKey });
+
+	async function observe(input: ObserveInput): Promise<NexusResult<{ receiptRef: string }>> {
+		const held = await spaceFor(input);
+		if (!held.ok) return held;
+		const space = held.value;
+		const key = input.idempotencyKey;
+		const staged = resultOf(await stage(space, input));
 		if (!staged.ok) return staged;
 		const sourceRef = stringField(staged.value, "source_ref");
 		if (sourceRef === null) return { ok: false, reason: "bad-response" };
@@ -171,6 +194,32 @@ export function createBrainClient(config: BrainClientConfig, deps: { fetch: Plan
 		const status = stringField(answer.body, "status");
 		if (receiptRef === null || (status !== "pending" && status !== "succeeded")) return { ok: false, reason: "bad-response" };
 		return { ok: true, value: { receiptRef } };
+	}
+
+	async function forget(input: ObserveInput): Promise<NexusResult<{ state: BrainForgetState }>> {
+		const held = await spaceFor(input);
+		if (!held.ok) return held;
+		const space = held.value;
+		// A forget that lands while formation runs leaves what was formed, and cannot be re-run: wait instead.
+		const status = resultOf(await call(`v1/${space}/formation_status`));
+		if (!status.ok) return status;
+		if (status.value.formation_processing === true || status.value.maintenance_processing === true) return { ok: true, value: { state: "busy" } };
+		const answer = await stage(space, input);
+		if (answer.ok && answer.status === 404 && errorMessage(answer.body).includes("excluded from memory")) return { ok: true, value: { state: "excluded" } };
+		const staged = resultOf(answer);
+		if (!staged.ok) return staged;
+		const sourceRef = stringField(staged.value, "source_ref");
+		if (sourceRef === null) return { ok: false, reason: "bad-response" };
+		// A fresh key each time: a replayed key answers its first outcome without running anything.
+		const forgot = await call(`v1/${space}/memory`, { kip_memory: "2.0", operation: "forget", idempotency_key: `forget:${crypto.randomUUID()}`, input: { target_ref: sourceRef, mode: "semantic" } });
+		if (!forgot.ok) return forgot;
+		if (forgot.status !== 200) return { ok: false, reason: refusal(forgot.status) };
+		const outcome = asRecord(forgot.body.result);
+		const state = outcome === null ? null : stringField(outcome, "status");
+		if (state === "completed") return { ok: true, value: { state: "erased" } };
+		if (state !== "partial") return { ok: false, reason: "unavailable" };
+		const rootless = outcome !== null && stringField(outcome, "summary")?.includes("requires explicit source roots") === true;
+		return { ok: true, value: { state: rootless ? "erased" : "unverified" } };
 	}
 
 	async function probe(space: string, query: string, limit: number): Promise<NexusResult<RecallHit[]>> {
@@ -241,6 +290,7 @@ export function createBrainClient(config: BrainClientConfig, deps: { fetch: Plan
 
 	return {
 		observe,
+		forget,
 		probe,
 		maintain,
 		ready: async (timeoutMs) => {
@@ -274,6 +324,7 @@ function listedSpaces(answer: string): string[] | null {
  * callers are unchanged. The Nexus stays the answer; a Brain failure is reported or ignored, never passed on.
  *
  * - `observe`: the Nexus first; on ok the same observation is mirrored to the Brain without being awaited.
+ * - `forgetObservation`: the Brain's `forget` of a mirrored observation; the Nexus forgets by assertion id.
  * - `recall`: in `enforce` only, the Brain's probe runs alongside and its hits follow the Nexus's, within `limit`
  *   (the two score scales are not comparable, so nothing is re-sorted).
  * - `maintain`: the Brain's, over every `sub-*` space the Nexus lists, summed. The Nexus has no settlement to read.
@@ -342,5 +393,6 @@ export function withBrain<P extends NexusPort>(nexus: P, brain: BrainClient, mod
 						return { ok: true, value: { ...answer.value, hits } };
 					},
 		maintain,
+		forgetObservation: brain.forget,
 	};
 }

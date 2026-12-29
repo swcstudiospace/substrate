@@ -27,7 +27,6 @@
  *   substrate spool status|flush             the collector event spool (docs/collectors.md, "Event spool")
  *   substrate session checkpoint|checkpoints|rollback|recover|sync   session checkpoints and rollback
  *       (exit 0 done, 1 failed, 2 usage, 3 refused, 4 files restored but the ledger commit is pending)
- *   substrate resident delta
  *   substrate steer open|heartbeat|close|sessions|status|queue|ack|message|receipts|mark-read|list|listen|context
  *                                                                        Live Steering from a terminal (docs/live-steering.md)
  *       (exit 0 done, 1 failed, 2 usage, 3 refused by the server: not an operator, rate limited, bad token)
@@ -87,7 +86,6 @@ import { spoolConfig } from "../../collectors/src/spool.ts";
 import { runSession } from "./session/command.ts";
 import { createSessionRegistryClient } from "./session/registry-client.ts";
 import { runSteer } from "./steer/index.ts";
-import { runResident } from "./resident/delta.ts";
 import { CORPUS_TIMEOUT_MS, runCorpus } from "./corpus/index.ts";
 import type { TranscriptPort } from "./session/rollback.ts";
 import { runConsistency } from "./consistency.ts";
@@ -889,19 +887,6 @@ switch (command) {
 		);
 		break;
 	}
-	case "resident": {
-		// A stop signal ends the loops and stops the running turn.
-		const stop = new AbortController();
-		for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
-		process.exit(
-			await runResident(rest, process.env, {
-				out: (text) => process.stdout.write(text),
-				err: (text) => process.stderr.write(text),
-				signal: stop.signal,
-			}),
-		);
-		break;
-	}
 	case "corpus":
 		process.exit(
 			await runCorpus(rest, {
@@ -974,7 +959,6 @@ switch (command) {
 				"substrate ledger coverage [--json] | archive [--until D] [--out DIR] [--page-size N] | verify-archive <dir> [--day D]\n" +
 				"substrate session checkpoint | checkpoints | rollback <ckpt|seq|previous> | recover | sync | operator --session ID --take|--release | conflicts   (substrate session for the flags)\n" +
 				"substrate steer open --repo R | heartbeat --session ID | close --session ID | sessions | status | queue --session ID --action A --body T | ack DIRECTIVE --applied|--declined | list --session ID | listen --session ID [--once] | context   (private commands use --binding-file PATH; substrate steer for all flags; exit 0 done, 1 failed, 2 usage, 3 refused)\n" +
-				"substrate resident delta   (the Delta runner as a room and huddle resident; needs SUBSTRATE_DELTA_RUNNER=on; docs/delta-rooms.md)\n" +
 				"substrate consistency verify [--json] [--bank B] [--limit N] [--since ISO] [--repair --server-stopped [--repair-orphans]]   (exit 0 consistent, 1 drift, 2 usage, 3 unreadable store)\n" +
 				"substrate reconcile [--plan] | --apply PLAN_ID --confirm   (exit 0 nothing to repair or applied, 1 failed or refused, 2 usage, 3 a plan printed; docs/greptime-ledger.md)\n" +
 				"substrate memory capsule export --out FILE [--session S] [--repo R] [--since ISO] [--limit N] [--store DIR]\n" +

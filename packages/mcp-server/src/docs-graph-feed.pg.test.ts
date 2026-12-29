@@ -115,6 +115,20 @@ describe.skipIf(!url)("runGraphFeed", () => {
 		expect((await ledger("docs/a.md"))?.plane_id).toBe(lightragDocumentId(up.inserted[0]?.name ?? ""));
 	});
 
+	test("an old plane document whose delete failed is deleted by a later run", async () => {
+		const old = (await ledger("docs/a.md"))?.plane_id as string;
+		await put("docs/a.md", "the moved warehouse", 9);
+		const refused = fake({ refuses: true });
+		expect(await runGraphFeed(refused.deps, options)).toEqual({ status: "ran", fed: 1, failed: 0 });
+		const up = fake();
+		await runGraphFeed(up.deps, options);
+		expect(up.inserted).toEqual([]);
+		expect(up.deleted).toEqual([old]);
+		const after = fake();
+		await runGraphFeed(after.deps, options);
+		expect(after.deleted).toEqual([]);
+	});
+
 	test("a page that keeps failing stops after the attempt cap, clearing its failed record before each retry", async () => {
 		await put("docs/b.md", "broken");
 		const broken = fake({ fail: "pipeline-failed: boom", held: "failed" });

@@ -20,10 +20,11 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 - `SUBSTRATE_ANDA_SLEEP=on` now runs Brain maintenance and records real settlement counts; without a Brain it registers no job, instead of recording a refusal every time.
 - `ANDA_BRAIN_URL` no longer stands in for `ANDA_NEXUS_URL`: a host that set only `ANDA_BRAIN_URL` for the Nexus must rename it.
 - Formation is no longer withheld because the Nexus has no settlement. See `docs/anda-brain.md` §3.6.
+- The `memory forget` job now erases each entry's copy in the Brain (receipt layer `anda-brain`); it stays incomplete when the Brain is still forming or cannot verify that what it formed is gone.
 
 ### The Delta runner is a room and huddle resident
 
-- New surface `delta` and `substrate resident delta`: a room or huddle notice from a surface in `SUBSTRATE_DELTA_RUNNER_WAKE_FROM` starts one Delta agent turn on a sandboxed, unprivileged runner, and the answer is posted back. Off until `SUBSTRATE_DELTA_RUNNER=on`; set up with `infra/vps/enable-delta-runner.sh` (`docs/delta-rooms.md`).
+- New surface `delta` and a resident service (`substrate-delta-waker.service`): a room or huddle notice from a surface in `SUBSTRATE_DELTA_RUNNER_WAKE_FROM` starts one Delta agent turn on a sandboxed, unprivileged runner, and the answer is posted back. Off until `SUBSTRATE_DELTA_RUNNER=on`; set up with `infra/vps/enable-delta-runner.sh` (`docs/delta-rooms.md`).
 - `substrate-delta-app.service` keeps root's Delta app online for rooms and huddles and replaces the root runner `delta-runner-substrate.service`.
 
 ### LightRAG returns as a knowledge graph beside the docs index (ADR 0035)
@@ -31,6 +32,11 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 - `SUBSTRATE_DOCS_GRAPH=on` (default off): `docs_search` with `graph: true` returns `graph_context` (entities and relations), and a relational or causal `memory_search` carries `related` lines. No language model is called to read.
 - `SUBSTRATE_DOCS_GRAPH_FEED=on` (default off): `packages/mcp-server/src/docs-graph-feed-run.ts` (`substrate-doc-graph-feed.timer`) sends changed pages to LightRAG. Run it once with `--seed` first; set `LIGHTRAG_EXTRACT_PROBE_URL` and `_MODEL`.
 - `infra/vps/substrate-prod-lightrag.service` is shipped again and reads `/etc/substrate/lightrag.env`. `infra/vps/remove-lightrag.sh` is deleted.
+
+### Data plane sweeps no longer stall the server
+
+- Sweeps are spread over their period and at most three run at once. Before, about 300 started together every ten minutes and the server stopped answering for about 30 seconds. A sweep that hangs frees its slot after 60 seconds.
+- Fixed the corpus yield-audit query, and the receipt archive sweep no longer reads `tool_call_receipts` while `SUBSTRATE_TOOL_RECEIPTS` is off.
 
 ## 2026-12-28
 
