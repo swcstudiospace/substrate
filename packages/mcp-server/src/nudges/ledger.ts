@@ -1,7 +1,7 @@
 /**
  * Follow-through of delivered nudges (NG-169-04): a call of the nudged tool from the same surface within ten minutes of
  * delivery counts as followed. In-process and bounded; the caller passes the clock, and turns the returned entries into
- * `substrate.nudge.total{tool,outcome}`.
+ * `substrate.nudge.total{tool,outcome,mode}`.
  */
 import type { Nudge, NudgeTool } from "./types.ts";
 

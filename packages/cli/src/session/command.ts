@@ -76,7 +76,7 @@ export const SESSION_USAGE =
 	"       substrate session recover [--json]\n" +
 	"       substrate session sync [--json]\n" +
 	"       substrate session prune [--surface S] [--json]   (deletes the local refs of checkpoints the server marked due; a held one is kept)\n" +
-	"       substrate session hook <turn|plan-step|steering|baseline|context|room|todo|nudges> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]   (reads a JSON envelope on stdin; fail-open: always exits 0; `context` prints the historical-filtered live-context digest; `room` prints an instruction to read a Delta room that posted a notice; `todo` publishes a TodoWrite list and on SessionEnd retracts it; `nudges` prints the server's tool suggestions; `room` and steering hints require an explicit live handle and matching private record)\n" +
+	"       substrate session hook <turn|plan-step|steering|baseline|context|room|todo|nudges> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]   (reads a JSON envelope on stdin; fail-open: always exits 0; `context` prints the historical-filtered live-context digest; `room` prints an instruction to read a Delta room that posted a notice; `todo` publishes a TodoWrite list, or the task list TaskCreate/TaskUpdate calls build, and on SessionEnd retracts it; `nudges` prints the server's tool suggestions; `todo` and `nudges` take the live handle from --steering-session, else the envelope, else STEERING_SESSION_ID; `room` and steering hints require an explicit live handle and matching private record)\n" +
 	"       substrate session operator --session ID [--surface S] [--graph G --node N] --take | --release --lease LSE [--json]   (take or release the single-operator lease; the holder check is the server's, never this CLI's own)\n" +
 	"       substrate session conflicts [--graph G] [--json]   (read-only: (worktree, file) pairs two or more live sessions touch, sorted)\n" +
 	`       substrate session hook-config <${HOOK_CONFIG_TARGETS.join("|")}>   (prints the hook configuration to install; installs nothing)\n` +
@@ -106,6 +106,8 @@ export interface SessionDeps {
 	err: (text: string) => void;
 	run?: Runner;
 	fetch?: FetchLike;
+	/** The environment the `todo` and `nudges` hook triggers read (default: the process environment). */
+	env?: Readonly<Record<string, string | undefined>>;
 	signalFor?: (timeoutMs: number) => AbortSignal;
 	/** Replaces the home directory scrubbed from output (default: the OS home directory). */
 	home?: string;
@@ -850,7 +852,7 @@ async function commandHook(parsed: Parsed, deps: SessionDeps, out: Output, run: 
 			// The REST client of the hint reader and the digest; the other triggers never call it.
 			...(trigger === "steering" || trigger === "context" || trigger === "room" ? { steer: steerClientFor(surface, Math.min(deps.timeoutMs, Math.max(1, Math.floor(timeoutMs * 0.3)))) } : {}),
 			...(trigger === "todo" || trigger === "nudges"
-				? { mesh: { fetchImpl: deps.fetch ?? fetch, bearer: deps.tokenFor(surface), timeoutMs: Math.min(deps.timeoutMs, Math.max(1, Math.floor(timeoutMs * 0.3))) } }
+				? { mesh: { fetchImpl: deps.fetch ?? fetch, bearer: deps.tokenFor(surface), timeoutMs: Math.min(deps.timeoutMs, Math.max(1, Math.floor(timeoutMs * 0.3))) }, env: deps.env ?? process.env }
 				: {}),
 			now: deps.now,
 			randomBytes: deps.randomBytes,

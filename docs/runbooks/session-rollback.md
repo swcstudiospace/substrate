@@ -96,8 +96,10 @@ substrate session hook-config steering           # print-only: separate historic
 substrate session hook-config baseline           # baseline: a script body that runs `substrate session hook baseline --surface "$SURFACE"` once at session start, in the foreground
 substrate session hook-config context            # context: a script body that runs `substrate session hook context --surface "$SURFACE"` in the foreground and keeps its stdout, the digest
 substrate session hook-install claude-code --settings ~/.claude/settings.json          # dry run: prints the hooks it would add; writes nothing
-substrate session hook-install claude-code --settings ~/.claude/settings.json --write  # merges the Stop, PostToolUse(TodoWrite), UserPromptSubmit, SessionStart and SessionEnd hooks; keeps the previous file as settings.json.substrate-backup
+substrate session hook-install claude-code --settings ~/.claude/settings.json --write  # merges the Stop, PostToolUse(TodoWrite|TaskCreate|TaskUpdate), UserPromptSubmit, SessionStart and SessionEnd hooks; keeps the previous file as settings.json.substrate-backup
 ```
+
+The `todo` and `nudges` hooks forward `STEERING_SESSION_ID` from their environment, when it is set, as the session's live handle.
 
 - **Claude Code.** Merge the printed `hooks` object into `.claude/settings.json` (this project) or `~/.claude/settings.json` (every project); if a `Stop` list exists, add the entry to it. `substrate` must be on the PATH of the hook (otherwise replace it with `bun <checkout>/packages/cli/src/index.ts`).
 - **git.** Save the printed script as `.git/hooks/post-commit` and `chmod +x` it, or append its command line to an existing `post-commit`. The commit never waits for it. There is no envelope on stdin, so the session is the one that already has checkpoints in the worktree; add `--session ID` to the command line when there could be several.

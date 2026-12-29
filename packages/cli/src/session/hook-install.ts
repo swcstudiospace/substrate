@@ -5,8 +5,9 @@
  * Installing a hook in a host is an operator step (ADR 0007), so this command never runs by itself and is never run by this
  * repository. Without `--write` it reads the file, reports what it would change and writes nothing. With `--write` it writes the
  * merged file through a temporary file and a rename, after copying the previous file to `PATH.substrate-backup`. A symbolic link is
- * read but never written: the rename would replace the link. Only the hooks that are missing are added, and a file that
- * already holds them all is left as it is, so running the command twice is safe.
+ * read but never written: the rename would replace the link. Only the hooks that are missing are added (and the `TodoWrite`
+ * matcher an earlier install wrote is widened), and a file that already holds them all is left as it is, so running the command
+ * twice is safe.
  *
  * Only `claude-code` is installable: its commands read the session id and worktree from Claude Code's own envelope. The
  * other targets need values from the host (session ids, the binding file) or an event the operator has to choose, so they
@@ -39,7 +40,7 @@ export class HookInstallError extends Error {
 }
 
 export interface MergeResult {
-	/** The events a hook was added to; empty when all were present, so `text` is the file as it was. */
+	/** The events a hook was added to or updated in; empty when all were present, so `text` is the file as it was. */
 	added: string[];
 	/** The settings text after the merge. */
 	text: string;
@@ -82,9 +83,17 @@ export function mergeClaudeCodeHooks(existing: string | null): MergeResult {
 	for (const { event, command, group } of claudeCodeHookGroups()) {
 		const groups = merged[event] ?? [];
 		if (!Array.isArray(groups)) throw new HookInstallError("malformed", `\`hooks.${event}\` in the settings file must be an array; nothing was changed`);
-		const present = groups.some((held) => isObject(held) && Array.isArray(held.hooks) && held.hooks.some((hook) => isObject(hook) && hook.command === command));
-		if (present) continue;
-		merged[event] = [...groups, group];
+		const ours = (hook: unknown): boolean => isObject(hook) && hook.command === command;
+		const index = groups.findIndex((held) => isObject(held) && Array.isArray(held.hooks) && held.hooks.some(ours));
+		if (index === -1) merged[event] = [...groups, group];
+		else {
+			const held = groups[index] as { matcher?: unknown; hooks: unknown[] };
+			// Only the matcher an earlier install wrote is widened; one the owner chose stays.
+			if (held.matcher !== "TodoWrite" || group.matcher === undefined) continue;
+			const others = held.hooks.filter((hook) => !ours(hook));
+			// Another hook sharing the group keeps its matcher: ours moves to a group of its own.
+			merged[event] = others.length === 0 ? groups.with(index, { ...held, matcher: group.matcher }) : [...groups.with(index, { ...held, hooks: others }), group];
+		}
 		added.push(event);
 	}
 	if (added.length === 0) return { added, text: existing ?? "" };

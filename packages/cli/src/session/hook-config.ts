@@ -63,8 +63,8 @@ export interface ClaudeCodeHookGroup {
 
 /**
  * Every Claude Code hook group `hook-config claude-code` prints and `hook-install claude-code` merges: the turn checkpoint
- * on `Stop`, the work board after `TodoWrite` and its retraction on `SessionEnd`, and the tool nudges at a session start
- * and a prompt.
+ * on `Stop`, the work board after `TodoWrite`, `TaskCreate` and `TaskUpdate` and its retraction on `SessionEnd`, and the
+ * tool nudges at a session start and a prompt.
  */
 export function claudeCodeHookGroups(): Array<{ event: string; command: string; group: ClaudeCodeHookGroup }> {
 	const entry = (event: string, command: string, matcher?: string) => ({
@@ -74,7 +74,7 @@ export function claudeCodeHookGroups(): Array<{ event: string; command: string; 
 	});
 	return [
 		entry("Stop", CLAUDE_CODE_HOOK_COMMAND),
-		entry("PostToolUse", TODO_HOOK_COMMAND, "TodoWrite"),
+		entry("PostToolUse", TODO_HOOK_COMMAND, "TodoWrite|TaskCreate|TaskUpdate"),
 		entry("UserPromptSubmit", NUDGES_HOOK_COMMAND),
 		entry("SessionStart", NUDGES_HOOK_COMMAND),
 		entry("SessionEnd", TODO_HOOK_COMMAND),

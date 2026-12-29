@@ -7,13 +7,13 @@
  *
  * BD-171-01: a member (Ultrathink, Swarm, Realm, Core) reports its own call too, under a session of its own. Its report
  * is held the same way and gives way to the harness's: matched by surface and call id, else by member, tool and
- * argument digest.
+ * argument digest. A shell-mounted call's harness digest is of the shell input, so it is matched without the digest.
  */
 import { type McpToolCall, PRIVATE_LIVE_TARGET_TOOLS } from "../observe.ts";
 import { normalizeEvent } from "../event.ts";
 import { redact } from "../redact.ts";
 import type { EventInput, Surface } from "../types.ts";
-import { argsDigest, argsKeys, CAPTURE_LIMITS, memberForTool, SERVER_RECEIPT_MARK, SPOOL_MANIFEST_ACTION, TOOL_RECEIPT_ACTION, type ContinuumMember, type ToolCallCapture, type ToolOutcome } from "./contracts.ts";
+import { argsDigest, argsKeys, CAPTURE_LIMITS, memberForTool, ownToolName, SERVER_RECEIPT_MARK, SPOOL_MANIFEST_ACTION, TOOL_RECEIPT_ACTION, type ContinuumMember, type ToolCallCapture, type ToolOutcome } from "./contracts.ts";
 import { inputCapture } from "./receipts.ts";
 
 export interface ServerCall {
@@ -36,6 +36,8 @@ interface Identity {
 	/** The member's tool without its mount and member prefixes. */
 	tool: string;
 	digest: string;
+	/** A harness's capture of a shell-mounted call: its digest is of the shell input, not the tool's arguments. */
+	shell: boolean;
 }
 
 interface Held {
@@ -47,22 +49,22 @@ interface Held {
 function sameCall(own: Identity, harness: Identity): boolean {
 	if (own.surface !== harness.surface) return false;
 	if (own.callId !== null && own.callId === harness.callId) return true;
-	return (own.callId === null || own.minted) && own.member === harness.member && own.tool === harness.tool && own.digest === harness.digest;
+	if (own.member !== harness.member || own.tool !== harness.tool) return false;
+	// A shell-mounted call shares neither the digest nor, where the request named one, the call id.
+	return harness.shell || ((own.callId === null || own.minted) && own.digest === harness.digest);
 }
 
-/** `mcp__substrate__memory_write`, `substrate__memory_write`, `MCP:memory_write` and `substrate_memory_write` are one tool, as are `mcp__swarm__run` and `swarm_run`. */
-function ownName(member: ContinuumMember | null, tool: string): string {
-	const name = tool.replace(/^mcp:/i, "");
-	const own = name.includes("__") ? name.slice(name.lastIndexOf("__") + 2) : name;
-	return member === null ? own : own.replace(member === "core" ? /^(?:core|gsd)[_-]/i : new RegExp(`^${member}[_-]`, "i"), "");
-}
-
-/** A member names its own tool bare (`swarm_run`); a harness names it by its mount (`mcp__…`, `server__tool`, `MCP:…`). */
-const memberReport = (member: ContinuumMember | null, tool: string): boolean => member !== null && member !== "substrate" && !tool.includes("__") && !/^mcp:/i.test(tool);
+/**
+ * A member reports under a session of its own (`<member>:…`), whatever it calls the tool, or names its tool bare
+ * (`swarm_run`); a harness names it by its mount (`mcp__…`, `server__tool`, `MCP:…`).
+ */
+const memberReport = (member: ContinuumMember | null, tool: string, sessionId: string | undefined): boolean =>
+	member !== null && member !== "substrate" && (sessionId?.startsWith(`${member}:`) === true || (!tool.includes("__") && !/^mcp:/i.test(tool)));
 
 function identityOf(surface: string, capture: ToolCallCapture, minted: boolean): Identity {
 	const member = memberForTool(capture.tool);
-	return { surface, callId: capture.call_id, minted, member, tool: ownName(member, capture.tool), digest: capture.args_digest };
+	const shell = !minted && capture.tool.startsWith("mcp__") && capture.args_keys.includes("command");
+	return { surface, callId: capture.call_id, minted, member, tool: ownToolName(member, capture.tool), digest: capture.args_digest, shell };
 }
 
 const stringArg = (args: unknown, key: string): string | null => {
@@ -103,7 +105,7 @@ export class ServerReceipts {
 	offer({ surface, call, outcome, startedAt, durationMs }: ServerCall): void {
 		try {
 			if (reportsReceipt(call)) return;
-			const identity: Identity = { surface, callId: call.callId?.slice(0, CAPTURE_LIMITS.id) ?? null, minted: false, member: "substrate", tool: call.tool, digest: argsDigest(call.args) };
+			const identity: Identity = { surface, callId: call.callId?.slice(0, CAPTURE_LIMITS.id) ?? null, minted: false, member: "substrate", tool: call.tool, digest: argsDigest(call.args), shell: false };
 			if (this.consumeReport(identity)) return;
 			if (this.full()) {
 				this.dropped += 1;
@@ -146,7 +148,7 @@ export class ServerReceipts {
 	 */
 	hold(input: EventInput): "held" | "reported" | null {
 		const capture = inputCapture(input);
-		if (capture === null || !memberReport(memberForTool(capture.tool), capture.tool)) return null;
+		if (capture === null || !memberReport(memberForTool(capture.tool), capture.tool, input.session_id)) return null;
 		// A held receipt is answered as stored, so one the append would refuse is not held: the caller's append refuses it.
 		try {
 			normalizeEvent(input, null);
@@ -165,9 +167,9 @@ export class ServerReceipts {
 	}
 
 	/** A receipt some other reporter got into the ledger: the server's or the member's own for that call is not needed. */
-	reported(surface: string, capture: ToolCallCapture): void {
+	reported(surface: string, capture: ToolCallCapture, sessionId?: string): void {
 		// A member's receipt that was appended without being held says nothing about a harness's.
-		if (memberReport(memberForTool(capture.tool), capture.tool)) return;
+		if (memberReport(memberForTool(capture.tool), capture.tool, sessionId)) return;
 		const identity = identityOf(surface, capture, false);
 		for (const entry of this.held) {
 			if (!sameCall(entry.identity, identity)) continue;

@@ -33,12 +33,18 @@
  * call `room_read`, printed in the shape the host event takes.
  *
  * v1.24 (AW-168-04, NG-169-03). `todo` publishes the list of a Claude Code `TodoWrite` call as the session's work board,
- * and on `SessionEnd` retracts it. `--steering-session` (or `steering_session_id`) goes with a publish and a nudge read;
- * `nudges` prints the server's tool nudges as added context when it has any. Every server refusal of either is silent.
+ * and on `SessionEnd` retracts it. `TaskCreate` and `TaskUpdate` name one task each, so the session's list is kept in the
+ * worktree's git directory, one file per task, and published whole. The list outlives `SessionEnd`, so a resumed session
+ * publishes it again; `SessionEnd` removes the lists of other sessions unchanged for 7 days. `--steering-session` (or `steering_session_id`, or
+ * `STEERING_SESSION_ID`) goes with a publish and a nudge read; `nudges` prints the server's tool nudges as added context
+ * when it has any. Every server refusal of either is silent.
  * `context`, `room` and `nudges` are the only stdout a hook has.
  */
-import { isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { transcriptRefFor } from "../../../collectors/src/transcript-ref.ts";
+import { isRecord } from "../guards.ts";
 import type { RandomBytes, TranscriptRef } from "../../../mcp-server/src/session-events.ts";
 import { clearWork, fetchNudgeText, publishWork, todoOf, type MeshFetch, type MeshLink, type Todo } from "../../../projector/omp/substrate-mesh.ts";
 import { type Clock, type Runner, type SnapshotPolicy, spawnRunner } from "../../../worktree-snapshot/src/index.ts";
@@ -67,6 +73,8 @@ const MAX_SESSION_ID = 512;
 const MAX_DIRECTIVE_ID = 256;
 const MAX_ENTRY_ID = 256;
 const MAX_TRANSCRIPT_PATH = 4096;
+/** A session's task list unchanged this long is removed at another session's `SessionEnd`. */
+const TASK_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type HookOutcome = (
 	| { status: "checkpointed"; ckpt_id: string; seq: number; created: boolean; ledger: CheckpointResult["server"]["status"] }
@@ -114,6 +122,8 @@ export interface HookParams {
 	steer?: Pick<SteerClient, "directiveListing" | "context" | "markRead"> | undefined;
 	/** The HTTP side of the `todo` and `nudges` triggers. Absent, or without a bearer: they do nothing. */
 	mesh?: { fetchImpl: MeshFetch; bearer: string | undefined; timeoutMs: number } | undefined;
+	/** Where `todo` and `nudges` read `STEERING_SESSION_ID`. */
+	env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
 /** Read all of the process's stdin, refusing more than `MAX_ENVELOPE_BYTES`. A terminal has no envelope: that is empty, not a wait. */
@@ -143,6 +153,99 @@ interface Envelope {
 	hook_event_name?: string;
 	/** The list of a `TodoWrite` tool call (`tool_input.todos` of its `PostToolUse` envelope). */
 	todos?: Todo[];
+	/** The one task a successful `TaskCreate` or `TaskUpdate` call changed. */
+	task?: TaskChange;
+}
+
+interface TaskChange {
+	id: string;
+	deleted?: true;
+	text?: string;
+	status?: Todo["status"];
+}
+
+/** A task id names its state file. */
+const TASK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** What a `TaskCreate` or `TaskUpdate` `PostToolUse` envelope changed, or undefined when it changed nothing. */
+function taskChangeOf(rec: Record<string, unknown>): TaskChange | undefined {
+	const tool = rec["tool_name"];
+	if (tool !== "TaskCreate" && tool !== "TaskUpdate") return undefined;
+	const input = rec["tool_input"];
+	const response = rec["tool_response"];
+	if (!isRecord(input) || !isRecord(response)) return undefined;
+	let id: unknown;
+	let subject = input["subject"];
+	let status: unknown = input["status"];
+	if (tool === "TaskCreate") {
+		const task = response["task"];
+		if (!isRecord(task)) return undefined;
+		id = task["id"];
+		subject = task["subject"] ?? subject;
+		status = "pending";
+	} else {
+		if (response["success"] !== true) return undefined;
+		id = input["taskId"];
+	}
+	if (typeof id !== "string" || !TASK_ID_PATTERN.test(id)) return undefined;
+	if (status === "deleted") return { id, deleted: true };
+	const text = typeof subject === "string" ? subject.trim() : "";
+	return {
+		id,
+		...(text === "" ? {} : { text }),
+		...(status === "pending" || status === "in_progress" || status === "completed" ? { status } : {}),
+	};
+}
+
+/** The stored task, or null when there is no readable one. */
+function readTask(path: string): Todo | null {
+	try {
+		return todoOf(JSON.parse(readFileSync(path, "utf8")));
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Applies one task change and returns the whole list in id order. One file per task, replaced by a rename, so hooks of
+ * different tasks running at once cannot lose each other's.
+ */
+function applyTaskChange(dir: string, change: TaskChange): Todo[] {
+	const path = join(dir, `${change.id}.json`);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	if (change.deleted) rmSync(path, { force: true });
+	else {
+		const held = readTask(path);
+		const temporary = `${path}.${process.pid}.tmp`;
+		writeFileSync(temporary, JSON.stringify({ content: change.text ?? held?.text ?? `Task #${change.id}`, status: change.status ?? held?.status ?? "pending" }), { mode: 0o600 });
+		renameSync(temporary, path);
+	}
+	return readdirSync(dir)
+		.filter((name) => name.endsWith(".json"))
+		.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
+		.map((name) => readTask(join(dir, name)))
+		.filter((task): task is Todo => task !== null);
+}
+
+/** Removes the other sessions' task lists last changed before `cutoffMs`. Fail-open: what cannot be read or removed stays. */
+function pruneTaskDirs(current: string, cutoffMs: number): void {
+	const root = dirname(current);
+	let names: string[];
+	try {
+		names = readdirSync(root);
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		const dir = join(root, name);
+		if (dir === current) continue;
+		try {
+			// Every task change renames or removes a file, so the directory's mtime is the list's last change.
+			if (statSync(dir).mtimeMs < cutoffMs) rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// The next SessionEnd tries again.
+		}
+	}
 }
 
 /** Parse the stdin text. Empty is an empty envelope; anything that is not a JSON object, or has a mistyped field, is a reason. */
@@ -175,6 +278,8 @@ export function parseEnvelope(raw: string): Envelope | string {
 	if (typeof input === "object" && input !== null && "todos" in input && Array.isArray(input.todos)) {
 		envelope.todos = (input.todos as unknown[]).map(todoOf).filter((todo): todo is Todo => todo !== null);
 	}
+	const task = taskChangeOf(rec);
+	if (task !== undefined) envelope.task = task;
 	try {
 		const sessionId = text("session_id", MAX_SESSION_ID);
 		const steeringSessionId = text("steering_session_id", MAX_SESSION_ID);
@@ -312,16 +417,20 @@ async function meshOutcome(params: HookParams, envelope: Envelope, worktree: str
 	if (trigger === "nudges" && (event === "Stop" || event === "SubagentStop")) return { status: "skipped", reason: "nudges are not delivered at a stop" };
 	const sessionId = params.sessionId ?? envelope.session_id;
 	if (sessionId === undefined || !SESSION_ID_PATTERN.test(sessionId)) return { status: "skipped", reason: "no session id the server accepts" };
-	if (trigger === "todo" && event !== "SessionEnd" && envelope.todos === undefined) return { status: "skipped", reason: "the envelope holds no TodoWrite list" };
+	if (trigger === "todo" && event !== "SessionEnd" && envelope.todos === undefined && envelope.task === undefined) return { status: "skipped", reason: "the envelope holds no TodoWrite list or task change" };
 	const repo = await repoSlugOfWorktree(worktree, run);
 	if (repo === undefined) return { status: "skipped", reason: "the worktree has no origin remote to name the repository" };
 	const link: MeshLink = { url: params.url, bearer: mesh.bearer, fetchImpl: mesh.fetchImpl, timeoutMs: mesh.timeoutMs };
+	// The session's task files, beside the pending journal.
+	const taskDir = async (): Promise<string> => join(dirname(params.pendingDir ?? (await resolvePendingDir(worktree, run))), "substrate-tasks", createHash("sha256").update(sessionId).digest("hex"));
 	if (trigger === "todo" && event === "SessionEnd") {
+		pruneTaskDirs(await taskDir(), params.now().getTime() - TASK_STATE_TTL_MS);
 		return (await clearWork(link, sessionId, repo)) ? { status: "cleared" } : { status: "skipped", reason: "the server did not retract the work board" };
 	}
-	const liveSession = params.steeringSessionId ?? envelope.steering_session_id;
-	if (envelope.todos !== undefined && trigger === "todo") {
-		return (await publishWork(link, sessionId, repo, envelope.todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
+	const liveSession = params.steeringSessionId ?? envelope.steering_session_id ?? params.env?.["STEERING_SESSION_ID"]?.trim();
+	if (trigger === "todo") {
+		const todos = envelope.task === undefined ? (envelope.todos as Todo[]) : applyTaskChange(await taskDir(), envelope.task);
+		return (await publishWork(link, sessionId, repo, todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
 	}
 	const text = await fetchNudgeText(link, sessionId, repo, liveSession);
 	return text === null ? { status: "skipped", reason: "no nudge" } : { status: "notice", text: hostReply(event, text) };

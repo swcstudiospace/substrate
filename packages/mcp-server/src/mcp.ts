@@ -5281,6 +5281,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			inputSchema: {
 				session_id: z.string().describe("Your session id."),
 				repo: z.string().describe("owner/name of the repository you are working in."),
+				steering_session_id: z.string().optional().describe("Your steering handle, when it differs from session_id; its unread notices are counted."),
 			},
 			annotations: { readOnlyHint: true },
 		},
@@ -5294,7 +5295,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		"mesh_describe",
 		{
 			title: "Describe the data mesh",
-			description: "The substrate's data products (ADR 0037): purpose, authority, owner, event currents and warehouse views of each. Static metadata; it holds no repository data.",
+			description: "The substrate's data products (ADR 0037): purpose, authority, owner, event currents, warehouse views, datasets and telemetry topics of each. Static metadata; it holds no repository data.",
 			inputSchema: { product: z.string().max(64).optional().describe("A product id, e.g. memory-recall; omit for all.") },
 			annotations: { readOnlyHint: true },
 		},

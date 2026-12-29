@@ -29,7 +29,7 @@ const CLAUDE_CODE_TEXT = `{
     ],
     "PostToolUse": [
       {
-        "matcher": "TodoWrite",
+        "matcher": "TodoWrite|TaskCreate|TaskUpdate",
         "hooks": [
           {
             "type": "command",

@@ -129,8 +129,11 @@ describe("member receipts", () => {
 describe("next_action", () => {
 	test("off and shadow return no nudges; on returns them, and a recall call retires the recall nudge", async () => {
 		for (const mode of ["off", "shadow"]) {
-			const call = await mcp((await world({ SUBSTRATE_NUDGES: mode })).substrate, "omp");
+			const silent = await world({ SUBSTRATE_NUDGES: mode });
+			const recorded = spyOn(silent.observability.observer as Required<Observability["observer"]>, "nudge");
+			const call = await mcp(silent.substrate, "omp");
 			expect((await call("next_action", { session_id: "s1", repo: REPO })).body).toEqual({ ok: true, mode, nudges: [] });
+			expect(recorded.mock.calls).toEqual(mode === "off" ? [] : [[{ tool: "memory_brief", outcome: "delivered", mode: "shadow" }]]);
 		}
 		const w = await world({ SUBSTRATE_NUDGES: "on" });
 		const call = await mcp(w.substrate, "omp");
@@ -138,6 +141,35 @@ describe("next_action", () => {
 		expect(await tools()).toEqual(["memory_brief"]);
 		w.substrate.observeToolCall("omp", "memory_brief");
 		expect(await tools()).toEqual([]);
+		expect((await call("next_action", { session_id: "s1", repo: REPO, steering_session_id: " " })).body).toMatchObject({ error: "nudges.invalid" });
+	});
+
+	test("a peer is nudged toward context_peek only when the peek would answer", async () => {
+		const env = {
+			SUBSTRATE_NUDGES: "on",
+			SUBSTRATE_PRESENCE: "on",
+			SUBSTRATE_CONTEXT_WINDOW: "on",
+			SUBSTRATE_SESSION_SHADOW: "on",
+			SUBSTRATE_SHADOW_GRANTS: JSON.stringify([{ target_surface: "muse", grantee: "omp", repo: REPO, granted_by: "operator", granted_at: "2026-01-01T00:00:00.000Z" }]),
+		};
+		const peeks = async (dataplane: string, leased: string[]) => {
+			const w = await world({ ...env, SUBSTRATE_DATAPLANE: dataplane });
+			let reads = 0;
+			w.substrate.sessionRegistrySnapshot = (async () => {
+				reads++;
+				return { ok: true, snapshot: { degraded: false, conflicts: [], as_of: new Date().toISOString(), entries: leased.map((session_id) => ({ session_id, surface: "muse", repo: REPO })) } };
+			}) as unknown as Substrate["sessionRegistrySnapshot"];
+			// The presence-only peers are preferred by the engine's order, but have no registry row.
+			for (const session_id of ["a-presence-only", "b-presence-only", "s1"]) await w.substrate.presencePublish("muse", { ...board, session_id });
+			reads = 0;
+			const reply = await w.substrate.nextAction("omp", { session_id: "s2", repo: REPO });
+			// One snapshot judges every candidate; without the data plane there is no gate to read for.
+			expect(reads).toBe(dataplane === "on" ? 1 : 0);
+			return (reply.body.nudges as Array<{ tool: string; args: unknown }>).filter((nudge) => nudge.tool === "context_peek").map((nudge) => nudge.args);
+		};
+		expect(await peeks("off", ["s1"])).toEqual([]);
+		expect(await peeks("on", [])).toEqual([]);
+		expect(await peeks("on", ["s1"])).toEqual([{ target_session_id: "s1" }]);
 	});
 });
 

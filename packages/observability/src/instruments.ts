@@ -421,7 +421,7 @@ export class SubstrateInstruments {
 			unit: "{event}",
 		});
 		this.nudges = registry.counter(METRIC.nudges, {
-			description: "Tool nudges by tool and outcome (delivered|followed|expired). Silent while SUBSTRATE_NUDGES is off.",
+			description: "Tool nudges by tool, outcome (delivered|followed|expired) and mode (shadow records are never shown; on). Silent while SUBSTRATE_NUDGES is off.",
 			unit: "{nudge}",
 		});
 		this.anonymousRequests = registry.counter(METRIC.anonymousRequests, {
@@ -606,9 +606,9 @@ export class SubstrateInstruments {
 		this.eventsReplay.add(1, { result: sample.result });
 	}
 
-	/** One tool nudge. `tool` comes from the engine's closed set and `outcome` from the ledger. */
-	recordNudge(sample: { tool: string; outcome: "delivered" | "followed" | "expired" }): void {
-		this.nudges.add(1, { tool: sample.tool, outcome: sample.outcome });
+	/** One tool nudge. `tool` comes from the engine's closed set, `outcome` from the ledger and `mode` from `SUBSTRATE_NUDGES`. */
+	recordNudge(sample: { tool: string; outcome: "delivered" | "followed" | "expired"; mode: "shadow" | "on" }): void {
+		this.nudges.add(1, { tool: sample.tool, outcome: sample.outcome, mode: sample.mode });
 	}
 
 	recordCache(sample: { result: CacheMetricResult; mode: "off" | "on" | "degraded"; cacheClass?: string }): void {

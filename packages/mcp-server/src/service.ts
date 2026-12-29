@@ -784,8 +784,8 @@ import { ObservationLog, parseShadowGrant, SHADOW_WINDOW, shadowAllowed, shadowL
 import { derivePresenceState, PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PRESENCE_MAX_ITEM_ID, PRESENCE_MAX_ITEM_TEXT, PresenceBoard, normalizePresencePath, pathsOverlap, presenceTtlS, readWorkItems, type PresenceHolder } from "./presence.ts";
 import { evaluate as evaluateWorkDrift, restoreUnqueued, type WorkDriftMemory } from "./work-drift.ts";
 import { peekContext, type Peek, type PEEK_INPUT, type PeekRefused } from "./context-window/peek.ts";
-import { followAccess, noteObserved } from "./dataplane/features/sessions/shadow.ts";
-import { NUDGE_LIMIT, proposeNudges } from "./nudges/engine.ts";
+import { followAccess, followJudge, noteObserved } from "./dataplane/features/sessions/shadow.ts";
+import { NUDGE_LIMIT, proposeNudges, rankPeers } from "./nudges/engine.ts";
 import { NudgeLedger } from "./nudges/ledger.ts";
 import type { Nudge, NudgeSignals } from "./nudges/types.ts";
 import { productionEventBus, withholdCloudError, hostedCacheEndpoint, productionPresence } from "./service/adapters.ts";
@@ -1349,8 +1349,8 @@ export interface SubstrateObserver {
 	planeGauges?(source: { read(): Promise<PlaneGaugeReading> }): void;
 	/** Offered once, when tool telemetry is on and the planes have started (DM-167-02): `record` publishes one tool call's event. */
 	toolEvents?(record: (report: ToolCallReport) => void): void;
-	/** NG-169-04: one tool nudge delivered, followed or expired. */
-	nudge?(sample: { tool: string; outcome: "delivered" | "followed" | "expired" }): void;
+	/** NG-169-04: one tool nudge delivered, followed or expired; a `shadow` one was recorded and never shown. */
+	nudge?(sample: { tool: string; outcome: "delivered" | "followed" | "expired"; mode: "shadow" | "on" }): void;
 	/** One admission budget decision (uplift-3 N3), as `server.ts` took it. */
 	admission?(sample: { surface: string; klass: AdmissionClass; decision: AdmissionDecision }): void;
 	/** One finished docs search, end to end, cached or loaded (uplift-3 N5). */
@@ -4331,7 +4331,7 @@ export class Substrate {
 		}
 		if (this.serverReceipts !== null && options.serverReceipt !== true && (result.stored || result.buffered === true)) {
 			const capture = inputCapture(input);
-			if (capture !== null) this.serverReceipts.reported(input.surface, capture);
+			if (capture !== null) this.serverReceipts.reported(input.surface, capture, input.session_id);
 		}
 		// Reported after the append rather than around it, because the sample carries
 		// `stored` — and because the payload is where a collector puts the tokens and
@@ -14017,7 +14017,8 @@ export class Substrate {
 	observeToolCall(surface: string, tool: string, atMs: number = Date.now()): void {
 		if (Object.hasOwn(RECALL_TOOL_NAMES, tool)) this.recalledAtMs.set(surface, atMs);
 		const followed = this.nudgeLedger.observeCall(surface, tool, atMs);
-		if (followed !== null) this.observer.nudge?.({ tool: followed.tool, outcome: "followed" });
+		const mode = this.config.nudges;
+		if (followed !== null && mode !== "off") this.observer.nudge?.({ tool: followed.tool, outcome: "followed", mode });
 	}
 
 	/**
@@ -14042,8 +14043,8 @@ export class Substrate {
 		if (mode !== "off") {
 			nudges = proposeNudges(await this.nudgeSignals(callerSurface, sessionId, repo, handle));
 			const { delivered, expired } = this.nudgeLedger.record(callerSurface, nudges, Date.now());
-			for (const entry of delivered) this.observer.nudge?.({ tool: entry.tool, outcome: "delivered" });
-			for (const entry of expired) this.observer.nudge?.({ tool: entry.tool, outcome: "expired" });
+			for (const entry of delivered) this.observer.nudge?.({ tool: entry.tool, outcome: "delivered", mode });
+			for (const entry of expired) this.observer.nudge?.({ tool: entry.tool, outcome: "expired", mode });
 		}
 		return { status: 200, body: { ok: true, mode, nudges: mode === "on" ? nudges.map(({ id, tool, why, args }) => ({ id, tool, why, args })) : [] } };
 	}
@@ -14054,16 +14055,14 @@ export class Substrate {
 		const board = this.config.presence.enabled ? this.presenceBoardOf() : null;
 		const holders = board?.who({ repo }) ?? [];
 		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
-		const canPeek = this.config.contextWindow && this.config.sessionShadow.enabled;
-		const peers = !canPeek
-			? []
-			: holders
-					.filter((held) => held !== own)
-					.map((held) => ({ surface: held.surface, session_id: held.session_id, files: own === undefined ? [] : held.files.filter((file) => own.files.some((mine) => pathsOverlap(file, mine))) }));
 		const goal = own === undefined || own.intent === "" ? undefined : own.intent;
 		const space = spaceForSurface(surface);
 		const handle = steeringSessionId ?? own?.steering_session_id ?? (sessionId.startsWith("ls_") ? sessionId : undefined);
-		const [unreadNotices, openHandoffs, attention, entities] = await Promise.all([
+		const [peers, unreadNotices, openHandoffs, attention, entities] = await Promise.all([
+			this.peekablePeers(
+				surface,
+				holders.filter((held) => held !== own).map((held) => ({ surface: held.surface, session_id: held.session_id, files: own === undefined ? [] : held.files.filter((file) => own.files.some((mine) => pathsOverlap(file, mine))) })),
+			),
 			this.unreadSteering(surface, handle ?? sessionId, repo),
 			this.openHandoffsFor(surface, sessionId, now),
 			this.attentionDirectives(surface, { nowMs: now, horizonMs: 86_400_000 }),
@@ -14085,6 +14084,25 @@ export class Substrate {
 			andaEntities: entities?.ok === true ? entities.value.map((hit) => hit.concept) : [],
 			sessionGoal: goal,
 		};
+	}
+
+	/**
+	 * The peers from the first one, in the engine's order, that `context_peek` would answer for `observer`; none without
+	 * the context window, the data plane or a registry that answers. Nothing is noted as observed.
+	 */
+	private async peekablePeers(observer: Surface, candidates: NudgeSignals["peers"]): Promise<NudgeSignals["peers"]> {
+		const context = this.config.contextWindow ? (this.dataplane?.serverContext() ?? null) : null;
+		if (context === null) return [];
+		const ranked = rankPeers(candidates);
+		if (ranked.length === 0) return [];
+		try {
+			const judge = await followJudge(context, observer);
+			if (judge === null) return [];
+			for (const [index, peer] of ranked.entries()) if ((await judge(peer.session_id)) !== null) return ranked.slice(index);
+		} catch {
+			return [];
+		}
+		return [];
 	}
 
 	/** Queued directives (steering and room notices) of a session the caller's surface really holds. */

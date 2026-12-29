@@ -148,16 +148,28 @@ export interface Access {
 
 /** The shadow read's gates: shadowing on, the target live in a granted repository, the grant in force. Throws when the registry cannot answer. */
 export async function followAccess(context: ServerContext, observer: Surface, target: string): Promise<Access | null> {
+	const judge = await followJudge(context, observer);
+	return judge === null ? null : judge(target);
+}
+
+/**
+ * `followAccess` for several targets of one observer: the registry is read once, here, and every target is judged against
+ * that snapshot. Null when no target can pass; throws when the registry cannot answer.
+ */
+export async function followJudge(context: ServerContext, observer: Surface): Promise<((target: string) => Promise<Access | null>) | null> {
 	const { substrate, config } = context.deps;
 	if (!config.sessionShadow.enabled) return null;
 	const registry = await substrate.sessionRegistrySnapshot({ repo: null }, observer);
 	if (!registry.ok) return null;
 	if (registry.snapshot.degraded) throw new Error("the session registry could not answer");
-	const live = registry.snapshot.entries.find((entry) => entry.session_id === target);
-	if (live === undefined || live.surface === null || live.repo === null) return null;
-	if ((await substrate.scopedRepoRefusal("session_shadow_read", observer, live.repo, false)) !== null) return null;
-	const allowed = shadowAllowed(config.sessionShadow.seed, observer, live.surface, live.repo) || (await shadowGrantAllows(context, observer, live.surface, live.repo));
-	return allowed ? { targetSurface: live.surface, repo: live.repo } : null;
+	const { entries } = registry.snapshot;
+	return async (target) => {
+		const live = entries.find((entry) => entry.session_id === target);
+		if (live === undefined || live.surface === null || live.repo === null) return null;
+		if ((await substrate.scopedRepoRefusal("session_shadow_read", observer, live.repo, false)) !== null) return null;
+		const allowed = shadowAllowed(config.sessionShadow.seed, observer, live.surface, live.repo) || (await shadowGrantAllows(context, observer, live.surface, live.repo));
+		return allowed ? { targetSurface: live.surface, repo: live.repo } : null;
+	};
 }
 
 /** The newest page of a follow, found by probing its ordinals. */

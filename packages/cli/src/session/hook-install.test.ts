@@ -26,7 +26,7 @@ const group = (command: string) => ({ hooks: [{ type: "command", command, timeou
 const STOP_GROUP = group(CLAUDE_CODE_HOOK_COMMAND);
 const NUDGES_GROUP = group("substrate session hook nudges");
 const EVENTS = ["Stop", "PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd"];
-const INSTALLED = { Stop: [STOP_GROUP], PostToolUse: [{ matcher: "TodoWrite", ...group("substrate session hook todo") }], UserPromptSubmit: [NUDGES_GROUP], SessionStart: [NUDGES_GROUP], SessionEnd: [group("substrate session hook todo")] };
+const INSTALLED = { Stop: [STOP_GROUP], PostToolUse: [{ matcher: "TodoWrite|TaskCreate|TaskUpdate", ...group("substrate session hook todo") }], UserPromptSubmit: [NUDGES_GROUP], SessionStart: [NUDGES_GROUP], SessionEnd: [group("substrate session hook todo")] };
 const parse = (text: string): Record<string, unknown> => JSON.parse(text) as Record<string, unknown>;
 
 describe("mergeClaudeCodeHooks", () => {
@@ -96,6 +96,8 @@ describe("mergeClaudeCodeHooks", () => {
 
 	test("a Stop group with no hook array, or a hook that is not an object, does not count as present", () => {
 		const merged = mergeClaudeCodeHooks(JSON.stringify({ hooks: { Stop: [{ matcher: "x" }, "junk", { hooks: [null, { command: "other" }] }] } }));
+		const old = { ...INSTALLED, PostToolUse: [{ matcher: "TodoWrite", ...group("substrate session hook todo") }] };
+		expect((parse(mergeClaudeCodeHooks(JSON.stringify({ hooks: old })).text).hooks as Record<string, unknown>).PostToolUse).toEqual(INSTALLED.PostToolUse);
 		expect(merged.added).toEqual(EVENTS);
 		expect((parse(merged.text).hooks as Record<string, unknown>).Stop).toEqual([{ matcher: "x" }, "junk", { hooks: [null, { command: "other" }] }, STOP_GROUP]);
 	});
