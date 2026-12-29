@@ -35,3 +35,22 @@ describe("loadConfig claudeMem", () => {
 		expect(config.claudeMem.config).toBeNull();
 	});
 });
+
+describe("loadConfig claudeMem withheld mapping (W4.4)", () => {
+	test("unset parses to an empty mapping", () => {
+		const config = loadConfig({});
+		expect(config.claudeMem.withheld.ok).toBe(true);
+		if (config.claudeMem.withheld.ok) expect(config.claudeMem.withheld.value.size).toBe(0);
+	});
+
+	test("a JSON array of provider ids is carried as the withholding set", () => {
+		const config = loadConfig({ CLAUDE_MEM_WITHHELD_IDS: '["obs-1", "obs-2"]' });
+		expect(config.claudeMem.withheld.ok).toBe(true);
+		if (config.claudeMem.withheld.ok) expect([...config.claudeMem.withheld.value].sort()).toEqual(["obs-1", "obs-2"]);
+	});
+
+	test("a malformed mapping is a carried failure, not a silent empty set", () => {
+		const config = loadConfig({ CLAUDE_MEM_WITHHELD_IDS: "obs-1, obs-2" });
+		expect(config.claudeMem.withheld.ok).toBe(false);
+	});
+});

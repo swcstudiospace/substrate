@@ -291,6 +291,7 @@ import type { ReducedEvent } from "./memory-graph.ts";
 import { conflictKey, grantedToCaller, memoryExpiry, normalizeSubject, parseScope, visibleToCaller } from "./memory-policy.ts";
 import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type ClaudeMemRecallPort, type RecallDeps, type RecallReply } from "./memory-recall.ts";
 import { claudeMemConnectorFromConfig, claudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
+import type { ClaudeMemGovernance } from "./planes/claude-mem-governance.ts";
 import { linkBanks, listTopology, type BankLinkInput, type BankLinkReply, type BankListReply, type BankPolicy } from "./memory-banks.ts";
 // phase-113b:begin
 import { graphContext, relatedLines, RELATED_TIMEOUT_MS, type GraphContext } from "./planes/lightrag-graph.ts";
@@ -7433,7 +7434,16 @@ export class Substrate {
 	private claudeMemRecallPort(): ClaudeMemRecallPort | undefined {
 		const config = this.config.claudeMem.config;
 		if (config === null) return undefined;
-		return { state: claudeMemLifecycleState(this.config.claudeMem), connector: claudeMemConnectorFromConfig(config) };
+		// W4.4: the leg serves under the same memory-scope registry and
+		// grants as the Hindsight gates, plus the withheld-id mapping. A
+		// mapping that failed to parse fails closed (withholdingBroken).
+		const withheld = this.config.claudeMem.withheld;
+		const governance: ClaudeMemGovernance = {
+			scope: this.memoryScopeState(),
+			withheldIds: withheld.ok ? withheld.value : new Set<string>(),
+			withholdingBroken: !withheld.ok,
+		};
+		return { state: claudeMemLifecycleState(this.config.claudeMem), connector: claudeMemConnectorFromConfig(config), governance };
 	}
 
 	/**

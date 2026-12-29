@@ -62,6 +62,7 @@ import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQu
 import { railwayFromEnv, type RailwayConfig } from "./railway.ts";
 import { hindsightBanksFromEnv } from "./planes/hindsight.ts";
 import { claudeMemFromEnv, parseClaudeMemMode, type ClaudeMemConfig, type ClaudeMemMode } from "./planes/claude-mem.ts";
+import { CLAUDE_MEM_WITHHELD_IDS_ENV, parseClaudeMemWithheldIds } from "./planes/claude-mem-governance.ts";
 import { loadRecallConfig, parseRecallScope, type RecallConfig, type RecallScope } from "./recall-snapshot.ts";
 import { DEFAULT_TANDEM_OPTIONS, parseTandemOptions, type TandemOptions } from "./tandem-recall.ts";
 import { loadCheckpointDirectory, loadPlanningSettings, planningPassSetting, type CheckpointDirectoryResult, type PlanningCheckout, type PlanningConfigResult } from "./planning/config.ts";
@@ -75,7 +76,7 @@ import { DEFAULT_RETAIN_DRAIN_MS, DEFAULT_RETAIN_MAX_ATTEMPTS, DEFAULT_RETAIN_OU
 import { DEFAULT_DEAD_LETTER_MAX, DEFAULT_EVENT_BUFFER_MAX, DEFAULT_EVENT_BUFFER_MAX_ATTEMPTS } from "./event-buffer.ts";
 import { ANONYMOUS_SURFACE, EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isGuestSurface, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
-import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
+import { repoScopeFromEnv, type ParseOutcome, type RepoScope } from "./repo-scope.ts";
 import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
 // phase-F1:begin
 import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
@@ -1617,11 +1618,17 @@ export interface ClaudeMemSettings {
 	mode: ClaudeMemMode;
 	/** Null is NOT_CONFIGURED: the mode is off, or an engaged mode has no credential present. */
 	config: ClaudeMemConfig | null;
+	/**
+	 * W4.4: the withholding mapping (`CLAUDE_MEM_WITHHELD_IDS`) parse outcome.
+	 * A failed parse is carried, not dropped: the recall leg reads it as
+	 * fail-closed (nothing served) rather than serving unwithheld.
+	 */
+	withheld: ParseOutcome<ReadonlySet<string>>;
 }
 
 /** Resolve the claude-mem section from env alone: the mode via `parseClaudeMemMode`, the connection via `claudeMemFromEnv` (which itself refuses an off mode or a missing credential, fail-closed). */
 export function claudeMemSettingsFromEnv(env: Record<string, string | undefined>): ClaudeMemSettings {
-	return { mode: parseClaudeMemMode(env.SUBSTRATE_CLAUDE_MEM), config: claudeMemFromEnv(env) };
+	return { mode: parseClaudeMemMode(env.SUBSTRATE_CLAUDE_MEM), config: claudeMemFromEnv(env), withheld: parseClaudeMemWithheldIds(env[CLAUDE_MEM_WITHHELD_IDS_ENV]) };
 }
 
 /** The knobs behind `SUBSTRATE_SLO_NOTIFY*` and `SUBSTRATE_SLO_WEBHOOK_URL` (uplift-3 N2). */
