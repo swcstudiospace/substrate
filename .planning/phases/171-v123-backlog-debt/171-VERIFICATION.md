@@ -77,4 +77,9 @@ Paths are under `packages/mcp-server/src` unless they start with `packages/` or 
   `contracts.test.ts`). Grouped forms of other servers are still left as written.
 - Gates on the fixed tree: 614 targeted tests pass, `tsc --noEmit` exit 0, Biome exit 0.
 
+## Live checks (2026-12-29)
+
+- `SUBSTRATE_TOOL_RECEIPTS=on`: migration 74's table holds one server receipt per MCP call. The per-harness check
+  (one receipt per call with client capture on) and the sweep durations are still open.
+
 _Verifier: Claude (gsd-verifier)_

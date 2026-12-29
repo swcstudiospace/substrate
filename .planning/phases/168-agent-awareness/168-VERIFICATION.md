@@ -16,9 +16,9 @@ re_verification:
   gaps_remaining: []
   regressions: []
 human_verification:
-  - test: "After deploy, turn on SUBSTRATE_PRESENCE, SUBSTRATE_CONTEXT_WINDOW, SUBSTRATE_SESSION_SHADOW, the data plane and planning steering (principal substrate), install the omp extension and run `substrate session hook-install claude-code --settings ~/.claude/settings.json --write` (it also widens an earlier TodoWrite matcher)"
-    expected: "presence_who shows both hosts' todo lists; a stalled item gets one annotate per two hours; context_peek serves another session's output and no recall across surfaces"
-    why_human: "Flags, deploy and host installs are the owner's"
+  - test: "Leave one in_progress item unchanged for 45 minutes in a live steering session; issue a session-shadow grant (session_shadow_grant) and context_peek another session"
+    expected: "One annotate per item per two hours; context_peek serves the other session's output and no recall across surfaces"
+    why_human: "The stall takes 45 minutes; a shadow grant is a permission only the owner gives"
   - test: "In a real Claude Code session create two tasks, start one and delete one, then call presence_who"
     expected: "The board lists the remaining task with its subject and status"
     why_human: "[INFERENCE] the TaskCreate `tool_response.task.id` and TaskUpdate `tool_response.success` shapes the hook reads match the host; no local Claude Code transcript or SDK type file was found, and the test uses hand-written envelopes"
@@ -62,3 +62,12 @@ Paths are under `packages/mcp-server/src` unless they start with `packages/` or 
 - `SessionEnd` retracts the board but keeps the session's task files, so a resumed session publishes its earlier tasks
   with their titles; other sessions' task directories unchanged for 7 days are removed (`hook.ts`, `hook.test.ts`).
 - Gates on the fixed tree: 614 targeted tests pass, `tsc --noEmit` exit 0, Biome exit 0.
+
+## Live checks (2026-12-29, owner-approved apply)
+
+- Presence, context window and session shadow flags on; `presence_publish` with items, `presence_who` (items and state),
+  `context_append` and `context_window` answer on the live server; `context_peek` answers not-found with no grant.
+- Claude Code path, driven with `TaskCreate`/`TaskUpdate`/`SessionEnd` envelopes through the installed `substrate`
+  CLI: the board appeared under `claude-code` and was retracted. The envelope shapes match `sdk-tools.d.ts` of Claude
+  Code 2.1.355 (`TaskCreateOutput.task.id`, `TaskUpdateOutput.success`). A real session could not run: this host's
+  Claude OAuth session has expired.

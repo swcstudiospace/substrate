@@ -1,8 +1,8 @@
 ---
 phase: 170-data-mesh-registry
 verified: 2026-12-29T17:00:00Z
-status: human_needed
-score: "2/2 requirements met in the repository"
+status: passed
+score: "2/2 requirements met, live check done"
 verified_on: "local main 77a0ebf4 plus the uncommitted gap closure in the working tree (files read; no test, tsc or lint run here)"
 behavior_unverified: 0
 overrides_applied: 0
@@ -13,10 +13,7 @@ re_verification:
     - "MS-170-01: every v1.24 Superset dataset and telemetry topic has one owning data product, returned by mesh_describe"
   gaps_remaining: []
   regressions: []
-human_verification:
-  - test: "Deploy, then call mesh_describe on the live server, once without and once with product=agent-activity"
-    expected: "The registry's products, then that one product"
-    why_human: "The deploy is the owner's; no live service was touched"
+human_verification: []
 covered_files: [".planning/phases/170-data-mesh-registry/170-01-PLAN.md", ".planning/phases/170-data-mesh-registry/170-01-SUMMARY.md", "docs/data-mesh/README.md", "packages/mcp-server/src/mesh/products.test.ts", "packages/mcp-server/src/mesh/products.ts"]
 covered_digest: "v4:sha256:e8c4b8601ce21a69c51a3e83dda55813b452f07bca5cec1e5e1093754a02a7aa"
 ---
@@ -51,4 +48,9 @@ Paths are under `packages/mcp-server/src` unless they start with `packages/`, `i
 
 ## Notes (not blocking)
 
-- The `mesh_describe` tool description (`mcp.ts:5298`) still lists "currents and warehouse views" only; the reply also carries `datasets` and `topics`.
+- The `mesh_describe` tool description names datasets and telemetry topics (fixed after this report).
+
+## Live checks (2026-12-29)
+
+- `mesh_describe` on the live server returns the 7 products, and `product=agent-activity` returns that one with
+  dataset `memory_tool_events` and topic `fabric-telemetry.tool`.
