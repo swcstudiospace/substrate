@@ -63,7 +63,7 @@ export class ClaudeMemFake {
 	sse = false;
 
 	/** A `fetch` over this fake, for injection into the plane client. */
-	readonly fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+	readonly fetch = async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		const method = (init?.method ?? "GET").toUpperCase();
 		let rpcMethod = "";
 		let tool: string | null = null;
