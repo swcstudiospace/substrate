@@ -49,6 +49,7 @@ This module provides the MCP server's clients and source readers for Hindsight, 
 - `packages/mcp-server/src/canary-golden-ports.ts`
 - `packages/mcp-server/src/canary-golden.ts`
 - `packages/mcp-server/src/cdc-relay.ts`
+- `packages/mcp-server/src/claude-mem-governance.ts`
 - `packages/mcp-server/src/clickhouse-migrations.ts`
 - `packages/mcp-server/src/cognition-settings.ts`
 - `packages/mcp-server/src/config.ts`
@@ -58,7 +59,6 @@ This module provides the MCP server's clients and source readers for Hindsight, 
 - `packages/mcp-server/src/corpus/index-plane.ts`
 - `packages/mcp-server/src/corpus/ingest.ts`
 - `packages/mcp-server/src/corpus/recall-suites.ts`
-- `packages/mcp-server/src/corpus/reconcile.ts`
 
 ## Files
 

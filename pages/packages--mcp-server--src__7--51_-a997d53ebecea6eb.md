@@ -1,51 +1,25 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (7/51)","sourcesHash":"1e408c1bcf75435c96b0166280b0ddc5c1d64b47f71f80e8bf8801498cb6db3c","sourceSha":"132f81c6b5033d0cbfadae5b6f767ea890d3d96a","sources":["packages/mcp-server/src/config.ts","packages/mcp-server/src/conformance-seed-run.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (7/51)","sourcesHash":"294ecc6a2725be74ee8cd8a065f4d57709260dacfbdfcae6086841a6f64c63c2","sourceSha":"ced5ee01e5ac29110fb32c89ba7cb2315867fc1e","sources":["packages/mcp-server/src/config.ts","packages/mcp-server/src/conformance-seed-run.ts"]} -->
 # packages/mcp-server/src (7/51)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase parses environment-derived server configuration and provides an operator-run script for seeding hosted conformance data.
+This part parses environment configuration into the server's boot config and provides an operator-run script that seeds the hosted conformance runner.
 
 ## Interface
 
-In the visible part of `packages/mcp-server/src/config.ts` (part 2 of 2), `loadConfig(env = process.env, probes = {})` assembles a `SubstrateConfig`, calling numerous internal parsers for endpoints, cache, dataplane surfaces, tokens, recall, events, planning, steering, and other settings. `packages/mcp-server/src/conformance-seed-run.ts` calls `loadConfig()` with no arguments.
-
-Other exported configuration entry points include `tokenConfig(env)`, `loadRagMachineSettings(env)`, `loadFabricDataplaneSettings(env)`, `bootFabricDataplane(settings, start)`, `loadCorpusSettings(env)`, `loadDocsReflectSettings(env)`, `loadReconcileSettings(env)`, `loadCachePreloadSettings(env)`, `loadEventBusSettings(env, cache)`, `loadAdmissionSettings(env)`, and `loadMentalModelConfig(env)`.
-
-Exported boot-warning functions are `configWarnings`, `sloConfigWarnings`, `memoryExpiryConfigWarnings`, `hashVersionConfigWarnings`, `memoryLifecycleConfigWarnings`, `eventIdempotencyConfigWarnings`, `skillsGovernanceConfigWarnings`, `requestPathConfigWarnings`, `contextualRecallConfigWarnings`, `swarmTokenWarnings`, `desktopConfigWarnings`, and `hindsightConfigWarnings`.
-
-Exported authorization helpers are `surfaceForToken`, `readOperatorScopes`, `operatorScopeFor`, `isOperatorFor`, `isOperator`, `operatorSurfaces`, `anonymousBridge`, `tokenedSurfaces`, `unmappedBearer`, and `isReviewToken`. Exported constants and types include `DEFAULT_DESKTOP_DIR`, `DEFAULT_RAG_MACHINE_SETTINGS`, `HASH_VERSIONS`, `MEMORY_LIFECYCLE_MODES`, `SKILLS_GOVERNANCE_MODES`, corpus and telemetry bounds, `DEFAULT_BUDGETS`, warning strings, and `MAX_MENTAL_MODELS`.
-
-`packages/mcp-server/src/conformance-seed-run.ts` exports nothing; it is a top-level executable script.
+In `packages/mcp-server/src/config.ts`, the main entry is `loadConfig(env = process.env, probes = {})`, which returns a `SubstrateConfig` assembled from dozens of `SUBSTRATE_*`, `GREPTIME_*`, `HINDSIGHT_*` and related variables. Other exported parsers include `tokenConfig`, `loadRagMachineSettings`, `loadFabricDataplaneSettings`, `bootFabricDataplane`, `loadCorpusSettings`, `loadDocsReflectSettings`, `loadReconcileSettings`, `loadCachePreloadSettings`, `loadEventBusSettings`, `loadAdmissionSettings`, `loadMentalModelConfig` and `assertGreptimeEnforceBoot`. Exported auth helpers are `surfaceForToken`, `readOperatorScopes`, `operatorScopeFor`, `isOperator`, `isOperatorFor`, `operatorSurfaces`, `unmappedBearer`, `isReviewToken`, `anonymousBridge` and `tokenedSurfaces`. Boot-warning exports include `configWarnings`, `sloConfigWarnings`, `memoryExpiryConfigWarnings`, `hashVersionConfigWarnings`, `memoryLifecycleConfigWarnings`, `eventIdempotencyConfigWarnings`, `skillsGovernanceConfigWarnings`, `requestPathConfigWarnings`, `contextualRecallConfigWarnings`, `swarmTokenWarnings`, `desktopConfigWarnings` and `hindsightConfigWarnings`, plus mode constants such as `HASH_VERSIONS`, `MEMORY_LIFECYCLE_MODES`, `SKILLS_GOVERNANCE_MODES`, `DOCS_RERANK_MODES` and defaults such as `DEFAULT_DESKTOP_DIR`, `DEFAULT_RAG_MACHINE_SETTINGS`, `DEFAULT_BUDGETS` and corpus bounds. `packages/mcp-server/src/conformance-seed-run.ts` exports nothing; run directly, it calls `loadConfig()` from `packages/mcp-server/src/config.ts`.
 
 ## Contracts
 
-`loadConfig` throws `ConfigError` for selected invalid values, including an out-of-range `SUBSTRATE_PORT`, unknown dataplane surfaces or runners, invalid guest or memory-scope configuration, cache preload enabled without an enabled cache, and Greptime `enforce` mode rejected by `assertGreptimeEnforceBoot`.
-
-Other parsers deliberately return defaults instead of throwing. `loadRagMachineSettings` ignores invalid values and uses `DEFAULT_RAG_MACHINE_SETTINGS`; hash-version, memory-lifecycle, memory-expiry, event-idempotency, and skills-governance parsers fall back to a default mode and store the rejected input for a warning function. `loadReconcileSettings` is stricter for non-whole numbers and throws `ConfigError`.
-
-`tokenConfig` scans `SUBSTRATE_TOKEN_*` variables, lowercases the suffix, converts underscores to hyphens, and maps each distinct token value to one surface. It throws `ConfigError` for an unknown surface, a token variable for the anonymous surface, or the same value under two different variables; repeats under one variable are deduplicated.
-
-`allowAnonymousFrom` in the visible code returns true for `1|true|yes`, false for `0|false|no`, and otherwise depends on whether any tokens exist. `isOperator` has separate bare-local, swarm, guest, `substrate`, and unmapped-token branches; `operatorSurfaces` applies swarm and `substrate` exclusions but does not show the same guest exclusion.
-
-`loadFabricDataplaneSettings` throws when NATS is not `off` but no valid NATS URL is produced. `bootFabricDataplane` returns without calling `start` when NATS is `off`; otherwise it awaits `start(settings.natsUrl)`.
-
-The seed script exits with status 2 for arguments or missing `SUBSTRATE_PG_URL`/`GREPTIME_URL`, runs migrations, registers the contract, corpus, and mappings, submits and evaluates two tables, prints JSON, and exits 1 if any note emission failed.
+`loadConfig` throws `ConfigError` for values that must refuse boot, including an out-of-range or non-numeric `SUBSTRATE_PORT`, unknown `SUBSTRATE_DATAPLANE_SURFACES` names, non-runner `SUBSTRATE_DATAPLANE_RUNNERS` names, invalid guest tenants, invalid memory scope and cache preload enabled while the cache is off. `tokenConfig` throws when a `SUBSTRATE_TOKEN_*` variable names no known surface, when the anonymous surface has a token, or when one token value appears under two surfaces; repeats within one variable are de-duplicated. Many other parsers never throw: `loadRagMachineSettings`, `nonNegativeOr`, `positiveOr`, `unitIntervalOr`, `loadDocsReflectSettings`, `loadCorpusSettings` and `loadDocsRetrievalWeight` fall back to defaults or clamp, while `memoryExpiryFromEnv`, `hashVersionFromEnv`, `memoryLifecycleFromEnv`, `eventIdempotencyFromEnv` and `skillsGovernanceFromEnv` keep a safe default and store the rejected value for a warning. `loadReconcileSettings`, `loadCachePreloadSettings`, `loadEventBusSettings` and breaker policy parsing throw on malformed whole numbers or modes. `allowAnonymousFrom` returns true only for `1|true|yes`, false for `0|false|no`, and otherwise `tokenCount > 0`. `isOperator` returns true on a bare local run with no tokens, allows anonymous and no operator tokens, but excludes swarm, guest and `substrate` surfaces once named; `configuredMatch` digests every candidate with SHA-256 and `timingSafeEqual` without early exit. In `packages/mcp-server/src/conformance-seed-run.ts`, any argument exits 2, missing `SUBSTRATE_PG_URL` or `GREPTIME_URL` exits 2, and any emit failure after writes exits 1.
 
 ## Connections
 
-`packages/mcp-server/src/config.ts` depends on identifiers not defined in the visible excerpt, including `ConfigError`, `SubstrateConfig`, `SURFACES`, `FEATURE_SURFACES`, `parseGuestTenants`, `memoryScopeFromEnv`, endpoint classifiers, and many `*FromEnv`/`load*Settings` helpers; their definitions are outside the given part.
-
-The seed script imports from `packages/mcp-server/src/config.ts`, `packages/mcp-server/src/greptime.ts`, `packages/mcp-server/src/loop-contract-registry.ts`, `packages/mcp-server/src/loop-conformance.ts`, `packages/mcp-server/src/loop-conformance-seed.ts`, `packages/mcp-server/src/loop-conformance.fixtures.ts`, and `packages/mcp-server/src/service.ts`.
+`packages/mcp-server/src/config.ts` (part 2 of 2 only) references identifiers defined elsewhere or in the unseen part, including `SURFACES`, `FEATURE_SURFACES`, `ConfigError`, `SubstrateConfig`, `parseGuestTenants`, `memoryScopeFromEnv`, `parseGreptimeRecallMode`, `loadDbEndpointSettings`, `cacheSettings` and many `*FromEnv` loaders, so their behaviour is not described here. `packages/mcp-server/src/conformance-seed-run.ts` depends on `loadConfig` from `packages/mcp-server/src/config.ts`, `GreptimeClient` from `packages/mcp-server/src/greptime.ts`, `Substrate` from `packages/mcp-server/src/service.ts`, seed data from `packages/mcp-server/src/loop-conformance-seed.ts` and `packages/mcp-server/src/loop-conformance.fixtures.ts`, and types from `packages/mcp-server/src/loop-contract-registry.ts` and `packages/mcp-server/src/loop-conformance.ts`.
 
 ## Review notes
 
-Check whether each new setting should throw `ConfigError`, fall back silently, or fall back with a `*Rejected`/`problems` warning; the visible code uses all three patterns.
-
-Review changes to `tokenConfig`, `isOperator`, `operatorSurfaces`, and `unmappedBearer` together, because token attribution and operator authority are related but not implemented identically.
-
-Check warning functions for values quoted into log messages, early returns in `configWarnings`, and whether a warning remains reachable when operator tokens are absent.
-
-For the seed script, check exit codes, migration idempotence assumptions at the call site, and the path where registry or conformance writes succeed but note emission fails.
+Check that new env vars follow the existing split between refuse-boot `ConfigError` cases and fallback-plus-warning cases, and that warnings name variables, surfaces or rejected mode values rather than token values. Verify token changes preserve duplicate-across-surfaces refusal, anonymous-surface refusal, and the swarm, guest and `substrate` operator exclusions in `isOperator` and `operatorSurfaces`. Confirm numeric helpers keep their distinct semantics: clamped, floored, positive, non-negative and legacy `Number()` parsing are not interchangeable. For `packages/mcp-server/src/conformance-seed-run.ts`, check that registration order, mapping registration, both table submissions and evaluations, JSON output fields and the exit-1-on-emit-failure path remain intact.
 
 <!-- openwiki:generated -->
 

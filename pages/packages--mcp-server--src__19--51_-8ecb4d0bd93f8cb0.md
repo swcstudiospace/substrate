@@ -1,40 +1,43 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (19/51)","sourcesHash":"fca31307da176b84073c2ffc37cd713190cfb5d8a280edca47a6e7b1f229a09d","sourceSha":"828a225425c2bb0df7d70f8c86053a8c2b027e0c","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (19/51)","sourcesHash":"2251e47b5c1b358e0a00b7524ff8e8697855dd556807224c17138a820a2d7e6c","sourceSha":"ced5ee01e5ac29110fb32c89ba7cb2315867fc1e","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
 # packages/mcp-server/src (19/51)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src/flag-registry.ts` records environment-variable specifications and provides helpers for checking names against that registry.
+This part of `packages/mcp-server/src/flag-registry.ts` continues a catalogue of environment-variable flags and provides helpers for looking flags up and detecting unregistered settings.
 
 ## Interface
 
-Exported functions in the shown part:
+The visible portion continues the `FLAGS` array with entries carrying `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`, plus optional `doc`, `status`, and `policy` fields. Entry kinds shown include `number`, `path`, `toggle`, `mode`, `secret-ref`, `string`, and `list`, grouped under plane comments including index, cache, brief, recall, memory, docs, warehouse, admission, observability, vps, host, clients, and harness.
 
-- `registeredNames(): ReadonlySet<​string>` — collects every `FLAGS` row name plus every member of every `FLAG_FAMILIES` entry.
-- `unregisteredSettings(env): string[]` — returns `SUBSTRATE_`-prefixed keys of `env` that are neither registered names nor in `REGISTRY_EXEMPT`.
-- `flagByName(name): FlagSpec | undefined` — looks up an exact name in `FLAG_INDEX`, a `Map` built from `FLAGS`; misses return `undefined`.
-- `policyFlags(): FlagSpec[]` — returns the `FLAGS` rows whose `policy` field is not `undefined`, preserving registry order.
-- `findUnregistered(reads: readonly EnvRead[]): EnvRead[]` — returns reads that are not exempt and, by form, not in the registered-name set (literal reads) or not in the family-prefix set (template reads).
+Exported functions in the visible portion:
 
-No call sites for these functions are shown in this part. Row fields such as `readBy` and `doc` are recorded metadata naming reader locations and documents; they are data in the rows, not callers of the exports.
+- `registeredNames(): ReadonlySet<​string>` collects every `FLAGS` entry name and every member of `FLAG_FAMILIES`.
+- `unregisteredSettings(env): string[]` returns `SUBSTRATE_`-prefixed keys from `env` that are neither registered nor in `REGISTRY_EXEMPT`.
+- `flagByName(name): FlagSpec | undefined` looks up an exact name in `FLAG_INDEX`.
+- `policyFlags(): FlagSpec[]` returns, in `FLAGS` order, entries whose `policy` is not `undefined`.
+- `findUnregistered(reads): EnvRead[]` returns reads that are neither exempt, registered, nor covered by a family prefix.
+
+No call sites for these exported functions are shown in the visible portion. The `readBy` fields record strings naming consumers of individual environment variables, not callers of these helpers.
 
 ## Contracts
 
-- Each shown row carries `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`, with optional `doc`, `policy`, and `status`. Kinds shown include `number`, `toggle`, `mode`, `list`, `path`, `string`, and `secret-ref`; planes include `index`, `cache`, `brief`, `recall`, `docs`, `warehouse`, `observability`, `clients`, and `harness`.
-- `registeredNames` uses a `Set`, so duplicate row names or repeated family members collapse to one entry.
-- `FLAG_INDEX` is built with `new Map(FLAGS.map(...))`; if two rows shared a name, only one row would be retrievable by `flagByName`, which this code does not guard against.
-- `unregisteredSettings` only considers keys starting with `SUBSTRATE_`; other keys are ignored regardless of registration.
-- `findUnregistered` treats exempt names as always passing, and template reads are checked against family `prefix` values rather than full registered names.
+`registeredNames()` uses a `Set`, so duplicate flag or family-member names collapse to one entry. `FLAG_INDEX` is built with `new Map(FLAGS.map(...))`; if duplicate names existed in `FLAGS`, the later entry would determine the `flagByName()` result. `flagByName()` returns `undefined` for a missing name rather than throwing in the visible code.
+
+`unregisteredSettings()` filters only keys starting with `SUBSTRATE_`, excludes names in `registeredNames()` and `REGISTRY_EXEMPT`, and returns names only. `findUnregistered()` first excludes any read whose name is exempt; for `form === "template"` reads it checks membership in the set of `FLAG_FAMILIES` prefixes, and for other forms it checks membership in `registeredNames()`.
+
+The visible functions do not parse, clamp, validate, or apply environment values. Behaviour described in entry fields such as `allowed`, `unset`, and `policy.step` is recorded text in this file; the enforcement code for those behaviours is not shown here. Some `policy` objects record `safe`, `enforcing`, `step`, `rollback`, `evidence`, and `manual` fields, and some evidence entries record series, labels, comparator, threshold, `minSamples`, `window`, `needs`, and `proposed` values.
 
 ## Connections
 
-The shown code depends on identifiers defined outside this part: the `FLAGS` array, `FLAG_FAMILIES`, `REGISTRY_EXEMPT`, and the `FlagSpec` and `EnvRead` types. No imports are shown in this part.
+The visible code depends on `FLAGS`, `FLAG_FAMILIES`, `REGISTRY_EXEMPT`, `FlagSpec`, and `EnvRead`, whose definitions are not in the visible portion. Internally, `unregisteredSettings()` and `findUnregistered()` call `registeredNames()`, and `flagByName()` reads the module-level `FLAG_INDEX`.
+
+Entry `readBy` strings most frequently name `mcp-server/config.ts`, with others naming files such as `mcp-server/index-sweep.ts`, `mcp-server/ledger-settings.ts`, `mcp-server/brief-profile.ts`, `mcp-server/recall-snapshot.ts`, `observability/config.ts`, `collectors/spool.ts`, `host/main.ts`, and various `scripts/` files.
 
 ## Review notes
 
-- Check new rows for duplicate `name` values, since both the name set and `FLAG_INDEX` silently collapse them.
-- When adding a variable, confirm it lands in the right category: a row, a family member, a family prefix for template reads, or `REGISTRY_EXEMPT` — `flagByName` only resolves actual rows, not family members or exempt names.
-- Verify `form: "template"` reads use a registered family prefix; literal reads must match a full registered name.
-- Preserve field completeness per row, and note that reordering `FLAGS` changes the order returned by `policyFlags`.
+When adding or renaming an entry, check for duplicate `name` values, because `registeredNames()` hides duplicates while `FLAG_INDEX` keeps only one lookup result. Check that `readBy`, `documented`, and `doc` agree with the change, and that entries marked `documented: false` or with a `status` such as `legacy`, `shell`, or `unread` are intentional.
+
+For `findUnregistered()`, verify that literal reads, template/prefix reads, family members, and `REGISTRY_EXEMPT` entries are classified as intended; an exempt name is excluded before either name or prefix checks. For `policyFlags()`, confirm that only entries intended to carry promotion policy have a `policy` object and that registry order is preserved.
 
 <!-- openwiki:generated -->
 

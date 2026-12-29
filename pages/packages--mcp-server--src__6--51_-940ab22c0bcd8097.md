@@ -1,35 +1,41 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (6/51)","sourcesHash":"722225b3e404f190a7f2411db38c30c8e084e459e9f787d8331d6c57b7221301","sourceSha":"132f81c6b5033d0cbfadae5b6f767ea890d3d96a","sources":["packages/mcp-server/src/confidence-calibration.ts","packages/mcp-server/src/config-error.ts","packages/mcp-server/src/config.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (6/51)","sourcesHash":"d7ffbe9215ab5504a0f06dcae1de09a092346776df6bc7989ff359edf1446693","sourceSha":"ced5ee01e5ac29110fb32c89ba7cb2315867fc1e","sources":["packages/mcp-server/src/client-registry.ts","packages/mcp-server/src/cognition-runtime.ts","packages/mcp-server/src/cognition-settings.ts","packages/mcp-server/src/confidence-calibration.ts","packages/mcp-server/src/config-error.ts","packages/mcp-server/src/config.ts"]} -->
 # packages/mcp-server/src (6/51)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase provides in-process confidence calibration for recall sources and the environment-derived configuration types and loaders for the MCP server.
+This part of `packages/mcp-server/src` loads environment-derived process configuration and implements the client-surface registry and in-process cognition counters, consolidation, and reinforcement scheduling.
 
 ## Interface
 
-`packages/mcp-server/src/confidence-calibration.ts` exports `CalibrationReport`, `CALIBRATION_MIN_SAMPLES` (`30`), `CalibrationTracker` with `observe(source, belief, outcome)` and `report()`, and `armBelief(arm)`.
-
-`packages/mcp-server/src/config-error.ts` exports `ConfigError`, an `Error` subclass with `name` set to `"ConfigError"`; `packages/mcp-server/src/config.ts` re-exports it.
-
-`packages/mcp-server/src/config.ts` (part 1 of 2 only) exports config interfaces and types including `LightragConfig`, `DocsGraphSettings`, `TeiConfig`, `DatabendConfig`, `WarehouseFeatureMode`, `AndaConfig`, `AndaBrainConfig`, `AndaCognitionSettings`, `EmbedCacheSettings`, `RailwayHostingConfig`, `GreptimeConfig`, `SubstrateConfig`, `ClaudeMemSettings`, `SloNotifySettings`, `ZkProofConfig`, `SoonAnchorConfig`, and `DataplaneSettings`. It also exports loader and parser functions such as `resolveLightragQueryMode`, `lightragFromEnv`, `docsGraphFromEnv`, `teiFromEnv`, `databendFromEnv`, `warehouseBriefFromEnv`, `warehouseMemoryMergeFromEnv`, `andaCognitionFromEnv`, `andaFromEnv`, `embedCacheFromEnv`, `resolveDocsBackend`, `docIndexEnabled`, `railwayHostingFromEnv`, `claudeMemSettingsFromEnv`, `readEvmAnchor`, `readZkProof`, `readSoonAnchor`, `tokenEnvName`, `fabricModeEnvName`, and `parseFabricConfig`, plus default constants for timeouts, batches, TTLs, URLs, and paths.
-
-No external callers are shown in the provided sources. Within `packages/mcp-server/src/config.ts`, `lightragFromEnv` is called by `resolveDocsBackend` and `railwayHostingFromEnv`, and several private `*OrRefuse` helpers wrap parsers imported from sibling modules.
+- `packages/mcp-server/src/client-registry.ts` exports `readClientSurfaces(path)` and `registeredClients()`; the latter calls the former once with `REGISTRY_URL` resolved relative to the module file and caches the result in module state.
+- `packages/mcp-server/src/cognition-settings.ts` exports `CognitionSettings` and `loadCognitionSettings(env)`, which maps five `SUBSTRATE_*` variables through `parsePlaneMode` and `envFlag`.
+- `packages/mcp-server/src/cognition-runtime.ts` exports `CognitionStats`, `CognitionDeps`, `CONSOLIDATION_WINDOW` (`60`), `anyCognition(s)`, and `CognitionRuntime` with `noteClass`, `hintFor`, `observeVerdict`, `consolidationRound`, `reinforcementDue`, and `stats`. Callers supply all I/O through `CognitionDeps`: `recentEntries`, `embed`, `kindClasses`, `spaceFor`, `now`, `port`, and `settings`.
+- `packages/mcp-server/src/confidence-calibration.ts` exports `CalibrationReport`, `CALIBRATION_MIN_SAMPLES` (`30`), `CalibrationTracker` (`observe`, `report`), and `armBelief`.
+- `packages/mcp-server/src/config-error.ts` exports `ConfigError`, an `Error` subclass that sets `name` to `"ConfigError"`.
+- The visible part of `packages/mcp-server/src/config.ts` (part 1 of 2 only) re-exports `ConfigError` and exports many `*FromEnv`/`resolve*`/`read*`/`parse*` functions, constants, and types, including `SubstrateConfig`, `lightragFromEnv`, `teiFromEnv`, `databendFromEnv`, `andaFromEnv`, `resolveDocsBackend`, `docIndexEnabled`, `railwayHostingFromEnv`, `claudeMemSettingsFromEnv`, `readEvmAnchor`, `readZkProof`, `readSoonAnchor`, `tokenEnvName`, `fabricModeEnvName`, and `parseFabricConfig`. No external callers are shown in the provided source.
 
 ## Contracts
 
-`CalibrationTracker.observe` ignores a belief that is non-finite or outside `[0, 1]`; otherwise it increments the per-source count and accumulates squared error, belief, and outcome. `report()` sorts sources lexicographically, computes `brier` as mean squared error, and assigns `unknown` below 30 samples, `well-calibrated` at Brier `<​= 0.15`, `poor` above `0.25`, and `fair` otherwise. `armBelief` returns `alpha / (alpha + beta)` with no guard shown for a zero denominator.
-
-Several `*FromEnv` loaders in `packages/mcp-server/src/config.ts` return `null` when their primary URL variable is unset or blank, trim trailing slashes from URLs, and use `boundedInt` for numeric settings. `warehouseFeatureMode` and the Anda mode parsers map unrecognised values to `off`. `resolveLightragQueryMode` returns `{ mode: null, rejected: true }` for an unrecognised non-blank value. `resolveDocsBackend` falls back to `lightrag` when a LightRAG URL is present and `index` otherwise, carrying an unrecognised backend value back as `rejected`. `docIndexEnabled` requires `docsBackend === "index"` and `docsBackendDefaulted === false`.
-
-`parseFabricConfig` throws `ConfigError` for an unknown fabric mode, a malformed root fingerprint, an engaged mode without a root fingerprint, a malformed fabric URL, a non-origin URL, and non-loopback `http` while any surface is `enforce`. Private helpers such as `repoScopeOrRefuse`, `memoryDigestOrRefuse`, `sessionShadowOrRefuse`, `capabilityRoutingOrRefuse`, `artefactsOrRefuse`, `skillLendingOrRefuse`, `fsmBindingsOrRefuse`, and `crewPhaseRequiresOrRefuse` convert a failed parse result into a thrown `ConfigError`. `readEvmAnchor`, `readZkProof`, and `readSoonAnchor` instead collect validation failures into a `problem` field on the returned object.
+- `readClientSurfaces` returns `null` on any read/parse error, non-object registry, missing or non-array `clients`, non-string `surface`/`state` in any entry, or an empty filtered set. Otherwise it returns sorted unique surfaces whose state is not `not-installed` and does not start with `dormant`.
+- `CognitionRuntime.hintFor` returns `null` without counting when `settings.planHint` is false; otherwise it increments `hintRequests` before awaiting `planHintFor` and increments `hinted` only on a non-null hint. `observeVerdict` forwards only when `settings.calibration` is true.
+- `consolidationRound` returns `null` when mode is `off`. It returns a zeroed round when there are no recent entries or the vector count differs, groups entries by `writer`, skips writers with a null space, catches all errors, and still increments `consolidationRounds` and accumulates the partial round.
+- `reinforcementDue` returns `[]` when disabled, when `kindClasses()` is null/empty, or on any thrown error. It filters entries with non-finite parsed `created` values and records each returned id in `scheduled` with the current `nowMs`.
+- `CalibrationTracker.observe` ignores non-finite beliefs or beliefs outside `[0, 1]`. `report` sorts by source and computes verdicts as `unknown` below 30 samples, `well-calibrated` at Brier ≤ 0.15, `poor` above 0.25, otherwise `fair`.
+- In the visible `packages/mcp-server/src/config.ts`, several parsers return `null` when their primary URL variable is unset/blank and use `boundedInt` fallbacks for numeric values. `parseFabricConfig` and the various `*OrRefuse` helpers throw `ConfigError` on invalid modes, fingerprints, URLs, or malformed seeds/bindings, while `readEvmAnchor`, `readZkProof`, and `readSoonAnchor` collect problems into a `problem` field instead of throwing.
 
 ## Connections
 
-`packages/mcp-server/src/config.ts` imports from a large number of sibling modules under `packages/mcp-server/src`, including settings, planes, planning, admission, ledger, recall, and feature-flag modules, and from `node:crypto`, `node:path`, and `node:fs`. It also imports from `@​substrate/ledger`, `@​substrate/corpus`, and `@​substrate/observability`. `packages/mcp-server/src/confidence-calibration.ts` and `packages/mcp-server/src/config-error.ts` have no imports in the provided sources.
+- `packages/mcp-server/src/client-registry.ts` depends only on `node:fs`.
+- `packages/mcp-server/src/cognition-runtime.ts` depends on `./anda/port.ts`, `./confidence-calibration.ts`, `./cognition-settings.ts`, `./episode-consolidation.ts`, `./memory-class.ts`, `./plan-hint.ts`, `./reinforcement.ts`, and `./types.ts`.
+- The visible `packages/mcp-server/src/config.ts` imports `node:crypto`, `node:path`, `node:fs`, `@​substrate/ledger`, `@​substrate/corpus`, `@​substrate/observability`, and a large set of sibling modules under `./planes/`, `./planning/`, `./gpc/`, `./anda/`, and `./insights/`, plus many single-purpose parsers in the same directory.
 
 ## Review notes
 
-Check any change to the 30-sample threshold, the `0.15` and `0.25` Brier boundaries, or the source sorting in `packages/mcp-server/src/confidence-calibration.ts`, since these directly change reported verdicts. In `packages/mcp-server/src/config.ts`, check whether a new environment variable follows the surrounding pattern for its feature area — return `null`, fall back to a default, carry a `rejected` or `problem` field, or throw `ConfigError` — and whether `SubstrateConfig` and the corresponding loader stay in sync. Review changes to URL trimming, `boundedInt` ranges, mode parsing, and the fabric URL and fingerprint validation in `parseFabricConfig`, because small changes there alter boot behaviour. This page covers only part 1 of `packages/mcp-server/src/config.ts`; it makes no claim about the remainder of that file.
+- Check `null` versus empty results in `packages/mcp-server/src/client-registry.ts` and the config parsers; several call sites distinguish unconfigured from configured-but-empty.
+- Check the module-level `cached` variable in `registeredClients` for test isolation and stale reads after registry changes.
+- Check the catch-all blocks in `CognitionRuntime`: they swallow dependency errors but still advance round counters and, in `reinforcementDue`, mutate `scheduled` only on success.
+- Check any change to thresholds or sample minimums in `packages/mcp-server/src/confidence-calibration.ts` against `stats()` output shape in `CognitionRuntime`.
+- For `packages/mcp-server/src/config.ts`, only part 1 was provided; do not assume the behaviour of `loadConfig` or any later definitions not shown here.
 
 <!-- openwiki:generated -->
 
@@ -58,6 +64,9 @@ Check any change to the 30-sample threshold, the `0.15` and `0.25` Brier boundar
 
 ## Files
 
+- `packages/mcp-server/src/client-registry.ts`
+- `packages/mcp-server/src/cognition-runtime.ts`
+- `packages/mcp-server/src/cognition-settings.ts`
 - `packages/mcp-server/src/confidence-calibration.ts`
 - `packages/mcp-server/src/config-error.ts`
 - `packages/mcp-server/src/config.ts`
