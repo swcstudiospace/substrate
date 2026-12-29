@@ -11,6 +11,7 @@
 		"process_exit_non_entrypoint": 0,
 		"json_parse_casts": 3,
 		"oversized_files": 15,
-		"test_skips": 71
+		"test_skips": 71,
+		"raw_timer_loops": 78
 	}
 }
