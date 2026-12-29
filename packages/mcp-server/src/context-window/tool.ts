@@ -57,13 +57,28 @@ export interface Appended {
 
 export type Window = { ok: true; degraded: boolean } & Assembly;
 
+/** What the sessions surface of the data plane does to a window (CF-SESSIONS-06 and 07). Each answers null while it is not running. */
+export interface WindowPlane {
+	/** The items a read serves. */
+	filter(surface: Surface, sessionId: string, items: readonly ContextItem[]): Promise<{ items: ContextItem[]; degraded: boolean } | null>;
+	/** Pins one slot through the pin ledger. */
+	pin(surface: Surface, input: { session_id: string; slot: string; text: string }): Promise<{ ok: true; duplicate: boolean } | Refused> | null;
+}
+
 export class ContextWindow {
+	plane: WindowPlane | null = null;
+
 	constructor(
 		private readonly enabled: boolean,
 		/** Null when no Dragonfly is configured: every answer is degraded. */
 		private readonly store: ContextStore | null,
 		private readonly now: () => number = Date.now,
 	) {}
+
+	/** The backing store, or null when the window is off or unconfigured. */
+	backingStore(): ContextStore | null {
+		return this.enabled ? this.store : null;
+	}
 
 	async append(callerSurface: Surface | null, input: z.infer<typeof APPEND_INPUT>): Promise<Appended | Refused> {
 		const surface = this.admit(callerSurface, input.surface);
@@ -85,6 +100,14 @@ export class ContextWindow {
 			at: this.now(),
 			truncated,
 		};
+		if (kind === "pinned" && this.plane !== null) {
+			const slot = input.id !== undefined && id === input.id && id.length <= 64 && !id.includes("|") ? id : createHash("sha256").update(id).digest("hex").slice(0, 32);
+			const pinned = this.plane.pin(surface, { session_id: input.session_id, slot, text });
+			if (pinned !== null) {
+				const result = await pinned;
+				return result.ok ? { ok: true, id, stored: !result.duplicate, duplicate: result.duplicate, truncated, degraded: false } : result;
+			}
+		}
 		let outcome: Awaited<ReturnType<ContextStore["append"]>> | null = null;
 		if (this.store !== null) {
 			try {
@@ -100,15 +123,18 @@ export class ContextWindow {
 		const surface = this.admit(callerSurface, input.surface);
 		if (typeof surface !== "string") return surface;
 		const budget = input.budget_tokens ?? DEFAULT_BUDGET_TOKENS;
+		let items: ContextItem[] = [];
+		let degraded = this.store === null;
 		if (this.store !== null) {
 			try {
-				const items = await this.store.read({ surface, sessionId: input.session_id });
-				return { ok: true, degraded: false, ...assemble(items, budget) };
+				items = await this.store.read({ surface, sessionId: input.session_id });
 			} catch (cause) {
 				warn(cause);
+				degraded = true;
 			}
 		}
-		return { ok: true, degraded: true, ...assemble([], budget) };
+		const filtered = this.plane === null ? null : await this.plane.filter(surface, input.session_id, items);
+		return { ok: true, degraded: degraded || (filtered?.degraded ?? false), ...assemble(filtered?.items ?? items, budget) };
 	}
 
 	/** The surface the call acts as, or why it is refused. The flag is answered first. */

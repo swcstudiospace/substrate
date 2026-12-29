@@ -22,6 +22,19 @@ const READ_SCRIPT = `local out = {}
 for i = 1, #KEYS do out[i] = redis.call("xrevrange", KEYS[i], "+", "-", "COUNT", ARGV[i]) end
 return out`;
 
+/** KEYS: the id set, the streams. ARGV: (item id, id digest) pairs. */
+const REMOVE_SCRIPT = `local want = {}
+for i = 1, #ARGV, 2 do want[ARGV[i]] = true end
+local removed = 0
+for k = 2, #KEYS do
+for _, entry in ipairs(redis.call("xrange", KEYS[k], "-", "+")) do
+local ok, item = pcall(cjson.decode, entry[2][2])
+if ok and want[item.id] then redis.call("xdel", KEYS[k], entry[1]); removed = removed + 1 end
+end
+end
+for i = 2, #ARGV, 2 do redis.call("srem", KEYS[1], ARGV[i]) end
+return removed`;
+
 const OUTCOMES: readonly AppendOutcome[] = ["stored", "duplicate"];
 const COUNTS: readonly string[] = ITEM_KINDS.map((kind) => String(KIND_MAXLEN[kind]));
 
@@ -53,6 +66,15 @@ export class DragonflyContextStore implements ContextStore {
 			}
 		}
 		return items;
+	}
+
+	async remove(scope: Scope, ids: readonly string[]): Promise<number> {
+		if (ids.length === 0) return 0;
+		const base = sessionBase(scope);
+		const reply = await this.run(REMOVE_SCRIPT, [`${base}:ids`, ...streamKeys(base)], ids.flatMap((id) => [id, digest(id)]));
+		const removed = typeof reply === "string" ? Number(reply) : reply;
+		if (typeof removed !== "number" || !Number.isInteger(removed)) throw new Error("context window remove: unexpected reply");
+		return removed;
 	}
 
 	private run(script: string, keys: readonly string[], args: readonly string[]): Promise<unknown> {

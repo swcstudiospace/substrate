@@ -35,6 +35,7 @@ import {
 	RECOVERY_WAIT_MS,
 	refusalReason,
 	runGate,
+	storeReceipt,
 	summarizeProofOutput,
 	type GateDeps,
 	type GateOptions,
@@ -428,7 +429,7 @@ describe("runGate: a healthy tree", () => {
 		expect(h.checkIds(receipt)).toEqual([...CHECK_IDS]);
 		expect(failedIds(receipt)).toEqual([]);
 		expect(receipt.checks.every((check) => check.status === "pass")).toBe(true);
-		expect(receipt.commit).toBe("0123456789ab");
+		expect(receipt.commit).toBe("0123456789abcdef0123456789abcdef01234567");
 		expect(h.containers).toEqual([]);
 		expect([...h.files.keys()]).toEqual([]);
 		expect(h.kinds()).toEqual(["up", "smoke", "grok", "pause", "chaos", "unpause", "down", "docker-ps"]);
@@ -1001,6 +1002,25 @@ describe("runGate: teardown on every path", () => {
 		await runGate({ ...OPTIONS, keep: true }, interrupted.deps);
 		expect(interrupted.state.paused).toBe(false);
 		expect(interrupted.kinds()).not.toContain("down");
+	});
+});
+
+describe("storeReceipt", () => {
+	test("sends the full commit sha and says so when the server did not store it", async () => {
+		const sent: unknown[] = [];
+		const lines: string[] = [];
+		const plane = {
+			act: async (_feature: string, _action: string, _key: string | null, input: Record<string, unknown>) => {
+				sent.push(input.commit);
+				return { ok: false, error: "invalid input" };
+			},
+			query: async () => null,
+			report: async () => false,
+		};
+		const commit = "0123456789abcdef0123456789abcdef01234567";
+		await storeReceipt({ kind: "gate-receipt", name: "gate-x", commit, verdict: "pass", exit: 0, ms: 1, checks: [], unavailable: null, kept: false }, { SUBSTRATE_DATAPLANE: "on" }, plane, (line) => lines.push(line));
+		expect(sent).toEqual([commit]);
+		expect(lines.join("")).toContain("not stored (invalid input)");
 	});
 });
 

@@ -207,6 +207,22 @@ export async function corpusPlanReply(deps: CorpusServiceDeps, raw: unknown, sur
 	}
 }
 
+/**
+ * The authorization `POST /corpus/ingest` answers first, for a caller that reads or writes on the request's behalf before
+ * the ingest runs: the plane, operator and repository-grant refusals `corpusIngestReply` would give, or null. A request
+ * that does not parse names no repository; the ingest itself refuses it.
+ */
+export async function corpusIngestRefusal(deps: CorpusServiceDeps, raw: unknown, surface: Surface | null, isOperator: boolean): Promise<CorpusFailure | null> {
+	const gated = gateOf(deps, surface, true, { operatorOnly: true, isOperator });
+	if (gated !== null) {
+		if (surface !== null && gated.body.reason !== "corpus.disabled") await emitRefusal(deps, surface, gated.body.reason, `corpus-ingest:${randomUUID()}`);
+		return gated;
+	}
+	const parsed = parseIngestRequest(raw);
+	if (!parsed.ok) return null;
+	return repoRefusalOf(deps, surface, [...parsed.value.documents, ...parsed.value.tombstones].map((item) => item.repo));
+}
+
 /** `POST /corpus/ingest`: the bulk ingest. The only door that sends anything to the docs plane. */
 export async function corpusIngestReply(deps: CorpusServiceDeps, raw: unknown, surface: Surface | null, isOperator: boolean): Promise<CorpusReply<CorpusIngestResponse>> {
 	const gated = gateOf(deps, surface, true, { operatorOnly: true, isOperator });

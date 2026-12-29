@@ -44,6 +44,20 @@ export class MemoryContextStore implements ContextStore {
 		return session === undefined ? [] : ITEM_KINDS.flatMap((kind) => session.items[kind]);
 	}
 
+	async remove(scope: Scope, ids: readonly string[]): Promise<number> {
+		const session = this.live(scope);
+		if (session === undefined) return 0;
+		const gone = new Set(ids);
+		let removed = 0;
+		for (const kind of ITEM_KINDS) {
+			const kept = session.items[kind].filter((item) => !gone.has(item.id));
+			removed += session.items[kind].length - kept.length;
+			session.items[kind] = kept;
+		}
+		for (const id of gone) session.ids.delete(id);
+		return removed;
+	}
+
 	private live(scope: Scope): Session | undefined {
 		const session = this.sessions.get(key(scope));
 		return session !== undefined && session.expiresAt > this.now() ? session : undefined;

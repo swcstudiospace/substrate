@@ -50,6 +50,8 @@ export interface GpcNodeReport {
 	node_seq: number;
 	refusals: GpcRefusal[];
 	ledger: GpcAgreement;
+	/** The ledger's own head, sent when it contradicts the history. */
+	ledger_head?: GpcHead;
 	flow: GpcAgreement;
 	agreement: GpcAgreement;
 }
@@ -352,6 +354,28 @@ export class GpcRuntime {
 		this.deps.alert(graphId, nodeId, store);
 	}
 
+	/**
+	 * An approved repair of one node's ledger history: `supplement` appends the records the ledger is missing,
+	 * `supersede` appends the whole fold again so the head is read from it alone. No row is rewritten or deleted.
+	 */
+	appendHistory(graphId: string, nodeId: string, method: "supplement" | "supersede" = "supplement"): Promise<{ ok: boolean; error?: string }> {
+		return this.turn(graphId, async () => {
+			let history: GpcHistory;
+			try {
+				history = await this.deps.history(graphId);
+			} catch {
+				return { ok: false, error: "the stored transitions could not be read" };
+			}
+			if (history.truncated) return { ok: false, error: "the graph's history is longer than one read can verify" };
+			const fold = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions)).get(nodeId);
+			if (fold === undefined) return { ok: false, error: "the history holds no transition of this node" };
+			const done = method === "supersede" ? await this.deps.ledger.supersede(graphId, nodeId, fold.records) : await this.deps.ledger.append(fold.records);
+			if (!done.ok) return { ok: false, error: `ledger ${done.reason}` };
+			this.alerted.delete(`ledger\0${graphId}\0${nodeId}`);
+			return { ok: true };
+		});
+	}
+
 	/** Queues a fresh sync of one graph from seq 0 of the flow's publish cache: the repair path for a lagging store. */
 	resync(graphId: string): void {
 		for (const key of [...this.published.keys()]) if (key.startsWith(`${graphId}\0`)) this.published.delete(key);
@@ -378,7 +402,8 @@ export class GpcRuntime {
 		// read-only report for every node behind it.
 		const nodes: GpcNodeReport[] = await Promise.all([...folds.values()].sort((a, b) => a.node_id.localeCompare(b.node_id)).map(async (fold) => {
 			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };
-			const ledger = compareHead(mine, heads.ok ? (heads.value.get(fold.node_id) ?? null) : "unavailable");
+			const head = heads.ok ? (heads.value.get(fold.node_id) ?? null) : "unavailable";
+			const ledger = compareHead(mine, head);
 			let flowHead: GpcStoreReading = "unavailable";
 			if (this.deps.flow !== null) {
 				let timer: ReturnType<typeof setTimeout> | undefined;
@@ -393,7 +418,8 @@ export class GpcRuntime {
 				}
 			}
 			const flow = compareHead(mine, flowHead);
-			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, flow, agreement: worstAgreement([ledger, flow]) };
+			const contradicting = ledger === "diverged" && head !== null && head !== "unavailable" ? { ledger_head: head } : {};
+			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, ...contradicting, flow, agreement: worstAgreement([ledger, flow]) };
 		}));
 		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes };
 	}

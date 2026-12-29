@@ -29,6 +29,13 @@ progress:
 | v1.19 (129–138) | On `main`; audit `gaps_found`, not completed | 14 gaps (phases 132, 135, 136, 137), 18 parked features; phases 130–133, 135 and 137 not deployed; HITL Q2–Q6 and Q8; cloud-account items merged since (#522), audit not re-run | `v1.19-MILESTONE-AUDIT.md`; `phases/129-*` to `138-*` VERIFICATION.md |
 | v1.20 (139–144 and programme) | Phases 139–143 and the programme merged; not verified; 144 open | Operator steps (deploy, switches, sign-ins, live checks); #477 and #481; HC-52, HC-53 | ROADMAP, "v1.20"; `milestones/v1.20-huddle-continuum.md` |
 
+## Phase 166 (v1.23, substrate subsystem enhancements) — built 2026-12-28
+
+The second 200 catalogued data plane features are behind `SUBSTRATE_DATAPLANE` (default off): 12 surfaces,
+server hooks, client and host halves, migrations 79 to 81. The claim holds, planning gates and deploy freeze
+have their own switches, all off.
+Operator steps: `phases/166-substrate-subsystem-enhancements/166-01-SUMMARY.md`.
+
 ## Phase 165 (v1.23, catalogue delivery waves) — built 2026-12-28
 
 All 200 catalogued data plane features are on `main` behind `SUBSTRATE_DATAPLANE` (default off): engine,

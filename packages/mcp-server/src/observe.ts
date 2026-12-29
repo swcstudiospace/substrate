@@ -23,6 +23,8 @@ import {
 	type AuditTransport,
 } from "@substrate/audit";
 import type { AuditUnwrittenInfo } from "./audit-alarm.ts";
+import { sloBudgetRows } from "./dataplane/hooks/operations.ts";
+import type { BudgetReading } from "./dataplane/features/operations/bake.ts";
 import {
 	ADMISSION_SLO,
 	BurnLedger,
@@ -237,7 +239,8 @@ export interface Observability {
 	 * record cannot be written, auditToolCalls reports it here; unwired, the instruments counter
 	 * still records the unwritten record. Mutable by design: it is a wiring seam, not state.
 	 */
-	onAuditUnwritten?: ((info: AuditUnwrittenInfo) => void) | undefined;
+	/** `args` are the unrecorded call's, for CF-IDENTITY-16's digest; the alarm never carries them. */
+	onAuditUnwritten?: ((info: AuditUnwrittenInfo, args?: unknown) => void) | undefined;
 	readonly resource: { name: string; version: string; instance: string };
 	readonly exporter: PeriodicExporter | null;
 	/** The observer handed to `Substrate`, so brief/emit/claim are measured. */
@@ -254,6 +257,8 @@ export interface Observability {
 	refreshPlaneGauges(): Promise<void>;
 	/** The catalogue's verdicts, the ratio objectives over `SUBSTRATE_SLO_WINDOW_S`. Every call is a sample. */
 	evaluate(): SloResult[];
+	/** The catalogue objectives' error budgets (CF-OPERATIONS-05). */
+	budgets(): BudgetReading[];
 	/** `admission.limited_rate` over the same window, beside the catalogue. Every call is a sample. */
 	evaluateAdmission(): SloResult;
 	/**
@@ -633,6 +638,7 @@ export function createObservability(
 		snapshot: () => instruments.snapshot(),
 		refreshPlaneGauges,
 		evaluate: () => evaluateSlos(instruments.snapshot(), slos, ratioWindow),
+		budgets: () => sloBudgetRows(instruments.snapshot(), slos),
 		evaluateAdmission: () => evaluateAdmissionSlo(instruments.snapshot(), ADMISSION_SLO, ratioWindow),
 		evaluatePlanes: (configured) =>
 			evaluatePlaneSlos(instruments.snapshot(), {
@@ -1041,7 +1047,7 @@ export async function auditToolCalls(
 			observability.instruments.recordAudit({ decision: "allowed", written: appended.written });
 			// FR-24b: a fail-open record the sink refused is alarmed, never silent — the call proceeds,
 			// and the alarm is how the operator learns it proceeded unaudited.
-			if (!appended.written) observability.onAuditUnwritten?.({ tool: call.tool, surface: context.surface });
+			if (!appended.written) observability.onAuditUnwritten?.({ tool: call.tool, surface: context.surface }, call.args);
 			observability.instruments.recordToolCall({ surface: context.surface, tool: label, decision: "allowed" });
 			recorded.push({ surface: context.surface, graph_id: context.graph_id, tool: call.tool });
 		} catch (cause) {

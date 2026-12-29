@@ -168,7 +168,7 @@ export class PredictivePrefetch {
 	 * Records the transition from the previous recall in this (lane, intent) into `query`, then queues the top follow-ups of `query`
 	 * and publishes what the token budget allows. Items the budget does not cover wait in the queue for a later call.
 	 */
-	async observe(input: { lane: string; intent: RecallIntent; query: string }): Promise<void> {
+	async observe(input: { lane: string; intent: RecallIntent; query: string; repo?: string }): Promise<void> {
 		const publish = this.publish;
 		if (!this.enabled || publish === null) return;
 		const query = normalizeQuery(input.query);
@@ -194,8 +194,8 @@ export class PredictivePrefetch {
 			.slice(0, PREFETCH_TOP_K);
 		for (const [text, count] of top) {
 			this.enqueue({
-				dedupeKey: `prefetch:${digest(`${scope}\n${text}`)}`,
-				payload: { lane, intent: input.intent, query: text, count },
+				dedupeKey: `prefetch:${digest(`${scope}\n${text}${input.repo === undefined ? "" : `\n${input.repo}`}`)}`,
+				payload: { lane, intent: input.intent, query: text, count, ...(input.repo === undefined ? {} : { repo: input.repo }) },
 			});
 		}
 		this.drain(publish);

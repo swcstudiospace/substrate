@@ -635,6 +635,10 @@ export interface AdmissionOptions {
 	now?: () => number;
 	/** Every decision the bucket or its absence produced. `off` records nothing. */
 	record?: (verdict: AdmissionVerdict) => void;
+	/** A live, expiring limit for one surface and class (CF-IDENTITY-13), or null for the configured one. */
+	override?: (surface: Surface, klass: AdmissionClass) => Promise<(BucketLimit & { readonly overrideId: string }) | null>;
+	/** What the bucket decided under an override. */
+	decided?: (overrideId: string, admitted: boolean) => void;
 }
 
 /** The limit one identity has for one class: the surface override, else the class default; `anonymous` has its own. */
@@ -647,6 +651,8 @@ export class Admission {
 	private readonly script: ScriptRunner;
 	private readonly now: () => number;
 	private readonly record: ((verdict: AdmissionVerdict) => void) | undefined;
+	private readonly override: AdmissionOptions["override"];
+	private readonly decided: AdmissionOptions["decided"];
 
 	constructor(
 		readonly settings: AdmissionSettings,
@@ -655,6 +661,8 @@ export class Admission {
 		this.script = options.script;
 		this.now = options.now ?? Date.now;
 		this.record = options.record;
+		this.override = options.override;
+		this.decided = options.decided;
 	}
 
 	/**
@@ -664,7 +672,8 @@ export class Admission {
 	 */
 	async admit(request: AdmissionRequest): Promise<AdmissionVerdict> {
 		const identity = request.surface ?? ANONYMOUS_IDENTITY;
-		const limit = limitFor(this.settings, request.surface, request.klass);
+		const override = this.settings.mode === "off" || request.surface === null || this.override === undefined ? null : await this.override(request.surface, request.klass).catch(() => null);
+		const limit = override ?? limitFor(this.settings, request.surface, request.klass);
 		const base = { surface: identity, klass: request.klass, cost: request.cost };
 		if (this.settings.mode === "off") {
 			// Today's behaviour, exactly: no eval, no sample.
@@ -698,6 +707,7 @@ export class Admission {
 				retryAfterS: retryAfterSeconds(reply.retryAfterMs),
 			};
 		}
+		if (override !== null && reply !== null) this.decided?.(override.overrideId, reply.allowed);
 		try {
 			this.record?.(verdict);
 		} catch {

@@ -6,6 +6,8 @@
  */
 
 /** Bumped on a breaking change to any shape below; a server refuses a request that names another version. */
+import type { SkipReason } from "./scan.ts";
+
 export const CORPUS_PROTOCOL = 1;
 
 /** The one docs dataset the corpus writes into. LightRAG has a single workspace, so this is a record-key label. */
@@ -122,6 +124,8 @@ export interface CorpusPlanRequest {
 	protocol: typeof CORPUS_PROTOCOL;
 	entries: CorpusEntry[];
 	scope: CorpusScope;
+	/** Paths the scan saw and did not send, so the server does not offer them as removals. */
+	skipped?: Array<{ repo: string; path: string; reason: SkipReason }> | undefined;
 }
 
 export interface PlanItem {
@@ -225,6 +229,8 @@ export interface CorpusIngestRequest {
 	documents: CorpusDocument[];
 	/** Manifest keys to remove from the docs plane, as `{repo, path}`. */
 	tombstones: Array<{ repo: string; path: string }>;
+	/** Every path the scan saw and did not send. Absent when the scan cannot list them all; a path held as skipped is then never let go. */
+	skipped?: CorpusPlanRequest["skipped"];
 }
 
 export const INGEST_STATUSES = ["ingested", "updated", "unchanged", "tombstoned", "refused", "failed"] as const;

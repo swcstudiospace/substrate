@@ -2046,6 +2046,20 @@ export class GreptimeClient {
 	}
 
 	/**
+	 * Ids of events whose payload names an artefact digest, the store's own and the retention records' notes apart
+	 * (CF-GOVERNANCE-14 asks before it reclaims bytes). A failed query throws: unreadable is never "unreferenced".
+	 */
+	async eventsMentioning(digest: string): Promise<string[]> {
+		if (!/^(?:sha256:)?[0-9a-f]{64}$/.test(digest)) throw new GreptimeError("refusing to search for a value that is not a sha256 digest");
+		await this.probeDialect().catch(() => undefined);
+		const rows = await this.sql(
+			`SELECT "id" FROM "agent_events" WHERE "payload" LIKE ${this.q(`%${digest}%`)}` +
+				` AND "payload" NOT LIKE ${this.q(`%"action":"artefact.stored"%`)} AND "payload" NOT LIKE ${this.q(`%"action":"governance.artefact_retention.%`)} LIMIT 20`,
+		);
+		return rows.map((row) => String(row["id"]));
+	}
+
+	/**
 	 * One closed hour's members in position order, with their hashes.
 	 *
 	 * An event belongs to the hour holding its first ingest record, and its

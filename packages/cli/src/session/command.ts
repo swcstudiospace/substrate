@@ -18,7 +18,7 @@
  * worktree becomes `<worktree>` and the home directory `~`).
  */
 import { homedir } from "node:os";
-import { basename, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { open } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { redact, redactKnown } from "../../../mcp-server/src/redact.ts";
@@ -48,7 +48,10 @@ import {
 	createCheckpoint,
 	listLocalCheckpoints,
 } from "./checkpoint.ts";
+import { callTool, dataplaneEnabled, type FetchLike as PlaneFetch } from "../../../projector/src/dataplane/client.ts";
 import { CKPT_ID_PATTERN, type FetchLike, type RollbackServerClient, createRollbackServerClient, isUnreachable } from "./client.ts";
+import { reportWorktreePlanning } from "./planning-report.ts";
+import { pruneCheckpoints } from "./prune.ts";
 import { OMP_SESSION_MAX_BYTES, OmpForkError, ompTranscriptRef } from "./omp-fork.ts";
 import { PendingJournalError, listPending, replayPending, resolvePendingDir, settleInterruptedRestores } from "./pending.ts";
 import { type RollbackResult, type TranscriptPort, RollbackInputError, rollback } from "./rollback.ts";
@@ -72,6 +75,7 @@ export const SESSION_USAGE =
 	"       substrate session rollback <ckpt|seq|previous> [--session ID] [--surface S] [--dry-run] [--force] [--offline] [--json]\n" +
 	"       substrate session recover [--json]\n" +
 	"       substrate session sync [--json]\n" +
+	"       substrate session prune [--surface S] [--json]   (deletes the local refs of checkpoints the server marked due; a held one is kept)\n" +
 	"       substrate session hook <turn|plan-step|steering|baseline|context|room> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]   (reads a JSON envelope on stdin; fail-open: always exits 0; `context` prints the historical-filtered live-context digest; `room` prints an instruction to read a Delta room that posted a notice; `room` and steering hints require an explicit live handle and matching private record)\n" +
 	"       substrate session operator --session ID [--surface S] [--graph G --node N] --take | --release --lease LSE [--json]   (take or release the single-operator lease; the holder check is the server's, never this CLI's own)\n" +
 	"       substrate session conflicts [--graph G] [--json]   (read-only: (worktree, file) pairs two or more live sessions touch, sorted)\n" +
@@ -128,9 +132,9 @@ export interface SessionDeps {
 // Grammar
 // ---------------------------------------------------------------------------
 
-type Sub = "checkpoint" | "checkpoints" | "rollback" | "recover" | "sync" | "hook" | "hook-config" | "hook-install" | "operator" | "conflicts";
+type Sub = "checkpoint" | "checkpoints" | "rollback" | "recover" | "sync" | "prune" | "hook" | "hook-config" | "hook-install" | "operator" | "conflicts";
 
-const SUBCOMMANDS: readonly Sub[] = ["checkpoint", "checkpoints", "rollback", "recover", "sync", "hook", "hook-config", "hook-install", "operator", "conflicts"];
+const SUBCOMMANDS: readonly Sub[] = ["checkpoint", "checkpoints", "rollback", "recover", "sync", "prune", "hook", "hook-config", "hook-install", "operator", "conflicts"];
 const VALUE_FLAGS: readonly string[] = ["session", "steering-session", "binding-file", "surface", "trigger", "transcript-ref", "omp-session", "plan-phase", "plan-step", "settings", "graph", "node", "lease"];
 const ALLOWED: Record<Sub, readonly string[]> = {
 	checkpoint: ["json", "session", "surface", "trigger", "transcript-ref", "omp-session", "plan-phase", "plan-step"],
@@ -138,6 +142,7 @@ const ALLOWED: Record<Sub, readonly string[]> = {
 	rollback: ["json", "session", "surface", "dry-run", "force", "offline"],
 	recover: ["json"],
 	sync: ["json"],
+	prune: ["json", "surface"],
 	hook: ["session", "steering-session", "binding-file", "surface", "plan-phase", "plan-step", "verbose"],
 	"hook-config": [],
 	"hook-install": ["settings", "write"],
@@ -315,6 +320,18 @@ export async function runSession(argv: readonly string[], deps: SessionDeps): Pr
 				return await commandRollback(parsed, deps, out, run, surface, clientFor, usage);
 			case "recover":
 				return await commandRecover(deps, out, run, json, failure);
+			case "prune": {
+				const token = deps.tokenFor(surface);
+				out.protect(token);
+				const link = { surface, env: { ...process.env, SUBSTRATE_URL: deps.url }, fetchImpl: (deps.fetch as PlaneFetch | undefined) ?? fetch };
+				const pruned = await pruneCheckpoints({ worktree: deps.worktree, run, now: deps.now, call: (tool, args) => callTool(link, tool, args) });
+				if (json) out.json({ ok: pruned.failed.length === 0, ...pruned });
+				else {
+					out.line(`pruned ${pruned.pruned.length}, kept ${pruned.kept.length}, failed ${pruned.failed.length}`);
+					for (const entry of pruned.failed) out.line(`  ${entry.ckptId}: ${entry.reason}`);
+				}
+				return pruned.failed.length === 0 ? EXIT_DONE : EXIT_FAILED;
+			}
 			case "hook":
 				return await commandHook(parsed, deps, out, run, surface, clientFor, steerClientFor);
 			case "operator":
@@ -839,6 +856,14 @@ async function commandHook(parsed: Parsed, deps: SessionDeps, out: Output, run: 
 			policy: deps.policy,
 		});
 		line = describeOutcome(trigger, outcome);
+		if (trigger === "turn" || trigger === "plan-step") {
+			const link = { surface, env: { ...process.env, SUBSTRATE_URL: deps.url }, fetchImpl: (deps.fetch as PlaneFetch | undefined) ?? fetch };
+			if (dataplaneEnabled(link.env)) {
+				const pending = deps.pendingDir ?? (await resolvePendingDir(deps.worktree, run));
+				const reported = await reportWorktreePlanning({ worktree: deps.worktree, run, now: deps.now, stateFile: join(dirname(pending), "substrate-planning-report.json"), call: (tool, args) => callTool(link, tool, args) });
+				if (!reported.sent && reported.error !== undefined) line += `; planning report not sent (${out.clean(reported.error)})`;
+			}
+		}
 		// A hook that recorded nothing durable stays heard: `failed` took no checkpoint, and `unrecorded`
 		// left the local checkpoint in neither the ledger nor the pending journal. `pending` is journaled
 		// for `sync` and a skip means nothing was due, so those stay verbose-only. Stdout and exit are unchanged.

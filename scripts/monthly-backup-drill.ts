@@ -19,6 +19,11 @@
  * - Fixture key: `generateFixtureKey` is imported from
  *   `./local-backup-drill.ts` (TEST-ONLY, in-memory, never written to disk).
  *
+ * With `SUBSTRATE_DATAPLANE` on and `SUBSTRATE_BACKUP_KEY_FILE` set, a passing
+ * drill is followed by the restore proof (CF-OPERATIONS-13): the newest verified
+ * off-box blob is fetched, unsealed with that key and restored into a scratch
+ * database. `runMonthlyDrill` itself never reads the key.
+ *
  * Smoke-set survey (before inventing fixtures): `packages/corpus/fixtures/`
  * holds only `eval/files/...` eval corpora (no fixed smoke set), and no
  * `99-SUMMARY` smoke set exists in the repo. So the fixed set below is the
@@ -48,10 +53,72 @@ import { LinearClient } from "../packages/mcp-server/src/linear.ts";
 import { redact } from "../packages/mcp-server/src/redact.ts";
 import { INDEX_ARCHIVE_MOUNT, refuseIndexDrillOutDir, refuseIndexDrillSource } from "./rehearsal.ts";
 import { generateFixtureKey } from "./local-backup-drill.ts";
-import { sealFile, sha256File, unsealFile } from "./offbox-backup.ts";
+import { blobTime, loadOwnerKey, OFFBOX_HOST, OFFBOX_PORT, OFFBOX_REMOTE_DIR, sealFile, sha256File, sshBaseArgs, sshTarget, unsealFile } from "./offbox-backup.ts";
+import { linkPlane, listRecords, runRestoreProof } from "../packages/cli/src/operations-host.ts";
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 
 /** Owner key paths this drill must never read. Listed so a reviewer can grep. */
-export const NEVER_TOUCH_OWNER_PATHS = ["~/.ssh", "/etc/substrate", "$SUBSTRATE_BACKUP_KEY_FILE"] as const;
+export const NEVER_TOUCH_OWNER_PATHS = ["~/.ssh", "/etc/substrate"] as const;
+
+/** The backup host's copy of a blob, by batch-mode scp. */
+function fetchBlob(blob: string, workDir: string): Uint8Array {
+	if (Number.isNaN(blobTime(blob))) throw new Error("not one of our blob names");
+	const flags = sshBaseArgs().filter((arg, at, all) => arg !== "-p" && all[at - 1] !== "-p");
+	const copied = Bun.spawnSync(["scp", "-P", String(OFFBOX_PORT), ...flags, `${sshTarget()}:${OFFBOX_REMOTE_DIR}/${blob}`, join(workDir, blob)], { stdout: "pipe", stderr: "pipe" });
+	if (copied.exitCode !== 0) throw new Error(`scp failed: ${copied.stderr.toString().trim().slice(0, 200)}`);
+	return readFileSync(join(workDir, blob));
+}
+
+/** Unseals the fetched blob with the owner key, verifies the archive and restores it into a loopback scratch database. */
+async function restoreBlob(workDir: string, blob: string, adminUrl: string, runTag: string) {
+	const tarPath = unsealFile(join(workDir, blob), loadOwnerKey(process.env));
+	const untar = Bun.spawnSync(["tar", "-xzf", tarPath, "-C", workDir], { stdout: "pipe", stderr: "pipe" });
+	if (untar.exitCode !== 0) throw new Error(`untar failed: ${untar.stderr.toString().trim().slice(0, 200)}`);
+	const snapshotDir = join(workDir, blob.replace(/\.tar\.gz\.enc$/, ""));
+	const verified = verifyIndexArchive(snapshotDir);
+	if (!verified.ok) throw new Error(`the archive did not verify: ${verified.mismatches.map((mismatch) => mismatch.kind).join(",")}`);
+	const host = new URL(adminUrl).hostname;
+	const targetHost = host === "[::1]" ? ("::1" as const) : host === "localhost" ? ("localhost" as const) : ("127.0.0.1" as const);
+	if (refuseIndexDrillSource(adminUrl) !== null) throw new Error("the scratch target is not a loopback drill database");
+	const targetDatabase = `drill_proof_${runTag}`;
+	const admin = new SQL(adminUrl);
+	try {
+		await admin.unsafe(`create database "${targetDatabase}"`);
+		const target = new IndexStore(withDatabase(adminUrl, targetDatabase));
+		try {
+			const restored = await restoreIndexArchive(target, { dir: snapshotDir });
+			return { targetHost, targetDatabase, tables: restored.results.map((result) => ({ table: result.table, restoredRows: result.restoredRows })) };
+		} finally {
+			await target.close().catch(() => undefined);
+		}
+	} finally {
+		await admin.unsafe(`drop database if exists "${targetDatabase}" with (force)`).catch(() => undefined);
+		await admin.end().catch(() => undefined);
+	}
+}
+
+/**
+ * CF-OPERATIONS-13: proves the newest verified off-box generation restores. Only with the data plane on and the owner
+ * key file named; null when there is nothing to prove.
+ */
+async function proveOffboxRestore(adminUrl: string, outParentDir: string, runTag: string): Promise<"proven" | "failed" | "not-reported" | null> {
+	if (!envFlag(process.env.SUBSTRATE_DATAPLANE) || !process.env.SUBSTRATE_BACKUP_KEY_FILE) return null;
+	const generations = await listRecords("CF-OPERATIONS-12", "verified");
+	const newest = generations
+		.flatMap(({ data: { remoteHost, blob, sha256 } }) => (remoteHost === OFFBOX_HOST && typeof blob === "string" && typeof sha256 === "string" ? [{ remoteHost: OFFBOX_HOST, blob, sha256 }] : []))
+		.sort((a, b) => blobTime(b.blob) - blobTime(a.blob))[0];
+	if (newest === undefined) return null;
+	const workDir = mkdtempSync(join(outParentDir, "restore-proof-"));
+	try {
+		return await runRestoreProof(
+			linkPlane(),
+			{ fetch: async (blob) => fetchBlob(blob, workDir), restore: () => restoreBlob(workDir, newest.blob, adminUrl, runTag) },
+			{ ...newest, month: new Date().toISOString().slice(0, 7) },
+		);
+	} finally {
+		rmSync(workDir, { recursive: true, force: true });
+	}
+}
 
 /** Fixed smoke corpus: 4 docs. Texts are pinned; ids are namespaced per run. */
 export const SMOKE_FACT_TEXTS = [
@@ -357,7 +424,9 @@ async function main(): Promise<number> {
 			process.stderr.write(`[monthly-drill] drill failed: ${(receipt.error ?? "unknown").slice(0, 300)}\n`);
 			return 1;
 		}
-		return 0;
+		const proof = await proveOffboxRestore(withDatabase(testUrl, "postgres"), outParentDir, runTag);
+		if (proof !== null) process.stdout.write(`[monthly-drill] off-box restore proof: ${proof}\n`);
+		return proof === "failed" ? 1 : 0;
 	} finally {
 		Bun.spawnSync(testStackArgv("stop"), { stdout: "ignore", stderr: "ignore" });
 	}

@@ -1,0 +1,477 @@
+/**
+ * The collectors' side of the data plane surface CF-COLLECTORS-01 to 17. Every call is fail-open: an unreachable or
+ * switched-off data plane leaves each collector doing what it did before, and nothing here ever throws into a pass
+ * for a server that did not answer. Moves go through `dataplane_act`; reports that repeat (checkpoints, snapshots,
+ * attestations, brief deliveries) are ledger events the server reads.
+ */
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { callTool, dataplaneEnabled, parseObject, postEvent, serverUrl, type Env, type Link } from "../../projector/src/dataplane/client.ts";
+import { resolveBearer } from "../../cli/src/token.ts";
+import { redact } from "../../mcp-server/src/redact.ts";
+
+export type Feature = `CF-COLLECTORS-${string}`;
+
+export interface Rec {
+	readonly key: string;
+	readonly state: string;
+	readonly data: Record<string, unknown>;
+}
+
+export type Reply = { readonly ok: true; readonly record: Rec; readonly replayed: boolean } | { readonly ok: false; readonly code: string; readonly error: string };
+
+/** `null` everywhere means the data plane did not answer. */
+export interface Plane {
+	readonly surface: string;
+	/** The last move was refused because the server serves no data plane here, as opposed to not answering. */
+	off?(): boolean;
+	create(feature: Feature, input: Record<string, unknown>): Promise<Reply | null>;
+	act(feature: Feature, key: string, action: string, input?: Record<string, unknown>): Promise<Reply | null>;
+	list(feature: Feature, filter?: { state?: string | string[]; keyPrefix?: string }): Promise<Rec[] | null>;
+	query(feature: Feature, name: string, input: Record<string, unknown>): Promise<unknown>;
+	/** A ledger report of this surface; `action` is the report's name. */
+	report(action: string, payload: Record<string, unknown>): Promise<boolean>;
+}
+
+const REPORT_LIMIT = 500;
+/** Replies that mean the server serves no data plane for this surface; retrying cannot succeed until it is configured. */
+const SWITCHED_OFF: ReadonlySet<unknown> = new Set(["dataplane.disabled", "dataplane.unknown-feature"]);
+
+export function httpPlane(surface: string, env: Env = process.env): Plane | null {
+	if (!dataplaneEnabled(env)) return null;
+	const link: Link = { surface, env, fetchImpl: (url, init) => fetch(url, init) };
+	let off = false;
+	// A switched-off or unavailable data plane did not take the call: the collector carries on as without one.
+	const reply = (outcome: Record<string, unknown> | null): Reply | null => {
+		off = SWITCHED_OFF.has(outcome?.["code"]);
+		return outcome === null || off || outcome["code"] === "dataplane.unavailable" ? null : (outcome as Reply);
+	};
+	return {
+		surface,
+		off: () => off,
+		create: async (feature, input) => reply(await callTool(link, "dataplane_act", { feature, action: "create", input })),
+		act: async (feature, key, action, input = {}) => reply(await callTool(link, "dataplane_act", { feature, action, key, input })),
+		async list(feature, filter = {}) {
+			const outcome = await callTool(link, "dataplane_get", { feature, limit: REPORT_LIMIT, ...(filter.state === undefined ? {} : { state: filter.state }), ...(filter.keyPrefix === undefined ? {} : { key_prefix: filter.keyPrefix }) });
+			return outcome?.["ok"] === true && Array.isArray(outcome["records"]) ? (outcome["records"] as Rec[]) : null;
+		},
+		async query(feature, name, input) {
+			const outcome = await callTool(link, "dataplane_query", { feature, query: name, input });
+			return outcome?.["ok"] === true ? outcome["result"] : null;
+		},
+		report: async (action, payload) => (await postEvent(link, { kind: "note", summary: action, payload: { ...payload, action } })).ok,
+	};
+}
+
+export const collectorHost = (env: Env = process.env): string => (env.SUBSTRATE_HOST_ID?.trim() || hostname()).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 128) || "host";
+
+const sha256 = (text: string | Uint8Array): string => createHash("sha256").update(text).digest("hex");
+
+/** The state of the record a create names, whether this call made it or replayed it. */
+const recordOf = (reply: Reply | null): Rec | null => (reply?.ok === true ? reply.record : null);
+
+// ── 04 source lease ──────────────────────────────────────────────────────────
+
+export type LeaseState = "held" | "refused" | "unleased";
+
+export class SourceLease {
+	readonly instanceId = `${process.pid}-${crypto.randomUUID()}`;
+	private key: string | null = null;
+	private fence = 0;
+	private lost = false;
+
+	constructor(
+		private readonly plane: Plane,
+		readonly host: string,
+		readonly collector: string,
+		private readonly sourceRoot: string,
+		private readonly ttlSeconds = 60,
+	) {}
+
+	/**
+	 * Takes or renews the lease; call before each pass. `refused`: another instance holds the source, or this one
+	 * was fenced, so nothing may be emitted. `unleased`: the server did not answer, so the pass runs as before.
+	 */
+	async tick(): Promise<LeaseState> {
+		if (this.lost) return "refused";
+		if (this.fence > 0 && this.key !== null) {
+			const renewed = await this.plane.act("CF-COLLECTORS-04", this.key, "renew", { instanceId: this.instanceId, fence: this.fence, ttlSeconds: this.ttlSeconds });
+			if (renewed === null) return "unleased";
+			if (renewed.ok) return "held";
+			// Refused: taken over, or expired and possibly free again. A stalled holder stops for good when another took it.
+			const current = recordOf(await this.plane.create("CF-COLLECTORS-04", this.input()));
+			if (current !== null && current.data["instanceId"] !== this.instanceId) {
+				this.lost = true;
+				return "refused";
+			}
+		}
+		return this.acquire();
+	}
+
+	async release(): Promise<void> {
+		if (this.key !== null && this.fence > 0) await this.plane.act("CF-COLLECTORS-04", this.key, "release", { instanceId: this.instanceId });
+		this.fence = 0;
+	}
+
+	private input(): Record<string, unknown> {
+		return { host: this.host, collector: this.collector, sourceRoot: this.sourceRoot };
+	}
+
+	private async acquire(): Promise<LeaseState> {
+		const made = await this.plane.create("CF-COLLECTORS-04", this.input());
+		if (made === null) return "unleased";
+		if (!made.ok) return "refused";
+		this.key = made.record.key;
+		// A dead holder's lease is expired here when the sweep has not yet done it; refused while it is live.
+		if (made.record.state === "held") await this.plane.act("CF-COLLECTORS-04", this.key, "expire");
+		const taken = await this.plane.act("CF-COLLECTORS-04", this.key, "acquire", { instanceId: this.instanceId, ttlSeconds: this.ttlSeconds });
+		if (taken === null) return "unleased";
+		if (!taken.ok) return "refused";
+		this.fence = Number(taken.record.data["fence"]);
+		return "held";
+	}
+}
+
+// ── 02 rescans ───────────────────────────────────────────────────────────────
+
+export interface RescanRange {
+	readonly sourceId: string;
+	readonly fromOffset: number;
+	readonly toOffset: number;
+}
+
+/** What re-sending a range did; a string says the source cannot give it. */
+export type Resent = { readonly linesRead: number; readonly keys: readonly string[]; readonly refused: number } | "missing" | "truncated";
+
+/** Claims and serves this host's rescans. Offsets are never touched: `resend` only reads the range and posts it. */
+export async function serveRescans(plane: Plane, lease: SourceLease, resend: (range: RescanRange) => Promise<Resent>): Promise<void> {
+	const open = await plane.list("CF-COLLECTORS-02", { keyPrefix: `${lease.host}|${lease.collector}|`, state: ["requested", "claimed"] });
+	for (const record of open ?? []) {
+		const { sourceId, fromOffset, toOffset } = record.data;
+		if (typeof sourceId !== "string" || typeof fromOffset !== "number" || typeof toOffset !== "number") continue;
+		if (record.state === "requested") {
+			const claimed = await plane.act("CF-COLLECTORS-02", record.key, "claim", { instanceId: lease.instanceId });
+			if (claimed?.ok !== true) continue;
+		}
+		const resent = await resend({ sourceId, fromOffset, toOffset });
+		if (typeof resent === "string") await plane.act("CF-COLLECTORS-02", record.key, "unavailable", { instanceId: lease.instanceId, problem: resent });
+		else await plane.act("CF-COLLECTORS-02", record.key, "report", { instanceId: lease.instanceId, linesRead: resent.linesRead, keys: [...resent.keys], refused: resent.refused });
+	}
+}
+
+// ── 03 checkpoint mirror ─────────────────────────────────────────────────────
+
+export type Positions = Record<string, string>;
+
+/**
+ * The positions a starting collector resumes from. With no local state the mirrored ones are fetched (the record
+ * moves to regressed, then restoring); null means keep today's behaviour.
+ */
+export async function restoreCheckpoint(plane: Plane, lease: SourceLease): Promise<Positions | null> {
+	const key = `${lease.host}|${lease.collector}`;
+	const found = await plane.list("CF-COLLECTORS-03", { keyPrefix: key });
+	let record = found?.find((item) => item.key === key) ?? null;
+	if (record === null || record.state === "retired") return null;
+	if (record.state === "current") record = recordOf(await plane.act("CF-COLLECTORS-03", key, "regress", { positions: {}, fresh: true })) ?? record;
+	if (record.state === "regressed") record = recordOf(await plane.act("CF-COLLECTORS-03", key, "fetch", { instanceId: lease.instanceId })) ?? record;
+	return record.state === "restoring" ? (record.data["positions"] as Positions) : null;
+}
+
+export async function mirrorCheckpoint(plane: Plane, lease: SourceLease, positions: Positions): Promise<void> {
+	const made = await plane.create("CF-COLLECTORS-03", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, generation: 1, positions });
+	// The report carries every later position; the first one is the record itself.
+	if (made?.ok === true && made.replayed) await plane.report("collector.checkpoint.report", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, positions });
+}
+
+// ── 05 open sessions ─────────────────────────────────────────────────────────
+
+/** Registers every listed session and sends the snapshot the server compares them against. */
+export async function reportSessions(plane: Plane, lease: SourceLease, sessions: readonly string[], known: Set<string>): Promise<void> {
+	for (const sessionId of sessions) {
+		if (known.has(sessionId)) continue;
+		const made = await plane.create("CF-COLLECTORS-05", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, sessionId });
+		if (made?.ok === true) known.add(sessionId);
+	}
+	await plane.report("collector.session.snapshot", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, sessions });
+}
+
+// ── 14 harness identities ────────────────────────────────────────────────────
+
+export type IdentitySource = "herdr-agent" | "claude-mem-platform";
+
+/** Reports names that have no mapping and returns the approved mappings, raw name to surface; null keeps the last ones. */
+export async function syncIdentities(plane: Plane, source: IdentitySource, unmapped: ReadonlyMap<string, number>): Promise<Map<string, string> | null> {
+	for (const [rawName, seenCount] of unmapped) await plane.create("CF-COLLECTORS-14", { source, rawName, seenCount });
+	const records = await plane.list("CF-COLLECTORS-14", { keyPrefix: `${source}|`, state: ["approved", "applied"] });
+	return records === null ? null : new Map(records.map((record) => [String(record.data["rawName"]), String(record.data["surface"])]));
+}
+
+// ── 15 format drift ──────────────────────────────────────────────────────────
+
+export type DriftProblem = "unknown-type" | "field-type" | "unparsable";
+export interface FormatRule {
+	readonly rawType: string;
+	readonly rule: { readonly action: "map" | "drop"; readonly kind?: string } | null;
+	readonly ruleVersion: number;
+	readonly key: string;
+	readonly state: string;
+	readonly expectedFields: readonly string[];
+}
+
+/** Counts what a pass could not read as expected, and applies the operator's rules. Field names only, never values. */
+export class FormatDrift {
+	private readonly seen = new Map<string, { rawType: string; problem: DriftProblem; fieldNames: Set<string>; occurrences: number }>();
+	private readonly handled = new Map<string, { rule: FormatRule; lines: number; fields: Set<string> }>();
+	private rules = new Map<string, FormatRule>();
+	/** Lines a drop rule removed, over the life of the process. */
+	dropped = 0;
+
+	constructor(private readonly collector: string) {}
+
+	note(rawType: string, problem: DriftProblem, fieldNames: readonly string[]): void {
+		const id = `${problem}|${rawType}`;
+		const entry = this.seen.get(id) ?? { rawType, problem, fieldNames: new Set<string>(), occurrences: 0 };
+		for (const name of fieldNames.slice(0, 50)) entry.fieldNames.add(name);
+		entry.occurrences += 1;
+		this.seen.set(id, entry);
+	}
+
+	/** The operator's rule for a line of `rawType`, counting the line as handled under it; null keeps the built-in mapping. */
+	ruleFor(rawType: string, fieldNames: readonly string[]): FormatRule["rule"] {
+		const found = this.rules.get(rawType);
+		if (found === undefined || found.rule === null) return null;
+		const entry = this.handled.get(rawType) ?? { rule: found, lines: 0, fields: new Set(fieldNames) };
+		entry.lines += 1;
+		for (const name of found.expectedFields) if (!fieldNames.includes(name)) entry.fields = new Set(fieldNames);
+		this.handled.set(rawType, entry);
+		if (found.rule.action === "drop") this.dropped += 1;
+		return found.rule;
+	}
+
+	/** Sends the counts and fetches the current rules. Best effort: it never holds back a pass. */
+	async flush(plane: Plane): Promise<void> {
+		for (const [id, entry] of this.seen) {
+			const made = await plane.create("CF-COLLECTORS-15", { collector: this.collector, rawType: entry.rawType.slice(0, 100), problem: entry.problem, fieldNames: [...entry.fieldNames].slice(0, 100), occurrences: entry.occurrences });
+			if (made === null) continue;
+			// The record holds the first count; later passes add theirs as reports.
+			if (made.ok && made.replayed) await plane.report("collector.format.seen", { collector: this.collector, rawType: entry.rawType.slice(0, 100), problem: entry.problem, occurrences: entry.occurrences });
+			this.seen.delete(id);
+		}
+		for (const [rawType, { rule, lines, fields }] of this.handled) {
+			const failed = rule.expectedFields.some((name) => !fields.has(name));
+			if (rule.state === "ruled") await plane.act("CF-COLLECTORS-15", rule.key, "applied", { ruleVersion: rule.ruleVersion, lines });
+			if (failed) await plane.act("CF-COLLECTORS-15", rule.key, "redetect", { ruleVersion: rule.ruleVersion, fieldNames: [...fields].slice(0, 100) });
+			this.handled.delete(rawType);
+		}
+		const rules = (await plane.query("CF-COLLECTORS-15", "rules", { collector: this.collector })) as FormatRule[] | null | undefined;
+		if (Array.isArray(rules)) this.rules = new Map(rules.map((rule) => [rule.rawType, rule]));
+	}
+}
+
+// ── 07 commit manifests ──────────────────────────────────────────────────────
+
+export interface ManifestCommit {
+	readonly repo: string;
+	readonly sha: string;
+	readonly branch: string;
+	readonly committedAt: string;
+	readonly subject: string;
+	readonly files: readonly string[];
+	readonly filesTruncated: boolean;
+}
+
+/** Parses `git log --format=%x00%H%x00%cI%x00%s --name-only`. */
+export function parseManifest(log: string, repo: string, branch: string): ManifestCommit[] {
+	const parts = log.split("\0");
+	const commits: ManifestCommit[] = [];
+	for (let at = 1; at + 2 < parts.length; at += 3) {
+		const [sha = "", committedAt = "", rest = ""] = parts.slice(at, at + 3);
+		const [subject = "", ...files] = rest.split("\n").filter(Boolean);
+		commits.push({ repo, sha, branch, committedAt, subject: redact(subject).slice(0, 400), files: files.slice(0, 50), filesTruncated: files.length > 50 });
+	}
+	return commits;
+}
+
+export async function submitManifest(plane: Plane, commits: readonly ManifestCommit[], sent: Set<string>): Promise<void> {
+	for (const commit of commits) {
+		if (sent.has(commit.sha)) continue;
+		const made = await plane.create("CF-COLLECTORS-07", { ...commit });
+		if (made !== null) sent.add(commit.sha);
+	}
+}
+
+// ── 09 transcript custody ────────────────────────────────────────────────────
+
+const CHUNK_BYTES = 131_072;
+
+/** Cuts redacted text into UTF-8 chunks of at most {@link CHUNK_BYTES} bytes, on character boundaries. */
+export function chunksOf(text: string): string[] {
+	const bytes = Buffer.from(text);
+	const chunks: string[] = [];
+	for (let from = 0; from < bytes.length; ) {
+		let to = Math.min(from + CHUNK_BYTES, bytes.length);
+		while (to < bytes.length && ((bytes[to] as number) & 0xc0) === 0x80) to -= 1;
+		chunks.push(bytes.toString("utf8", from, to));
+		from = to;
+	}
+	return chunks.length === 0 ? [""] : chunks;
+}
+
+/**
+ * Uploads a redacted transcript until the server holds it; returns its reference (the record key), or null with the
+ * local copy unchanged so a later stop retries. Stops at `deadline`.
+ */
+export async function uploadTranscript(plane: Plane, copy: { conversationId: string; host: string; repo?: string | undefined; text: string }, deadline: number): Promise<string | null> {
+	const bytes = Buffer.from(copy.text);
+	const chunks = chunksOf(copy.text);
+	const offered = await plane.create("CF-COLLECTORS-09", { conversationId: copy.conversationId, host: copy.host, ...(copy.repo === undefined ? {} : { repo: copy.repo }), sha256: sha256(bytes), bytes: bytes.length, chunks: chunks.length });
+	if (offered?.ok !== true) return null;
+	const { key } = offered.record;
+	if (offered.record.state === "held") return key;
+	for (const [index, text] of chunks.entries()) {
+		if (Date.now() >= deadline) return null;
+		const sent = await plane.act("CF-COLLECTORS-09", key, "upload", { index, text });
+		if (sent === null) return null;
+		if (sent.ok) return key;
+	}
+	return null;
+}
+
+// ── 16 installed hooks ───────────────────────────────────────────────────────
+
+export type InstalledHook = "git-post-commit" | "muse-post-tool-use" | "muse-redactor" | "cursor-stop";
+
+/** The installed file as the release wrote it: the per-host substitutions and generated header undone. */
+export function installedContent(hook: InstalledHook, content: string): string {
+	if (hook === "muse-redactor") return content.startsWith("// Generated by ") ? content.slice(content.indexOf("\n") + 1) : content;
+	if (hook !== "git-post-commit") return content;
+	const baked = /SUBSTRATE_COLLECTORS_SRC="\$\{SUBSTRATE_COLLECTORS_SRC:-([^}]*)\}"/.exec(content)?.[1];
+	return baked === undefined || baked === "" ? content : content.replaceAll(baked, "__SUBSTRATE_COLLECTORS_SRC__");
+}
+
+/** Attests each installed hook file that exists; the server computes what it should be. */
+export async function attestHooks(plane: Plane, host: string, installs: readonly { hook: InstalledHook; target: string }[]): Promise<void> {
+	for (const { hook, target } of installs) {
+		let content: string;
+		try {
+			content = readFileSync(target, "utf8");
+		} catch {
+			continue;
+		}
+		const attestation = { host, hook, target, installedSha256: sha256(installedContent(hook, content)) };
+		const made = await plane.create("CF-COLLECTORS-16", attestation);
+		if (made?.ok === true && made.replayed) await plane.report("collector.hook.attested", attestation);
+	}
+}
+
+// ── 17 brief delivery ────────────────────────────────────────────────────────
+
+export interface BriefOutcome {
+	readonly host: string;
+	readonly repo: string;
+	readonly etag: string | null;
+	readonly quality: "live" | "degraded" | "snapshot";
+	readonly writtenAt: string;
+	readonly failure: string | null;
+	readonly missing?: boolean;
+}
+
+export async function reportBrief(plane: Plane, outcome: BriefOutcome): Promise<void> {
+	const { missing: _missing, ...input } = outcome;
+	const made = outcome.failure === null && outcome.missing !== true ? await plane.create("CF-COLLECTORS-17", input) : null;
+	if (made === null || (made.ok && made.replayed)) await plane.report("collector.brief.delivered", { ...outcome });
+}
+
+// ── 11, 12, 13 claude-mem ────────────────────────────────────────────────────
+
+/** What the collector wrote for one claude-mem row. */
+export interface ForwardedWrite {
+	readonly database: string;
+	readonly sourceEvent: string;
+	readonly revision: string;
+	readonly bodyDigest: string;
+	readonly repo: string;
+}
+
+/** Follows a written row; a row already followed at another revision is reported as revised and superseded. */
+export async function trackForwarded(plane: Plane, write: ForwardedWrite): Promise<void> {
+	const made = await plane.create("CF-COLLECTORS-11", { ...write });
+	if (made?.ok !== true || !made.replayed || made.record.data["revision"] === write.revision || made.record.data["bodyDigest"] === write.bodyDigest) return;
+	const reported = await plane.act("CF-COLLECTORS-11", made.record.key, "report", { revision: write.revision, bodyDigest: write.bodyDigest, change: "revised" });
+	if (reported?.ok === true) await plane.act("CF-COLLECTORS-11", made.record.key, "supersede");
+}
+
+/** Reports followed rows the readable database no longer holds, or that now belong to another repository. */
+export async function reportGone(plane: Plane, database: string, rows: (sourceEvents: readonly string[]) => ReadonlyMap<string, { repo: string | null }>): Promise<void> {
+	const tracked = (await plane.query("CF-COLLECTORS-11", "tracked", { database })) as { sourceEvent: string; state: string; revision: string; bodyDigest: string; repo: string }[] | null | undefined;
+	if (!Array.isArray(tracked)) return;
+	const followed = tracked.filter((row) => row.state === "current" || row.state === "superseded");
+	const present = rows(followed.map((row) => row.sourceEvent));
+	for (const row of followed) {
+		const found = present.get(row.sourceEvent);
+		if (found !== undefined && (found.repo === null || found.repo === row.repo)) continue;
+		const change = found === undefined ? { change: "deleted" } : { change: "remapped", newRepo: found.repo };
+		await plane.act("CF-COLLECTORS-11", `${database}|${row.sourceEvent}`, "report", { revision: row.revision, bodyDigest: row.bodyDigest, ...change });
+	}
+}
+
+/** Flags a session with sensitive observations. False: not recorded, so the caller retries on the next pass. */
+export async function flagSensitive(plane: Plane, database: string, contentSessionId: string, observations: number): Promise<boolean> {
+	const made = await plane.create("CF-COLLECTORS-12", { database, contentSessionId, observations });
+	// With no data plane there is no hold to record, so the row is not kept waiting for one.
+	if (made === null) return plane.off?.() === true;
+	if (!made.ok) return false;
+	if (made.record.state === "released" && observations > Number(made.record.data["observations"])) {
+		return (await plane.act("CF-COLLECTORS-12", made.record.key, "reflag", { observations }))?.ok === true;
+	}
+	return true;
+}
+
+export interface Backfill {
+	readonly key: string;
+	readonly project: string;
+	readonly repo: string;
+	readonly state: string;
+}
+
+/** Proposes the skipped project names (never their text) and returns the mappings an operator approved. */
+export async function syncMappings(plane: Plane, skipped: ReadonlySet<string>): Promise<Backfill[] | null> {
+	for (const project of skipped) await plane.create("CF-COLLECTORS-13", { project: project.slice(0, 200), repo: "-" });
+	const records = await plane.list("CF-COLLECTORS-13", { state: ["approved", "backfilling", "complete"] });
+	return records?.map((record) => ({ key: record.key, state: record.state, project: String(record.data["project"]), repo: String(record.data["repo"]) })) ?? null;
+}
+
+/** Whether a backfill may send its next batch: false once an operator revoked it, or when the server cannot say. */
+export async function backfillOpen(plane: Plane, key: string): Promise<boolean> {
+	const records = await plane.list("CF-COLLECTORS-13", { keyPrefix: key });
+	return records?.some((record) => record.key === key && record.state === "backfilling") === true;
+}
+
+// ── 01 refused events ────────────────────────────────────────────────────────
+
+/** Holds the redacted body of a refused event on the server. False keeps only today's refused-emits line. */
+export async function holdRefused(plane: Plane, refusal: { host: string; collector: string; status: number; error: string; body: string }): Promise<boolean> {
+	const body = parseObject(refusal.body);
+	const key = body?.["idempotency_key"];
+	if (body === null || typeof key !== "string") return false;
+	const { idempotency_key: _key, ...rest } = body;
+	const held = await plane.create("CF-COLLECTORS-01", { host: refusal.host, collector: refusal.collector.replace(/[^A-Za-z0-9._-]/g, "-"), idempotencyKey: key, status: refusal.status, error: redact(refusal.error).slice(0, 400), body: rest });
+	return held?.ok === true;
+}
+
+/** Posts one event with its idempotency key, for a rescan. */
+export async function postKeyed(surface: string, body: string, env: Env = process.env): Promise<boolean> {
+	const token = resolveBearer(surface, env);
+	try {
+		const response = await fetch(`${serverUrl(env)}/events`, {
+			method: "POST",
+			headers: { "content-type": "application/json", "x-substrate-replay": "1", ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
+			body,
+			signal: AbortSignal.timeout(3000),
+		});
+		return response.status === 202;
+	} catch {
+		return false;
+	}
+}

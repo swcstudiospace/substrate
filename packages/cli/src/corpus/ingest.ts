@@ -21,6 +21,7 @@ import {
 	inspectBytes,
 	type CorpusDocument,
 	type CorpusEntry,
+	type CorpusIngestRequest,
 	type CorpusIngestResponse,
 	type CorpusPlanResponse,
 	type IngestStatus,
@@ -96,6 +97,17 @@ function renamedFromRow(item: PlanItem): { repo: string; path: string } | null {
 	return path === "" || (repo === item.repo && path === item.path) ? null : { repo, path };
 }
 
+/**
+ * What the scan saw and did not send, for the server to keep out of its removals. Undefined when the scan cannot name
+ * every skip (the listed skips are capped, the counts are exact): a partial list would read as the rest being gone.
+ */
+export function completeSkips(report: Inventory["report"]): CorpusIngestRequest["skipped"] {
+	const total = Object.values(report.skippedByReason).reduce((sum, count) => sum + count, 0);
+	if (total > report.skipped.length) return undefined;
+	// A path the server's rules refuse cannot be named in a request, and no manifest row has one.
+	return report.skipped.filter((skip) => skip.reason !== "bad-path").map(({ repo, path, reason }) => ({ repo, path, reason }));
+}
+
 export async function executeIngest(input: IngestInput): Promise<IngestOutcome> {
 	const counts: Record<IngestStatus, number> = { ingested: 0, updated: 0, unchanged: 0, tombstoned: 0, refused: 0, failed: 0 };
 	const problems: IngestProblem[] = [];
@@ -152,9 +164,10 @@ export async function executeIngest(input: IngestInput): Promise<IngestOutcome> 
 		}
 	}
 	const pending = [...tombstones.values()];
+	const skipped = completeSkips(input.inventory.report);
 	for (let start = 0; start < pending.length && state.fatal === null; start += MAX_INGEST_TOMBSTONES) {
 		const chunk = pending.slice(start, start + MAX_INGEST_TOMBSTONES);
-		const response = await input.client.ingest({ protocol: CORPUS_PROTOCOL, documents: [], tombstones: chunk });
+		const response = await input.client.ingest({ protocol: CORPUS_PROTOCOL, documents: [], tombstones: chunk, ...(skipped === undefined ? {} : { skipped }) });
 		if (response.ok) absorb(response.value, chunk);
 		else failAll(chunk, response.error);
 	}

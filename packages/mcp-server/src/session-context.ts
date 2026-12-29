@@ -178,6 +178,8 @@ export interface SessionContext {
 	notes: string[];
 	/** Handoffs offered to the asking surface and asks open on it (CF-THREADS-16, 17); absent when there are none. */
 	threads?: { handoffs: unknown[]; asks: unknown[] };
+	/** Observation, rollback-point and contention lines of the asking session (CF-SESSIONS-03, 05, 13); absent when there are none. */
+	sessionNotes?: string[];
 }
 
 export interface SessionContextRequest {

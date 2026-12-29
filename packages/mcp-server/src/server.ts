@@ -74,7 +74,7 @@ import { parseAcknowledgeBody, parseDirectivesQuery, parseQueueBody, parseSessio
 import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundaryError, queueSteering, type SteeringWriteResult } from "./planning/steering-tools.ts";
 import { z, ZodError } from "zod";
 import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISABLED_MESSAGE } from "./session-context.ts";
-import { buildAgentCard, isKnownCardSurface } from "./agent-card.ts";
+import { isKnownCardSurface } from "./agent-card.ts";
 import { parseBriefProfile } from "./brief-profile.ts";
 import { syncLagSeconds } from "./corpus/sync-event.ts";
 import { freshnessGauges } from "./docs-freshness.ts";
@@ -101,6 +101,8 @@ import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metric
 import { registeredClients } from "./client-registry.ts";
 import { redact } from "./redact.ts";
 import { restDeclaration } from "./route-policy.ts";
+import { bearerOf, clientAddress, elevated, identityContext, refusesBearer, sendThrottled, throttledRefusal } from "./dataplane/hooks/identity.ts";
+import { IDENTITY } from "./dataplane/features/identity/index.ts";
 // insights:begin
 import { insightIdOf } from "./insights/route.ts";
 import { insightIndexResponse, insightResponse } from "./insights/serve.ts";
@@ -620,6 +622,8 @@ export function createHttpServer(
 	// `/livez` (uplift-4 S3) answers from this monitor alone: no store, no plane.
 	const loopLag = new LoopLagMonitor();
 	loopLag.start();
+	// The corpus refresh jobs read the same checkouts the merge trigger does.
+	substrate.docsSource = (dataset) => localIngestSource(dataset, config, options.docsIngestBaseDir ?? process.cwd());
 	// Read once here so a malformed `SUBSTRATE_BURN_*` ceiling warns at boot, not on
 	// the first scrape; the route re-reads the environment per request and the
 	// reader warns once per variable, so this line never repeats itself.
@@ -673,6 +677,11 @@ export function createHttpServer(
 		script: (script, keys, args) => substrate.cacheScript(script, keys, args),
 		now,
 		record: (verdict) => observability.observer.admission?.(verdict),
+		override: async (surface, klass) => {
+			const identity = identityContext(substrate.dataplane);
+			return identity === null ? null : IDENTITY.budgets.limitFor(identity, surface, klass);
+		},
+		decided: (overrideId, admitted) => IDENTITY.budgets.decided(overrideId, admitted),
 	});
 	// The held long polls: their own slots, not a token of the shared budget (`admission.ts`, `LongPollSlots`).
 	const longPolls = new LongPollSlots();
@@ -778,6 +787,7 @@ export function createHttpServer(
 			}
 		}
 		if (fabric.refuse) {
+			if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: "fabric-refused" })) return;
 			sendJson(res, 401, { error: fabric.refuse.reason });
 			return;
 		}
@@ -842,6 +852,7 @@ export function createHttpServer(
 				const anonRoute = anonymousRoute(url.pathname);
 				observability.instruments.recordAnonymous({ route: anonRoute, claimedSurface: claim.surface });
 				anonymousLog.record(anonRoute, claim.surface);
+				if (substrate.dataplane?.runs("identity") === true) IDENTITY.anonymous.seen(anonRoute, claim.surface, new Date());
 			}
 		});
 
@@ -885,6 +896,7 @@ export function createHttpServer(
 			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
 			// Off, the routes do not exist (404 to a known caller), so there is nothing to record a denial of.
 			if (supersetTool !== undefined && substrate.superset !== null) recordSupersetDenial(supersetTool);
+			if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: unmappedBearer(config, authorization) ? "unknown-bearer" : "missing-bearer" })) return;
 			sendJson(res, 401, { error: "unknown or missing bearer token" });
 			return;
 		}
@@ -893,9 +905,25 @@ export function createHttpServer(
 		if (isGuestSurface(surface)) {
 			const refusal = guestRouteRefusal(config.guests, surface, url.pathname);
 			if (refusal !== null) {
+				if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: "guest-refused", surface, tool: url.pathname })) return;
 				sendJson(res, 403, refusal);
 				return;
 			}
+		}
+		// CF-IDENTITY: a throttled source, a revoked bearer or an ended seat is stopped here, and a live elevation raises this route.
+		const identity = identityContext(substrate.dataplane);
+		if (identity !== null && !supersetWebhook && !openHealth) {
+			const throttle = await IDENTITY.failures.admit(identity, { address: clientAddress(req), surface });
+			if (throttle !== null) {
+				sendThrottled(res, throttle);
+				return;
+			}
+			const token = bearerOf(authorization);
+			if (surface !== null && token !== null && (await refusesBearer(identity, surface, token, route))) {
+				sendJson(res, 401, { error: "unknown or missing bearer token" });
+				return;
+			}
+			if (!caller.isOperator && fabricOperation !== undefined && (await elevated(substrate.dataplane, surface, [fabricOperation]))) caller.isOperator = true;
 		}
 		// Every POST that parses a JSON body answers 415 to any other media type. This runs after the bearer, so a
 		// caller with none still gets its 401, and before admission, so a refused request spends no budget.
@@ -923,6 +951,10 @@ export function createHttpServer(
 				sendBudgetRefusal(res, verdict);
 				return;
 			}
+		}
+		// CF-IDENTITY-01: who this call was, from authentication alone. `/mcp` records each tool call in `handleMcp`.
+		if (identity !== null && klass !== null && fabricOperation !== undefined && !fabricOperation.startsWith("rest:")) {
+			void IDENTITY.attributions.record(identity, { requestId: randomUUID(), tool: fabricOperation, surface, ...(caller.fabric === undefined ? {} : { fabric: caller.fabric }) });
 		}
 		try {
 			if (req.method === "GET" && url.pathname === "/healthz") {
@@ -1190,7 +1222,7 @@ export function createHttpServer(
 					sendJson(res, 403, { error: cardRefusal });
 					return;
 				}
-				sendJson(res, 200, buildAgentCard(cardSurface, await substrate.teachablesForSurface(cardSurface)));
+				sendJson(res, 200, await substrate.agentCard(cardSurface));
 				return;
 			}
 
@@ -1224,6 +1256,8 @@ export function createHttpServer(
 				// Phase 98 U1: explicit chain params (`last_trace_id` + `past_trace_ids`). An `If-None-Match`-style header was
 				// rejected — that header is the ETag cache validator, and a 304 still mints and links a fresh trace.
 				const body = LIVE_BRIEF_INPUT.omit({ session_binding: true, if_none_match: true }).extend({ surface: z.string().optional(), last_trace_id: z.string().optional(), past_trace_ids: z.array(z.string()).optional() }).parse(raw ? JSON.parse(raw) : {});
+				// Phase 98 U1: one fresh trace id per answer (304s included), linked to the chain the caller offered.
+				const trace = chainBriefTrace({ last_trace_id: body.last_trace_id, past_trace_ids: body.past_trace_ids });
 				rememberClaim(claim, body);
 				// A tokened caller's brief is its own surface's: a body naming another is refused, not served as theirs.
 				const briefRefusal = surfaceClaimRefusal(surface, body.surface);
@@ -1245,7 +1279,7 @@ export function createHttpServer(
 					sendJson(res, 400, { error: requested.error });
 					return;
 				}
-				const { detail: brief, notModified } = await substrate.briefConditional(
+				const { detail: brief, notModified, mode } = await substrate.briefConditional(
 					{
 						...(typeof body.repo === "string" ? { repo: body.repo } : {}),
 						...(typeof body.branch === "string" ? { branch: body.branch } : {}),
@@ -1259,14 +1293,13 @@ export function createHttpServer(
 					// The profile follows the resolved bearer, never the body's `surface` (attribution only).
 					surface,
 					{ caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: { repo: body.repo, branch: body.branch, graph_id: body.graph_id, session_id: body.session_id, steering_session_id: body.steering_session_id, surface: body.surface, profile: body.profile }, transport: "rest" },
+					{ traceId: trace.trace_id, sinceTraceId: body.since_trace_id },
 				);
 				// uplift-2 R1: the caller can tell a degraded or snapshot brief from a
 				// complete one and skip one it already holds. A degraded answer is still
 				// 200 — the fail-open contract is unchanged; only the headers say so.
 				// `no-cache` means revalidate, not "do not store": the ETag is the validator.
-				// Phase 98 U1: one fresh trace id per answer (304s included), linked to the chain the caller offered. It rides
-				// headers only — the markdown body (and so the ETag) is untouched, so caching semantics are unchanged.
-				const trace = chainBriefTrace({ last_trace_id: body.last_trace_id, past_trace_ids: body.past_trace_ids });
+				// The trace rides headers only — the markdown body (and so the ETag) is untouched, so caching semantics are unchanged.
 				const headers: Record<string, string> = {
 					etag: brief.etag,
 					"cache-control": "no-cache",
@@ -1276,6 +1309,7 @@ export function createHttpServer(
 					// uplift-4 S4: additive; present only when the text is a last-good served inside the stale window.
 					...(brief.ageS !== undefined ? { "x-substrate-brief-age": String(brief.ageS) } : {}),
 					[BRIEF_TRACE_HEADER]: trace.trace_id,
+					...(mode === undefined ? {} : { "x-substrate-brief-mode": mode }),
 					...(trace.past_trace_ids.length > 0 ? { [BRIEF_TRACE_PAST_HEADER]: trace.past_trace_ids.join(",") } : {}),
 				};
 				if (notModified) {
@@ -2230,12 +2264,20 @@ export function createHttpServer(
 				// refusal under `?wait=1` is an outage of the docs plane, not a
 				// permission decision about the caller: 503 with the reason. A checkout that
 				// cannot be read fails the job the same way and the pinned version keeps serving.
+				// A durable job survives a restart; the corpus sweep runs it.
+				// `?wait=1` asks for the outcome on this reply, which only the in-process run can give.
+				const wait = url.searchParams.get("wait") === "1";
+				const durable = wait ? { durable: false as const } : await substrate.acceptDocsRefresh({ dataset, commit: fields.commit, contentSha256: fields.content_sha256 });
+				if (durable.durable) {
+					sendJson(res, 202, { accepted: true, job: durable.jobId, dataset, commit: fields.commit, durable: true });
+					return;
+				}
 				const accepted = await substrate.startDocsRefresh(
 					{ ...fields, roots: source.roots, pages: source.pages, ...(source.head === undefined ? {} : { head: source.head }) },
 					surface,
-					{ wait: url.searchParams.get("wait") === "1" },
+					{ wait },
 				);
-				sendJson(res, accepted.status, accepted.body);
+				sendJson(res, accepted.status, accepted.status === 202 && substrate.dataplane?.runs("corpus") ? { ...accepted.body, durable: false } : accepted.body);
 				return;
 			}
 

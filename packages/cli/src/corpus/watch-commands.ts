@@ -59,6 +59,8 @@ export interface WatchContext {
 	git: GitBytesRunner;
 	readFile: (path: string) => Uint8Array;
 	emit: EmitDocsSync | undefined;
+	/** Builds and posts the repository digests the server says are owed, after a watched sync. */
+	digestDues?: ((repos: readonly string[]) => Promise<void>) | undefined;
 	now: () => number;
 	out: (text: string) => void;
 	err: (text: string) => void;
@@ -197,15 +199,18 @@ export async function runWatchCommand(ctx: WatchContext, command: WatchCommand):
 			now: ctx.loop?.now ?? ctx.now,
 			sleep: stopper.sleep,
 			stopped: stopper.stopped,
-			sync: (request: LoopSyncRequest) =>
-				runSync(deps, {
+			sync: async (request: LoopSyncRequest) => {
+				const result = await runSync(deps, {
 					repos: request.repo === FULL_SWEEP ? null : [request.repo],
 					trigger: request.trigger,
 					execute: true,
 					// Only the sweep goes to the network; a change the checkout shows is read from the mirror as it is.
 					fetchMirrors: request.trigger === "sweep",
 					firstSignalAtMs: request.firstSignalAtMs,
-				}),
+				});
+				if (result.outcome !== "failed") await ctx.digestDues?.(result.repos);
+				return result;
+			},
 			runner: ctx.runner,
 			readHints: ctx.loop?.readHints ?? (() => readHints(ctx.settings.spoolDir)),
 			watchFactory: ctx.loop?.watchFactory ?? defaultWatchFactory,

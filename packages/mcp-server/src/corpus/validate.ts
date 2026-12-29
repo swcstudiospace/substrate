@@ -16,6 +16,8 @@ import {
 	MAX_NEARDUP_THRESHOLD,
 	MAX_PLAN_ENTRIES,
 	MIN_NEARDUP_THRESHOLD,
+	SKIP_REASONS,
+	type SkipReason,
 	hasControlCharacter,
 	isCorpusSource,
 	isDocKind,
@@ -137,7 +139,24 @@ export function parsePlanRequest(raw: unknown): Parsed<CorpusPlanRequest> {
 		seen.add(key);
 		entries.push(entry.value);
 	}
-	return { ok: true, value: { protocol: CORPUS_PROTOCOL, entries, scope: scope.value } };
+	const skipped = parseSkipped(raw.skipped);
+	if (!skipped.ok) return skipped;
+	return { ok: true, value: { protocol: CORPUS_PROTOCOL, entries, scope: scope.value, ...(skipped.value === undefined ? {} : { skipped: skipped.value }) } };
+}
+
+function parseSkipped(raw: unknown): Parsed<CorpusPlanRequest["skipped"]> {
+	if (raw === undefined) return { ok: true, value: undefined };
+	if (!Array.isArray(raw) || raw.length > MAX_PLAN_ENTRIES) return refuse("bad-request", `skipped must be an array of at most ${MAX_PLAN_ENTRIES}`);
+	const skipped: NonNullable<CorpusPlanRequest["skipped"]> = [];
+	for (const item of raw) {
+		if (!isRecord(item)) return refuse("bad-request", "a skipped path must be an object");
+		const { repo, path, reason } = item;
+		if (typeof repo !== "string" || !isValidRepo(repo)) return refuse("bad-repo");
+		if (typeof path !== "string" || !isValidPath(path)) return refuse("bad-path");
+		if (!SKIP_REASONS.includes(reason as SkipReason)) return refuse("bad-request", "unknown skip reason");
+		skipped.push({ repo, path, reason: reason as SkipReason });
+	}
+	return { ok: true, value: skipped };
 }
 
 /**
@@ -176,7 +195,9 @@ export function parseIngestRequest(raw: unknown): Parsed<CorpusIngestRequest> {
 		seen.add(key);
 		tombstones.push({ repo, path });
 	}
-	return { ok: true, value: { protocol: CORPUS_PROTOCOL, documents, tombstones } };
+	const skipped = parseSkipped(raw.skipped);
+	if (!skipped.ok) return skipped;
+	return { ok: true, value: { protocol: CORPUS_PROTOCOL, documents, tombstones, ...(skipped.value === undefined ? {} : { skipped: skipped.value }) } };
 }
 
 /** `POST /corpus/reconcile`: the protocol version and `execute`. An absent `execute` is a dry run, so a body that forgot it repairs nothing. */

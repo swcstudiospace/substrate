@@ -394,10 +394,15 @@ class ProposeClient:
             raise BearerMissing(f"no bearer for surface {self.surface}")
         return bearer
 
+    def send(self, url: str, body: bytes, extra: dict[str, str] | None = None) -> httpx.Response:
+        """POST ``body`` as JSON with this surface's bearer."""
+        headers = {"content-type": "application/json",
+                   "authorization": f"Bearer {self.bearer()}", **(extra or {})}
+        return self._client.post(url, content=body, headers=headers)
+
     def post(self, body: bytes) -> tuple[int, dict[str, Any]]:
-        headers = {"content-type": "application/json", "authorization": f"Bearer {self.bearer()}"}
         try:
-            response = self._client.post(self.url, content=body, headers=headers)
+            response = self.send(self.url, body)
         except httpx.HTTPError as error:
             raise BridgeError(f"transport error: {type(error).__name__}") from None
         try:
@@ -474,6 +479,58 @@ def _rationale(name: str, group: list[Record]) -> str:
             f"substrate bridge (D-10). Records: {records}")
 
 
+# --- data plane -------------------------------------------------------------------------------
+
+REFUSED_DRAFTS = "CF-SKILLS-04"
+HELD_WRITES = "CF-SKILLS-06"
+
+
+def park_refused(plane: Any, name: str, files: dict[str, str], rules: list[str], error: str) -> str | None:
+    """``"parked"`` once the refused draft is stored (or the feature is off): only then may records go.
+    ``OVERSIZE`` when the plane can never take this draft; None to try again on a later tick."""
+    outcome = plane.create(REFUSED_DRAFTS, {"name": name, "files": files, "rules": rules[:50],
+                                            "error": error[:500]})
+    if not outcome:
+        return None
+    if outcome.get("ok") is True or outcome.get("code") == "dataplane.disabled":
+        return "parked"
+    return OVERSIZE if outcome.get("code") == "dataplane.invalid-input" else None
+
+
+def _held_files(library: Path | str, name: str, group: list[Record]) -> dict[str, str]:
+    try:
+        base = base_tree(library, name)
+        return proposal_for(base, replay(base, group, name))[0]
+    except Skip:
+        return {}
+
+
+def report_hold(plane: Any, library: Path | str, name: str, group: list[Record], reason: str) -> None:
+    """Idempotent: the same records name one hold. An unanswered report is sent on a later tick."""
+    if SKILL_NAME_RE.fullmatch(name):
+        plane.create(HELD_WRITES, {"name": name, "recordIds": [r.id for r in group],
+                                   "reason": reason[:500], "files": _held_files(library, name, group)})
+
+
+def settle_holds(plane: Any, records: list[Record], log_path: Path) -> list[Record]:
+    """Remove exactly the records a terminal ruling names; report holds whose records are all gone."""
+    outcome = plane.query(HELD_WRITES, "rulings")
+    if not outcome or outcome.get("ok") is not True:
+        return records
+    by_id = {r.id: r for r in records}
+    removed: set[str] = set()
+    for hold in outcome.get("result") or []:
+        ids = [i for i in hold.get("recordIds", []) if i in by_id]
+        if hold.get("state") in ("discarded", "proposed"):
+            for record_id in ids:
+                _unlink(by_id[record_id].path, log_path)
+                _log(log_path, {"id": record_id, "status": hold["state"]})
+                removed.add(record_id)
+        elif not ids:
+            plane.act(HELD_WRITES, str(hold.get("key")), "gone")
+    return [r for r in records if r.id not in removed]
+
+
 # --- ticks ------------------------------------------------------------------------------------
 
 
@@ -486,12 +543,15 @@ def run_once(
     log_path: Path | str = BRIDGE_LOG,
     held_path: Path | str = HELD_STATE,
     now: float | None = None,
+    plane: Any = None,
 ) -> RunResult:
     """One bridge tick over Hermes' pending skills records."""
     now = time.time() if now is None else now
     log_path, held_path = Path(log_path), Path(held_path)
     result = RunResult()
     records = load_pending(pending_dir)
+    if plane is not None:
+        records = settle_holds(plane, records, log_path)
     if not records:
         if held_path.exists():
             _save_held(held_path, {})
@@ -509,6 +569,8 @@ def run_once(
 
     def hold(name: str, group: list[Record], reason: str) -> None:
         library_skill = name in lib or any(n in lib for r in group for n in record_names(r))
+        if plane is not None and reason != OVERSIZE:
+            report_hold(plane, library, name, group, reason)
         for record in group:
             result.held += 1
             if held.get(record.id) == reason:
@@ -567,6 +629,13 @@ def run_once(
             result.proposed += 1
         elif status == 400:
             rules = sorted({str(f.get("rule")) for f in reply.get("findings") or [] if isinstance(f, dict)})
+            parked = "parked" if plane is None else park_refused(plane, name, files, rules, str(reply.get("error", "")))
+            if parked == OVERSIZE:
+                hold(name, group, OVERSIZE)
+                continue
+            if parked is None:
+                result.kept += len(group)
+                continue
             finish(group, {"name": name, "ids": ids, "status": "rejected", "pr_url": None,
                            "error": str(reply.get("error", ""))[:400], "rules": rules})
             result.rejected += 1

@@ -6,13 +6,13 @@ const all: readonly FeatureSpec<Record<string, unknown>>[] = FEATURES;
 const byId = new Map(all.map((feature) => [feature.id, feature]));
 
 describe("Continuum data plane feature catalogue", () => {
-	test("holds 200 features with the promised count per surface", () => {
+	test("holds 400 features with the promised count per surface", () => {
 		for (const [surface, count] of Object.entries(FEATURE_SURFACES)) {
 			const features = FEATURES_BY_SURFACE[surface as FeatureSurface];
 			expect({ surface, count: features.length }).toEqual({ surface, count });
 			expect(features.filter((feature) => feature.surface !== surface || !feature.id.startsWith(`CF-${surface.toUpperCase()}-`))).toEqual([]);
 		}
-		expect(all).toHaveLength(200);
+		expect(all).toHaveLength(400);
 	});
 
 	test("ids and names are unique", () => {

@@ -192,6 +192,8 @@ export interface SteeringWiring {
  readonly idempotency: SteeringIdempotency<SteeringAcknowledgeReply>;
  readonly executeLiveCall: <T>(invocation: LiveSessionInvocation, effect: (prepared: PreparedLiveCall) => Promise<T>, dispatch?: PreparedLiveDispatch) => Promise<T>;
  readonly durable?: SteeringDurableReplies | null;
+ /** CF-RECALL-17: closes a derived attention item for its owner; null when nothing serves it. */
+ readonly closeAttention?: (caller: SteeringCaller, input: SteeringAcknowledgeInput) => Promise<SteeringAcknowledgeReply | null>;
 }
 export type SteeringWriteResult = { status: "queued"; directive_id: string; target_session_id: string; queued_at_ms: number; sequence?: number } | { status: "acknowledged"; directive_id: string; outcome: SteeringOutcome; confirmed: boolean; sequence?: number } | LiveCallFailure | { status: "refused"; error: SteeringError } | { status: "misconfigured"; errors: SteeringConfigError[] } | { status: "not-configured" };
 export interface ListedSteeringDirective { id: string; author_principal_id: string; priority: string; action: string; body: string; plan_ref: { phase: string; plan: string } | null; conflicts_with_active_plan: boolean; created_at_ms: number; state: "queued" | "acknowledged"; outcome: SteeringOutcome | null; confirmed: boolean; queued_at_ms: number; acknowledged_at_ms: number | null; reason: SteeringAckReason | null }
@@ -407,7 +409,11 @@ export async function acknowledgeSteeringWithState(
 	// phase-F3:begin
 	if (input.directive_id.startsWith(MEMORY_PUSH_PREFIX)) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["pushed memory is derived context and clears when the session's focus moves on"] } };
 	// phase-F3:end
-	if (input.directive_id.startsWith(ATTENTION_DIRECTIVE_PREFIX)) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["attention items are derived and clear when their condition clears"] } };
+	if (input.directive_id.startsWith(ATTENTION_DIRECTIVE_PREFIX)) {
+		const closed = (await wiring.closeAttention?.(caller, input)) ?? null;
+		if (closed !== null) return closed;
+		return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["attention items are derived and clear when their condition clears"] } };
+	}
 	try {
 		return await wiring.executeLiveCall<SteeringAcknowledgeReply>({
 			caller,

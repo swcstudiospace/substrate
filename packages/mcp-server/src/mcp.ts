@@ -64,6 +64,7 @@ import { contextWindowFor, registerContextWindowTools } from "./context-window/t
 import { registerDataplaneTools } from "./dataplane/engine/tools.ts";
 import { contentionFor, deliverableDirectives } from "./dataplane/hooks/steering.ts";
 import { gateDataplaneCalls } from "./dataplane/hooks/tool-dispatch.ts";
+import { HTIL_SWEEP_LOCK } from "./dataplane/features/operations/host.ts";
 import { parseSessionSnapshotArgs, SESSION_SNAPSHOT_DISABLED, SESSION_SNAPSHOT_DISABLED_MESSAGE } from "./session-snapshot.ts";
 import { approvalRefValid, RailwayRequestError, type ServiceRef, type WriteGate, type WriteOutcome, type WriteRefusal } from "./railway.ts";
 import { redact, redactValue } from "./redact.ts";
@@ -183,6 +184,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				steering_session_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/).optional().describe("Explicit live handle for private steering."),
 				session_binding: SESSION_BINDING_INPUT,
 				last_trace_id: z.string().optional().describe("the `trace_id` from an earlier brief answer; the next answer links it in `past_trace_ids`"),
+				...(substrate.dataplane === null
+					? {}
+					: { since_trace_id: z.string().max(128).optional().describe("the `trace_id` of the brief you still hold for this `session_id`: the answer is what changed since it, or the whole brief when that cannot be said") }),
 				past_trace_ids: z.array(z.unknown()).optional().describe("older `trace_id`s you still hold; kept in order, bounded to the last 5"),
 			},
 			outputSchema: {
@@ -198,7 +202,10 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				past_trace_ids: z.array(z.string()).describe("the chain this answer links into: your `past_trace_ids` plus your `last_trace_id`, bounded to the last 5; empty on a fresh chain"),
 				...(substrate.dataplane === null
 					? {}
-					: { completeness: z.object({ state: z.enum(["COMPLETE", "PARTIAL"]), missingPlanes: z.array(z.object({ plane: z.string(), reason: z.enum(["down", "skipped", "timeout"]) })) }).optional().describe("which planes this brief lacks, and why") }),
+					: {
+							completeness: z.object({ state: z.enum(["COMPLETE", "PARTIAL"]), missingPlanes: z.array(z.object({ plane: z.string(), reason: z.enum(["down", "skipped", "timeout"]) })) }).optional().describe("which planes this brief lacks, and why"),
+							brief_mode: z.enum(["delta", "full"]).optional().describe("present when `since_trace_id` was sent: whether the text is the changes since that brief or the whole brief"),
+						}),
 			},
 		},
 		async (args) => {
@@ -224,7 +231,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			// live invocation args: the service parses those under its strict brief input, which knows no trace.
 			const { last_trace_id: _lastTrace, past_trace_ids: _pastTraces, ...liveArgs } = args;
 			const trace = chainBriefTrace({ last_trace_id, past_trace_ids });
-			const { detail, notModified } = await substrate.briefConditional({ repo, branch, graph_id, session_id, steering_session_id, surface: briefSurface }, if_none_match, requested.profile, callerSurface, liveOptions(liveArgs, session_binding));
+			const since = "since_trace_id" in args && typeof args.since_trace_id === "string" ? args.since_trace_id : undefined;
+			const { detail, notModified, mode } = await substrate.briefConditional({ repo, branch, graph_id, session_id, steering_session_id, surface: briefSurface }, if_none_match, requested.profile, callerSurface, liveOptions(liveArgs, session_binding), { traceId: trace.trace_id, sinceTraceId: since });
 			if (notModified) {
 				return {
 					...text(`brief unchanged (etag ${detail.etag})`),
@@ -248,6 +256,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					surface: briefSurface,
 					failed_sources: detail.failed,
 					...(detail.completeness === undefined ? {} : { completeness: detail.completeness }),
+					...(mode === undefined ? {} : { brief_mode: mode }),
 					snapshot_at: detail.snapshotAt,
 					profile: detail.profile,
 					...(detail.ageS !== undefined ? { age_s: detail.ageS } : {}),
@@ -417,7 +426,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 		// The writer is the token's surface, as for `memory_write`: `memoryToolWriter` decides it, and nothing the caller sends does.
 		async ({ recall_id, item_key, source, intent, outcome }) => {
-			const reply = await substrate.recordRecallFeedback({
+			const reply = await substrate.judgeRecall(callerSurface, {
 				recallId: recall_id,
 				itemKey: item_key,
 				source,
@@ -1475,7 +1484,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				inputSchema: { graph_id: z.string(), node_id: z.string().optional(), max_tokens: z.number().int().positive().optional(), max_cost_usd: z.number().positive().optional(), max_wall_s: z.number().int().positive().optional(), clear: z.boolean().optional() },
 				annotations: { destructiveHint: false, idempotentHint: true },
 			},
-			async (args) => budgetReply(await substrate.loopBudgetSetReply({ surface: callerSurface }, args)),
+			async (args) => budgetReply((await substrate.loopBudgetSetRefusal(isOperator, args)) ?? (await substrate.loopBudgetSetReply({ surface: callerSurface }, args))),
 		);
 		server.registerTool(
 			"loop_budget",
@@ -2262,7 +2271,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const bus = htilBusFor(callerSurface ?? "claude-code");
 			if (!bus) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			try {
-				const swept = await bus.sweepEscalating(Date.now());
+				// CF-OPERATIONS-11 sweeps the same bus: one sweep at a time.
+				const sweep = () => bus.sweepEscalating(Date.now());
+				const swept = substrate.dataplane?.runs("operations") === true ? await substrate.dataplane.serverContext().lock(HTIL_SWEEP_LOCK, sweep) : await sweep();
 				return json({ escalated: swept.escalated.map((item) => ({ question_id: item.question_id, severity: item.severity, due_at: item.due_at })), expired: swept.expired.map((item) => item.question_id) });
 			} catch (error) {
 				if (error instanceof HtilBusError) return { ...json({ error: error.rule, message: error.message }), isError: true };
@@ -3411,6 +3422,13 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				target_surface: surfaceSchema.describe("The surface whose live sessions may be read."),
 				grantee: surfaceSchema.describe("The surface that may read them."),
 				repo: z.string().describe("owner/name of the repository the sessions are live in."),
+				...(substrate.dataplane === null
+					? {}
+					: {
+							reason: z.string().max(400).optional().describe("why the grant is made; kept on the grant record"),
+							expires_at: z.string().max(40).optional().describe("ISO time the grant ends; 24 hours from now by default"),
+							request_id: z.string().max(64).optional().describe("idempotency key of this grant; a fresh one by default"),
+						}),
 			},
 			annotations: { destructiveHint: false, idempotentHint: false },
 		},
@@ -3780,7 +3798,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { destructiveHint: false, idempotentHint: false },
 		},
 		async (args) => {
-			const reply = await substrate.planningSectionWrite(callerSurface, args);
+			const reply = await substrate.planningSectionWrite(callerSurface, args, isOperator);
 			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
 		},
 	);
@@ -3896,7 +3914,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { readOnlyHint: true },
 		},
 		async () => {
-			const reply = substrate.skillLendStatus(isOperator);
+			const reply = await substrate.skillLendStatus(isOperator);
 			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
 		},
 	);

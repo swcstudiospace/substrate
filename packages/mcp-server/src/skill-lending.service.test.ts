@@ -34,7 +34,7 @@ describe("flag and surface", () => {
 		const { substrate, ledger } = world({}, ENTRIES);
 		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" })).body).toMatchObject({ error: "skill-lending.disabled" });
 		expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "*", borrower: "muse" })).status).toBe(503);
-		expect(substrate.skillLendStatus(true).status).toBe(503);
+		expect((await substrate.skillLendStatus(true)).status).toBe(503);
 		expect(ledger.events).toHaveLength(0);
 	});
 	test("an unauthenticated caller is 401", async () => {
@@ -56,7 +56,7 @@ describe("closed until granted", () => {
 		for (const refusal of refusals) expect(refusal).toEqual({ status: 404, body: { ok: false, error: "not-found" } });
 		expect(ledger.byAction("skill.lent")).toHaveLength(0);
 		expect(ledger.byAction("skill.lend-refused").map((event) => event.payload["reason"])).toEqual(["not-granted", "not-granted", "no-such-skill", "owner-invalid", "owner-invalid"]);
-		expect(substrate.skillLendStatus(true).body.refusals).toMatchObject({ "not-granted": 2, "no-such-skill": 1, "owner-invalid": 2 });
+		expect((await substrate.skillLendStatus(true)).body.refusals).toMatchObject({ "not-granted": 2, "no-such-skill": 1, "owner-invalid": 2 });
 	});
 
 	test("refusal notes are capped per borrower: a refusal loop stays counted but stops writing to the ledger", async () => {
@@ -65,7 +65,7 @@ describe("closed until granted", () => {
 		expect(await substrate.skillBorrow("muse", { owner: "omp" })).toMatchObject({ status: 404 });
 		expect(ledger.byAction("skill.lend-refused").filter((event) => event.payload["borrower"] === "hermes")).toHaveLength(SKILL_LEND_REFUSAL_NOTES_PER_MINUTE);
 		expect(ledger.byAction("skill.lend-refused").filter((event) => event.payload["borrower"] === "muse")).toHaveLength(1);
-		expect(substrate.skillLendStatus(true).body.refusals).toMatchObject({ "not-granted": SKILL_LEND_REFUSAL_NOTES_PER_MINUTE + 6 });
+		expect((await substrate.skillLendStatus(true)).body.refusals).toMatchObject({ "not-granted": SKILL_LEND_REFUSAL_NOTES_PER_MINUTE + 6 });
 	});
 
 	test("grant is operator-only: a non-operator writes nothing; an operator's grant opens exactly the skill it names", async () => {
@@ -77,14 +77,14 @@ describe("closed until granted", () => {
 		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" })).status).toBe(200);
 		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "retain-hygiene" })).status).toBe(404);
 		expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "Bad Name", borrower: "muse" })).status).toBe(400);
-		expect(substrate.skillLendStatus(false).status).toBe(403);
+		expect((await substrate.skillLendStatus(false)).status).toBe(403);
 	});
 
 	test("a grant that cannot be recorded on the ledger is not written", async () => {
 		const { substrate, ledger } = world(ON, ENTRIES);
 		ledger.failInsertFor = (event) => event.payload["action"] === "skill.lend-granted";
 		expect(await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "lease-fencing", borrower: "muse" })).toMatchObject({ status: 503, body: { error: "skill-lending.unavailable" } });
-		expect(substrate.skillLendStatus(true).body.grants).toHaveLength(0);
+		expect((await substrate.skillLendStatus(true)).body.grants).toHaveLength(0);
 		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" })).status).toBe(404);
 	});
 
@@ -104,14 +104,14 @@ describe("closed until granted", () => {
 		const again = await substrate.skillLendGrant("cursor", true, input);
 		expect(again).toMatchObject({ status: 200, body: { ok: true, existing: true, grant: { ...input, granted_by: "claude-code" } } });
 		expect(ledger.byAction("skill.lend-granted")).toHaveLength(1);
-		expect(substrate.skillLendStatus(true).body.grants).toHaveLength(1);
+		expect((await substrate.skillLendStatus(true)).body.grants).toHaveLength(1);
 	});
 
 	test("runtime grants share the seed's cap: past it a grant is refused and nothing is written", async () => {
 		const { substrate, ledger } = world({ ...ON, SUBSTRATE_SKILL_LENDING_GRANTS: GRANT("retain-hygiene") }, ENTRIES);
 		for (let i = 1; i < SKILL_LEND_MAX_GRANTS; i++) expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: `skill-${i}`, borrower: "muse" })).status).toBe(200);
 		expect(await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "lease-fencing", borrower: "muse" })).toMatchObject({ status: 409, body: { ok: false, error: "skill-lending.full" } });
-		expect(substrate.skillLendStatus(true).body.grants).toHaveLength(SKILL_LEND_MAX_GRANTS);
+		expect((await substrate.skillLendStatus(true)).body.grants).toHaveLength(SKILL_LEND_MAX_GRANTS);
 		expect(ledger.byAction("skill.lend-granted")).toHaveLength(SKILL_LEND_MAX_GRANTS - 1);
 	});
 });
@@ -154,7 +154,7 @@ describe("borrowing", () => {
 		expect(limited).toMatchObject({ status: 429, body: { ok: false, error: "skill-lending.rate-limited" } });
 		expect(limited.body.skill).toBeUndefined();
 		expect(ledger.byAction("skill.lent")).toHaveLength(SKILL_LEND_DELIVERIES_PER_MINUTE);
-		expect(substrate.skillLendStatus(true).body.refusals).toMatchObject({ "rate-limited": 1 });
+		expect((await substrate.skillLendStatus(true)).body.refusals).toMatchObject({ "rate-limited": 1 });
 		expect((await substrate.skillBorrow("muse", { owner: "omp" })).status).toBe(200);
 	});
 

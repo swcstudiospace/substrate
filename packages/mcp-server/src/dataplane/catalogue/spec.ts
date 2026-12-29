@@ -1,11 +1,11 @@
 /**
- * The Continuum data plane feature catalogue (ADR 0033): 200 features with their data types.
+ * The Continuum data plane feature catalogue (ADR 0033): 400 features with their data types.
  * A catalogue entry is a specification, not an implementation; `status` says how far it got.
  * Each surface module exports its types and a `satisfies` array, so a name in `types` that is
  * not one of the module's exported types fails the typecheck.
  */
 
-/** Features per surface; the catalogue test holds each module to its count (200 in all). */
+/** Features per surface; the catalogue test holds each module to its count (400 in all). */
 export const FEATURE_SURFACES = {
 	ultrathink: 18,
 	swarm: 22,
@@ -19,6 +19,18 @@ export const FEATURE_SURFACES = {
 	events: 10,
 	observability: 12,
 	lakehouse: 12,
+	loops: 17,
+	planning: 17,
+	corpus: 17,
+	recall: 17,
+	sessions: 17,
+	skills: 17,
+	collectors: 17,
+	planes: 17,
+	insights: 16,
+	identity: 16,
+	governance: 16,
+	operations: 16,
 } as const;
 export type FeatureSurface = keyof typeof FEATURE_SURFACES;
 
@@ -34,6 +46,7 @@ export const FEATURE_PHASES = {
 	163: "SpacetimeDB live state",
 	164: "Lakehouse, analytics and tracing",
 	165: "Catalogue delivery waves",
+	166: "Substrate subsystem enhancements",
 } as const;
 export type FeaturePhase = keyof typeof FEATURE_PHASES;
 

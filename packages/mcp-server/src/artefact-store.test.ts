@@ -31,6 +31,17 @@ describe("settings", () => {
 	});
 });
 
+describe("manifests", () => {
+	test("returns every manifest of a scope, past the listing's cap", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: null });
+		const total = ARTEFACT_LIST_MAX + 1;
+		for (let index = 0; index < total; index += 1) await store.put("repo:a/b", "omp", put(`f${index}`, `body ${index}`), NOW);
+		expect(await store.list("repo:a/b")).toHaveLength(ARTEFACT_LIST_MAX);
+		expect(await store.manifests("repo:a/b")).toHaveLength(total);
+		expect(await store.manifests("repo:other/none")).toEqual([]);
+	});
+});
+
 describe("parsePut", () => {
 	test("refuses a bad name, media type, base64, empty content, and anything over the cap at the boundary", () => {
 		const ok = { name: "a", media_type: "text/plain", content_base64: b64("x") };

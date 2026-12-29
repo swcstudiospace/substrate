@@ -10,13 +10,25 @@ import { type Admission, admitBatch, budgetRefusal } from "./admission.ts";
 import { type LiveCallFailure, LiveSessionBoundaryError, type PreparedLiveDispatch } from "./planning/steering-tools.ts";
 import { ZodError } from "zod";
 import { type McpCaller, createMcpServer } from "./mcp.ts";
-import { type Observability, auditRefusal, auditToolCalls, measureToolDispatch, toolCallsIn } from "./observe.ts";
+import { type McpToolCall, type Observability, auditRefusal, auditToolCalls, measureToolDispatch, toolCallsIn } from "./observe.ts";
 import { toolDeclaration } from "./route-policy.ts";
 import { refusalDigest } from "./repo-scope.ts";
 import type { Substrate } from "./service.ts";
 import { isGuestSurface } from "./types.ts";
 import { guestMcpRefusal } from "./guest-tenants.ts";
+import { clientAddress, elevated, guestMeterRefusal, identityContext, throttledRefusal } from "./dataplane/hooks/identity.ts";
+import { IDENTITY } from "./dataplane/features/identity/index.ts";
 import { DOCS_MAX_BODY_BYTES, auditRest, readBody, rememberClaim, send, sendBudgetRefusal, sendJson, stderrCause } from "./http-io.ts";
+
+/**
+ * What an elevation has to name for one call. The data plane's generic tools reach every feature, so naming the tool would
+ * grant them all: an elevation names `<feature>.<action or query>` (or `<feature>.get`) instead.
+ */
+export function elevationOperation({ tool, args }: McpToolCall): string {
+	if (tool !== "dataplane_act" && tool !== "dataplane_query" && tool !== "dataplane_get") return tool;
+	const named = (args ?? {}) as { feature?: unknown; action?: unknown; query?: unknown };
+	return `${String(named.feature)}.${tool === "dataplane_get" ? "get" : String(tool === "dataplane_act" ? named.action : named.query)}`;
+}
 
 /** A live batch that failed before any call ran, as its caller reads it: the arguments it could not parse, or an internal fault under its correlation id. */
 type LiveBatchFault = { error: "invalid arguments"; problem: string } | { error: "internal error"; correlation_id: string };
@@ -151,6 +163,8 @@ export async function handleMcp(
 	if (isGuestSurface(caller.surface)) {
 		const answer = guestMcpRefusal(body);
 		if (answer !== undefined) {
+			const tool = calls.find((call) => guestMcpRefusal({ jsonrpc: "2.0", id: 0, method: "tools/call", params: { name: call.tool } }) !== undefined)?.tool;
+			if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: "guest-refused", surface: caller.surface, tool })) return;
 			sendLiveRefusal(res, answer);
 			return;
 		}
@@ -169,6 +183,19 @@ export async function handleMcp(
 	const refused = await admitBatch(admission, caller.surface, calls);
 	if (refused !== null) {
 		sendBudgetRefusal(res, refused, budgetRefusal(body, refused));
+		return;
+	}
+	// CF-IDENTITY-12: a guest tenant's daily allowance, whatever the admission mode.
+	const unmetered = await guestMeterRefusal(substrate.dataplane, caller.surface, calls.map((call) => call.tool));
+	if (unmetered !== null) {
+		const data = { error: "tenant-allowance", reason: unmetered.reason, reset_at: unmetered.resetAt };
+		const elements: unknown[] = Array.isArray(body) ? body : [body];
+		const replies = elements.map((element) => ({
+			jsonrpc: "2.0" as const,
+			id: element !== null && typeof element === "object" && "id" in element ? (element.id ?? null) : null,
+			error: { code: -32000, message: `the tenant's daily allowance refused this call: ${unmetered.reason}${unmetered.resetAt === null ? "" : `; it resets at ${unmetered.resetAt}`}`, data },
+		}));
+		sendJson(res, 429, Array.isArray(body) ? replies : replies[0]);
 		return;
 	}
 
@@ -190,7 +217,13 @@ export async function handleMcp(
 		const { denials } = await auditToolCalls(observability, caller.surface, calls);
 		if (denials.size > 0) { sendJson(res, 200, auditRefusal(body, denials)); return; }
 	}
-	const server = createMcpServer(substrate, caller, { preparedLiveDispatch });
+	// CF-IDENTITY-07: operator for this request only when every call in it is elevated; a mixed batch is not split.
+	const dispatched = !caller.isOperator && (await elevated(substrate.dataplane, caller.surface, calls.map(elevationOperation))) ? { ...caller, isOperator: true } : caller;
+	const identity = identityContext(substrate.dataplane);
+	if (identity !== null) {
+		for (const call of calls) void IDENTITY.attributions.record(identity, { requestId: randomUUID(), tool: call.tool, surface: caller.surface, ...(caller.fabric === undefined ? {} : { fabric: caller.fabric }) });
+	}
+	const server = createMcpServer(substrate, dispatched, { preparedLiveDispatch });
 	const transport = new StatelessHttpTransport();
 	res.on("close", () => {
 		void transport.close();

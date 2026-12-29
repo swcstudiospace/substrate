@@ -724,6 +724,17 @@ describe("brief profile metrics and the estimated spend", () => {
 	});
 });
 
+describe("an offered digest", () => {
+	test("is never cut by the compact byte cap, which drops everything droppable first", () => {
+		const line = `- ${"x".repeat(200)}`;
+		const lines = Array.from({ length: 8 }, (_, index) => `${line}${index}`);
+		const of = (id: BriefSectionId, pinned: boolean): BriefSection => ({ id, lines, title: id, items: lines.map((text) => ({ text })), ...(pinned ? { pinned } : {}) });
+		const text = renderCompactBrief([of("others", false), of("digest", true)], COMPLETE, { ...LIMITS, bytes: MIN_COMPACT_BYTES });
+		for (const each of lines) expect(text).toContain(each);
+		expect(text).toContain("...omitted: graphs 8");
+	});
+});
+
 describe("graph generation keeps the brief entry current", () => {
 	test("a graph write moves the entry, so the profile never pins a stale section set", async () => {
 		const redis = new FakeRedis();

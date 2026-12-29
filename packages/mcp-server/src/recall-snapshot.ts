@@ -152,6 +152,8 @@ export interface RecallLine {
 	text: string;
 	type?: string;
 	digest?: string;
+	/** The memory entry the line was retained from, when the hit named one. */
+	entryId?: string;
 }
 
 /** B6: the provenance digest of one clipped recall line. */
@@ -189,6 +191,7 @@ const LineSchema = z.object({
 	text: z.string().min(1).max(MAX_RECALL_HIT_CHARS * 2),
 	digest: z.string().regex(/^[0-9a-f]{12}$/).optional(),
 	type: z.string().regex(/^[A-Za-z][A-Za-z_-]{0,15}$/).optional(),
+	entryId: z.string().min(1).max(256).optional(),
 });
 
 const SnapshotSchema = z.object({
@@ -318,6 +321,7 @@ export interface RecallHitInput {
 	type?: string;
 	/** The graph the memory was retained under (`DerivedMemoryHit.graph_id`); what a graph-scoped read filters on. */
 	graph_id?: string;
+	entry_id?: string;
 }
 
 /**
@@ -365,7 +369,7 @@ export function buildFanoutLines(hits: readonly RecallHitInput[], banks: readonl
 		seen.add(key);
 		const type = hit.type !== undefined && /^[A-Za-z][A-Za-z_-]{0,15}$/.test(hit.type) ? hit.type : undefined;
 		const digest = recallLineDigest(text);
-		lines.push(type !== undefined ? { text, type, digest } : { text, digest });
+		lines.push({ text, digest, ...(type === undefined ? {} : { type }), ...(hit.entry_id === undefined ? {} : { entryId: hit.entry_id }) });
 	}
 	return lines;
 }
