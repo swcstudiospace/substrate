@@ -65,9 +65,21 @@ export function claudeMemFromEnv(env: Record<string, string | undefined> = proce
 	if (mode === "off") return null;
 	const accessToken = env.CLAUDE_MEM_ACCESS_TOKEN?.trim();
 	if (!accessToken) return null;
-	const url = env.CLAUDE_MEM_URL?.trim() || DEFAULT_CLAUDE_MEM_URL;
+	const rawUrl = env.CLAUDE_MEM_URL?.trim() || DEFAULT_CLAUDE_MEM_URL;
+	// The bearer token travels to this URL, so it must parse and must be
+	// https — a misconfigured http:// or unparseable value configures
+	// nothing (fail-closed) instead of leaking the credential in plaintext.
+	// Plain http is tolerated only for an explicit loopback test endpoint.
+	let parsed: URL;
+	try {
+		parsed = new URL(rawUrl);
+	} catch {
+		return null;
+	}
+	const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1";
+	if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) return null;
 	return {
-		url: url.replace(/\/+$/, ""),
+		url: rawUrl.replace(/\/+$/, ""),
 		mode,
 		accessToken,
 		refreshToken: env.CLAUDE_MEM_REFRESH_TOKEN?.trim() || null,
@@ -180,9 +192,45 @@ interface JsonRpcReply {
 
 let nextRequestId = 1;
 
+/** One POST's parsed reply plus the session id the server issued, when it issued one. */
+interface PostReply {
+	reply: JsonRpcReply;
+	sessionId: string | null;
+}
+
 /**
- * One JSON-RPC call to the hosted MCP server: an `initialize` handshake,
- * then `tools/call`. Never rejects — every failure is a typed, redacted
+ * Parse one response body as a JSON-RPC reply. Streamable HTTP servers may
+ * answer with an SSE stream (`text/event-stream`): the reply is then the
+ * last `data:` frame that parses as a JSON-RPC object. A plain body must
+ * parse as JSON directly. Anything else is null (unparseable).
+ */
+function parseRpcBody(text: string, contentType: string): JsonRpcReply | null {
+	if (contentType.includes("text/event-stream") || text.startsWith("event:") || text.startsWith("data:")) {
+		let found: JsonRpcReply | null = null;
+		for (const line of text.split(/\r?\n/)) {
+			if (!line.startsWith("data:")) continue;
+			try {
+				const parsed: unknown = JSON.parse(line.slice("data:".length).trim());
+				if (parsed !== null && typeof parsed === "object") found = parsed as JsonRpcReply;
+			} catch {
+				// A non-JSON frame (a ping or comment) carries no reply; keep looking.
+			}
+		}
+		return found;
+	}
+	try {
+		const parsed: unknown = JSON.parse(text);
+		return parsed !== null && typeof parsed === "object" ? (parsed as JsonRpcReply) : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * One JSON-RPC call to the hosted MCP server: the full MCP lifecycle —
+ * `initialize`, `notifications/initialized`, then `tools/call` — carrying
+ * the `Mcp-Session-Id` the server issued (when it issued one) on every
+ * later request. Never rejects — every failure is a typed, redacted
  * `ClaudeMemError`. The access token travels in the authorization header
  * only; it never appears in a message, a result, or a metric label.
  */
@@ -192,8 +240,8 @@ async function callTool(
 	args: Record<string, unknown>,
 	options: { fetchImpl: FetchLike; timeoutMs: number; signal?: AbortSignal },
 ): Promise<ClaudeMemResult<unknown>> {
-	const signal = options.signal ?? AbortSignal.timeout(options.timeoutMs);
-	const post = async (payload: Record<string, unknown>): Promise<ClaudeMemResult<JsonRpcReply>> => {
+	let sessionId: string | null = null;
+	const post = async (payload: Record<string, unknown>): Promise<ClaudeMemResult<PostReply>> => {
 		let response: Response;
 		try {
 			response = await options.fetchImpl(config.url, {
@@ -202,9 +250,13 @@ async function callTool(
 					authorization: `Bearer ${config.accessToken}`,
 					"content-type": "application/json",
 					accept: "application/json, text/event-stream",
+					...(sessionId ? { "mcp-session-id": sessionId } : {}),
 				},
 				body: JSON.stringify(payload),
-				signal,
+				// Each POST gets its own timeout: handshake latency must not
+				// consume the tool call's budget. A caller-supplied signal
+				// (a shared fan-out budget) still wins for every POST.
+				signal: options.signal ?? AbortSignal.timeout(options.timeoutMs),
 			});
 		} catch (cause) {
 			if (cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError")) {
@@ -216,19 +268,25 @@ async function callTool(
 			const message = cause instanceof Error ? cause.message : String(cause);
 			return fail("network", `claude-mem ${tool}: unreachable (${redact(message).slice(0, 120)})`);
 		}
-		let body: unknown;
-		try {
-			body = await response.json();
-		} catch {
-			return fail("invalid-response", `claude-mem ${tool}: response was not JSON`, response.status);
-		}
-		if (response.status !== 200) {
+		const issued = response.headers.get("mcp-session-id");
+		if (issued) sessionId = issued;
+		// Status classifies FIRST: proxies and the provider answer errors
+		// with plain-text bodies, and a 401/429/5xx must keep its kind
+		// whether or not the body happens to parse as JSON.
+		if (response.status !== 200 && response.status !== 202) {
 			return fail(statusKind(response.status), `claude-mem ${tool}: http ${response.status}`, response.status);
 		}
-		if (body === null || typeof body !== "object") {
-			return fail("invalid-response", `claude-mem ${tool}: response was not a JSON-RPC object`, response.status);
+		let text: string;
+		try {
+			text = await response.text();
+		} catch {
+			return fail("invalid-response", `claude-mem ${tool}: response body could not be read`, response.status);
 		}
-		return { ok: true, value: body as JsonRpcReply };
+		// A notification is answered 202 with no body: success with no reply.
+		if (text.trim().length === 0) return { ok: true, value: { reply: {}, sessionId } };
+		const reply = parseRpcBody(text, response.headers.get("content-type") ?? "");
+		if (!reply) return fail("invalid-response", `claude-mem ${tool}: response was not a JSON-RPC object`, response.status);
+		return { ok: true, value: { reply, sessionId } };
 	};
 
 	const init = await post({
@@ -238,12 +296,17 @@ async function callTool(
 		params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "substrate-mcp", version: "1" } },
 	});
 	if (!init.ok) return init;
-	if (init.value.error) return mcpError(tool, init.value.error);
+	if (init.value.reply.error) return mcpError(tool, init.value.reply.error);
+	// The lifecycle requires this notification before any tool call; a
+	// sessionful server may reject an uninitialised call. Its own reply
+	// (202, empty) carries nothing, and a failure here is not the tool
+	// call's failure, so the result is deliberately not inspected.
+	await post({ jsonrpc: "2.0", method: "notifications/initialized" });
 
 	const reply = await post({ jsonrpc: "2.0", id: nextRequestId++, method: "tools/call", params: { name: tool, arguments: args } });
 	if (!reply.ok) return reply;
-	if (reply.value.error) return mcpError(tool, reply.value.error);
-	const result = reply.value.result;
+	if (reply.value.reply.error) return mcpError(tool, reply.value.reply.error);
+	const result = reply.value.reply.result;
 	if (result !== null && typeof result === "object" && "isError" in result && result.isError === true) {
 		return fail("mcp-error", `claude-mem ${tool}: tool reported an error`);
 	}
@@ -377,9 +440,13 @@ export async function getSummaries(
 }
 
 function receiptOf(payload: Record<string, unknown>, kind: ClaudeMemItem["provenance"]["kind"], fallbackId: string): ClaudeMemReceipt {
-	const id = textOrNull(payload.id, 200) ?? textOrNull(payload.memory_id, 200) ?? fallbackId;
-	const acknowledged = payload.acknowledged === true || payload.success === true || payload.ok === true || typeof payload.id === "string";
-	return { provenance: { plane: "claude-mem", kind, id }, acknowledged };
+	// An explicit false wins over any id: a refused write that names the id
+	// it refused is still a refused write. Otherwise acknowledgement needs
+	// an explicit true or a non-empty provider id.
+	const refused = payload.acknowledged === false || payload.success === false || payload.ok === false;
+	const id = textOrNull(payload.id, 200) ?? textOrNull(payload.memory_id, 200);
+	const acknowledged = !refused && (payload.acknowledged === true || payload.success === true || payload.ok === true || id !== null);
+	return { provenance: { plane: "claude-mem", kind, id: id ?? fallbackId }, acknowledged };
 }
 
 /** Capture: `save_observations` — observations observed by a session. The receipt's exact shape is a NAMED UNKNOWN; only an affirmative reply counts as acknowledged. */

@@ -20,13 +20,18 @@ import writeReceipt from "./__fixtures__/claude-mem-write-receipt.json";
 
 export interface RecordedClaudeMemRequest {
 	method: string;
-	/** The JSON-RPC method (`initialize` or `tools/call`). */
+	/** The JSON-RPC method (`initialize`, `notifications/initialized` or `tools/call`). */
 	rpcMethod: string;
 	/** The MCP tool name for a `tools/call`, else null. */
 	tool: string | null;
 	authed: boolean;
+	/** The `Mcp-Session-Id` the request carried, when it carried one. */
+	sessionId: string | null;
 	args: unknown;
 }
+
+/** The session id the fake issues on `initialize`; the client must echo it on later requests. */
+export const FAKE_SESSION_ID = "fake-session-1";
 
 function json(body: unknown, status = 200): Response {
 	return Response.json(body, { status });
@@ -54,9 +59,11 @@ export class ClaudeMemFake {
 	mcpError: { code: number; message: string } | null = null;
 	/** When true, replies are not JSON at all. */
 	malformed = false;
+	/** When true, `tools/call` replies arrive as an SSE stream (`text/event-stream`), as a spec-compliant Streamable HTTP server may send. */
+	sse = false;
 
 	/** A `fetch` over this fake, for injection into the plane client. */
-	readonly fetch = async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+	readonly fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		const method = (init?.method ?? "GET").toUpperCase();
 		let rpcMethod = "";
 		let tool: string | null = null;
@@ -77,11 +84,22 @@ export class ClaudeMemFake {
 			}
 		}
 		const headers = new Headers(init?.headers);
-		this.requests.push({ method, rpcMethod, tool, authed: headers.has("authorization"), args });
-		if (this.malformed) return new Response("<not json>", { status: 200, headers: { "content-type": "text/plain" } });
+		this.requests.push({ method, rpcMethod, tool, authed: headers.has("authorization"), sessionId: headers.get("mcp-session-id"), args });
+		if (this.malformed) return new Response("<not json>", { status: this.failWith ?? 200, headers: { "content-type": "text/plain" } });
 		if (this.failWith !== null) return json({ error: "injected failure" }, this.failWith);
-		if (rpcMethod === "initialize") return json({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: {} } });
+		if (rpcMethod === "initialize") {
+			return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: {} } }), {
+				status: 200,
+				headers: { "content-type": "application/json", "mcp-session-id": FAKE_SESSION_ID },
+			});
+		}
+		if (rpcMethod === "notifications/initialized") return new Response(null, { status: 202 });
 		if (rpcMethod === "tools/call" && tool) {
+			if (this.sse) {
+				const payload = tool === "memory_search" && this.emptyAccount ? emptySearch : (READ_TOOLS[tool] ?? writeReceipt);
+				const frame = { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(payload) }] } };
+				return new Response(`event: message\ndata: ${JSON.stringify(frame)}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+			}
 			if (this.mcpError) return json({ jsonrpc: "2.0", id, error: { code: this.mcpError.code, message: this.mcpError.message } });
 			if (tool === "memory_search" && this.emptyAccount) return toolReply(id, emptySearch);
 			const read = READ_TOOLS[tool];

@@ -8,7 +8,7 @@
  * fixture is a first-class case, not an edge.
  */
 import { describe, expect, test } from "bun:test";
-import { ClaudeMemFake } from "./claude-mem-fake.ts";
+import { ClaudeMemFake, FAKE_SESSION_ID } from "./claude-mem-fake.ts";
 import {
 	claudeMemFromEnv,
 	claudeMemOp,
@@ -63,6 +63,13 @@ describe("claudeMemFromEnv", () => {
 		expect(config?.clientId).toBeNull();
 	});
 
+	test("a non-https or unparseable URL configures nothing (the bearer must not travel in plaintext)", () => {
+		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "http://example.com/api/mcp" })).toBeNull();
+		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "not a url" })).toBeNull();
+		// An explicit loopback test endpoint is the one http exception.
+		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "http://127.0.0.1:9999/mcp" })?.url).toBe("http://127.0.0.1:9999/mcp");
+	});
+
 	test("explicit URL and OAuth fields are honoured and trimmed", () => {
 		const config = claudeMemFromEnv({
 			SUBSTRATE_CLAUDE_MEM: "enforce",
@@ -114,6 +121,24 @@ describe("recall against the fake", () => {
 		expect(fake.toolCalls()).toEqual(["timeline", "get_observations", "get_summaries"]);
 	});
 
+	test("the full MCP lifecycle runs: initialized notification, and the issued session id is echoed", async () => {
+		const fake = new ClaudeMemFake();
+		const reply = await memorySearch(CONFIG, "lease", { fetchImpl: fake.fetch });
+		expect(reply.ok).toBe(true);
+		expect(fake.requests.map((request) => request.rpcMethod)).toEqual(["initialize", "notifications/initialized", "tools/call"]);
+		expect(fake.requests[1]?.sessionId).toBe(FAKE_SESSION_ID);
+		expect(fake.requests[2]?.sessionId).toBe(FAKE_SESSION_ID);
+	});
+
+	test("an SSE-framed reply parses like a plain JSON one", async () => {
+		const fake = new ClaudeMemFake();
+		fake.sse = true;
+		const reply = await memorySearch(CONFIG, "lease sweeper", { fetchImpl: fake.fetch });
+		expect(reply.ok).toBe(true);
+		if (!reply.ok) return;
+		expect(reply.value[0]?.provenance).toMatchObject({ plane: "claude-mem", kind: "observation" });
+	});
+
 	test("an empty account parses cleanly as an empty list", async () => {
 		const fake = new ClaudeMemFake();
 		fake.emptyAccount = true;
@@ -159,6 +184,31 @@ describe("error paths never throw and never leak the credential", () => {
 		if (reply.ok) return;
 		expect(reply.error.kind).toBe("mcp-error");
 		expect(reply.error.message).toContain("provider refused");
+	});
+
+	test("a non-JSON error body still classifies by status (401 is auth, not invalid-response)", async () => {
+		const fake = new ClaudeMemFake();
+		fake.malformed = true;
+		fake.failWith = 401;
+		const reply = await memorySearch(CONFIG, "x", { fetchImpl: fake.fetch });
+		expect(reply.ok).toBe(false);
+		if (reply.ok) return;
+		expect(reply.error.kind).toBe("auth");
+		expect(reply.error.status).toBe(401);
+	});
+
+	test("an explicit success:false receipt is not acknowledged, even with an id", async () => {
+		const stub = async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			const parsed = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, unknown>;
+			if (parsed.method === "initialize") return Response.json({ jsonrpc: "2.0", id: parsed.id, result: {} });
+			if (parsed.method === "notifications/initialized") return new Response(null, { status: 202 });
+			return Response.json({ jsonrpc: "2.0", id: parsed.id, result: { content: [{ type: "text", text: JSON.stringify({ id: "obs-9", success: false }) }] } });
+		};
+		const reply = await saveMemory(CONFIG, { text: "note" }, { fetchImpl: stub });
+		expect(reply.ok).toBe(true);
+		if (!reply.ok) return;
+		expect(reply.value.acknowledged).toBe(false);
+		expect(reply.value.provenance.id).toBe("obs-9");
 	});
 
 	test("a malformed body is an invalid-response error", async () => {
