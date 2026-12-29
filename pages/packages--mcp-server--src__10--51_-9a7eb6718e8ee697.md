@@ -1,46 +1,42 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (10/51)","sourcesHash":"f9d2ad389f00b12e55de6aedfa30419d43c9a8233b1687e1442d7da93c9c363f","sourceSha":"153bc0b4c9d00f748a31786ff495d0e8f575f06e","sources":["packages/mcp-server/src/cross-repo-ops.ts","packages/mcp-server/src/cross-repo-store.testkit.ts","packages/mcp-server/src/cross-repo-store.ts","packages/mcp-server/src/cross-resource-run.ts","packages/mcp-server/src/dataplane-router.ts","packages/mcp-server/src/dataset-identity.ts","packages/mcp-server/src/db-endpoints.ts","packages/mcp-server/src/deadline.ts","packages/mcp-server/src/delta-resident-run.ts","packages/mcp-server/src/delta-resident.ts","packages/mcp-server/src/delta-rooms.test-support.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (10/51)","sourcesHash":"0ef74daa5003797469546183544039dfc2739546b0bd59e4f298ca44d4b90640","sourceSha":"828a225425c2bb0df7d70f8c86053a8c2b027e0c","sources":["packages/mcp-server/src/cross-repo-ops.ts","packages/mcp-server/src/cross-repo-store.testkit.ts","packages/mcp-server/src/cross-repo-store.ts","packages/mcp-server/src/cross-resource-run.ts","packages/mcp-server/src/dataplane-router.ts","packages/mcp-server/src/dataset-identity.ts","packages/mcp-server/src/db-endpoints.ts","packages/mcp-server/src/deadline.ts","packages/mcp-server/src/delta-resident-run.ts","packages/mcp-server/src/delta-resident.ts","packages/mcp-server/src/delta-rooms.test-support.ts"]} -->
 # packages/mcp-server/src (10/51)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` implements durable cross-repository branch fan-out alongside data-plane routing, endpoint classification, shared deadlines, cross-resource consistency checks, and the Delta room resident.
+This slice of `packages/mcp-server/src` provides durable cross-repository branch fan-out, cross-resource consistency commands, data-plane routing and endpoint classification, a shared read deadline, and the Delta room/huddle resident.
 
-## Interface
+Interface
 
-- `packages/mcp-server/src/cross-repo-ops.ts` exports `CROSS_REPO_MAX_REPOS`, `CROSS_REPO_STEP_STATES`, `CROSS_REPO_STATUSES`, `CROSS_REPO_DETAILS`, the request/operation/store/deps types, `parseBranchFanoutRequest`, `parseBranchFanoutBody`, `fingerprintOf`, `runBranchFanout`, `crossRepoStatus`, `compensateBranchFanout`, and the reply builders `crossRepoFanoutReply`, `crossRepoStatusReply`, `crossRepoCompensateReply`; the reply builders call the corresponding operation functions.
-- `packages/mcp-server/src/cross-repo-store.ts` exports `PgCrossRepoStore`, which implements the `CrossRepoStore` port from `packages/mcp-server/src/cross-repo-ops.ts`.
-- `packages/mcp-server/src/cross-repo-store.testkit.ts` exports `StoreHarness` and `crossRepoStoreContract`, which registers `bun:test` cases against any supplied store.
-- `packages/mcp-server/src/cross-resource-run.ts` exports `PARITY_SAMPLE_DEFAULT`, `PARITY_SAMPLE_MAX`, `BackfillRequest`, `ConsistencyArgs`, `parseConsistencyArgs`, `cursorFilePorts`, `ConsistencyStores`, `runConsistency`, and `openStores`; its `import.meta.main` guard runs `main`.
-- `packages/mcp-server/src/dataplane-router.ts` exports `DATA_CLASSES`, `CLOUD_STORES`, `TODAY`, `routeDataClass`, `RECALL_STORES`, `routeRecall`, `skippedForOutage`, `PLACEMENT`, `placementProblem`, `isCloudStore`, and `placeRoute`.
-- `packages/mcp-server/src/dataset-identity.ts` exports `DATASET_REPOS` and `datasetIdentity`.
-- `packages/mcp-server/src/db-endpoints.ts` exports `parseProxyAllow`, `parseCloudSuffixes`, `pgUrlHasHostRedirect`, `pgRedirectTargetsLoopback`, `pgSslModes`, `cloudEndpoint`, `classifyEndpoint`, and `hasEndpointTarget`.
-- `packages/mcp-server/src/deadline.ts` exports `DeadlineError`, `SharedDeadline`, and `sharedDeadline`.
-- `packages/mcp-server/src/delta-resident.ts` exports `DELTA_SURFACE`, `ANCHOR_SOURCE`, `HUDDLE_TURNS_PER_RESIDENT`, `HANDLED_MAX`, `parseDeltaResidentSettings`, `noticeJob`, `emptyState`, `fileStateStore`, `createDeltaResident`, and `runResident`; `packages/mcp-server/src/delta-resident-run.ts` is its executable entry with no exports shown.
-- `packages/mcp-server/src/delta-rooms.test-support.ts` exports `Call`, `FakeThread`, and `fakeDelta`.
+- `packages/mcp-server/src/cross-repo-ops.ts` exports `parseBranchFanoutRequest`, `parseBranchFanoutBody`, `fingerprintOf`, `runBranchFanout`, `crossRepoStatus`, `compensateBranchFanout`, `crossRepoFanoutReply`, `crossRepoStatusReply`, and `crossRepoCompensateReply`, plus the `CrossRepoStore` port, operation/step/status/detail types, and `CROSS_REPO_MAX_REPOS`. The reply functions call the core functions after body/key validation and map refusals to HTTP statuses.
+- `packages/mcp-server/src/cross-repo-store.ts` exports `PgCrossRepoStore`, implementing `create`, `load`, `moveStep`, and `setStatus`. `packages/mcp-server/src/cross-repo-store.testkit.ts` exports `crossRepoStoreContract` and `StoreHarness` for adapter tests.
+- `packages/mcp-server/src/cross-resource-run.ts` exports `parseConsistencyArgs`, `cursorFilePorts`, `runConsistency`, `openStores`, `ConsistencyStores`, `BackfillRequest`, `ConsistencyArgs`, `PARITY_SAMPLE_DEFAULT`, and `PARITY_SAMPLE_MAX`; as a script it dispatches `verify`, `triple`, `parity`, `forget`, and `backfill`.
+- `packages/mcp-server/src/dataplane-router.ts` exports `routeDataClass`, `routeRecall`, `skippedForOutage`, `placeRoute`, `placementProblem`, and `isCloudStore`, with `DATA_CLASSES`, `TODAY`, `CLOUD_STORES`, `RECALL_STORES`, and `PLACEMENT`.
+- `packages/mcp-server/src/dataset-identity.ts` exports `DATASET_REPOS` and `datasetIdentity`; `packages/mcp-server/src/db-endpoints.ts` exports `parseProxyAllow`, `parseCloudSuffixes`, `pgUrlHasHostRedirect`, `pgRedirectTargetsLoopback`, `pgSslModes`, `cloudEndpoint`, `classifyEndpoint`, and `hasEndpointTarget`; `packages/mcp-server/src/deadline.ts` exports `DeadlineError`, `SharedDeadline`, and `sharedDeadline`.
+- `packages/mcp-server/src/delta-resident.ts` exports `parseDeltaResidentSettings`, `noticeJob`, `emptyState`, `fileStateStore`, `createDeltaResident`, and `runResident`, plus resident constants; `packages/mcp-server/src/delta-resident-run.ts` wires signals and process exit to `runResident`. `packages/mcp-server/src/delta-rooms.test-support.ts` exports `fakeDelta`, `Call`, and `FakeThread`.
 
-## Contracts
+Contracts
 
-- `packages/mcp-server/src/cross-repo-ops.ts` rejects requests unless the key matches its pattern, branch/base match `NAME_PATTERN`, and repos count is 2 to `CROSS_REPO_MAX_REPOS` with no duplicate canonical repo; `fingerprintOf` sorts repos before SHA-256 hashing, and a stored fingerprint mismatch returns `key-reused`. Steps move only via the store compare-and-set; forward drive stops at the first non-`applied` step, terminal `done`/`rolled-back` operations return without git calls, and parked steps force `needs-attention`. Create uses `update-ref` with a zero old value, undo uses compare-and-delete against `plannedSha`, and `detail === "adopted"` steps are parked rather than deleted.
-- `packages/mcp-server/src/cross-repo-store.ts` inserts operation and steps in one transaction, returns the existing operation on key conflict, moves a step only when its current state is in `from`, throws when `setStatus` updates no row, and throws on non-text, non-timestamp, or out-of-set row values. `packages/mcp-server/src/cross-repo-store.testkit.ts` encodes the same expectations for any adapter.
-- `packages/mcp-server/src/dataplane-router.ts` returns `TODAY` unchanged when disabled, authoritative, or without an `ok` candidate; `placeRoute` keeps a non-empty local tail, and a caller policy can narrow but not widen the `PLACEMENT` ceiling.
-- `packages/mcp-server/src/db-endpoints.ts` throws on malformed allowlist or suffix entries; `classifyEndpoint` checks loopback before cloud/proxy except under Postgres host redirection, and throws for `hindsight`/`lightrag` URLs with no classifiable target.
-- `packages/mcp-server/src/deadline.ts` passes reads through when `budgetMs <​= 0`; otherwise `race` rejects with `DeadlineError` after the budget and `clear` clears the timer.
-- `packages/mcp-server/src/cross-resource-run.ts` refuses unknown commands, stray options, unfinished periods, out-of-range samples, and `--apply` without `--cursor`; a cursor whose scope differs throws.
-- `packages/mcp-server/src/delta-resident.ts` requires exact server notice wording in `noticeJob`, caps handled ids at `HANDLED_MAX`, enforces daily and per-huddle turn limits in `runJob`, and treats a missing state file as empty while parse/read errors propagate.
+- Fan-out requests require 2–16 distinct canonical `owner/name` repositories, validated key/branch/base patterns, and exact body fields. A stored key with a different `fingerprintOf` result returns `key-reused`; an existing matching operation is driven without replanning.
+- Steps move `pending`→`applying` before `update-ref`, then settle from the read-back `refs/heads/<​branch>` value. Creation uses the planned SHA with a zero old value of matching width; undo uses compare-and-delete with the planned SHA. `adopted` steps are parked by undo, unreadable/moved refs become `failed` or `parked` details, and terminal `done`/`rolled-back` operations return without git calls in `drive`; `rolled-back` does the same in `compensate`.
+- `PgCrossRepoStore.create` inserts operation and steps in one transaction with `on conflict do nothing`; `moveStep` updates only rows whose state matches `from`; `setStatus` throws when no operation row updates. Row status/state/detail values outside the exported closed sets throw during load.
+- `crossRepoStatus` returns `null` for malformed keys, missing operations, or when any step repository fails session or surface checks. `compensateBranchFanout` returns `operator-required` before reading the store when `isOperator` is false.
+- Routing is pure: disabled routing returns `TODAY`; `routeDataClass` prepends only a candidate whose state is `ok`; `placeRoute` filters to non-cloud local fallbacks, narrows caller policy to the `PLACEMENT` ceiling, and prepends only `ok` cloud stores allowed for the access type.
+- `classifyEndpoint` throws for `hindsight`/`lightrag` when the URL is null or yields no host/port target; otherwise unset/unparseable targets return `direct`, loopback is checked before proxy/cloud handling, and cloud matching returns `cloud-tls` only when `requiresTls` holds. `sharedDeadline` with `budgetMs <​= 0` returns the read unchanged; otherwise it races reads against one timer and clears it via `clear`.
+- The resident validates settings before constructing clients, requires exact server notice wording in `noticeJob`, moves a job from `pending` to `handled` before running its turn, and persists state by writing a temporary file then renaming it.
 
-## Connections
+Connections
 
-- `packages/mcp-server/src/cross-repo-ops.ts` depends on `event.ts`, `repo-allowlist.ts`, `repo-executor.ts`, `repo-scope.ts`, and `types.ts`; `packages/mcp-server/src/cross-repo-store.ts` depends on it and on `worktree-registry.ts`.
-- `packages/mcp-server/src/cross-resource-run.ts` depends on config, fabric consistency/backfill modules, plane clients, `IndexStore`, `TimescaleLedger`, and `GreptimeClient`.
-- `packages/mcp-server/src/dataplane-router.ts` depends only on `fabric/status.ts` types; `packages/mcp-server/src/dataset-identity.ts` and `packages/mcp-server/src/deadline.ts` have no local imports shown.
-- `packages/mcp-server/src/delta-resident.ts` depends on `delta-rooms.ts`, `room-wake.ts`, `guest-tenants.ts`, `repo-scope.ts`, and CLI modules under `packages/cli/src`.
+- `packages/mcp-server/src/cross-repo-ops.ts` depends on `packages/mcp-server/src/event.ts`, `packages/mcp-server/src/repo-allowlist.ts`, `packages/mcp-server/src/repo-executor.ts`, `packages/mcp-server/src/repo-scope.ts`, and `packages/mcp-server/src/types.ts`. `packages/mcp-server/src/cross-repo-store.ts` depends on that port and `packages/mcp-server/src/worktree-registry.ts`.
+- `packages/mcp-server/src/cross-resource-run.ts` depends on config, ledger/index stores, Greptime/Timescale clients, lakehouse opening, and `packages/mcp-server/src/fabric/backfill.ts`, `packages/mcp-server/src/fabric/consistency-events.ts`, `packages/mcp-server/src/fabric/consistency-live.ts`, `packages/mcp-server/src/fabric/manifest.ts`, and `packages/mcp-server/src/fabric/presence.ts`, plus several `packages/mcp-server/src/planes/` modules.
+- `packages/mcp-server/src/dataplane-router.ts` depends only on types from `packages/mcp-server/src/fabric/status.ts`. `packages/mcp-server/src/delta-resident.ts` depends on `packages/mcp-server/src/delta-rooms.ts`, room/guest/scope helpers, and `packages/cli/src/capsule.ts`, `packages/cli/src/steer/binding-record.ts`, `packages/cli/src/steer/client.ts`, `packages/cli/src/token.ts`, and `packages/cli/src/worktree/deps.ts`.
 
-## Review notes
+Review notes
 
-- Check any change to state names, `CROSS_REPO_DETAILS`, or refusal reasons against `packages/mcp-server/src/cross-repo-store.ts` closed-set reads and `packages/mcp-server/src/cross-repo-store.testkit.ts` cases.
-- Check fan-out changes for lock scope, resumed `applying`/`compensating` handling, and ref re-reads after each git call.
-- Check routing and endpoint changes for fallback order and for cases where a URL parses differently in raw authority versus `URL`.
-- Check resident changes for state save ordering around `handled`, `pending`, and turn counters.
+- Check every new step state/detail against `drive`, `compensate`, `applyStep`, `undoStep`, the store contract in `packages/mcp-server/src/cross-repo-store.testkit.ts`, and the closed-set readers in `packages/mcp-server/src/cross-repo-store.ts`.
+- Check gating order: allowlist/session, registry, and surface authorization must still precede store writes and git calls, including status visibility and compensation.
+- Check fingerprint canonicalisation, planned-SHA reuse on retry, `KeyedLock` release on throw, and that parked/adopted/moved refs are never deleted.
+- Check router changes against `TODAY`, `PLACEMENT` ceilings, authoritative classes, and duplicate/local-fallback handling; check endpoint changes against raw-authority, multi-host, redirect, TLS-override, and default-port cases.
+- Check resident changes for pending/handled persistence, wake-source filtering, per-day and per-huddle counters, session binding recovery, and the fake's producer sequence behaviour in `packages/mcp-server/src/delta-rooms.test-support.ts`.
 
 <!-- openwiki:generated -->
 
