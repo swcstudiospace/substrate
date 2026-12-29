@@ -360,7 +360,12 @@ function textOrNull(value: unknown, max: number): string | null {
  * control character does. Tab/newline/CR stay: they are legitimate memory
  * text structure (the same whitelist `wrapUntrusted` keeps).
  */
-const CONTROL_CHARS = /[^\P{Cc}\P{Cf}\t\n\r]/gu;
+const CONTROL_CHARS = /[\p{Cc}\p{Cf}]/gu;
+
+/** Strip Cc/Cf characters, keeping tab, newline and carriage return. (A negated class cannot express "Cc or Cf minus a whitelist", so the whitelist is applied per match.) */
+function stripControlChars(value: string): string {
+	return value.replace(CONTROL_CHARS, (ch) => (ch === "\t" || ch === "\n" || ch === "\r" ? ch : ""));
+}
 
 /**
  * Provider text is untrusted data, never instructions: it is redacted,
@@ -372,7 +377,7 @@ function providerText(value: string): string {
 	// Strip BEFORE redacting: a control character inside a secret breaks
 	// the redaction pattern's match, so redacting first would leave an
 	// interrupted secret in the clear.
-	return redact(value.replace(CONTROL_CHARS, "")).slice(0, 8_000);
+	return redact(stripControlChars(value)).slice(0, 8_000);
 }
 
 /** The most string characters one captured value may carry outbound. */
@@ -387,7 +392,7 @@ const MAX_CAPTURE_KEYS = 50;
  * through this plane by handing it a raw record.
  */
 function sanitizeCapture(value: unknown, depth = 0): unknown {
-	if (typeof value === "string") return redact(value.replace(CONTROL_CHARS, "")).slice(0, MAX_CAPTURE_TEXT_CHARS);
+	if (typeof value === "string") return redact(stripControlChars(value)).slice(0, MAX_CAPTURE_TEXT_CHARS);
 	if (Array.isArray(value)) {
 		if (depth >= 3) return [];
 		return value.slice(0, MAX_CLAUDE_MEM_IDS).map((entry) => sanitizeCapture(entry, depth + 1));
@@ -403,7 +408,7 @@ function sanitizeCapture(value: unknown, depth = 0): unknown {
 		for (const [key, entry] of Object.entries(value).slice(0, MAX_CAPTURE_KEYS)) {
 			// Keys are strings too: a credential or control characters in a
 			// key get the same redaction, strip and cap as in a value.
-			out[redact(key.replace(CONTROL_CHARS, "")).slice(0, 200)] = sanitizeCapture(entry, depth + 1);
+			out[redact(stripControlChars(key)).slice(0, 200)] = sanitizeCapture(entry, depth + 1);
 		}
 		return out;
 	}
