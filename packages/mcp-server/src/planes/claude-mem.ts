@@ -78,6 +78,10 @@ export function claudeMemFromEnv(env: Record<string, string | undefined> = proce
 	}
 	const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1";
 	if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) return null;
+	// Hosted cloud only: off-loopback, the bearer goes to the provider's own
+	// host and nowhere else — a plausible-but-wrong host must not receive it.
+	// A trailing root dot is the same host spelled as an FQDN.
+	if (!loopback && parsed.hostname.replace(/\.$/, "") !== "cmem.ai") return null;
 	return {
 		url: rawUrl.replace(/\/+$/, ""),
 		mode,
@@ -347,6 +351,59 @@ function textOrNull(value: unknown, max: number): string | null {
 	return typeof value === "string" && value.length > 0 ? value.slice(0, max) : null;
 }
 
+/** Control characters (C0, DEL, C1) except tab, newline and carriage return — the same strip `untrusted-content.ts` applies. */
+const CONTROL_CHARS = /[^\P{Cc}\t\n\r]/gu;
+
+/**
+ * Provider text is untrusted data, never instructions: it is redacted,
+ * stripped of control characters and capped here, and it reaches a model
+ * only through a consumer that wraps it as data (`wrapUntrusted`) — the
+ * provenance label on every item names this plane as its source.
+ */
+function providerText(value: string): string {
+	return redact(value).replace(CONTROL_CHARS, "").slice(0, 8_000);
+}
+
+/** The most string characters one captured value may carry outbound. */
+const MAX_CAPTURE_TEXT_CHARS = 8_000;
+/** The most keys one captured record may carry outbound. */
+const MAX_CAPTURE_KEYS = 50;
+
+/**
+ * Outbound capture is sanitized before it leaves: every string is redacted
+ * and capped, records and arrays are breadth-capped, and nesting is depth-
+ * capped. A caller cannot push an unbounded or credential-bearing payload
+ * through this plane by handing it a raw record.
+ */
+function sanitizeCapture(value: unknown, depth = 0): unknown {
+	if (typeof value === "string") return redact(value).slice(0, MAX_CAPTURE_TEXT_CHARS);
+	if (Array.isArray(value)) {
+		if (depth >= 3) return [];
+		return value.slice(0, MAX_CLAUDE_MEM_IDS).map((entry) => sanitizeCapture(entry, depth + 1));
+	}
+	if (value !== null && typeof value === "object") {
+		if (depth >= 3) return {};
+		// Non-plain values keep the shape JSON.stringify would give them:
+		// a Date travels as its ISO string, a toJSON value as its JSON form.
+		if (value instanceof Date) return value.toISOString();
+		const toJSON = (value as { toJSON?: unknown }).toJSON;
+		if (typeof toJSON === "function") return sanitizeCapture((toJSON as () => unknown).call(value), depth + 1);
+		const out: Record<string, unknown> = {};
+		for (const [key, entry] of Object.entries(value).slice(0, MAX_CAPTURE_KEYS)) {
+			// Keys are strings too: a credential or control characters in a
+			// key get the same redaction, strip and cap as in a value.
+			out[redact(key).replace(CONTROL_CHARS, "").slice(0, 200)] = sanitizeCapture(entry, depth + 1);
+		}
+		return out;
+	}
+	return value;
+}
+
+function captureRecord(record: Record<string, unknown>): Record<string, unknown> {
+	const sanitized = sanitizeCapture(record);
+	return sanitized !== null && typeof sanitized === "object" && !Array.isArray(sanitized) ? (sanitized as Record<string, unknown>) : {};
+}
+
 /** One provider item → one provenance-carrying item, or null when it carries no usable id. */
 function itemOf(raw: unknown, kind: ClaudeMemItem["provenance"]["kind"]): ClaudeMemItem | null {
 	if (raw === null || typeof raw !== "object") return null;
@@ -354,11 +411,15 @@ function itemOf(raw: unknown, kind: ClaudeMemItem["provenance"]["kind"]): Claude
 	const id = textOrNull(record.id, 200) ?? textOrNull(record.memory_id, 200);
 	if (!id) return null;
 	const text = textOrNull(record.text, 8_000) ?? textOrNull(record.content, 8_000) ?? textOrNull(record.title, 8_000) ?? "";
+	const project = textOrNull(record.project, 200);
+	const createdAt = textOrNull(record.created_at, 64) ?? textOrNull(record.createdAt, 64);
 	return {
 		provenance: { plane: "claude-mem", kind, id },
-		text: redact(text),
-		project: textOrNull(record.project, 200),
-		createdAt: textOrNull(record.created_at, 64) ?? textOrNull(record.createdAt, 64),
+		text: providerText(text),
+		// Every provider string is untrusted: project and timestamps get the
+		// same redaction and control-character strip as the text.
+		project: project === null ? null : providerText(project),
+		createdAt: createdAt === null ? null : providerText(createdAt),
 	};
 }
 
@@ -455,7 +516,7 @@ export async function saveObservations(
 	observations: readonly Record<string, unknown>[],
 	options: ClaudeMemCallOptions = {},
 ): Promise<ClaudeMemResult<ClaudeMemReceipt>> {
-	const reply = await callTool(config, "save_observations", { observations: [...observations] }, callOptions(options));
+	const reply = await callTool(config, "save_observations", { observations: observations.slice(0, MAX_CLAUDE_MEM_IDS).map((entry) => captureRecord(entry)) }, callOptions(options));
 	if (!reply.ok) return reply;
 	return { ok: true, value: receiptOf(payloadOf(reply.value), "observation", "unacknowledged") };
 }
@@ -466,7 +527,7 @@ export async function saveSessionSummary(
 	summary: Record<string, unknown>,
 	options: ClaudeMemCallOptions = {},
 ): Promise<ClaudeMemResult<ClaudeMemReceipt>> {
-	const reply = await callTool(config, "save_session_summary", { ...summary }, callOptions(options));
+	const reply = await callTool(config, "save_session_summary", captureRecord(summary), callOptions(options));
 	if (!reply.ok) return reply;
 	return { ok: true, value: receiptOf(payloadOf(reply.value), "summary", "unacknowledged") };
 }
@@ -477,7 +538,7 @@ export async function saveMemory(
 	memory: Record<string, unknown>,
 	options: ClaudeMemCallOptions = {},
 ): Promise<ClaudeMemResult<ClaudeMemReceipt>> {
-	const reply = await callTool(config, "save_memory", { ...memory }, callOptions(options));
+	const reply = await callTool(config, "save_memory", captureRecord(memory), callOptions(options));
 	if (!reply.ok) return reply;
 	return { ok: true, value: receiptOf(payloadOf(reply.value), "observation", "unacknowledged") };
 }
@@ -488,7 +549,7 @@ export async function sessionStart(
 	session: Record<string, unknown>,
 	options: ClaudeMemCallOptions = {},
 ): Promise<ClaudeMemResult<ClaudeMemReceipt>> {
-	const reply = await callTool(config, "session_start", { ...session }, callOptions(options));
+	const reply = await callTool(config, "session_start", captureRecord(session), callOptions(options));
 	if (!reply.ok) return reply;
 	return { ok: true, value: receiptOf(payloadOf(reply.value), "session", "unacknowledged") };
 }

@@ -70,6 +70,13 @@ describe("claudeMemFromEnv", () => {
 		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "http://127.0.0.1:9999/mcp" })?.url).toBe("http://127.0.0.1:9999/mcp");
 	});
 
+	test("an off-provider host configures nothing (hosted cloud only)", () => {
+		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "https://example.com/api/mcp" })).toBeNull();
+		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "https://cmem.ai/api/mcp" })).not.toBeNull();
+		// The FQDN spelling with a trailing root dot is the same host.
+		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "https://cmem.ai./api/mcp" })).not.toBeNull();
+	});
+
 	test("explicit URL and OAuth fields are honoured and trimmed", () => {
 		const config = claudeMemFromEnv({
 			SUBSTRATE_CLAUDE_MEM: "enforce",
@@ -161,6 +168,28 @@ describe("capture against the fake", () => {
 		expect(session.value.provenance.kind).toBe("session");
 		expect(saved.value.acknowledged).toBe(true);
 		expect(fake.toolCalls()).toEqual(["save_observations", "save_session_summary", "save_memory", "session_start"]);
+	});
+});
+
+describe("capture sanitization", () => {
+	test("outbound capture is redacted before it reaches the transport", async () => {
+		const fake = new ClaudeMemFake();
+		const secret = `ghp_${"a".repeat(36)}`;
+		const reply = await saveMemory(CONFIG, { text: `the token is ${secret}` }, { fetchImpl: fake.fetch });
+		expect(reply.ok).toBe(true);
+		const call = fake.requests.find((request) => request.tool === "save_memory");
+		expect(JSON.stringify(call?.args)).not.toContain(secret);
+		expect(JSON.stringify(call?.args)).toContain("[REDACTED]");
+	});
+
+	test("keys are sanitized too, and a Date keeps its ISO shape", async () => {
+		const fake = new ClaudeMemFake();
+		const secret = `ghp_${"b".repeat(36)}`;
+		const reply = await saveMemory(CONFIG, { [secret]: "value", at: new Date("2026-12-29T00:00:00.000Z") } as Record<string, unknown>, { fetchImpl: fake.fetch });
+		expect(reply.ok).toBe(true);
+		const call = fake.requests.find((request) => request.tool === "save_memory");
+		expect(JSON.stringify(call?.args)).not.toContain(secret);
+		expect(JSON.stringify(call?.args)).toContain("2026-12-29T00:00:00.000Z");
 	});
 });
 
