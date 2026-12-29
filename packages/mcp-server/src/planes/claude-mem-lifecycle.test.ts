@@ -35,6 +35,7 @@ function recordingConnector(): { connector: ClaudeMemConnector; calls: string[] 
 		};
 	const connector: ClaudeMemConnector = {
 		search: () => record("search")([item]),
+		timeline: () => record("timeline")([item]),
 		saveObservations: () => record("save_observations")(receipt),
 		saveSessionSummary: () => record("save_session_summary")({ ...receipt, provenance: { plane: "claude-mem", kind: "summary", id: "sum-1" } }),
 		saveMemory: () => record("save_memory")(receipt),
@@ -57,6 +58,10 @@ describe("lifecycle state derivation", () => {
 	test("configured shadow/enforce name their states", () => {
 		expect(claudeMemLifecycleState({ mode: "shadow", config: CONFIG })).toBe("SHADOW");
 		expect(claudeMemLifecycleState({ mode: "enforce", config: { ...CONFIG, mode: "enforce" } })).toBe("ENFORCE");
+	});
+	test("a mismatched mode/config pair is NOT_CONFIGURED, never an upgrade (F-3)", () => {
+		expect(claudeMemLifecycleState({ mode: "shadow", config: { ...CONFIG, mode: "enforce" } })).toBe("NOT_CONFIGURED");
+		expect(claudeMemLifecycleState({ mode: "enforce", config: CONFIG })).toBe("NOT_CONFIGURED");
 	});
 	test("from env: engaged mode without a credential is NOT_CONFIGURED", () => {
 		expect(claudeMemLifecycleFromEnv({ SUBSTRATE_CLAUDE_MEM: "enforce" }).state).toBe("NOT_CONFIGURED");

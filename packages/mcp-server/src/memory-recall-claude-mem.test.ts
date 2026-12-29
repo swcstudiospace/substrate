@@ -118,6 +118,32 @@ describe("claude-mem routing: fallback and plane-off identity", () => {
 		expect(reply.degraded).toBe(false);
 	});
 
+	test("an unattributed caller gets no claude-mem leg (F-7): the shared provider account is only read for an attributed surface", async () => {
+		const cmFake = new ClaudeMemFake();
+		const reply = await recallMemories(hsDeps(seededHs(), { claudeMem: cmPort("ENFORCE", fakeConnector(cmFake)) }), "quote", null);
+		expect(reply.groups).toBeUndefined();
+		expect(cmFake.requests).toEqual([]);
+	});
+
+	test("a hanging claude-mem connector is cut by the recall budget (F-2) and recall still answers Hindsight-only", async () => {
+		const hanging: ClaudeMemConnector = {
+			search: (_query, _limit, signal) =>
+				new Promise((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(new Error("aborted")));
+				}),
+			timeline: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveObservations: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveSessionSummary: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			saveMemory: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+			sessionStart: () => Promise.resolve({ ok: false, error: { kind: "network", message: "unused" } }),
+		};
+		const started = Date.now();
+		const reply = await recallMemories(hsDeps(seededHs(), { budgetMs: 50, claudeMem: cmPort("ENFORCE", hanging) }), "quote", "hermes");
+		expect(Date.now() - started).toBeLessThan(1500);
+		expect(reply.results.map((hit) => hit.id)).toEqual(["h1"]);
+		expect(reply.groups).toBeUndefined();
+	});
+
 	test("no claudeMem dep at all: the pre-W3 shape, no groups key", async () => {
 		const reply = await recallMemories(hsDeps(seededHs()), "quote", "hermes");
 		expect("groups" in reply).toBe(false);
@@ -128,7 +154,7 @@ describe("claude-mem routing: fallback and plane-off identity", () => {
 describe("claude-mem status reading (memory-health surface)", () => {
 	const probeWith = (fake: ClaudeMemFake) => async () => {
 		const connector = fakeConnector(fake);
-		const out = await connector.search("probe", 1);
+		const out = await connector.timeline(1);
 		return out.ok ? { ok: true as const, value: out.value } : out;
 	};
 

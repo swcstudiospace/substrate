@@ -29,6 +29,7 @@ import {
 	claudeMemFromEnv,
 	memorySearch,
 	parseClaudeMemMode,
+	timeline as timelineCall,
 	saveMemory,
 	saveObservations,
 	saveSessionSummary,
@@ -60,7 +61,13 @@ export interface ClaudeMemSettingsLike {
 export function claudeMemLifecycleState(settings: ClaudeMemSettingsLike): ClaudeMemLifecycleState {
 	if (settings.mode === "off") return "DISABLED";
 	if (settings.config === null) return "NOT_CONFIGURED";
-	return settings.config.mode === "enforce" ? "ENFORCE" : "SHADOW";
+	// F-3 (review round 1): the state comes from the ASKED mode, never from
+	// the config alone. A config whose mode disagrees with the asked mode is
+	// a mismatched pair - fail closed as NOT_CONFIGURED rather than silently
+	// upgrading shadow to enforce (which would send captures meant to be
+	// mirrored).
+	if (settings.config.mode !== settings.mode) return "NOT_CONFIGURED";
+	return settings.mode === "enforce" ? "ENFORCE" : "SHADOW";
 }
 
 /** Resolve settings and state from env alone (the W2 reads, in their one place). */
@@ -114,7 +121,9 @@ export const canClaudeMemCapture = (state: ClaudeMemLifecycleState): boolean => 
  * {@link claudeMemConnectorFromConfig}.
  */
 export interface ClaudeMemConnector {
-	search(query: string, limit?: number): Promise<ClaudeMemResult<ClaudeMemItem[]>>;
+	search(query: string, limit?: number, signal?: AbortSignal): Promise<ClaudeMemResult<ClaudeMemItem[]>>;
+	/** The account-level read (most recent items, no query): the health probe's shape - an empty timeline is an empty account, unlike an empty search. */
+	timeline(limit?: number, signal?: AbortSignal): Promise<ClaudeMemResult<ClaudeMemItem[]>>;
 	saveObservations(observations: readonly Record<string, unknown>[]): Promise<ClaudeMemResult<ClaudeMemReceipt>>;
 	saveSessionSummary(summary: Record<string, unknown>): Promise<ClaudeMemResult<ClaudeMemReceipt>>;
 	saveMemory(memory: Record<string, unknown>): Promise<ClaudeMemResult<ClaudeMemReceipt>>;
@@ -124,7 +133,8 @@ export interface ClaudeMemConnector {
 /** The production connector: the W2 client over one config, with the caller's fetch/timeout options. */
 export function claudeMemConnectorFromConfig(config: ClaudeMemConfig, options: ClaudeMemCallOptions = {}): ClaudeMemConnector {
 	return {
-		search: (query, limit) => memorySearch(config, query, { ...options, ...(limit === undefined ? {} : { limit }) }),
+		search: (query, limit, signal) => memorySearch(config, query, { ...options, ...(limit === undefined ? {} : { limit }), ...(signal ? { signal } : {}) }),
+		timeline: (limit, signal) => timelineCall(config, { ...options, ...(limit === undefined ? {} : { limit }), ...(signal ? { signal } : {}) }),
 		saveObservations: (observations) => saveObservations(config, observations, options),
 		saveSessionSummary: (summary) => saveSessionSummary(config, summary, options),
 		saveMemory: (memory) => saveMemory(config, memory, options),
@@ -138,16 +148,19 @@ export type ClaudeMemRecallOutcome =
 	| { outcome: "ok"; state: "SHADOW" | "ENFORCE"; items: ClaudeMemItem[] };
 
 /** Recall through the guard. A refusal never touches the connector. Never throws. */
-export async function recallClaudeMem(connector: ClaudeMemConnector, state: ClaudeMemLifecycleState, query: string, limit?: number): Promise<ClaudeMemRecallOutcome> {
+export async function recallClaudeMem(connector: ClaudeMemConnector, state: ClaudeMemLifecycleState, query: string, limit?: number, signal?: AbortSignal): Promise<ClaudeMemRecallOutcome> {
 	const allowed = guardClaudeMemRecall(state);
 	if (!allowed.ok) return { outcome: "refused", error: allowed.error };
 	if (state !== "SHADOW" && state !== "ENFORCE") return { outcome: "refused", error: { kind: "claude-mem-guard", operation: "recall", state, message: `claude-mem recall refused: plane is ${state}` } };
 	try {
-		const reply = await connector.search(query, limit);
+		const reply = await connector.search(query, limit, signal);
 		if (!reply.ok) return { outcome: "failed", error: reply.error };
 		return { outcome: "ok", state, items: reply.value };
 	} catch (cause) {
-		return { outcome: "failed", error: { kind: "network", message: `claude-mem recall: connector threw (${cause instanceof Error ? cause.message.slice(0, 120) : "unknown"})` } };
+		// Fixed message (F-5, review round 1): a thrown connector error can
+		// carry request URLs or provider detail, so it is never embedded.
+		void cause;
+		return { outcome: "failed", error: { kind: "network", message: "claude-mem recall: connector threw" } };
 	}
 }
 
@@ -228,6 +241,7 @@ export async function captureClaudeMem(connector: ClaudeMemConnector, state: Cla
 		if (!reply.ok) return { outcome: "failed", state: "ENFORCE", error: reply.error };
 		return { outcome: "sent", state: "ENFORCE", receipt: reply.value };
 	} catch (cause) {
-		return { outcome: "failed", state: "ENFORCE", error: { kind: "network", message: `claude-mem capture: connector threw (${cause instanceof Error ? cause.message.slice(0, 120) : "unknown"})` } };
+		void cause;
+		return { outcome: "failed", state: "ENFORCE", error: { kind: "network", message: "claude-mem capture: connector threw" } };
 	}
 }

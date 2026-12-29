@@ -7445,7 +7445,7 @@ export class Substrate {
 		// recall-shaped connector call; an empty account reads "connected, account empty (no sync yet)", never an error.
 		const cmConfig = this.config.claudeMem.config;
 		const probe = cmConfig === null ? undefined : async () => {
-			const reply = await claudeMemConnectorFromConfig(cmConfig).search("health", 1);
+			const reply = await claudeMemConnectorFromConfig(cmConfig).timeline(1);
 			return reply.ok ? { ok: true as const, value: reply.value } : reply;
 		};
 		return { ...card, claude_mem: await claudeMemPlaneStatus(this.config.claudeMem, probe) };
@@ -8730,13 +8730,14 @@ export class Substrate {
 		// CF-MEMORY-27: linked banks are only counted until a clean audit of this topology exists.
 		const shadowed = this.config.bankTopology === "enforce" ? await edgesShadowed(this.dataplane) : null;
 		const load = async () => {
+			const cmPort = this.claudeMemRecallPort();
 			const decay = await recallDecayPenalty(index, this.config.recallDecay);
 			const topology = this.recallTopology(index);
 			return recallMemories(
 				{
 					config, banks, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, granted: this.memoryGrant(callerSurface),
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
-					...(this.claudeMemRecallPort() === undefined ? {} : { claudeMem: this.claudeMemRecallPort() }),
+					...(cmPort === undefined ? {} : { claudeMem: cmPort }),
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
 					...(shadowed === null || topology.topology === undefined ? topology : { topology: { ...topology.topology, neighbours: async (from: readonly string[], reader: string) => ((await this.recallTopology(index).topology?.neighbours(from, reader)) ?? []).filter((edge) => !shadowed(edge)) } }),

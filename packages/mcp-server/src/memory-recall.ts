@@ -189,11 +189,26 @@ export function groupClaudeMemItems(items: readonly ClaudeMemItem[]): RecallGrou
  * when the plane is NOT_CONFIGURED/DISABLED or the connector answers an
  * error (fail-open for recall availability). Never throws.
  */
-export async function claudeMemRecallGroups(port: ClaudeMemRecallPort | undefined, query: string): Promise<{ groups: RecallGroup[]; items: ClaudeMemItem[] } | null> {
+export async function claudeMemRecallGroups(port: ClaudeMemRecallPort | undefined, query: string, signal?: AbortSignal): Promise<{ groups: RecallGroup[]; items: ClaudeMemItem[] } | null> {
 	if (port === undefined) return null;
-	const out = await recallClaudeMem(port.connector, port.state, query, port.limit);
+	const out = await recallClaudeMem(port.connector, port.state, query, port.limit, signal);
 	if (out.outcome !== "ok") return null;
 	return { groups: groupClaudeMemItems(out.items), items: out.items };
+}
+
+/**
+ * W3 (F-7, review round 1): whether the claude-mem leg may run for this
+ * caller. The provider account is one operator-configured shared account;
+ * the substrate has no per-item grant/scope mapping onto it in this wave
+ * (per-surface projects are the W4 identity work), and Hindsight's
+ * forgotten-entry withholding cannot reach the provider's id space. The
+ * leg therefore runs ONLY for an attributed caller surface - never for an
+ * unattributed caller and never for a VM guest - and its items travel as
+ * provenance-labelled provider data beside the governed results, never as
+ * governed facts.
+ */
+export function claudeMemLegAllowed(deps: RecallDeps, callerSurface: string | null): boolean {
+	return deps.claudeMem !== undefined && callerSurface !== null && deps.vmGuest !== true;
 }
 
 export interface RecallDeps {
@@ -624,7 +639,7 @@ export async function recallMemories(
 		// W3: a live claude-mem plane still answers beside the absent
 		// Hindsight plane; with the plane off/refused/in error the reply is
 		// the pre-W3 shape, byte-identical.
-		const cm = await claudeMemRecallGroups(deps.claudeMem, query);
+		const cm = claudeMemLegAllowed(deps, callerSurface) ? await claudeMemRecallGroups(deps.claudeMem, query, AbortSignal.timeout(clampRecallBudgetMs(deps.budgetMs))) : null;
 		if (cm === null) return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured" };
 		return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured", groups: cm.groups, claudeMem: cm.items };
 	}
@@ -642,6 +657,10 @@ export async function recallMemories(
 	const topology = mayFollowEdges(callerSurface) ? deps.topology : undefined;
 	// The edge lookup spends at most half the budget, so the fan-out always keeps the rest.
 	const lookup = topology === undefined ? null : neighboursWithin(topology, resolved.banks, caller, operatorOnlyBanks(deps.banks ?? [], config.bankPrefix), Math.floor(budgetMs / 2));
+	// F-2 (review round 1): the leg starts WITH the fan-out, not after it,
+	// and shares the recall budget through its own abort signal, so a slow
+	// or hanging connector can never extend a recall past its budget.
+	const cmLeg = claudeMemLegAllowed(deps, callerSurface) ? claudeMemRecallGroups(deps.claudeMem, query, AbortSignal.timeout(budgetMs)) : Promise.resolve(null);
 	const extras = new Map<string, Neighbour>();
 	let topologyUnread = false;
 	let answered: BankAnswer[];
@@ -708,7 +727,7 @@ export async function recallMemories(
 	// W3: the claude-mem leg runs beside the Hindsight fan-out, never inside
 	// it. Its failure or refusal changes nothing above — the reply degrades
 	// to Hindsight-only exactly as today (fail-open for recall availability).
-	const cm = await claudeMemRecallGroups(deps.claudeMem, query);
+	const cm = await cmLeg;
 	const grouped = cm === null ? {} : { groups: [...groupHindsightHits(results), ...cm.groups], claudeMem: cm.items };
 	if (failures.length > 0) {
 		// A budget miss leads with its own marker whichever banks answered; the

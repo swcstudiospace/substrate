@@ -101,7 +101,7 @@ export interface ClaudeMemPlaneStatus {
 /** The probe the status reading runs: one connector recall-shaped call (a search or timeline read against stubs/fake in tests). */
 export type ClaudeMemProbe = () => Promise<ClaudeMemResult<readonly unknown[]>>;
 
-export async function claudeMemPlaneStatus(settings: ClaudeMemSettingsLike, probe?: ClaudeMemProbe): Promise<ClaudeMemPlaneStatus> {
+export async function claudeMemPlaneStatus(settings: ClaudeMemSettingsLike, probe?: ClaudeMemProbe, deadlineMs = 1_500): Promise<ClaudeMemPlaneStatus> {
 	const state = claudeMemLifecycleState(settings);
 	const base = { plane: "claude-mem" as const, state };
 	if (state === "DISABLED") return { ...base, configured: false, account: "unknown", probe: null, message: "disabled: SUBSTRATE_CLAUDE_MEM is off (kill switch)" };
@@ -109,9 +109,10 @@ export async function claudeMemPlaneStatus(settings: ClaudeMemSettingsLike, prob
 	if (probe === undefined) return { ...base, configured: true, account: "unknown", probe: null, message: "connected: configured, not probed" };
 	let reply: ClaudeMemResult<readonly unknown[]>;
 	try {
-		reply = await probe();
+		// F-4 (review round 1): the probe is deadline-bounded here, so a hanging connector cannot hang the health surface.
+		reply = await withDeadline(probe(), deadlineMs);
 	} catch {
-		return { ...base, configured: true, account: "error", probe: { ok: false, error_kind: "network" }, message: "error: claude-mem probe threw" };
+		return { ...base, configured: true, account: "error", probe: { ok: false, error_kind: "timeout" }, message: "error: claude-mem probe did not answer within its deadline" };
 	}
 	if (!reply.ok) return { ...base, configured: true, account: "error", probe: { ok: false, error_kind: reply.error.kind }, message: `error: claude-mem probe failed (${reply.error.kind})` };
 	if (reply.value.length === 0) return { ...base, configured: true, account: "empty", probe: { ok: true }, message: "connected, account empty (no sync yet)" };

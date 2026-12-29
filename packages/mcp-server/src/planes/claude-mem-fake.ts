@@ -51,7 +51,7 @@ const READ_TOOLS: Readonly<Record<string, unknown>> = {
 
 export class ClaudeMemFake {
 	readonly requests: RecordedClaudeMemRequest[] = [];
-	/** When true, `memory_search` answers the empty-account fixture (no synced memories). */
+	/** When true, `memory_search` and `timeline` answer the empty-account fixture (no synced memories). */
 	emptyAccount = false;
 	/** When set, every request answers with this HTTP status instead. */
 	failWith: number | null = null;
@@ -97,12 +97,12 @@ export class ClaudeMemFake {
 		if (rpcMethod === "notifications/initialized") return new Response(null, { status: 202 });
 		if (rpcMethod === "tools/call" && tool) {
 			if (this.sse) {
-				const payload = tool === "memory_search" && this.emptyAccount ? emptySearch : (READ_TOOLS[tool] ?? writeReceipt);
+				const payload = (tool === "memory_search" || tool === "timeline") && this.emptyAccount ? emptySearch : (READ_TOOLS[tool] ?? writeReceipt);
 				const frame = { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(payload) }] } };
 				return new Response(`event: message\ndata: ${JSON.stringify(frame)}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
 			}
 			if (this.mcpError) return json({ jsonrpc: "2.0", id, error: { code: this.mcpError.code, message: this.mcpError.message } });
-			if (tool === "memory_search" && this.emptyAccount) return toolReply(id, emptySearch);
+			if ((tool === "memory_search" || tool === "timeline") && this.emptyAccount) return toolReply(id, emptySearch);
 			const read = READ_TOOLS[tool];
 			if (read !== undefined) return toolReply(id, read);
 			if (tool === "save_observations" || tool === "save_session_summary" || tool === "save_memory" || tool === "session_start") return toolReply(id, writeReceipt);
