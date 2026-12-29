@@ -25,7 +25,7 @@ ids, counts and closed reason codes, never content. Consumers react to it instea
 |---|---|---|---|---|
 | `ledger-evidence` | What happened, in what order, and is each hour anchored | GreptimeDB ledger | `fabric.ledger.*`, anchor, ledger and audit alerts | ledger chain, anchor, error burn |
 | `work-coordination` | Who holds which work and what blocks it | Postgres index | `fabric.lease.*`, `fabric.gpc.*` | graph, lease, loop, swarm, handoff |
-| `live-steering` | Which sessions are live and what was said to them | Postgres index | none yet | steering |
+| `live-steering` | Which sessions are live and what was said to them | Postgres index | `fabric.steering.directive.queued` | steering |
 | `memory-recall` | What is remembered and how recall performs | Hindsight | recall, telemetry, learning and recall alerts | memory, recall, contradictions, corpus, docs |
 | `cognition` | What the nexus formed, recalled and decided | Anda nexus | `fabric.anda.*` | anda |
 | `agent-activity` | Which tools each surface calls | GreptimeDB ledger | none yet | tool calls, resources |
@@ -72,7 +72,7 @@ assets under `infra/superset/assets` are applied by an operator; having them in 
 
 | Gap | What closes it |
 |---|---|
-| `live-steering` has no current of its own: waiters are woken in process | A `fabric.steering.directive.queued` current from the outbox, and waiters that subscribe |
+| Steering waiters are still woken in process, so a second server instance would not wake | Restore the directive on the other instance when `fabric.steering.directive.queued` arrives |
 | `agent-activity` publishes no current | A receipt current from the outbox |
 | Many views have no Superset dataset | Datasets and a chart per product |
 | Interval timers remain in product code (the ceiling is in `products.test.ts`) | Replace each with a current subscription or a database notification, lowering the ceiling |

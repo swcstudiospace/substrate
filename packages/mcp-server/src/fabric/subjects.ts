@@ -64,13 +64,14 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 	{ subject: "fabric.alert.ledger", class: "derived", legacy: true, summary: "a ledger divergence alert, counts only" },
 	{ subject: "fabric.alert.recall", class: "derived", legacy: true, summary: "a golden-recall canary alert, counts only" },
 	{ subject: "fabric.alert.sequence.gap", class: "derived", legacy: false, summary: "a per-aggregate sequence gap, counts only" },
+	{ subject: "fabric.steering.directive.queued", class: "derived", legacy: false, summary: "a steering directive was queued: ids and closed codes, never its text" },
 	{ subject: "fabric.dlq.", class: "derived", legacy: false, summary: "a dead-lettered delivery, reason enum only" },
 	{ subject: "fabric.gpc.transition.", class: "derived", legacy: false, summary: "a continuum phase edge, one subject per graph node; rebuilt from the event history" },
 	{ subject: "fabric.view.", class: "derived", legacy: false, summary: "a subscriber's projection of ledger events; rebuilt from the ledger" },
 ];
 
 /** The current static registry's version. Bump it with any change to {@link FABRIC_SUBJECTS}. */
-export const FABRIC_SUBJECTS_VERSION = 4;
+export const FABRIC_SUBJECTS_VERSION = 5;
 
 /** A token of a literal subject: no whitespace, no wildcard, not empty. */
 function literalTokens(subject: string): boolean {

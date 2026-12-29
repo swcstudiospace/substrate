@@ -50,7 +50,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		purpose: "Which agent sessions are live and what has been said to them.",
 		authority: "postgres-index",
 		ownedBy: "packages/mcp-server/src/planning",
-		currents: [],
+		currents: ["steering."],
 		views: ["wh_v_steering"],
 	},
 	{

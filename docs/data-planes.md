@@ -365,6 +365,12 @@ Events added, all published straight to the NATS plane and only while `SUBSTRATE
 They do not pass through the outbox, so an envelope the broker did not take is logged or counted, not replayed. The `anchors` and
 `anda_decision_links` rows are the record.
 
+One current does pass through the outbox, and only while `SUBSTRATE_FABRIC_OUTBOX` is on with NATS:
+
+| Subject | When | Payload | Dedupe key |
+|---|---|---|---|
+| `fabric.steering.directive.queued` | a steering directive was queued | `directive_id`, `session_id`, `action`, `priority`, `author_kind`, `queued_at_ms`; never the text | `steering-queued:` and the id |
+
 ### Iceberg lakehouse over R2 (v1.19 phase 130, XFD-11 to XFD-20)
 
 ADR [0026](adr/0026-iceberg-catalog-and-writer.md), runbook [iceberg-lakehouse](runbooks/iceberg-lakehouse.md). Everything is off or unset by default. Tables are
