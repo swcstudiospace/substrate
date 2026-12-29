@@ -139,6 +139,24 @@ test("an earlier settlement, or one that recorded an error, is never restated as
 	expect(await brain.maintain(SPACE, "quick")).toEqual({ ok: true, value: { state: "settled", report: { scope: "quick", formedSinceLast: 1, corrections: 4, commitmentsDue: 1, archived: 0 } } });
 });
 
+test("the Brain gets the token, and a refused one shows as not ready until a call is accepted", async () => {
+	let status = 401;
+	const seen: (string | null)[] = [];
+	const fetch: PlaneFetch = async (input, init) => {
+		seen.push(new Headers(init?.headers).get("authorization"));
+		if (String(input).endsWith("/info")) return Response.json({ name: "anda_brain" });
+		return Response.json(status === 200 ? { result: { found: false } } : { error: { message: "authentication failed" } }, { status });
+	};
+	const brain = createBrainClient({ url: "http://brain.test:8043", timeoutMs: 1_000, token: "cwt-for-test" }, { fetch });
+	expect(await brain.ready(1_000)).toBe(true);
+	await brain.probe("sub-omp", "zk", 3);
+	expect(await brain.ready(1_000)).toBe(false);
+	status = 200;
+	await brain.probe("sub-omp", "zk", 3);
+	expect(await brain.ready(1_000)).toBe(true);
+	expect(new Set(seen)).toEqual(new Set(["Bearer cwt-for-test"]));
+});
+
 test("a forget claims derived memory gone only when the Brain verified it, and changes nothing while forming", async () => {
 	let forming = true;
 	let outcome: Record<string, unknown> = {};

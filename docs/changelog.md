@@ -4,6 +4,11 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-29
 
+### The Anda Brain can require a token, and the SOON witness takes memos
+
+- `ANDA_BRAIN_TOKEN`: a Brain with `ED25519_PUBKEYS` refused every call, and `/healthz` still showed it ready. The client now sends the token and shows the Brain unreachable when it is refused.
+- The SOON testnet genesis also loads `Memo4`, which the v4 Solana CLI sends memos to. Regenerate an existing genesis (`infra/soon-testnet/README.md`).
+
 ### v1.23 verification gaps closed
 
 - Claude Code, Codex, Cursor, Muse and Grok Build hosts can report tool receipts; each host is installed by its owner. A report that gets no answer, a 5xx or a 429 parks the redacted receipt and replays it after the next accepted one. `packages/projector/src/tool-capture-hook.ts --print-config <surface>` prints a host's hook config; `bun scripts/tool-capture-report.ts` lists captured, dropped, spooled and uncovered surfaces.

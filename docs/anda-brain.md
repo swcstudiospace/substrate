@@ -49,6 +49,7 @@ Set by the operator in the service environment; **values are never committed, do
 | `ANDA_BRAIN_URL` | Base URL of the Anda Brain sidecar; it never stands in for `ANDA_NEXUS_URL`, and no `ANDA_API_KEY` is sent to it |
 | `SUBSTRATE_ANDA_BRAIN` | The Brain: `off` (default) \| `shadow` (mirror observations, run maintenance) \| `enforce` (also serve probe hits in recall). It does not follow `SUBSTRATE_ANDA`, since the Brain spends model calls; `SUBSTRATE_ANDA=off` turns it off |
 | `SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS` | Per-request bound of Brain calls, default 10000 (the probe inside a recall is bounded at 2000) |
+| `ANDA_BRAIN_TOKEN` | The CWT sent as a bearer to a Brain with `ED25519_PUBKEYS`; never printed |
 | `SUBSTRATE_ANDA_SLEEP` | `on`: every ten minutes, run the due Brain maintenance (`anda_sleep_runs` records it). With no Brain configured no job is registered |
 | `ANDA_API_KEY` | Credential the plane presents to the sidecar; operator-supplied, rotatable, never printed |
 | `SUBSTRATE_ANDA` | Master flag: `off` (default) \| `shadow` \| `enforce` — see ADR 0015 §6; promotion is operator-gated |
@@ -130,8 +131,9 @@ The wire, verified against `anda_brain` 0.13.8 (`planes/anda-brain-live.test.ts`
 - Probe: `POST /v1/{space}/probe` (`query`, `limit`).
 - Forget (the `memory forget` job, layer `anda-brain`): the entry's observation is re-staged under its own key to get its `source_ref`, then `POST /v1/{space}/memory` (`operation: "forget"`, `mode: "semantic"`). The job is incomplete while the space is forming or in maintenance (retry), and stays incomplete when the Brain answers that derived memory could not be verified erased. Observations that are not memory entries (docs, playbooks, attention) are not reached by this job.
 - Maintenance: `GET /v1/{space}/formation_status`, `POST /v1/{space}/maintenance` (`trigger: "scheduled"`, `scope`), then `GET /v1/{space}/memory_status` → `last_settlement`.
-- `/healthz` → `anda.brain` is `ready` or `unreachable` (`GET /info`), present only with a Brain configured.
-- With no `ED25519_PUBKEYS` the Brain accepts any caller, so it must stay on loopback.
+- `/healthz` → `anda.brain` is `ready` or `unreachable`, present only with a Brain configured: `GET /info` answers and the last guarded call was not refused. `GET /info` is open, so a bad token shows only after a call.
+- With no `ED25519_PUBKEYS` the Brain accepts any caller, so it must stay on loopback. With them, set `ANDA_BRAIN_TOKEN` to a CWT signed by a listed key, and renew it before it expires:
+  `anda-cli cwt --key @<private-key-file> --subject <MANAGERS principal> --audience '*' --scope '*' --expiration <seconds>`
 
 The Brain's agents act only through tool calls, so `MODEL_API_BASE` (sidecar environment) must name an OpenAI-compatible endpoint that returns real `tool_calls`. An endpoint that answers in text only forms nothing and reports no error. Before turning sleep on, confirm one observation forms something: `GET /v1/{space}/formation_status` shows `concepts` above 0.
 
