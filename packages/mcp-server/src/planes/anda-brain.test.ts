@@ -142,9 +142,11 @@ test("an earlier settlement, or one that recorded an error, is never restated as
 test("the Brain gets the token, and a refused one shows as not ready until a call is accepted", async () => {
 	let status = 401;
 	const seen: (string | null)[] = [];
+	const open: (string | null)[] = [];
 	const fetch: PlaneFetch = async (input, init) => {
-		seen.push(new Headers(init?.headers).get("authorization"));
-		if (String(input).endsWith("/info")) return Response.json({ name: "anda_brain" });
+		const info = String(input).endsWith("/info");
+		(info ? open : seen).push(new Headers(init?.headers).get("authorization"));
+		if (info) return Response.json({ name: "anda_brain" });
 		return Response.json(status === 200 ? { result: { found: false } } : { error: { message: "authentication failed" } }, { status });
 	};
 	const brain = createBrainClient({ url: "http://brain.test:8043", timeoutMs: 1_000, token: "cwt-for-test" }, { fetch });
@@ -155,6 +157,7 @@ test("the Brain gets the token, and a refused one shows as not ready until a cal
 	await brain.probe("sub-omp", "zk", 3);
 	expect(await brain.ready(1_000)).toBe(true);
 	expect(new Set(seen)).toEqual(new Set(["Bearer cwt-for-test"]));
+	expect(new Set(open)).toEqual(new Set([null]));
 });
 
 test("a forget claims derived memory gone only when the Brain verified it, and changes nothing while forming", async () => {

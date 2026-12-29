@@ -134,13 +134,14 @@ export function createBrainClient(config: BrainClientConfig, deps: { fetch: Plan
 				headers: {
 					accept: "application/json",
 					...(body === undefined ? {} : { "content-type": "application/json" }),
-					...(config.token === undefined ? {} : { authorization: `Bearer ${config.token}` }),
+					// `GET /info` is open: the token goes to guarded routes only.
+					...(config.token === undefined || path === "info" ? {} : { authorization: `Bearer ${config.token}` }),
 				},
 				...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				signal: AbortSignal.timeout(timeoutMs),
 			});
-			// `GET /info` is open, so only an answer to a guarded route says whether the token is accepted.
-			if (response.status === 401 || response.status === 403) refused = true;
+			// 401 is the credential (none, or expired); a 403 is one space's permission and leaves the Brain usable.
+			if (response.status === 401) refused = true;
 			else if (path !== "info" && response.ok) refused = false;
 			let parsed: unknown;
 			try {
