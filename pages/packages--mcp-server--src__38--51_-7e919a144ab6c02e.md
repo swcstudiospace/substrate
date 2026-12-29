@@ -1,46 +1,49 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (38/51)","sourcesHash":"04928e1810a727d6187c74690e3c33297d434ae6bc18e4a2bc92b14c220c59d9","sourceSha":"971a65ee15b8fdfa765dd0306f0c222e444e309a","sources":["packages/mcp-server/src/memory-space-registry.ts","packages/mcp-server/src/memory-time-travel.ts","packages/mcp-server/src/memory-verify.ts","packages/mcp-server/src/memory-write.ts","packages/mcp-server/src/mental-model-refresh.ts","packages/mcp-server/src/mesh/products.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (38/51)","sourcesHash":"a9ed7ef628291d9ae80b8a33950d5dfa10a4d4e8ec065921563f32f81961f102","sourceSha":"9a377cb2f58152251fccc527ba2662fc43de769e","sources":["packages/mcp-server/src/memory-space-registry.ts","packages/mcp-server/src/memory-time-travel.ts","packages/mcp-server/src/memory-verify.ts","packages/mcp-server/src/memory-write.ts","packages/mcp-server/src/mental-model-refresh.ts","packages/mcp-server/src/mesh/products.ts"]} -->
 # packages/mcp-server/src (38/51)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` governs governed memory writes, historical recall, verification, bank-to-space access, scheduled Hindsight refreshes, and data-product ownership.
+This part of `packages/mcp-server/src` governs memory writes, scoped access, historical recall and verification, alongside scheduled mental-model refresh and data-product ownership.
 
 ## Interface
 
-- `packages/mcp-server/src/memory-space-registry.ts` exports `SpaceMapping`, `SpaceRegistry`, `SpaceDrift`, `parseSpaceRegistry`, `derivedRegistry`, `driftReport`, `driftReportFromEnv`, `spaceForBank`, `bankForMappedSurface`, and `canAccessSpace`; `driftReportFromEnv` delegates to `driftReport` using `hindsightBankPrefixFromEnv`.
-- `packages/mcp-server/src/memory-time-travel.ts` exports `AsOfSupersession`, `AsOfCandidate`, `AsOfDeps`, `AsOfItem`, `AsOfRejectReason`, `AsOfRefusal`, `AsOfResult`, `AsOfAnswer`, `ASOF_CANDIDATE_LIMIT`, `ISO_INSTANT`, `answerMemoryRecall`, and `recallAsOf`; `answerMemoryRecall` delegates present `as_of` requests to `recallAsOf`.
+- `packages/mcp-server/src/memory-space-registry.ts` exports `SpaceMapping`, `SpaceRegistry`, `SpaceDrift`, `parseSpaceRegistry`, `derivedRegistry`, `driftReport`, `driftReportFromEnv`, `spaceForBank`, `bankForMappedSurface`, `canAccessSpace`, `readSpaceRegistry`, `spaceRegistry`, `MemorySpaceDescription`, `MemorySpaceReport`, `describeMemorySpaces`, and `describeMemorySpacesFromEnv`. Internal helpers include `derivedSpaceFor` and `derivedBankFor`.
+- `packages/mcp-server/src/memory-time-travel.ts` exports `AsOfSupersession`, `AsOfCandidate`, `AsOfDeps`, `AsOfItem`, `AsOfRejectReason`, `AsOfRefusal`, `AsOfResult`, `AsOfAnswer`, `ASOF_CANDIDATE_LIMIT`, `ISO_INSTANT`, `answerMemoryRecall`, and `recallAsOf`. No external caller is shown in the provided source.
 - `packages/mcp-server/src/memory-verify.ts` exports `ANCHOR_STATUSES`, `AnchorStatus`, `AnchorEvidence`, `MemoryVerifyDeps`, `DEFAULT_ANCHOR_TIMEOUT_MS`, `VERIFY_STATUSES`, `VerifyStatus`, `MemoryVerifyResult`, `MemoryVerifyRule`, `MemoryVerifyError`, and `verifyMemoryRecord`.
-- `packages/mcp-server/src/memory-write.ts` exports `DERIVED_KEY_WINDOW_MS`, `IN_FLIGHT_TIMEOUT_MS`, `NewMemoryEntry`, `WriteRecord`, `ClaimResult`, `MemoryStore`, `GovernanceDeps`, `HASH_TENANT`, `HASH_VERSION_MARKER`, `contentHash`, and `governMemoryWrite`; `governMemoryWrite` calls the internal `decide` function and `recordAcceptedReceipt`.
-- `packages/mcp-server/src/mental-model-refresh.ts` exports `REFRESH_INTERVAL_MS`, `REFRESH_TIMEOUT_MS`, `REFRESH_ACTION`, `MentalModelRefreshDeps`, `isoWeek`, and `MentalModelRefresh` with `start`, `stop`, and `flush`.
+- `packages/mcp-server/src/memory-write.ts` exports `DERIVED_KEY_WINDOW_MS`, `IN_FLIGHT_TIMEOUT_MS`, `NewMemoryEntry`, `WriteRecord`, `ClaimResult`, `MemoryStore`, `GovernanceDeps`, `HASH_TENANT`, `HASH_VERSION_MARKER`, `contentHash`, and `governMemoryWrite`; `decide`, `replay`, and `reused` are internal.
+- `packages/mcp-server/src/mental-model-refresh.ts` exports `REFRESH_INTERVAL_MS`, `REFRESH_TIMEOUT_MS`, `REFRESH_ACTION`, `MentalModelRefreshDeps`, `isoWeek`, and `MentalModelRefresh`.
 - `packages/mcp-server/src/mesh/products.ts` exports `AUTHORITIES`, `Authority`, `DataProduct`, `DATA_PRODUCTS`, `productOfSubject`, and `productOfView`.
 
 ## Contracts
 
-- `parseSpaceRegistry` returns an empty v1 registry for non-object input, a missing `mappings` field, non-array `mappings`, or `version !== 1`; malformed rows are skipped individually, while duplicate rows are retained. `spaceForBank`, `bankForMappedSurface`, and `canAccessSpace` require exactly one matching row and equality with values derived by `derivedSpaceFor` and `derivedBankFor`; `canAccessSpace` additionally requires exactly one valid `shared` row before granting `SHARED_SPACE`.
-- `driftReport` reports mismatched, duplicate-surface, duplicate-bank, unmapped-surface, unmapped-bank, and unmapped-space lists, and sets `clean` only when all are empty.
-- `recallAsOf` rejects missing queries, invalid or future instants, and disabled `as_of`; candidate counts above `ASOF_CANDIDATE_LIMIT`, log-order faults, port failures, and invalid supersession times produce `unavailable`. Visible items with unknown supersession produce `supersession-unknown`; `verifyLinks` produces `chain-broken` or `receipt-unverified` before an `answered` result is returned.
-- `verifyMemoryRecord` throws `MemoryVerifyError` only for an invalid or unknown id in the shown code. Missing `entry_hash`, hash mismatch, missing or session-prefixed `source_event`, anchor timeout, anchor-reader failure, malformed anchor evidence, and each `AnchorStatus` map to distinct `VerifyStatus` values.
-- `governMemoryWrite` runs shape checks, RBAC, quarantine, idempotency claiming, optional guard, admission, quota, conflict handling, insertion, and read-back in the order implemented by `decide`. Claim, insert, and outcome operations carry the claim `holder`; replay, orphan recovery, source filling, version conflicts, and receipt failure each have separate result paths.
-- `MentalModelRefresh.start` schedules nothing when `models` is empty and returns `false`; otherwise it creates one interval and returns `true`. `run` reuses an in-flight pass promise.
-- `productOfSubject` requires the `fabric.` prefix; `covers` treats entries ending in `.` or `_` as prefix families, and `ownerBy` selects the longest covering entry.
+- `parseSpaceRegistry` returns an empty registry for a non-object, an array, a missing `mappings` field, a non-array `mappings`, or a present `version` other than `1`. Malformed rows are skipped individually; duplicate rows are retained. `stringOrNull` rejects empty strings and strings containing whitespace or control characters.
+- `spaceForBank`, `bankForMappedSurface`, and `canAccessSpace` require exactly one matching row and equality with the derived bank and space. Unknown surfaces derive `null` for both values. `canAccessSpace` additionally requires exactly one `shared` row with `bank: null` and `space: SHARED_SPACE` before granting shared-space access.
+- `driftReport` reports mismatches, duplicate surfaces, duplicate banks, unmapped surfaces, and unmapped observed banks and spaces. Banks claimed by multiple rows are excluded from the mapped-bank set. `clean` is true only when every reported list is empty.
+- `readSpaceRegistry` returns `null` when reading or JSON parsing throws; `spaceRegistry` caches its first result, including `null`, for the process.
+- In `memory-time-travel.ts`, an absent `as_of` returns `{state:"absent"}`. A present `as_of` returns `rejected` when disabled, non-string, not matching `ISO_INSTANT`, unparseable, in the future, or accompanied by an empty query. More than 500 candidates, an out-of-order or invalid receipt log, and port failures return `unavailable`. Verification runs over receipts at or before the instant and returns `chain-broken`, `receipt-unverified`, or `supersession-unknown` before an `answered` result. Item text passes through `redact`; `seq` is assigned only over receipts proved caller-visible.
+- `verifyMemoryRecord` throws `MemoryVerifyError` only for an invalid id or a missing entry. A missing `entry_hash` returns `unverified`; a non-matching recomputed hash returns `hash-mismatch` without calling the anchor reader. Anchor timeouts, reader throws, and malformed evidence return `unverified`. An `anchored` status without a proof reference also returns `unverified`.
+- `governMemoryWrite` validates writer, scope, kind, and TTL before RBAC, quarantine, claiming, guard/admission checks, conflict resolution, insertion, and read-back. Insert results `standing-moved`, `claim-lost`, and `standing-exists` return `conflict`. After an accepted result, a failed receipt returns `denied` with `receipt.failed` and attempts `store.deleteEntry` when available.
+- `MentalModelRefresh.start` schedules nothing when `models` is empty and returns `false`; repeated `start` calls keep the existing timer. `run` reuses an in-flight pass. Refresh and emit failures are converted into per-model outcomes or ignored inside `record`.
+- In `mesh/products.ts`, `covers` treats entries ending in `.` or `_` as prefixes. `ownerBy` selects the longest covering entry. `productOfSubject` returns `null` unless the subject starts with `fabric.`.
 
 ## Connections
 
-- `packages/mcp-server/src/memory-space-registry.ts` imports from `packages/mcp-server/src/anda/port.ts`, `packages/mcp-server/src/types.ts`, and `packages/mcp-server/src/planes/hindsight.ts`.
-- `packages/mcp-server/src/memory-time-travel.ts` imports from `packages/mcp-server/src/redact.ts`, `packages/mcp-server/src/memory-policy.ts`, `packages/mcp-server/src/memory-recall.ts`, `packages/mcp-server/src/memory-receipts-store.ts`, and `packages/mcp-server/src/recall-snapshot.ts`; all store access goes through `AsOfDeps`.
-- `packages/mcp-server/src/memory-verify.ts` imports hashing and record helpers from `packages/mcp-server/src/memory-record.ts` and types from `packages/mcp-server/src/types.ts`; storage and anchor lookup go through `MemoryVerifyDeps`.
-- `packages/mcp-server/src/memory-write.ts` imports from `packages/mcp-server/src/anda/write-admission.ts`, `packages/mcp-server/src/event.ts`, `packages/mcp-server/src/lesson-content.ts`, `packages/mcp-server/src/memory-classify.ts`, `packages/mcp-server/src/memory-receipts.ts`, `packages/mcp-server/src/memory-policy.ts`, `packages/mcp-server/src/redact.ts`, `packages/mcp-server/src/write-guard.ts`, `packages/mcp-server/src/memory-quota.ts`, and `packages/mcp-server/src/types.ts`; persistence goes through `MemoryStore`.
-- `packages/mcp-server/src/mental-model-refresh.ts` imports from `packages/mcp-server/src/config.ts`, `packages/mcp-server/src/metrics-history.ts`, `packages/mcp-server/src/planes/hindsight.ts`, and `packages/mcp-server/src/types.ts`.
-- `packages/mcp-server/src/mesh/products.ts` has no imports in the shown source.
+- `memory-space-registry.ts` imports `node:fs`, `SHARED_SPACE` and `spaceForSurface` from `packages/mcp-server/src/anda/port.ts`, `SURFACES` from `packages/mcp-server/src/types.ts`, and bank helpers from `packages/mcp-server/src/planes/hindsight.ts`.
+- `memory-time-travel.ts` depends on `redact`, `visibleToCaller`, `UNTRUSTED_MEMORY_NOTICE`, `LoggedReceipt`, and `withDeadline` through injected `AsOfDeps` ports.
+- `memory-verify.ts` depends on hash and record helpers from `packages/mcp-server/src/memory-record.ts` and on injected `getEntry` and `anchorEvidence` readers.
+- `memory-write.ts` depends on write admission, classification, policy, receipts, write-guard, quota, redaction, event hashing, and lesson-content modules; persistence is through the injected `MemoryStore`.
+- `mental-model-refresh.ts` depends on `send` from `packages/mcp-server/src/planes/hindsight.ts` and injected fetch, emit, clock, and timer functions.
+- `mesh/products.ts` reads no store and imports no runtime dependency shown in the provided source.
 
 ## Review notes
 
-- Check registry changes against duplicate handling, derived bank prefixes, unknown surfaces, and the separate validation of the `shared` row.
-- Check time-travel changes for candidate visibility before supersession handling, verification over all receipts at or before the instant, gapless caller-visible sequencing, and candidate-limit behaviour.
-- Check verification changes for verdict ordering: content hash before anchor lookup, forgotten-entry handling, proof-reference validation, and timeout or reader-failure mapping.
-- Check write changes for stage order, v1/v2 digest compatibility, claim fencing at insert time, takeover and orphan recovery, `request_hash` divergence, and receipt-failure compensation.
-- Check refresh changes for single-flight behaviour, empty-model scheduling, non-2xx and malformed-response mapping, and per-model ledger emission after failures.
-- Check mesh changes for longest-match precedence, family suffixes, subject descendant matching, and exact matching where `descendant` is `null`.
+- Check that any new surface, bank prefix, or space derivation updates `derivedRegistry`, `driftReport`, and the exactly-one-match accessors together.
+- Preserve the distinction between an unreadable registry (`null`) and a parsed empty registry in `memory-space-registry.ts`.
+- For `memory-time-travel.ts`, verify changes against disabled, invalid, future, truncated, out-of-order, invisible-successor, and unknown-supersession cases, plus receipt verification over non-matching receipts.
+- For `memory-verify.ts`, check that reader output remains validated by `parseEvidence` and that content hashes are checked before anchor evidence.
+- For `memory-write.ts`, review claim fencing by `holder`, takeover and orphan handling, claim release only before `mayHaveWritten`, and receipt-failure compensation.
+- For `mental-model-refresh.ts`, check the seven-day interval, single-flight behaviour, fixed failure vocabulary, and that one model’s failure does not stop later models.
+- For `mesh/products.ts`, check longest-match and family-prefix behaviour when adding subjects or views to `DATA_PRODUCTS`.
 
 <!-- openwiki:generated -->
 
