@@ -188,6 +188,7 @@ export function world(setup: WorldOptions = {}): World {
 		// `omp` holds an operator token, so its governed-forget notes are trusted.
 		tokens: new Map([["operator-token", "omp"]]),
 		operatorTokens: new Set(["operator-token"]),
+		toolReceipts: true,
 		databend: { url: "http://warehouse.test", user: "root", database: DB, timeoutMs: 1000 },
 		solana: { rpcUrl: "https://api.devnet.solana.com", problem: null },
 	});

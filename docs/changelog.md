@@ -2,6 +2,13 @@
 
 Shipped changes, newest first. Each entry names the switch or command an operator uses. Commit hashes give the detail.
 
+## 2026-12-29
+
+### Data plane sweeps no longer stall the server
+
+- Sweeps are spread over their period and at most three run at once. Before, about 300 started together every ten minutes and the server stopped answering for about 30 seconds. A sweep that hangs frees its slot after 60 seconds.
+- Fixed the corpus yield-audit query, and the receipt archive sweep no longer reads `tool_call_receipts` while `SUBSTRATE_TOOL_RECEIPTS` is off.
+
 ## 2026-12-28
 
 ### Continuum data plane: 200 more features (phase 166)
