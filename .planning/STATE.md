@@ -6,10 +6,10 @@ current_phase: 156
 current_phase_name: Data contracts and capture spine
 status: verifying
 stopped_at: v1.23 phases 156-166 built; every phase human_needed on owner steps
-last_updated: "2026-12-29T05:50:00.000Z"
+last_updated: "2026-12-29T07:40:00.000Z"
 last_activity: 2026-12-29
 last_activity_desc: v1.23 gap closure and phase verification
-state_head: 4ff4faecd308796fc8db05dcd9b6992a0aee28cc
+state_head: a3ca0bece40bc04d64bf9be3e91187023b8aa1f8
 progress:
   total_phases: 11
   completed_phases: 0
@@ -42,9 +42,9 @@ features are not verified live.
 
 | Phase | Requirements met | Owner steps open (detail in the phase's VERIFICATION) |
 |---|---|---|
-| 156 | 5/5 | Deploy #665 with `SUBSTRATE_TOOL_RECEIPTS=on` |
+| 156 | 5/5 | Turn on `SUBSTRATE_TOOL_RECEIPTS` (#665 is deployed) |
 | 157 | 6/6 (one override) | `HINDSIGHT_BANK_TOPOLOGY` to enforce; check the next `memory_write` reaches its three banks |
-| 158 | 6/6 | Land the sibling adapters; receipts flag; install capture on hosts; adapter switches; coverage report; live Cursor, Muse and Grok check |
+| 158 | 6/6 | Land swarm#276; receipts flag; install capture on hosts; adapter switches; coverage report; live Cursor, Muse and Grok check |
 | 159 | 5/5 | Approve the CF-LEDGER-11 spike result before its verifier deploy; `SUBSTRATE_EVM_ANCHOR=off`; SP1 prover and devnet verifier setup (ADR 0034); live proof check |
 | 160 | 5/5 | `SUBSTRATE_CONTEXT_WINDOW=on`; optional Omp context extension |
 | 161 | 6/6 | Receipt migration (`SUBSTRATE_TOOL_RECEIPTS`); compression and retention intervals; NATS and an OTLP collector |

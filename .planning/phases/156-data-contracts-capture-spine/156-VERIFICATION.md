@@ -15,7 +15,7 @@ re_verification:
   gaps_remaining: []
   regressions: []
 human_verification:
-  - test: "Deploy a release containing #665 with SUBSTRATE_TOOL_RECEIPTS=on and restart, then post one capture twice with one surface's token while the body names another surface"
+  - test: "Turn SUBSTRATE_TOOL_RECEIPTS on (#665 is deployed) and restart, then post one capture twice with one surface's token while the body names another surface"
     expected: "Migration 74 applied; one ledger event and one tool_call_receipts row, both under the token's surface"
     why_human: "The flag and the production deploy are the owner's; production had no receipt table at verification time"
 ---
