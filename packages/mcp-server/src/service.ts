@@ -1735,11 +1735,10 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
-	/** AW-168-03: the drift interval, what it remembers between passes, and the pass in flight. */
-	private workDriftTimer: { timers: TimerApi; handle: { unref(): unknown } } | null = null;
-	private workDriftMemory: WorkDriftMemory = new Map();
-	private workDriftPass: Promise<number> | null = null;
+	/** AW-168-03: per surface, when its work drift was last checked, what that check remembers, and the check in flight. */
+	private readonly workDrift = new Map<string, { checkedAtMs: number; memory: WorkDriftMemory; pass: Promise<void> | null }>();
 	private workDriftRefusalLogged = false;
+	private workDriftFailureLogged = false;
 	/** NG-169: what was delivered and not yet followed, and when each surface last recalled memory. Both are in process. */
 	private readonly nudgeLedger = new NudgeLedger();
 	private readonly recalledAtMs = new Map<string, number>();
@@ -2356,7 +2355,7 @@ export class Substrate {
 				)
 			: null;
 		if (this.dataplane !== null) contextWindowFor(config).plane = sessionsWindowPlane(() => this.dataplane);
-		if (config.nudges !== "off") this.hookToolCalls();
+		if (config.nudges !== "off" || config.presence.enabled) this.hookToolCalls();
 		this.worktreeSeam = stores?.worktrees;
 		// archive-gate:begin (phase 112): SUBSTRATE_LEDGER_ARCHIVE_GATE wiring. Gate off builds nothing and the client gets {flag: "off"}.
 		const archiveGate = archiveGateWiring(
@@ -13925,41 +13924,42 @@ export class Substrate {
 	// phase-F1:end
 
 	/**
-	 * AW-168-03: registers the drift pass on the caller's timers. Returns false, registering nothing, unless presence and
-	 * planning steering are both on with an inbox.
+	 * AW-168-03: one surface's work-drift check, run when that surface does something (a served tool call, a nudge
+	 * request) and at most once a minute. Nothing on the caller's path waits for it or sees it fail; it does nothing
+	 * unless presence and planning steering are both on with an inbox.
 	 */
-	startWorkDrift(options: { timers: TimerApi; nowMs?: (() => number) | undefined }): boolean {
-		if (!this.config.presence.enabled || !this.steering.enabled || this.steering.inbox === null) return false;
-		if (this.workDriftTimer !== null) return true;
-		const nowMs = options.nowMs ?? Date.now;
-		const handle = options.timers.setInterval(() => void this.runWorkDrift(nowMs()), WORK_DRIFT_INTERVAL_MS);
-		handle.unref();
-		this.workDriftTimer = { timers: options.timers, handle };
-		return true;
-	}
-
-	stopWorkDrift(): void {
-		this.workDriftTimer?.timers.clearInterval(this.workDriftTimer.handle);
-		this.workDriftTimer = null;
-	}
-
-	/** One drift pass: each due finding is queued as an `annotate` for its session, and only a queued one counts as steered. Single-flight, never rejects, answers how many were queued. */
-	runWorkDrift(nowMs: number = Date.now()): Promise<number> {
-		this.workDriftPass ??= this.queueWorkDrift(nowMs)
+	private triggerWorkDrift(surface: string): void {
+		if (!this.config.presence.enabled || !this.steering.enabled || this.steering.inbox === null) return;
+		const nowMs = Date.now();
+		let held = this.workDrift.get(surface);
+		if (held === undefined) {
+			held = { checkedAtMs: nowMs, memory: new Map(), pass: null };
+			this.workDrift.set(surface, held);
+		} else if (held.pass !== null || nowMs - held.checkedAtMs < WORK_DRIFT_MIN_GAP_MS) return;
+		held.checkedAtMs = nowMs;
+		const state = held;
+		state.pass = Promise.resolve()
+			.then(() => this.queueWorkDrift(surface, state, nowMs))
 			.catch((cause: unknown) => {
-				process.stderr.write(`[substrate] work drift pass failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
-				return 0;
+				if (this.workDriftFailureLogged) return;
+				this.workDriftFailureLogged = true;
+				process.stderr.write(`[substrate] work drift check failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
 			})
 			.finally(() => {
-				this.workDriftPass = null;
+				state.pass = null;
 			});
-		return this.workDriftPass;
 	}
 
-	private async queueWorkDrift(nowMs: number): Promise<number> {
-		if (!this.config.presence.enabled || !this.steering.enabled || this.steering.inbox === null) return 0;
-		const previous = this.workDriftMemory;
-		const { findings, memory } = evaluateWorkDrift(this.presenceBoardOf().who({}), nowMs, this.config.workDrift, previous);
+	/** Resolves once the work-drift checks in flight have finished. */
+	async workDriftSettled(): Promise<void> {
+		await Promise.all(Array.from(this.workDrift.values(), (held) => held.pass));
+	}
+
+	/** Each due finding of `surface` is queued as an `annotate` for its session, and only a queued one counts as steered. */
+	private async queueWorkDrift(surface: string, state: { memory: WorkDriftMemory }, nowMs: number): Promise<void> {
+		const previous = state.memory;
+		const entries = this.presenceBoardOf().who({}).filter((entry) => entry.surface === surface);
+		const { findings, memory } = evaluateWorkDrift(entries, nowMs, this.config.workDrift, previous);
 		const unqueued = new Set(findings);
 		try {
 			for (const finding of findings) {
@@ -13975,9 +13975,8 @@ export class Substrate {
 				}
 			}
 		} finally {
-			this.workDriftMemory = restoreUnqueued(memory, previous, unqueued);
+			state.memory = restoreUnqueued(memory, previous, unqueued);
 		}
-		return findings.length - unqueued.size;
 	}
 
 	/** `context_peek` (AW-168-01): the session-shadow gate exactly as `followAccess` applies it; without the data plane there is no gate, so nothing is found. */
@@ -14003,10 +14002,13 @@ export class Substrate {
 		);
 	}
 
-	/** The one tool-call hook: nudge follow-through, then telemetry when it is on. */
+	/** The one tool-call hook: nudge follow-through and the surface's work-drift check, then telemetry when it is on. */
 	private hookToolCalls(): void {
 		this.observer.toolEvents?.((report) => {
-			if (this.config.nudges !== "off" && report.outcome !== "denied") this.observeToolCall(report.surface, report.tool);
+			if (report.outcome !== "denied") {
+				if (this.config.nudges !== "off") this.observeToolCall(report.surface, report.tool);
+				this.triggerWorkDrift(report.surface);
+			}
 			this.toolTelemetryRecord?.(report);
 		});
 	}
@@ -14034,6 +14036,7 @@ export class Substrate {
 			const refusal = await this.repoRefusal("next_action", callerSurface, gate.reason, repo);
 			return { status: refusal.status, body: refusal.body };
 		}
+		this.triggerWorkDrift(callerSurface);
 		const mode = this.config.nudges;
 		let nudges: Nudge[] = [];
 		if (mode !== "off") {
@@ -20882,7 +20885,7 @@ function bounded<T>(fn: () => Promise<T>, ms: number): Promise<T | null> {
 }
 
 /** AW-168-03: how often the drift pass runs, and the agent principal its directives are queued under. */
-const WORK_DRIFT_INTERVAL_MS = 60_000;
+const WORK_DRIFT_MIN_GAP_MS = 60_000;
 const WORK_DRIFT_PRINCIPAL = "substrate";
 
 const STEERING_HANDLE_PROBLEM = "steering_session_id must be 1 to 200 characters";

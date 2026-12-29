@@ -43,9 +43,6 @@
  *   json_parse_casts             `JSON.parse(...) as <Type>` for any type except unknown and const
  *   oversized_files              a non-test file longer than 1500 lines
  *   test_skips                   `.skip` and `.only` on test, it or describe, chained forms included, in test files
- *   raw_timer_loops              ad-hoc loops outside packages/continuum-kernel and the dataplane engine: global `setInterval`
- *                                calls, a `setTimeout` whose callback re-enters an enclosing function (self-rescheduling), and
- *                                `while (true)` / `for (;;)` loops whose body sleeps. Injected `timers.setInterval` is not raw.
  *
  * A CLI entrypoint is a file that has a shebang, uses import.meta.main,
  * carries a line comment consisting of the word ratchet-entrypoint (on its own
@@ -73,7 +70,6 @@ export const COUNTER_NAMES = [
 	"json_parse_casts",
 	"oversized_files",
 	"test_skips",
-	"raw_timer_loops",
 ] as const;
 
 /** A source file longer than this counts towards `oversized_files`. */
@@ -100,16 +96,12 @@ const PACKAGE_SOURCE_PATH = /^packages\/[^/]+\/(?:.+\/)?src\//;
 const CONSOLE_METHODS = new Set(["log", "error", "warn", "info", "debug"]);
 const TEST_FUNCTIONS = new Set(["test", "it", "describe"]);
 const TEST_SKIP_MODIFIERS = new Set(["skip", "only"]);
-/** Where timers belong: the Continuum kernel's machines and the dataplane engine's own schedule. */
-const TIMER_LOOP_HOMES = ["packages/continuum-kernel/", "packages/mcp-server/src/dataplane/engine/"];
-const GLOBAL_OBJECTS = new Set(["globalThis", "window", "self"]);
-const SLEEP_CALL = /sleep|^delay$|^setTimeout$/i;
 /**
  * Cheap pre-check: text with none of these substrings cannot contribute to any counter, so it is not parsed.
  * Deliberately loose (`unknown`, `console`, `exit`, `parse` rather than the exact spellings) so whitespace
  * between `as` and `unknown`, or around a member dot, can never hide a match.
  */
-const COUNTER_HINTS = ["any", "!", "unknown", "@ts-", "biome-ignore", "eslint-disable", "catch", "console", "exit", "parse", "setInterval", "setTimeout", "sleep", "Sleep", "delay"];
+const COUNTER_HINTS = ["any", "!", "unknown", "@ts-", "biome-ignore", "eslint-disable", "catch", "console", "exit", "parse"];
 /** The pre-check for `test_skips`, the one counter only test files feed. */
 const TEST_SKIP_HINTS = [...TEST_SKIP_MODIFIERS];
 /** A comment can only change a counter or the entrypoint fact when it holds one of these, so the comment scan is skipped without them. */
@@ -160,51 +152,6 @@ function chainRoot(expression: ts.Expression): string | undefined {
 	return ts.isIdentifier(current) ? current.text : undefined;
 }
 
-/** True for a call of the runtime's own timer: `setInterval(...)` or `globalThis.setInterval(...)`, never an injected `timers.setInterval`. */
-function isGlobalCall(callee: ts.Expression, name: string): boolean {
-	if (ts.isIdentifier(callee)) return callee.text === name;
-	return ts.isPropertyAccessExpression(callee) && callee.name.text === name && ts.isIdentifier(callee.expression) && GLOBAL_OBJECTS.has(callee.expression.text);
-}
-
-/** A function the walk is inside, and how code inside it would name it again: bare (`tick`) or as a member (`this.tick`). */
-type Enclosing = { name: string; member: boolean };
-
-/** The name a node gives the function it declares or holds, if any. */
-function functionName(node: ts.Node): Enclosing | undefined {
-	if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name !== undefined) return { name: node.name.text, member: false };
-	if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) return { name: node.name.text, member: true };
-	if ((ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) && node.initializer !== undefined && ts.isIdentifier(node.name)) {
-		if (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) return { name: node.name.text, member: ts.isPropertyDeclaration(node) };
-	}
-	return undefined;
-}
-
-/** True when `node` names one of the enclosing functions, so a timer handed it runs that function again. */
-function reenters(node: ts.Node, enclosing: readonly Enclosing[]): boolean {
-	if (ts.isIdentifier(node)) return enclosing.some((fn) => !fn.member && fn.name === node.text);
-	if (ts.isPropertyAccessExpression(node)) {
-		if (node.expression.kind === ts.SyntaxKind.ThisKeyword) return enclosing.some((fn) => fn.member && fn.name === node.name.text);
-		return reenters(node.expression, enclosing);
-	}
-	return ts.forEachChild(node, (child) => reenters(child, enclosing) || undefined) === true;
-}
-
-/** True when some call under `node` waits: `Bun.sleep`, an injected `sleep`, `delay` or a `setTimeout`. */
-function sleeps(node: ts.Node): boolean {
-	if (ts.isCallExpression(node)) {
-		const callee = node.expression;
-		const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
-		if (SLEEP_CALL.test(name)) return true;
-	}
-	return ts.forEachChild(node, (child) => sleeps(child) || undefined) === true;
-}
-
-/** `for (;;)`, `while (true)` and `do … while (true)`. */
-function isEndlessLoop(node: ts.Node): node is ts.ForStatement | ts.WhileStatement | ts.DoStatement {
-	if (ts.isForStatement(node)) return node.condition === undefined;
-	return (ts.isWhileStatement(node) || ts.isDoStatement(node)) && skipParentheses(node.expression).kind === ts.SyntaxKind.TrueKeyword;
-}
-
 type Analysis = { counters: CounterSet; entrypoint: boolean };
 
 /**
@@ -223,8 +170,6 @@ function analyze(relativePath: string, text: string): Analysis {
 	const counters = emptyCounterSet();
 	const countsConsole = PACKAGE_SOURCE_PATH.test(relativePath);
 	const countsSkips = isTestFile(relativePath);
-	const countsTimerLoops = !TIMER_LOOP_HOMES.some((home) => relativePath.startsWith(home));
-	const enclosing: Enclosing[] = [];
 	const name = basename(relativePath);
 	let entrypoint =
 		text.startsWith("#!") || relativePath.startsWith("scripts/") || name.endsWith("-run.ts") || name === "index.ts" || name === "main.ts";
@@ -285,13 +230,7 @@ function analyze(relativePath: string, text: string): Analysis {
 				break;
 			}
 			case ts.SyntaxKind.CallExpression: {
-				const call = node as ts.CallExpression;
-				const callee = call.expression;
-				if (countsTimerLoops) {
-					const callback = call.arguments[0];
-					if (isGlobalCall(callee, "setInterval")) counters.raw_timer_loops += 1;
-					else if (callback !== undefined && isGlobalCall(callee, "setTimeout") && reenters(callback, enclosing)) counters.raw_timer_loops += 1;
-				}
+				const callee = (node as ts.CallExpression).expression;
 				if (countsConsole && isMemberOf(callee, "console", (property) => CONSOLE_METHODS.has(property))) counters.console_calls += 1;
 				if (isMemberOf(callee, "process", (property) => property === "exit")) processExits += 1;
 				break;
@@ -318,11 +257,7 @@ function analyze(relativePath: string, text: string): Analysis {
 
 	const visit = (node: ts.Node): void => {
 		countNode(node);
-		if (countsTimerLoops && isEndlessLoop(node) && sleeps(node.statement)) counters.raw_timer_loops += 1;
-		const named = functionName(node);
-		if (named !== undefined) enclosing.push(named);
 		ts.forEachChild(node, visit);
-		if (named !== undefined) enclosing.pop();
 	};
 	visit(sourceFile);
 	if (COMMENT_HINTS.some((hint) => text.includes(hint))) readComments();

@@ -62,7 +62,7 @@ import { reservedEmitRefusal } from "./reserved-actions.ts";
 import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISABLED_MESSAGE } from "./session-context.ts";
 import { contextWindowFor, registerContextWindowTools } from "./context-window/tool.ts";
 import { PEEK_INPUT } from "./context-window/peek.ts";
-import { describeMesh, meshDescribeInput } from "./data-mesh/products.ts";
+import { DATA_PRODUCTS } from "./mesh/products.ts";
 import { registerDataplaneTools } from "./dataplane/engine/tools.ts";
 import { contentionFor, deliverableDirectives } from "./dataplane/hooks/steering.ts";
 import { gateDataplaneCalls } from "./dataplane/hooks/tool-dispatch.ts";
@@ -5294,11 +5294,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		"mesh_describe",
 		{
 			title: "Describe the data mesh",
-			description: "The substrate's data products by domain: authority, store, readers and the tool that reads each. Static metadata; it holds no repository data.",
-			inputSchema: meshDescribeInput.shape,
+			description: "The substrate's data products (ADR 0037): purpose, authority, owner, event currents and warehouse views of each. Static metadata; it holds no repository data.",
+			inputSchema: { product: z.string().max(64).optional().describe("A product id, e.g. memory-recall; omit for all.") },
 			annotations: { readOnlyHint: true },
 		},
-		async ({ domain }) => json({ ok: true, products: describeMesh(domain) }),
+		async ({ product }) => json({ ok: true, products: DATA_PRODUCTS.filter((entry) => product === undefined || entry.id === product) }),
 	);
 
 	// ADR 0033: registered only while SUBSTRATE_DATAPLANE is on.

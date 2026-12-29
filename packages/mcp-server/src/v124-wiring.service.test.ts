@@ -1,5 +1,5 @@
-/** v1.24 behind the server's real doors: the work board and nudge routes, `context_peek`, `next_action` and the drift pass. No network. */
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+/** v1.24 behind the server's real doors: the work board and nudge routes, `context_peek`, `next_action` and the work-drift check. No network. */
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { AddressInfo } from "node:net";
@@ -164,57 +164,80 @@ describe("context_peek", () => {
 });
 
 describe("work drift", () => {
-	test("a stalled item is annotated once per window, and only in a session its publisher holds", async () => {
-		const authority = createTestLiveSessionAuthority({ nowMs: Date.now() });
+	afterEach(() => {
+		setSystemTime();
+	});
+
+	const MINUTE = 60_000;
+	const steeringEnv = { SUBSTRATE_PRESENCE: "on", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "substrate" };
+	/** One served tool call, through the hook the server registers. */
+	const toolCall = async (w: World, surface: Surface) => {
+		w.observability.onToolCall?.({ surface, tool: "memory_brief", outcome: "ok", latencyMs: 1 } as Parameters<NonNullable<Observability["onToolCall"]>>[0]);
+		await w.substrate.workDriftSettled();
+	};
+
+	test("a tool call annotates a stalled item once per window, and only in a session its publisher holds", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
 		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
 		const history: SteeringHistorySink = { append: async () => undefined };
-		const { substrate } = await world(
-			{ SUBSTRATE_PRESENCE: "on", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "substrate" },
-			{ steering: { history, liveSessions: authority } },
-		);
-		const publish = (surface: Surface) => substrate.presencePublish(surface, { ...board, session_id: target.sessionId });
+		const w = await world(steeringEnv, { steering: { history, liveSessions: authority } });
+		const publish = (surface: Surface) => w.substrate.presencePublish(surface, { ...board, session_id: target.sessionId });
 		await publish("muse");
 		// Another surface naming the same session id must not get its text into that session.
 		await publish("omp");
-		const later = Date.now() + 46 * 60_000;
-		expect(await substrate.runWorkDrift(Date.now())).toBe(0);
-		expect(await substrate.runWorkDrift(later)).toBe(1);
-		expect(await substrate.runWorkDrift(later + 60_000)).toBe(0);
-		expect(substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => [record.directive.action, record.directive.author.principalId])).toEqual([["annotate", "substrate"]]);
+		const queuedAt = async (minutes: number) => {
+			setSystemTime(start + minutes * MINUTE);
+			await toolCall(w, "muse");
+			await toolCall(w, "omp");
+			return w.substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => [record.directive.action, record.directive.author.principalId]);
+		};
+		expect(await queuedAt(1)).toEqual([]);
+		expect(await queuedAt(46)).toEqual([["annotate", "substrate"]]);
+		expect(await queuedAt(48)).toHaveLength(1);
+		expect(await queuedAt(165)).toHaveLength(1);
 	});
 
-	test("a board under a host session id is steered through its handle, and /nudges sees the unread directive", async () => {
-		const authority = createTestLiveSessionAuthority({ nowMs: Date.now() });
+	test("a nudge request steers a board under a host session id through its handle, and sees the unread directive", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const authority = createTestLiveSessionAuthority({ nowMs: start });
 		const target = await issueLiveSession(authority, { caller: { surface: "omp", isOperator: false }, repoId: REPO });
 		const history: SteeringHistorySink = { append: async () => undefined };
-		const w = await world(
-			{ SUBSTRATE_PRESENCE: "on", SUBSTRATE_NUDGES: "on", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "substrate" },
-			{ steering: { history, liveSessions: authority } },
-		);
+		const w = await world({ ...steeringEnv, SUBSTRATE_NUDGES: "on" }, { steering: { history, liveSessions: authority } });
 		const post = await http(w);
-		const later = Date.now() + 46 * 60_000;
-		// Without a handle nothing is queued, and the item stays due for the pass after the handle arrives.
+		const tools = async (body: Record<string, unknown>) => {
+			const reply = await post("/nudges", { repo: REPO, ...body });
+			await w.substrate.workDriftSettled();
+			return (reply.body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		};
+		const queued = () => w.substrate.steering.inbox?.queuedFor(target.sessionId);
+		// Without a handle nothing is queued, and the item stays due for the check after the handle arrives.
 		await post("/presence/publish", board);
-		expect(await w.substrate.runWorkDrift(later)).toBe(0);
+		setSystemTime(start + 46 * MINUTE);
+		await tools({ session_id: "s1" });
+		expect(queued()).toEqual([]);
 		await post("/presence/publish", { ...board, steering_session_id: target.sessionId });
-		expect(await w.substrate.runWorkDrift(later)).toBe(1);
-		expect(w.substrate.steering.inbox?.queuedFor(target.sessionId)).toHaveLength(1);
-		const tools = async (body: Record<string, unknown>) => ((await post("/nudges", { repo: REPO, ...body })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		setSystemTime(start + 48 * MINUTE);
+		await tools({ session_id: "s1" });
+		expect(queued()).toHaveLength(1);
+		setSystemTime(start + 50 * MINUTE);
 		expect(await tools({ session_id: "s1" })).toContain("steering_list");
 		expect(await tools({ session_id: "s9", steering_session_id: target.sessionId })).toContain("steering_list");
+		expect(queued()).toHaveLength(1);
 	});
 
-	test("nothing is registered while presence or steering is off", async () => {
-		const { substrate } = await world();
-		let registered = 0;
-		const timers = {
-			setInterval: () => {
-				registered += 1;
-				return { unref: () => undefined };
-			},
-			clearInterval: () => undefined,
-		};
-		expect(substrate.startWorkDrift({ timers })).toBe(false);
-		expect(registered).toBe(0);
+	test("no drift work is done while steering is off", async () => {
+		const start = Date.now();
+		setSystemTime(start);
+		const w = await world({ SUBSTRATE_PRESENCE: "on" });
+		const pass = spyOn(w.substrate as unknown as { queueWorkDrift: () => Promise<void> }, "queueWorkDrift");
+		await w.substrate.presencePublish("omp", board);
+		setSystemTime(start + 46 * MINUTE);
+		await toolCall(w, "omp");
+		await w.substrate.nextAction("omp", { session_id: "s1", repo: REPO });
+		await w.substrate.workDriftSettled();
+		expect(pass).not.toHaveBeenCalled();
 	});
 });

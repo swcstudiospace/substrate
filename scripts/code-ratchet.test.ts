@@ -351,37 +351,6 @@ describe("oversized_files", () => {
 	});
 });
 
-describe("raw_timer_loops", () => {
-	const loops = (text: string, path?: string): number => counted("raw_timer_loops", text, path);
-
-	test("counts the runtime's setInterval, not an injected timer", () => {
-		expect(loops("setInterval(tick, 5); globalThis.setInterval(tick, 5);")).toBe(2);
-		expect(loops("this.timers.setInterval(tick, 5); deps.setInterval(tick, 5); clearInterval(handle);")).toBe(0);
-	});
-
-	test("counts a setTimeout that re-enters its own function, not a one-shot delay", () => {
-		expect(loops("function poll() { work(); setTimeout(poll, 5); }")).toBe(1);
-		expect(loops("const tick = () => { setTimeout(() => void tick(), 5); };")).toBe(1);
-		expect(loops("class A { run() { this.t = setTimeout(() => { void this.run(); }, 5); } }")).toBe(1);
-		expect(loops("function wait(ms) { return new Promise((done) => setTimeout(done, ms)); }")).toBe(0);
-		expect(loops("class A { run() { setTimeout(() => this.stop(), 5); setTimeout(() => other.run(), 5); } }")).toBe(0);
-	});
-
-	test("counts an endless loop only when it sleeps", () => {
-		expect(loops("async function a() { for (;;) { await Bun.sleep(5); } }")).toBe(1);
-		expect(loops("async function a() { while (true) { await deps.sleep(5); } }")).toBe(1);
-		expect(loops("async function a() { for (;;) { await new Promise((done) => setTimeout(done, 5)); } }")).toBe(1);
-		expect(loops("async function a() { for (;;) { const page = await next(); if (!page) break; } }")).toBe(0);
-		expect(loops("async function a() { while (busy) { await Bun.sleep(5); } }")).toBe(0);
-	});
-
-	test("leaves the Continuum kernel and the dataplane engine alone", () => {
-		expect(loops("setInterval(tick, 5);", "packages/continuum-kernel/src/driver.ts")).toBe(0);
-		expect(loops("setInterval(tick, 5);", "packages/mcp-server/src/dataplane/engine/engine.ts")).toBe(0);
-		expect(loops("setInterval(tick, 5);", "packages/mcp-server/src/dataplane/server-receipts.ts")).toBe(1);
-	});
-});
-
 describe("test_skips", () => {
 	const path = "packages/demo/src/a.test.ts";
 

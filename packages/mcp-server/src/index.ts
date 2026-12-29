@@ -40,7 +40,6 @@ import { hindsightInventoryConfigWarnings } from "./hindsight-inventory.ts";
 import { briefRecallConfigWarnings } from "./recall-snapshot.ts";
 import { bufferRunner, createDesktopDriver } from "./desktop/driver.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
-import { clearInterval, setInterval } from "node:timers";
 import { createAuditUnwrittenAlarm } from "./audit-alarm.ts";
 import { createHttpServer } from "./server.ts";
 import { anyFabricModeOn, fabricViewCache, loadBiscuitModule } from "./fabric-auth.ts";
@@ -198,8 +197,6 @@ await bootFabricDataplane(config.fabricDataplane, (servers) => substrate.startFa
 // phase-G17:begin
 substrate.startConsumerLagSampler();
 // phase-G17:end
-// AW-168-03: nothing is registered unless presence and planning steering are both on.
-substrate.startWorkDrift({ timers: { setInterval: (handler, ms) => setInterval(handler, ms), clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>) } });
 
 // uplift-4 S6: the durable metrics history, only under SUBSTRATE_METRICS_HISTORY=on.
 // Samples the registry into `metric_samples` through the ledger client; fail-open,
@@ -382,7 +379,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		// Phase 52: the planning observer's timer is cleared now; a scan in flight is awaited inside the bound below.
 		const planningStopped = substrate.stopPlanning();
 		// Phase 58: the steering expiry timer is cleared with them; a pass in flight is awaited inside the same bound.
-		substrate.stopWorkDrift();
 		const steeringStopped = substrate.stopSteering();
 		// Phase 50: the wake-up hint connections close with the timers; no subscriber outlives the shutdown.
 		substrate.stopEventBus();

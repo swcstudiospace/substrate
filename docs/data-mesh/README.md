@@ -21,6 +21,8 @@ ids, counts and closed reason codes, never content. Consumers react to it instea
 
 ## Data products
 
+Agents read this registry at runtime with the `mesh_describe` MCP tool (optional `product` id).
+
 | Product | Answers | Authority | Currents | Views |
 |---|---|---|---|---|
 | `ledger-evidence` | What happened, in what order, and is each hour anchored | GreptimeDB ledger | `fabric.ledger.*`, anchor, ledger and audit alerts | ledger chain, anchor, error burn |
@@ -76,6 +78,5 @@ assets under `infra/superset/assets` are applied by an operator; having them in 
 | `agent-activity` publishes no current | A receipt current from the outbox |
 | Many views have no Superset dataset | Datasets and a chart per product |
 | Interval timers remain in product code (the ceiling is in `products.test.ts`) | Replace each with a current subscription or a database notification, lowering the ceiling |
-| No runtime discovery: agents cannot ask which product answers a question | A read-only MCP tool over the registry |
 | Nothing stops one domain reading another's tables | An import and query boundary check per product |
 | No per-product freshness objective | An objective per view, judged from `wh_v_sync_lag` |
