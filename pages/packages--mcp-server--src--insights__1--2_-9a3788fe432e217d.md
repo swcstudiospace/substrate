@@ -55,6 +55,8 @@ This module implements a registry of cross-source insight queries that aggregate
 
 - `packages/mcp-server/src/admission.ts`
 - `packages/mcp-server/src/config.ts`
+- `packages/mcp-server/src/dataplane/features/insights/ports.ts`
+- `packages/mcp-server/src/dataplane/features/insights/testkit.ts`
 - `packages/mcp-server/src/index-store.ts`
 - `packages/mcp-server/src/mcp.ts`
 - `packages/mcp-server/src/observe.ts`

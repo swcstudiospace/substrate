@@ -51,6 +51,10 @@ This part of `packages/mcp-server/src/planning` implements the observer that pub
 - `packages/mcp-server/src/dataplane/features/core/planning.ts`
 - `packages/mcp-server/src/dataplane/features/core/repo.ts`
 - `packages/mcp-server/src/dataplane/features/core/test-support.ts`
+- `packages/mcp-server/src/dataplane/features/planning/checkpoints.ts`
+- `packages/mcp-server/src/dataplane/features/planning/holds.ts`
+- `packages/mcp-server/src/dataplane/features/planning/position.ts`
+- `packages/mcp-server/src/dataplane/features/planning/remote.ts`
 - `packages/mcp-server/src/dataplane/features/steering/boundary.ts`
 - `packages/mcp-server/src/dataplane/features/steering/contention.ts`
 - `packages/mcp-server/src/dataplane/features/steering/context.ts`
@@ -61,10 +65,6 @@ This part of `packages/mcp-server/src/planning` implements the observer that pub
 - `packages/mcp-server/src/dataplane/features/steering/liveness.ts`
 - `packages/mcp-server/src/dataplane/features/steering/supersede.ts`
 - `packages/mcp-server/src/dataplane/features/steering/testkit.ts`
-- `packages/mcp-server/src/dataplane/hooks/steering.ts`
-- `packages/mcp-server/src/docs-allmarkdown.ts`
-- `packages/mcp-server/src/docs-datasets.ts`
-- `packages/mcp-server/src/docs-index/repo-datasets.ts`
 
 ## Files
 

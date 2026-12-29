@@ -41,6 +41,11 @@ This module validates skill proposals, publishes them as GitHub pull requests ag
 
 - `packages/cli/src/skills.ts`
 - `packages/mcp-server/src/agent-card.ts`
+- `packages/mcp-server/src/dataplane/features/skills/intake.ts`
+- `packages/mcp-server/src/dataplane/features/skills/proposals.ts`
+- `packages/mcp-server/src/dataplane/features/skills/review.ts`
+- `packages/mcp-server/src/dataplane/features/skills/shared.ts`
+- `packages/mcp-server/src/dataplane/features/skills/testkit.ts`
 - `packages/mcp-server/src/docs-ingest.ts`
 - `packages/mcp-server/src/docs-migrate.ts`
 - `packages/mcp-server/src/index-row-mappers.ts`

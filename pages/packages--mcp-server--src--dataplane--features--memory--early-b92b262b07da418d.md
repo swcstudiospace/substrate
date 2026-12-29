@@ -28,6 +28,7 @@ Check any change to `shared.ts` against every caller, since `entryCopies`, `entr
 - `packages/mcp-server/src/dataplane/features/memory/common.ts`
 - `packages/mcp-server/src/dataplane/features/memory/index.ts`
 - `packages/mcp-server/src/dataplane/features/memory/late/conflicts.ts`
+- `packages/mcp-server/src/dataplane/features/recall/shared.ts`
 - `packages/mcp-server/src/memory-recall-dataplane.ts`
 
 ## Files

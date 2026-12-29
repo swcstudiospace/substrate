@@ -25,6 +25,7 @@ Check any change to `normalizeText`, `normalizeValue`, `deriveId`, key sorting, 
 
 ## Used by
 
+- `packages/mcp-server/src/dataplane/features/planning/documents.ts`
 - `packages/mcp-server/src/planes/relations-graph.ts`
 
 ## Files

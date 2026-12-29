@@ -37,6 +37,8 @@ Check any change to path validation, glob matching, or `excludedByName` against 
 - `packages/cli/src/session/command.ts`
 - `packages/cli/src/session/hook.ts`
 - `packages/cli/src/session/pending.ts`
+- `packages/cli/src/session/planning-report.ts`
+- `packages/cli/src/session/prune.ts`
 - `packages/cli/src/session/rollback.ts`
 - `packages/cli/src/session/testkit.ts`
 - `packages/cli/src/steer/repo.ts`

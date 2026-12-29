@@ -26,6 +26,16 @@ Check key construction and `keyPrefix` queries when changing identifiers, since 
 ## Used by
 
 - `packages/mcp-server/src/dataplane/engine/registry.ts`
+- `packages/mcp-server/src/dataplane/features/collectors/testkit.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/deletes.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/digest-gap.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/dispute-neardup.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/drift-extract.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/host.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/jobs-migration.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/refusal-rescan.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/regression-root.ts`
+- `packages/mcp-server/src/dataplane/features/corpus/skip-sync.ts`
 
 ## Files
 
