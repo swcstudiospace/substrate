@@ -351,8 +351,16 @@ function textOrNull(value: unknown, max: number): string | null {
 	return typeof value === "string" && value.length > 0 ? value.slice(0, max) : null;
 }
 
-/** Control characters (C0, DEL, C1) except tab, newline and carriage return — the same strip `untrusted-content.ts` applies. */
-const CONTROL_CHARS = /[^\P{Cc}\t\n\r]/gu;
+/**
+ * Characters stripped before redaction: control characters (Cc: C0, DEL,
+ * C1) and format characters (Cf: zero-width space/joiners, BOM, bidi
+ * controls), except tab, newline and carriage return. `untrusted-content.ts`
+ * strips Cc only; this plane also strips Cf because a zero-width character
+ * inside a credential breaks the redaction pattern's match exactly like a
+ * control character does. Tab/newline/CR stay: they are legitimate memory
+ * text structure (the same whitelist `wrapUntrusted` keeps).
+ */
+const CONTROL_CHARS = /[^\P{Cc}\P{Cf}\t\n\r]/gu;
 
 /**
  * Provider text is untrusted data, never instructions: it is redacted,
