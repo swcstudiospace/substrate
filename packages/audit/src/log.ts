@@ -34,6 +34,7 @@ import {
 	readFileSync,
 	readSync,
 	renameSync,
+	rmSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
@@ -236,6 +237,8 @@ export class AuditLog {
 	private anchor: Checkpoint | null = null;
 	/** Why this chain will not append at all. Set when the position cannot be trusted. */
 	private refuseWrites: string | null = null;
+	/** The `<pid> <start>` line this process's writer lock holds; null when none was taken. */
+	private lockLine: string | null = null;
 	private readonly redact: (text: string) => string;
 	private readonly now: () => Date;
 	private readonly tailBytes: number;
@@ -337,7 +340,9 @@ export class AuditLog {
 		try {
 			mkdirSync(dirname(path), { recursive: true });
 			// Taken before the tail is read, so no other writer can move the tip under us.
-			const holder = acquireWriterLock(`${path}.lock`);
+			const line = writerLine();
+			const holder = acquireWriterLock(`${path}.lock`, line);
+			this.lockLine = holder === null ? line : null;
 			const checkpoint = this.readCheckpoint();
 			let recovered: { record: AuditRecord | null; size: number; exhausted: boolean } = existsSync(path)
 				? this.readLastRecord(path)
@@ -479,6 +484,12 @@ export class AuditLog {
 			// Boot printed the warning; see `durable`.
 			this.commit(record);
 			return { record, written: true };
+		}
+		// A takeover race can move the lock to another writer after `open`; appending past
+		// that forks the chain. Compared by content, so an in-process reopen stays the owner.
+		if (this.refuseWrites === null && this.lockLine !== null && !holdsLock(`${path}.lock`, this.lockLine)) {
+			this.refuseWrites = `${path} is no longer locked by this process (${path}.lock), and the chain takes one writer`;
+			this.writable = false;
 		}
 		if (this.refuseWrites !== null) {
 			// The position is not known, so there is no honest `seq` to write. Refusing is
@@ -1006,6 +1017,20 @@ function processStart(pid: number): string {
 	}
 }
 
+/** What a lock file this process holds contains. */
+function writerLine(): string {
+	return `${process.pid} ${processStart(process.pid)}\n`;
+}
+
+/** Whether the lock file still holds `line`. A lock that cannot be read is not held. */
+function holdsLock(lock: string, line: string): boolean {
+	try {
+		return readFileSync(lock, "utf8") === line;
+	} catch {
+		return false;
+	}
+}
+
 /** The other live process named by a lock file's `<pid> <start>`, or null when it is ours or stale. */
 function liveHolder(content: string): number | null {
 	const [pidText, start = ""] = content.trim().split(" ");
@@ -1018,7 +1043,9 @@ function liveHolder(content: string): number | null {
 		// EPERM: it exists and belongs to someone else.
 		if ((error as { code?: string }).code !== "EPERM") return null;
 	}
-	return start === "" || processStart(pid) === start ? pid : null;
+	// A start time that cannot be read proves nothing about reuse, so the holder stands.
+	const actual = start === "" ? "" : processStart(pid);
+	return actual === "" || actual === start ? pid : null;
 }
 
 /**
@@ -1030,9 +1057,9 @@ function liveHolder(content: string): number | null {
  * A takeover renames the stale lock aside rather than unlinking it: another starter may have
  * replaced it since it was read, and what was actually moved is checked before it is dropped.
  */
-function acquireWriterLock(lock: string): number | null {
+function acquireWriterLock(lock: string, line: string): number | null {
 	const temporary = `${lock}.${process.pid}`;
-	writeFileSync(temporary, `${process.pid} ${processStart(process.pid)}\n`, { mode: 0o600 });
+	writeFileSync(temporary, line, { mode: 0o600 });
 	try {
 		for (;;) {
 			try {
@@ -1061,10 +1088,10 @@ function acquireWriterLock(lock: string): number | null {
 					if ((error as { code?: string }).code !== "EEXIST") throw error;
 				}
 			}
-			unlinkSync(aside);
+			rmSync(aside, { force: true });
 		}
 	} finally {
-		unlinkSync(temporary);
+		rmSync(temporary, { force: true });
 	}
 }
 

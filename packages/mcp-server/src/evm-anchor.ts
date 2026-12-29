@@ -106,15 +106,19 @@ async function explorerGenesis(url: string, fetchImpl: typeof fetch): Promise<st
 }
 
 /**
- * Whether chain B can be used now, for `auto`. Ready: the first of the primary and witness URLs to answer the network's chain
- * id, which the returned config sends to; a witness promoted this way leaves no witness. A network with no genesis hash has
- * block 0 read from that endpoint and pinned to `genesisFile` only when the explorer reports the same hash; a pinned hash
- * the endpoint no longer reports is refused. Call only with a config that has `auto` and no `problem`.
+ * Whether chain B can be used now, for `auto`. Ready: the first of the primary and witness URLs that answers the network's
+ * chain id and passes the block-0 check, which the returned config sends to; a witness promoted this way leaves no witness.
+ * A network with no genesis hash has block 0 read from that endpoint and pinned to `genesisFile` only when the explorer
+ * reports the same hash. When no endpoint passes, a pinned hash that any of them contradicted is refused; otherwise it waits.
+ * Call only with a config that has `auto` and no `problem`.
  */
 export async function preflightAutoEvm(config: EvmAnchorConfig, fetchImpl: typeof fetch = fetch): Promise<EvmPreflight> {
 	const { auto, chainId, network, witnessRpcUrl } = config;
 	const waiting = (reason: string): EvmPreflight => ({ state: "waiting", reason: `${network} ${reason}` });
 	const urls = witnessRpcUrl === null ? [config.rpcUrl] : [config.rpcUrl, witnessRpcUrl];
+	let failure = `no RPC endpoint answered chain id ${chainId}`;
+	let contradicted = false;
+	let published: string | null = null;
 	for (const rpcUrl of urls) {
 		const rpc = createEvmRpc({ url: rpcUrl, timeoutMs: EVM_PROBE_TIMEOUT_MS, fetchImpl });
 		if ((await rpc.chainId().catch(() => null)) !== chainId) continue;
@@ -122,14 +126,23 @@ export async function preflightAutoEvm(config: EvmAnchorConfig, fetchImpl: typeo
 		// A configured or preset genesis is checked by the job itself before it sends.
 		if (config.genesisHash !== null && auto?.pinned !== true) return { state: "ready", config: ready };
 		const seen = await rpc.genesisHash().catch(() => null);
-		if (seen === null) return waiting("block 0 could not be read");
+		if (seen === null) {
+			failure = "block 0 could not be read";
+			continue;
+		}
 		if (config.genesisHash !== null) {
-			return seen === config.genesisHash ? { state: "ready", config: ready } : { state: "refused", reason: "genesis hash is not the pinned one (wrong or reset chain)" };
+			if (seen === config.genesisHash) return { state: "ready", config: ready };
+			contradicted = true;
+			continue;
 		}
 		const explorer = GENESIS_EXPLORERS[network];
-		const published = explorer === undefined ? null : await explorerGenesis(explorer, fetchImpl);
+		published ??= explorer === undefined ? null : await explorerGenesis(explorer, fetchImpl);
+		// Without the explorer, or a file to pin to, no endpoint can pass.
 		if (published === null) return waiting("the explorer's block 0 could not be read");
-		if (published !== seen) return waiting("the explorer's block 0 differs from the RPC endpoint's");
+		if (published !== seen) {
+			failure = "the explorer's block 0 differs from the RPC endpoint's";
+			continue;
+		}
 		if (auto === undefined) return waiting("no genesis pin file");
 		try {
 			mkdirSync(dirname(auto.genesisFile), { recursive: true });
@@ -142,7 +155,7 @@ export async function preflightAutoEvm(config: EvmAnchorConfig, fetchImpl: typeo
 		}
 		return { state: "ready", config: { ...ready, genesisHash: seen } };
 	}
-	return waiting(`no RPC endpoint answered chain id ${chainId}`);
+	return contradicted ? { state: "refused", reason: "genesis hash is not the pinned one (wrong or reset chain)" } : waiting(failure);
 }
 
 function describe(cause: unknown): string {

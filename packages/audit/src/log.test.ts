@@ -288,6 +288,32 @@ describe("one writer per file", () => {
 		expect(readFileSync(`${path}.checkpoint`, "utf8")).toBe(checkpoint);
 	});
 
+	test("a writer whose lock was taken over refuses the next append", async () => {
+		const path = join(temporaryDirectory(), "mcp-audit.jsonl");
+		const first = new AuditLog({ path });
+		await first.append(claim);
+		const before = readFileSync(path, "utf8");
+		writeFileSync(`${path}.lock`, "999999999 1\n");
+
+		await expect(first.append(claim)).rejects.toThrow(AuditUnavailableError);
+		expect((await first.append(allowed)).written).toBe(false);
+		expect(first.durable).toBe(false);
+		expect(readFileSync(path, "utf8")).toBe(before);
+	});
+
+	test("a reopen in the same process leaves both instances the lock's owner", async () => {
+		const path = join(temporaryDirectory(), "mcp-audit.jsonl");
+		const first = new AuditLog({ path });
+		await first.open();
+		const second = new AuditLog({ path });
+		await second.open();
+
+		expect((await second.append(claim)).written).toBe(true);
+		const third = new AuditLog({ path });
+		await third.open();
+		expect((await second.append(claim)).written).toBe(true);
+	});
+
 	test("a dead holder's lock is taken over, leaving nothing aside", async () => {
 		const dir = temporaryDirectory();
 		const path = join(dir, "mcp-audit.jsonl");

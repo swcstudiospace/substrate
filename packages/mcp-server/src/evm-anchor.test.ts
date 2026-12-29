@@ -399,13 +399,14 @@ describe("SUBSTRATE_EVM_ANCHOR=auto", () => {
 		SUBSTRATE_EVM_WITNESS_RPC_URL: WITNESS,
 		SUBSTRATE_EVM_GENESIS_FILE: file,
 	});
-	/** Every URL not in `up` answers HTTP 530. `explorer` is the hash the explorer publishes; absent, it is down. */
-	const network = (up: string[], genesis = GENESIS, explorer?: string) =>
+	/** Every URL not in `up` answers HTTP 530, as do block reads of one in `blind`. `explorer` is the hash the explorer publishes; absent, it is down. */
+	const network = (up: string[], genesis = GENESIS, explorer?: string, blind: string[] = []) =>
 		(async (input: string | URL | Request, init?: RequestInit) => {
 			const url = String(input);
 			if (url === "https://expchain.polyhedra.network/blockscout-testnet/api/v2/blocks/0") return explorer === undefined ? new Response("down", { status: 530 }) : Response.json({ hash: explorer });
 			if (!up.includes(url)) return new Response("down", { status: 530 });
 			const { method } = JSON.parse(String(init?.body)) as { method: string };
+			if (method !== "eth_chainId" && blind.includes(url)) return new Response("down", { status: 530 });
 			return Response.json({ jsonrpc: "2.0", id: 1, result: method === "eth_chainId" ? "0x49c0" : { hash: genesis } });
 		}) as typeof fetch;
 	const preflight = (file: string, fetchImpl: typeof fetch) => preflightAutoEvm(defined(readEvmAnchor(env(file))), fetchImpl);
@@ -427,6 +428,11 @@ describe("SUBSTRATE_EVM_ANCHOR=auto", () => {
 		// The pin now stands alone: the explorer is not asked again.
 		expect(await preflight(file, network([PRIMARY]))).toMatchObject({ state: "ready", config: { rpcUrl: PRIMARY, witnessRpcUrl: WITNESS } });
 		expect(await preflight(file, network([PRIMARY], OTHER, OTHER))).toMatchObject({ state: "refused" });
+	});
+
+	test("sends through the witness when the primary answers the chain id but not block 0", async () => {
+		const ready = await preflight(genesisFile(), network([PRIMARY, WITNESS], GENESIS, GENESIS, [PRIMARY]));
+		expect(ready).toMatchObject({ state: "ready", config: { rpcUrl: WITNESS, witnessRpcUrl: null, genesisHash: GENESIS } });
 	});
 
 	test("at quorum 2 with no pin the server keeps chain B, so chain A alone does not verify", () => {
