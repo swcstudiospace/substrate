@@ -1,38 +1,33 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (18/50)","sourcesHash":"f7bb1318917d091a35cb25b069af0f2ba05659eb8d51697001e03fb98b7964b9","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/flag-registry.ts","packages/mcp-server/src/fsm-contract-gate.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (18/50)","sourcesHash":"0f3df1cedbbe126b469f253061d8b0c0a8dc14671a514a773de632924114f1f8","sourceSha":"c0aafe5d623813460325189925f91d6ee60c285f","sources":["packages/mcp-server/src/flag-registry.ts","packages/mcp-server/src/fsm-contract-gate.ts"]} -->
 # packages/mcp-server/src (18/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This portion of `packages/mcp-server/src` provides a central registry of environment settings and a pure gate for deciding whether an FSM contract table is allowed to run.
+This part provides a central registry of environment settings and pure decision logic for gating loop claims against published FSM contract tables.
 
-## Interface
+Interface
 
-- `packages/mcp-server/src/flag-registry.ts` — part 2 of 2 only was provided, comprising the tail of a flag array and five exported helpers. Each visible entry records `name`, `kind`, `plane`, `default`, `allowed`, `unset`, and `readBy`; some also record `doc`, `documented`, `status`, and a `policy` object with `safe`, `enforcing`, `step`, `rollback`, `evidence`, and `manual` fields.
-- Visible entries span the `index`, `cache`, `brief`, `recall`, `docs`, `warehouse`, `admission`, `observability`, `vps`, `host`, `clients`, and `harness` planes.
-- `registeredNames()` returns a `ReadonlySet<​string>` containing every flag row name plus every member of every flag family.
-- `unregisteredSettings(env)` returns the names in `env` that start with `SUBSTRATE_`, are not in `registeredNames()`, and match no exemption name; it returns names only.
-- `flagByName(name)` returns the `FlagSpec` for an exact name from an internal `Map`, or `undefined`.
-- `policyFlags()` returns, in registry order, the flags whose `policy` field is defined. `findUnregistered(reads)` returns the subset of `EnvRead` values that are neither exempt nor otherwise registered.
-- `packages/mcp-server/src/fsm-contract-gate.ts` exports `FSM_MODES`, `FsmMode`, `FSM_MAX_BINDINGS` (`100`), `DEFAULT_CONTRACT_ID` (`"loop-contract"`), `parseFsmMode`, `FsmBinding`, `parseFsmBindings`, `parseTableVersion`, `compareVersions`, `VersionRefusal`, `versionPolicy`, `PublicationStatus`, `PinFacts`, `SubmissionFacts`, `publicationStatus`, `isAllowedToRun`, `ClaimDecision`, and `claimDecision`. No call sites for either file are shown in the provided source; registry entries name reader files only in their `readBy` strings.
+- In `packages/mcp-server/src/flag-registry.ts` (part 2 of 2 only), the visible rows continue a flag array covering `index`, `brief`, `cache`, `recall`, `docs`, `warehouse`, `admission`, `observability`, `vps`, `host`, `clients`, and `harness` planes; each row records `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`, with optional `doc`, `policy`, and `status`. Exported functions in the visible tail are `registeredNames()`, `unregisteredSettings(env)`, `flagByName(name)`, `policyFlags()`, and `findUnregistered(reads)`. No callers of these functions are shown.
+- In `packages/mcp-server/src/fsm-contract-gate.ts`, exports are `FSM_MODES`, `FsmMode`, `FSM_MAX_BINDINGS` (`100`), `DEFAULT_CONTRACT_ID` (`loop-contract`), `parseFsmMode`, `FsmBinding`, `parseFsmBindings`, `parseTableVersion`, `compareVersions`, `VersionRefusal`, `versionPolicy`, `PublicationStatus`, `PinFacts`, `SubmissionFacts`, `publicationStatus`, `isAllowedToRun`, `ClaimDecision`, and `claimDecision`. Only internal calls are shown: `versionPolicy` uses `parseTableVersion` and `compareVersions`, and `claimDecision` uses `isAllowedToRun`.
 
-## Contracts
+Contracts
 
-- In `packages/mcp-server/src/flag-registry.ts`, `findUnregistered` treats a `template`-form read as registered only when its name is a known family prefix, and any other form as registered only when its name is a known row or family member; exempt names are always excluded first.
-- `parseFsmMode` returns `shadow` or `enforce` only for those exact values after trimming and lower-casing; every other input, including `undefined`, yields `off`.
-- `parseFsmBindings` accepts an absent or blank value as an empty map. Invalid JSON, a non-object top level, more than 100 entries, an empty repository key, a non-object value, unexpected fields, or a `project`, `table_name`, or effective `contract_id` failing the name pattern each return `{ ok: false, problem }` naming the variable; `contract_id` defaults to `loop-contract` and repository keys are stored trimmed and lower-cased.
-- `parseTableVersion` accepts one to four dot-separated numeric parts of up to six digits and returns them as numbers, otherwise `null`. `compareVersions` pads missing parts with zero. `versionPolicy` rejects an unparseable next version as `version_invalid`, rejects the same version with a different digest as `version_immutable`, rejects an older version as `version_not_forward`, and permits a first publish, a forward version, and a same-version same-digest republish.
-- `publicationStatus` applies a fixed precedence: no pin gives `unpublished`; a pin behind the newest contract major gives `contract-stale`; no digest-matching submission for the pinned version gives `unverified-pin`; a matching submission with no verdict gives `unevaluated`; a verdict against an older corpus gives `corpus-stale`; otherwise `conformant` on a pass verdict and `non-conformant` on a fail verdict. `isAllowedToRun` is true only for `conformant`.
-- `claimDecision` proceeds for `conformant` in either mode; in `enforce` it refuses any other status, and in `shadow` it proceeds with that status attached as an advisory.
+- `registeredNames()` returns a `ReadonlySet<​string>` built from every flag row name plus every family member name. `unregisteredSettings(env)` returns only names: keys starting with `SUBSTRATE_` that are neither registered nor in `REGISTRY_EXEMPT`. `flagByName(name)` looks up `FLAG_INDEX`, a `Map` built from the flag rows. `policyFlags()` returns, in registry order, rows whose `policy` is not `undefined`.
+- `findUnregistered(reads)` excludes exempt names; for `form === "template"` reads it checks the name against family prefixes, otherwise against registered names.
+- `parseFsmMode` returns `shadow` or `enforce` only for those exact values after trimming and lower-casing; anything else, including `undefined`, is `off`.
+- `parseFsmBindings` returns `{ ok: false, problem }` on the first problem found: invalid JSON, a non-object or array top level, more than 100 entries, an empty repository key, a non-object value, keys other than `project`, `table_name`, `contract_id`, or any of those fields failing `/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/` after defaulting `contract_id` to `loop-contract`. Empty or blank input yields an empty `Map`; repository keys are stored trimmed and lower-cased.
+- `parseTableVersion` accepts only strings matching `/^\d{1,6}(\.\d{1,6}){0,3}$/` and returns numeric parts, else `null`. `compareVersions` pads missing parts with zero. `versionPolicy` refuses an unparsable next version as `version_invalid`, the same version with a different digest as `version_immutable`, and an older version as `version_not_forward`; the same version and digest is `{ ok: true, republish: true }`, and a null or unparsable current pin allows publication as a non-republish.
+- `publicationStatus` applies precedence in order: no pin → `unpublished`; pin `contract_major` below the newest → `contract-stale`; no submission matching both pin version and digest → `unverified-pin`; matching submission without a verdict → `unevaluated`; verdict corpus below the newest corpus → `corpus-stale`; otherwise `conformant` on `pass` and `non-conformant` on `fail`. `isAllowedToRun` is true only for `conformant`. `claimDecision` proceeds without an advisory for `conformant`, refuses with the status under `enforce`, and proceeds with an advisory under `shadow`.
 
-## Connections
+Connections
 
-- `packages/mcp-server/src/fsm-contract-gate.ts` imports only the `ParseOutcome` type from `packages/mcp-server/src/repo-scope.ts` and has no other imports in the provided source.
-- The helpers in `packages/mcp-server/src/flag-registry.ts` depend on the same file's `FLAGS`, `FLAG_FAMILIES`, and `REGISTRY_EXEMPT` values, whose definitions fall outside the provided part 2 excerpt.
+- `packages/mcp-server/src/fsm-contract-gate.ts` imports only the type `ParseOutcome` from `packages/mcp-server/src/repo-scope.ts`; all shown logic is local and pure.
+- The visible part of `packages/mcp-server/src/flag-registry.ts` references `FLAGS`, `FLAG_FAMILIES`, `REGISTRY_EXEMPT`, and `FLAG_INDEX`, whose definitions are outside the given segment. Its rows name readers such as `mcp-server/config.ts`, `mcp-server/index-sweep.ts`, `mcp-server/ledger-settings.ts`, `mcp-server/brief-profile.ts`, `mcp-server/recall-snapshot.ts`, `observability/config.ts`, and various `scripts/`, `cli/`, `host/`, and `collectors/` paths via the `readBy` field; the reading code itself is not shown.
 
-## Review notes
+Review notes
 
-- When adding a setting, check whether it needs a registry row, a family membership, or an exemption, since `registeredNames`, `unregisteredSettings`, and `findUnregistered` each apply different membership rules; also check whether it should carry a `policy` so that `policyFlags` picks it up.
-- When changing `parseFsmBindings`, preserve the report-everything behaviour: validation returns on the first problem, caps bindings at 100, and normalises repository keys. When changing `versionPolicy` or `publicationStatus`, review the refusal reasons and the status precedence together, because `claimDecision` and `isAllowedToRun` admit only `conformant` and any reordering changes what `enforce` refuses.
+- When adding or renaming a setting, check that a flag row, family member, or exemption covers it, since `unregisteredSettings` and `findUnregistered` treat uncovered `SUBSTRATE_` names and uncovered template prefixes as drift. Keep `default`, `allowed`, and `unset` text consistent with the named `readBy` reader, which is not verified by this file.
+- For `packages/mcp-server/src/fsm-contract-gate.ts`, check any change to check ordering in `publicationStatus` and `versionPolicy`, the `NAME` pattern and binding cap in `parseFsmBindings`, key lower-casing against repository matching elsewhere, and the shadow-versus-enforce split in `claimDecision`.
 
 <!-- openwiki:generated -->
 

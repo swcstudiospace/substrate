@@ -1,47 +1,35 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (39/50)","sourcesHash":"f22a518c12a22cbc289b5333deda602bd79f22a506e11575ae77bb39cbabd1d9","sourceSha":"ae5e445b4e644224bfea93a486b3ed0bfbbc67e3","sources":["packages/mcp-server/src/outbox-file.ts","packages/mcp-server/src/parity-gate.ts","packages/mcp-server/src/parity-run.ts","packages/mcp-server/src/phase-entry.ts","packages/mcp-server/src/phase-retrieval.ts","packages/mcp-server/src/plan-hint.ts","packages/mcp-server/src/planning-backlog.ts","packages/mcp-server/src/planning-coedit.ts","packages/mcp-server/src/planning-hash-store.ts","packages/mcp-server/src/preload.ts","packages/mcp-server/src/presence.ts","packages/mcp-server/src/programme-graph.ts","packages/mcp-server/src/r2.ts","packages/mcp-server/src/rag-flow.ts","packages/mcp-server/src/rag-machine.ts","packages/mcp-server/src/rag-retry.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (39/50)","sourcesHash":"e96ee252d19f5c0bde64063e0defb76acaa6757c12c2cb59d86f07e1737ad902","sourceSha":"c0aafe5d623813460325189925f91d6ee60c285f","sources":["packages/mcp-server/src/observe.ts","packages/mcp-server/src/orchestration.ts","packages/mcp-server/src/outbox-file.ts","packages/mcp-server/src/parity-gate.ts","packages/mcp-server/src/parity-run.ts","packages/mcp-server/src/phase-entry.ts","packages/mcp-server/src/phase-retrieval.ts","packages/mcp-server/src/plan-hint.ts","packages/mcp-server/src/planning-backlog.ts","packages/mcp-server/src/planning-coedit.ts","packages/mcp-server/src/planning-hash-store.ts","packages/mcp-server/src/preload.ts","packages/mcp-server/src/presence.ts","packages/mcp-server/src/programme-graph.ts"]} -->
 # packages/mcp-server/src (39/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` provides durable outbox persistence, parity checks, phase and planning helpers, presence and programme aggregation, R2 access, cache preload, and shared RAG state and flow logic.
+This part of the codebase provides observability and audit adapters plus pure validation, queueing, fencing, and selection helpers for the MCP server in `packages/mcp-server/src`.
 
 ## Interface
 
-- `packages/mcp-server/src/outbox-file.ts` exports `OutboxFile`, `outboxBackoffMs`, `OutboxFileOptions`, and `OutboxFileRead`; owners call `read`, `append(entry, snapshot)`, `rewrite(snapshot)`, and read `durable`.
-- `packages/mcp-server/src/parity-gate.ts` exports `checkRecordMapping`, `manifestRecords`, `flattenedNameMatches`, `citationMatches`, `runSample`, `FROZEN_SAMPLE`, `PARITY_THRESHOLD`, and `SAMPLE_TOP_K`; `packages/mcp-server/src/parity-run.ts` calls them from `runPartA`, `runPartB`, and `runParity`, alongside `parsePartArgs` and `reasonCategory`.
-- `packages/mcp-server/src/phase-entry.ts` exports `parsePhaseEntryInput`, `matchSimilarNode`, `nodeSuffix`, `summarizeSimilar`, and limit/window constants; `packages/mcp-server/src/phase-retrieval.ts` exports `parsePhaseFindInput`, `labelsOf`, `cardFrom`, `rankAndCap`, and `snippetOf`.
-- `packages/mcp-server/src/plan-hint.ts` exports `hintQuery`, `shapeHint`, and `planHintFor`; `packages/mcp-server/src/planning-coedit.ts` exports `sectionSubject`, `parseSectionRef`, `parseSectionText`, and `sectionOfSubject`.
-- `packages/mcp-server/src/planning-backlog.ts` exports `PlanningBacklog` with `select`, `stored`, and `failed`; `packages/mcp-server/src/planning-hash-store.ts` exports `planningDestinationKey`, `planningPageKey`, `memoryPlanningHashStore`, and `bunPlanningHashStore`.
-- `packages/mcp-server/src/preload.ts` exports `RepoAccess`, `requireComplete`, and `startPreloader`; `packages/mcp-server/src/presence.ts` exports `PresenceBoard`, `presenceFromEnv`, `normalizePresencePath`, `pathsOverlap`, and `overlappingFiles`; `packages/mcp-server/src/programme-graph.ts` exports `parseMember`, `foldMembers`, `memberKey`, and `estateFrontier`.
-- `packages/mcp-server/src/r2.ts` exports `loadR2Settings`, `createR2Client`, `countedR2Client`, `R2Counters`, `lockHolds`, and `r2RetentionProbe`.
-- `packages/mcp-server/src/rag-flow.ts` exports `searchThroughRag`, `ingestThroughRag`, and `queryLightragThroughRag`; `packages/mcp-server/src/rag-machine.ts` exports `RagStateMachine`, `ragMachine`, `resetRagMachine`, replay-cache functions, `lightragReplayKey`, `augmentRagQuery`, `ragGraphCounts`, `hindsightRagFallback`, `withLightragNotice`, and `ingestRefusalIsGate`; `packages/mcp-server/src/rag-retry.ts` exports `ragRetryDelay`.
+- `packages/mcp-server/src/observe.ts`: exports `SUBSTRATE_VERSION`, `normalizeRoute`, `claimOutcome`, `recordClaimWithdrawal`, `createTraceExporter`, `createObservability`, `toolCallsIn`, `toolLabel`, `auditToolCalls`, `recordToolDispatch`, `measureToolDispatch`, `auditRefusal`, `traceparentOf`, `startRequestSpan`, `buildGraphEvidence`, `chainState`, `MAX_EVIDENCE_RECORDS`, the `Observability`, `CheckpointWrite`, `CheckpointFiles`, `McpToolCall`, `AuditOutcome`, and `ToolDispatchSample` types, and re-exports `auditStats` and `renderEvidenceHtml`. `createObservability` returns instruments, tracer, audit, SLO targets, observer, snapshot and evaluation methods, `checkpoint`, `flush`, `start`, and `stop`.
+- `packages/mcp-server/src/orchestration.ts`: exports `agentNamespace`, `checkDelegationPermission`, `buildDelegation`, `recordDelegationAudit`, `LeaderFence`, `DelegationQueue`, and their delegation, fence-token, queue, and dead-letter types.
+- `packages/mcp-server/src/outbox-file.ts`: exports `OutboxFile`, `outboxBackoffMs`, `OutboxFileOptions`, and `OutboxFileRead`.
+- `packages/mcp-server/src/parity-gate.ts`: exports `checkRecordMapping`, `flattenedNameMatches`, `manifestRecords`, `citationMatches`, `runSample`, `FROZEN_SAMPLE`, `PARITY_THRESHOLD`, and `SAMPLE_TOP_K`. `packages/mcp-server/src/parity-run.ts` exports `parsePartArgs`, `reasonCategory`, `runPartA`, `runPartB`, and `runParity`, importing those comparators for its I/O.
+- `packages/mcp-server/src/phase-entry.ts`: exports `phaseEntryFromEnv`, `parsePhaseEntryInput`, `nodeSuffix`, `matchSimilarNode`, and `summarizeSimilar`. `packages/mcp-server/src/phase-retrieval.ts` exports `parsePhaseFindInput`, `labelsOf`, `snippetOf`, `cardFrom`, and `rankAndCap`. `packages/mcp-server/src/plan-hint.ts` exports `hintQuery`, `shapeHint`, and `planHintFor`.
+- `packages/mcp-server/src/planning-backlog.ts` exports `PlanningBacklog`; `packages/mcp-server/src/planning-coedit.ts` exports `sectionSubject`, `parseSectionRef`, `parseSectionText`, and `sectionOfSubject`; `packages/mcp-server/src/planning-hash-store.ts` exports `planningDestinationKey`, `planningPageKey`, `memoryPlanningHashStore`, and `bunPlanningHashStore`.
+- `packages/mcp-server/src/preload.ts`: exports `RepoAccess`, `requireComplete`, and `startPreloader`. `packages/mcp-server/src/presence.ts` exports `presenceFromEnv`, `normalizePresencePath`, `pathsOverlap`, `overlappingFiles`, and `PresenceBoard`. `packages/mcp-server/src/programme-graph.ts` exports `programmeFromEnv`, `parseMember`, `foldMembers`, and `estateFrontier`.
 
 ## Contracts
 
-- `OutboxFile.read` returns `null` for a missing or unreadable file, skips blank and malformed lines, and keeps the last entry per `keyOf`. A failed save sets `durable` false until a later save succeeds; `append` after failure calls `rewrite`. `report` deduplicates by action and errno code and writes only label, action, code, and path.
-- `checkRecordMapping` returns `ok: false` for a truncated listing or zero records. Every unmatched record, unmatched document, unparseable `corpus:` name, flattened-name source mismatch, and dataset/source/version difference becomes a mismatch. `runSample` requires at least one query and `rate >= threshold`; unanswered queries are misses.
-- Input parsers enforce explicit shapes: `parsePhaseEntryInput` and `parseMember` use anchored ID regexes and integer limits; `parsePhaseFindInput` requires a 3–500 character query; `parseSectionText` rejects empty text and text over `PLANNING_SECTION_MAX_CHARS`; IDs in `planning-coedit.ts` must match the lowercase pattern.
-- `PlanningBacklog.select` remembers refused content by SHA-256, orders by failure count then urgency, stops at `limit` or `maxGated`, and yields every 64 gated pages. `failed` increments only for unchanged content; `stored` clears failure state.
-- `PresenceBoard` keys entries by surface and session, prunes expired entries on reads and writes, enforces total and per-surface caps only for new keys, and filters `who` by repo, granted repos, and file overlap.
-- `RepoAccess.record` drops shapes with fields over `PRELOAD_FIELD_CAP`, expires times outside `PRELOAD_WINDOW_MS`, evicts the least recently seen repo at `PRELOAD_REPO_CAP`, and caps retained times per repo. `startPreloader` returns an inert handle when disabled, skips overlapping ticks, counts compose failures, and clears/unrefs its timer through `stop`.
-- `loadR2Settings` returns `null` without an endpoint and throws `PlaneConfigError` for missing primary keys or half of a per-plane pair. `countedR2Client` counts calls before execution and rethrows failures as an error containing only a validated code or `unknown`. `R2Counters` resets counts at UTC month rollover.
-- `RagStateMachine.transition` ignores transitions rejected by `canTransitionRagState`, `admitQuery` admits one probe after cooldown, `reportable` suppresses non-probe reports while probing, and `settleProbe` clears probe ownership. The replay cache expires entries, caps size, clones on store and return, and refuses degraded or fallback results in `setCachedRagResult`.
+`observe.ts` bounds route and tool metric labels through `KNOWN_ROUTES` and `KNOWN_TOOLS`, with unknown tools becoming `unrecognized`. `auditToolCalls` sorts fail-closed calls before fail-open calls, stops recording further calls as allowed after a denial, rethrows non-`AuditUnavailableError` errors, and appends per-graph `batchNotDispatched` corrections. `recordClaimWithdrawal` converts append failure to `written: false`, records the audit metric, and writes to stderr. Checkpoint writes are single-flight through `checkpointOnce`; `flush` waits for an in-flight write before starting a fresh one. `writeCheckpoint` returns, rather than throws, when no path is configured or the serialized checkpoint exceeds `MAX_CHECKPOINT_BYTES`. `refreshPlaneGauges` is single-flight and clears its reading on failure.
+
+`orchestration.ts` returns `empty-allowlist` or `not-allowed` from `checkDelegationPermission` when either session lacks the repo. `LeaderFence.assertFresh` requires matching surface, session, epoch, and lease id before `fencedWrite` invokes its callback. `DelegationQueue.enqueue` throws on duplicate ids; `dequeue` moves expired entries to the dead-letter list and returns live entries in enqueue order.
+
+`outbox-file.ts` keeps the last valid line per key on read, counts malformed lines, sets `durable` false after a failed save, and rewrites the whole snapshot after an unsaved state. `parity-gate.ts` fails record mapping when the listing is truncated or the record set is empty, and `runSample` requires at least one query and a rate at or above its threshold. `phase-entry.ts`, `phase-retrieval.ts`, `planning-coedit.ts`, and `programme-graph.ts` reject inputs outside their stated regex, length, and limit bounds. `planHintFor` races recall against a deadline and returns `null` on refusal, error, or timeout. `PlanningBacklog.select` skips pages whose current content hash was previously refused and orders remaining pages by failure count, then urgency. `PresenceBoard` prunes expired entries on reads and writes and enforces total and per-surface caps.
 
 ## Connections
 
-- `outbox-file.ts`, `planning-hash-store.ts`, and `planning-backlog.ts` use `node:fs`, `node:path`, or `node:crypto`; `parity-run.ts` reads files with `node:fs/promises` and builds config via `lightragFromEnv` in `config.ts`.
-- `parity-gate.ts` depends on `@​substrate/corpus` and `documentName` from `planes/lightrag.ts`; `parity-run.ts` also uses `createLightragBulkPlane` and `retrieveChunks`.
-- `phase-entry.ts` and `programme-graph.ts` use `envFlag`; `phase-retrieval.ts` uses `redact` and `ParseOutcome` from `repo-scope.ts`; `plan-hint.ts` depends on `NexusPort` and `RecallHit` from `anda/port.ts`.
-- `planning-backlog.ts` depends on `PlanningPage` from `docs-ingest.ts` and `planningPageKey`; `r2.ts` depends on `zod`, `S3Like`, `manifestKey`, `parsePlaneUrl`, and `Bun.S3Client`.
-- `rag-flow.ts` and `rag-machine.ts` depend on `rag-machine.ts` helpers, `docs-search.ts`, `planes/lightrag.ts`, `rag-retry.ts`, `config.ts`, `service.ts`, and shared types in `types.ts`.
+These files depend on `@​substrate/audit`, `@​substrate/observability`, `@​substrate/evidence`, and `@​substrate/corpus`, on Node `fs`, `http`, `crypto`, and `path`, and on sibling modules including `config.ts`, `service.ts`, `types.ts`, `redact.ts`, `lease.ts`, `handoff.ts`, `repo-allowlist.ts`, `env-flag.ts`, `repo-scope.ts`, `metrics-history.ts`, `audit-alarm.ts`, `insights/route.ts`, `dataplane/features/observability/cardinality.ts`, `planes/lightrag.ts`, `planes/lightrag-bulk.ts`, `docs-ingest.ts`, and `anda/port.ts`.
 
 ## Review notes
 
-- Check changes to outbox keying, malformed-line counting, temp-file rename, directory/file modes, and the first-failure `onUnsaved` path; a change that treats `read() === null` as empty can overwrite existing data.
-- Check parity changes against truncated listings, empty inputs, flattened names, `file:​//` boundary matching, and the top-`SAMPLE_TOP_K` slice; loosening any one can turn an unproven comparison into `ok: true`.
-- Check RAG changes for probe ownership: every probe path must reach `settleProbe`, refusals must not report success or failure, and replay keys must stay scoped by caller surface.
-- Check cache and preload changes for clone boundaries, TTL/cap eviction, tie-breaking in `topRepos`, and timer cleanup; shared nested objects or a missed `clear` change observable behaviour.
-- Check `r2.ts` error paths and `reasonCategory` in `parity-run.ts` for leaked URLs, bucket names, keys, or transport text; both modules deliberately narrow what errors and reports contain.
+Check that new routes and tools are added to `KNOWN_ROUTES` and `KNOWN_TOOLS` in `observe.ts`. Check audit ordering, denial propagation, `onAuditUnwritten` calls, and per-graph correction grouping when batch behaviour changes. Check checkpoint single-flight, size-limit, and restore-seeding paths together. Check that parity comparators still fail closed on truncated or empty inputs, that `snippetOf` redacts before truncating, and that new caps in `preload.ts`, `presence.ts`, and `planning-hash-store.ts` are enforced at every write path.
 
 <!-- openwiki:generated -->
 
@@ -70,6 +58,8 @@ This part of `packages/mcp-server/src` provides durable outbox persistence, pari
 
 ## Files
 
+- `packages/mcp-server/src/observe.ts`
+- `packages/mcp-server/src/orchestration.ts`
 - `packages/mcp-server/src/outbox-file.ts`
 - `packages/mcp-server/src/parity-gate.ts`
 - `packages/mcp-server/src/parity-run.ts`
@@ -82,7 +72,3 @@ This part of `packages/mcp-server/src` provides durable outbox persistence, pari
 - `packages/mcp-server/src/preload.ts`
 - `packages/mcp-server/src/presence.ts`
 - `packages/mcp-server/src/programme-graph.ts`
-- `packages/mcp-server/src/r2.ts`
-- `packages/mcp-server/src/rag-flow.ts`
-- `packages/mcp-server/src/rag-machine.ts`
-- `packages/mcp-server/src/rag-retry.ts`

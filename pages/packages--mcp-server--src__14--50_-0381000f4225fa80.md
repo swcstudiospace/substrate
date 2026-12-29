@@ -1,47 +1,59 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (14/50)","sourcesHash":"a6ec05d40bfd70a8f2e850c51995496e607d334b75cb6164d3596f9e2af3f249","sourceSha":"cf3af6e84ecdddd38e825b27dae1d83e95779867","sources":["packages/mcp-server/src/event-ack.ts","packages/mcp-server/src/event-attest.ts","packages/mcp-server/src/event-buffer.ts","packages/mcp-server/src/event-bus.ts","packages/mcp-server/src/event-dead-letter.ts","packages/mcp-server/src/event-gate.ts","packages/mcp-server/src/event-id.ts","packages/mcp-server/src/event-outbox.ts","packages/mcp-server/src/event-schema.ts","packages/mcp-server/src/event-seq.ts","packages/mcp-server/src/event-sources.ts","packages/mcp-server/src/event-stream.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (14/50)","sourcesHash":"2d01454811e56705df84ac645bd9bc2507471d59f7c73362fa94e054945e0edd","sourceSha":"c0aafe5d623813460325189925f91d6ee60c285f","sources":["packages/mcp-server/src/event-ack.ts","packages/mcp-server/src/event-attest.ts","packages/mcp-server/src/event-buffer.ts","packages/mcp-server/src/event-bus.ts","packages/mcp-server/src/event-dead-letter.ts","packages/mcp-server/src/event-gate.ts","packages/mcp-server/src/event-id.ts","packages/mcp-server/src/event-outbox.ts","packages/mcp-server/src/event-schema.ts","packages/mcp-server/src/event-seq.ts","packages/mcp-server/src/event-sources.ts","packages/mcp-server/src/event-stream.ts"]} -->
 # packages/mcp-server/src (14/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src` implements validation, ordering, buffering, delivery, announcement, and integrity helpers for substrate ledger events.
+This part of the codebase implements optional reliability, ordering, validation, and distribution mechanisms for substrate ledger events.
 
-Interface
+## Interface
 
-- `packages/mcp-server/src/event-ack.ts`: exports `EVENT_ACK_ACTION`, `ACK_OUTCOMES`, `AckOutcome`, `ACK_REASON_MAX`, `ACK_READ_LIMIT`, `eventAckFromEnv`, `ackSession`, `AckInput`, `AckParse`, `parseAck`, `AckRow`, `Ack`, `foldAcks`, `countByOutcome`, and `isRepeat`.
-- `packages/mcp-server/src/event-attest.ts`: exports `ATTEST_MAX_IDS`, `ATTESTATION_TYPE`, `eventSignFromEnv`, `Attestation`, `eventIntact`, `attestationBody`, `IdsParse`, and `parseIds`.
-- `packages/mcp-server/src/event-buffer.ts`: exports buffer/dead-letter defaults, `BufferedEvent`, `DeadLetterCause`, `DeadLetter`, `EventDelivery`, `EnqueueOutcome`, `DeadLetterStore`, `GapKind`, `GapRecord`, `TransitionApplyResult`, `EventBufferOptions`, `EventBufferStats`, and `EventBuffer` with `enqueue`, `drain`, `drainSession`, `abandonAll`, `applyTransition`, `getGaps`, and `lastSeqOf`.
-- `packages/mcp-server/src/event-dead-letter.ts`: separately exports `DEAD_LETTER_REASONS`, `DeadLetterReason`, `DeadLetterCandidate`, `StoredDeadLetter`, `DeadLetterRecord`, `DeadLetterOptions`, and another `DeadLetterStore` with `record`, `records`, `depth`, and `durable`.
-- `packages/mcp-server/src/event-bus.ts`: exports channel/limit constants, `EventHint`, `EventBusClient`, `EventBus`, `EventBusStats`, `MeasuredEventBus`, `EventBusDeps`, and `createEventBus`.
-- `packages/mcp-server/src/event-gate.ts`: exports `EVENT_GATE_ACTION`, `EventGateMode`, `parseEventGateMode`, `GATE_SCAN_MAX_CHARS`, `gateScanText`, `GateVerdict`, `gateScan`, `gateRefuses`, `gateFinding`, `gateRefusalText`, and `defectPayload`.
-- `packages/mcp-server/src/event-id.ts`: exports `eventIdDeterministicFromEnv`.
-- `packages/mcp-server/src/event-outbox.ts`: exports subject/sweep constants, `EventOutboxSettings`, `eventOutboxFromEnv`, `eventDedupeKey`, `eventSubject`, `Announcement`, `announcement`, `SweepPlan`, `planSweep`, `AnnounceStats`, and `newStats`.
-- `packages/mcp-server/src/event-schema.ts`: exports schema actions, `EVENT_SCHEMA_MAX_ISSUES`, `EventSchemaMode`, `parseEventSchemaMode`, `PayloadSchemaEntry`, `PAYLOAD_SCHEMAS`, `schemaDigest`, `SchemaVerdict`, `checkPayload`, `UnregisteredPair`, `unregisteredPair`, `schemaRefuses`, `schemaRefusalText`, `schemaDefectPayload`, and `describeSchemas`.
-- `packages/mcp-server/src/event-seq.ts`: exports `EVENT_SEQ_KEY`, `eventSeqFromEnv`, `withSeq`, `seqOf`, `nextSeq`, `SeqGap`, `SeqReport`, and `seqReport`.
-- `packages/mcp-server/src/event-sources.ts`: exports `SurfaceRule`, `EventSource`, `SilentSource`, `EVENT_SOURCES`, and `SILENT_SOURCES`; each source supplies `sample()`.
-- `packages/mcp-server/src/event-stream.ts`: exports stream constants, `EventStreamSettings`, `eventStreamFromEnv`, `StreamEntry`, `StreamBackend`, `parsePosition`, `positionBefore`, `parseCount`, `parseRange`, `StreamRedisClient`, `MakeStreamClient`, `StreamBackendError`, `dragonflyStreamBackend`, and `StreamStats`. No call sites outside these files are shown in the supplied source.
+- `packages/mcp-server/src/event-ack.ts` exports `EVENT_ACK_ACTION`, `ACK_OUTCOMES`, `ACK_REASON_MAX`, `ACK_READ_LIMIT`, `eventAckFromEnv`, `ackSession`, `parseAck`, `foldAcks`, `countByOutcome`, and `isRepeat`.
+- `packages/mcp-server/src/event-attest.ts` exports `ATTEST_MAX_IDS`, `ATTESTATION_TYPE`, `eventSignFromEnv`, `eventIntact`, `attestationBody`, and `parseIds`.
+- `packages/mcp-server/src/event-buffer.ts` exports `sealOnto`, `DEAD_LETTER_CAUSES`, `DeadLetterStore`, `EventBuffer`, and buffer, attempt, dead-letter, and drain constants.
+- `packages/mcp-server/src/event-bus.ts` exports `EventHint`, `EventBusClient`, `EventBus`, `MeasureEventBus`, `createEventBus`, channel, size, reconnect, and publish-deadline constants.
+- `packages/mcp-server/src/event-dead-letter.ts` exports a separate `DeadLetterStore`, `DEAD_LETTER_REASONS`, `DeadLetterCandidate`, `DeadLetterRecord`, and `StoredDeadLetter`.
+- `packages/mcp-server/src/event-gate.ts` exports `parseEventGateMode`, `gateScanText`, `gateScan`, `gateRefuses`, `gateFinding`, `gateRefusalText`, and `defectPayload`.
+- `packages/mcp-server/src/event-id.ts` exports `eventIdDeterministicFromEnv`.
+- `packages/mcp-server/src/event-outbox.ts` exports `eventOutboxFromEnv`, `eventDedupeKey`, `eventSubject`, `announcement`, `planSweep`, and `newStats`.
+- `packages/mcp-server/src/event-schema.ts` exports `PAYLOAD_SCHEMAS`, `schemaDigest`, `checkPayload`, `unregisteredPair`, `schemaRefuses`, `schemaRefusalText`, `schemaDefectPayload`, and `describeSchemas`.
+- `packages/mcp-server/src/event-seq.ts` exports `eventSeqFromEnv`, `withSeq`, `seqOf`, `nextSeq`, and `seqReport`.
+- `packages/mcp-server/src/event-sources.ts` exports `SurfaceRule`, `EventSource`, `SilentSource`, `EVENT_SOURCES`, and `SILENT_SOURCES`.
+- `packages/mcp-server/src/event-stream.ts` exports `eventStreamFromEnv`, `parsePosition`, `positionBefore`, `parseCount`, `parseRange`, `StreamBackendError`, `dragonflyStreamBackend`, and stream limits.
 
-Contracts
+No external callers are shown in the supplied source.
 
-- `parseAck` requires `evt_` plus 32 lowercase hex characters, an outcome in `ACK_OUTCOMES`, a non-empty reason for `declined`/`failed`, and a consumer matching the lowercase pattern; it truncates the reason to 240 characters. `foldAcks` skips malformed rows and replaces earlier entries per grouping key; the supplied key expression is redacted.
-- `parseIds` requires 1–50 valid event ids and deduplicates them. `eventIntact` recomputes `eventHash` over the event without `hash` and compares it to the stored hash. `attestationBody` copies identity, hash, surface, session, kind, timestamp, and `prev`, with `signature: null`.
-- `EventBuffer.enqueue` dead-letters on overflow or exhausted attempts; `drain` preserves per-session order, stops spending attempts on `held`, immediately dead-letters `refused`, and increments attempts on transient failures. Exhaustion also dead-letters later parked events for the same session as `chain-blocked`. `applyTransition` rejects keys not matching `IDEMPOTENCY_KEY_PATTERN`, returns the first result for duplicates, buffers future sequences, and records gaps/replays.
-- The `event-dead-letter.ts` store appends JSONL when a path is configured, otherwise holds records in memory; `record` generates `dlq_` ids and `flush` failures leave records held.
-- `Bus.publish` drops hints over 1024 UTF-8 bytes and returns `false` on failure or after `stop`; `parseHint` returns `null` for oversize, invalid JSON, or schema mismatch. Reconnect delay doubles from 1000 ms to 30000 ms.
-- `gateRefuses` is true only in `enforce` mode when rules fire or the scanner throws. `schemaRefuses` is true only in `enforce` mode for a registered pair with a failed check; unregistered pairs return the passing verdict.
-- `seqReport` treats sequence `0` as a run start, expects increments of one, ends a run at an unnumbered event, and records other mismatches as gaps.
+## Contracts
 
-Connections
+- `parseAck` requires an `evt_` identifier followed by 32 hexadecimal characters, an outcome in `ACK_OUTCOMES`, and a consumer matching its lowercase pattern. `declined` and `failed` require a non-empty reason. Accepted reasons are redacted and truncated to 240 characters; omitted consumers become `default`.
+- `foldAcks` skips malformed rows and retains the latest acknowledgement for each key derived from the row; input rows are expected in chain order. `isRepeat` compares only outcome and reason against the latest acknowledgement.
+- `parseIds` accepts 1–50 valid event identifiers and deduplicates them. `eventIntact` recomputes the event hash after removing the stored `hash` field and compares the result.
+- `EventBuffer.enqueue` dead-letters events when capacity or the attempt ceiling is reached. Delivery preserves per-session ordering, blocks later events after a failure, treats `held` as spending no attempt, immediately dead-letters deterministic refusals, and dead-letters later events in a session whose predecessor exhausts or is refused.
+- `applyTransition` rejects keys failing `IDEMPOTENCY_KEY_PATTERN`, returns the first result for a duplicate key, applies only `lastSeq + 1`, buffers later sequences subject to capacity, records gaps, and flags lower sequences as replayed. A throwing `apply` records no applied key.
+- The bounded `DeadLetterStore` in `packages/mcp-server/src/event-buffer.ts` evicts the oldest record above capacity, writes the evicted identifier and hash to stderr, and counts evictions. The separate store in `packages/mcp-server/src/event-dead-letter.ts` appends JSONL when configured, retains records in memory after filesystem failures, and reports malformed stored lines.
+- `createEventBus` returns `null` when disabled or given a blank URL. Publishing constructs only the six `EventHint` fields, drops messages over 1,024 UTF-8 bytes, applies a 2,000 ms deadline, and returns `false` rather than throwing after failures. Received oversize, malformed, or schema-invalid messages are ignored.
+- `gateRefuses` returns true only in `enforce` mode when rules fire or scanning throws. `schemaRefuses` returns true only in `enforce` mode for a registered pair whose payload fails; unregistered or unreadable payloads pass `checkPayload`.
+- `withSeq` overwrites the sequence key, wrapping non-object payloads under `_payload`. `seqReport` starts runs at sequence 0, expects increments of one, ends a run at an unnumbered event, and records other numbered events as gaps.
 
-- Shared local dependencies include `./env-flag.ts`, `./redact.ts`, `./event.ts`, `./types.ts`, `./outbox-file.ts`, `./docs-ingest.ts`, `./cache.ts`, and `./deadline.ts`.
-- External/runtime dependencies shown are `zod`, Node `node:crypto`, `node:fs`, and `node:path`, and Bun's `RedisClient` in `packages/mcp-server/src/event-stream.ts`.
-- `packages/mcp-server/src/event-buffer.ts` persists through `OutboxFile`; `packages/mcp-server/src/event-dead-letter.ts` writes its own JSONL file directly.
+## Connections
 
-Review notes
+- `packages/mcp-server/src/event-ack.ts` depends on `envFlag` and `redact`.
+- `packages/mcp-server/src/event-attest.ts` depends on `envFlag`, `eventHash`, and `SubstrateEvent`.
+- `packages/mcp-server/src/event-buffer.ts` depends on `eventHash`, `IDEMPOTENCY_KEY_PATTERN`, `withSeq`, `OutboxFile`, and `outboxBackoffMs`.
+- `packages/mcp-server/src/event-bus.ts` depends on `zod`, `REDACTED`, and `redact`.
+- `packages/mcp-server/src/event-dead-letter.ts` depends on Node filesystem and cryptography APIs, `zod`, `parseStoredLine`, `StoredEvent`, and `SubstrateEvent`.
+- `packages/mcp-server/src/event-gate.ts` depends on `findingRules` from `docs-ingest.ts`.
+- `packages/mcp-server/src/event-schema.ts` depends on Node cryptography, `zod`, event types, and its embedded payload registry.
+- `packages/mcp-server/src/event-stream.ts` depends on Bun's `RedisClient`, cache timeout configuration, deadline and redaction helpers, and `envFlag`.
+- `packages/mcp-server/src/event-sources.ts` imports only event types from `types.ts`.
 
-- Check the duplicated `DeadLetterStore` name and differing record shapes in `packages/mcp-server/src/event-buffer.ts` and `packages/mcp-server/src/event-dead-letter.ts` before changing either import or persisted format.
-- Recheck ordering assumptions in `foldAcks`, `EventBuffer.drain`, `drainSession`, and `pendingTransitions`, especially same-session ordering and gap/replay handling.
-- Recheck all caps and regex changes, environment-mode parsing, redaction/truncation of reasons and errors, and `schemaDigest` inputs when schemas or rules change.
-- Recheck `EVENT_SOURCES` samples against their declared `kind`, `surface`, `actions`, `carriesRepo`, and `periodic` fields; no external test or vocabulary file is shown here.
+## Review notes
+
+- Distinguish the two exported `DeadLetterStore` classes and their incompatible record shapes, causes, bounds, and persistence behaviour.
+- Check changes to identifier, consumer, position, and idempotency patterns against every parser and stored-record validator.
+- Verify buffer changes against chain ordering, `unchained` propagation, backoff, attempt accounting, rechain sequence assignment, and session-wide dead-lettering.
+- Check gate and schema changes for mode handling, registered-pair selection, issue truncation, and exclusion of payload values from refusal or defect data.
+- Verify event-bus and event-stream changes for byte limits, deadline handling, stale-client replacement, reconnect generation checks, and redaction of connection errors.
+- Check additions to `EVENT_SOURCES` or `PAYLOAD_SCHEMAS` for corresponding kind, surface, action, version, example, and digest changes.
 
 <!-- openwiki:generated -->
 
