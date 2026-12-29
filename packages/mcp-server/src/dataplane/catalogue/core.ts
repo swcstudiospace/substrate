@@ -376,7 +376,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-02",
@@ -406,7 +406,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-03",
@@ -435,7 +435,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 163,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-04",
@@ -465,7 +465,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-05",
@@ -494,7 +494,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-06",
@@ -522,7 +522,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-07",
@@ -551,7 +551,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-08",
@@ -580,7 +580,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 158,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-09",
@@ -610,7 +610,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-10",
@@ -640,7 +640,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 156,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-11",
@@ -670,7 +670,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-12",
@@ -700,7 +700,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-13",
@@ -730,7 +730,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-14",
@@ -758,7 +758,7 @@ export const CORE_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-15",
@@ -788,7 +788,7 @@ export const CORE_FEATURES = [
 		dependsOn: ["CF-CORE-01"],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORE-16",
@@ -818,6 +818,6 @@ export const CORE_FEATURES = [
 		dependsOn: ["CF-CORE-02"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<CoreTypes>[];

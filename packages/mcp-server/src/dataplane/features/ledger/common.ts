@@ -43,7 +43,8 @@ export function defaultPorts(): LedgerPorts {
 			return artefacts.enabled && artefacts.dir !== null ? new LocalBlobStore(join(artefacts.dir, "ledger-archive")) : null;
 		},
 		auditDivergences: divergencesOffThread,
-		snark: externalSnark({ runner: execFileRunner, env: process.env, fetch }),
+		// Proving a period root takes minutes: 124 to 221 s on 8 cores of a loaded host (docs/dataplane/ledger-proofs.md).
+		snark: externalSnark({ runner: (argv) => execFileRunner(argv, 600_000), env: process.env, fetch }),
 	};
 }
 

@@ -617,10 +617,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					.optional()
 					.describe("an ISO instant with a time and a zone: recall the memory as it stood then. Refused unless SUBSTRATE_RECALL_AS_OF is on"),
 				export_provenance: z.boolean().optional().describe("add provenance_export: each hit's bank, id, commit/file ref and content hash; refused whole when over its caps"),
+				session_id: z.string().optional().describe("your own session id: with the context window on, the hits are also added to that session's window"),
 			},
 			annotations: { readOnlyHint: true },
 		},
-		async ({ query, repo, as_of, export_provenance }) => {
+		async ({ query, repo, as_of, export_provenance, session_id }) => {
 			const memoryScope = await substrate.scopedRepoRefusal("memory_recall", callerSurface, repo ?? null, true);
 			if (memoryScope !== null) return { ...json(memoryScope.body), isError: true };
 			if (as_of !== undefined) {
@@ -628,7 +629,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				if (answer.state !== "answered") return { ...json(answer), isError: true };
 				return json(export_provenance === true ? { ...answer, provenance_export: exportRecallProvenance(answer.items.map((item) => ({ plane: item.plane, id: item.id, text: item.text }))) } : answer);
 			}
-			return json(withProvenanceExport(await substrate.recallWithAnchorProof({ query }, callerSurface, repo), export_provenance === true));
+			return json(withProvenanceExport(await substrate.recallWithAnchorProof({ query, session_id }, callerSurface, repo), export_provenance === true));
 		},
 	);
 

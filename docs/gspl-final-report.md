@@ -28,7 +28,7 @@ matching `*.test.ts` files, plus `event-buffer`, `event-bus`, `frontier`,
 | Store (ADR 0004 role) | Measurable GSPL work |
 | --- | --- |
 | GreptimeDB — authoritative append-only ledger | Phases 1/5: transition events and anchor rows are ledger notes; Phase 3 metric records (`recordMetricSamples`) ingested under correlation id; Phase 7 replay diffs read from the ledger only |
-| TimescaleDB — plain-Postgres coordination index | Phase 3: `loop_transitions` hypertable DDL + pure `aggregateClock` (nearest-rank percentiles); historical rows remain queryable after rollback |
+| TimescaleDB — plain-Postgres coordination index | Phase 3: pure `aggregateClock` (nearest-rank percentiles); the unwired `loop_transitions` hypertable DDL and writer were later removed (CDP-161-04) |
 | DragonflyDB — cache only | Phase 4: frontier cache, gate/presence TTL keys, hint-with-age serving; cold cache after rollback is expected, never a fault |
 | Hindsight — derived memory | Phase 6: recall packs and redacted write-back (index row is the record, documents rebuildable) |
 | LightRAG — derived docs graph | Phase 6 blinded eval (`eval-loop.ts`, seeded/offline) is the measurable docs-side artifact; no LightRAG deployment by this program |
@@ -68,11 +68,9 @@ matching `*.test.ts` files, plus `event-buffer`, `event-bus`, `frontier`,
   against a live devnet cluster (emit → batch → sign → read back) has
   not been run in this program; Phase 5's reset discipline and economics
   are implemented and tested, but no live memo has been observed.
-- **Timescale live writes** — not done. `loop_transitions` DDL and
-  `aggregateClock` are implemented (Phase 3, 32 tests green), but no
-  live write against a production Timescale has been proven; the
-  fabric baseline lists `timescaledb-index` as `ok` from an earlier
-  capture, not from a GSPL write.
+- **Timescale live writes** — removed. The `loop_transitions` DDL and its
+  writer had no production caller and were deleted (CDP-161-04);
+  `aggregateClock` remains as a pure function.
 - **Greptime span/log unsupported** — known and recorded. Phase 3 maps
   spans and logs under correlation id but the Greptime client only
   exposes `recordMetricSamples`; span/log records are counted as

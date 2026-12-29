@@ -4,6 +4,7 @@
  */
 import { resolveBearer } from "../../../cli/src/token.ts";
 import { envFlag } from "../../../mcp-server/src/env-flag.ts";
+import { REPORT_HEADER } from "../../../mcp-server/src/dataplane/contracts.ts";
 
 export type Env = Record<string, string | undefined>;
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -24,7 +25,7 @@ export interface Link {
 
 export const serverUrl = (env: Env): string => (env.SUBSTRATE_URL?.trim() || DEFAULT_URL).replace(/\/+$/, "");
 
-async function post(link: Link, path: string, accept: string | null, body: unknown): Promise<Response> {
+async function post(link: Link, path: string, accept: string | null, body: unknown, extra?: Record<string, string>): Promise<Response> {
 	const token = resolveBearer(link.surface, link.env);
 	return link.fetchImpl(`${serverUrl(link.env)}${path}`, {
 		method: "POST",
@@ -32,6 +33,7 @@ async function post(link: Link, path: string, accept: string | null, body: unkno
 			"content-type": "application/json",
 			...(accept === null ? {} : { accept }),
 			...(token === null ? {} : { authorization: `Bearer ${token}` }),
+			...extra,
 		},
 		body: JSON.stringify(body),
 		signal: link.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -54,13 +56,15 @@ export interface Emitted {
 	ok: boolean;
 	/** Its ledger id, when the reply named it. */
 	id?: string;
+	/** The status of a refusal; absent when the server did not answer. */
+	status?: number;
 }
 
-/** Sends one event. Never throws. */
-export async function postEvent(link: Link, event: Record<string, unknown>): Promise<Emitted> {
+/** Sends one event, marked as capture reporting so the server makes no receipt for the post. Never throws. */
+export async function postEvent(link: Link, event: Record<string, unknown>, headers?: Record<string, string>): Promise<Emitted> {
 	try {
-		const response = await post(link, "/events", null, { ...event, surface: link.surface });
-		if (!response.ok) return { ok: false };
+		const response = await post(link, "/events", null, { ...event, surface: link.surface }, { [REPORT_HEADER]: "1", ...headers });
+		if (!response.ok) return { ok: false, status: response.status };
 		const id = parseObject(await response.text().catch(() => ""))?.["id"];
 		return typeof id === "string" ? { ok: true, id } : { ok: true };
 	} catch {

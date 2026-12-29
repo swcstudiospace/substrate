@@ -9,6 +9,7 @@
 	"create table wh_sync_runs": "02d05eda52995f090c96021924ff441b3284fd4f628307066896cccfdcea1bb9",
 	"create table wh_graph_edges": "0fa05597393107e5bb4fec8bab2c8e8a28f24a4478206fe923ff0cfbe0b128dc",
 	"create table wh_graph_steps": "c7e6b55f037ce617eb1d38dc2218f164c01584bebb4d6533948608f6f3070fd2",
+	"create table wh_tool_call_receipts": "7c7ca81610a9d56cf59f3fe59960238a6bd8bafefd1abdbb7358edc29cc42c06",
 	"create table wh_phase_state": "1928d179665e61b6f5c113b754081b3745566b0879238694f0657f1a69b23553",
 	"create table wh_anda_decisions": "672ca35c55dcdb3ce606219ffffe8fb59c7590899457fba9a421ee1e906c1bd5",
 	"create table wh_anda_recall_runs": "905a071d138add301c276ceddda0a852441dc25d6075bce1a1726755ea9c17fb",
@@ -39,7 +40,7 @@
 	"create view wh_v_error_burn": "f71dbe978a68fb396d03bd1aa34f43cf1f2a50c08c807d5f1d740e85360e3d95",
 	"create view wh_v_anda_recall_trend": "9c5ed2148873d9bd81377b801de20d5891f39fc83bb16ac69e19cc18e0409c6c",
 	"create view wh_v_ledger_chain": "17874aecfbfd1904ced70d487cc438530767b78ca043b6ba7f8e79beb225b5d3",
-	"create view wh_v_sync_lag": "a0525ff049a78c7219cf0da88d5ef2f56d5d9845798a3a9f276d4d27ccf186fd",
+	"create view wh_v_sync_lag": "5b5635144782191b3e8e1d9df346bff97990a5fd65baf657b54bf2f022f7e9b9",
 	"create view wh_v_lease_turnover": "c058c0d019d1c8cd716ef07a4db84f7b63b356759775461427d21e6235a90531",
 	"create view wh_v_docs_provenance_gap": "64b4fc999db4fd273b184892a919c55dc694ca7dbe9ad87f19d713f52ed8be45",
 	"create view wh_v_anchor_event_gap": "6df275e0b5e2b0d953b19def598b31a787786ac3ce9fc8f422972e8595dca8f5",
@@ -59,5 +60,6 @@
 	"create view wh_v_anda_settlement_lag": "6ecba8f019af40ce190b79acd72d2914fa97ae00f6cdf3e2aef2c519c6efaa53",
 	"create view wh_v_anda_nexus_trend": "fd9aec04997be064f33f0794c579b89040fd8d03511f584fa1eb491d9cacc320",
 	"create view wh_v_anda_recall_perf": "f054b2d02ad042bb5ff5f1479b513589f88424d2d51e8da7696c0e5e78c09a9c",
-	"create view wh_v_memory_health": "f1aa337184a8bb9fd9a7704870e7ae8e0cadb1bd83dfb058d2a40031b56f1a3c"
+	"create view wh_v_memory_health": "f1aa337184a8bb9fd9a7704870e7ae8e0cadb1bd83dfb058d2a40031b56f1a3c",
+	"create view wh_v_tool_calls_daily": "12535047a976a30b8474cad138f49cf92a25fbe3699dd524c5618020fa1583c1"
 }

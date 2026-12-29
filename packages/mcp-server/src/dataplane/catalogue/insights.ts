@@ -270,7 +270,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-02",
@@ -293,7 +293,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: ["CF-INSIGHTS-01"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-03",
@@ -316,7 +316,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: ["CF-INSIGHTS-01"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-04",
@@ -339,7 +339,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: ["CF-INSIGHTS-01"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-05",
@@ -362,7 +362,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-06",
@@ -396,7 +396,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-07",
@@ -428,7 +428,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-08",
@@ -451,7 +451,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: ["CF-INSIGHTS-02"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-09",
@@ -474,7 +474,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-10",
@@ -497,7 +497,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: ["CF-INSIGHTS-09"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-11",
@@ -528,7 +528,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-12",
@@ -558,7 +558,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-13",
@@ -588,7 +588,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-14",
@@ -619,7 +619,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-15",
@@ -649,7 +649,7 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-INSIGHTS-16",
@@ -672,6 +672,6 @@ export const INSIGHTS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<InsightsTypes>[];

@@ -86,9 +86,9 @@ const cpDispatch = table(
     payload_ref: t.string(),
     /** Hash of the payload, for integrity checks across the seam. */
     payload_hash: t.string(),
-    /** Open HITL question while in hitl_wait; "" otherwise. */
+    /** Reference and hash of the open HITL question while in hitl_wait ({@link reference}); "" otherwise. */
     hitl_question: t.string(),
-    /** Terminal outcome summary / failure reason; "" until terminal. */
+    /** Reference and hash of the outcome or failure reason, or "cancelled"; "" until terminal. */
     outcome: t.string(),
     created_by: t.identity(),
     created_at: t.timestamp(),
@@ -103,7 +103,7 @@ const cpSteeringCommand = table(
     target_session_id: t.string().index(),
     /** pause | resume | redirect | note | kill */
     kind: t.string(),
-    /** JSON payload for the command (small, control-grade only). */
+    /** Reference and hash of the command's body ({@link reference}); the body stays in the data plane. */
     payload: t.string(),
     /** queued | applied | expired | rejected */
     state: t.string(),
@@ -498,6 +498,38 @@ function mustOpenSession(ctx: Pick<Ctx, 'db'>, sessionId: string) {
   return row;
 }
 
+const REF = /^[a-z][a-z0-9+.-]*:\/\/\S{1,500}$/;
+const HASH = /^sha256:[0-9a-f]{64}$/;
+
+/** What a row holds instead of words: where the data plane keeps them, and their hash. */
+function reference(what: string, ref: string, hash: string): string {
+  if (!REF.test(ref)) throw new SenderError(`${what} needs a reference (scheme://...)`);
+  if (!HASH.test(hash)) throw new SenderError(`${what} needs a sha256:<hex> hash`);
+  return JSON.stringify({ ref, hash });
+}
+
+/** A stored {@link reference} as `{<prefix>_ref, <prefix>_hash}`; empty strings for "" and for a fixed word. */
+function referenceFields(prefix: 'question' | 'outcome' | 'payload', stored: string) {
+  const { ref = '', hash = '' }: { ref?: string; hash?: string } = stored.startsWith('{') ? JSON.parse(stored) : {};
+  return { [`${prefix}_ref`]: ref, [`${prefix}_hash`]: hash };
+}
+
+const hitlPayload = (dispatchId: string, stored: string) => JSON.stringify({ dispatch_id: dispatchId, ...referenceFields('question', stored) });
+
+/** Queues the durable copy of a finished dispatch: ids, state and the outcome's reference and hash. */
+function enqueueDispatchExport(
+  ctx: Pick<Ctx, 'db' | 'timestamp'>,
+  dispatch: { dispatch_id: string; session_id: string; surface: string; state: string; outcome: string },
+) {
+  const { dispatch_id, session_id, surface, state, outcome } = dispatch;
+  enqueue(
+    ctx,
+    EXPORT_KIND,
+    JSON.stringify({ export: 'dispatch', dispatch_id, session_id, surface, state, ...referenceFields('outcome', outcome) }),
+    `export:${dispatch_id}`,
+  );
+}
+
 function setConfig(ctx: Pick<Ctx, 'db'>, key: string, value: string) {
   if (ctx.db.cpConfig.key.find(key)) ctx.db.cpConfig.key.update({ key, value });
   else ctx.db.cpConfig.insert({ key, value });
@@ -542,7 +574,7 @@ function supersededBy(ctx: Pick<Ctx, 'db'>, request: { ref: string; payload: str
     const dispatch = ctx.db.cpDispatch.dispatch_id.find(id);
     const open =
       dispatch?.state === 'hitl_wait' &&
-      request.payload === JSON.stringify({ dispatch_id: id, question: dispatch.hitl_question });
+      request.payload === hitlPayload(id, dispatch.hitl_question);
     return open ? undefined : 'superseded: the question is no longer open';
   }
   return undefined;
@@ -652,10 +684,10 @@ export const startDispatch = spacetimedb.reducer(
 );
 
 export const askHitl = spacetimedb.reducer(
-  { dispatch_id: t.string(), question: t.string() },
-  (ctx, { dispatch_id, question }) => {
+  { dispatch_id: t.string(), question_ref: t.string(), question_hash: t.string() },
+  (ctx, { dispatch_id, question_ref, question_hash }) => {
     requireOperator(ctx);
-    if (question === '') throw new SenderError('a HITL question cannot be empty');
+    const question = reference('a HITL question', question_ref, question_hash);
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running'], 'hitl_wait', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -664,8 +696,8 @@ export const askHitl = spacetimedb.reducer(
       hitl_question: question,
       updated_at: ctx.timestamp,
     });
-    // The question itself is delivered across the seam by the drain procedure.
-    enqueue(ctx, 'hitl.question', JSON.stringify({ dispatch_id, question }), `hitl:${dispatch_id}`);
+    // The reference is delivered across the seam by the drain procedure; the bridge reads the question itself.
+    enqueue(ctx, 'hitl.question', hitlPayload(dispatch_id, question), `hitl:${dispatch_id}`);
   },
 );
 
@@ -685,10 +717,10 @@ export const answerHitl = spacetimedb.reducer(
 );
 
 export const completeDispatch = spacetimedb.reducer(
-  { dispatch_id: t.string(), outcome: t.string() },
-  (ctx, { dispatch_id, outcome }) => {
+  { dispatch_id: t.string(), outcome_ref: t.string(), outcome_hash: t.string() },
+  (ctx, { dispatch_id, outcome_ref, outcome_hash }) => {
     requireOperator(ctx);
-    if (outcome === '') throw new SenderError('a completion needs an outcome');
+    const outcome = reference('a completion', outcome_ref, outcome_hash);
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running'], 'completed', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -697,14 +729,15 @@ export const completeDispatch = spacetimedb.reducer(
       outcome,
       updated_at: ctx.timestamp,
     });
+    enqueueDispatchExport(ctx, { ...row, state: 'completed', outcome });
   },
 );
 
 export const failDispatch = spacetimedb.reducer(
-  { dispatch_id: t.string(), reason: t.string() },
-  (ctx, { dispatch_id, reason }) => {
+  { dispatch_id: t.string(), reason_ref: t.string(), reason_hash: t.string() },
+  (ctx, { dispatch_id, reason_ref, reason_hash }) => {
     requireOperator(ctx);
-    if (reason === '') throw new SenderError('a failure needs a reason');
+    const reason = reference('a failure', reason_ref, reason_hash);
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running', 'hitl_wait'], 'failed', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -714,6 +747,7 @@ export const failDispatch = spacetimedb.reducer(
       hitl_question: '',
       updated_at: ctx.timestamp,
     });
+    enqueueDispatchExport(ctx, { ...row, state: 'failed', outcome: reason });
   },
 );
 
@@ -730,6 +764,7 @@ export const cancelDispatch = spacetimedb.reducer(
       hitl_question: '',
       updated_at: ctx.timestamp,
     });
+    enqueueDispatchExport(ctx, { ...row, state: 'cancelled', outcome: 'cancelled' });
   },
 );
 
@@ -742,10 +777,12 @@ export const issueSteering = spacetimedb.reducer(
     command_id: t.string(),
     target_session_id: t.string(),
     kind: t.string(),
-    payload: t.string(),
+    payload_ref: t.string(),
+    payload_hash: t.string(),
   },
-  (ctx, { command_id, target_session_id, kind, payload }) => {
+  (ctx, { command_id, target_session_id, kind, payload_ref, payload_hash }) => {
     requireOperator(ctx);
+    const payload = reference('a steering command', payload_ref, payload_hash);
     mustOpenSession(ctx, target_session_id);
     ctx.db.cpSteeringCommand.insert({
       command_id,
@@ -760,7 +797,7 @@ export const issueSteering = spacetimedb.reducer(
     enqueue(
       ctx,
       'plane.publish',
-      JSON.stringify({ subject: `kb.steering.${target_session_id}`, command_id, kind, payload }),
+      JSON.stringify({ subject: `kb.steering.${target_session_id}`, command_id, kind, payload_ref, payload_hash }),
       `steering:${command_id}`,
     );
     enqueueExport(ctx, 'directive', { command_id, target_session_id, kind, state: 'queued' });

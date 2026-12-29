@@ -164,6 +164,9 @@ summary is `muse called <tool>`. Actor is `agent`. The budget is 1.5
 seconds in total: the stdin read, git and the POST share it. A 4xx appends a refused line under `stateDir`. Stdout stays empty
 and the process exits 0.
 
+With `SUBSTRATE_CAPTURE_TOOLS` on while projecting, the hooks report a
+`tool.receipt` per call instead of this event ([tool-capture.md](tool-capture.md)).
+
 The projector validates, installs or updates with user scope, then approves.
 `--bundle-only` writes and validates without installing. `--check` compares
 the installed hook, redactor and config and requires `trusted_enabled`. It

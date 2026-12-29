@@ -1,22 +1,18 @@
 /**
- * `loop-clock`: the Timescale hypertable DDL and the pure clock aggregation.
+ * `loop-clock`: the pure clock aggregation.
  *
  * Proved here against a hand-computed oracle: the known-duration fixture
  * stream yields exact per-phase p50/p95 durations, loop-back counts, gate
  * waits and HTIL burns, and ingest-lag statistics (nearest-rank percentiles:
  * rank `ceil(p / 100 * n)`, 1-based, over ascending-sorted samples); the
  * ingest-lag alarm fires when fixture lag exceeds 5 minutes and stays quiet
- * otherwise; the DDL carries the hypertable and the (graph_id, node_id)
- * index; and the aggregation is idempotent and does not mutate its input.
+ * otherwise; the aggregation is idempotent and does not mutate its input; and
+ * no flag names a stored clock (CDP-161-04).
  */
 import { describe, expect, test } from "bun:test";
+import { FLAGS } from "./flag-registry.ts";
 import {
 	INGEST_LAG_THRESHOLD_MS,
-	LOOP_CLOCK_DDL_STATEMENTS,
-	LOOP_TRANSITIONS_CAGG_SQL,
-	LOOP_TRANSITIONS_HYPERTABLE_SQL,
-	LOOP_TRANSITIONS_INDEX_SQL,
-	LOOP_TRANSITIONS_TABLE_SQL,
 	aggregateClock,
 	computeSlaBurn,
 	HTIL_THRESHOLDS_MS,
@@ -144,26 +140,9 @@ describe("ingestLagAlarm", () => {
 	});
 });
 
-describe("loop clock DDL", () => {
-	test("declares the loop_transitions table with the required columns", () => {
-		for (const column of ["graph_id", "node_id", "ts", "phase", "from_state", "to_state", "correlation_id", "seq", "recorded_ts"]) {
-			expect(LOOP_TRANSITIONS_TABLE_SQL).toContain(column);
-		}
-		expect(LOOP_TRANSITIONS_TABLE_SQL).toContain("create table if not exists loop_transitions");
-	});
-
-	test("converts the table to a hypertable on ts", () => {
-		expect(LOOP_TRANSITIONS_HYPERTABLE_SQL).toContain("create_hypertable");
-		expect(LOOP_TRANSITIONS_HYPERTABLE_SQL).toContain("loop_transitions");
-		expect(LOOP_TRANSITIONS_HYPERTABLE_SQL).toContain("'ts'");
-	});
-
-	test("indexes (graph_id, node_id) and ships a continuous aggregate", () => {
-		expect(LOOP_TRANSITIONS_INDEX_SQL).toContain("(graph_id, node_id)");
-		expect(LOOP_TRANSITIONS_CAGG_SQL).toContain("timescaledb.continuous");
-		expect(LOOP_CLOCK_DDL_STATEMENTS).toContain(LOOP_TRANSITIONS_TABLE_SQL);
-		expect(LOOP_CLOCK_DDL_STATEMENTS).toContain(LOOP_TRANSITIONS_HYPERTABLE_SQL);
-		expect(LOOP_CLOCK_DDL_STATEMENTS).toContain(LOOP_TRANSITIONS_INDEX_SQL);
+describe("loop clock flag", () => {
+	test("no flag claims to write clock rows, since nothing stores them", () => {
+		expect(FLAGS.map((flag) => flag.name)).not.toContain("SUBSTRATE_LOOP_CLOCK");
 	});
 });
 

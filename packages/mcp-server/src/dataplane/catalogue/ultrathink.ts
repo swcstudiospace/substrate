@@ -427,7 +427,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-02",
@@ -457,7 +457,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-03",
@@ -487,7 +487,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: ["CF-ULTRATHINK-01"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-04",
@@ -517,7 +517,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-05",
@@ -545,7 +545,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-06",
@@ -574,7 +574,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-07",
@@ -603,7 +603,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-08",
@@ -632,7 +632,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-09",
@@ -661,7 +661,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-10",
@@ -690,7 +690,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: ["CF-ULTRATHINK-01"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-11",
@@ -718,7 +718,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 164,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-12",
@@ -747,7 +747,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-13",
@@ -777,7 +777,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-14",
@@ -806,7 +806,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 157,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-15",
@@ -835,7 +835,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: ["CF-ULTRATHINK-01"],
 		phase: 159,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-16",
@@ -864,7 +864,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-17",
@@ -893,7 +893,7 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: ["CF-ULTRATHINK-02"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-ULTRATHINK-18",
@@ -921,6 +921,6 @@ export const ULTRATHINK_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<UltrathinkTypes>[];

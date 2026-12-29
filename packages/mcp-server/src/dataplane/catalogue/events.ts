@@ -177,7 +177,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-02",
@@ -200,7 +200,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-03",
@@ -223,7 +223,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: ["CF-EVENTS-02"],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-04",
@@ -246,7 +246,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-05",
@@ -269,7 +269,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-06",
@@ -292,7 +292,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: [],
 		phase: 156,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-07",
@@ -315,7 +315,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: ["CF-EVENTS-01"],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-08",
@@ -338,7 +338,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-09",
@@ -361,7 +361,7 @@ export const EVENTS_FEATURES = [
 		dependsOn: ["CF-EVENTS-01"],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-EVENTS-10",
@@ -384,6 +384,6 @@ export const EVENTS_FEATURES = [
 		dependsOn: ["CF-EVENTS-06"],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<EventsTypes>[];

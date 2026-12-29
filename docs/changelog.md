@@ -4,6 +4,15 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-29
 
+### v1.23 verification gaps closed
+
+- Claude Code, Codex, Cursor, Muse and Grok Build hosts can report tool receipts; each host is installed by its owner. A report that gets no answer, a 5xx or a 429 parks the redacted receipt and replays it after the next accepted one. `packages/projector/src/tool-capture-hook.ts --print-config <surface>` prints a host's hook config; `bun scripts/tool-capture-report.ts` lists captured, dropped, spooled and uncovered surfaces.
+- With `SUBSTRATE_TOOL_RECEIPTS=on`, MCP-over-HTTP replies and audited REST calls also get a server receipt, dropped when the harness reports the same call. A receipt is stored once, under the writer token's surface, and counted in `substrate.receipts.{captured,duplicate,refused,dropped}`.
+- With `SUBSTRATE_CONTEXT_WINDOW=on`, receipts and recall feed the agent context window.
+- Data plane on: migration 82 keeps the live-state facts (`infra/vps/substrate-steering-exporter.service`), a failed SpacetimeDB mirror write shows as stale in `/healthz`, and `scripts/databend-sync.ts` also syncs receipts.
+- `scripts/catalogue-waves.ts` writes the Plane payloads for the delivery waves; sending them needs owner approval.
+- The unused loop clock and `SUBSTRATE_LOOP_CLOCK` are removed.
+
 ### Data plane sweeps no longer stall the server
 
 - Sweeps are spread over their period and at most three run at once. Before, about 300 started together every ten minutes and the server stopped answering for about 30 seconds. A sweep that hangs frees its slot after 60 seconds.

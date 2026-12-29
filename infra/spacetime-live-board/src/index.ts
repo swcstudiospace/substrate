@@ -46,7 +46,7 @@ const huddle = table(
     opened_by: t.string(),
     participants: t.array(t.string()),
     question: t.string(),
-    /** open | closed */
+    /** The ledger huddle's states: active | held | landed. */
     state: t.string(),
     closed_by: t.string(),
     summary: t.string(),
@@ -88,6 +88,8 @@ function requireWriter(ctx: Pick<Ctx, 'db' | 'sender'>) {
   if (!ctx.db.boardWriter.identity.find(ctx.sender)) throw new SenderError('not the board writer');
 }
 
+/** What a row written before the board used the ledger's states reads as; every other state is already one of them. */
+const stateOf = (state: string) => (state === 'open' ? 'active' : state === 'closed' ? 'landed' : state);
 const cap = (value: string) => value.slice(0, TEXT_MAX);
 const capList = (values: readonly string[]) => values.slice(0, LIST_MAX).map(cap);
 /** A row key from two caller strings, each capped, so writes, updates and deletes agree on it. */
@@ -151,7 +153,7 @@ export const huddleOpen = spacetimedb.reducer(
       opened_by: cap(opened_by),
       participants: capList(participants),
       question: cap(question),
-      state: 'open',
+      state: 'active',
       closed_by: '',
       summary: '',
       opened_at: ctx.timestamp,
@@ -159,6 +161,16 @@ export const huddleOpen = spacetimedb.reducer(
     };
     if (ctx.db.huddle.huddle_key.find(row.huddle_key)) ctx.db.huddle.huddle_key.update(row);
     else ctx.db.huddle.insert(row);
+  },
+);
+
+/** A huddle past its deadline or turn limit. Only a running one can be held: a landed one stays landed. */
+export const huddleHold = spacetimedb.reducer(
+  { graph_id: t.string(), huddle_id: t.string() },
+  (ctx, { graph_id, huddle_id }) => {
+    requireWriter(ctx);
+    const row = ctx.db.huddle.huddle_key.find(rowKey(graph_id, huddle_id));
+    if (row && stateOf(row.state) === 'active') ctx.db.huddle.huddle_key.update({ ...row, state: 'held' });
   },
 );
 
@@ -184,7 +196,7 @@ export const huddleClose = spacetimedb.reducer(
   (ctx, { graph_id, huddle_id, closed_by, summary }) => {
     requireWriter(ctx);
     const row = ctx.db.huddle.huddle_key.find(rowKey(graph_id, huddle_id));
-    if (row) ctx.db.huddle.huddle_key.update({ ...row, state: 'closed', closed_by: cap(closed_by), summary: cap(summary) });
+    if (row) ctx.db.huddle.huddle_key.update({ ...row, state: 'landed', closed_by: cap(closed_by), summary: cap(summary) });
   },
 );
 
@@ -204,6 +216,7 @@ export const sweepExpired = spacetimedb.reducer(
     }
     for (const row of [...ctx.db.huddle.iter()]) {
       if (row.deadline_at.microsSinceUnixEpoch + RETAIN_MICROS <= now) ctx.db.huddle.huddle_key.delete(row.huddle_key);
+      else if (stateOf(row.state) !== row.state) ctx.db.huddle.huddle_key.update({ ...row, state: stateOf(row.state) });
     }
   },
 );

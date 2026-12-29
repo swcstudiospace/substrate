@@ -203,6 +203,27 @@ export async function readGraphStepsSource(pgUrl: string, limit: number, offset 
 	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state ${MIRROR_SOURCE_FROM.graph_steps} ORDER BY graph_id, node_id, step LIMIT ${limit} OFFSET ${offset}`);
 }
 
+/** Whether this database has the receipt table: it exists only once `SUBSTRATE_TOOL_RECEIPTS` has migrated it. */
+export async function hasToolReceiptsSource(pgUrl: string): Promise<boolean> {
+	const [row] = await pgSelect(pgUrl, "SELECT to_regclass('tool_call_receipts') IS NOT NULL AS present");
+	return row?.present === "true";
+}
+
+/**
+ * Tool receipts in (recorded_at, receipt_id) order, from `since` on (null: all).
+ * Argument names arrive comma-joined; the arguments themselves were never stored.
+ */
+export async function readToolReceiptsSource(pgUrl: string, since: string | null, limit: number, offset = 0): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	assertOffset(offset);
+	// Re-rendered from the parsed instant, so no caller text reaches the statement.
+	const where = since === null ? "" : ` WHERE recorded_at >= '${new Date(since).toISOString()}'::timestamptz`;
+	return pgSelect(
+		pgUrl,
+		`SELECT receipt_id, call_id, tool, member, outcome, started_at, duration_ms, args_digest, array_to_string(args_keys, ',') AS args_keys, result_digest, summary, surface, session_id, repo, graph_id, node_id, event_id, event_hash, recorded_at FROM tool_call_receipts${where} ORDER BY recorded_at, receipt_id LIMIT ${limit} OFFSET ${offset}`,
+	);
+}
+
 /**
  * The row count of one mirrored source table over the same row set its read
  * selects (MIRROR_SOURCE_FROM), the completeness check a warehouse mirror

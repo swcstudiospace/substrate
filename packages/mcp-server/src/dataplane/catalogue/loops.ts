@@ -194,7 +194,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-02",
@@ -217,7 +217,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-03",
@@ -240,7 +240,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-04",
@@ -263,7 +263,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: ["CF-LOOPS-03"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-05",
@@ -286,7 +286,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-06",
@@ -309,7 +309,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-07",
@@ -332,7 +332,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-08",
@@ -355,7 +355,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-09",
@@ -378,7 +378,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-10",
@@ -401,7 +401,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-11",
@@ -424,7 +424,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-12",
@@ -447,7 +447,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-13",
@@ -470,7 +470,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-14",
@@ -493,7 +493,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-15",
@@ -516,7 +516,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-16",
@@ -539,7 +539,7 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LOOPS-17",
@@ -562,6 +562,6 @@ export const LOOPS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<LoopsTypes>[];

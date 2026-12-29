@@ -83,9 +83,8 @@ earliest affected phase first, then work forward.
 
 ### Phase 3 — clock, firehose, board (`loop-clock.ts`, `loop-firehose.ts`, `loop-board.ts`)
 
-- **Clock**: stop the `loop_transitions` hypertable appends and stop
-  reading aggregates (`aggregateClock` is pure — no DDL to drop, and the
-  table's historical rows stay queryable).
+- **Clock**: stop reading aggregates (`aggregateClock` is pure and stores
+  nothing, so there is nothing to unwind).
 - **Firehose**: stop `firehoseRecords` mapping and stop
   `ingestFirehose` calls to the Greptime client. Metric records already
   ingested via `recordMetricSamples` stay; span/log records were never

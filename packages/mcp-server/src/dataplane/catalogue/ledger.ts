@@ -157,7 +157,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: [],
 		phase: 156,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-02",
@@ -184,7 +184,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-01"],
 		phase: 158,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-03",
@@ -210,7 +210,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-01"],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-04",
@@ -238,7 +238,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-01"],
 		phase: 159,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-05",
@@ -265,7 +265,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-01"],
 		phase: 159,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-06",
@@ -295,7 +295,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: [],
 		phase: 159,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-07",
@@ -322,7 +322,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-01"],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-08",
@@ -350,7 +350,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-04"],
 		phase: 159,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-09",
@@ -377,7 +377,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-08"],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-10",
@@ -406,7 +406,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-06"],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-11",
@@ -435,7 +435,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-04", "CF-LEDGER-06"],
 		phase: 159,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-12",
@@ -462,7 +462,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-06"],
 		phase: 159,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-13",
@@ -490,7 +490,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-02", "CF-LEDGER-04"],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-14",
@@ -516,7 +516,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-01"],
 		phase: 156,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-15",
@@ -544,7 +544,7 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-02"],
 		phase: 158,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-LEDGER-16",
@@ -572,6 +572,6 @@ export const LEDGER_FEATURES = [
 		dependsOn: ["CF-LEDGER-01", "CF-STEERING-05"],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<LedgerTypes>[];

@@ -277,7 +277,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-02",
@@ -307,7 +307,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-03",
@@ -338,7 +338,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-04",
@@ -369,7 +369,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-05",
@@ -398,7 +398,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: ["CF-CORPUS-04"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-06",
@@ -430,7 +430,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-07",
@@ -461,7 +461,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-08",
@@ -490,7 +490,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-09",
@@ -522,7 +522,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-10",
@@ -552,7 +552,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-11",
@@ -584,7 +584,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-12",
@@ -615,7 +615,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-13",
@@ -645,7 +645,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-14",
@@ -674,7 +674,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-15",
@@ -706,7 +706,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: ["CF-CORPUS-14"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-16",
@@ -738,7 +738,7 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-CORPUS-17",
@@ -767,6 +767,6 @@ export const CORPUS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<CorpusTypes>[];

@@ -207,8 +207,8 @@ describe("coverage", () => {
 				{ table: "wh_memory", rows: 5, newestIngestedAt: null },
 			],
 		});
-		// One tables read, thirty-two view counts (the full D1 coverage contract, with wh_v_memory_clusters and wh_v_memory_health) and the stale count.
-		expect(fake.calls).toHaveLength(34);
+		// One tables read, thirty-three view counts (the D1 coverage contract plus wh_v_tool_calls_daily) and the stale count.
+		expect(fake.calls).toHaveLength(35);
 	});
 
 	test("a failed tables read exits 1 unavailable", async () => {

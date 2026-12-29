@@ -214,7 +214,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-02",
@@ -237,7 +237,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-01"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-03",
@@ -261,7 +261,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-04",
@@ -284,7 +284,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-05",
@@ -307,7 +307,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-06",
@@ -331,7 +331,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-07",
@@ -355,7 +355,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-06"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-08",
@@ -379,7 +379,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-06", "CF-SESSIONS-07"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-09",
@@ -402,7 +402,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-10",
@@ -425,7 +425,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-09"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-11",
@@ -448,7 +448,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-12",
@@ -471,7 +471,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-13",
@@ -495,7 +495,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-14",
@@ -518,7 +518,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-15",
@@ -541,7 +541,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-16",
@@ -565,7 +565,7 @@ export const SESSIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-SESSIONS-17",
@@ -589,6 +589,6 @@ export const SESSIONS_FEATURES = [
 		dependsOn: ["CF-SESSIONS-16"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<SessionsTypes>[];

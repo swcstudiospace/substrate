@@ -13,7 +13,9 @@ Poseidon root is computed and no batch can be committed.
 A human approves before any deployment: answer the batch's HITL question with `approve`.
 
 1. Install `circom` 2.1+, `snarkjs`, a [circomlib](https://github.com/iden3/circomlib) checkout, and Agave's
-   `cargo build-sbf` with recent platform tools. Get a phase-1 powers-of-tau file of at least 2^20 constraints.
+   `cargo build-sbf` with recent platform tools. Get a powers-of-tau file prepared for phase 2, of at least 2^19 constraints (for example
+   `powersOfTau28_hez_final_19.ptau`; check its BLAKE2b hash against the table in the snarkjs README). `build.sh`
+   compiles with `--O2` (505,640 constraints); without it the circuit has 1,075,738 and needs a 2^21 file.
 2. Build the artefacts (choose a new version name for every build):
 
    ```sh
@@ -46,4 +48,9 @@ Then, per hour: create the `CF-LEDGER-11` record (`period_start`, `circuit_versi
 `verify`. `commit` asks the approval question on the HITL bus (it needs the index database); an operator other than the
 record's creator must answer `approve` before `verify`. `verify` simulates a transaction calling the program on devnet,
 so it spends nothing.
-Each `snarkjs` call must finish within 120 seconds.
+Each `snarkjs` call must finish within 10 minutes. The offline spike
+([measurements](../../docs/dataplane/ledger-proofs.md#offline-spike-results)) saw `groth16 prove` take 124 and 221
+seconds on 8 cores of a heavily loaded host without AVX2.
+
+For an EVM, `snarkjs zkey export solidityverifier <version>/final.zkey Verifier.sol` writes a contract for the
+same key and public signals. Nothing in this repository deploys or calls it.

@@ -79,5 +79,6 @@ export interface FeatureSpec<Types> {
 	readonly dependsOn: readonly string[];
 	readonly phase: FeaturePhase;
 	readonly priority: "P0" | "P1" | "P2";
+	/** `built` needs code, `verified` needs a test or live proof too (`audit.ts`). */
 	readonly status: "catalogued" | "specified" | "built" | "verified";
 }

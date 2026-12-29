@@ -41,6 +41,9 @@ do $$
 begin
 	if exists (select 1 from pg_extension where extname = 'timescaledb') then
 		perform create_hypertable('dataplane_transitions', 'moved_at', if_not_exists => true, migrate_data => true);
+		if to_regclass('live_facts') is not null then
+			perform create_hypertable('live_facts', 'at', if_not_exists => true, migrate_data => true);
+		end if;
 	end if;
 end
 $$`;

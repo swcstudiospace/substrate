@@ -101,6 +101,8 @@ import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metric
 import { registeredClients } from "./client-registry.ts";
 import { redact } from "./redact.ts";
 import { restDeclaration } from "./route-policy.ts";
+import { REPORT_HEADER } from "./dataplane/contracts.ts";
+import { restReport, type ServerReceipts } from "./dataplane/server-receipts.ts";
 import { bearerOf, clientAddress, elevated, identityContext, refusesBearer, sendThrottled, throttledRefusal } from "./dataplane/hooks/identity.ts";
 import { IDENTITY } from "./dataplane/features/identity/index.ts";
 // insights:begin
@@ -559,6 +561,9 @@ function bodySurface(body: Record<string, unknown>): Surface | null {
 	return typeof body.surface === "string" ? (body.surface as Surface) : null;
 }
 
+/** Requests whose audited call gets a server receipt (CDP-158-04); none while `SUBSTRATE_TOOL_RECEIPTS` is off. */
+const restReceipts = new WeakMap<ServerResponse, ServerReceipts>();
+
 /**
  * Audit a route, and answer the caller ourselves if the audit refuses.
  *
@@ -576,6 +581,19 @@ async function auditedRest(
 	body: Record<string, unknown>,
 ): Promise<boolean> {
 	const denial = await auditRest(observability, surface, tool, body);
+	const receipts = restReceipts.get(res);
+	if (receipts !== undefined && surface !== null && !restReport(tool, body)) {
+		const startedAt = Date.now();
+		const started = performance.now();
+		const call = { id: null, tool, args: body };
+		if (denial !== null) receipts.offer({ surface, call, outcome: "denied", startedAt, durationMs: 0 });
+		else {
+			res.once("finish", () => {
+				const outcome = res.statusCode < 400 ? "ok" : res.statusCode === 401 || res.statusCode === 403 ? "denied" : "error";
+				receipts.offer({ surface, call, outcome, startedAt, durationMs: performance.now() - started });
+			});
+		}
+	}
 	if (denial === null) return true;
 	sendJson(res, 503, { error: denial });
 	return false;
@@ -955,6 +973,10 @@ export function createHttpServer(
 		// CF-IDENTITY-01: who this call was, from authentication alone. `/mcp` records each tool call in `handleMcp`.
 		if (identity !== null && klass !== null && fabricOperation !== undefined && !fabricOperation.startsWith("rest:")) {
 			void IDENTITY.attributions.record(identity, { requestId: randomUUID(), tool: fabricOperation, surface, ...(caller.fabric === undefined ? {} : { fabric: caller.fabric }) });
+		}
+		// A collector's or capture hook's own post, and a replay of one, is reporting rather than a tool call.
+		if (substrate.serverReceipts && surface !== null && !isGuestSurface(surface) && req.headers[REPORT_HEADER] === undefined && req.headers["x-substrate-replay"] === undefined) {
+			restReceipts.set(res, substrate.serverReceipts);
 		}
 		try {
 			if (req.method === "GET" && url.pathname === "/healthz") {
@@ -1605,7 +1627,7 @@ export function createHttpServer(
 				return;
 			}
 			const repo = "repo" in parsed && typeof parsed.repo === "string" ? parsed.repo : undefined;
-			const fields: Record<string, unknown> = { query: parsed.query };
+			const fields: Record<string, unknown> = { query: parsed.query, ...("session_id" in parsed && typeof parsed.session_id === "string" ? { session_id: parsed.session_id } : {}) };
 			if (!(await auditedRest(res, observability, surface, "memory_recall", repo === undefined ? fields : { ...fields, repo }))) return;
 			const memoryScope = await substrate.scopedRepoRefusal("memory_recall", surface, repo ?? null, true);
 			if (memoryScope !== null) {

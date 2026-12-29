@@ -26,6 +26,7 @@
     "test-stack": "bun scripts/test-stack.ts",
     "mcp": "bun packages/mcp-server/src/index.ts",
     "substrate": "bun packages/cli/src/index.ts",
+    "catalogue:waves": "bun scripts/catalogue-waves.ts",
     "ledger:coverage": "bun packages/cli/src/index.ts ledger coverage",
     "ledger:verify-archive": "bun packages/cli/src/index.ts ledger verify-archive",
     "smoke:superset": "bun scripts/superset-smoke.ts",

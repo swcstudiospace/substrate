@@ -26,7 +26,7 @@
  */
 
 import { frontier } from "../packages/graph/src/frontier.ts";
-import { LOOP_CLOCK_DDL_STATEMENTS, aggregateClock } from "../packages/mcp-server/src/loop-clock.ts";
+import { aggregateClock } from "../packages/mcp-server/src/loop-clock.ts";
 import { parseLoopTransition } from "../packages/mcp-server/src/loop-event.ts";
 import { projectLoopTransitions } from "../packages/mcp-server/src/loop-graph.ts";
 import { cacheFrontier, frontierInvalidator, readFrontierCache } from "../packages/mcp-server/src/loop-hotstate.ts";
@@ -311,7 +311,7 @@ export async function runGsplCanary(options: CanaryOptions = {}): Promise<Canary
 		return got;
 	});
 
-	// aggregate: timescale counts from the clock DDL + phase durations; greptime ingest-lag samples.
+	// aggregate: timescale counts from the clock's phase durations; greptime ingest-lag samples.
 	if (parsed !== null) {
 		await runStep("aggregate", "timescale", (): void => {
 			const aggregates = aggregateClock(parsed.map(toClockTransition), []);
@@ -324,10 +324,6 @@ export async function runGsplCanary(options: CanaryOptions = {}): Promise<Canary
 				throw new Error("aggregate/timescale: fixture must derive no loop-backs");
 			}
 			if (aggregates.gateWaits.length !== 0) throw new Error("aggregate/timescale: no gate waits expected");
-			const ddl = LOOP_CLOCK_DDL_STATEMENTS.join("\n");
-			if (!ddl.includes("loop_transitions") || !ddl.includes("create_hypertable")) {
-				throw new Error("aggregate/timescale: loop_transitions DDL or hypertable statement missing");
-			}
 		});
 		await runStep("aggregate", "greptime", (): void => {
 			const aggregates = aggregateClock(parsed.map(toClockTransition), []);

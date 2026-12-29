@@ -216,6 +216,8 @@ function stage(env: NodeJS.ProcessEnv, tag: string, sha: string, onMain: boolean
 	writeFileSync(join(tree, "packages/collectors/src/grok.ts"), "");
 	writeFileSync(join(tree, "packages/collectors/src/herdr.ts"), "");
 	writeFileSync(join(tree, "packages/collectors/src/muse.ts"), "");
+	mkdirSync(join(tree, "packages/mcp-server/src/planes"), { recursive: true });
+	writeFileSync(join(tree, "packages/mcp-server/src/planes/spacetime-exporter-run.ts"), "");
 	mkdirSync(join(tree, "scripts"), { recursive: true });
 	writeFileSync(join(tree, "scripts/deploy-preflight.ts"), "");
 	writeFileSync(join(tree, "scripts/release-gate.ts"), "");
@@ -270,6 +272,7 @@ describe("deploy-release.sh", () => {
 		expect(restarted).toContain("restart substrate-collector-herdr.service");
 		expect(restarted).toContain("restart substrate-collector-muse.service");
 		expect(restarted).toContain("restart substrate-presence.service");
+		expect(restarted).toContain("restart substrate-steering-exporter.service");
 		expect(restarted).not.toContain("dispatcher");
 		expect(restarted).not.toContain("skills");
 	});

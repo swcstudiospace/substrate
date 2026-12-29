@@ -141,6 +141,7 @@ export function auditHeads(ports: LedgerPorts): FeatureModule {
 						records.forEach((record, index) => {
 							const reason = reasons[index];
 							if (typeof reason === "string") diverged.set(record.key, reason);
+							else diverged.delete(record.key);
 						});
 					}
 				}

@@ -307,6 +307,7 @@ describe("repo units", () => {
 			"substrate-replay.service",
 			"substrate-skills-bridge.service",
 			"substrate-skills-sync.service",
+			"substrate-steering-exporter.service",
 		]);
 		for (const unit of units) {
 			expect(unit.workingDirectory).toBe(RELEASE_CURRENT);

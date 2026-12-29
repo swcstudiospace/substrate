@@ -47,6 +47,7 @@ import { resolveBearer } from "../../cli/src/token.ts";
 import { collectorHost, holdRefused, httpPlane } from "./plane.ts";
 import { redact, redactValue } from "../../mcp-server/src/redact.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
+import { REPORT_HEADER } from "../../mcp-server/src/dataplane/contracts.ts";
 import {
 	contentKey,
 	canonicalJson,
@@ -440,6 +441,7 @@ export async function postEvent(event: EventInput, opts: PostEventOptions = {}):
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
+				[REPORT_HEADER]: "1",
 				...(token ? { authorization: `Bearer ${token}` } : {}),
 			},
 			body: prepared !== null ? prepared.body : JSON.stringify(event),

@@ -5,7 +5,7 @@
  * the history is caught up on the next sync; a store that disagrees with it is alerted and never rewritten.
  */
 import { createHash } from "node:crypto";
-import { SPAN_KIND, SPAN_STATUS, type SpanRecord } from "@substrate/observability";
+import { SPAN_KIND, SPAN_STATUS, type ExportResult, type SpanRecord } from "@substrate/observability";
 import { type ReceiptEvent, resolveEvidence } from "./evidence.ts";
 import type { GpcFlow } from "./flow.ts";
 import type { GpcHead, GpcLedger } from "./ledger.ts";
@@ -28,7 +28,8 @@ export interface GpcRuntimeDeps {
 	ledger: GpcLedger;
 	/** Null while NATS is off; the flow then reads `unavailable`. */
 	flow: GpcFlow | null;
-	exportSpans?: ((spans: SpanRecord[]) => Promise<unknown>) | undefined;
+	/** `ok: false` and a rejection both mean the spans were not taken: they are counted and offered again. */
+	exportSpans?: ((spans: SpanRecord[]) => Promise<Pick<ExportResult, "ok">>) | undefined;
 	log(line: string): void;
 	/** A store holds a node's history differently; called once per node and store in a process's life. */
 	alert(graphId: string, nodeId: string, store: "ledger" | "flow"): void;
@@ -118,7 +119,7 @@ export class GpcRuntime {
 	private readonly publishedIds = new Map<string, Set<string>>();
 	private readonly exportedAttempts = new Set<string>();
 	private readonly alerted = new Set<string>();
-	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0 };
+	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0, export_failed: 0 };
 	private timer: ReturnType<typeof setInterval> | null = null;
 
 	constructor(private readonly deps: GpcRuntimeDeps) {}
@@ -168,7 +169,7 @@ export class GpcRuntime {
 		}
 	}
 
-	stats(): { mode: GpcMode; refused: number; recorded: number; sync_failed: number; diverged: number; awaiting_retry: number } {
+	stats(): { mode: GpcMode; refused: number; recorded: number; sync_failed: number; diverged: number; export_failed: number; awaiting_retry: number } {
 		return { mode: this.deps.mode, ...this.counts, awaiting_retry: this.failed.size };
 	}
 
@@ -297,16 +298,20 @@ export class GpcRuntime {
 		// attempt an inserted transition creates, whose closing record is already stored. Gate on attempts
 		// already exported in this process instead, so each (closing record, attempt, start) exports once.
 		// Keyed by the closing record (spanId) alone: a refold can change an attempt's number/start, and re-exporting
-		// the same spanId with a new interval would duplicate it. Marked only after the exporter resolves, so a
-		// rejected export is retried on the next sync instead of being lost behind an in-process set.
+		// the same spanId with a new interval would duplicate it. Marked only after the exporter accepts, so a
+		// refused or rejected export is retried on the next sync instead of being lost behind an in-process set.
 		const spans = [...folds.values()]
 			.flatMap((fold) => attemptSpans(fold, new Set(fold.records.map((record) => record.id))))
 			.filter((span) => !this.exportedAttempts.has(`${graphId}\0${span.spanId}`));
 		if (spans.length > 0 && this.deps.exportSpans !== undefined) {
-			try {
-				await this.deps.exportSpans(spans);
+			const accepted = await this.deps.exportSpans(spans).then(
+				(result) => result.ok,
+				() => false,
+			);
+			if (accepted) {
 				for (const span of spans) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
-			} catch {
+			} else {
+				this.counts.export_failed += 1;
 				this.deps.log(`continuum: graph ${graphId} attempt spans not exported; retried on next sync`);
 			}
 		} else {

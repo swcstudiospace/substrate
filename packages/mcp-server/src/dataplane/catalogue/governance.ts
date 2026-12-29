@@ -269,7 +269,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-02",
@@ -293,7 +293,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: ["CF-GOVERNANCE-01"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-03",
@@ -317,7 +317,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-04",
@@ -341,7 +341,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: ["CF-GOVERNANCE-03"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-05",
@@ -365,7 +365,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-06",
@@ -389,7 +389,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-07",
@@ -413,7 +413,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-08",
@@ -437,7 +437,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: ["CF-GOVERNANCE-07"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-09",
@@ -461,7 +461,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-10",
@@ -485,7 +485,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-11",
@@ -510,7 +510,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-12",
@@ -534,7 +534,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-13",
@@ -559,7 +559,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-14",
@@ -583,7 +583,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-15",
@@ -607,7 +607,7 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-GOVERNANCE-16",
@@ -631,6 +631,6 @@ export const GOVERNANCE_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<GovernanceTypes>[];

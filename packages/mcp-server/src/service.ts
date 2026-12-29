@@ -29,6 +29,7 @@ import {
 	type BriefState,
 	type DocsSearchSample,
 	type EventReplayResult,
+	type ReceiptResult,
 	type PlaneName,
 	type PlaneSample,
 	type RecallPrefetchResult,
@@ -348,6 +349,7 @@ import type { DragonflyPresenceStore } from "./planning/presence-dragonfly.ts";
 import { applyRecallFeatures, edgesShadowed, recallKeep } from "./memory-recall-dataplane.ts";
 import { type BlobStore, LocalBlobStore } from "./blob-store.ts";
 import { contextWindowFor } from "./context-window/tool.ts";
+import { WindowFeed } from "./context-window/feed.ts";
 import type { ContextStore } from "./context-window/types.ts";
 import { buildFabricSuggestions } from "./fabric/optimize.ts";
 import { buildFabricStatus } from "./fabric/status.ts";
@@ -363,7 +365,9 @@ import { archiveCapsule, focusHolders, publishFocus, retractFocus, shadowGrantAl
 import { FEATURE_MODULES } from "./dataplane/engine/registry.ts";
 import { UnavailableFeatureStore } from "./dataplane/engine/store.ts";
 import { BankSink, type BankSinkCounts } from "./dataplane/bank-sink.ts";
-import { buildToolCallReceipt } from "./dataplane/receipts.ts";
+import { receiptId } from "./dataplane/contracts.ts";
+import { buildToolCallReceipt, captureOf, inputCapture, isReceiptEvent, pinReceipt, receiptKey } from "./dataplane/receipts.ts";
+import { ServerReceipts } from "./dataplane/server-receipts.ts";
 import { ReceiptWriter, type ReceiptCounts } from "./dataplane/receipts-store.ts";
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
@@ -530,7 +534,7 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
-import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
+import { HUDDLE_GUEST_MINUTES_MAX, HUDDLE_MINUTES_DEFAULT, HUDDLE_MINUTES_MAX, HUDDLE_RECORDS_MAX, HUDDLE_HELD_ACTION, HUDDLE_TEXT_MAX, HUDDLE_TURNS_DEFAULT, HUDDLE_TURNS_MAX, huddleCount, huddleSession } from "./huddle.ts";
 import { type HuddlePorts, HuddleRunner } from "./huddle-run.ts";
 import { huddleClosedNotice, huddleNotice, ROOM_WAKE_BUDGET_MS, roomNotice, roomWakeFresh, roomWakeTargets, type SurfaceWake, unwoken, type WakeReceipt } from "./room-wake.ts";
 import { ROOM_MESSAGE_ACTION, ROOM_POST_ACTION, ROOM_POST_FAILED_ACTION, ROOM_RECORD_BUDGET_MS, ROOM_RECORD_IDS_MAX, ROOM_WAKE_ACTION, ROOM_WATCH_ACTION, ROOM_WATCH_SESSION, ROOM_WATCHED_ACTION, RoomRecorder, type RoomLedger } from "./room-record.ts";
@@ -1032,6 +1036,8 @@ export interface EmitOptions {
 	// phase-G13:end
 	/** The authenticated surface of a client door, or `server` for words the server composed; stamped into the payload. Absent: unstamped, so untrusted. */
 	writer?: Writer;
+	/** The server's own receipt of a call it dispatched (CDP-158-04), so it does not count as a harness report. */
+	serverReceipt?: true;
 }
 
 /** Who is forgetting: the authenticated surface (the ledger note's own `surface`) and, when it has one, its session. */
@@ -1331,6 +1337,8 @@ export interface SubstrateObserver {
 	docsSearch?(sample: DocsSearchSample): void;
 	/** One memory entry past its `ttl` that an index read met, and what the read did with it (uplift-3 N4). */
 	memoryExpired?(sample: MemoryExpiredSample): void;
+	/** One captured tool receipt and what became of it (`SUBSTRATE_TOOL_RECEIPTS`). */
+	toolReceipt?(sample: { surface: string; result: ReceiptResult }): void;
 	/** One `/healthz` index size read (uplift-3 N2), the sample the capacity runway is fitted over. */
 	capacity?(sample: { at: number; databaseBytes: number }): void;
 	/** Offered once at construction when `SUBSTRATE_INDEX_ARCHIVE_DIR` is set (uplift-4 S2): `newestAtMs` answers the newest complete index archive's creation time, which `substrate.index.archive.age_seconds` is computed from at snapshot time. */
@@ -1838,8 +1846,12 @@ export class Substrate {
 	private readonly memoryReceipts: MemoryReceiptWiring | undefined;
 	/** `SUBSTRATE_BANK_TREE`: retains events and memory writes into the ct2 bank tree; null while off. */
 	private readonly bankSink: BankSink | null;
+	/** `SUBSTRATE_CONTEXT_WINDOW` (CDP-160-04): what the server itself adds to session windows; idle while the window is off. */
+	private readonly windowFeed: WindowFeed;
 	/** `SUBSTRATE_TOOL_RECEIPTS`: writes tool receipt rows; null while off or without an index. */
 	private readonly toolReceipts: ReceiptWriter | null;
+	/** CDP-158-04: receipts for the MCP calls this server dispatched; null while `SUBSTRATE_TOOL_RECEIPTS` is off. */
+	readonly serverReceipts: ServerReceipts | null;
 	/** `SUBSTRATE_DATAPLANE` (ADR 0033): the data plane feature engine; null while off. Without an index every record call answers unavailable. */
 	readonly dataplane: FeatureEngine | null;
 	private readonly planningPresenceStore: DragonflyPresenceStore | null;
@@ -2295,7 +2307,12 @@ export class Substrate {
 						bankFor: (writer) => receiptBankFor(config.vmGuest ? null : hindsightFromEnv(), writer),
 					}
 				: undefined;
-		this.toolReceipts = config.toolReceipts && this.index !== null ? new ReceiptWriter(this.index.toolReceiptStore()) : null;
+		this.windowFeed = new WindowFeed(config);
+		this.toolReceipts =
+			config.toolReceipts && this.index !== null
+				? new ReceiptWriter(this.index.toolReceiptStore(), undefined, (result, receipt) => this.observer.toolReceipt?.({ surface: receipt.surface, result }))
+				: null;
+		this.serverReceipts = config.toolReceipts ? new ServerReceipts((event) => this.emit(event, { writer: event.surface, serverReceipt: true })) : null;
 		this.dataplane = config.dataplane.enabled
 			? createServiceEngine(
 					this,
@@ -2770,6 +2787,7 @@ export class Substrate {
 			inbox: steeringInbox,
 			onQueued: (directiveId) => this.onSteeringQueued(directiveId),
 			boundary: this.liveBoundary,
+			noteDelivered: (caller, owner, sessionId, directives) => this.noteSteeringDelivered(caller, owner, sessionId, directives),
 			idempotency: new SteeringIdempotency<SteeringAcknowledgeReply>(),
 			durable: this.steeringDurable,
 			executeLiveCall: (invocation, effect, dispatch) => this.executeLiveCall(invocation, effect, dispatch),
@@ -3067,6 +3085,8 @@ export class Substrate {
 			await this.liveBoundary.recheck(prepared);
 			// phase-114b:begin
 			const listed = deliverableDirectives(listRestDirectives(inbox, query, durable.records), await contentionFor(this.dataplane, query.sessionId), (directive) => directive.status === "queued");
+			const reader = this.liveBoundary.checked(prepared);
+			if (reader !== null) this.noteSteeringDelivered(reader.access.caller.surface, reader.snapshot.ownerSurface, query.sessionId, listed.filter((directive) => directive.status === "queued"));
 			const directives = await this.steeringDirectivesWithAttention(prepared, query, listed);
 			// phase-114b:end
 			// phase-F3:begin
@@ -3104,6 +3124,7 @@ export class Substrate {
 					if (performance.now() < deadline) continue;
 					return { status: "timeout" };
 				}
+				if (result.status === "directive" && checked !== null) this.noteSteeringDelivered(checked.access.caller.surface, checked.snapshot.ownerSurface, query.sessionId, [result.record.directive]);
 				if (result.status !== "timeout" || performance.now() >= deadline) return result;
 			}
 		});
@@ -3369,8 +3390,14 @@ export class Substrate {
 				warehouseCut = true;
 			});
 			// A brief no caller asked for, the preloader's, reports no recall metric.
-			const noteRecall = (served: readonly BriefSection[] | null, detail: BriefDetail): Promise<void> =>
-				observed ? this.noteBriefRecall(request, recallRead, served, detail) : Promise.resolve();
+			const noteRecall = (served: readonly BriefSection[] | null, detail: BriefDetail): Promise<void> => {
+				if (!observed) return Promise.resolve();
+				// CDP-160-04: the recalled lines this brief delivered. Recall is composed only for the bearer the brief names.
+				if (bearerSurface === request.surface && this.windowFeed.on) {
+					this.windowFeed.add(bearerSurface, request.session_id ?? request.steering_session_id, "recall", served?.flatMap((section) => (section.id === "recall" ? section.items : [])) ?? []);
+				}
+				return this.noteBriefRecall(request, recallRead, served, detail);
+			};
 			// One compose, parameterised by where it reports its lease note and failed sources, so a
 			// background refresh never touches this call's `failed` (S4) and every caller gets the
 			// brief as sections (S1).
@@ -4098,7 +4125,7 @@ export class Substrate {
 	 * as `stored: false` and is left to the caller to act on or ignore.
 	 */
 	async emit(raw: EventInput, options: EmitOptions = {}): Promise<EmitResult> {
-		const stamped = stampWriter(raw, options.writer);
+		const stamped = stampWriter(this.config.toolReceipts ? pinReceipt(raw, options.writer) : raw, options.writer);
 		const identity = identityContext(this.dataplane);
 		const input = identity === null ? stamped : await scrubEvent(identity, stamped);
 		if (this.config.planningLandingGate !== "off") {
@@ -4238,6 +4265,10 @@ export class Substrate {
 			this.observer.eventReplay?.({ result: "deduplicated" });
 			return result;
 		}
+		if (this.serverReceipts !== null && options.serverReceipt !== true && (result.stored || result.buffered === true)) {
+			const capture = inputCapture(input);
+			if (capture !== null) this.serverReceipts.reported(input.surface, capture);
+		}
 		// Reported after the append rather than around it, because the sample carries
 		// `stored` — and because the payload is where a collector puts the tokens and
 		// cost this event is accountable for.
@@ -4283,13 +4314,30 @@ export class Substrate {
 		if (this.dataplane?.runs("substrate")) this.authorityWriters.note(dataset);
 	}
 
-	/** The derived writes of one ledgered event: its receipt row and its ct2 leaf banks. Neither waits. */
+	/** The derived writes of one ledgered event: its receipt row, its window line and its ct2 leaf banks. None waits. */
 	private noteDataPlane(event: SubstrateEvent): void {
 		if (this.toolReceipts !== null) {
 			const receipt = buildToolCallReceipt(event);
 			if (receipt !== null) this.toolReceipts.record(receipt);
+			else if (isReceiptEvent(event)) this.observer.toolReceipt?.({ surface: event.surface, result: "refused" });
 		}
+		this.noteReceiptSummary(event);
 		this.bankSink?.event(event);
+	}
+
+	/** CDP-160-04: a captured call's summary as one `output` line of its session's window, whether or not receipt rows are kept. */
+	private noteReceiptSummary(event: SubstrateEvent): void {
+		if (!this.windowFeed.on || event.session_id === null) return;
+		const capture = captureOf(event);
+		if (capture?.summary === undefined) return;
+		const text = `${capture.tool} ${capture.outcome}: ${capture.summary}`.replace(/\s+/g, " ").trim();
+		this.windowFeed.add(event.surface, event.session_id, "output", [{ key: `receipt:${receiptId(event.surface, event.session_id, capture.call_id)}`, text }]);
+	}
+
+	/** CDP-160-04: directives handed to the session that owns them. An operator reading another session's is not a delivery. */
+	private noteSteeringDelivered(caller: string | null, owner: string, sessionId: string, directives: readonly { id: string; action: string; priority: string; body: string }[]): void {
+		if (caller !== owner || !this.windowFeed.on) return;
+		this.windowFeed.add(caller, sessionId, "steering", directives.map((directive) => ({ key: `steering:${directive.id}`, text: `${directive.action} (${directive.priority}): ${directive.body}` })));
 	}
 
 	/** CF-SESSIONS-06 to 08: the context window the sessions features evict from and snapshot. */
@@ -4381,12 +4429,15 @@ export class Substrate {
 
 	/** What the derived data-plane writes have done since boot; null for one that is off. */
 	dataPlaneCounts(): { bankTree: BankSinkCounts | null; toolReceipts: ReceiptCounts | null } {
-		return { bankTree: this.bankSink?.counts() ?? null, toolReceipts: this.toolReceipts?.counts() ?? null };
+		const rows = this.toolReceipts?.counts();
+		return { bankTree: this.bankSink?.counts() ?? null, toolReceipts: rows === undefined ? null : { ...rows, dropped: rows.dropped + (this.serverReceipts?.dropped ?? 0) } };
 	}
 
 	/** Resolves once the derived writes started so far have settled. */
 	async dataPlaneIdle(): Promise<void> {
-		await Promise.all([this.bankSink?.idle(), this.toolReceipts?.idle(), this.dataplane?.idle()]);
+		// Held server receipts first: appending one starts the writes waited for below.
+		await this.serverReceipts?.flush();
+		await Promise.all([this.bankSink?.idle(), this.toolReceipts?.idle(), this.windowFeed.idle(), this.dataplane?.idle()]);
 	}
 
 	/** Starts the data plane features' sweeps. False while `SUBSTRATE_DATAPLANE` is off. */
@@ -6466,7 +6517,7 @@ export class Substrate {
 		if (!greptime) return { ok: false, error: "event-batch.unavailable", problem: "GREPTIME_URL is not set" };
 		if (!IDEMPOTENCY_KEY_PATTERN.test(batchKey)) return { ok: false, error: "event-batch.invalid", problem: "batch_key must be 8 to 128 characters of letters, digits, . _ : -" };
 		if (raw.length < 1 || raw.length > EVENT_BATCH_MAX) return { ok: false, error: "event-batch.invalid", problem: `a batch holds 1 to ${EVENT_BATCH_MAX} events` };
-		const stampedInputs = raw.map((input) => stampWriter(input, options.writer));
+		const stampedInputs = raw.map((input) => stampWriter(this.config.toolReceipts ? pinReceipt(input, options.writer) : input, options.writer));
 		const identity = identityContext(this.dataplane);
 		const inputs = identity === null ? stampedInputs : await Promise.all(stampedInputs.map((input) => scrubEvent(identity, input)));
 		// phase-G13:begin
@@ -6669,6 +6720,9 @@ export class Substrate {
 	 * every keyed one, and a request without a key never does.
 	 */
 	private idempotencyPlan(input: EventInput, options: EmitOptions): IdempotencyPlan | null {
+		// CDP-156-02: a tool receipt is keyed by the server and looked up whatever the mode, so a re-post stores one event.
+		const receipt = this.config.toolReceipts ? receiptKey(input) : null;
+		if (receipt !== null) return { key: receipt, lookup: true };
 		const mode = this.config.eventIdempotency;
 		if (mode === "off") return null;
 		try {
@@ -8432,7 +8486,7 @@ export class Substrate {
 	 * `memory_recall` (MF17): with `SUBSTRATE_RECALL_ANCHOR_PROOF` on, each hit whose ledger event is known carries `provenance.anchor`
 	 * from the existing anchors rows; a hit without one is returned as it was. Off, this is `recallMemories` unchanged.
 	 */
-	async recallWithAnchorProof(input: { query?: unknown }, callerSurface: string | null, callerRepo?: string): Promise<RecallReply> {
+	async recallWithAnchorProof(input: { query?: unknown; session_id?: unknown }, callerSurface: string | null, callerRepo?: string): Promise<RecallReply> {
 		const reply = await this.recallMemories(input, callerSurface, callerRepo);
 		const index = this.index;
 		const greptime = this.greptime;
@@ -8495,8 +8549,10 @@ export class Substrate {
 	 * (`substrate.served.tokens_est`, tool `recall`); the recall leg inside
 	 * `memory_search` is not a reply to a caller and is not counted.
 	 */
-	async recallMemories(input: { query?: unknown }, callerSurface: string | null, callerRepo?: string): Promise<RecallReply> {
+	async recallMemories(input: { query?: unknown; session_id?: unknown }, callerSurface: string | null, callerRepo?: string): Promise<RecallReply> {
 		const reply = await this.recallUncounted(input, callerSurface, undefined, normalizeIdentifier(callerRepo));
+		// CDP-160-04: a caller that names its session gets what it was served into that window.
+		this.windowFeed.add(callerSurface, input.session_id, "recall", reply.results);
 		// phase-116a:begin
 		this.observePrefetch(input.query, callerSurface, normalizeIdentifier(callerRepo));
 		// phase-116a:end
@@ -9193,7 +9249,9 @@ export class Substrate {
 		const inbox = this.steering.inbox;
 		if (inbox === null || checked === null) return null;
 		try {
-			return steeringNoticeFor(inbox, checked.access.sessionId, this.steering.clock.nowMs(), held);
+			const notice = steeringNoticeFor(inbox, checked.access.sessionId, this.steering.clock.nowMs(), held);
+			if (notice !== null) this.noteSteeringDelivered(checked.access.caller.surface, checked.snapshot.ownerSurface, checked.access.sessionId, notice.entries);
+			return notice;
 		} catch (cause) {
 			// Fail-open: a notice is a courtesy on a search that already succeeded. A fault here is reported and the reply goes out without it.
 			process.stderr.write(`[substrate] steering notice skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
@@ -10370,6 +10428,8 @@ export class Substrate {
 	 * durable buffer keeps its file for the next boot.
 	 */
 	async drainPendingEvents(timeoutMs: number, options: { abandon?: boolean } = {}): Promise<void> {
+		// Held server receipts are appended first; one the ledger cannot take parks with the rest.
+		if (timeoutMs > 0 && this.serverReceipts !== null) await Promise.race([this.serverReceipts.flush(), Bun.sleep(timeoutMs)]);
 		// The tick stops before the pass, so no timer-started pass runs beside it and a closed instance starts none.
 		if (options.abandon === true) this.stopEventDrain();
 		// A zero budget spends no attempt: closing with 0 touches no ledger.
@@ -12900,7 +12960,10 @@ export class Substrate {
 				const owner = guestGraphOwner(graphId);
 				const repo = owner === null ? await repoOf(graphId) : guestRepo(owner);
 				const written = await this.emit({ surface: "substrate", kind: "note", graph_id: graphId, session_id: huddleSession(graphId), ...(repo === "" ? {} : { repo }), summary, payload }, { writer: "server" }).catch(() => null);
-				return written?.stored === true ? written.event.id : null;
+				if (written?.stored !== true) return null;
+				// The board mirrors the hold the ledger has just recorded (CDP-163-01).
+				if (payload["action"] === HUDDLE_HELD_ACTION) this.boardFor(graphId)?.holdHuddle({ graphId, huddleId: String(payload["huddle_id"]) });
+				return written.event.id;
 			},
 			post: async (graphId, from, to, words, wake, huddleId, huddle) => {
 				const rooms = this.rooms;
@@ -15276,6 +15339,7 @@ export class Substrate {
 		// The context is attached per call, after the chunks: a session's events
 		// belong to that session, so the cached answer never carries them.
 		const answered = input.context === true ? { ...chunks, context: await this.docsContextOf(originalQuestion, callerSurface, prepared) } : chunks;
+		this.windowFeed.add(callerSurface, sessionId, "recall", answered.context?.memories ?? []);
 		// The steering notice is per call like the context: it names the calling session's queued directives, so it is attached
 		// after the cache and a reply that carries it is never stored (`searchReplyStorable`).
 		const steering = this.steeringNoticeOf(prepared, await this.heldDirectives(prepared));
@@ -19173,7 +19237,7 @@ export class Substrate {
 	}
 
 	/**
-	 * `/healthz.planeRoster`: every data plane, from `health()`'s probes; NATS alone is read from what the process already holds.
+	 * `/healthz.planeRoster`: every data plane, from `health()`'s probes; NATS and SpacetimeDB are read from what the process already holds.
 	 * `/healthz` is unauthenticated, so a row carries the name, the state and the breaker state's name, nothing else.
 	 */
 	private planeRoster(ok: Record<PlaneName, boolean | null>, probed: Record<LazyPlaneName, boolean | null>): PlaneRosterEntry[] {
@@ -19195,6 +19259,7 @@ export class Substrate {
 			return { name, state, breaker };
 		};
 		const { extraPlanes } = this.config;
+		const board = this.spacetime?.snapshot();
 		return [
 			verdict("greptime", configured.greptime, ok.greptime),
 			verdict("index", configured.index, ok.index),
@@ -19209,6 +19274,7 @@ export class Substrate {
 			row("clickhouse", extraPlanes.clickhouse.mode !== "off", probed.clickhouse, this.extraPlanes?.clickhouse?.snapshot().breaker),
 			row("superset", this.superset !== null, probed.superset, this.superset?.snapshot().breaker),
 			row("iceberg", this.icebergConfigured, probed.iceberg, undefined),
+			spacetimeRow(own("spacetime", board, false), board?.staleSince),
 		];
 	}
 
@@ -20305,7 +20371,12 @@ export interface SubstrateHealth {
 /** The planes `/healthz` probes on its own shared window. */
 type LazyPlaneName = AuxPlaneName | "redpanda" | "clickhouse" | "superset" | "iceberg";
 
-export type PlaneRosterName = PlaneName | LazyPlaneName | "nats";
+export type PlaneRosterName = PlaneName | LazyPlaneName | "nats" | "spacetime";
+
+/** The live board's row, saying since when its mirror has been behind. */
+function spacetimeRow(row: PlaneRosterEntry, staleSince: string | undefined): PlaneRosterEntry {
+	return staleSince === undefined ? row : { ...row, staleSince };
+}
 
 /**
  * One `/healthz.planeRoster` row. `off`: not configured or disabled. `unknown`: configured, nothing observed yet. `down`:
@@ -20316,6 +20387,8 @@ export interface PlaneRosterEntry {
 	state: "up" | "down" | "off" | "unknown";
 	/** The breaker state's name; absent for a plane that is off, was never started, or has no breaker. */
 	breaker?: BreakerState;
+	/** `spacetime` only: when the mirror first lost a write since one last landed. */
+	staleSince?: string;
 }
 
 /**

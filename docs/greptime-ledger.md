@@ -487,7 +487,8 @@ reports the same hash; until then it keeps waiting. An endpoint that later repor
 another genesis than the pin is refused and the job exits 1. To accept a reset
 network, delete the pin file. The server makes no request at boot: before a pin
 exists it treats chain B as off at quorum 1 and answers it `unverified` at quorum
-2, and it sees a new pin after a restart.
+2, and it sees a new pin after a restart. At quorum 1 the `CF-LEDGER-06` health
+query reports the EVM leg `waiting` with the reason, not `disabled`.
 
 **Trust.** Chain B reads are not proven: an RPC endpoint is taken at its word for
 the transaction and its receipt. So at quorum 1 an `anchored` from one endpoint
