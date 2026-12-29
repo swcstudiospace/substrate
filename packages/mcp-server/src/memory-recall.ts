@@ -17,6 +17,8 @@
  */
 import type { RecallProvenance } from "./anchor-provenance.ts";
 import { mayFollowEdges, operatorOnlyBanks, selectNeighbours, type BankKind, type BankNeighbourRow, type Neighbour } from "./memory-banks.ts";
+import type { ClaudeMemItem } from "./planes/claude-mem.ts";
+import { recallClaudeMem, type ClaudeMemConnector, type ClaudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
 import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
@@ -128,11 +130,70 @@ export interface RecallInput {
 	as_of?: unknown;
 }
 
+/**
+ * W3: one provenance group in a recall reply. Results are GROUPED by plane
+ * and kind: claude-mem groups sit beside Hindsight groups, never merged or
+ * interleaved as equivalents — a claude-mem observation is not a Hindsight
+ * memory. Absent from the reply entirely when the claude-mem plane is off,
+ * not configured, or in error, so a plane-off reply is byte-identical to
+ * the pre-W3 shape.
+ */
+export type RecallGroup =
+	| { plane: "hindsight"; kind: string; hits: DerivedMemoryHit[] }
+	| { plane: "claude-mem"; kind: ClaudeMemItem["provenance"]["kind"]; items: ClaudeMemItem[] };
+
 export interface RecallReply {
 	results: DerivedMemoryHit[];
 	degraded: boolean;
 	notice: string;
 	reason?: string;
+	/** W3: the grouped view (Hindsight groups first, then claude-mem groups), present only when the claude-mem plane answered. */
+	groups?: RecallGroup[];
+	/** W3: the claude-mem items flat, each carrying its three-part provenance. Present only when the plane answered. */
+	claudeMem?: ClaudeMemItem[];
+}
+
+/** W3: the claude-mem leg of a recall: its lifecycle state plus the connector to read through the lifecycle guard. */
+export interface ClaudeMemRecallPort {
+	state: ClaudeMemLifecycleState;
+	connector: ClaudeMemConnector;
+	limit?: number;
+}
+
+/** Group Hindsight hits by their kind (`memory` when a hit carries none), preserving first-seen kind order. */
+export function groupHindsightHits(hits: readonly DerivedMemoryHit[]): RecallGroup[] {
+	const byKind = new Map<string, DerivedMemoryHit[]>();
+	for (const hit of hits) {
+		const kind = hit.kind ?? "memory";
+		const group = byKind.get(kind);
+		if (group) group.push(hit);
+		else byKind.set(kind, [hit]);
+	}
+	return [...byKind.entries()].map(([kind, groupHits]) => ({ plane: "hindsight" as const, kind, hits: groupHits }));
+}
+
+/** Group claude-mem items by their provenance kind, preserving first-seen kind order. Items are never re-labelled. */
+export function groupClaudeMemItems(items: readonly ClaudeMemItem[]): RecallGroup[] {
+	const byKind = new Map<ClaudeMemItem["provenance"]["kind"], ClaudeMemItem[]>();
+	for (const item of items) {
+		const group = byKind.get(item.provenance.kind);
+		if (group) group.push(item);
+		else byKind.set(item.provenance.kind, [item]);
+	}
+	return [...byKind.entries()].map(([kind, groupItems]) => ({ plane: "claude-mem" as const, kind, items: groupItems }));
+}
+
+/**
+ * The claude-mem leg of one recall, through the lifecycle guard. Returns
+ * null — degrade to Hindsight-only, exactly as if the plane were absent —
+ * when the plane is NOT_CONFIGURED/DISABLED or the connector answers an
+ * error (fail-open for recall availability). Never throws.
+ */
+export async function claudeMemRecallGroups(port: ClaudeMemRecallPort | undefined, query: string): Promise<{ groups: RecallGroup[]; items: ClaudeMemItem[] } | null> {
+	if (port === undefined) return null;
+	const out = await recallClaudeMem(port.connector, port.state, query, port.limit);
+	if (out.outcome !== "ok") return null;
+	return { groups: groupClaudeMemItems(out.items), items: out.items };
 }
 
 export interface RecallDeps {
@@ -188,6 +249,8 @@ export interface RecallDeps {
 	quality?: (entryIds: readonly string[]) => Promise<ReadonlyMap<string, QualityEvidence>>;
 	/** F20: per-kind lifetime overrides for the quality block; absent, `MEMORY_KIND_LIFETIME_DAYS`. */
 	qualityLifetimes?: Partial<Record<string, number>>;
+	/** W3: the claude-mem plane leg. Absent, refused or in error, the reply is Hindsight-only, byte-identical to the pre-W3 shape. */
+	claudeMem?: ClaudeMemRecallPort | undefined;
 	// phase-F9:begin
 	/** F9 (SPE-51537): the per-surface verdict records the ranking is weighted by. A lookup that throws leaves the ranking as it was. Absent means no weighting. */
 	trust?: () => Promise<ReadonlyMap<string, SurfaceRecord>>;
@@ -558,7 +621,12 @@ export async function recallMemories(
 	if (!deps.config) {
 		// No plane, no failure: index-only answers stay complete, so this is
 		// informative rather than degraded. An outage degrades instead.
-		return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured" };
+		// W3: a live claude-mem plane still answers beside the absent
+		// Hindsight plane; with the plane off/refused/in error the reply is
+		// the pre-W3 shape, byte-identical.
+		const cm = await claudeMemRecallGroups(deps.claudeMem, query);
+		if (cm === null) return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured" };
+		return { results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, reason: "hindsight is not configured", groups: cm.groups, claudeMem: cm.items };
 	}
 	const resolved = resolveRecallBanks(callerSurface, deps.banks ?? null, deps.config.bankPrefix);
 	if ("refused" in resolved) {
@@ -637,13 +705,18 @@ export async function recallMemories(
 	// phase-F9:end
 	if (topologyUnread) failures.push("topology: bank edges were not read, only the configured banks answered");
 	if (unchecked) failures.push(checked.timedOut ? "index: forgotten-entry check timed out, hits that name an index entry were withheld" : "index: forgotten-entry check unavailable, hits that name an index entry were withheld");
+	// W3: the claude-mem leg runs beside the Hindsight fan-out, never inside
+	// it. Its failure or refusal changes nothing above — the reply degrades
+	// to Hindsight-only exactly as today (fail-open for recall availability).
+	const cm = await claudeMemRecallGroups(deps.claudeMem, query);
+	const grouped = cm === null ? {} : { groups: [...groupHindsightHits(results), ...cm.groups], claudeMem: cm.items };
 	if (failures.length > 0) {
 		// A budget miss leads with its own marker whichever banks answered; the
 		// rest keep the outage / partial wording the callers already read.
 		const prefix = timedOut ? "recall-timeout" : results.length === 0 ? "hindsight recall failed" : "partial recall";
-		return { results, degraded: true, notice: UNTRUSTED_MEMORY_NOTICE, reason: `${prefix}: ${failures.join("; ").slice(0, 300)}` };
+		return { results, degraded: true, notice: UNTRUSTED_MEMORY_NOTICE, reason: `${prefix}: ${failures.join("; ").slice(0, 300)}`, ...grouped };
 	}
-	return { results, degraded: false, notice: UNTRUSTED_MEMORY_NOTICE };
+	return { results, degraded: false, notice: UNTRUSTED_MEMORY_NOTICE, ...grouped };
 }
 
 // phase-F9:begin
