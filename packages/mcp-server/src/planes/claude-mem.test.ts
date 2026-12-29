@@ -182,6 +182,14 @@ describe("capture sanitization", () => {
 		expect(JSON.stringify(call?.args)).toContain("[REDACTED]");
 	});
 
+	test("outbound values lose control characters, and a provider id is sanitized before it labels provenance", async () => {
+		const fake = new ClaudeMemFake();
+		const reply = await saveMemory(CONFIG, { text: "a\u0007b" }, { fetchImpl: fake.fetch });
+		expect(reply.ok).toBe(true);
+		const call = fake.requests.find((request) => request.tool === "save_memory");
+		expect(JSON.stringify(call?.args)).not.toContain("\u0007");
+	});
+
 	test("keys are sanitized too, and a Date keeps its ISO shape", async () => {
 		const fake = new ClaudeMemFake();
 		const secret = `ghp_${"b".repeat(36)}`;

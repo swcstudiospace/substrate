@@ -376,7 +376,7 @@ const MAX_CAPTURE_KEYS = 50;
  * through this plane by handing it a raw record.
  */
 function sanitizeCapture(value: unknown, depth = 0): unknown {
-	if (typeof value === "string") return redact(value).slice(0, MAX_CAPTURE_TEXT_CHARS);
+	if (typeof value === "string") return redact(value).replace(CONTROL_CHARS, "").slice(0, MAX_CAPTURE_TEXT_CHARS);
 	if (Array.isArray(value)) {
 		if (depth >= 3) return [];
 		return value.slice(0, MAX_CLAUDE_MEM_IDS).map((entry) => sanitizeCapture(entry, depth + 1));
@@ -408,7 +408,10 @@ function captureRecord(record: Record<string, unknown>): Record<string, unknown>
 function itemOf(raw: unknown, kind: ClaudeMemItem["provenance"]["kind"]): ClaudeMemItem | null {
 	if (raw === null || typeof raw !== "object") return null;
 	const record = raw as Record<string, unknown>;
-	const id = textOrNull(record.id, 200) ?? textOrNull(record.memory_id, 200);
+	// The provider id is provider-controlled too: redacted and stripped like
+	// every other provider string before it becomes a provenance label.
+	const rawId = textOrNull(record.id, 200) ?? textOrNull(record.memory_id, 200);
+	const id = rawId === null ? null : providerText(rawId).slice(0, 200);
 	if (!id) return null;
 	const text = textOrNull(record.text, 8_000) ?? textOrNull(record.content, 8_000) ?? textOrNull(record.title, 8_000) ?? "";
 	const project = textOrNull(record.project, 200);
