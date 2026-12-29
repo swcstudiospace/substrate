@@ -17,7 +17,7 @@ import { isGuestSurface, type EventInput, type SubstrateEvent } from "../../type
 import { FEATURES } from "../catalogue/index.ts";
 import type { FeatureSpec, FeatureSurface } from "../catalogue/spec.ts";
 import { createLocks, type Locks } from "./locks.ts";
-import { createSearchIndex, DEFAULT_SEARCH_LIMIT, searchTerms, type SearchableFeature, type SearchIndex } from "./search.ts";
+import { createSearchIndex, searchLimit, searchTerms, type SearchableFeature, type SearchIndex } from "./search.ts";
 import type { FeatureStore, StoreFilter, Transition } from "./store.ts";
 import type {
 	ActionContext,
@@ -260,7 +260,7 @@ export class FeatureEngine {
 	describe(feature?: string, surface?: string, search?: { readonly text: string; readonly limit?: number | undefined }): QueryOutcome {
 		if (search !== undefined) {
 			if (feature !== undefined) return refuse("dataplane.invalid-input", "give feature or search, not both");
-			return this.find(search.text, search.limit ?? DEFAULT_SEARCH_LIMIT, surface);
+			return this.find(search.text, searchLimit(search.limit), surface);
 		}
 		if (feature !== undefined) {
 			const entry = this.entries.get(feature);
@@ -279,7 +279,11 @@ export class FeatureEngine {
 		return count;
 	}
 
-	/** Only features that run here: a match an agent cannot call is no answer. */
+	/**
+	 * Only features that run here: a match an agent cannot call is no answer. Nothing is filtered per caller, because no
+	 * feature is granted per caller: a catalogue `surface` names the subsystem a feature belongs to, and `admit` turns away
+	 * only guests (who get no data plane tool at all) and surfaces switched off for the whole process.
+	 */
 	private find(text: string, limit: number, surface: string | undefined): QueryOutcome {
 		if (searchTerms(text).length === 0) return refuse("dataplane.invalid-input", "search needs at least one word saying what you want to do");
 		this.searchIndex ??= createSearchIndex(

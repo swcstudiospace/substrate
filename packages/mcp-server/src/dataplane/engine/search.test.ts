@@ -8,7 +8,7 @@ import type { Substrate } from "../../service.ts";
 import type { FeatureSurface } from "../catalogue/spec.ts";
 import { FeatureEngine } from "./engine.ts";
 import { MemoryFeatureStore } from "./memory-store.ts";
-import { createSearchIndex, DEFAULT_SEARCH_LIMIT, searchTerms, type SearchableFeature } from "./search.ts";
+import { createSearchIndex, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, searchTerms, type SearchableFeature } from "./search.ts";
 import { FEATURE_MODULES } from "./registry.ts";
 import { registerDataplaneTools } from "./tools.ts";
 
@@ -71,6 +71,12 @@ describe("searching the catalogue", () => {
 		expect(index.search("roll back a session", 2).features[0]?.id).toBe("CF-CORE-01");
 	});
 
+	test("a compound may end in a stopword, and is never started by one", () => {
+		const index = createSearchIndex([entry("CF-CORE-01", "Fanout breaker"), entry("CF-CORE-02", "Alease store")]);
+		expect(index.search("fan out", 2).features.map((feature) => feature.id)).toEqual(["CF-CORE-01"]);
+		expect(index.search("a lease", 2).features).toEqual([]);
+	});
+
 	test("a feature named by its id comes first, and the start of a word still finds it", () => {
 		const index = createSearchIndex([entry("CF-CORE-01", "Contradiction court"), entry("CF-CORE-02", "Lease fencing")]);
 		expect(index.search("what is CF-CORE-02", 2).features[0]?.id).toBe("CF-CORE-02");
@@ -107,6 +113,11 @@ describe("dataplane_describe with search", () => {
 		const narrow = catalogueEngine(new Set(["memory"]));
 		expect(new Set(found(narrow.describe(undefined, undefined, { text: "approve a skill" })).features.map((feature) => feature.surface))).not.toContain("skills");
 		expect(narrow.enabledCount()).toBeLessThan(engine.enabledCount());
+	});
+
+	test("holds its own bound, whatever a caller passes", () => {
+		const sizeOf = (limit: number) => found(engine.describe(undefined, undefined, { text: "memory", limit })).features.length;
+		expect([sizeOf(0), sizeOf(-1), sizeOf(2.9), sizeOf(Number.NaN), sizeOf(10_000)]).toEqual([1, 1, 2, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT]);
 	});
 
 	test("refuses a search beside a feature, and one with nothing to look for", () => {

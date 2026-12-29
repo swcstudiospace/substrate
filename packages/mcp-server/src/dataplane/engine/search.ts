@@ -9,6 +9,12 @@ export const DEFAULT_SEARCH_LIMIT = 8;
 export const MAX_SEARCH_LIMIT = 25;
 export const MAX_SEARCH_CHARS = 256;
 
+/** A whole number of matches from 1 to {@link MAX_SEARCH_LIMIT}; anything that is not a number is the default. */
+export function searchLimit(asked: number | undefined): number {
+	if (asked === undefined || Number.isNaN(asked)) return DEFAULT_SEARCH_LIMIT;
+	return Math.min(MAX_SEARCH_LIMIT, Math.max(1, Math.trunc(asked)));
+}
+
 /** What a feature is searched by. The answer's matches are these, unchanged. */
 export interface SearchableFeature {
 	readonly id: string;
@@ -31,6 +37,9 @@ const FIELDS: readonly { readonly weight: number; readonly text: (feature: Searc
 const STOPWORDS: ReadonlySet<string> = new Set(
 	"a about after all an and another any are as at be been before but by can cannot could did do does for from get has have how i if in into is it its know make me much my need no not now of on one or our out right same see should so some that the their them then there thing this to up us use want was we what when where which who why will with without would you your".split(" "),
 );
+
+/** A feature id as a question may name it, after upper-casing. */
+const FEATURE_ID = /\bCF-[A-Z]+-\d+\b/g;
 
 /** A shorter word than this matches only itself: a prefix of it would match too much. */
 const MIN_PREFIX_CHARS = 4;
@@ -65,10 +74,18 @@ export function searchTerms(text: string): string[] {
 	return [...new Set(wordsOf(text).filter((word) => word.length > 1 && !STOPWORDS.has(word)).map(stem))];
 }
 
-/** Each neighbouring pair written as one word, so "roll back" finds "rollback". */
+/**
+ * Neighbouring words written as one, so "roll back" finds "rollback". A pair never starts with a stopword or a single
+ * letter ("a lease" is not "alease"); it may end in one, as "fan out" does.
+ */
 function joinedTerms(text: string): string[] {
 	const words = wordsOf(text);
-	return [...new Set(words.slice(1).map((word, at) => stem(`${words[at]}${word}`)))];
+	const joined: string[] = [];
+	for (const [at, second] of words.slice(1).entries()) {
+		const first = words[at];
+		if (first !== undefined && first.length > 1 && !STOPWORDS.has(first)) joined.push(stem(`${first}${second}`));
+	}
+	return [...new Set(joined)];
 }
 
 interface Indexed<F> {
@@ -113,7 +130,7 @@ export function createSearchIndex<F extends SearchableFeature>(features: readonl
 		search(text, limit, among) {
 			const terms = searchTerms(text);
 			const joined = joinedTerms(text).filter((term) => !terms.includes(term));
-			const named = text.toUpperCase();
+			const named = new Set(text.toUpperCase().match(FEATURE_ID));
 			const ranked: { readonly feature: F; readonly score: number }[] = [];
 			for (const { feature, words } of indexed) {
 				if (among !== undefined && !among(feature)) continue;
@@ -131,7 +148,7 @@ export function createSearchIndex<F extends SearchableFeature>(features: readonl
 					const exact = words.get(term);
 					if (exact !== undefined) score += exact * rarity(term);
 				}
-				if (new RegExp(`\\b${feature.id}\\b`).test(named)) score = Number.MAX_SAFE_INTEGER;
+				if (named.has(feature.id)) score = Number.MAX_SAFE_INTEGER;
 				if (score > 0) ranked.push({ feature, score });
 			}
 			ranked.sort((a, b) => b.score - a.score || a.feature.id.localeCompare(b.feature.id));
