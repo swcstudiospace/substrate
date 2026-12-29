@@ -8,6 +8,7 @@
  * Only the notice is trusted, and only as far as the server wrote it: the body must be exactly the server's wording for the directive's own `author`,
  * so the sender is never parsed out of the text.
  */
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -55,7 +56,6 @@ export interface DeltaResidentConfig {
 	/** `owner/name` (lower case) to the runner's checkout of it: the repository allowlist. */
 	repos: Record<string, string>;
 	wakeFrom: readonly string[];
-	model: string;
 	/** `SUBSTRATE_DELTA_ORG`; empty takes the runner account's current organization. */
 	organization: string;
 	turnsPerDay: number;
@@ -83,9 +83,6 @@ export function parseDeltaResidentSettings(env: Record<string, string | undefine
 		else repos[repo.toLowerCase()] = path;
 	}
 	if (Object.keys(repos).length === 0) errors.push("SUBSTRATE_DELTA_RUNNER_REPOS names no repository");
-	const model = env.SUBSTRATE_DELTA_RUNNER_MODEL?.trim() ?? "";
-	// It goes into the CLI's argv.
-	if (model === "" || model.startsWith("-")) errors.push("SUBSTRATE_DELTA_RUNNER_MODEL is required (provider/model-id)");
 	const organization = env.SUBSTRATE_DELTA_ORG?.trim() ?? "";
 	if (organization.startsWith("-")) errors.push("SUBSTRATE_DELTA_ORG must be a Delta organization id");
 	const bounded = (name: string, raw: string | undefined, fallback: number, min: number, max: number): number => {
@@ -105,7 +102,7 @@ export function parseDeltaResidentSettings(env: Record<string, string | undefine
 	const wakeFrom = entries(env.SUBSTRATE_DELTA_RUNNER_WAKE_FROM).filter(
 		(name) => isSurfaceName(name) && name !== DELTA_SURFACE && name !== "substrate" && !isGuestSurface(name),
 	);
-	return { enabled: true, config: { repos, wakeFrom, model, organization, turnsPerDay, turnTimeoutMs, cli, runnerHome } };
+	return { enabled: true, config: { repos, wakeFrom, organization, turnsPerDay, turnTimeoutMs, cli, runnerHome } };
 }
 
 const NoticeJobSchema = z.object({
@@ -205,8 +202,137 @@ export interface HeldSession {
 	binding: string;
 }
 
+/** How the resident starts a Delta turn and reads its answer. Also what `--probe` runs. */
+export function createTurns(config: DeltaResidentConfig, deps: Pick<DeltaResidentDeps, "delta" | "log" | "signal">) {
+	const run = (args: readonly string[], options: { stdin?: string; timeoutMs?: number } = {}) =>
+		deltaCommand(deps.delta, args, { timeoutMs: COMMAND_TIMEOUT_MS, ...options });
+
+	const threadId = (lines: readonly Rec[]): string => {
+		const id = lines.map((line) => line.thread_id).find((value): value is string => typeof value === "string" && value !== "");
+		if (id === undefined) throw new DeltaError("delta-protocol", "Delta did not return a thread id");
+		return id;
+	};
+
+	/** Delta refuses `thread create --visibility` without an organization. */
+	async function organization(): Promise<string> {
+		if (config.organization !== "") return config.organization;
+		const listed: unknown = (await run(["org", "list"])).map((line) => line.organizations).find(Array.isArray);
+		const all = Array.isArray(listed) ? listed.filter(isRec) : [];
+		const chosen = all.find((entry) => entry.current === true) ?? (all.length === 1 ? all[0] : undefined);
+		if (typeof chosen?.id !== "string" || chosen.id === "") {
+			throw new DeltaError("delta-organization", "cannot tell the runner's Delta organization; set SUBSTRATE_DELTA_ORG");
+		}
+		return chosen.id;
+	}
+
+	/** The worktrees attached to `thread`, from the first `worktrees` event of its watch. */
+	async function worktreesOf(thread: string): Promise<string[]> {
+		const found: string[] = [];
+		let listed = false;
+		const result = await deps.delta(["thread", "watch", thread], {
+			timeoutMs: COMMAND_TIMEOUT_MS,
+			signal: deps.signal,
+			take: (line) => {
+				const event = jsonObjects(line)[0];
+				if (event?.type !== "worktrees" || !Array.isArray(event.worktrees)) return false;
+				for (const entry of event.worktrees) {
+					// `<worktree id>#t=<thread version>`; `worktree attach` takes the id.
+					const id = isRec(entry) && typeof entry.reference === "string" ? entry.reference.split("#")[0] : undefined;
+					if (id !== undefined && id !== "") found.push(id);
+				}
+				listed = true;
+				return true;
+			},
+		});
+		// A watch that broke is not an anchor without a worktree.
+		if (!listed && result.code !== 0) throw new DeltaError("delta-refused", `delta thread watch failed (${result.stderr.trim() || `exit ${result.code}`})`);
+		return [...new Set(found)];
+	}
+
+	/**
+	 * Starts one turn and returns its thread.
+	 *
+	 * `thread create --start` needs Delta's own agent to be mid-turn on `--from`, which a recorded (producer) turn is not. A message sent to a
+	 * subthread does start one, and a recorded turn may send it. The parent is new for every turn: a finished subthread reports back into its
+	 * parent, so a shared parent would carry one task's words into the next turn. It takes the repository's worktrees from the anchor.
+	 */
+	async function start(repo: string, key: string, text: string): Promise<string> {
+		const owner = await organization();
+		const record = (external: string) => ["--source", ANCHOR_SOURCE, "--external-id", external];
+		const open = async (external: string) =>
+			threadId(await run(["thread", "create", ...record(external), "--organization", owner, "--visibility", "private"]));
+		const checkouts = await worktreesOf(await open(`anchor:${repo}`));
+		if (checkouts.length === 0) throw new DeltaError("delta-protocol", `the anchor thread of ${repo} has no worktree; run enable-delta-runner.sh`);
+		// Unique, so a parent is never reopened and its sequence always starts at 1.
+		const external = `turn:${repo}:${key}:${randomUUID()}`;
+		const producer = record(external);
+		const parent = await open(external);
+		for (const worktree of checkouts) await run(["worktree", "attach", worktree, "--thread", parent]);
+		const state = (sequence: number, update: Rec) =>
+			run(["thread", "append", parent, ...producer, "--producer-name", "Substrate"], {
+				stdin: `${JSON.stringify({ schemaVersion: 1, historical: false, sequence, turnSequence: 1, update: { sessionUpdate: "state_update", ...update } })}\n`,
+			});
+		await state(1, { state: "running" });
+		try {
+			const child = threadId(await run(["thread", "fork", parent, "--subthread"]));
+			// The subthread has its own copy now. The parent's later turn on its report gets no repository; a failed detach sends nothing.
+			for (const worktree of checkouts) await run(["worktree", "detach", worktree, "--thread", parent]);
+			const sent = await run(["thread", "send", child, "--from", parent], { stdin: text, timeoutMs: config.turnTimeoutMs });
+			const wake = sent.map((line) => line.wake).find(isRec);
+			if (wake?.status !== "answering") {
+				throw new DeltaError("delta-not-answering", `Delta did not start the turn (${typeof wake?.reason === "string" ? wake.reason : "no reason given"})`);
+			}
+			return child;
+		} finally {
+			await state(2, { state: "idle", stopReason: "end_turn" }).catch((cause) => deps.log(`parent turn left open (${why(cause)})`));
+		}
+	}
+
+	/** Watches `thread` until its turn is over and answers its last agent message; null, with the turn stopped, when it did not finish in time. */
+	async function answer(thread: string): Promise<string | null> {
+		const items: Record<string, { kind: string; text: string; at: number }> = {};
+		let live = false;
+		let ran = false;
+		let idle = false;
+		let done = false;
+		const spoken = () => Object.values(items).filter((item) => item.kind === "agent_message" && item.text.trim() !== "");
+		const result = await deps.delta(["thread", "watch", thread], {
+			timeoutMs: config.turnTimeoutMs,
+			signal: deps.signal,
+			take: (line) => {
+				const event = jsonObjects(line)[0];
+				if (event === undefined) return false;
+				if (event.type === "live") live = true;
+				else if (event.type === "turn") {
+					idle = event.state === "idle";
+					ran ||= event.state === "running";
+				} else if (event.type === "item" && isRec(event.item) && typeof event.item.id === "string") {
+					const { id, kind, content, created_at: at } = event.item;
+					items[id] = { kind: String(kind), text: isRec(content) && typeof content.text === "string" ? content.text : "", at: typeof at === "number" ? at : 0 };
+				} else if (event.type === "item.append" && typeof event.id === "string" && typeof event.text === "string") {
+					const item = items[event.id];
+					if (item !== undefined) item.text += event.text;
+				} else if (event.type === "remove" && typeof event.id === "string") delete items[event.id];
+				// Idle before the agent has started is not the end of the turn.
+				done = live && idle && (ran || spoken().length > 0);
+				return done;
+			},
+		});
+		if (!done) {
+			deps.log(`turn on ${thread} did not finish (${result.code === 124 ? "timed out or stopped" : `watch exited ${result.code}`}); stopping it`);
+			await deltaCommand(deps.delta, ["thread", "stop", thread], { timeoutMs: COMMAND_TIMEOUT_MS }).catch((cause) => deps.log(`thread stop failed (${why(cause)})`));
+			return null;
+		}
+		const last = spoken().reduce<{ text: string; at: number } | null>((newest, item) => (newest === null || item.at >= newest.at ? item : newest), null);
+		return last === null ? null : last.text.trim().slice(0, DELTA_ROOM_MESSAGE_MAX);
+	}
+
+	return { start, answer };
+}
+
 export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResidentDeps) {
 	const state = deps.state.load();
+	const { start, answer } = createTurns(config, deps);
 	/** One turn at a time, across repositories. */
 	let turns: Promise<void> = Promise.resolve();
 
@@ -251,99 +377,6 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 		return header + quoted.reverse().join("");
 	}
 
-	/** Delta refuses `thread create --visibility` without an organization. */
-	async function organization(run: (args: readonly string[]) => Promise<Rec[]>): Promise<string> {
-		if (config.organization !== "") return config.organization;
-		const listed: unknown = (await run(["org", "list"])).map((line) => line.organizations).find(Array.isArray);
-		const all = Array.isArray(listed) ? listed.filter(isRec) : [];
-		const chosen = all.find((entry) => entry.current === true) ?? (all.length === 1 ? all[0] : undefined);
-		if (typeof chosen?.id !== "string" || chosen.id === "") {
-			throw new DeltaError("delta-organization", "cannot tell the runner's Delta organization; set SUBSTRATE_DELTA_ORG");
-		}
-		return chosen.id;
-	}
-
-	/** Opens a turn on the repository's anchor thread, which `thread create --start` needs, and always closes it. */
-	async function start(repo: string, text: string): Promise<string> {
-		const run = (args: readonly string[], options: { stdin?: string; timeoutMs?: number } = {}) =>
-			deltaCommand(deps.delta, args, { timeoutMs: COMMAND_TIMEOUT_MS, ...options });
-		const external = `anchor:${repo}`;
-		const producer = ["--source", ANCHOR_SOURCE, "--external-id", external];
-		const threadId = (lines: readonly Rec[]): string => {
-			const id = lines.map((line) => line.thread_id).find((value): value is string => typeof value === "string" && value !== "");
-			if (id === undefined) throw new DeltaError("delta-protocol", "Delta did not return a thread id");
-			return id;
-		};
-		const owner = await organization(run);
-		const anchor = threadId(await run(["thread", "create", ...producer, "--organization", owner, "--visibility", "private"]));
-		const append = (records: readonly Rec[]) =>
-			run(["thread", "append", anchor, ...producer, "--producer-name", "Substrate"], {
-				stdin: records.map((record) => `${JSON.stringify({ schemaVersion: 1, historical: false, ...record })}\n`).join(""),
-			});
-		const idle = (sequence: number, turnSequence: number, stopReason: string) =>
-			append([{ sequence, turnSequence, update: { sessionUpdate: "state_update", state: "idle", stopReason } }]);
-		const status = (await run(["thread", "status", anchor, ...producer])).map((line) => line.producer).find(isRec);
-		if (status === undefined) throw new DeltaError("delta-protocol", "Delta did not report the producer's position");
-		let next = typeof status.next_sequence === "number" && status.next_sequence >= 1 ? status.next_sequence : 1;
-		const open = isRec(status.turn) ? status.turn : null;
-		if (open !== null && open.status !== "finished" && typeof open.sequence === "number") {
-			await idle(next, open.sequence, "cancelled");
-			next += 1;
-		}
-		const turn = next;
-		try {
-			await append([
-				{ sequence: turn, turnSequence: turn, update: { sessionUpdate: "state_update", state: "running" } },
-				{ sequence: turn + 1, turnSequence: turn, update: { sessionUpdate: "agent_message", messageId: `turn-${turn}`, content: [{ type: "text", text: "Starting a turn for a Substrate room notice." }] } },
-			]);
-			return threadId(
-				// No `--organization` here: the real CLI refuses one beside `--start` — the started thread inherits the anchor's organization.
-				await run(["thread", "create", "--prompt", text, "--start", "--from", anchor, "--model", config.model], { timeoutMs: config.turnTimeoutMs }),
-			);
-		} finally {
-			await idle(turn + 2, turn, "end_turn").catch((cause) => deps.log(`anchor turn left open (${why(cause)}); the next turn closes it`));
-		}
-	}
-
-	/** Watches `thread` until its turn is over and answers its last agent message; null, with the turn stopped, when it did not finish in time. */
-	async function answer(thread: string): Promise<string | null> {
-		const items: Record<string, { kind: string; text: string; at: number }> = {};
-		let live = false;
-		let ran = false;
-		let idle = false;
-		let done = false;
-		const spoken = () => Object.values(items).filter((item) => item.kind === "agent_message" && item.text.trim() !== "");
-		const result = await deps.delta(["thread", "watch", thread], {
-			timeoutMs: config.turnTimeoutMs,
-			signal: deps.signal,
-			take: (line) => {
-				const event = jsonObjects(line)[0];
-				if (event === undefined) return false;
-				if (event.type === "live") live = true;
-				else if (event.type === "turn") {
-					idle = event.state === "idle";
-					ran ||= event.state === "running";
-				} else if (event.type === "item" && isRec(event.item) && typeof event.item.id === "string") {
-					const { id, kind, content, created_at: at } = event.item;
-					items[id] = { kind: String(kind), text: isRec(content) && typeof content.text === "string" ? content.text : "", at: typeof at === "number" ? at : 0 };
-				} else if (event.type === "item.append" && typeof event.id === "string" && typeof event.text === "string") {
-					const item = items[event.id];
-					if (item !== undefined) item.text += event.text;
-				} else if (event.type === "remove" && typeof event.id === "string") delete items[event.id];
-				// Idle before the agent has started is not the end of the turn.
-				done = live && idle && (ran || spoken().length > 0);
-				return done;
-			},
-		});
-		if (!done) {
-			deps.log(`turn on ${thread} did not finish (${result.code === 124 ? "timed out or stopped" : `watch exited ${result.code}`}); stopping it`);
-			await deltaCommand(deps.delta, ["thread", "stop", thread], { timeoutMs: COMMAND_TIMEOUT_MS }).catch((cause) => deps.log(`thread stop failed (${why(cause)})`));
-			return null;
-		}
-		const last = spoken().reduce<{ text: string; at: number } | null>((newest, item) => (newest === null || item.at >= newest.at ? item : newest), null);
-		return last === null ? null : last.text.trim().slice(0, DELTA_ROOM_MESSAGE_MAX);
-	}
-
 	async function runJob(job: NoticeJob): Promise<void> {
 		// Stopped before it began: it stays pending for the next start.
 		if (deps.signal.aborted) return;
@@ -374,7 +407,7 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 			for (const id of ids.slice(0, Math.max(0, ids.length - HUDDLES_MAX))) delete state.huddles[id];
 		}
 		save();
-		const text = await answer(await start(job.repo, prompt(job, said)));
+		const text = await answer(await start(job.repo, job.directiveId, prompt(job, said)));
 		if (text === null || text === "") return deps.log(`no answer for ${job.graphId}; nothing posted`);
 		if (job.huddleId === null) await call("room_post", { graph_id: job.graphId, to: job.author, text });
 		else await call("huddle_say", { graph_id: job.graphId, huddle_id: job.huddleId, text });
@@ -517,6 +550,9 @@ export async function runResident(
 		for (const error of settings.errors) io.err(`delta resident: ${error}\n`);
 		return 2;
 	}
+	if (env.SUBSTRATE_DELTA_RUNNER_MODEL?.trim()) {
+		io.err("delta resident: SUBSTRATE_DELTA_RUNNER_MODEL is ignored; a turn runs on the Delta account's default model\n");
+	}
 	const token = resolveBearer(DELTA_SURFACE, env);
 	if (token === null) {
 		io.err("delta resident: no delta token (SUBSTRATE_TOKEN_FILE)\n");
@@ -541,5 +577,54 @@ export async function runResident(
 		bindingDirectory: join(directory, "live-sessions"),
 	});
 	await resident.run();
+	return 0;
+}
+
+const PROBE = "Run `id -un; hostname` and reply with only its output. Change nothing.";
+
+/**
+ * One real turn, to check a host before the resident is switched on: it must answer with the runner's user and this host. Needs only
+ * `SUBSTRATE_DELTA_CLI` and the runner user's `HOME`; `repo` is `owner/name` with an anchor thread from enable-delta-runner.sh.
+ */
+export async function runProbe(
+	env: Record<string, string | undefined>,
+	repo: string,
+	io: { out: (text: string) => void; err: (text: string) => void; signal: AbortSignal },
+	runner?: DeltaRunner,
+): Promise<number> {
+	if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+		io.err("delta probe: usage: --probe <owner>/<name>\n");
+		return 2;
+	}
+	const settings = parseDeltaResidentSettings({
+		...env,
+		SUBSTRATE_DELTA_RUNNER: "on",
+		SUBSTRATE_DELTA_RUNNER_HOME: env.SUBSTRATE_DELTA_RUNNER_HOME ?? env.HOME,
+		SUBSTRATE_DELTA_RUNNER_REPOS: `${repo}=/probe`,
+	});
+	if (!settings.enabled || "errors" in settings) {
+		for (const error of settings.enabled ? settings.errors : []) io.err(`delta probe: ${error}\n`);
+		return 2;
+	}
+	const { config } = settings;
+	const { start, answer } = createTurns(config, {
+		delta: runner ?? createDeltaRunner(config.cli, { HOME: config.runnerHome }),
+		log: (line) => io.err(`delta probe: ${line}\n`),
+		signal: io.signal,
+	});
+	const [key = ""] = Object.keys(config.repos);
+	let text: string | null;
+	try {
+		text = await answer(await start(key, "probe", PROBE));
+	} catch (cause) {
+		// The operator ran this and needs the reason, not only its code.
+		io.err(`delta probe: ${cause instanceof Error ? cause.message : String(cause)}\n`);
+		return 1;
+	}
+	if (text === null || text === "") {
+		io.err("delta probe: the turn gave no answer\n");
+		return 1;
+	}
+	io.out(`${text}\n`);
 	return 0;
 }

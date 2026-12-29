@@ -4,6 +4,11 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-30
 
+### The Delta runner resident starts turns that Delta accepts
+
+- `delta thread create --start` refuses a thread the resident records, so no turn could start. A turn is now a subthread of a per-turn parent, started by a message from it. Probe a host with `delta-resident-run.ts --probe <owner>/<name>` (`docs/delta-rooms.md`).
+- `SUBSTRATE_DELTA_RUNNER_MODEL` is ignored: a turn runs on the Delta account's default agent and model.
+
 ### Agents can search the data plane instead of listing it
 
 - `dataplane_describe` takes `search` (and `limit`): a few plain words answer the best matching features with their actions and queries, where listing all of them costs tens of thousands of characters. With `SUBSTRATE_DATAPLANE` on, the brief of every non-guest surface names the search in one `data-plane:` line.

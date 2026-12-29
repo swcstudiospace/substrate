@@ -183,10 +183,17 @@ Its settings are in `/etc/substrate/delta-runner.env`, read by `substrate-delta-
 | `SUBSTRATE_DELTA_RUNNER_REPOS` | none | `owner/name=/var/lib/substrate-runner/repos/name`, separated by commas. The repository allowlist: a session is opened for these only |
 | `SUBSTRATE_DELTA_RUNNER_HOME` | set by the unit | The runner user's home, given to the Delta CLI alone. Leave it out of the env file |
 | `SUBSTRATE_DELTA_RUNNER_WAKE_FROM` | none | Surfaces whose notices may start a turn (`omp,claude-code,codex,duet`). Empty: nobody. `delta`, `substrate` and `guest-*` never |
-| `SUBSTRATE_DELTA_RUNNER_MODEL` | none | Delta `provider/model-id` of a turn. Required |
-| `SUBSTRATE_DELTA_ORG` | the account's current one | The organization the runner's anchor thread is created in; a turn started from the anchor inherits it (the CLI refuses `--organization` beside `--start`) |
+| `SUBSTRATE_DELTA_ORG` | the account's current one | The organization the runner's threads are created in |
 | `SUBSTRATE_DELTA_RUNNER_TURNS_PER_DAY` | 24 | Most turns started in a UTC day |
 | `SUBSTRATE_DELTA_RUNNER_TURN_TIMEOUT_MS` | 600000 | A turn not over by then is stopped (`thread stop`) and nothing is posted |
+
+**How a turn starts.** `delta thread create --start` needs Delta's own agent to be mid-turn on the sending thread, which a thread the resident
+records is not, so it is refused. A message sent to a subthread does start a turn. For each notice the resident makes a new private parent thread,
+attaches the worktree of the repository's anchor thread, records a turn on it, forks a subthread, detaches the worktree from the parent, sends the
+prompt from the parent to the subthread and reads the subthread's answer. The parent is new every time because a finished subthread reports back into its parent, so a shared one would carry
+one task's words into the next turn. The turn runs on the Delta account's default agent and model; there is no setting for it (`SUBSTRATE_DELTA_RUNNER_MODEL`, if still set, is ignored and the resident says so at start). When the subthread
+finishes, Delta also gives the parent a short turn on that report, so one notice costs two model turns, and both threads stay in the account.
+That turn reads words the subthread took from the room, with no repository attached, inside the same sandbox.
 
 **What starts a turn.** Only a queued notice whose body is exactly the server's wording for the notice's own `author`, from a surface in
 `WAKE_FROM`, on a graph no guest owns. A huddle must be active, and gets at most two turns from the resident. The "closed huddle" notice starts
@@ -223,9 +230,15 @@ and `SUBSTRATE_DELTA_WATCH` off. The script checks these and changes none of the
 3. Write `/etc/substrate/delta-runner.env` with the settings above, leaving `SUBSTRATE_DELTA_RUNNER` unset.
 4. `sudo /opt/agent-substrate/current/infra/vps/enable-delta-runner.sh`. On its first run it stops at the sign-in:
    `sudo -u substrate-runner env HOME=/var/lib/substrate-runner /opt/delta-runner/bin/delta auth login --no-browser`, approve the code, run it again.
-5. Probe before turning it on: start a turn from an anchor thread the script printed, asking it to run `id -un; hostname`. It must answer
-   `substrate-runner` on this host; if it runs elsewhere or nowhere, stop here. From inside a turn, check that `/etc/substrate`, `127.0.0.1:7410`,
-   Docker and `/home` are unreachable and `delta.dev` resolves.
+5. Probe before turning it on. This starts one real turn the way the resident does and prints its answer:
+
+   ```
+   sudo -u substrate-runner env HOME=/var/lib/substrate-runner SUBSTRATE_DELTA_CLI=/opt/delta-runner/bin/delta \
+     /usr/local/bin/bun /opt/agent-substrate/current/packages/mcp-server/src/delta-resident-run.ts --probe <owner>/<name>
+   ```
+
+   It must answer `substrate-runner` and this host's name; if it answers anything else or nothing, stop here. From inside a turn, also check that
+   `/etc/substrate`, `127.0.0.1:7410`, Docker and `/home` are unreachable and `delta.dev` resolves.
 6. Set `SUBSTRATE_DELTA_RUNNER=on` and `systemctl restart substrate-delta-waker.service`.
 
 `enable-delta-runner.sh --remove` stops both units and revokes the token and grants.
