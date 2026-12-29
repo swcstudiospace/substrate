@@ -762,14 +762,14 @@ export class IndexStore implements MemoryStore {
 	 * builds the adapter; no statement runs until a report or a listing is served, and the table is created by step 36.
 	 */
 	worktreeRegistry(): WorktreeRegistryStore {
-		return new PgWorktreeRegistry(this.sql, (op, fn) => this.plane(op, fn));
+		return new PgWorktreeRegistry(this.sql, (op, fn) => this.plane(op, fn), this.migrationOptIns.dataplane);
 	}
 
 	/**
 	 * The live-session registry over this store's pool (phase 83, E1): a read-only view joining `graph_nodes` leases, `live_session_bindings` and the `worktrees` registry. It only builds the adapter; no statement runs until a snapshot is served. No new table.
 	 */
 	sessionRegistry(): SessionRegistryStore {
-		return new PgSessionRegistry(this.sql, (op, fn) => this.plane(op, fn));
+		return new PgSessionRegistry(this.sql, (op, fn) => this.plane(op, fn), this.migrationOptIns.dataplane);
 	}
 
 	/**
@@ -982,6 +982,20 @@ export class IndexStore implements MemoryStore {
 		const view = await this.getGraph(plan.graph_id);
 		if (!view) throw new Error(`graph ${plan.graph_id} vanished after register`);
 		return { ...view, removed };
+	}
+
+	/** When any graph was last written; null while there is none. */
+	async graphsUpdatedAt(): Promise<Date | string | null> {
+		const rows = (await this.sql`select max(updated) as at from graph_index`) as Array<{ at: Date | string | null }>;
+		return rows[0]?.at ?? null;
+	}
+
+	/** `feature:key` of up to `limit` data plane records whose data holds `text`, those of feature `except` aside. */
+	async featureRecordsNaming(text: string, except: string, limit: number): Promise<string[]> {
+		const rows = (await this.sql`
+			select feature, record_key from dataplane_records
+			where feature <> ${except} and data::text like ${`%${text}%`} limit ${limit}`) as Array<{ feature: string; record_key: string }>;
+		return rows.map((row) => `${row.feature}:${row.record_key}`);
 	}
 
 	/** J1: the graphs touched since `sinceMs`, newest first (graph id and repository only); a read of `graph_index`, no migration. */
@@ -2183,6 +2197,53 @@ export class IndexStore implements MemoryStore {
 		});
 	}
 	// phase-F15:end
+
+	/**
+	 * The entries of `scopes` strictly after `(after.at, after.id)`, oldest first by `(created, id)`: the order a digest
+	 * watermark pages in (CF-INSIGHTS-10). Superseded entries and the excluded writer's are left out.
+	 */
+	async memoryDigestEntriesAfter(
+		filter: { scope: string; kinds: readonly string[]; subjectPrefix: string | null; excludeWriter: string },
+		after: { at: string; id: string },
+		limit: number,
+	): Promise<MemoryEntry[]> {
+		if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("memoryDigestEntriesAfter: limit must be an integer from 1 to 1000");
+		const prefix = filter.subjectPrefix === null ? null : `${filter.subjectPrefix.replace(/[\\%_]/g, "\\$&")}%`;
+		return this.plane("memory.digest.after", async () => {
+			const rows = (await this.sql`
+				select * from memory_entries
+				where scope = ${filter.scope}
+				  and superseded_by is null
+				  and writer <> ${filter.excludeWriter}
+				  and (date_trunc('milliseconds', created), id) > (${after.at}::timestamptz, ${after.id})
+				  ${filter.kinds.length === 0 ? this.sql`` : this.sql`and kind in ${this.sql([...filter.kinds])}`}
+				  ${prefix === null ? this.sql`` : this.sql`and lower(coalesce(subject, '')) like ${prefix}`}
+				order by date_trunc('milliseconds', created) asc, id asc
+				limit ${limit}`) as Array<Record<string, unknown>>;
+			return rows.map((row) => toMemoryEntry(row));
+		});
+	}
+
+	/** Memory entries created in `[fromIso, toIso)`: the index layer's rows of one rollup bucket (CF-INSIGHTS-12). */
+	async memoryRowsBetween(fromIso: string, toIso: string): Promise<number> {
+		return this.plane("memory.rows-between", async () => {
+			const rows = (await this.sql`select count(*)::int as n from memory_entries where created >= ${fromIso}::timestamptz and created < ${toIso}::timestamptz`) as Array<Record<string, unknown>>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
+	/** Writes one bucket of the v51 `rollup_freshness` summary. False on a database that has not applied it. */
+	async writeRollupFreshness(layer: "ledger" | "index" | "cache", bucketStart: string, rowCount: number, refreshedAt: string): Promise<boolean> {
+		return this.plane("index.rollup-freshness-write", async () => {
+			const guard = (await this.sql`select to_regclass('rollup_freshness') is null as absent`) as Array<Record<string, unknown>>;
+			if (guard[0]?.absent === true) return false;
+			await this.sql`
+				insert into rollup_freshness (layer, bucket_start, row_count, refreshed_at)
+				values (${layer}, ${bucketStart}::timestamptz, ${rowCount}, ${refreshedAt}::timestamptz)
+				on conflict (layer, bucket_start) do update set row_count = excluded.row_count, refreshed_at = excluded.refreshed_at`;
+			return true;
+		});
+	}
 
 	/**
 	 * C12: every memory entry in id order, bounded. The capsule export reads

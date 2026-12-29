@@ -577,6 +577,8 @@ export class ReadThroughCache {
 	private readonly adaptive: CacheAdaptive | null;
 	private hits = 0;
 	private misses = 0;
+	private readonly classCounts = new Map<CacheKeyClass, { hits: number; misses: number }>();
+	private readonly countingSince = new Date().toISOString();
 	private bypasses = 0;
 	private errors = 0;
 	private coalesced = 0;
@@ -630,6 +632,12 @@ export class ReadThroughCache {
 		if (this.gateMode !== "enforce") return true;
 		const state = dragonflyGateVerdict("enforce").state;
 		return state === "ok" || state === "degraded";
+	}
+
+	/** Cumulative hits and misses per key class since this process started; null while the cache is off or unreachable. */
+	classCounters(): { startedAt: string; classes: { keyClass: CacheKeyClass; hits: number; misses: number }[] } | null {
+		if (!this.enabled || this.degraded) return null;
+		return { startedAt: this.countingSince, classes: [...this.classCounts].map(([keyClass, counts]) => ({ keyClass, ...counts })) };
 	}
 
 	health(): CacheHealth {
@@ -1337,9 +1345,17 @@ export class ReadThroughCache {
 	}
 
 	private count(result: CacheResult, klass: CacheKeyClass): void {
-		if (result === "hit") this.hits += 1;
-		else if (result === "miss") this.misses += 1;
-		else if (result === "bypass") this.bypasses += 1;
+		if (result === "hit" || result === "miss") {
+			const counts = this.classCounts.get(klass) ?? { hits: 0, misses: 0 };
+			this.classCounts.set(klass, counts);
+			if (result === "hit") {
+				this.hits += 1;
+				counts.hits += 1;
+			} else {
+				this.misses += 1;
+				counts.misses += 1;
+			}
+		} else if (result === "bypass") this.bypasses += 1;
 		else if (result === "coalesced") this.coalesced += 1;
 		else if (result === "stale") this.stale += 1;
 		else if (result === "would_serve_stale") this.wouldServeStale += 1;

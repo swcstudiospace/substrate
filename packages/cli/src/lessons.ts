@@ -21,6 +21,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { callTool, type Link } from "../../projector/src/dataplane/client.ts";
 import { lessonContentIssue } from "../../mcp-server/src/lesson-content.ts";
 import { redact, redactKnown, redactValue } from "../../mcp-server/src/redact.ts";
 import { list, parseArgs, str, type Args } from "./args.ts";
@@ -1009,6 +1010,8 @@ export interface LessonsDeps {
 	err: (text: string) => void;
 	/** Extra read-back attempts after the first write. The stop hook uses 0. */
 	writeRetries?: number;
+	/** The data plane, for `lessons cite`; without it a citation is untracked. */
+	link?: Link;
 }
 
 const USAGE =
@@ -1016,6 +1019,7 @@ const USAGE =
 	"substrate lessons add --from SUMMARY.md [--key-decisions] [--milestone M] [--phase P] [--tags a,b] [--skip slug,...]\n" +
 	"substrate lessons ingest --session ID --text T --phase P [--milestone M]\n" +
 	"substrate lessons recall [QUERY] [--limit N] [--half-life DAYS]\n" +
+	"substrate lessons cite <lesson id> --phase P [--milestone M] [--due-days N]\n" +
 	"substrate lessons digest <milestone> [--ids a,b [--unchecked]] [--text T]\n" +
 	"substrate lessons outcome <lesson id> --result success|partial|failure --phase P --report-id ID [--milestone M] [--note T] [--unchecked]\n" +
 	"  every command: [--scope S | --repo owner/name] [--json]; add, digest and outcome also take --dry-run\n" +
@@ -1034,6 +1038,8 @@ export async function runLessons(argv: string[], deps: LessonsDeps): Promise<num
 				return await ingest(args, deps);
 			case "recall":
 				return await recall(args, positional.join(" "), deps);
+			case "cite":
+				return await cite(args, positional[0], deps);
 			case "digest":
 				return await digest(args, positional[0], deps);
 			case "outcome":
@@ -1600,6 +1606,29 @@ async function digest(args: Args, positional: string | undefined, deps: LessonsD
 	);
 	printReports([{ subject, key, ...decided }], args.json === true, deps);
 	return USABLE[decided.status] ? 0 : 1;
+}
+
+/** Registers that this phase relies on a lesson (CF-SKILLS-16). A plan never fails because this did. */
+async function cite(args: Args, positional: string | undefined, deps: LessonsDeps): Promise<number> {
+	const lessonId = (str(args.lesson) ?? positional ?? "").trim().toLowerCase();
+	const milestone = identifier(str(args.milestone) ?? currentMilestone(deps) ?? "");
+	const phase = identifier(str(args.phase) ?? "");
+	if (!/^[a-z0-9_-]+$/.test(lessonId) || !milestone || !phase) {
+		throw new UsageError("usage: substrate lessons cite <lesson id> --phase P [--milestone M] [--due-days N]");
+	}
+	const days = str(args["due-days"]);
+	const repo = str(args.repo)?.trim() || deps.repo;
+	const reply =
+		deps.link === undefined
+			? null
+			: await callTool(deps.link, "dataplane_act", {
+					feature: "CF-SKILLS-16",
+					action: "create",
+					input: { lessonId, milestone, phase, ...(days === undefined ? {} : { dueInDays: Number(days) }), ...(repo ? { repo } : {}) },
+				});
+	if (reply?.["ok"] === true) deps.out(`cited ${lessonId} for ${milestone}/${phase}\n`);
+	else deps.err(`[substrate] the citation of ${lessonId} is untracked: ${typeof reply?.["error"] === "string" ? reply["error"] : "the substrate did not answer"}\n`);
+	return 0;
 }
 
 /**

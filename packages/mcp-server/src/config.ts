@@ -34,6 +34,7 @@ import { loadSpacetimeControlSettings, type SpacetimeControlSettings } from "./p
 import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
 import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { isAbsolute, join } from "node:path";
 import { readFileSync } from "node:fs";
 import { assertDevnetRpcUrl, assertEvmRpcUrl, CAST_DEFAULT, EVM_NETWORKS, isEvmAddress, isEvmHash, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type EvmNetwork, type SignerSet } from "@substrate/ledger";
 import type { EvmAnchorConfig } from "./evm-anchor.ts";
@@ -1276,6 +1277,8 @@ subgraphLibrary: boolean;
 	// phase-F13:begin
 	/** F13 (SPE-51525): live session shadowing. Off by default (`SUBSTRATE_SESSION_SHADOW`). */
 	sessionShadow: SessionShadowSettings;
+	/** Where the sessions surface keeps capsule bytes (CF-SESSIONS-16, 17); null stores none. */
+	sessionBlobDir: string | null;
 	// phase-F13:end
 	// phase-F11:begin
 	/** F11 (SPE-51524): agent-to-agent messaging with receipts. Off by default (`SUBSTRATE_STEERING_MESSAGING`). */
@@ -1421,6 +1424,14 @@ subgraphLibrary: boolean;
 	toolReceipts: boolean;
 	/** `SUBSTRATE_DATAPLANE` and `SUBSTRATE_DATAPLANE_SURFACES`: the data plane feature engine (ADR 0033). Off by default. */
 	dataplane: DataplaneSettings;
+	/** CF-LOOPS-04 `SUBSTRATE_LOOP_RETRY_HOLD`: whether a node out of retries is held from claims. Off by default. */
+	loopRetryHold: "off" | "shadow" | "enforce";
+	/** CF-LOOPS-14 `SUBSTRATE_LOOP_BUDGET_HOLD`: whether a node over budget is held from claims. Off by default. */
+	loopBudgetHold: "off" | "shadow" | "enforce";
+	/** `SUBSTRATE_PLANNING_WRITE_GATE`: whether a planning section write naming a contended phase is refused. Off by default. */
+	planningWriteGate: "off" | "shadow" | "enforce";
+	/** `SUBSTRATE_PLANNING_LANDING_GATE`: whether a landing with an outstanding blocker or missing receipt is refused. Off by default. */
+	planningLandingGate: "off" | "shadow" | "enforce";
 	/** `SUBSTRATE_CONTEXT_WINDOW`: the per-session context window (`context-window/`). Off by default. */
 	contextWindow: boolean;
 	/** `SUBSTRATE_BANK_TREE`: retain events and memory writes into the ct2 bank tree; `shadow` only counts. Off by default. */
@@ -1808,6 +1819,17 @@ function memoryDigestOrRefuse(env: Record<string, string | undefined>): MemoryDi
 // phase-F15:end
 // phase-F13:begin
 /** `SUBSTRATE_SESSION_SHADOW` (off unless an `envFlag` on spelling) and the boot seed `SUBSTRATE_SHADOW_GRANTS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_SESSION_BLOB_DIR`, else `sessions/` under the artefact directory; null with neither. */
+function sessionBlobDirOrRefuse(env: Record<string, string | undefined>): string | null {
+	const named = env.SUBSTRATE_SESSION_BLOB_DIR?.trim();
+	if (named !== undefined && named !== "") {
+		if (!isAbsolute(named)) throw new ConfigError("SUBSTRATE_SESSION_BLOB_DIR must be an absolute directory; fix it or unset it");
+		return named;
+	}
+	const artefacts = artefactsOrRefuse(env);
+	return artefacts.enabled && artefacts.dir !== null ? join(artefacts.dir, "sessions") : null;
+}
+
 function sessionShadowOrRefuse(env: Record<string, string | undefined>): SessionShadowSettings {
 	const parsed = parseShadowGrantSeed(env.SUBSTRATE_SHADOW_GRANTS);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
@@ -1867,6 +1889,8 @@ export interface DataplaneSettings {
 	readonly surfaces: ReadonlySet<FeatureSurface> | null;
 	/** Surfaces whose CI and runner results features act on, beside operators' and the server's own. */
 	readonly runners: ReadonlySet<Surface>;
+	/** The Hindsight version the running release pins, for the planes version check; absent or null pins none. */
+	readonly pinnedHindsightVersion?: string | null;
 }
 
 /** `SUBSTRATE_DATAPLANE_SURFACES`: comma separated catalogue surfaces. Unset or blank is all; an unknown name refuses boot. */
@@ -2431,6 +2455,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F1:end
 		// phase-F13:begin
 		sessionShadow: sessionShadowOrRefuse(env),
+		sessionBlobDir: sessionBlobDirOrRefuse(env),
 		// phase-F13:end
 		// phase-F11:begin
 		steeringMessaging: steeringMessagingFromEnv(env),
@@ -2494,7 +2519,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// MF21 memory receipts: off unless an `envFlag` on spelling.
 		memoryReceipts: envFlag(env.SUBSTRATE_MEMORY_RECEIPTS),
 		toolReceipts: envFlag(env.SUBSTRATE_TOOL_RECEIPTS),
-		dataplane: { enabled: envFlag(env.SUBSTRATE_DATAPLANE), surfaces: dataplaneSurfacesOrRefuse(env.SUBSTRATE_DATAPLANE_SURFACES), runners: dataplaneRunnersOrRefuse(env.SUBSTRATE_DATAPLANE_RUNNERS) },
+		dataplane: { enabled: envFlag(env.SUBSTRATE_DATAPLANE), surfaces: dataplaneSurfacesOrRefuse(env.SUBSTRATE_DATAPLANE_SURFACES), runners: dataplaneRunnersOrRefuse(env.SUBSTRATE_DATAPLANE_RUNNERS), pinnedHindsightVersion: env.SUBSTRATE_HINDSIGHT_PINNED_VERSION?.trim() || null },
+		loopRetryHold: recallBanditOr(env.SUBSTRATE_LOOP_RETRY_HOLD),
+		loopBudgetHold: recallBanditOr(env.SUBSTRATE_LOOP_BUDGET_HOLD),
+		planningWriteGate: recallBanditOr(env.SUBSTRATE_PLANNING_WRITE_GATE),
+		planningLandingGate: recallBanditOr(env.SUBSTRATE_PLANNING_LANDING_GATE),
 		contextWindow: envFlag(env.SUBSTRATE_CONTEXT_WINDOW),
 		bankTree: bankTopologyMode(env.SUBSTRATE_BANK_TREE),
 		recallAnchorProof: envFlag(env.SUBSTRATE_RECALL_ANCHOR_PROOF),
@@ -2713,7 +2742,7 @@ function nonNegativeOr(raw: string | undefined, fallback: number): number {
 }
 
 // phase-113a:begin
-/** `SUBSTRATE_RECALL_BANDIT` (MF8): `shadow` or `enforce`, case- and space-insensitive; anything else, blank included, is `off`. */
+/** An `off|shadow|enforce` switch (MF8's and the gates'): `shadow` or `enforce`, case- and space-insensitive; anything else, blank included, is `off`. */
 function recallBanditOr(raw: string | undefined): "off" | "shadow" | "enforce" {
 	const value = raw?.trim().toLowerCase();
 	return value === "shadow" || value === "enforce" ? value : "off";

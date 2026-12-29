@@ -33,4 +33,6 @@ export interface ContextStore {
 	append(scope: Scope, item: ContextItem): Promise<AppendOutcome>;
 	/** Items grouped by kind in {@link ITEM_KINDS} order, each kind oldest first. */
 	read(scope: Scope): Promise<ContextItem[]>;
+	/** Deletes the named items of one window, so each can be appended again; the number removed. */
+	remove(scope: Scope, ids: readonly string[]): Promise<number>;
 }

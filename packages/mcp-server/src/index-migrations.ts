@@ -1458,6 +1458,12 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	// ADR 0033: the plane also closes a directive it withdraws (revoked, retargeted or lost a contention). Same opt-in as step 33;
 	// the check is only widened, so every existing row still passes.
 	{ version: 78, name: "planning_steering_audit_withdrawn", optIn: "steering-audit", phase: "expand", down: `alter table planning_steering_audit drop constraint if exists planning_steering_audit_reason_check, add constraint planning_steering_audit_reason_check check (reason is null or (transition = 'acknowledged' and outcome = 'declined' and reason = 'timeout')) not valid`, sql: `alter table planning_steering_audit drop constraint if exists planning_steering_audit_reason_check, add constraint planning_steering_audit_reason_check check (reason is null or (transition = 'acknowledged' and outcome = 'declined' and reason in ('timeout', 'withdrawn')))` },
+	// ADR 0033 CF-CORPUS-13: every replaced corpus document version, so an older one offered again is recognised. One new table.
+	{ version: 79, name: "corpus_seen_versions", optIn: "dataplane", phase: "expand", down: `drop table if exists corpus_seen_versions`, sql: `create table if not exists corpus_seen_versions (repo text not null, path text not null, content_sha256 text not null, commit_sha text, replaced_at timestamptz not null, primary key (repo, path, content_sha256))` },
+	// ADR 0033 CF-RECALL-09: sentinels of the index write and read probe, in a table no recall reads.
+	{ version: 80, name: "recall_probe_sentinels", optIn: "dataplane", phase: "expand", down: `drop table if exists recall_probe_sentinels`, sql: `create table if not exists recall_probe_sentinels (sentinel_id text primary key)` },
+	// ADR 0033 CF-SESSIONS-05: one row per session in a checkout, so two sessions sharing one are both seen. The worktrees row keeps the newest report only.
+	{ version: 81, name: "worktree_sessions", optIn: "dataplane", phase: "expand", down: `drop table if exists worktree_sessions`, sql: `create table if not exists worktree_sessions (host text not null, path text not null, session_id text not null, graph_id text, changed_files jsonb, files_truncated boolean not null default false, last_seen_at timestamptz not null, primary key (host, path, session_id))` },
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */

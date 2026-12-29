@@ -98,6 +98,23 @@ describe("enforce", () => {
 	});
 });
 
+describe("repair", () => {
+	test("superseding a contradicted node makes the ledger agree again without rewriting a row", async () => {
+		const w = world("shadow");
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		const [first] = w.databend.rows.values();
+		if (first === undefined) throw new Error("nothing was recorded");
+		w.databend.rows.set("stray#0", { ...first, to_state: "held", source_key: "stray" });
+		expect((await w.runtime.report("g1")).nodes[0]).toMatchObject({ ledger: "diverged", ledger_head: { node_seq: w.databend.rows.size } });
+		const before = w.databend.rows.size;
+		expect(await w.runtime.appendHistory("g1", "n1", "supersede")).toEqual({ ok: true });
+		expect((await w.runtime.report("g1")).nodes[0]?.ledger).toBe("agreed");
+		expect(w.databend.rows.size).toBeGreaterThan(before);
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_BLOCKED"));
+		expect((await w.runtime.report("g1")).nodes[0]?.ledger).toBe("agreed");
+	});
+});
+
 describe("recording", () => {
 	test("each edge is recorded and published once, and each ended attempt exported once", async () => {
 		const w = world("shadow");

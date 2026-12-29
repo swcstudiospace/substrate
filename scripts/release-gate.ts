@@ -78,6 +78,8 @@ import {
 	runDirFor,
 	runRehearsalHooks,
 } from "./rehearsal.ts";
+import { linkPlane, type Plane } from "../packages/cli/src/operations-host.ts";
+import { envFlag } from "../packages/mcp-server/src/env-flag.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -642,7 +644,9 @@ export async function runGate(opts: GateOptions, deps: GateDeps): Promise<Receip
 				return { ok: false, detail: result.timedOut ? "rehearsal up timed out" : `rehearsal up exited ${String(result.code)}: ${firstLine(result.err) || firstLine(result.out)}` };
 			}
 			const twin = jsonObject(deps.readFile(join(runDir, "state.json")) ?? "");
-			if (typeof twin?.commit === "string" && /^[0-9a-f]{7,40}$/.test(twin.commit)) state.commit = twin.commit.slice(0, 12);
+			// The full sha: a stored receipt is matched on it. A release tree has no .git, only .release-ready.
+			const commit = [twin?.commit, deps.readFile(join(ROOT, ".release-ready"))?.trim()].find((value): value is string => typeof value === "string" && /^[0-9a-f]{7,64}$/.test(value));
+			if (commit !== undefined) state.commit = commit;
 			return { ok: true, detail: `twin ${name} healthy` };
 		});
 		if (state.unavailable !== null) return;
@@ -901,7 +905,7 @@ export function formatReceipt(receipt: Receipt): string {
 	const line = [
 		"gate-receipt",
 		`name=${receipt.name}`,
-		`commit=${receipt.commit}`,
+		`commit=${receipt.commit.slice(0, 12)}`,
 		`verdict=${receipt.verdict}`,
 		`exit=${receipt.exit}`,
 		`checks=${receipt.checks.length}`,
@@ -916,6 +920,24 @@ export function formatReceipt(receipt: Receipt): string {
 	].join(" ");
 	const kept = receipt.kept ? `\nThe twin was left running (--keep). Remove it with: bun run rehearsal down --name ${receipt.name}\n` : "";
 	return `\nRelease gate - ${receipt.name}\n\n${rows.join("\n")}\n${kept}\n${line}\n`;
+}
+
+/** CF-OPERATIONS-02: the receipt is stored while the data plane is on; a server that does not answer changes nothing. */
+export async function storeReceipt(
+	receipt: Receipt,
+	env: Record<string, string | undefined> = process.env,
+	plane: Plane = linkPlane(env),
+	warn: (line: string) => void = (line) => void process.stderr.write(line),
+): Promise<void> {
+	if (!envFlag(env.SUBSTRATE_DATAPLANE)) return;
+	const stored = await plane.act("CF-OPERATIONS-02", "create", null, {
+		commit: receipt.commit,
+		runName: receipt.name,
+		checks: receipt.checks.slice(0, 200).map(({ id, status, ms }) => ({ id, status, ms: Math.max(0, Math.round(ms)) })),
+		unavailable: receipt.unavailable === null ? null : receipt.unavailable.slice(0, 400),
+		kept: receipt.kept,
+	});
+	if (stored?.["ok"] !== true) warn(`[gate] the receipt was not stored (${String(stored?.["error"] ?? "no answer from the server")}); the next deploy runs the gate again\n`);
 }
 
 // ── the real dependencies ────────────────────────────────────────────────────
@@ -1034,6 +1056,7 @@ export async function main(argv: readonly string[]): Promise<number> {
 	process.on("SIGHUP", onHup);
 	try {
 		const receipt = await runGate(parsed, realDeps(controller.signal));
+		await storeReceipt(receipt);
 		if (parsed.json) process.stdout.write(`${JSON.stringify(receipt)}\n`);
 		else process.stdout.write(formatReceipt(receipt));
 		return receipt.exit;

@@ -2,7 +2,7 @@
 
 Design for milestone v1.23. The decision record is [ADR 0033](../adr/0033-continuum-dataplane-v2.md).
 
-This is a design, not a description of a running system; the phase 165 feature catalogue is implemented (behind `SUBSTRATE_DATAPLANE`, default off). Its pilot code lands in substrate #652, swcstudiospace/ultrathink#696 and swcstudiospace/swarm#268. "Live", "dark" and "retired" come from code and repository records; no host was checked while writing these pages. Anything marked **Design** or **Proposed** is not built.
+This is a design, not a description of a running system; the phase 165 and 166 feature catalogues are implemented (behind `SUBSTRATE_DATAPLANE`, default off). Its pilot code lands in substrate #652, swcstudiospace/ultrathink#696 and swcstudiospace/swarm#268. "Live", "dark" and "retired" come from code and repository records; no host was checked while writing these pages. Anything marked **Design** or **Proposed** is not built.
 
 | Page | Contents |
 |---|---|
@@ -53,3 +53,21 @@ The ledger event is the record. The receipt row and the banks are written after 
 | 163 | SpacetimeDB live state |
 | 164 | Lakehouse, analytics and tracing |
 | 165 | Catalogue delivery waves |
+| 166 | Substrate subsystem enhancements |
+
+## Phase 166 surfaces
+
+| Surface | Ids | Features | Covers |
+|---|---|---|---|
+| loops | CF-LOOPS-01 to 17 | 17 | health policy, halt advice, budgets and claim holds, incremental folds and checkpoints, transition integrity, FSM conformance, outcome write-back |
+| planning | CF-PLANNING-01 to 17 | 17 | co-edit conflict holds and merges, step checkpoints, programme and subgraph graphs, blockers, verdicts, landing receipts, the phase continuum |
+| corpus | CF-CORPUS-01 to 17 | 17 | drift findings, delete debt, refused documents, secret rescans, documentation gaps, sync watches, durable refresh jobs, embedding migration |
+| recall | CF-RECALL-01 to 17 | 17 | served-set verdicts, golden questions, source-mix trials, warm snapshots, plane lag and embedding parity, memory reverification, Nexus attestation |
+| sessions | CF-SESSIONS-01 to 17 | 17 | shadow grants, presence and file contention, context window pins and rehydration, briefing receipts and deltas, checkpoint retention, memory capsules |
+| skills | CF-SKILLS-01 to 17 | 17 | proposal arbitration and repair, duplicate and reference checks, rollout and withdrawal, mining coverage, lending, lessons |
+| collectors | CF-COLLECTORS-01 to 17 | 17 | refused event redrive, rescans and checkpoints, source ownership, session identity, transcript custody, capture drift |
+| planes | CF-PLANES-01 to 17 | 17 | failure episodes, plane suspension, reconcile and repair, chain verification, retention, restore rehearsal, signer funding, read copy freshness |
+| insights | CF-INSIGHTS-01 to 16 | 16 | stored snapshots and findings, threshold watches, digests and subscriptions, calibration, objective ownership and attainment |
+| identity | CF-IDENTITY-01 to 16 | 16 | call attribution, revocation and rotation, lockout, elevation, write grants and guest shares, tenant allowances, redaction rules, unaudited calls |
+| governance | CF-GOVERNANCE-01 to 16 | 16 | court follow-through and appeals, gate precedent, blocking questions, board close-out, handoffs, completion approvals, artefact retention, agent cards |
+| operations | CF-OPERATIONS-01 to 16 | 16 | deploy journal, gate receipts, rollback safety, bake watch, freeze and maintenance, alerts and incidents, job freshness, backup proof, disk reclaim |

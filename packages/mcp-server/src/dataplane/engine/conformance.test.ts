@@ -43,7 +43,7 @@ function testTitles(): Set<string> {
 
 describe("the data plane matches its catalogue", () => {
 	test("the sqlite-stored features are exactly the swarm repository's", () => {
-		expect(FEATURES).toHaveLength(200);
+		expect(FEATURES).toHaveLength(400);
 		expect([...SQLITE_STORED].sort()).toEqual(SWARM_OWNED);
 	});
 

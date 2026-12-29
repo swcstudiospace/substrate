@@ -734,7 +734,7 @@ export function substrateSources(host: InsightHost, caller: InsightCaller & { su
 				return { ok: true, data: list.skills.map((skill) => ({ name: skill.name, proposed_by: skill.proposed_by })), ...(list.truncated ? { partial: "list-truncated" } : {}) };
 			}),
 		skillLends: () => bounded(async () => {
-			const read = fromReply(host.skillLendStatus(caller.isOperator), lendBody);
+			const read = fromReply(await host.skillLendStatus(caller.isOperator), lendBody);
 			return read.ok ? { ok: true, data: read.data.grants } : read;
 		}),
 		events: (window) =>

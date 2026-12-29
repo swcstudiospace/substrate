@@ -48,7 +48,7 @@ These apply to every source:
   `session.rollback.refused`, `session.rollback.forget_batch`, `memory.forget` and `docs.corpus.root` by their action alone, and the event carries no proof of its writer, so both
   doors refuse them with a `reserved-action` error (nothing written) unless the caller is an operator emitting as its own surface; the server's own emits do not
   pass those doors (`RESERVED_NOTE_ACTIONS` in `packages/mcp-server/src/reserved-actions.ts` is the one list). `docs.canary` is the one host-job action in it: the docs canary's
-  report feeds the recall gauge and the `corpus` fabric row, so only the `substrate` token acting as itself may write it, and an operator's token is refused too.
+  report feeds the recall gauge and the `corpus` fabric row, so only the `substrate` token acting as itself may write it, and an operator's token is refused too. The data plane's own `court.ruled`, `loops.checkpoint.segment` and `loops.dependency.notice` notes are reserved the same way.
 - **`consistency.finding`** (v1.19 phase 132) is a `warning` from the operator-run consistency checks and the daily cross-layer reconcile, stored
   only with `SUBSTRATE_CONSISTENCY_EVENTS=on`. Its payload names `check`, `plane`, `code`, `count` and at most 20 `ids` or `hashes`, never text. No reader
   treats it as authoritative, so it is not reserved. See [cross-resource-consistency.md](runbooks/cross-resource-consistency.md#events).

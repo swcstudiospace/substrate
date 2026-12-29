@@ -297,6 +297,21 @@ export function idempotencyKeyFor(row: FeedRow, repo: string, surface: Surface):
 export type Route = { kind: "route"; repo: string; surface: Surface } | { kind: "skip"; reason: "unmapped-project" | "unknown-platform" | "withheld-type" };
 
 /** Where a row may go, from its routing columns alone, so a row that goes nowhere is never read further. */
+/** Platform mappings an operator approved (CF-COLLECTORS-14), over the built-in table. */
+let approvedPlatforms: ReadonlyMap<string, string> = new Map();
+export function setApprovedPlatforms(mappings: ReadonlyMap<string, string>): void {
+	approvedPlatforms = mappings;
+}
+
+/** The surface a claude-mem platform is written as: an operator-approved mapping over the built-in table. */
+export function surfaceOfPlatform(platform: string): Surface | undefined {
+	const name = platform.trim().toLowerCase();
+	return (approvedPlatforms.get(name) as Surface | undefined) ?? (Object.hasOwn(PLATFORM_SURFACES, name) ? PLATFORM_SURFACES[name] : undefined);
+}
+
+/** Every surface claude-mem rows are written as. */
+export const forwardingSurfaces = (): Set<Surface> => new Set([...Object.values(PLATFORM_SURFACES), ...(approvedPlatforms.values() as Iterable<Surface>)]);
+
 export function routeFor(row: Pick<FeedRow, "project" | "mergedInto" | "platform" | "type">, projects: ReadonlyMap<string, string>): Route {
 	if (isSensitiveType(row.type)) return { kind: "skip", reason: "withheld-type" };
 	// Only a mapped origin is written, however claude-mem has since labelled it: an unmapped (not merely excluded)
@@ -305,8 +320,7 @@ export function routeFor(row: Pick<FeedRow, "project" | "mergedInto" | "platform
 	// The symmetric case: a row merged into a project that is excluded or not mapped is not written at the origin's repo.
 	const repo = repoFor(row.mergedInto ?? row.project, projects);
 	if (repo === null) return { kind: "skip", reason: "unmapped-project" };
-	const platform = row.platform.trim().toLowerCase();
-	const surface = Object.hasOwn(PLATFORM_SURFACES, platform) ? PLATFORM_SURFACES[platform] : undefined;
+	const surface = surfaceOfPlatform(row.platform);
 	return surface === undefined ? { kind: "skip", reason: "unknown-platform" } : { kind: "route", repo, surface };
 }
 

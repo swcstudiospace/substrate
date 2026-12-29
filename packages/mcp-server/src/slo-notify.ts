@@ -77,6 +77,8 @@ export interface SloNotifierDeps {
 	records: Record<string, NotifyRecord>;
 	now?: () => number;
 	fetchImpl?: typeof fetch;
+	/** True while CF-OPERATIONS-07 holds this objective under an open maintenance window: no POST from here. */
+	webhookOwned?: (objective: string) => boolean;
 	/** Where failures go; defaults to one stderr line each. */
 	log?: (line: string) => void;
 }
@@ -218,15 +220,15 @@ export class SloNotifier {
 			} catch (cause) {
 				this.#log(`slo transition ${condition.objective} ${wanted} not stored: ${cause instanceof Error ? cause.message : String(cause)}`);
 			}
-			transitions.push({ objective: condition.objective, state: wanted, event, webhook: await this.#webhook(event, now) });
+			transitions.push({ objective: condition.objective, state: wanted, event, webhook: await this.#webhook(event, now, condition.objective) });
 		}
 		return transitions;
 	}
 
 	/** One bounded POST of the payload. Never throws; a failure is one log line per reason, and never the URL. */
-	async #webhook(event: EventInput, at: number): Promise<NotifyTransition["webhook"]> {
+	async #webhook(event: EventInput, at: number, objective: string): Promise<NotifyTransition["webhook"]> {
 		const url = this.deps.settings.webhookUrl;
-		if (url === null) return "skipped";
+		if (url === null || this.deps.webhookOwned?.(objective) === true) return "skipped";
 		let failure: string | null = null;
 		try {
 			const response = await this.#fetch(url, {

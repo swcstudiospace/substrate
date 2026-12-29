@@ -115,6 +115,9 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 		dataplane_records: "step 75 is an opt-in (dataplane) table of data plane feature records; it is not part of the archive's closed table list, and adding a table changes the schema hash every earlier archive was verified against",
 		dataplane_transitions: "step 75 is the opt-in (dataplane) append-only history of those records, one row per move; it stays outside the archive's closed table list for the same reason as dataplane_records",
 		swarm_task_transitions: "step 77 is the opt-in (dataplane) export of each host's task transition history (CF-SWARM-03), whose source rows stay in the hosts' own task stores; it stays outside the archive's closed table list, and adding a table changes the schema hash every earlier archive was verified against",
+		corpus_seen_versions: "step 79 is the opt-in (dataplane) history of replaced corpus document hashes (CF-CORPUS-13), rebuilt by later ingests; it stays outside the archive's closed table list for the same reason as dataplane_records",
+		recall_probe_sentinels: "step 80 is the opt-in (dataplane) table of short-lived write and read probe sentinels (CF-RECALL-09), deleted by the probe that wrote them; there is nothing to archive",
+		worktree_sessions: "step 81 is the opt-in (dataplane) per-session view of the worktree registry (CF-SESSIONS-05), rebuilt by the next report from each host like worktrees",
 	},
 };
 

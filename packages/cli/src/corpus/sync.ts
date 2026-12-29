@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { closeSync, constants, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import {
 	buildView,
@@ -38,8 +39,8 @@ import {
 	type SyncTrigger,
 } from "@substrate/corpus";
 import type { ClientError, CorpusClient } from "./client.ts";
-import { ALL_REPOS, type Delivery, type EmitDocsSync } from "./events.ts";
-import { executeIngest } from "./ingest.ts";
+import { ALL_REPOS, type Delivery, type DocsSync, type EmitDocsSync } from "./events.ts";
+import { completeSkips, executeIngest } from "./ingest.ts";
 import { collectInventory, type Inventory } from "./inventory.ts";
 import type { IngestProblem, IngestSummary } from "./render.ts";
 
@@ -333,9 +334,19 @@ export async function runSync(deps: SyncDeps, request: SyncRequest): Promise<Syn
 			refused: ingest?.refused ?? 0,
 			failed: ingest?.failed ?? 0,
 			durationMs: result.durationMs,
+			host: hostname(),
+			repositories: repositoriesOf(result),
 		});
 	}
 	return result;
+}
+
+/** What the note says per repository: an incomplete or oversized one was not refreshed by this sync. */
+function repositoriesOf(result: SyncResult): NonNullable<DocsSync["repositories"]> {
+	const succeeded = result.outcome === "ok" || result.outcome === "partial";
+	const mirrors = new Map(result.mirrors.map((mirror) => [mirror.repo, mirror.status]));
+	const incomplete = new Set(result.incomplete.map((entry) => entry.slice(0, entry.indexOf(": "))));
+	return result.repos.map((repo) => ({ repo, mirror: mirrors.get(repo) ?? "unfetched", refreshed: succeeded && !incomplete.has(repo) }));
 }
 
 async function syncInto(deps: SyncDeps, request: SyncRequest, result: SyncResult): Promise<void> {
@@ -398,7 +409,10 @@ async function syncInto(deps: SyncDeps, request: SyncRequest, result: SyncResult
 	let fatal: ClientError | null = null;
 	for (const group of groups) {
 		if (fatal !== null) break;
-		const planned = await deps.client.plan({ protocol: CORPUS_PROTOCOL, entries: group.entries, scope: group.scope });
+		const covered = new Set(group.scope.coverage.map((pair) => pair.repo));
+		// What the scan saw and did not send, so the server does not offer to remove it.
+		const skipped = completeSkips(inventory.report)?.filter((skip) => covered.has(skip.repo)).slice(0, MAX_PLAN_ENTRIES);
+		const planned = await deps.client.plan({ protocol: CORPUS_PROTOCOL, entries: group.entries, scope: group.scope, ...(skipped === undefined ? {} : { skipped }) });
 		if (!planned.ok) {
 			fatal = planned.error;
 			break;

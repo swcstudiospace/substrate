@@ -4,6 +4,15 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-28
 
+### Continuum data plane: 200 more features (phase 166)
+
+- `dataplane_describe|get|act|query` now also serve loops, planning, corpus, recall, sessions, skills, collectors, planes, insights, identity, governance and operations. They are off until `SUBSTRATE_DATAPLANE=on`; a `SUBSTRATE_DATAPLANE_SURFACES` list must name them.
+- With it on, the index also runs migrations 79 to 81, and `brief` with `since_trace_id` returns what changed since that brief.
+- Holds and gates, each `off` (default), `shadow` or `enforce`: `SUBSTRATE_LOOP_RETRY_HOLD`, `SUBSTRATE_LOOP_BUDGET_HOLD`, `SUBSTRATE_PLANNING_WRITE_GATE`, `SUBSTRATE_PLANNING_LANDING_GATE`.
+- Deploys: `SUBSTRATE_DEPLOY_FREEZE=report|enforce` checks for a deploy freeze before the swap. With the data plane on, `deploy-release.sh`, the release gate, off-box backup and runtime doctor report to it.
+- Unit failures can raise an alert: install `substrate-alert@.service` and the `40-on-failure.conf` drop-ins in `infra/vps/`.
+- New commands: `substrate session prune` and `substrate lessons cite <lesson id> --phase P`.
+
 ### Redpanda is deployed again
 
 - The owner reversed the retirement. `infra/vps/substrate-prod-redpanda.service` runs a loopback broker for recall telemetry only (`SUBSTRATE_REDPANDA=shadow`); setup and rollback are in `infra/vps/README.md`. The plane roster has 13 planes.

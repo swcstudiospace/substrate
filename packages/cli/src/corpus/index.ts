@@ -27,7 +27,9 @@
  * contradicts it), 2 usage.
  */
 import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { resolve } from "node:path";
+import { dataplaneEnabled } from "../../../projector/src/dataplane/client.ts";
 import {
 	CORPUS_PROTOCOL,
 	CORPUS_SOURCES,
@@ -57,9 +59,10 @@ import {
 import { createBodyStore, type BodyStore } from "./bodies.ts";
 import { createCorpusClient, isProofResponse, type ClientError, type CorpusClient } from "./client.ts";
 import { evaluateCorpus, readEvalDocuments } from "./eval.ts";
+import { settleDigestDues } from "./digest-dues.ts";
 import { createHttpEmitter, type EmitDocsSync } from "./events.ts";
 import { type FlagSpec, last, type Parsed, parseFlags, positiveInt } from "./flags.ts";
-import { executeIngest } from "./ingest.ts";
+import { completeSkips, executeIngest } from "./ingest.ts";
 import { collectInventory, type Inventory, type InventoryOptions } from "./inventory.ts";
 import { neardupRequest, prefixReaderOf, selectNeardupItems } from "./neardup.ts";
 import { conflictWith, MAX_PROOF_FILE_BYTES, verifyProofOffline } from "./proof.ts";
@@ -377,6 +380,20 @@ async function watchFamily(
 		git: deps.git ?? defaultGitBytesRunner,
 		readFile: deps.readFile ?? ((path) => readFileSync(path)),
 		emit: deps.emit ?? createHttpEmitter({ url, token: deps.token, fetchImpl: deps.fetchImpl }),
+		digestDues: dataplaneEnabled(deps.env)
+			? (repos) =>
+					settleDigestDues(
+						{
+							url,
+							token: deps.token,
+							claimant: hostname(),
+							fetchImpl: deps.fetchImpl,
+							collect: (labels) => collectDigests({ roots: args.roots, repos: labels, maxBytes: args.maxBytes, runner: deps.runner, readFile: deps.readFile }).digests,
+							post: (digests) => executeReflect({ digests, client: clientFor(parsed, deps) }),
+						},
+						repos,
+					)
+			: undefined,
 		now: deps.now ?? Date.now,
 		out: deps.out,
 		err: deps.err,
@@ -638,7 +655,8 @@ async function verify(parsed: Parsed, deps: CorpusDeps): Promise<number> {
 
 /** The request a plan sends: the entries without bodies, and the coverage of what the scan read completely. */
 function planRequest(inventory: Inventory): CorpusPlanRequest {
-	return { protocol: CORPUS_PROTOCOL, entries: inventory.entries, scope: inventory.scope };
+	const skipped = completeSkips(inventory.report);
+	return { protocol: CORPUS_PROTOCOL, entries: inventory.entries, scope: inventory.scope, ...(skipped === undefined ? {} : { skipped }) };
 }
 
 interface NeardupArgs {

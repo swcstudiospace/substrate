@@ -100,6 +100,31 @@ describe("context window", () => {
 		}
 	});
 
+	test("a window plane takes pinned appends and decides what a read serves", async () => {
+		const service = new ContextWindow(true, new MemoryContextStore());
+		await service.append("omp", { session_id: "s-1", id: "a", text: "rolled back" });
+		await service.append("omp", { session_id: "s-1", id: "b", text: "kept" });
+		const pinned: string[] = [];
+		service.plane = {
+			filter: async (_surface, _session, items) => ({ items: items.filter((item) => item.id !== "a"), degraded: true }),
+			pin: async (_surface, input) => {
+				pinned.push(input.slot);
+				return { ok: false, reason: "dataplane.refused", error: "32 slots are pinned; unpin one first" };
+			},
+		};
+		expect(await service.append("omp", { session_id: "s-1", kind: "pinned", id: "goal", text: "ship it" })).toMatchObject({ ok: false, reason: "dataplane.refused" });
+		expect(pinned).toEqual(["goal"]);
+		expect(await service.window("omp", { session_id: "s-1" })).toMatchObject({ degraded: true, items: [{ id: "b" }] });
+	});
+
+	test("a removed item leaves the window and can be appended again", async () => {
+		const store = new MemoryContextStore();
+		const service = new ContextWindow(true, store);
+		await service.append("omp", { session_id: "s-1", id: "a", text: "one" });
+		expect(await store.remove({ surface: "omp", sessionId: "s-1" }, ["a", "missing"])).toBe(1);
+		expect(await service.append("omp", { session_id: "s-1", id: "a", text: "one" })).toMatchObject({ stored: true });
+	});
+
 	test("the MCP tools act as the caller's surface and mark a refusal as an error", async () => {
 		const service = new ContextWindow(true, new MemoryContextStore());
 		const connect = async (surface: "omp" | "cursor") => {

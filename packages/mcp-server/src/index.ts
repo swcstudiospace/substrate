@@ -53,6 +53,10 @@ import { MentalModelRefresh } from "./mental-model-refresh.ts";
 import type { MemoryReflectJob } from "./memory-reflect.ts";
 // phase-113c:end
 import { hindsightFromEnv, hindsightOp } from "./planes/hindsight.ts";
+import { maintenanceHolds } from "./dataplane/features/operations/alerts.ts";
+import { setExtraRedaction } from "./redact.ts";
+import { identityAuditSink, identityContext } from "./dataplane/hooks/identity.ts";
+import { IDENTITY } from "./dataplane/features/identity/index.ts";
 
 let config: SubstrateConfig;
 try {
@@ -86,7 +90,11 @@ const substrate = new Substrate(
 // report time, not here, so the alarm follows whatever outbox the service holds when it fires.
 {
 	const auditAlarm = createAuditUnwrittenAlarm({ enqueue: (message) => substrate.fabricAlertEnqueue()?.(message) ?? null });
-	observability.onAuditUnwritten = (info) => auditAlarm.report(info);
+	observability.onAuditUnwritten = (info, args) => {
+		auditAlarm.report(info);
+		const identity = identityContext(substrate.dataplane);
+		if (identity !== null) void IDENTITY.gaps.unwritten(identity, { ...info, args });
+	};
 }
 // v1.19 phase 131 (XFD-24): under SUBSTRATE_DRAGONFLY_GATE=enforce the cache must prove it will not evict the counters it holds.
 // A cache that says it does is a configuration error (78, the unit stays down); one that did not answer is retried by the unit (75).
@@ -103,6 +111,7 @@ if (counterRefusal !== null) {
 	// Top-level module cannot return; exiting after the flush above (F-7) avoids truncating stderr/leaking sockets mid-write.
 	process.exit(process.exitCode);
 }
+substrate.provideSloBudgets(() => observability.budgets());
 substrate.startPlanningPoll();
 
 for (const problem of await observability.start()) {
@@ -135,17 +144,21 @@ for (const warning of [
 // uplift-3 N2: the SLO transition notifier, scheduled only under
 // SUBSTRATE_SLO_NOTIFY=1. Judges the same arrays `/slo` serves, emits through
 // the service like every host job, and dedupes through the checkpoint.
+const sloInputs = () => ({
+	catalogue: observability.evaluate(),
+	planes: observability.evaluatePlanes(substrate.planesConfigured()),
+	burn: observability.evaluateBurn(),
+	capacity: observability.evaluateCapacity(),
+	breakers: substrate.planes.snapshots(),
+});
+// CF-INSIGHTS-11 and 16 judge the same arrays.
+substrate.useObjectiveInputs(sloInputs);
 const notifier = new SloNotifier({
 	settings: config.sloNotify,
-	evaluate: () => ({
-		catalogue: observability.evaluate(),
-		planes: observability.evaluatePlanes(substrate.planesConfigured()),
-		burn: observability.evaluateBurn(),
-		capacity: observability.evaluateCapacity(),
-		breakers: substrate.planes.snapshots(),
-	}),
+	evaluate: sloInputs,
 	emit: (event) => substrate.emit(event, { writer: "server" }),
 	records: observability.notifyRecords,
+	webhookOwned: (objective) => substrate.dataplane?.runs("operations") === true && maintenanceHolds(objective, new Date()),
 });
 if (notifier.start()) {
 	process.stdout.write(`[substrate] slo notifier: every ${config.sloNotify.intervalS} s, sustain ${config.sloNotify.sustainS} s, webhook ${config.sloNotify.webhookUrl === null ? "off" : "on"}\n`);
@@ -154,6 +167,15 @@ if (notifier.start()) {
 const migration = await substrate.migrate();
 for (const problem of migration.errors) {
 	process.stderr.write(`[substrate] degraded — ${problem}\n`);
+}
+// CF-IDENTITY-15 and 16: the runtime redaction rules and the sink that takes late audit records.
+{
+	const identity = identityContext(substrate.dataplane);
+	if (identity !== null) {
+		IDENTITY.gaps.sink = identityAuditSink(observability.audit);
+		setExtraRedaction((text) => IDENTITY.rules.apply(text));
+		await IDENTITY.rules.refresh(identity);
+	}
 }
 // v1.7 phase 66: with SUBSTRATE_DOCS_TELEMETRY=on, one bounded retention pass now and one an hour (the migration above made the table). Off: nothing runs.
 substrate.startRetrievalSweep();
@@ -301,7 +323,8 @@ server.listen(config.port, config.host, () => {
 		fetchImpl: gatedFetch(substrate.planes.gate("hindsight"), fetch, hindsightOp),
 		emit: (event) => substrate.emit(event),
 	});
-	if (mentalModelRefresh.start()) process.stdout.write(`[substrate] mental-model refresh: ${config.mentalModels.models.length} model(s), every 7 days\n`);
+	// CF-PLANES-12 refreshes the mental models while the planes surface runs and the index holds its records.
+	if ((!substrate.dataplane?.runs("planes") || substrate.index === null) && mentalModelRefresh.start()) process.stdout.write(`[substrate] mental-model refresh: ${config.mentalModels.models.length} model(s), every 7 days\n`);
 	// phase-113c:begin
 	memoryMaintenance = substrate.memoryMaintenanceJob();
 	if (memoryMaintenance?.start()) {
