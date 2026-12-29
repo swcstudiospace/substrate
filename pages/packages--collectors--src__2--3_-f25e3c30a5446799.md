@@ -60,6 +60,7 @@ This module collects Grok, herdr, Git, and Muse activity, reconciles it against 
 - `packages/cli/src/worktree/merge-back.ts`
 - `packages/fleet/src/report.ts`
 - `packages/mcp-server/src/dataplane/features/collectors/testkit.ts`
+- `packages/projector/src/tool-spool.ts`
 - `scripts/laneb-proof.ts`
 
 ## Files

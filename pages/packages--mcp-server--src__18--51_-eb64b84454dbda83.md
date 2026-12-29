@@ -1,43 +1,25 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (18/51)","sourcesHash":"5aad715454679c6b6d2b8ffbd25fd4c1a4e41d41b859940c1d03d3a6d4f4be17","sourceSha":"153bc0b4c9d00f748a31786ff495d0e8f575f06e","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (18/51)","sourcesHash":"5881b12f9564e96fee72ad9e2fec334173369107f9164d66082d655ed1f7fc14","sourceSha":"a3ca0bece40bc04d64bf9be3e91187023b8aa1f8","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
 # packages/mcp-server/src (18/51)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module is a typed, static registry of environment-variable names, kinds, defaults, allowed values, and promotion criteria in `packages/mcp-server/src/flag-registry.ts`.
+In the supplied portion of `packages/mcp-server/src/flag-registry.ts`, this module defines the typed, declarative registry data for environment-variable flags, flag families, exemptions, and promotion-evidence criteria.
 
 ## Interface
 
-Exported types in the supplied portion are `FlagKind`, `FlagPlane`, `Comparator`, `SeriesTerm`, `EvidenceStat`, `Evidence`, `PolicySpec`, `FlagSpec`, and `FlagFamily`. Exported constants are `FLAG_PLANES`, `FLAG_PLANE_TITLES`, `EXTENDED_COVERAGE_SERIES`, `FLAG_FAMILIES`, `REGISTRY_EXEMPT`, and `FLAGS`.
-
-`FLAG_PLANES` contains 15 plane names, from which `FlagPlane` is derived, and `FLAG_PLANE_TITLES` supplies a title for each plane. `FlagKind` is `"mode" | "toggle" | "number" | "path" | "list" | "secret-ref" | "string"`. `Evidence` describes a criterion with `id`, `stat`, `numerator`, optional `denominator`, `comparator`, `threshold`, `unit`, `minSamples`, `window`, `needs`, `rationale`, optional `note`, and `proposed: true`. `EXTENDED_COVERAGE_SERIES` is the string `"hindsight.outbox_size"`.
-
-`FLAG_FAMILIES` contains five families: `SUBSTRATE_TOKEN_<​SURFACE>`, `SUBSTRATE_FABRIC_MODE_<​SURFACE>`, two `SUBSTRATE_BUDGET_` families, and `SUBSTRATE_REHEARSAL_<​NAME>`. `REGISTRY_EXEMPT` is an array of `{name, reason}` objects. `FLAGS` is a large `FlagSpec` array; the supplied portion ends part-way through the `SUBSTRATE_INDEX_SWEEP` entry, so nothing is said here about the remaining entries or any later code in the file.
-
-No call site for these exports appears in the supplied portion.
+Exported types are `FlagKind`, `FlagPlane`, `Comparator`, `SeriesTerm`, `EvidenceStat`, `Evidence`, `PolicySpec`, `FlagSpec`, and `FlagFamily`. Exported values are `FLAG_PLANES`, `FLAG_PLANE_TITLES`, `EXTENDED_COVERAGE_SERIES`, `FLAG_FAMILIES`, `REGISTRY_EXEMPT`, and `FLAGS`. The internal helper `spelled` upper-cases a surface name and replaces every `-` with `_`; it and the derived name arrays `TOKEN_NAMES`, `FABRIC_MODE_NAMES`, `CLASS_BUDGET_NAMES`, `SURFACE_BUDGET_NAMES`, and `CLASS_BREAKER_NAMES` are not exported. No caller of the exports is shown in this portion; `readBy`, `doc`, and similar fields inside registry entries are string data, not imports or call sites.
 
 ## Contracts
 
-In the supplied code, the registry is data declarations plus name construction. It contains no environment reads, parsers, I/O, throwing validation, or mutation of configuration. The apparent contracts are therefore mostly type-level: `FlagPlane` must come from `FLAG_PLANES`, `FLAG_PLANE_TITLES` must cover every `FlagPlane`, and each `FlagSpec` must supply `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`, with optional `status`, `doc`, and `policy`.
-
-Values such as `default`, `allowed`, `unset`, and `readBy` are plain strings in this file; the supplied code does not parse, range-check, or verify them. Likewise, `Evidence.window`, `Evidence.threshold`, `PolicySpec.safe`, and `PolicySpec.enforcing` are not validated beyond their declared TypeScript types. Failure behaviour described inside individual entries is descriptive text for readers named in `readBy`, not behaviour executed by this portion.
-
-Unset and invalid-value handling varies by entry text, including defaults, clamping, boot refusal, disabled tools, and ignored values, but none of that is implemented in the supplied registry code.
+`FLAG_PLANES` is a `const` tuple of 15 plane names, and `FlagPlane` is derived from it. `FLAG_PLANE_TITLES` is typed as `Readonly<​Record<​FlagPlane, string>>`, so its type requires a title for each listed plane. `FlagSpec` requires `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`; `status`, `doc`, and `policy` are optional, with `status` limited to `"active" | "unread" | "legacy" | "shell"`. `FlagFamily` requires `pattern`, `prefix`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, `members`, and `documentedMembers`. `Evidence.proposed` is the literal type `true`, and `PolicySpec.evidence` is a readonly array of `Evidence`. In this portion the module performs no environment reading, parsing, validation, or I/O; it only constructs constants, including family member lists computed with `map` and `flatMap` over `SURFACES` and `ADMISSION_CLASSES`. The five `FLAG_FAMILIES` entries expand token, fabric-mode, class-budget, surface-budget, breaker, and rehearsal name sets; two admission families share the `SUBSTRATE_BUDGET_` prefix. `REGISTRY_EXEMPT` entries pair a `name` with a `reason` string.
 
 ## Connections
 
-The file imports `ADMISSION_CLASSES` from `@​substrate/observability`, `SURFACES` from `packages/mcp-server/src/types.ts`, and the type `EnvRead` from `packages/mcp-server/src/flag-registry-scan.ts`.
-
-`SURFACES` and `ADMISSION_CLASSES` are used at module initialisation to compose family members for token, fabric-mode, class-budget, surface-budget, and class-breaker names. The local helper `spelled` uppercases a surface name and replaces hyphens with underscores before those names are built.
-
-Many entries also carry descriptive references to other areas through `readBy`, `doc`, and `policy` fields, but the supplied code does not import or invoke those readers or documents.
+This portion imports `ADMISSION_CLASSES` from `@​substrate/observability`, `SURFACES` from `./types.ts`, and the type `EnvRead` from `./flag-registry-scan.ts`. `SURFACES` drives the token, fabric-mode, and surface-budget member lists, while `ADMISSION_CLASSES` drives the class-budget and breaker member lists. All other systems named in `readBy` or `doc` fields are referenced only as string literals in the data.
 
 ## Review notes
 
-Check that new `FlagSpec` names are not duplicated, because the type system does not enforce uniqueness across the array. Check that `kind`, `plane`, `default`, `allowed`, and `unset` match the actual reader named in `readBy`; that correspondence cannot be verified from this file alone.
-
-For `FLAG_FAMILIES`, check `prefix`, generated `members`, and `documentedMembers` together, especially where they intentionally differ and where two budget families share the `SUBSTRATE_BUDGET_` prefix. Review changes to `SURFACES` or `ADMISSION_CLASSES` for their effect on generated member names.
-
-For `policy` additions, inspect every `Evidence` field, including `needs`, `minSamples`, denominator use for the chosen `stat`, and the fixed `proposed: true` marker. For `REGISTRY_EXEMPT`, check whether a trailing underscore is being used as a prefix exemption and whether the named variable is genuinely outside the registry’s scope.
+When `SURFACES` or `ADMISSION_CLASSES` changes, check that the generated `members` and `documentedMembers` arrays for the token, fabric, budget, and breaker families still match the intended concrete names, including the shared `SUBSTRATE_BUDGET_` prefix. When adding a plane, check both `FLAG_PLANES` and the `Record`-typed titles. When adding or editing `FLAGS`, `FLAG_FAMILIES`, or `REGISTRY_EXEMPT` entries, check required-field completeness, the `plane` and `kind` unions, duplicate names or prefixes, and whether `documented`/`documentedMembers` values correspond to the entry's intent. When editing `Evidence`, preserve the `proposed: true` literal and the required denominator, window, sample, and `needs` fields as typed.
 
 <!-- openwiki:generated -->
 

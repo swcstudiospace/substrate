@@ -1,38 +1,47 @@
-<!-- openwiki:v1 {"module":"packages/cli/src (3/3)","sourcesHash":"3dc57b5184d1146ae45aba9401897bf856487ebcc74befd2b729ed33a381ace2","sourceSha":"5cc60aa12e9404d78ebb4df63415d4b206d71eb7","sources":["packages/cli/src/warehouse.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/cli/src (3/3)","sourcesHash":"522c6d33c9125d17425e8daab791f2982f5c211ba8e2e7be23d7e536da04b904","sourceSha":"a3ca0bece40bc04d64bf9be3e91187023b8aa1f8","sources":["packages/cli/src/warehouse.ts"]} -->
 # packages/cli/src (3/3)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module implements the `substrate warehouse` CLI subcommands for querying and synchronising the Databend warehouse from `packages/cli/src/warehouse.ts`.
+This part of the codebase provides the `substrate warehouse` command implementation in `packages/cli/src/warehouse.ts`, giving operators direct access to status, text search, coverage counts, and synchronisation for the Databend-backed warehouse without involving a server.
 
 ## Interface
 
-- `runWarehouse(argv, deps)` is the entry point in `packages/cli/src/warehouse.ts`; it dispatches `status`, `search`, `coverage`, and `sync`, writes JSON via `deps.out`, usage via `deps.err`, and returns exit codes `0`, `1`, or `2`. No external caller is shown in the given source.
-- `WAREHOUSE_USAGE` is the usage string printed on dispatch or argument errors. `WAREHOUSE_TABLES` (23 names) and `WAREHOUSE_VIEWS` (32 names, the first built as `"wh_v_memory" + "_recent"`) define coverage order. `WAREHOUSE_KINDS` is `["memory", "event", "resource", "doc"]`.
-- `warehouseDatabaseFromEnv(env)`, `warehouseConfigFromEnv(env)`, `escapeWarehouseString(value)`, `clampWarehouseLimit(limit)`, `buildWarehouseSearchSql(text, limit, database, opts)`, `buildWarehouseCoverageSql(database)`, `buildWarehouseViewCountSql(view, database)`, `buildWarehouseDocsStaleSql(database)`, and `parseWarehouseRows(body)` are exported helpers used internally by `runWarehouse`.
-- Exported types are `WarehouseConfig`, `WarehouseCliHit`, and `WarehouseDeps`; `WarehouseDeps` allows injecting `env`, `fetch`, `now`, `out`, `err`, `spawnSyncRun`, and `syncScriptPath`. Constants `DEFAULT_WAREHOUSE_TIMEOUT_MS` (`4000`) and `DEFAULT_WAREHOUSE_DATABASE` (`"substrate_warehouse"`) are exported.
+Exported constants in `packages/cli/src/warehouse.ts` are `WAREHOUSE_USAGE`, `WAREHOUSE_TABLES`, `WAREHOUSE_VIEWS`, `WAREHOUSE_KINDS`, `DEFAULT_WAREHOUSE_TIMEOUT_MS` (`4000`), and `DEFAULT_WAREHOUSE_DATABASE` (`substrate_warehouse`). `WAREHOUSE_TABLES` lists 24 `wh_*` tables and `WAREHOUSE_VIEWS` lists 33 `wh_v_*` views, both in coverage-report order; the first view name is constructed as `"wh_v_memory" + "_recent"`.
+
+Exported types are `WarehouseConfig`, `WarehouseCliHit`, and `WarehouseDeps`. `WarehouseDeps` injects `env`, `fetch`, `now`, `out`, `err`, `spawnSyncRun`, and `syncScriptPath`; `out`, `err` are required.
+
+Exported functions are `warehouseDatabaseFromEnv`, `warehouseConfigFromEnv`, `escapeWarehouseString`, `clampWarehouseLimit`, `buildWarehouseSearchSql`, `buildWarehouseCoverageSql`, `buildWarehouseViewCountSql`, `buildWarehouseDocsStaleSql`, `parseWarehouseRows`, and `runWarehouse`. No caller outside this file is shown in the provided source. Internally, `runWarehouse` is the entry point taking `argv` and `deps` and returning an exit code; it dispatches on `argv[0]` to `status`, `search`, `coverage`, or `sync`, and calls the SQL builders and `parseWarehouseRows` via its internal query helper.
 
 ## Contracts
 
-- Unknown subcommands, extra arguments to `status`/`coverage`, and malformed `search` arguments print `WAREHOUSE_USAGE` and return `2`. `search` requires a non-empty joined positional query; `--kind`, `--surface`, and `--limit` accept `--flag value` or `--flag=value`, unknown flags and missing or `--`-prefixed values fail, `--kind` must be in `WAREHOUSE_KINDS`, `--surface` must be non-empty, and `--limit` must match `^\d{1,9}$` and be at least `1`. `--` ends flag parsing.
-- When `DATABEND_URL` is unset or blank, `warehouseConfigFromEnv` returns `null`; `status`, `search`, and `coverage` then print their `state: "unconfigured"` JSON shapes and return `0`. `sync` is handled before this check and returns the spawned runner's status, or `1` when it has none.
-- A failed query for `status`, `search`, or the main `coverage` query prints `state: "unavailable"` with a `reason` and returns `1`. Failed per-view or stale-docs queries during `coverage` do not fail the command; they contribute `rows: 0` and the command still returns `0`.
-- `warehouseDb` returns the default database unless the value matches `^[A-Za-z_][A-Za-z0-9_]*$`. The timeout is accepted only when finite and between `100` and `120000` inclusive, otherwise `4000`. `clampWarehouseLimit` maps undefined or non-finite input to `10` and clamps other values to `1..50`.
-- `buildWarehouseSearchSql` interpolates the escaped `LIKE` pattern and optional surface filter into `UNION ALL` branches ordered `memory`, `resource`, `doc`, `event`; the surface filter appears only in the `memory` and `event` branches, and an unrecognised `kind` in `opts` selects all branches. Snippets are truncated to `240` characters in SQL.
-- `parseWarehouseRows` returns `null` unless the body is an object with array `schema` and `data`, no object `error`, and `state` either absent or `"Succeeded"`; schema entries must have string `name`s, and missing cells become `null`. `queryWarehouse` maps HTTP `401`/`403` to `"auth"`, status `>=500` to `"unavailable"`, other non-OK statuses and unparsable bodies to `"bad-response"`, and `AbortError`/`TimeoutError` throws to `"timeout"` (other throws to `"unavailable"`).
+`runWarehouse` returns `2` and writes `WAREHOUSE_USAGE` to `err` for an unknown subcommand, for extra arguments to `status` or `coverage`, and for any `search` usage error. It returns `0` for successful reads and for unconfigured reads, `1` for a configured read that fails, and for `sync` it returns whatever the sync runner returns.
+
+Unconfigured behaviour is determined solely by `warehouseConfigFromEnv` returning `null` when `DATABEND_URL` is unset, empty, or whitespace-only. In that case each read prints its JSON shape with `state: "unconfigured"` and empty collections or null fields, and returns `0`; no query is attempted.
+
+`sync` is handled before any configuration check and before subcommand validation of the other branches. Its default runner executes `spawnSync(process.execPath, [script, ...args], { stdio: "inherit", env })`, writes a message to `err` if `result.error` is set, and returns `result.status ?? 1`. The default script path is `join(import.meta.dir, "..", "..", "..", "scripts", "databend-sync.ts")`.
+
+`warehouseConfigFromEnv` trims the URL and strips trailing slashes, defaults `user` to `"root"` when `DATABEND_USER` is blank, defaults `password` to `""`, and accepts `SUBSTRATE_DATABEND_TIMEOUT_MS` only when finite and between `100` and `120000`, otherwise using `4000`. `warehouseDatabaseFromEnv` and the internal database fallback accept only names matching `/^[A-Za-z_][A-Za-z0-9_]*$/`; anything else becomes `substrate_warehouse`.
+
+`clampWarehouseLimit` maps undefined or non-finite input to `10` and otherwise floors and clamps into `1..50`. Search limits parsed from `--limit` must additionally match `/^\d{1,9}$/` and be at least `1`, or parsing fails.
+
+`parseSearchArgs` joins positionals with spaces into the query, supports `--flag value` and `--flag=value`, treats `--` as positional-only, rejects unknown flags, missing or `--`-prefixed flag values, empty `--surface`, and `--kind` values outside `WAREHOUSE_KINDS`. `runWarehouse` rejects an empty or whitespace-only query as usage.
+
+`escapeWarehouseString` escapes backslash, single quote, carriage return, and newline for a single-quoted literal. The internal LIKE escaper additionally escapes `%` and `_`. `buildWarehouseSearchSql` interpolates the escaped pattern, optional surface filter, database, and clamped limit into a `UNION ALL` over the memory, resource, doc, and event branches in that order; a recognised `kind` keeps only that branch and an unrecognised one is ignored by that builder, while the surface filter is appended only to the memory and event branches. Results are ordered by kind rank then `updated_at DESC`, with snippets truncated via `substr(body, 1, 240)` or the event equivalent.
+
+`parseWarehouseRows` returns `null` unless the body is a non-array object whose `state` is absent or `"Succeeded"`, whose `error` is not a non-null object, and whose `schema` and `data` are arrays with every schema entry having a string `name`. Rows are built by positional mapping of `data` cells onto schema names, with missing cells becoming `null`.
+
+The internal query helper POSTs to `${url}/v1/query/` with Basic auth and `AbortSignal.timeout(timeoutMs)`, and never propagates server text: HTTP `401`/`403` map to reason `"auth"`, status `>=500` to `"unavailable"`, other non-OK statuses and unparsable bodies to `"bad-response"`, and thrown `AbortError`/`TimeoutError` to `"timeout"` with other throws as `"unavailable"`. Printed JSON on failure contains only that closed reason string.
+
+For `coverage`, failure of the main tables query returns `1` with `state: "unavailable"`. Each view is then queried sequentially with its own count SQL; a failing or empty view query contributes `rows: 0` and `newestIngestedAt: null` without failing the command. A failing stale-docs query likewise yields `docsStale: 0`. `totalRows` sums table rows only, not view rows.
 
 ## Connections
 
-- `packages/cli/src/warehouse.ts` imports `spawnSync` from `node:child_process` and `join` from `node:path`. It reads `DATABEND_URL`, `DATABEND_USER`, `DATABEND_PASSWORD`, `SUBSTRATE_DATABEND_DB`, and `SUBSTRATE_DATABEND_TIMEOUT_MS` from `deps.env ?? process.env`.
-- Queries are `POST ${url}/v1/query/` calls through `deps.fetch ?? fetch`, with Basic `authorization` built from the configured user and password, a JSON `{sql}` body, and `AbortSignal.timeout(config.timeoutMs)`. Printed JSON contains only state, database, version or hits, counts, latency, and failure `reason`; the configured URL and password are not fields in any printed object.
-- Default `sync` runs `process.execPath` on `scripts/databend-sync.ts` resolved as `join(import.meta.dir, "..", "..", "..", "scripts", "databend-sync.ts")` unless `deps.syncScriptPath` overrides it, with `stdio: "inherit"` and arguments passed through unchanged.
+`packages/cli/src/warehouse.ts` depends on `spawnSync` from `node:child_process` and `join` from `node:path`. It reads environment variables `DATABEND_URL`, `DATABEND_USER`, `DATABEND_PASSWORD`, `SUBSTRATE_DATABEND_DB`, and `SUBSTRATE_DATABEND_TIMEOUT_MS` through `deps.env ?? process.env`. It calls the Databend HTTP endpoint `/v1/query/` through `deps.fetch ?? fetch`, and measures latency with `deps.now ?? Date.now`. Its SQL targets the tables and views named in `WAREHOUSE_TABLES` and `WAREHOUSE_VIEWS` within the configured database. The `sync` branch depends on the external `scripts/databend-sync.ts` script unless `syncScriptPath` or `spawnSyncRun` is injected.
 
 ## Review notes
 
-- Check that changes to `WAREHOUSE_TABLES` keep `buildWarehouseCoverageSql` valid, since it emits `count(*)` and `max(ingested_at)` for every listed table, and that `totalRows` sums only table rows, not view rows.
-- Check JSON field shapes for each `state` value in all three read subcommands, and that `sync` still bypasses the unconfigured branch and propagates status.
-- Check escaping order in `escapeWarehouseString` and the `LIKE` variant (backslash first), limit and timeout bounds, and the database-name fallback, since SQL is built by string interpolation.
-- Check that sequential per-view queries in `coverage` still tolerate individual failures as `0`, and that changes to `WAREHOUSE_KINDS` update both argument validation and the SQL branch selection.
+Check that additions or removals keep `WAREHOUSE_TABLES` and `WAREHOUSE_VIEWS` aligned with the actual warehouse schema and with their coverage ordering, since coverage iterates these lists directly. Check any new SQL interpolation passes through `escapeWarehouseString`, the LIKE escaper, the database-name validation, or the numeric limit clamp as appropriate, and that no printed JSON gains fields carrying the URL, password, or server response text. Check that exit-code behaviour is preserved for each path: `2` for usage, `0` for unconfigured, `1` for configured unavailability, and passthrough for `sync`. Check changes to `parseSearchArgs` against both flag forms, `--` handling, and rejection cases, and changes to `parseWarehouseRows` against malformed schema, non-`Succeeded` state, and error bodies. Check that view and stale-docs failures remain non-fatal to `coverage` while a tables-query failure remains fatal.
 
 <!-- openwiki:generated -->
 

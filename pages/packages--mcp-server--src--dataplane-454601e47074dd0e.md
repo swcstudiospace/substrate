@@ -1,49 +1,52 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/dataplane","sourcesHash":"9cfe3b5253160e1bc23802abba4f40c84263a6c01b5993eb5f82b0b90d573096","sourceSha":"153bc0b4c9d00f748a31786ff495d0e8f575f06e","sources":["packages/mcp-server/src/dataplane/bank-provision.ts","packages/mcp-server/src/dataplane/bank-router.ts","packages/mcp-server/src/dataplane/bank-sink.ts","packages/mcp-server/src/dataplane/bank-tree.ts","packages/mcp-server/src/dataplane/contracts.ts","packages/mcp-server/src/dataplane/fixtures.testkit.ts","packages/mcp-server/src/dataplane/receipts-migration.ts","packages/mcp-server/src/dataplane/receipts-store.ts","packages/mcp-server/src/dataplane/receipts.ts","packages/mcp-server/src/dataplane/server/corpus-host.ts","packages/mcp-server/src/dataplane/server/planes-port.ts","packages/mcp-server/src/dataplane/server/recall-ports.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/dataplane","sourcesHash":"732205226e76f3ff0bc2af322347be02354732738a9bed5b6bf3eb92b96f0f28","sourceSha":"a3ca0bece40bc04d64bf9be3e91187023b8aa1f8","sources":["packages/mcp-server/src/dataplane/bank-provision.ts","packages/mcp-server/src/dataplane/bank-router.ts","packages/mcp-server/src/dataplane/bank-sink.ts","packages/mcp-server/src/dataplane/bank-tree.ts","packages/mcp-server/src/dataplane/contracts.ts","packages/mcp-server/src/dataplane/fixtures.testkit.ts","packages/mcp-server/src/dataplane/live-facts-migration.ts","packages/mcp-server/src/dataplane/receipts-migration.ts","packages/mcp-server/src/dataplane/receipts-store.ts","packages/mcp-server/src/dataplane/receipts.ts","packages/mcp-server/src/dataplane/server-receipts.ts","packages/mcp-server/src/dataplane/server/corpus-host.ts","packages/mcp-server/src/dataplane/server/planes-port.ts","packages/mcp-server/src/dataplane/server/recall-ports.ts"]} -->
 # packages/mcp-server/src/dataplane
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module routes ledger events, memory entries, and tool-call receipts into a hierarchical bank tree and derived stores, and provides the server-side ports that corpus, planes, and recall features consume.
+This module defines the ct2 bank hierarchy and routes, stores, provisions, and reports tool-call receipts, memory and ledger events, and corpus, planes, and recall backends.
 
 ## Interface
 
-- `packages/mcp-server/src/dataplane/bank-tree.ts` exports `BANK_TREE`, `BANK_GENERATION`, `SURFACE_EDGE_TARGETS`, `treeBankName`, `bankLineage`, `hierarchyEdges`, `surfaceEdges`, and `treeProblems`, plus `TreeNode`, `TreeEdge`, `BankKey`, `LeafKey`, `AreaName`, and `TreeLevel` types.
-- `packages/mcp-server/src/dataplane/bank-router.ts` exports `routeReceipt`, `routeMemory`, and `routeEvent`; `packages/mcp-server/src/dataplane/bank-sink.ts` calls the latter two.
-- `packages/mcp-server/src/dataplane/bank-provision.ts` exports `ProvisionDeps`, `ProvisionPlan`, `ProvisionResult`, `planBankTree`, and `applyBankTree`.
+- `packages/mcp-server/src/dataplane/bank-tree.ts` exports `BANK_GENERATION`, `BANK_TREE`, `SURFACE_EDGE_TARGETS`, `treeBankName`, `bankLineage`, `hierarchyEdges`, `surfaceEdges`, `treeProblems`, and `AreaName`, `LeafKey`, `BankKey`, `TreeLevel`, `TreeNode`, `TreeEdge`.
+- `packages/mcp-server/src/dataplane/bank-router.ts` exports `routeReceipt`, `routeMemory`, and `routeEvent`; `packages/mcp-server/src/dataplane/bank-sink.ts` calls `routeEvent` and `routeMemory`.
+- `packages/mcp-server/src/dataplane/contracts.ts` exports `CONTINUUM_MEMBERS`, `TOOL_OUTCOMES`, `TOOL_RECEIPT_ACTION`, `SERVER_RECEIPT_MARK`, `REPORT_HEADER`, `CAPTURE_LIMITS`, `SPOOL_MANIFEST_ACTION`, `memberForTool`, `normalizeToolName`, `receiptId`, `argsDigest`, `spoolTip`, `mutatingTool`, `argsKeys`, `parseToolCallCapture`, and related capture and receipt types.
+- `packages/mcp-server/src/dataplane/receipts.ts` exports `isReceiptEvent`, `captureOf`, `inputCapture`, `pinReceipt`, `receiptKey`, and `buildToolCallReceipt`; the router and sink call `captureOf`.
+- `packages/mcp-server/src/dataplane/bank-provision.ts` exports `ProvisionDeps`, `ProvisionPlan`, `ProvisionResult`, `planBankTree`, and `applyBankTree`; `applyBankTree` calls `planBankTree`.
 - `packages/mcp-server/src/dataplane/bank-sink.ts` exports `BankTreeMode`, `BankSinkOptions`, `BankSinkCounts`, `BankReplayResult`, and `BankSink` with `event`, `memory`, `replay`, `missing`, `counts`, and `idle`.
-- `packages/mcp-server/src/dataplane/contracts.ts` exports `CONTINUUM_MEMBERS`, `TOOL_OUTCOMES`, `TOOL_RECEIPT_ACTION`, `CAPTURE_LIMITS`, `SPOOL_MANIFEST_ACTION`, `memberForTool`, `normalizeToolName`, `receiptId`, `argsDigest`, `spoolTip`, `mutatingTool`, `argsKeys`, and `parseToolCallCapture`.
-- `packages/mcp-server/src/dataplane/receipts.ts` exports `captureOf` and `buildToolCallReceipt`. `packages/mcp-server/src/dataplane/receipts-store.ts` exports `ToolReceiptStore`, `PostgresToolReceiptStore`, and `ReceiptWriter`. `packages/mcp-server/src/dataplane/receipts-migration.ts` exports `TOOL_RECEIPTS_TABLE_SQL` and `TOOL_RECEIPTS_HYPERTABLE_SQL`.
-- `packages/mcp-server/src/dataplane/server/corpus-host.ts` exports `CorpusHostDeps` and `createCorpusHost`. `packages/mcp-server/src/dataplane/server/planes-port.ts` exports `PlanesPortDeps`, `reconcileRunOf`, `readSigners`, `createPlanesPort`, `PLANE_WRITES`, and `suspendableFetch`. `packages/mcp-server/src/dataplane/server/recall-ports.ts` exports `PROBE_BANK`, `RecallPortsDeps`, `findDecisionMemo`, and `createRecallPorts`.
-- `packages/mcp-server/src/dataplane/fixtures.testkit.ts` exports test builders `event`, `receiptEvent`, and `memoryEntry`.
+- `packages/mcp-server/src/dataplane/receipts-store.ts` exports `ToolReceiptStore`, `PostgresToolReceiptStore`, `ReceiptCounts`, `ReceiptWriteResult`, and `ReceiptWriter`.
+- `packages/mcp-server/src/dataplane/server-receipts.ts` exports `ServerCall`, `restReport`, and `ServerReceipts` with `offer`, `reported`, `flush`, and `dropped`.
+- `packages/mcp-server/src/dataplane/live-facts-migration.ts` exports `LIVE_FACTS_TABLE_SQL`; `packages/mcp-server/src/dataplane/receipts-migration.ts` exports `TOOL_RECEIPTS_TABLE_SQL`, `TIMESCALE_INSTALLED_SQL`, and `TOOL_RECEIPTS_HYPERTABLE_SQL`.
+- `packages/mcp-server/src/dataplane/server/corpus-host.ts` exports `CorpusHostDeps` and `createCorpusHost`; `packages/mcp-server/src/dataplane/server/planes-port.ts` exports `PlanesPortDeps`, `reconcileRunOf`, `readSigners`, `createPlanesPort`, `PLANE_WRITES`, and `suspendableFetch`; `packages/mcp-server/src/dataplane/server/recall-ports.ts` exports `PROBE_BANK`, `RecallPortsDeps`, `findDecisionMemo`, and `createRecallPorts`.
+- `packages/mcp-server/src/dataplane/fixtures.testkit.ts` exports `event`, `receiptEvent`, and `memoryEntry` test constructors.
 
 ## Contracts
 
-- `planBankTree` throws on a non-empty `treeProblems` result or a failed bank list; otherwise it returns banks to create, missing `informs` edges, drift strings, and already-registered banks. Drift is reported for truncated listings, unreadable configs, non-`chunks` extraction mode, non-`*` readers, differing registered missions, and differing edge weights; with a null store it returns no links and adds a drift entry.
-- `applyBankTree` creates only banks in the plan, sets `reflect_mission` only for newly created banks, and links only planned edges, passing `from_readers`, `to_readers`, and `mission` only for banks not in `plan.registered`. Failures are collected in `failed`; successes increment `created` or `linked`.
-- `BankSink` withholds items whose scope starts with `agent:`, whose `restricted` check returns true, or whose content or metadata values are changed by `redact`. Guest surfaces are silently skipped. In `shadow` mode it counts `routed` without queueing; in `enforce` mode a missing config or a full pending map increments `dropped`. `admit` returning false sheds an item; a throwing `admit` is treated as admission. `replay` and `missing` return null outside `enforce` mode or without config.
-- `parseToolCallCapture` rejects captures failing bounded-string, outcome, timestamp, duration, digest, or key-count checks. `buildToolCallReceipt` returns null without a valid capture or a session id. `PostgresToolReceiptStore.insert` serializes per receipt id with an advisory transaction lock and inserts only when no row with that receipt id exists.
-- `treeProblems` flags trees without exactly one top, duplicate keys, unparseable bank names, and parents whose level does not match the node's level.
+- `treeProblems` reports zero or multiple top banks, duplicate keys, unparsable bank names, and parents whose level does not match the node level. `planBankTree` throws on those problems or when `listBanks` fails.
+- `planBankTree` plans only tree banks absent from Hindsight, adds drift strings for truncation, unreadable configuration, non-`chunks` extraction, restricted readers, differing registered missions, and differing edge weights, and returns no links or registrations when `store` is null.
+- `applyBankTree` creates planned banks through `ensureBank`, sets `reflect_mission` only for banks reported newly created, links only planned `informs` edges through `linkBanks`, accumulates failures in `failed`, and does not overwrite drifted banks or edges.
+- `parseToolCallCapture` rejects unbounded or empty identifiers, unknown outcomes, unparsable start times, out-of-range durations, non-64-hex digests, and over-limit argument keys or summaries; unknown payload keys are not copied.
+- `BankSink.route` counts withheld items whose content or metadata would change under `redact`, counts routed copies before queueing, drops copies beyond capacity in `enforce`, and `send` counts admission refusal as `shed`, successful `retainMemories` as `retained`, and other failures as `failed`.
+- `BankSink.replay` and `missing` return null unless mode is `enforce` and a configuration exists; `missing` also returns null when a document read fails.
+- `PostgresToolReceiptStore.insert` runs in a read-committed transaction, takes an advisory lock on the receipt id, inserts only when no row has that receipt id, and returns whether a row was added.
+- `ReceiptWriter.record` and `ServerReceipts.offer` drop and count work beyond their capacities; `ServerReceipts` also drops its held receipt when a matching harness report arrives.
 
 ## Connections
 
-- Bank code depends on `../memory-banks.ts`, `../planes/hindsight.ts`, `../memory-retain.ts`, `../redact.ts`, `../types.ts`, and `../event.ts`.
-- Receipt storage depends on `bun` SQL and the SQL constants in `packages/mcp-server/src/dataplane/receipts-migration.ts`.
-- `packages/mcp-server/src/dataplane/server/corpus-host.ts` depends on `@​substrate/corpus`, `../../corpus/ingest.ts`, `../../corpus/reflect-store.ts`, `../../corpus/store.ts`, `../../planes/lightrag-bulk.ts`, and `../../planes/tei.ts`.
-- `packages/mcp-server/src/dataplane/server/planes-port.ts` depends on `../../planes/hindsight.ts`, `../../planes/nats-stream.ts`, `../../event-outbox.ts`, `../../memory-forget.ts`, `../../memory-forget-plane.ts`, and `../../reconcile.ts`.
-- `packages/mcp-server/src/dataplane/server/recall-ports.ts` depends on `../../anda/port.ts`, `../../anda/ledger-decision.ts`, `../../recall-bandit.ts`, `../../cache.ts`, `../../planes/hindsight.ts`, and `../../planes/tei.ts`.
+Code here imports from `../memory-banks.ts`, `../planes/hindsight.ts`, `../types.ts`, `../event.ts`, `../redact.ts`, `../memory-retain.ts`, `../tool-names.ts`, `../corpus/*`, `../planes/lightrag-bulk.ts`, `../planes/tei.ts`, `../planes/nats-stream.ts`, `../anda/*`, `../cache.ts`, `../recall-bandit.ts`, `../observe.ts`, and `../reconcile.ts`. Server factories also use Bun `SQL`, `node:crypto`, `node:path`, and `@​substrate/corpus`.
 
 ## Review notes
 
-- Check any change to bank keys, missions, or edge weights in `packages/mcp-server/src/dataplane/bank-tree.ts` against `treeProblems`, `hierarchyEdges`, and the drift comparisons in `packages/mcp-server/src/dataplane/bank-provision.ts`.
-- Check routing changes in `packages/mcp-server/src/dataplane/bank-router.ts` against every consumer: `BankSink.event`, `BankSink.memory`, `replayJobs`, and receipt handling in `packages/mcp-server/src/dataplane/receipts.ts`.
-- Check changes to `BankSink` queue capacity, concurrency, document ids, and the pending/inflight lifecycle for dropped, duplicated, or never-drained work; `idle` resolves only when both are empty.
-- Check capture limit or prefix changes in `packages/mcp-server/src/dataplane/contracts.ts` against `parseToolCallCapture`, `captureOf` caching, and deterministic `receiptId` derivation.
-- Check optional members in `createPlanesPort` and `createRecallPorts`: unconfigured backends omit members rather than stubbing them, and `suspendableFetch` in `packages/mcp-server/src/dataplane/server/planes-port.ts` gates only paths matched by `PLANE_WRITES`.
+- When adding a leaf, area, memory kind, subject prefix, action route, or member prefix, check `BANK_TREE`, routing maps, lineage, hierarchy and surface edges, and provisioning drift together.
+- When changing capture limits or fields, check `parseToolCallCapture`, `argsKeys`, `normalizeToolName`, receipt document ids, and the receipt table columns together.
+- When changing queue capacities, concurrency, admission, redaction, scope restriction, or guest handling, check routed, retained, failed, dropped, refused, and shed counts on every exit path.
+- When changing SQL strings, check primary keys, the outcome check, hypertable conversion, and idempotency lookups together.
+- When changing plane writes or recall probes, check `PLANE_WRITES`, `suspendableFetch`, configured-backend omission, and the probe bank paths.
 
 <!-- openwiki:generated -->
 
 ## Used by
 
+- `packages/collectors/src/emit.ts`
 - `packages/mcp-server/src/dataplane/features/ledger/bundles.ts`
 - `packages/mcp-server/src/dataplane/features/ledger/receipts.ts`
 - `packages/mcp-server/src/dataplane/features/ledger/signed.ts`
@@ -63,7 +66,6 @@ This module routes ledger events, memory entries, and tool-call receipts into a 
 - `packages/mcp-server/src/dataplane/features/observability/drops.ts`
 - `packages/mcp-server/src/dataplane/features/observability/rollups.ts`
 - `packages/mcp-server/src/dataplane/features/observability/trace.ts`
-- `packages/mcp-server/src/dataplane/features/observability/turns.ts`
 
 ## Files
 
@@ -73,9 +75,11 @@ This module routes ledger events, memory entries, and tool-call receipts into a 
 - `packages/mcp-server/src/dataplane/bank-tree.ts`
 - `packages/mcp-server/src/dataplane/contracts.ts`
 - `packages/mcp-server/src/dataplane/fixtures.testkit.ts`
+- `packages/mcp-server/src/dataplane/live-facts-migration.ts`
 - `packages/mcp-server/src/dataplane/receipts-migration.ts`
 - `packages/mcp-server/src/dataplane/receipts-store.ts`
 - `packages/mcp-server/src/dataplane/receipts.ts`
+- `packages/mcp-server/src/dataplane/server-receipts.ts`
 - `packages/mcp-server/src/dataplane/server/corpus-host.ts`
 - `packages/mcp-server/src/dataplane/server/planes-port.ts`
 - `packages/mcp-server/src/dataplane/server/recall-ports.ts`
