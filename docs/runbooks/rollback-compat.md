@@ -57,6 +57,11 @@ Step 77 `swarm_task_transitions` (ADR 0033, CF-SWARM-03) creates the table `swar
 
 Step 78 `planning_steering_audit_withdrawn` (ADR 0033) widens the reason check of `planning_steering_audit` so the data plane can record a directive it withdraws. It runs only with the step 33 opt-in and only replaces that check with a superset, so every stored row and every write `9231f43` makes still satisfies it. Its `down` restores the narrower check `not valid`, keeping rows already written.
 
+Steps 79 `corpus_seen_versions` (CF-CORPUS), 80 `recall_probe_sentinels` (CF-RECALL-09) and 81 `worktree_sessions`
+(CF-SESSIONS-05) each create one new table (ADR 0033, phase 166). All three are opt-in (`SUBSTRATE_DATAPLANE=on`) and
+additive (`create table if not exists`). `9231f43` never reads them, so they stay inert after a rollback and nothing has
+to be dropped.
+
 Step 66 `memory_receipts` (v1.17 phase 115) creates `memory_receipts`, but only while `SUBSTRATE_MEMORY_RECEIPTS` is on (opt-in `memory-receipts`), so a deployment that never turned the flag on never creates it. It is additive (`create table if not exists`). `9231f43` never reads this table, so it stays inert after a rollback and nothing has to be dropped.
 
 Step 72 `actions_work_orders_trigger_kinds_widened` replaces the check constraint on `actions_work_orders.trigger_kind` with a superset that adds `silent_round` and `non_converge`, in one `alter table` statement. It is expand-only and unconditional. `9231f43` never reads the table. Its declared `down` (operator statement, never run by code) restores the four-kind constraint and is refused while a row holds either new kind.

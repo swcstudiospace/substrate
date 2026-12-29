@@ -7208,7 +7208,8 @@ export class Substrate {
 			isTeachable(result.entry.kind, result.entry.subject) &&
 			(SURFACES as readonly string[]).includes(result.writer)
 		) {
-			await this.emit(teachableEvent(result.writer as Surface, request, result), { writer: result.writer as Surface }).catch(() => undefined);
+			// The writer is stamped only with a data plane to read it back; without one the note keeps the payload it always had.
+			await this.emit(teachableEvent(result.writer as Surface, request, result), this.dataplane === null ? {} : { writer: result.writer as Surface }).catch(() => undefined);
 		}
 		if (result.outcome === "accepted" || commitUncertain) await this.cache.bump(MEMORY_GENERATION_KEY);
 		// The Hindsight forward runs after the accepted reply is decided and never
