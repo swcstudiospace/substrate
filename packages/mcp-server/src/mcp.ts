@@ -74,6 +74,7 @@ import { proposalBodySizeProblem, proposalFailure } from "./skills/request.ts";
 import { approvalFailure } from "./skills/registry.ts";
 import {
 	ACTORS,
+	ANONYMOUS_STEERING_SURFACE,
 	EDGE_KINDS,
 	EVENT_KINDS,
 	MEMORY_KINDS,
@@ -88,7 +89,7 @@ import {
 } from "./types.ts";
 import { confineGuestTools } from "./guest-mcp.ts";
 import { attributedSurface, claimAttribution, json, memoryToolWriter, refusal, surfaceClaimRefusal, swarmSessionRefusal, text } from "./mcp-attribution.ts";
-import { bridgeBlock, gateFabricTools } from "./mcp-fabric-grants.ts";
+import { ANONYMOUS_STEERING_TOOLS, bridgeBlock, gateAnonymousSteeringTools, gateFabricTools } from "./mcp-fabric-grants.ts";
 import { parseWorktreeListQuery, WORKTREE_LIST_DEFAULT_LIMIT, WORKTREE_LIST_MAX_LIMIT, WORKTREE_LIST_STATES } from "./worktree-registry.ts";
 // phase-113a:begin
 import { RECALL_INTENTS, RECALL_SOURCE_NAMES } from "./brief-recall-intent.ts";
@@ -125,23 +126,35 @@ export interface McpCaller {
 	 * record handlers and audits cite. Never the credential itself.
 	 */
 	fabric?: { principalId: string; credentialId: string; operations: readonly string[] };
+	/**
+	 * Set by the transport only, when SUBSTRATE_STEERING_ANONYMOUS admitted an
+	 * untokened caller (Emergency Fix 1). Such a caller may invoke the
+	 * live-session steering tools only, as the `anonymous-steering` principal.
+	 * Never set from a tool argument, and honoured only on an untokened caller.
+	 */
+	anonymousSteering?: boolean;
 }
 
 export function createMcpServer(substrate: Substrate, caller: McpCaller | Surface | null, context?: { preparedLiveDispatch?: PreparedLiveDispatch | undefined }): McpServer {
 	// A bare surface is still accepted so existing callers and tests keep working;
 	// it means "authenticated as this surface, not an operator".
-	const { surface: callerSurface, isOperator: claimsOperator, tokenedSurfaces: bridgeSurfaces, fabric: fabricAttribution } =
+	const { surface: callerSurface, isOperator: claimsOperator, tokenedSurfaces: bridgeSurfaces, fabric: fabricAttribution, anonymousSteering: anonymousSteeringClaim } =
 		caller === null || typeof caller === "string"
-			? { surface: caller, isOperator: false, tokenedSurfaces: undefined, fabric: undefined }
+			? { surface: caller, isOperator: false, tokenedSurfaces: undefined, fabric: undefined, anonymousSteering: undefined }
 			: caller;
 	const isOperator = claimsOperator && !isGuestSurface(callerSurface);
+	// Emergency Fix 1: the marker counts only on an untokened caller; the general
+	// operator bit stays false for it — operator authority exists inside the
+	// steering boundary only, through the steering caller built below.
+	const anonymousSteering = anonymousSteeringClaim === true && callerSurface === null;
 
 	const server = new McpServer({ name: "substrate", version: "0.1.0" });
 	// F-3 (MCP path): a fabric-attributed caller (dual/enforce accept)
 	// may invoke only tools whose name — its operation — the credential
 	// grants. Legacy/shadow callers carry no attribution and are unaffected.
 	if (fabricAttribution !== undefined) gateFabricTools(server, fabricAttribution.operations);
-	const liveCaller = { surface: callerSurface, isOperator, fabric: fabricAttribution };
+	if (anonymousSteering) gateAnonymousSteeringTools(server, ANONYMOUS_STEERING_TOOLS);
+	const liveCaller = { surface: anonymousSteering ? ANONYMOUS_STEERING_SURFACE : callerSurface, isOperator, fabric: fabricAttribution };
 	// ADR 0033: quarantine, contract, idempotency and deadline checks on every tool registered below.
 	if (substrate.dataplane !== null) gateDataplaneCalls(server, substrate.dataplane, callerSurface ?? "unattributed");
 	const liveOptions = (args: unknown, sessionBinding?: string) => ({ caller: liveCaller, sessionBinding, preparedLiveDispatch: context?.preparedLiveDispatch, invocationArgs: args });
@@ -4910,7 +4923,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	if (substrate.steering.enabled) {
 		const steering = substrate.steering;
 		// Authorship is the transport's: the caller's surface and operator flag, never a tool argument.
-		const steeringCaller: SteeringCaller = { surface: callerSurface, isOperator };
+		const steeringCaller: SteeringCaller = anonymousSteering ? { surface: ANONYMOUS_STEERING_SURFACE, isOperator: true } : { surface: callerSurface, isOperator };
 		const steeringReply = (result: SteeringWriteResult) => (steeringFailed(result) ? { ...json(result), isError: true } : json(result));
 		server.registerTool(
 			"steering_queue",

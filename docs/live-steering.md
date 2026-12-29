@@ -34,6 +34,19 @@ Overrides never bypass unknown/expired/closed targets. Queue authors are authent
 
 Delivery order is per target session: directives for one target session are delivered in sequence order, where the sequence is the number that session's counter gave the directive when it was queued. No order is promised across different target sessions.
 
+## Anonymous steering (`SUBSTRATE_STEERING_ANONYMOUS`)
+
+Emergency Fix 1 (2026-12-29 owner directive). While `SUBSTRATE_STEERING_ANONYMOUS` is on (default off), a caller with **no bearer token at all** may reach the MCP endpoint for the live-session steering tools only. This exists so a steering client needs nothing but the MCP connection: no token is minted, stored or presented for it.
+
+The admission is narrow at every seam:
+
+- The transport exempts only `POST /mcp` and only when no `Authorization` header is present. A bearer that names no surface is still refused 401, exactly as before, and every other route keeps its posture (`GET /healthz` stays open as it always was).
+- The tool registry refuses every tool except `docs_steering_session`, `steering_session_heartbeat`, `steering_session_close`, `steering_queue`, `steering_list` and `steering_acknowledge` with a typed `anonymous-steering-only` error. The F11 messaging tools, the `steering_phase_*` tools and the REST steering face stay authenticated.
+- Inside the steering boundary the caller acts as the `anonymous-steering` principal: it joins `SUBSTRATE_PLANNING_STEERING_PRINCIPALS` while the switch is on, holds operator authority for queue/ack/list only, and owns its sessions under that surface for the owner-proof tools. Its general operator bit stays off.
+- Queued directives record `author_principal_id` `anonymous-steering`, kind human: visibly payload-claimed, never a named agent. Session bindings still gate every private operation — anonymity removes the token, not the proof.
+
+`SUBSTRATE_PLANNING_STEERING` must also be on for the inbox tools to exist. Turning the switch off restores the full 401 posture with no other change.
+
 ## Refusals, audit and concurrent reads
 
 Well-shaped missing/wrong-proof, foreign, unknown, expired and closed private targets share REST **404**, the same application headers and this body:
@@ -93,6 +106,7 @@ The key index and the sequence are durable (migrations 44 and 45, with the audit
 | --- | --- |
 | `SUBSTRATE_PLANNING_STEERING` | default off: no inbox MCP tools or `/steering/*` routes; lifecycle docs-session/heartbeat/close MCP tools register independently |
 | `SUBSTRATE_PLANNING_STEERING_PRINCIPALS` | allowed operator authors; empty refuses all authors |
+| `SUBSTRATE_STEERING_ANONYMOUS` | default off: untokened callers refused at the transport; on: an untokened `POST /mcp` caller may invoke the six steering tools as the `anonymous-steering` principal (see above) |
 | `SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE` | opt-in migrations 33/34 and 44/45 and durable inbox; missing sink fails writes closed |
 | `SUBSTRATE_LIVE_SESSION_LEASE_S` | default 3600 seconds, 60..86400; mandatory migration 42 has no opt-in |
 | `SUBSTRATE_STEERING_SESSIONS_TABLE` | historical migration 37 selection only; runtime cache removed, applied SQL/history unchanged |

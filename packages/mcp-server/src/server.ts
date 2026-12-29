@@ -834,6 +834,11 @@ export function createHttpServer(
 		// read. A signed handoff's sender and a forced release's authority are decided
 		// from this and never from an argument.
 		const operatorScope = operatorScopeFor(config, surface);
+		// Emergency Fix 1: SUBSTRATE_STEERING_ANONYMOUS admits an untokened caller
+		// to POST /mcp for the steering tools only (the tool gate in mcp.ts does
+		// the scoping). A present bearer is never anonymous: an unmapped one is
+		// refused by the gate below, exactly as today.
+		const anonymousSteering = config.steeringAnonymous && surface === null && !authorization;
 		const caller: McpCaller = {
 			surface,
 			// FR-19: a scoped operator holds operator authority on a route whose operation is in
@@ -841,6 +846,7 @@ export function createHttpServer(
 			// and no tool inherits operator from it.
 			isOperator: fabric.isOperator && (operatorScope === undefined || (fabricOperation !== undefined && operatorScope.has(fabricOperation))),
 			...(fabric.attribution ? { fabric: fabric.attribution } : {}),
+			...(anonymousSteering ? { anonymousSteering: true } : {}),
 			// Only while the bridge is on. A bare local run keeps the MCP defaults.
 			...(anonymousBridge(config) ? { tokenedSurfaces: new Set([...tokenedSurfaces(config), ...(surface !== null ? [surface] : [])]) } : {}),
 		};
@@ -923,7 +929,7 @@ export function createHttpServer(
 			!supersetWebhook &&
 			(unmappedBearer(config, authorization) ||
 				publicEdgeNeedsBearer(req.headers[PUBLIC_EDGE_HEADER], req.method, url.pathname, surface) ||
-				(!openHealth && !config.allowAnonymous && surface === null))
+				(!openHealth && !config.allowAnonymous && surface === null && !(anonymousSteering && (req.method ?? "GET") === "POST" && url.pathname === "/mcp")))
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
 			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];

@@ -112,10 +112,19 @@ export const SURFACES = [
 	// borrowing the dual-listed human `muse` surface. The F2 record is
 	// P-SPE-31 P3 (PR #375). See docs/muse-agent-surface.md.
 	"muse-agent",
+	// Emergency Fix 1 (2026-12-29 owner directive): the unauthenticated
+	// live-session steering principal. No token is ever minted for it; it
+	// exists so the session store's surface check and the steering audit
+	// attribution have a real, distinct principal to record for a caller
+	// SUBSTRATE_STEERING_ANONYMOUS admits. See docs/live-steering.md.
+	"anonymous-steering",
 	// Guest seats, last so no earlier position moves. See docs/guest-tenants.md.
 	...GUEST_SURFACES,
 ] as const;
 export type Surface = (typeof SURFACES)[number];
+
+/** The unauthenticated steering principal (Emergency Fix 1): a surface no token names, admitted only while SUBSTRATE_STEERING_ANONYMOUS is on. */
+export const ANONYMOUS_STEERING_SURFACE: Surface = "anonymous-steering";
 
 export function isSwarmSurface(surface: string | null | undefined): surface is SwarmSurface {
 	return typeof surface === "string" && (SWARM_SURFACES as readonly string[]).includes(surface);

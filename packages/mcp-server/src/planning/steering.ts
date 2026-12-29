@@ -36,11 +36,21 @@ import { z } from "zod";
 import { redact } from "../redact.ts";
 import { errnoCode } from "./index.ts";
 import { SESSION_ID_RE } from "./presence.ts";
+import { ANONYMOUS_STEERING_SURFACE } from "../types.ts";
 
 export const STEERING_ENABLED_ENV = "SUBSTRATE_PLANNING_STEERING";
 export const STEERING_PRINCIPALS_ENV = "SUBSTRATE_PLANNING_STEERING_PRINCIPALS";
 /** The agent-principals allowlist (F2): agent authors are admitted only from this list; empty refuses every agent. */
 export const STEERING_AGENT_PRINCIPALS_ENV = "SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS";
+/**
+ * Emergency Fix 1 (2026-12-29 owner directive): the switch that admits an untokened caller to the
+ * live-session steering tools only. While it is on, {@link ANONYMOUS_STEERING_PRINCIPAL} joins the
+ * human allowlist below; the transport half of the admission lives in `server.ts` and the tool gate
+ * in `mcp.ts`. Off by default, and a malformed value is a typed error like every steering setting.
+ */
+export const STEERING_ANONYMOUS_ENV = "SUBSTRATE_STEERING_ANONYMOUS";
+/** The principal an admitted untokened steering caller acts and is audited as: visibly claimed, never a named agent. */
+export const ANONYMOUS_STEERING_PRINCIPAL = ANONYMOUS_STEERING_SURFACE;
 export const STEERING_RATE_PER_MIN_ENV = "SUBSTRATE_PLANNING_STEERING_RATE_PER_MIN";
 
 export const DEFAULT_STEERING_RATE_PER_MIN = 10;
@@ -1048,12 +1058,16 @@ export type SteeringConfigResult = { ok: true; settings: SteeringSettings } | { 
 export function loadSteeringSettings(env: Readonly<Record<string, string | undefined>>): SteeringConfigResult {
 	const errors: SteeringConfigError[] = [];
 	const enabled = booleanSetting(env, STEERING_ENABLED_ENV, false, errors);
+	const anonymous = booleanSetting(env, STEERING_ANONYMOUS_ENV, false, errors);
 	const allowlist = principalSetting(env, STEERING_PRINCIPALS_ENV, errors);
 	const agentAllowlist = principalSetting(env, STEERING_AGENT_PRINCIPALS_ENV, errors);
 	const ratePerMin = integerSetting(env, STEERING_RATE_PER_MIN_ENV, DEFAULT_STEERING_RATE_PER_MIN, STEERING_RATE_BOUNDS, errors);
 
 	if (errors.length > 0) return { ok: false, errors };
-	return { ok: true, settings: { enabled, allowlist, agentAllowlist, ratePerMin } };
+	// Emergency Fix 1: the anonymous steering principal joins the human allowlist only while its own
+	// switch is on, so a queued directive from an admitted untokened caller is attributed to it.
+	const withAnonymous = anonymous && !allowlist.includes(ANONYMOUS_STEERING_PRINCIPAL) ? [...allowlist, ANONYMOUS_STEERING_PRINCIPAL].sort(compareText) : allowlist;
+	return { ok: true, settings: { enabled, allowlist: withAnonymous, agentAllowlist, ratePerMin } };
 }
 
 export interface SteeringExpirySettings {

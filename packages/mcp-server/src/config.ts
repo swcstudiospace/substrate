@@ -1483,6 +1483,8 @@ subgraphLibrary: boolean;
 	planningCheckpoint: CheckpointDirectoryResult;
 	/** `SUBSTRATE_PLANNING_STEERING*` (phase 53, SOTA-09): the steering switch, principal allowlist and rate. See `planning/steering.ts`. */
 	steering: SteeringConfigResult;
+	/** `SUBSTRATE_STEERING_ANONYMOUS` (Emergency Fix 1, 2026-12-29 owner directive): on admits an untokened POST /mcp caller to the live-session steering tools only, attributed as the `anonymous-steering` principal. Off by default. See `planning/steering.ts`. */
+	steeringAnonymous: boolean;
 	/** `SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE` (phase 53, SOTA-09): on lets `migrate()` create `planning_steering_audit`. Off by default. */
 	steeringAuditTable: boolean;
 	/** Historical migration-37 selection only; no runtime session cache or live authorization role. */
@@ -2642,6 +2644,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		planningCheckpoint: loadCheckpointDirectory(env),
 		// Phase 53 (SOTA-09): the steering switch, allowlist and rate. Environment only; a bad value is a typed result.
 		steering: loadSteeringSettings(env),
+		steeringAnonymous: envFlag(env.SUBSTRATE_STEERING_ANONYMOUS),
 		// Phase 53 (SOTA-09): the audit table opt-in. Off creates nothing at boot; on creates it through the gated migration step.
 		steeringAuditTable: steeringAuditTableEnabled(env),
 		steeringRegistered: steeringToolsRegistered(env),

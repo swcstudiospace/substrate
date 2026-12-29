@@ -690,6 +690,7 @@ import {
 } from "./skills/registry.ts";
 import {
 	ACTORS,
+	ANONYMOUS_STEERING_SURFACE,
 	EDGE_KINDS,
 	EVENT_KINDS,
 	SURFACES,
@@ -1671,6 +1672,9 @@ export const LIVE_BRIEF_INPUT = z.object({
 function liveCallKey(invocation: LiveSessionInvocation): string {
 	return createHash("sha256").update(canonicalJson({ caller: { surface: invocation.caller.surface, isOperator: invocation.caller.isOperator }, tool: invocation.tool, operation: invocation.operation, args: invocation.args, binding: invocation.sessionBinding, session: invocation.sessionId, directive: invocation.directiveId, kind: invocation.kind })).digest("hex");
 }
+/** The steering inbox tools: the ones an admitted anonymous steering caller holds operator authority for (Emergency Fix 1). */
+const ANONYMOUS_STEERING_OPERATOR_TOOLS: ReadonlySet<string> = new Set(["steering_queue", "steering_acknowledge", "steering_list"]);
+
 function liveInvocationFor(caller: LiveSessionCaller, call: McpToolCall): LiveSessionInvocation | null {
 	const base = { caller, tool: call.tool, args: call.args };
 	if (call.tool === "docs_steering_session") {
@@ -2980,8 +2984,13 @@ export class Substrate {
 		this.noteHindsightOutbox();
 	}
 	/** Reserve every live cost before resolving any batch target or recording any generic audit. */
-	async prepareLiveBatch(caller: LiveSessionCaller, calls: McpToolCall[]): Promise<LiveBatchPreparation> {
-		const invocations = calls.flatMap((call) => { const invocation = liveInvocationFor(caller, call); return invocation === null ? [] : [invocation]; });
+	async prepareLiveBatch(caller: LiveSessionCaller & { anonymousSteering?: boolean }, calls: McpToolCall[]): Promise<LiveBatchPreparation> {
+		// Emergency Fix 1: an untokened caller admitted for steering prepares as the
+		// `anonymous-steering` principal — operator for the inbox tools, a plain
+		// owner for its own session tools — exactly the callers createMcpServer
+		// dispatches with, so the prepared keys match the dispatched ones.
+		const anonymous = caller.anonymousSteering === true && caller.surface === null;
+		const invocations = calls.flatMap((call) => { const invocation = liveInvocationFor(anonymous ? { surface: ANONYMOUS_STEERING_SURFACE, isOperator: ANONYMOUS_STEERING_OPERATOR_TOOLS.has(call.tool) } : caller, call); return invocation === null ? [] : [invocation]; });
 		const keys = invocations.map(liveCallKey);
 		const callsDigest = createHash("sha256").update(canonicalJson(calls)).digest("hex");
 		const prepared = await this.liveBoundary.prepareBatch(invocations);
@@ -2992,7 +3001,7 @@ export class Substrate {
 			if (key === undefined) throw new Error("live session preparation invariant violated");
 			return { key, prepared: entry };
 		});
-		this.preparedBatches.set(batch, { caller: { surface: caller.surface, isOperator: caller.isOperator }, callsDigest, entries });
+		this.preparedBatches.set(batch, { caller: { surface: anonymous ? ANONYMOUS_STEERING_SURFACE : caller.surface, isOperator: caller.isOperator }, callsDigest, entries });
 		return { ok: true, batch, live: invocations.length > 0 };
 	}
 
