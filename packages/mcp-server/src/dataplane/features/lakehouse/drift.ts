@@ -21,6 +21,8 @@ export interface DriftData extends DashboardDrift {
 const READER_ROLE = "superset_reader";
 const READABLE: ReadonlySet<string> = new Set<string>([...AGGREGATE_VIEWS, ...OPERATOR_VIEWS]);
 const MAX_LINES = 50;
+/** Its ClickHouse datasets are granted to `substrate_operator` alone, so the account this signs in with cannot compare it. */
+const UNSEEN_DASHBOARD = "memory-fabric";
 
 const sha = (value: unknown): string => createHash("sha256").update(canonicalJson(value)).digest("hex");
 
@@ -43,8 +45,8 @@ function roleDrift(grants: readonly string[]): string[] {
 async function compare(ports: Ports, deps: FeatureDeps): Promise<DriftData[]> {
 	const superset = ports.superset(deps);
 	if (superset === null) throw new Unavailable("Superset is not configured");
-	const repo = readAssets().dashboards;
-	const live = await superset.dashboards();
+	const repo = readAssets().dashboards.filter((dashboard) => dashboard.slug !== UNSEEN_DASHBOARD);
+	const live = (await superset.dashboards()).filter((dashboard) => dashboard.slug !== UNSEEN_DASHBOARD);
 	const drift = dashboardDrift(repo, live);
 	const slugs = new Set([...repo.map((dashboard) => dashboard.slug), ...live.map((dashboard) => dashboard.slug)]);
 	const found: DriftData[] = [...slugs].map((slug) => ({

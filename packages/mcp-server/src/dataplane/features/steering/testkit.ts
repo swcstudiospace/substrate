@@ -165,7 +165,7 @@ export function world(control: ControlPlanePort | null = null) {
 	const config = stub<SubstrateConfig>({
 		operatorTokens: new Set(["token-cursor"]),
 		tokens: new Map([["token-cursor", "cursor"]]),
-		presence: { enabled: true, ttlS: 120 },
+		presence: { enabled: true, ttlS: 120, workTtlS: 14_400 },
 	});
 
 	const harness = testHarness(STEERING_MODULES, { now: () => new Date(clock.ms), ledger, substrate, config });

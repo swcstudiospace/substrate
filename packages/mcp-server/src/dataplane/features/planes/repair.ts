@@ -4,6 +4,7 @@ import { contentHash, HASH_TENANT, HASH_VERSION_MARKER } from "../../../memory-w
 import type { MemoryEntry, Surface } from "../../../types.ts";
 import { action, creation, feature, type FeatureDeps, type FeatureModule, type FeatureRecord, type ServerContext, walkLedger, walkRecords, writerOf } from "../../engine/types.ts";
 import type { LeaseTransitionRepair, MemoryAuditReattestation, MemoryDriftRepair } from "../../catalogue/planes.ts";
+import { rotation } from "../rotation.ts";
 import { auditedEntries } from "./audit.ts";
 import { differs, type Hold, ledgerHold, type NodeRow, rowHold } from "./lease-view.ts";
 import { type DriftFinding, planesPort } from "./port.ts";
@@ -165,6 +166,11 @@ export interface AttestationData extends MemoryAuditReattestation {
 	readonly ruling: { readonly by: string; readonly reason: string } | null;
 }
 
+/** Findings looked at, and records moved, per sweep run: each may read the ledger back to the entry's creation. */
+export const ATTESTATIONS_PER_RUN = 25;
+const unattestedFindings = rotation<DiscrepancyData>(DISCREPANCY, { state: ["open", "acknowledged", "reopened"], keyPrefix: "memory/" }, ATTESTATIONS_PER_RUN);
+const unfinishedAttestations = rotation<AttestationData>(ATTESTATION, { state: ["detected", "attested"] }, ATTESTATIONS_PER_RUN);
+
 function hashMatches(entry: MemoryEntry, recorded: string): boolean {
 	const base = { scope: entry.scope, kind: entry.kind, subject: entry.subject ?? null, text: entry.text, writer: entry.writer };
 	return recorded === contentHash(base) || recorded === contentHash({ ...base, hv: HASH_VERSION_MARKER, tenant: HASH_TENANT });
@@ -272,7 +278,7 @@ export const attestationModule: FeatureModule = feature<AttestationData>({
 				const entry = await entryOf(context.deps, record.data.entryId);
 				if (entry !== null) await act(record.key, hashMatches(entry, record.data.contentHash) ? "attest" : "quarantine");
 			};
-			await eachIsolated(walkRecords<DiscrepancyData>(context, DISCREPANCY, { state: ["open", "acknowledged", "reopened"], keyPrefix: "memory/" }), async (finding) => {
+			await eachIsolated(await unattestedFindings(context), async (finding) => {
 				const entry = await entryOf(context.deps, finding.data.key);
 				if (entry?.entry_hash === undefined) return;
 				const key = `${entry.id}/${entry.entry_hash}`;
@@ -280,7 +286,7 @@ export const attestationModule: FeatureModule = feature<AttestationData>({
 				if ((await auditEvent(context.deps, { entryId: entry.id, entryCreatedAt: entry.created })) !== null) return;
 				stored(await context.features.create(ATTESTATION, { entryId: entry.id, contentHash: entry.entry_hash }));
 			});
-			await eachIsolated(walkRecords<AttestationData>(context, ATTESTATION, { state: ["detected", "attested"] }), async (record) => {
+			await eachIsolated(await unfinishedAttestations(context), async (record) => {
 				if (record.state === "detected") await judge(record);
 				else await act(record.key, "verify");
 			});

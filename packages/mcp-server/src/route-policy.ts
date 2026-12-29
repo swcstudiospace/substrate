@@ -56,6 +56,8 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/slo/history": GLOBAL("service-level aggregates over time; they carry no repository content"),
 	"/rag/state": GLOBAL("the RAG state machine snapshot; it names no repository"),
 	"/context/append": GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
+	"/presence/publish": GATED("presencePublish: the named repository must be granted to the caller's surface; the entry is keyed by the authenticated surface"),
+	"/nudges": GATED("nextAction: the named repository must be granted to the caller's surface before any signal is read"),
 	"/mcp": GLOBAL("the MCP transport; each tool it carries is checked against MCP_TOOL_POLICY before it runs"),
 };
 
@@ -72,6 +74,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	session_context: GATED("scopedRepoRefusal: the named repository must be granted"),
 	context_append: GLOBAL("writes only the caller's own surface and session context window; it names no repository"),
 	context_window: GLOBAL("reads only the caller's own surface and session context window; it names no repository"),
+	context_peek: GATED("followAccess: the target must be live in the caller's own repository-scoped registry view and shadow-granted; every refusal answers the same not-found"),
+	next_action: GATED("nextAction: the named repository must be granted to the caller's surface before any signal is read"),
+	mesh_describe: GLOBAL("static data product metadata; it holds no repository data"),
 	dataplane_describe: GLOBAL("the data plane's feature descriptions and input schemas; they hold no repository data"),
 	dataplane_get: GATED("FeatureEngine.get and list: a record's repository, and a repository named by the filter, must be granted; a listing is narrowed to granted repositories"),
 	dataplane_act: GATED("FeatureEngine.create and act: the record's repository must be granted before anything runs"),

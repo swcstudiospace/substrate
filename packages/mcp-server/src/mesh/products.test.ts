@@ -6,9 +6,17 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FABRIC_SUBJECTS } from "../fabric/subjects.ts";
 import { WH_VIEWS } from "../planes/databend.ts";
+import { REDPANDA_TOPICS } from "../redpanda-topics.ts";
 import { DATA_PRODUCTS, productOfSubject, productOfView } from "./products.ts";
 
 const ROOT = join(import.meta.dir, "../../../..");
+const DATASETS = join(ROOT, "infra/superset/assets/datasets");
+
+/** The table names of one Superset database's dataset assets. */
+function datasetNames(database: string): string[] {
+	const directory = join(DATASETS, database);
+	return readdirSync(directory).map((file) => /^table_name:\s*(\S+)/m.exec(readFileSync(join(directory, file), "utf8"))?.[1] ?? file);
+}
 
 describe("data products", () => {
 	test("every fabric subject has an owner", () => {
@@ -26,11 +34,23 @@ describe("data products", () => {
 	});
 
 	test("every Superset warehouse dataset is a warehouse view with an owner", () => {
-		const directory = join(ROOT, "infra/superset/assets/datasets/substrate_warehouse");
-		const views = readdirSync(directory).map((file) => /^table_name:\s*(\S+)/m.exec(readFileSync(join(directory, file), "utf8"))?.[1] ?? file);
+		const views = datasetNames("substrate_warehouse");
 		expect(views.length).toBeGreaterThan(0);
 		const warehouse: ReadonlySet<string> = new Set(WH_VIEWS);
 		expect(views.filter((view) => !warehouse.has(view) || productOfView(view) === null)).toEqual([]);
+	});
+
+	// Equal as sorted lists: an unowned name, a second owner and an entry nothing backs all fail.
+	test("every Superset dataset outside the warehouse has exactly one owner", () => {
+		const names = readdirSync(DATASETS).filter((database) => database !== "substrate_warehouse").flatMap(datasetNames);
+		expect(names.length).toBeGreaterThan(0);
+		expect(DATA_PRODUCTS.flatMap((product) => product.datasets).sort()).toEqual(names.sort());
+	});
+
+	test("every telemetry topic has exactly one owner", () => {
+		const names = REDPANDA_TOPICS.map((topic) => topic.name).filter((name) => name.startsWith("fabric-telemetry."));
+		expect(names.length).toBeGreaterThan(0);
+		expect(DATA_PRODUCTS.flatMap((product) => product.topics).sort()).toEqual(names.sort());
 	});
 
 	test("ids and entries are unique, and each owner path exists", () => {

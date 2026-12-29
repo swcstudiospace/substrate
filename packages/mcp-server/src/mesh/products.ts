@@ -1,10 +1,12 @@
 /**
- * The data mesh registry (ADR 0037): every domain's data product, the event currents it publishes and the warehouse views that
- * serve it. It is the machine-checked half of `docs/data-mesh/README.md`: `products.test.ts` fails when a fabric subject, a
- * warehouse view or a Superset dataset has no owning product, so nothing joins the mesh unowned.
+ * The data mesh registry (ADR 0037): every domain's data product, the event currents it publishes and the warehouse views,
+ * Superset datasets and telemetry topics that serve it. It is the machine-checked half of `docs/data-mesh/README.md`:
+ * `products.test.ts` fails when a fabric subject, a warehouse view, a Superset dataset or a `fabric-telemetry.` topic has no
+ * owning product, so none of these joins the mesh unowned.
  *
- * A name ending in `.` or `_` is a family: a new subject or view inside it needs no edit here. Any other name is one subject
- * (and its `.` descendants) or exactly one view. The longest match wins. The registry reads no store and grants nothing.
+ * Among subjects and views, a name ending in `.` or `_` is a family: a new one inside it needs no edit here. Any other name
+ * is one subject (and its `.` descendants) or exactly one view. The longest match wins. Datasets and topics are always exact
+ * names. The registry reads no store and grants nothing.
  */
 
 /** The authoritative writers of ADR 0024 and ADR 0033; a product names the one its facts come from. */
@@ -26,6 +28,10 @@ export interface DataProduct {
 	currents: readonly string[];
 	/** Warehouse views and view families it serves: its analytical ports. */
 	views: readonly string[];
+	/** Superset datasets it serves from outside the warehouse, by table name. */
+	datasets: readonly string[];
+	/** Redpanda telemetry topics that carry its facts. */
+	topics: readonly string[];
 }
 
 export const DATA_PRODUCTS: readonly DataProduct[] = [
@@ -36,6 +42,8 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		ownedBy: "packages/ledger",
 		currents: ["ledger.", "alert.anchor.", "alert.ledger", "alert.audit."],
 		views: ["wh_v_ledger_chain", "wh_v_anchor_", "wh_v_error_burn"],
+		datasets: [],
+		topics: [],
 	},
 	{
 		id: "work-coordination",
@@ -44,6 +52,8 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		ownedBy: "packages/mcp-server/src/gpc",
 		currents: ["lease.", "gpc."],
 		views: ["wh_v_graph_", "wh_v_lease_", "wh_v_loop_", "wh_v_swarm_", "wh_v_handoff_"],
+		datasets: [],
+		topics: [],
 	},
 	{
 		id: "live-steering",
@@ -52,6 +62,8 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		ownedBy: "packages/mcp-server/src/planning",
 		currents: ["steering."],
 		views: ["wh_v_steering"],
+		datasets: [],
+		topics: [],
 	},
 	{
 		id: "memory-recall",
@@ -60,6 +72,8 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		ownedBy: "packages/mcp-server/src/fabric",
 		currents: ["recall.", "telemetry.", "learn.", "alert.recall", "alert.consolidation."],
 		views: ["wh_v_memory_", "wh_v_recall_", "wh_v_contradictions", "wh_v_hindsight_", "wh_v_corpus_", "wh_v_docs_"],
+		datasets: ["memory_recall_events", "memory_plane_spans"],
+		topics: ["fabric-telemetry.recall"],
 	},
 	{
 		id: "cognition",
@@ -68,6 +82,8 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		ownedBy: "packages/mcp-server/src/planes",
 		currents: ["anda."],
 		views: ["wh_v_anda_"],
+		datasets: [],
+		topics: [],
 	},
 	{
 		id: "agent-activity",
@@ -76,6 +92,8 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		ownedBy: "packages/collectors",
 		currents: [],
 		views: ["wh_v_tool_calls_", "wh_v_resource_"],
+		datasets: ["memory_tool_events"],
+		topics: ["fabric-telemetry.tool"],
 	},
 	{
 		id: "fabric-health",
@@ -84,6 +102,8 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		ownedBy: "packages/mcp-server/src/fabric",
 		currents: ["dlq.", "view.", "alert.consumer.", "alert.sequence.", "alert.superset.", "alert.anomaly"],
 		views: ["wh_v_sync_"],
+		datasets: [],
+		topics: [],
 	},
 ];
 

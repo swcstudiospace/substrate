@@ -1172,4 +1172,16 @@ describe("tool receipts (SUBSTRATE_TOOL_RECEIPTS)", () => {
 		await harness.substrate.dataPlaneIdle();
 		expect(receipts(ledger).map((event) => event.payload["call_id"])).toEqual(["toolu_1"]);
 	});
+
+	test("a member tool call an instrumented harness also reports is stored once, whichever arrives first", async () => {
+		const ledger = fakeLedger();
+		const harness = await serve();
+		const own = (tool: string, callId: string): EventInput => ({ ...receipt({ call_id: callId, tool }), session_id: "ultrathink:p-1" });
+		await harness.post(own("ultrathink_plan", "own-1"));
+		await harness.post(receipt({ call_id: "toolu_1", tool: "mcp__ultrathink__ultrathink_plan" }));
+		await harness.post(receipt({ call_id: "toolu_2", tool: "mcp__swarm__run" }));
+		await harness.post(own("swarm_run", "own-2"));
+		await harness.substrate.dataPlaneIdle();
+		expect(receipts(ledger).map((event) => event.payload["call_id"])).toEqual(["toolu_1", "toolu_2"]);
+	});
 });

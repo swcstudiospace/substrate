@@ -207,6 +207,10 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// The context window is derived and expiring, and both calls sit inside a turn: an unwritable audit file must not fail it.
 	"context_append",
 	"context_window",
+	// Advisory reads that also sit inside a turn: a peek (its observation is noted on the target's own chain), a nudge and the mesh description.
+	"context_peek",
+	"next_action",
+	"mesh_describe",
 	// ADR 0033: the data plane reads move nothing.
 	"dataplane_describe",
 	"dataplane_get",

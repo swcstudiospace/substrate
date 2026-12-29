@@ -90,6 +90,7 @@ import { INSIGHT_ROUTE, routeKey } from "./insights/route.ts";
 import type { GraphTeachable, HourReport, Substrate, SubstrateObserver, VerifyOptions, VerifyVerdict } from "./service.ts";
 import { isGuestSurface, type Surface } from "./types.ts";
 import { SERVED_TOOL_NAMES } from "./tool-names.ts";
+import type { ToolCallReport, ToolTelemetryEvent } from "./tool-telemetry.ts";
 
 /** Kept in step with `packages/mcp-server/package.json`. Reported as `service.version`. */
 export const SUBSTRATE_VERSION = "0.1.0";
@@ -242,6 +243,11 @@ export interface Observability {
 	 */
 	/** `args` are the unrecorded call's, for CF-IDENTITY-16's digest; the alarm never carries them. */
 	onAuditUnwritten?: ((info: AuditUnwrittenInfo, args?: unknown) => void) | undefined;
+	/**
+	 * DM-167-02: told of each MCP tool call's surface, bounded tool label, outcome and latency, never its arguments. Set through
+	 * `observer.toolEvents` when tool telemetry is on; unset, nothing is reported. A wiring seam, like `onAuditUnwritten`.
+	 */
+	onToolCall?: ((report: ToolCallReport) => void) | undefined;
 	readonly resource: { name: string; version: string; instance: string };
 	readonly exporter: PeriodicExporter | null;
 	/** The observer handed to `Substrate`, so brief/emit/claim are measured. */
@@ -485,6 +491,12 @@ export function createObservability(
 		},
 		cached(sample) {
 			instruments.recordCache(sample);
+		},
+		toolEvents(record) {
+			api.onToolCall = record;
+		},
+		nudge(sample) {
+			instruments.recordNudge(sample);
 		},
 		plane(sample) {
 			instruments.recordPlane(sample);
@@ -816,6 +828,15 @@ export const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
 	steering_wait: true,
 };
 
+function reportToolCall(observability: Pick<Observability, "onToolCall">, surface: Surface | null, call: McpToolCall, outcome: ToolTelemetryEvent["outcome"], latencyMs: number): void {
+	observability.onToolCall?.({ surface: surface ?? "unknown", tool: toolLabel(call.tool), outcome, latencyMs });
+}
+
+/** Reports calls refused before dispatch: none of them ran, so none has a latency. */
+export function reportDeniedToolCalls(observability: Pick<Observability, "onToolCall">, surface: Surface | null, calls: readonly McpToolCall[]): void {
+	for (const call of calls) reportToolCall(observability, surface, call, "denied", 0);
+}
+
 /**
  * Record each tool call, and report the ones that must not run.
  *
@@ -836,7 +857,7 @@ export const PRIVATE_LIVE_TARGET_TOOLS: Readonly<Record<string, true>> = {
  * because an append-only chain is corrected by appending, never by editing.
  */
 export async function auditToolCalls(
-	observability: Pick<Observability, "audit" | "instruments" | "onAuditUnwritten">,
+	observability: Pick<Observability, "audit" | "instruments" | "onAuditUnwritten" | "onToolCall">,
 	surface: Surface | null,
 	calls: McpToolCall[],
 	transport: AuditTransport = "mcp",
@@ -891,6 +912,8 @@ export async function auditToolCalls(
 			await batchNotDispatched(observability, transport, recorded);
 		}
 	}
+	// A batch is refused whole, so every call in it is denied, the ones recorded `allowed` too. REST routes are not tool calls.
+	if (denials.size > 0 && transport === "mcp") reportDeniedToolCalls(observability, surface, calls);
 	return { denials };
 }
 
@@ -922,19 +945,28 @@ export function recordToolDispatch(observability: Pick<Observability, "instrumen
  * wall time rather than a split nobody timed. The sample is recorded whether or
  * not the dispatch threw: a failed tool still cost the caller its wait. The
  * error itself is never swallowed.
+ *
+ * Each call is also reported to `onToolCall`: `error` when the dispatch threw or `failed` says its reply was an error.
  */
 export async function measureToolDispatch<T>(
-	observability: Pick<Observability, "instruments">,
+	observability: Pick<Observability, "instruments" | "onToolCall">,
 	surface: Surface | null,
 	calls: McpToolCall[],
 	dispatch: () => Promise<T>,
+	failed?: (id: unknown) => boolean,
 ): Promise<T> {
 	const started = performance.now();
+	let threw = true;
 	try {
-		return await dispatch();
+		const result = await dispatch();
+		threw = false;
+		return result;
 	} finally {
 		const durationMs = performance.now() - started;
-		for (const call of calls) recordToolDispatch(observability, { surface: surface ?? "unknown", tool: call.tool, durationMs });
+		for (const call of calls) {
+			recordToolDispatch(observability, { surface: surface ?? "unknown", tool: call.tool, durationMs });
+			reportToolCall(observability, surface, call, threw || failed?.(call.id) === true ? "error" : "ok", durationMs);
+		}
 	}
 }
 

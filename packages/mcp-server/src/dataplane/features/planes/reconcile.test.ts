@@ -5,7 +5,7 @@ import type { MemoryEntry } from "../../../types.ts";
 import { actions, DAY, fakeSql, HOUR, ledgerEvent, OPERATOR, read, record, SECOND, START, world } from "./fixtures.testkit.ts";
 import type { PlanesPort, ReconcileRunResult } from "./port.ts";
 import { COVERAGE, coverageModule, DISCREPANCY, discrepancyModule, recordDrillRuns } from "./reconcile.ts";
-import { ATTESTATION, attestationModule, LEASE_REPAIR, leaseRepairModule } from "./repair.ts";
+import { ATTESTATION, attestationModule, ATTESTATIONS_PER_RUN, LEASE_REPAIR, leaseRepairModule } from "./repair.ts";
 
 interface Listed {
 	readonly key: string;
@@ -173,6 +173,35 @@ function unattested(row: MemoryEntry) {
 }
 
 describe("CF-PLANES-05 memory attestation", () => {
+	test("a large backlog of unattested rows is attested a bounded number per run", async () => {
+		const rows = new Map(Array.from({ length: 2 * ATTESTATIONS_PER_RUN + 10 }, (_, at) => [`m${at}`, entry(`m${at}`, `fact ${at}`)]));
+		const ledger: ReturnType<typeof ledgerEvent>[] = [];
+		const substrate = { index: { readEntry: async (id: string) => rows.get(id) ?? null } };
+		const port: PlanesPort = {
+			reconcile: async () => {
+				const audited = new Set(ledger.map((event) => event.payload["entry_id"]));
+				return {
+					source: "reconcile",
+					at: new Date(START).toISOString(),
+					complete: true,
+					comparisons: ["memory"],
+					findings: [...rows.keys()].filter((key) => !audited.has(key)).map((key) => ({ comparison: "memory" as const, key, detail: "no accepted audit event" })),
+				};
+			},
+		};
+		const w = world([discrepancyModule, attestationModule], { substrate, ledger, port });
+		const attested = () => w.appended.filter((event) => event.action === "planes.attestation.recorded").map((event) => event.payload?.["entry_id"]);
+		let before = 0;
+		for (let run = 0; run < 5; run += 1) {
+			await w.h.sweep();
+			w.advance(HOUR);
+			expect(attested().length - before).toBeLessThanOrEqual(ATTESTATIONS_PER_RUN);
+			before = attested().length;
+		}
+		expect(new Set(attested()).size).toBe(rows.size);
+		expect(attested()).toHaveLength(rows.size);
+	});
+
 	test("Given a row with no accepted audit event, when swept, then one late attestation is stored and the next reconcile no longer reports it.", async () => {
 		const w = unattested(entry("m1", "the build uses bun"));
 		await w.h.sweep();

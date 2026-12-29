@@ -11,6 +11,8 @@ import { type CognitionSettings, loadCognitionSettings } from "./cognition-setti
 import type { BankTopologyMode } from "./memory-banks.ts";
 import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
+import { parseNudgeMode, type NudgeMode } from "./nudges/types.ts";
+import { workDriftFromEnv, type WorkDriftSettings } from "./work-drift.ts";
 import { ConfigError } from "./config-error.ts";
 import { FEATURE_SURFACES, type FeatureSurface } from "./dataplane/catalogue/spec.ts";
 /** `loadConfig` refuses with this; `scripts/deploy-preflight.ts` reads it from the release's `config.ts`. */
@@ -1342,6 +1344,10 @@ subgraphLibrary: boolean;
 	// phase-F1:begin
 	/** F1 (SPE-51522): presence & attention. Off by default (`SUBSTRATE_PRESENCE`). */
 	presence: PresenceSettings;
+	/** AW-168-03: when an unchanged in_progress work item counts as drifting (`SUBSTRATE_WORK_STALL_MINUTES`). */
+	workDrift: WorkDriftSettings;
+	/** NG-169: tool nudges (`SUBSTRATE_NUDGES`). Off by default. */
+	nudges: NudgeMode;
 	// phase-F1:end
 	// phase-F13:begin
 	/** F13 (SPE-51525): live session shadowing. Off by default (`SUBSTRATE_SESSION_SHADOW`). */
@@ -2603,6 +2609,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		memoryScope: memoryScopeOrRefuse(env),
 		// phase-F1:begin
 		presence: presenceFromEnv(env),
+		workDrift: workDriftFromEnv(env),
+		nudges: nudgeModeOrRefuse(env),
 		// phase-F1:end
 		// phase-F13:begin
 		sessionShadow: sessionShadowOrRefuse(env),
@@ -3014,6 +3022,16 @@ function natsUrlFrom(raw: string | undefined): string | null {
 function loadWriteGuardForBoot(env: Record<string, string | undefined>): WriteGuardMode {
 	try {
 		return parseWriteGuardMode(env.SUBSTRATE_WRITE_GUARD);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+/** `SUBSTRATE_NUDGES`; an unknown value refuses boot, naming the variable only. */
+function nudgeModeOrRefuse(env: Record<string, string | undefined>): NudgeMode {
+	try {
+		return parseNudgeMode(env.SUBSTRATE_NUDGES);
 	} catch (cause) {
 		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
 		throw cause;

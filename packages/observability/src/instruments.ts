@@ -47,6 +47,7 @@ export const METRIC = {
 	briefRecall: "substrate.brief.recall",
 	recallPrefetch: "substrate.recall.prefetch",
 	eventsReplay: "substrate.events.replay",
+	nudges: "substrate.nudge.total",
 	receiptsCaptured: "substrate.receipts.captured",
 	receiptsDuplicate: "substrate.receipts.duplicate",
 	receiptsRefused: "substrate.receipts.refused",
@@ -326,6 +327,7 @@ export class SubstrateInstruments {
 	readonly docsDuration: Histogram;
 	readonly memoryExpired: Counter;
 	readonly eventsReplay: Counter;
+	readonly nudges: Counter;
 	readonly receipts: Readonly<Record<ReceiptResult, Counter>>;
 	readonly briefResult: Counter;
 	readonly briefProfileBytesSaved: Counter;
@@ -417,6 +419,10 @@ export class SubstrateInstruments {
 			description:
 				"POST /events idempotency outcomes by result (deduplicated|appended|refused|lookup_failed): a replay (or a keyed request under enforce) that took the lookup, or a request refused on the idempotency rules. Silent while SUBSTRATE_EVENT_IDEMPOTENCY is off.",
 			unit: "{event}",
+		});
+		this.nudges = registry.counter(METRIC.nudges, {
+			description: "Tool nudges by tool, outcome (delivered|followed|expired) and mode (shadow records are never shown; on). Silent while SUBSTRATE_NUDGES is off.",
+			unit: "{nudge}",
 		});
 		this.anonymousRequests = registry.counter(METRIC.anonymousRequests, {
 			description: "Untokened requests accepted while anonymous mode is on, by route and claimed surface.",
@@ -598,6 +604,11 @@ export class SubstrateInstruments {
 	/** One replay or keyed `POST /events` and what became of it. The result is the closed set in `EVENT_REPLAY_RESULTS`. */
 	recordEventReplay(sample: { result: EventReplayResult }): void {
 		this.eventsReplay.add(1, { result: sample.result });
+	}
+
+	/** One tool nudge. `tool` comes from the engine's closed set, `outcome` from the ledger and `mode` from `SUBSTRATE_NUDGES`. */
+	recordNudge(sample: { tool: string; outcome: "delivered" | "followed" | "expired"; mode: "shadow" | "on" }): void {
+		this.nudges.add(1, { tool: sample.tool, outcome: sample.outcome, mode: sample.mode });
 	}
 
 	recordCache(sample: { result: CacheMetricResult; mode: "off" | "on" | "degraded"; cacheClass?: string }): void {

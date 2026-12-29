@@ -15,21 +15,23 @@ ids, counts and closed reason codes, never content. Consumers react to it instea
 | Mesh principle | How Substrate meets it | Checked by |
 |---|---|---|
 | Domain ownership | Every product names the module that owns its contract | `products.test.ts` |
-| Data as a product | Purpose, authority, currents and views declared per product | `products.test.ts` |
+| Data as a product | Purpose, authority, currents, views, datasets and topics declared per product | `products.test.ts` |
 | Self-serve platform | NATS `FABRIC` stream, the transactional outbox, the Databend sync, Superset assets | fabric and warehouse tests |
 | Federated governance | One subject registry with data classes; unowned names fail the build | `subjects.test.ts`, `products.test.ts` |
 
 ## Data products
 
-| Product | Answers | Authority | Currents | Views |
-|---|---|---|---|---|
-| `ledger-evidence` | What happened, in what order, and is each hour anchored | GreptimeDB ledger | `fabric.ledger.*`, anchor, ledger and audit alerts | ledger chain, anchor, error burn |
-| `work-coordination` | Who holds which work and what blocks it | Postgres index | `fabric.lease.*`, `fabric.gpc.*` | graph, lease, loop, swarm, handoff |
-| `live-steering` | Which sessions are live and what was said to them | Postgres index | `fabric.steering.directive.queued` | steering |
-| `memory-recall` | What is remembered and how recall performs | Hindsight | recall, telemetry, learning and recall alerts | memory, recall, contradictions, corpus, docs |
-| `cognition` | What the nexus formed, recalled and decided | Anda nexus | `fabric.anda.*` | anda |
-| `agent-activity` | Which tools each surface calls | GreptimeDB ledger | none yet | tool calls, resources |
-| `fabric-health` | Are the currents and warehouse keeping up | NATS | dead letters, lag, sequence, anomaly and view subjects | sync lag, dead-letter trend |
+Agents read this registry at runtime with the `mesh_describe` MCP tool (optional `product` id).
+
+| Product | Answers | Authority | Currents | Views | Datasets | Topics |
+|---|---|---|---|---|---|---|
+| `ledger-evidence` | What happened, in what order, and is each hour anchored | GreptimeDB ledger | `fabric.ledger.*`, anchor, ledger and audit alerts | ledger chain, anchor, error burn | none | none |
+| `work-coordination` | Who holds which work and what blocks it | Postgres index | `fabric.lease.*`, `fabric.gpc.*` | graph, lease, loop, swarm, handoff | none | none |
+| `live-steering` | Which sessions are live and what was said to them | Postgres index | `fabric.steering.directive.queued` | steering | none | none |
+| `memory-recall` | What is remembered and how recall performs | Hindsight | recall, telemetry, learning and recall alerts | memory, recall, contradictions, corpus, docs | `memory_recall_events`, `memory_plane_spans` | `fabric-telemetry.recall` |
+| `cognition` | What the nexus formed, recalled and decided | Anda nexus | `fabric.anda.*` | anda | none | none |
+| `agent-activity` | Which tools each surface calls | GreptimeDB ledger | none yet | tool calls, resources | `memory_tool_events` | `fabric-telemetry.tool` |
+| `fabric-health` | Are the currents and warehouse keeping up | NATS | dead letters, lag, sequence, anomaly and view subjects | sync lag, dead-letter trend | none | none |
 
 ## Event current contract
 
@@ -65,8 +67,9 @@ and is not what this rule is about.
 
 ## Dashboards
 
-Superset reads warehouse views only, never an authoritative store. A dataset belongs to the product that owns its view. The
-assets under `infra/superset/assets` are applied by an operator; having them in the repository does not import them.
+Superset reads warehouse views and ClickHouse copies of telemetry and traces, never an authoritative store. A warehouse
+dataset belongs to the product that owns its view; any other dataset is named in its product's `datasets`. The assets under
+`infra/superset/assets` are applied by an operator; having them in the repository does not import them.
 
 ## Gaps
 
@@ -76,6 +79,5 @@ assets under `infra/superset/assets` are applied by an operator; having them in 
 | `agent-activity` publishes no current | A receipt current from the outbox |
 | Many views have no Superset dataset | Datasets and a chart per product |
 | Interval timers remain in product code (the ceiling is in `products.test.ts`) | Replace each with a current subscription or a database notification, lowering the ceiling |
-| No runtime discovery: agents cannot ask which product answers a question | A read-only MCP tool over the registry |
 | Nothing stops one domain reading another's tables | An import and query boundary check per product |
 | No per-product freshness objective | An objective per view, judged from `wh_v_sync_lag` |

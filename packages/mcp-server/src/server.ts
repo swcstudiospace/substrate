@@ -319,6 +319,8 @@ const JSON_BODY_ROUTES: Record<string, true> = {
 	"/memory": true,
 	"/memory/recall": true,
 	"/context/append": true,
+	"/presence/publish": true,
+	"/nudges": true,
 	"/handoff": true,
 	"/drift": true,
 	"/verify": true,
@@ -775,6 +777,7 @@ export function createHttpServer(
 			"/corpus/status": "corpus_status", "/corpus/plan": "corpus_status", "/corpus/neardup": "corpus_status", "/corpus/gaps": "corpus_status", "/corpus/root": "corpus_status", "/corpus/proof": "corpus_status", "/corpus/anchor": "corpus_status",
 			"/skills/propose": "skills_propose", "/skills/approve": "skills_approve", "/skills": "skills_list",
 			"/session/context": "session_context", "/context/append": "context_append", "/worktrees": "worktree_list", "/worktrees/report": "worktree_report",
+			"/presence/publish": "presence_publish", "/nudges": "next_action",
 			"/cross-repo/fanout": "cross_repo_fanout", "/cross-repo/status": "cross_repo_status", "/cross-repo/compensate": "cross_repo_compensate",
 			"/repo-scope/status": "repo_scope_status", "/insights": "insight_list",
 		};
@@ -1633,6 +1636,42 @@ export function createHttpServer(
 			if (!(await auditedRest(res, observability, surface, "context_append", { session_id: input.data.session_id, kind: input.data.kind ?? "output" }))) return;
 			const result = await contextWindowFor(substrate.config).append(surface, input.data);
 			sendJson(res, result.ok ? 200 : result.reason === CONTEXT_WINDOW_DISABLED ? 503 : 403, result);
+			return;
+		}
+
+		// The work board's door for a client hook with no MCP session; the same service `presence_publish` calls.
+		if (req.method === "POST" && url.pathname === "/presence/publish") {
+			if (surface === null) {
+				sendJson(res, 401, { error: "publishing presence needs an authenticated surface" });
+				return;
+			}
+			const body: unknown = JSON.parse(await readBody(req));
+			if (body === null || typeof body !== "object" || Array.isArray(body)) {
+				sendJson(res, 400, { error: "request body must be a JSON object" });
+				return;
+			}
+			const session = "session_id" in body && typeof body.session_id === "string" ? body.session_id : null;
+			// Files, intent and item text are never audited: the record names the session and repository only.
+			if (!(await auditedRest(res, observability, surface, "presence_publish", { session_id: session, ...("repo" in body && typeof body.repo === "string" ? { repo: body.repo } : {}) }))) return;
+			const reply = await substrate.presencePublish(surface, body as Record<string, unknown>);
+			sendJson(res, reply.status, reply.status === 200 ? { ok: true } : reply.body);
+			return;
+		}
+
+		if (req.method === "POST" && url.pathname === "/nudges") {
+			if (surface === null) {
+				sendJson(res, 401, { error: "nudges need an authenticated surface" });
+				return;
+			}
+			const body: unknown = JSON.parse(await readBody(req));
+			if (body === null || typeof body !== "object" || Array.isArray(body)) {
+				sendJson(res, 400, { error: "request body must be a JSON object" });
+				return;
+			}
+			const session = "session_id" in body && typeof body.session_id === "string" ? body.session_id : null;
+			if (!(await auditedRest(res, observability, surface, "next_action", { session_id: session, ...("repo" in body && typeof body.repo === "string" ? { repo: body.repo } : {}) }))) return;
+			const reply = await substrate.nextAction(surface, body as Record<string, unknown>);
+			sendJson(res, reply.status, reply.body);
 			return;
 		}
 

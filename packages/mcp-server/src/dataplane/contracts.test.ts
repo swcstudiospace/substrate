@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { argsKeys, CAPTURE_LIMITS, memberForTool, normalizeToolName, parseToolCallCapture } from "./contracts.ts";
+import { argsKeys, CAPTURE_LIMITS, memberForTool, mutatingTool, normalizeToolName, parseToolCallCapture } from "./contracts.ts";
 import { receiptEvent } from "./fixtures.testkit.ts";
 
 describe("memberForTool", () => {
@@ -24,6 +24,13 @@ describe("memberForTool", () => {
 		["gsd-core__state", "core"],
 		["gsdx__state", null],
 		["mcp__gsdx__state", null],
+		["mcp__gsdx_state", null],
+		["mcp__swarm_run", "swarm"],
+		["mcp__agent_swarm_spawn", "swarm"],
+		["mcp__agent_realm_run", "realm"],
+		["mcp__substrate_memory_search", "substrate"],
+		["mcp__ultrathink_plane_plane_board", "ultrathink"],
+		["mcp__ultrathink_answer", "ultrathink"],
 		["mcp__ultrathinker__plan", null],
 		["mcp__substratex__search", null],
 		["mcp__agent-swarmz__spawn", null],
@@ -33,7 +40,22 @@ describe("memberForTool", () => {
 	});
 });
 
+describe("mutatingTool", () => {
+	test("judges an Omp-named member tool by its own name", () => {
+		expect(mutatingTool("mcp__substrate_memory_search")).toBe(false);
+		expect(mutatingTool("mcp__substrate_memory_write")).toBe(true);
+		expect(mutatingTool("mcp__linear_search")).toBe(true);
+	});
+});
+
 describe("normalizeToolName", () => {
+	test("names a grouped substrate command by its served tool", () => {
+		const name = (command: string) => normalizeToolName("bash", { command });
+		expect(name("mcp-substrate memory write --x 1")).toBe("mcp__substrate__memory_write");
+		expect(mutatingTool(name("mcp-substrate memory recall"))).toBe(false);
+		expect(name("mcp-substrate memory_search foo")).toBe("mcp__substrate__memory_search");
+		expect(name("mcp-swarm run job")).toBe("mcp__swarm__run");
+	});
 	test.each([
 		["bash", "mcp-agent-swarm spawn --x 1", "mcp__agent-swarm__spawn"],
 		["bash", "mcp-agent-realm run-cell", "mcp__agent-realm__run_cell"],

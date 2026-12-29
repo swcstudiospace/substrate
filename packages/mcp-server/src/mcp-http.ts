@@ -10,7 +10,7 @@ import { type Admission, admitBatch, budgetRefusal } from "./admission.ts";
 import { type LiveCallFailure, LiveSessionBoundaryError, type PreparedLiveDispatch } from "./planning/steering-tools.ts";
 import { ZodError } from "zod";
 import { type McpCaller, createMcpServer } from "./mcp.ts";
-import { type McpToolCall, type Observability, auditRefusal, auditToolCalls, measureToolDispatch, toolCallsIn } from "./observe.ts";
+import { type McpToolCall, type Observability, auditRefusal, auditToolCalls, measureToolDispatch, reportDeniedToolCalls, toolCallsIn } from "./observe.ts";
 import { toolDeclaration } from "./route-policy.ts";
 import { refusalDigest } from "./repo-scope.ts";
 import type { Substrate } from "./service.ts";
@@ -193,6 +193,7 @@ export async function handleMcp(
 		if (answer !== undefined) {
 			const tool = calls.find((call) => guestMcpRefusal({ jsonrpc: "2.0", id: 0, method: "tools/call", params: { name: call.tool } }) !== undefined)?.tool;
 			if (await throttledRefusal(substrate.dataplane, res, { address: clientAddress(req), reason: "guest-refused", surface: caller.surface, tool })) return;
+			reportDeniedToolCalls(observability, caller.surface, calls);
 			sendLiveRefusal(res, answer);
 			return;
 		}
@@ -203,6 +204,7 @@ export async function handleMcp(
 			if (toolDeclaration(call.tool) === undefined) {
 				if (caller.surface === null) await auditRest(observability, null, "not-declared-for-scope", { tool_sha256: refusalDigest(call.tool) });
 				const refusal = await substrate.refuseUndeclared(call.tool, caller.surface);
+				reportDeniedToolCalls(observability, caller.surface, calls);
 				sendJson(res, refusal.status, refusal.body);
 				return;
 			}
@@ -210,12 +212,14 @@ export async function handleMcp(
 	}
 	const refused = await admitBatch(admission, caller.surface, calls);
 	if (refused !== null) {
+		reportDeniedToolCalls(observability, caller.surface, calls);
 		sendBudgetRefusal(res, refused, budgetRefusal(body, refused));
 		return;
 	}
 	// CF-IDENTITY-12: a guest tenant's daily allowance, whatever the admission mode.
 	const unmetered = await guestMeterRefusal(substrate.dataplane, caller.surface, calls.map((call) => call.tool));
 	if (unmetered !== null) {
+		reportDeniedToolCalls(observability, caller.surface, calls);
 		const data = { error: "tenant-allowance", reason: unmetered.reason, reset_at: unmetered.resetAt };
 		const elements: unknown[] = Array.isArray(body) ? body : [body];
 		const replies = elements.map((element) => ({
@@ -231,6 +235,7 @@ export async function handleMcp(
 	if (prepared === undefined) return;
 	if (!prepared.ok) {
 		const retry: Record<string, string> = prepared.refusal.status === "refused" && prepared.refusal.error.code === "principal-rate-limited" ? { "retry-after": String(prepared.refusal.error.retry_after_s) } : {};
+		reportDeniedToolCalls(observability, caller.surface, calls);
 		sendLiveRefusal(res, liveBatchRefusal(body, prepared.refusal), retry);
 		return;
 	}
@@ -258,15 +263,16 @@ export async function handleMcp(
 		void server.close();
 	});
 	await server.connect(transport);
+	const failedIds = new Set<unknown>();
 	const receipts = substrate.serverReceipts;
 	const surface = caller.surface;
-	if (receipts !== null && surface !== null && !isGuestSurface(surface)) {
-		const startedAt = Date.now();
-		const started = performance.now();
-		transport.onreply = (id, failed) => {
-			const call = calls.find((candidate) => candidate.id === id);
-			if (call !== undefined) receipts.offer({ surface, call, outcome: failed ? "error" : "ok", startedAt, durationMs: performance.now() - started });
-		};
-	}
-	await measureToolDispatch(observability, caller.surface, calls, () => transport.inner.handleRequest(req, res, body));
+	const startedAt = Date.now();
+	const started = performance.now();
+	transport.onreply = (id, failed) => {
+		if (failed) failedIds.add(id);
+		if (receipts === null || surface === null || isGuestSurface(surface)) return;
+		const call = calls.find((candidate) => candidate.id === id);
+		if (call !== undefined) receipts.offer({ surface, call, outcome: failed ? "error" : "ok", startedAt, durationMs: performance.now() - started });
+	};
+	await measureToolDispatch(observability, caller.surface, calls, () => transport.inner.handleRequest(req, res, body), (id) => failedIds.has(id));
 }
