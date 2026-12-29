@@ -1,34 +1,40 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/planes (4/5)","sourcesHash":"3a9d6652f78179a26555deaea39691e71c3d8d91a92348ef64cb900b911b6786","sourceSha":"9b097148c709f1a02b5623f67d0b5259e12d346a","sources":["packages/mcp-server/src/planes/nats.ts","packages/mcp-server/src/planes/plane-kit.ts","packages/mcp-server/src/planes/plane-settings.ts","packages/mcp-server/src/planes/qdrant.ts","packages/mcp-server/src/planes/redpanda.ts","packages/mcp-server/src/planes/relations-graph.ts","packages/mcp-server/src/planes/relations.ts","packages/mcp-server/src/planes/spacetime-control.ts","packages/mcp-server/src/planes/spacetime-exporter-run.ts","packages/mcp-server/src/planes/spacetime-exporter.ts","packages/mcp-server/src/planes/spacetime.ts","packages/mcp-server/src/planes/superset.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/planes (4/5)","sourcesHash":"f0f024558b0c0d4f44729c6f911dc54db80e049aed2b1dc6f9e6fcafde452e62","sourceSha":"d8fb36e46a6dd14ab516d355bad51b6ebfc2364a","sources":["packages/mcp-server/src/planes/lightrag.ts","packages/mcp-server/src/planes/nats-stream.ts","packages/mcp-server/src/planes/nats.ts","packages/mcp-server/src/planes/plane-kit.ts","packages/mcp-server/src/planes/plane-settings.ts","packages/mcp-server/src/planes/qdrant.ts","packages/mcp-server/src/planes/redpanda.ts"]} -->
 # packages/mcp-server/src/planes (4/5)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module provides the optional external data-plane adapters and deterministic relations projections for `packages/mcp-server`, each isolated behind a port, deadline, circuit breaker, and mode flag so a disabled or failing plane does not block the core server.
+This module provides the optional data-plane clients for LightRAG retrieval, NATS JetStream, Qdrant, and Redpanda, plus their shared deadline, breaker, and configuration machinery.
 
 ## Interface
 
-- `packages/mcp-server/src/planes/plane-kit.ts`: exports `parsePlaneMode`, `parsePlaneUrl`, `bounded`, `PlaneInFlight`, `PlaneBreaker`, `PlaneCore`, `PlaneConfigError`, `PlaneArgumentError`, `FakeGate`, and the `DataPlane`, `PlaneSnapshot`, `PlaneCallResult` types. `QdrantPlane`, `RedpandaPlane`, `SupersetPlane`, and `SpacetimeWriter` extend `PlaneCore`; concrete planes call its protected `run`.
-- `packages/mcp-server/src/planes/nats.ts`: exports `NatsPlane`, `FabricRelay`, `parseNatsMode`, `assertFabricSubject`, `natsConnectOptions`, `connectNatsPort`, `startNatsPlane`, `natsPublisher`, plus mode, stream, deadline, and relay constants. `natsPublisher` adapts `NatsPlane.publish` to the `Publish` signature; `FabricRelay.tick` calls `FabricOutbox.drainOnce`.
-- `packages/mcp-server/src/planes/plane-settings.ts`: exports `loadExtraPlaneSettings` and `anyExtraPlane`, returning Qdrant, Redpanda, and ClickHouse modes and URLs plus `vectorSync`, `cdcRelay`, and `router` booleans.
-- `packages/mcp-server/src/planes/qdrant.ts`: exports `QdrantPlane`, `createQdrantPort`, `createFakeQdrantPort`, `startQdrantPlane`, `parseQdrantMode`, and collection, point, and search types.
-- `packages/mcp-server/src/planes/redpanda.ts`: exports `RedpandaPlane`, `createRedpandaPort`, `createFakeRedpandaPort`, `startRedpandaPlane`, `assertFabricTopic`, and `consumeBatch` on the plane.
-- `packages/mcp-server/src/planes/relations.ts`: exports `extractTsImports`, `extractMdLinks`, `extractPhaseDeps`, `extractRelations`, `relationDocumentId`, `toRetainItems`, `diffRelations`, `edgesFromRelationHits`, `syncRelations`, and `relationBank`.
-- `packages/mcp-server/src/planes/relations-graph.ts`: exports `projectRelationsToGraph`, `RELATIONS_GRAPH_PRODUCER`, and `RELATIONS_GRAPH_GOAL`.
-- `packages/mcp-server/src/planes/spacetime.ts`: exports `SpacetimeWriter`, `SpacetimePlane`, `loadSpacetimeSettings`, and `spacetimeRequest`. `packages/mcp-server/src/planes/spacetime-control.ts` exports `SpacetimeControlPlane`, `loadSpacetimeControlSettings`, `parseSqlRows`, and `spacetimeSql`, which the seam in `packages/mcp-server/src/planes/spacetime-exporter.ts` also uses.
-- `packages/mcp-server/src/planes/spacetime-exporter.ts`: exports `exportRound`, `spacetimeSeam`, `dataplaneFeatures`, and `featureReply`; `packages/mcp-server/src/planes/spacetime-exporter-run.ts` is a top-level executable that builds those ports from environment variables and loops or runs once with `--once`.
-- `packages/mcp-server/src/planes/superset.ts`: exports `SupersetPlane`, `createSupersetPort`, and `loadSupersetSettings`.
+- `packages/mcp-server/src/planes/lightrag.ts` exports `retrieveChunks`, `queryWithGraph`, `retrieveForSearch`, and `queryForTool` for queries; `uploadDocument`, `storePlanningPage`, `scanDocuments`, `parseDocuments`, `pollParseStatus`, `resolveDocumentIds`, `deleteDocuments`, `findDocumentIdByName`, and `probeLightrag` for ingest and lifecycle; plus `resolveQueryMode`, `isLightragQueryMode`, `isGraphMode`, `isClearAllRequest`, `lightragOp`, `documentName`, `lightragCall`, and mode, timeout, cap, and outcome types. Internally, retrieval funnels through `queryWithGraph`, and uploads through the private `call`.
+- `packages/mcp-server/src/planes/plane-kit.ts` exports `PlaneCore`, `PlaneBreaker`, `PlaneInFlight`, `bounded`, `parsePlaneMode`, `parsePlaneUrl`, `FakeGate`, and the `DataPlane`, `PlaneCallResult`, `PlaneSnapshot`, and observer/auditor types. `QdrantPlane` and `RedpandaPlane` extend `PlaneCore` and call its `run` method per operation.
+- `packages/mcp-server/src/planes/qdrant.ts` exports `QdrantPlane`, `createQdrantPort`, `createFakeQdrantPort`, and `startQdrantPlane`, with collection, point, search, and port types.
+- `packages/mcp-server/src/planes/redpanda.ts` exports `RedpandaPlane`, `createRedpandaPort`, `createFakeRedpandaPort`, `startRedpandaPlane`, and `assertFabricTopic`; `RedpandaPlane.consumeBatch` calls its own `poll` and `commit`.
+- `packages/mcp-server/src/planes/nats.ts` exports `NatsPlane`, `connectNatsPort`, `startNatsPlane`, `natsPublisher`, `FabricRelay`, `parseNatsMode`, `assertFabricSubject`, and `natsConnectOptions`. `packages/mcp-server/src/planes/nats-stream.ts` exports `ensureFabricStreamTemplate`, `jetStreamStreamAdmin`, and `streamDrift`, called by `connectNatsPort` for the `FABRIC` stream.
+- `packages/mcp-server/src/planes/plane-settings.ts` exports `loadExtraPlaneSettings` and `anyExtraPlane`.
 
 ## Contracts
 
-Argument validation in `NatsPlane`, `QdrantPlane`, and `RedpandaPlane` throws before the mode check, for example non-`fabric.` subjects, empty dedupe keys, batch or limit ranges, empty ids, and non-positive deadlines or timeouts. In mode `off`, `PlaneCore.attempt` and the NATS methods return `skipped` or `false` without invoking the port, and `startQdrantPlane`, `startRedpandaPlane`, and `startNatsPlane` return `null`. Port calls pass through `bounded`, `PlaneInFlight`, and a breaker: `overloaded` and `breaker-open` return without calling the port, transport failures settle to `timeout` or `error`, and the breaker allows exactly one half-open probe after `openMs`. `PlaneInFlight.hold` keeps its slot until the work settles, not until the deadline expires. `NatsPlane.pull` bounds the call at `timeoutMs + NATS_PULL_GRACE_MS` while passing `timeoutMs` as the broker wait. `RedpandaPlane.consumeBatch` commits only the maximum offset per topic and partition after the handler resolves for the whole batch. `SpacetimeWriter.write` returns immediately, queues serially, increments `dropped` past `maxPending`, and `close` stops new writes and bounds draining by one deadline. Snapshots from `PlaneCore.snapshot` and `NatsPlane.snapshot` contain only mode, enums, and counters, with byte fields omitted until measured.
+- `call` in `packages/mcp-server/src/planes/lightrag.ts` returns `{ ok: false, reason }` on transport, HTTP, non-JSON, and business-status failures; `isClearAllRequest` refuses `DELETE /documents` after normalizing case, encoding, query, and dot segments before network I/O. Query text is capped at 2000 code points with a truncation suffix, `top_k` is clamped to 1–10, snippets are capped at 1200, and failure details are redacted then capped at 200.
+- `bounded` in `packages/mcp-server/src/planes/plane-kit.ts` resolves `timeout` or `error` rather than rejecting, aborts its signal on deadline, and drops late results. `PlaneCore.attempt` checks mode, then in-flight cap, then breaker before invoking the port; `PlaneInFlight.hold` holds its slot until work settles.
+- Argument validation throws before mode checks: `QdrantPlane` enforces batch 1–256 and search limit 1–200, `RedpandaPlane` enforces topic pattern and poll 1–1000, and `NatsPlane` enforces literal `fabric.` subjects, non-empty dedupe keys, and batch 1–1000. In `off` mode, plane calls return `skipped` without touching the port.
+- `pollParseStatus` and `resolveDocumentIds` in `packages/mcp-server/src/planes/lightrag.ts` stop on recovery, unknown shape, deadline, or poll exhaustion rather than looping. `deleteDocuments` deduplicates and trims ids and returns `retryable: true` only for status `busy`. `findDocumentIdByName` returns `plane-unavailable` on any unreadable page.
+- `ensureFabricStreamTemplate` in `packages/mcp-server/src/planes/nats-stream.ts` creates an absent stream, updates mutable drift, and returns `drift` without updating when `storage`, `retention`, or `num_replicas` differ.
 
 ## Connections
 
-`packages/mcp-server/src/planes/nats.ts` depends on `@​nats-io/transport-node`, `@​nats-io/jetstream`, `packages/mcp-server/src/planes/nats-stream.ts`, `packages/mcp-server/src/fabric-outbox.ts`, `packages/mcp-server/src/fabric/outbox-shed.ts`, and `packages/mcp-server/src/redact.ts`. `packages/mcp-server/src/planes/qdrant.ts` and `packages/mcp-server/src/planes/redpanda.ts` depend only on `plane-kit.ts` within this set and use global `fetch` in their live adapters. `packages/mcp-server/src/planes/plane-settings.ts` depends on `packages/mcp-server/src/env-flag.ts` and `packages/mcp-server/src/planes/iceberg.ts`. `packages/mcp-server/src/planes/relations.ts` depends on `packages/mcp-server/src/planes/hindsight.ts`; `packages/mcp-server/src/planes/relations-graph.ts` depends on `packages/mcp-server/src/graph-model/canonical.ts` and `packages/mcp-server/src/graph-model/types.ts`. The Spacetime files depend on `packages/mcp-server/src/redact.ts` and each other; the exporter runner additionally depends on `@​modelcontextprotocol/sdk`.
+- `packages/mcp-server/src/planes/lightrag.ts` depends on `LightragConfig`, `planningPageKey`, `redact`, shared types, and `DocsChunk` from sibling plane code, and uses `node:crypto` for query fingerprints.
+- `packages/mcp-server/src/planes/nats.ts` depends on `@​nats-io/transport-node`, `@​nats-io/jetstream`, `plane-kit.ts`, `nats-stream.ts`, `redact`, and fabric outbox types. `packages/mcp-server/src/planes/qdrant.ts` and `packages/mcp-server/src/planes/redpanda.ts` depend only on `plane-kit.ts` internally and use injected `fetch`.
+- `packages/mcp-server/src/planes/plane-settings.ts` depends on `envFlag`, `loadIcebergSettings`, and `plane-kit.ts` parsers; a non-`off` mode requires a URL validated by `parsePlaneUrl`.
 
 ## Review notes
 
-Check that new plane methods validate before checking mode, route through `run` or `NatsPlane.call`, and preserve the `skipped`, `failed`, and success result shapes. Check any deadline change against `bounded` signal propagation, pull grace, and HTTP abort ceilings in the Qdrant, Redpanda, and Superset adapters. Check breaker and in-flight changes for half-open single-probe behaviour and for slots held past deadline. Check snapshot changes for omitted-versus-zero byte fields and for absence of subjects, payloads, URLs, and error text. In Redpanda, check held and delivered record handling on poll, commit, and consumer-instance replacement. In relations code, check dedupe keys, sorted ordering, and that `projectRelationsToGraph` still emits one `depends_on` edge per distinct pair.
+- Check that any new LightRAG path goes through `call`, keeps `lightragOp` a fixed label, preserves the `X-API-Key`-only header, and never conflates `track_id` with document ids.
+- Check redaction ordering in `packages/mcp-server/src/planes/lightrag.ts`: redact before capping in `failureDetail`, `readPipeline`, and delete/track paths.
+- In `packages/mcp-server/src/planes/plane-kit.ts`, verify the in-flight check still precedes `breaker.allow()` so refused calls do not consume the half-open probe.
+- In `packages/mcp-server/src/planes/nats-stream.ts`, verify `jetStreamStreamAdmin.update` still merges over the broker's current config and strips only the listed read-only fields.
+- In `packages/mcp-server/src/planes/redpanda.ts`, check consumer-instance replacement: poll replaces on undefined/404/5xx status, commit replaces only on 404, and held records survive replacement.
 
 <!-- openwiki:generated -->
 
@@ -57,15 +63,10 @@ Check that new plane methods validate before checking mode, route through `run` 
 
 ## Files
 
+- `packages/mcp-server/src/planes/lightrag.ts`
+- `packages/mcp-server/src/planes/nats-stream.ts`
 - `packages/mcp-server/src/planes/nats.ts`
 - `packages/mcp-server/src/planes/plane-kit.ts`
 - `packages/mcp-server/src/planes/plane-settings.ts`
 - `packages/mcp-server/src/planes/qdrant.ts`
 - `packages/mcp-server/src/planes/redpanda.ts`
-- `packages/mcp-server/src/planes/relations-graph.ts`
-- `packages/mcp-server/src/planes/relations.ts`
-- `packages/mcp-server/src/planes/spacetime-control.ts`
-- `packages/mcp-server/src/planes/spacetime-exporter-run.ts`
-- `packages/mcp-server/src/planes/spacetime-exporter.ts`
-- `packages/mcp-server/src/planes/spacetime.ts`
-- `packages/mcp-server/src/planes/superset.ts`

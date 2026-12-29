@@ -1,44 +1,40 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/planning (4/4)","sourcesHash":"feb00ba34938ac61787d85a505c0c593ed09ec0b5a9f86d87652a51f1cb2083a","sourceSha":"f08d6acf3d689eec58253644c50ab724690e9178","sources":["packages/mcp-server/src/planning/steering-tools.ts","packages/mcp-server/src/planning/steering-waiters.ts","packages/mcp-server/src/planning/steering.ts","packages/mcp-server/src/planning/telemetry.ts","packages/mcp-server/src/planning/tree.fixtures.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/planning (4/4)","sourcesHash":"7047344bedc424add6626e6954f46117de551679c57107e00b42cecc282fccd4","sourceSha":"d8fb36e46a6dd14ab516d355bad51b6ebfc2364a","sources":["packages/mcp-server/src/planning/steering-tools.ts","packages/mcp-server/src/planning/steering-waiters.ts","packages/mcp-server/src/planning/steering.ts","packages/mcp-server/src/planning/telemetry.ts","packages/mcp-server/src/planning/tree.fixtures.ts"]} -->
 # packages/mcp-server/src/planning (4/4)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module implements queued steering directives to live planning sessions, their acknowledgement and session-state effects, long-poll delivery, transition telemetry, and in-memory filesystem fixtures for tests.
+This part of the codebase implements governed live-session steering, long-poll delivery, session-state telemetry, and the in-memory filesystem used by planning tests.
 
 ## Interface
 
-- `packages/mcp-server/src/planning/steering-tools.ts` exports Zod inputs `STEERING_QUEUE_INPUT`, `STEERING_ACKNOWLEDGE_INPUT`, `STEERING_LIST_INPUT`, `LIVE_SESSION_UPDATE_INPUT`, `LIVE_SESSION_TARGET_INPUT`, `DOCS_SEARCH_INPUT`, plus `SESSION_BINDING_INPUT` and `STEERING_IDEMPOTENCY_KEY_INPUT`.
-- Same file exports `LiveSessionBoundary` (`reserve`, `prepare`, `prepareBatch`, `resolveProposer`, `resolveOwnSession`, `liveSessionIn`, `checked`, `recheck`), `LiveSessionBoundaryError`, `liveSessionNotFound`, `SteeringWiring`, result types, `steeringFailed`, `queueSteering`, `enqueueAgentMessage`, `enqueueStagedDirective`, `acknowledgeSteering`, `listSteering`, and `acknowledgeSteeringWithState`.
-- `packages/mcp-server/src/planning/steering.ts` exports `SteeringInbox` (`enqueue`, `acknowledge`, `restore`, `expireStale`, `get`, `queuedFor`, `pendingFor`, `recordsFor`, `sequenceOf`, `seedSequence`, `seedSequenceFor`, `noteSessionMoved`, `isAgentPrincipal`), directive/acknowledgement schemas, `loadSteeringSettings`, `loadSteeringExpirySettings`, `steeringToolsRegistered`, `compareDirectives`, and `steeringRecordsFromEntries`.
-- `packages/mcp-server/src/planning/steering-waiters.ts` exports `SteeringWaiters` (`wait`, `notify`, `closeSession`, `closeAll`, `size`), `nextQueuedDirective`, and limits `STEERING_WAIT_PER_SESSION_MAX` and `STEERING_WAIT_TOTAL_MAX`.
-- `packages/mcp-server/src/planning/telemetry.ts` exports `transitionRecord`, `greptimeMetricSink`, `stdoutMetricSink`, and `emitTransition`.
-- `packages/mcp-server/src/planning/tree.fixtures.ts` exports `FakeTree` implementing `PlanningFs` and `reposSeam` for tests.
+- `packages/mcp-server/src/planning/steering.ts` exports `SteeringInbox`, its directive, acknowledgement, restore, and expiry schemas and reports, plus `loadSteeringSettings`, `loadSteeringExpirySettings`, `steeringToolsRegistered`, `compareDirectives`, and `steeringRecordsFromEntries`. `SteeringHistorySink`, `SteeringClock`, and `SteeringPolicy` are injected ports.
+- `packages/mcp-server/src/planning/steering-tools.ts` exports Zod inputs for steering queue, acknowledge, list, live-session update and target, and docs search. It exports `LiveSessionBoundary`, `LiveSessionBoundaryError`, `queueSteering`, `acknowledgeSteering`, `acknowledgeSteeringWithState`, `listSteering`, `enqueueAgentMessage`, `enqueueStagedDirective`, and `steeringFailed`. `SteeringWiring` supplies the inbox, clock, boundary, idempotency store, audit executor, and optional durable and attention ports.
+- `packages/mcp-server/src/planning/steering-waiters.ts` exports `SteeringWaiters`, `nextQueuedDirective`, wait limits of 4 per session and 256 total, and the `SteeringWaitResult` and `QueuedDelivery` types. `wait`, `notify`, `closeSession`, and `closeAll` manage held long-poll requests.
+- `packages/mcp-server/src/planning/telemetry.ts` exports `transitionRecord`, `greptimeMetricSink`, `stdoutMetricSink`, and `emitTransition`, with `TRANSITION_SERIES` set to `planning.transition`.
+- `packages/mcp-server/src/planning/tree.fixtures.ts` exports `FakeTree` and `reposSeam`, implementing `PlanningFs` from `packages/mcp-server/src/planning/index.ts` for tests.
 
 ## Contracts
 
-- `LiveSessionBoundary.prepareReserved` in `packages/mcp-server/src/planning/steering-tools.ts` applies `admitRepo` before consulting `authority`; null authority returns `session-unavailable`; mismatched directive target, surface, or `owner-transition` repo returns `not-found` via `deny`; `operator-queue`/`operator-ack` without `isOperator` returns `forbidden/operator-required`.
-- `reserve` buckets by caller principal and read/write class using `bucketStep`/`limitFor`; excess returns `principal-rate-limited` with `retry_after_s`.
-- Idempotent queue/acknowledge paths serialize by surface and key, fingerprint requests, return `idempotency-conflict` on fingerprint mismatch, replay stored replies, and require a delivery sequence or throw.
-- `SteeringInbox` in `packages/mcp-server/src/planning/steering.ts` validates with Zod, redacts bodies, enforces human/agent allowlists, agent action/body/hazard rules, duplicate IDs, per-target and per-agent token buckets, and `confirmation-required` for conflicting `applied` acknowledgements. Audit append is retried up to `STEERING_AUDIT_ATTEMPTS` before state changes; failure returns `audit-unavailable`.
-- `expireStale` closes due queued directives as `declined`/`timeout` at `queuedAtMs + ttl`, batches to `STEERING_EXPIRY_BATCH`, paginates durable read-back, and reports `expired`, `adopted`, `failed`, `deferred`, `readBackTruncated`, and `readBackErrorCode`.
-- `SteeringWaiters.wait` returns immediately for ready directives, `busy` at per-session/total limits, `aborted`, `timeout`, or `closed`; `finish` removes the waiter, decrements `total`, removes the abort listener, and clears the timer once.
-- `transitionRecord` in `packages/mcp-server/src/planning/telemetry.ts` throws `TypeError` for invalid phase, state, outcome, or clock; `emitTransition` tries primary once, then fallback once, and returns typed failures.
+- `SteeringInbox` serialises mutations through one promise tail. `enqueue` validates with `SteeringDirectiveSchema`, checks human or agent allowlists, rejects duplicate ids, applies per-target and per-agent token buckets, audits with at most `STEERING_AUDIT_ATTEMPTS` of 2, then stores the record. Agent authors are limited to `annotate` and `redirect`, bodies of at most `STEERING_AGENT_BODY_MAX`, and bodies matching `STEERING_AGENT_HAZARD_RE` after NFKC normalisation, zero-width removal, and control-character replacement. If `persist` throws after a successful queue audit, the code audits a `declined` acknowledgement with reason `withdrawn` and returns `audit-unavailable`.
+- `acknowledge` rejects unknown, already-acknowledged, and wrong-session directives. An `applied` outcome for a directive with `conflictsWithActivePlan` requires `confirm: true`. A system `reason` is only valid with `declined`.
+- `restore` never audits and is idempotent except for upgrading a queued record to acknowledged. Invalid entries and agent rows failing current agent governance are skipped. `expireStale` closes due queued directives as `declined` with reason `timeout` at `queuedAtMs + ttlMs`, in batches of `STEERING_EXPIRY_BATCH`, optionally reading back open directives at most once per `STEERING_READ_BACK_INTERVAL_MS`.
+- `LiveSessionBoundary` rate-limits by caller surface and read or write class before preparation. It returns `not-found`, `session-unavailable`, `principal-rate-limited`, `audit-unavailable`, or `forbidden` with reason `operator-required`. Directive ids are resolved through in-memory and durable resolvers, and `owner-transition` checks the scoped `repo_id` against the snapshot. `queueSteering` and acknowledgement paths replay keyed requests by fingerprint, returning `idempotency-conflict` for a different request under the same key. `acknowledgeSteeringWithState` returns early for memory-push and attention directive prefixes and reports session movement separately from the acknowledgement.
+- `SteeringWaiters.wait` returns immediately for an existing directive, `busy`, `aborted`, or `closed`. Each registered waiter is removed exactly once by its `finish` path, which also clears its timer and abort listener. `nextQueuedDirective` orders by inbox delivery sequence, falling back to all queued records when the cursor is unknown.
+- `transitionRecord` throws `TypeError` for an invalid phase id, state, outcome, or clock value. `emitTransition` tries the primary sink once, then the fallback once, and returns `primary`, `fallback`, or `failed` without throwing.
 
 ## Connections
 
-- `packages/mcp-server/src/planning/steering-tools.ts` depends on `../admission.ts`, `../event.ts`, `../redact.ts`, `../anda-attention.ts`, `../memory-push.ts`, `./presence.ts`, `./steering-idempotency.ts`, `./steering-sessions-store.ts`, `./steering-delivery.ts`, `./steering-store.ts`, and `./steering.ts`.
-- `packages/mcp-server/src/planning/steering.ts` depends on `zod`, `../redact.ts`, `./index.ts` (`errnoCode`), and `./presence.ts`.
-- `packages/mcp-server/src/planning/steering-waiters.ts` depends only on types from `./steering.ts`.
-- `packages/mcp-server/src/planning/telemetry.ts` depends on `../greptime.ts`, `../metrics-history.ts`, and `./states.ts`.
-- `packages/mcp-server/src/planning/tree.fixtures.ts` depends on `node:crypto`, `node:os`, `node:path`, and `PlanningFs` types from `./index.ts`.
+- `packages/mcp-server/src/planning/steering-tools.ts` depends on `packages/mcp-server/src/admission.ts` for bucket limits, `packages/mcp-server/src/event.ts` for idempotency-key and repo scoping, `packages/mcp-server/src/redact.ts` for body redaction, and the sibling steering idempotency, session-store, delivery, and store modules.
+- `packages/mcp-server/src/planning/steering.ts` depends on `packages/mcp-server/src/redact.ts` and `SESSION_ID_RE` from `packages/mcp-server/src/planning/presence.ts`.
+- `packages/mcp-server/src/planning/telemetry.ts` depends on metric types from `packages/mcp-server/src/greptime.ts` and `packages/mcp-server/src/metrics-history.ts`, and states from `packages/mcp-server/src/planning/states.ts`.
 
 ## Review notes
 
-- Check ordering in `prepareReserved`, `queueSteering`, and `acknowledgeSteeringWithState`: repo admission, boundary checks, settings/inbox checks, derived-ID refusals, and audit/idempotency must not be reordered.
-- Check fingerprint fields, redaction, sequence seeding, and durable replay when changing keyed queue or acknowledgement.
-- Check `SteeringInbox` lock use, read-back generation/cursor handling, expiry adoption, and bucket updates on failure paths.
-- Check waiter registration, abort/timer cleanup, and `notify` exception handling when changing long-poll behaviour.
-- Check that `FakeTree` counters, symlink resolution, and `openRead` accept/reuse behaviour still match the production `PlanningFs` contract used by tests.
+- Check that any new steering operation passes through `LiveSessionBoundary` and `executeLiveCall` with the correct operation, session id, directive id, and binding.
+- Check idempotency fingerprints include every field that changes the request effect, and that durable replay returns the stored sequence and reply.
+- Check audit ordering, retry counts, expiry read-back cursor handling, and rate-bucket updates after behaviour changes.
+- Check waiter cleanup on directive, timeout, abort, session-close, and shutdown paths, and that limits are enforced before registration.
+- Check telemetry changes only emit the closed `TransitionLine` fields and preserve the primary-then-fallback result shape.
 
 <!-- openwiki:generated -->
 
