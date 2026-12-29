@@ -2,6 +2,12 @@
 
 Shipped changes, newest first. Each entry names the switch or command an operator uses. Commit hashes give the detail.
 
+## 2026-12-30
+
+### The Delta runner resident no longer names an organization on its `--start` create
+
+- The closing sequence proved against the real Delta 0.33.0 CLI that `thread create --start` refuses `--organization` at parse level ("'--start' cannot be used with '--organization'"), while the plain anchor create requires it. The resident's start create no longer passes it — the started thread inherits the anchor's organization. The test fake now models both parse-level refusals, so both create shapes are guarded by tests.
+
 ## 2026-12-29
 
 ### The Delta runner resident starts its turns in the same organization

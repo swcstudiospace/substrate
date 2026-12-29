@@ -297,7 +297,8 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 				{ sequence: turn + 1, turnSequence: turn, update: { sessionUpdate: "agent_message", messageId: `turn-${turn}`, content: [{ type: "text", text: "Starting a turn for a Substrate room notice." }] } },
 			]);
 			return threadId(
-				await run(["thread", "create", "--prompt", text, "--start", "--from", anchor, "--model", config.model, "--organization", owner], { timeoutMs: config.turnTimeoutMs }),
+				// No `--organization` here: the real CLI refuses one beside `--start` — the started thread inherits the anchor's organization.
+				await run(["thread", "create", "--prompt", text, "--start", "--from", anchor, "--model", config.model], { timeoutMs: config.turnTimeoutMs }),
 			);
 		} finally {
 			await idle(turn + 2, turn, "end_turn").catch((cause) => deps.log(`anchor turn left open (${why(cause)}); the next turn closes it`));
