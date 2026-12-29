@@ -23,9 +23,9 @@ export interface DigestData {
 	readonly claimant?: string;
 	readonly leaseUntil?: string;
 	/** The key of an older obligation of the repository that was claimed when this one opened. */
-	readonly olderClaim?: string;
+	readonly olderClaim?: string | undefined;
 	/** The digest row that closed this obligation while it was claimed: it was built from this obligation's checkout. */
-	readonly claimedSeq?: number;
+	readonly claimedSeq?: number | undefined;
 }
 
 const DigestInput = z.strictObject({
