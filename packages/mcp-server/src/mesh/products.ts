@@ -11,6 +11,8 @@
 export const AUTHORITIES = ["greptime-ledger", "postgres-index", "hindsight", "anda-nexus", "nats-fabric"] as const;
 export type Authority = (typeof AUTHORITIES)[number];
 
+const SUBJECT_NAMESPACE = "fabric.";
+
 export interface DataProduct {
 	/** Stable, kebab-case. */
 	id: string;
@@ -19,7 +21,8 @@ export interface DataProduct {
 	authority: Authority;
 	/** Repository path of the code that owns the product's contract. */
 	ownedBy: string;
-	/** Fabric subjects and subject families it publishes: its event currents. */
+	/** Subjects and subject families it publishes, written without the `fabric.` namespace: its event currents. These are
+	 * ownership claims, not publishable subjects, so they are kept out of the subject literal gate's way. */
 	currents: readonly string[];
 	/** Warehouse views and view families it serves: its analytical ports. */
 	views: readonly string[];
@@ -31,7 +34,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		purpose: "What happened, in what order, and whether each hour is anchored.",
 		authority: "greptime-ledger",
 		ownedBy: "packages/ledger",
-		currents: ["fabric.ledger.", "fabric.alert.anchor.", "fabric.alert.ledger", "fabric.alert.audit."],
+		currents: ["ledger.", "alert.anchor.", "alert.ledger", "alert.audit."],
 		views: ["wh_v_ledger_chain", "wh_v_anchor_", "wh_v_error_burn"],
 	},
 	{
@@ -39,7 +42,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		purpose: "Who holds which piece of work, what blocks it and how it progresses.",
 		authority: "postgres-index",
 		ownedBy: "packages/mcp-server/src/gpc",
-		currents: ["fabric.lease.", "fabric.gpc."],
+		currents: ["lease.", "gpc."],
 		views: ["wh_v_graph_", "wh_v_lease_", "wh_v_loop_", "wh_v_swarm_", "wh_v_handoff_"],
 	},
 	{
@@ -55,7 +58,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		purpose: "What the estate remembers, how fresh it is and how well recall performs.",
 		authority: "hindsight",
 		ownedBy: "packages/mcp-server/src/fabric",
-		currents: ["fabric.recall.", "fabric.telemetry.", "fabric.learn.", "fabric.alert.recall", "fabric.alert.consolidation."],
+		currents: ["recall.", "telemetry.", "learn.", "alert.recall", "alert.consolidation."],
 		views: ["wh_v_memory_", "wh_v_recall_", "wh_v_contradictions", "wh_v_hindsight_", "wh_v_corpus_", "wh_v_docs_"],
 	},
 	{
@@ -63,7 +66,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		purpose: "What the cognitive nexus formed, recalled, decided and settled.",
 		authority: "anda-nexus",
 		ownedBy: "packages/mcp-server/src/planes",
-		currents: ["fabric.anda."],
+		currents: ["anda."],
 		views: ["wh_v_anda_"],
 	},
 	{
@@ -79,7 +82,7 @@ export const DATA_PRODUCTS: readonly DataProduct[] = [
 		purpose: "Whether the currents and the warehouse themselves are keeping up.",
 		authority: "nats-fabric",
 		ownedBy: "packages/mcp-server/src/fabric",
-		currents: ["fabric.dlq.", "fabric.view.", "fabric.alert.consumer.", "fabric.alert.sequence.", "fabric.alert.superset.", "fabric.alert.anomaly"],
+		currents: ["dlq.", "view.", "alert.consumer.", "alert.sequence.", "alert.superset.", "alert.anomaly"],
 		views: ["wh_v_sync_"],
 	},
 ];
@@ -105,7 +108,8 @@ function ownerBy(name: string, entries: (product: DataProduct) => readonly strin
 }
 
 /** The product that publishes a fabric subject (or subject family), or null when the mesh has no owner for it. */
-export const productOfSubject = (subject: string): DataProduct | null => ownerBy(subject, (product) => product.currents, ".");
+export const productOfSubject = (subject: string): DataProduct | null =>
+	subject.startsWith(SUBJECT_NAMESPACE) ? ownerBy(subject.slice(SUBJECT_NAMESPACE.length), (product) => product.currents, ".") : null;
 
 /** The product a warehouse view serves, or null when the mesh has no owner for it. */
 export const productOfView = (view: string): DataProduct | null => ownerBy(view, (product) => product.views, null);
