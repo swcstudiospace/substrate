@@ -480,6 +480,16 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_ANDA_WRITE_JOURNAL` | toggle | off | on \| off (1/0, true/false, yes/no; anything else is off) | off: no Nexus write is attributed; on: every settled Nexus write through the host Anda client is recorded to the Greptime anda_write_journal table (writer, surface, session, timestamp) for the FR-31b attribution census | mcp-server/config.ts | no |
 | `SUBSTRATE_ANDA_SLEEP` | toggle | off | on \| off (1/0, true/false, yes/no; anything else is off) | off: no Anda sleep job is registered and no sleep settlement is requested; on: with a Brain configured (SUBSTRATE_ANDA_BRAIN) the host registers the F4 sleep job, which ticks every ten minutes, runs the due Brain maintenance and records each decision to the Greptime anda_sleep_runs table; without a Brain it registers none and says so at boot | mcp-server/config.ts | no |
 
+## Memory plane (claude-mem hosted cloud)
+
+| Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SUBSTRATE_CLAUDE_MEM` | mode | off | off \| shadow \| enforce (case- and space-insensitive; anything else is off) | off: the claude-mem plane is NOT_CONFIGURED and nothing is read from or written to cmem.ai | mcp-server/config.ts | no |
+| `CLAUDE_MEM_URL` | string | https://cmem.ai/api/mcp | hosted MCP endpoint URL | the hosted endpoint https://cmem.ai/api/mcp | mcp-server/config.ts | no |
+| `CLAUDE_MEM_ACCESS_TOKEN` | secret-ref | none | OAuth access token | no credential: the claude-mem plane is NOT_CONFIGURED even when SUBSTRATE_CLAUDE_MEM is engaged | mcp-server/config.ts | no |
+| `CLAUDE_MEM_REFRESH_TOKEN` | secret-ref | none | OAuth refresh token | no refresh token is held; access-token lifetime and refresh rotation are unprobed provider behaviour | mcp-server/config.ts | no |
+| `CLAUDE_MEM_CLIENT_ID` | string | none | OAuth public client id | no client id is held | mcp-server/config.ts | no |
+
 ## Docs plane (LightRAG)
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |

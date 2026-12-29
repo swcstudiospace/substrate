@@ -51,6 +51,7 @@ export const FLAG_PLANES = [
 	"cache",
 	"brief",
 	"recall",
+	"memory",
 	"docs",
 	"warehouse",
 	"admission",
@@ -70,6 +71,7 @@ export const FLAG_PLANE_TITLES: Readonly<Record<FlagPlane, string>> = {
 	cache: "Cache (loopback redis)",
 	brief: "Brief and recall-in-the-brief",
 	recall: "Recall plane (Hindsight)",
+	memory: "Memory plane (claude-mem hosted cloud)",
 	docs: "Docs plane (LightRAG)",
 	warehouse: "Warehouse (Databend derived warehouse)",
 	admission: "Admission budgets and circuit breakers",
@@ -1171,6 +1173,12 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_LOOP_RECALL", kind: "toggle", plane: "brief", default: "on", allowed: "on | off (1/0, true/false, yes/no; anything else is off)", unset: "off: no loop recall section is rendered and the brief is byte-identical to before; on: discuss and plan briefs carry the loop recall section built from the injected recall pack", readBy: "mcp-server/brief-loop-recall.ts", documented: false, status: "unread" },
 
 	// ── recall (Hindsight) ────────────────────────────────────────────────────
+	// ── memory (claude-mem hosted cloud) ─────────────────────────────────────
+	{ name: "SUBSTRATE_CLAUDE_MEM", kind: "mode", plane: "memory", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: the claude-mem plane is NOT_CONFIGURED and nothing is read from or written to cmem.ai", readBy: "mcp-server/config.ts", documented: false },
+	{ name: "CLAUDE_MEM_URL", kind: "string", plane: "memory", default: "https://cmem.ai/api/mcp", allowed: "hosted MCP endpoint URL", unset: "the hosted endpoint https://cmem.ai/api/mcp", readBy: "mcp-server/config.ts", documented: false },
+	{ name: "CLAUDE_MEM_ACCESS_TOKEN", kind: "secret-ref", plane: "memory", default: "none", allowed: "OAuth access token", unset: "no credential: the claude-mem plane is NOT_CONFIGURED even when SUBSTRATE_CLAUDE_MEM is engaged", readBy: "mcp-server/config.ts", documented: false },
+	{ name: "CLAUDE_MEM_REFRESH_TOKEN", kind: "secret-ref", plane: "memory", default: "none", allowed: "OAuth refresh token", unset: "no refresh token is held; access-token lifetime and refresh rotation are unprobed provider behaviour", readBy: "mcp-server/config.ts", documented: false },
+	{ name: "CLAUDE_MEM_CLIENT_ID", kind: "string", plane: "memory", default: "none", allowed: "OAuth public client id", unset: "no client id is held", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "HINDSIGHT_URL", kind: "secret-ref", plane: "recall", default: "none", allowed: "Hindsight base URL", unset: "no recall plane: memory_search skips Hindsight, retain is not forwarded", readBy: "mcp-server/planes/hindsight.ts", documented: true, doc: "docs/data-planes.md" },
 	{ name: "HINDSIGHT_API_KEY", kind: "secret-ref", plane: "recall", default: "none", allowed: "API key", unset: "no recall plane", readBy: "mcp-server/planes/hindsight.ts", documented: true, doc: "docs/data-planes.md" },
 	{ name: "HINDSIGHT_BANK_PREFIX", kind: "string", plane: "recall", default: "sub-", allowed: "bank name prefix", unset: "sub-", readBy: "mcp-server/planes/hindsight.ts", documented: true, doc: "docs/data-planes.md" },
