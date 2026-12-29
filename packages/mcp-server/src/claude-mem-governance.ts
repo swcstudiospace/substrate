@@ -153,6 +153,12 @@ function asSurface(callerSurface: string | null): Surface | null {
 export function filterClaudeMemItemsForServing(items: readonly ClaudeMemItem[], callerSurface: string | null, governance: ClaudeMemGovernance): ClaudeMemItem[] {
 	if (governance.withholdingBroken) return [];
 	const surface = asSurface(callerSurface);
+	// The caller is normalized with the same rules as the project (F-2/F-5):
+	// a padded or case-variant caller spelling still names its own surface,
+	// so the scoped-spelling rule and the per-surface rule compare canonical
+	// forms on both sides. (Callers through claudeMemLegAllowed are always
+	// canonical already; this keeps the pure function honest for any caller.)
+	const caller = callerSurface === null ? null : callerSurface.trim().toLowerCase();
 	return items.filter((item) => {
 		if (governance.withheldIds.has(item.provenance.id)) return false;
 		if (item.project === null) return true;
@@ -161,7 +167,7 @@ export function filterClaudeMemItemsForServing(items: readonly ClaudeMemItem[], 
 		if (scope !== null && isGovernedScope(governance.scope, scope)) {
 			return authorizeMemoryScope(governance.scope, surface, scope, "read").ok;
 		}
-		if (scope?.startsWith("agent:")) return scope === `agent:${callerSurface}`;
-		return project === callerSurface || !(SURFACES as readonly string[]).includes(project.toLowerCase());
+		if (scope?.startsWith("agent:")) return scope === `agent:${caller}`;
+		return project === caller || !(SURFACES as readonly string[]).includes(project.toLowerCase());
 	});
 }

@@ -107,6 +107,13 @@ describe("filterClaudeMemItemsForServing", () => {
 		expect(filterClaudeMemItemsForServing([item("a", "agent:omp")], null, governance())).toEqual([]);
 	});
 
+	test("a padded or case-variant caller spelling still claims its own surface (F-5)", () => {
+		const scoped = filterClaudeMemItemsForServing([item("a", "agent:omp"), item("b", "agent:muse")], " OMP ", governance());
+		expect(scoped.map((entry) => entry.provenance.id)).toEqual(["a"]);
+		const bare = filterClaudeMemItemsForServing([item("a", "omp"), item("b", "muse")], "OMP", governance());
+		expect(bare.map((entry) => entry.provenance.id)).toEqual(["a"]);
+	});
+
 	test("a registered scope is served to its owner without a grant", () => {
 		const gov = governance({ scope: OMP_REGISTERED });
 		const served = filterClaudeMemItemsForServing([item("a", "omp")], "omp", gov);
