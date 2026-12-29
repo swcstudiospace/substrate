@@ -61,6 +61,7 @@ import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire
 import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
 import { railwayFromEnv, type RailwayConfig } from "./railway.ts";
 import { hindsightBanksFromEnv } from "./planes/hindsight.ts";
+import { claudeMemFromEnv, parseClaudeMemMode, type ClaudeMemConfig, type ClaudeMemMode } from "./planes/claude-mem.ts";
 import { loadRecallConfig, parseRecallScope, type RecallConfig, type RecallScope } from "./recall-snapshot.ts";
 import { DEFAULT_TANDEM_OPTIONS, parseTandemOptions, type TandemOptions } from "./tandem-recall.ts";
 import { loadCheckpointDirectory, loadPlanningSettings, planningPassSetting, type CheckpointDirectoryResult, type PlanningCheckout, type PlanningConfigResult } from "./planning/config.ts";
@@ -1596,6 +1597,8 @@ subgraphLibrary: boolean;
 	/** `SUBSTRATE_LESSONS` (off | shadow | enforce, default off): distilled session-outcome lessons written through the governed gate (MF30). */
 	lessons: LessonsMode;
 	// phase-117c:end
+	/** The claude-mem hosted plane (`SUBSTRATE_CLAUDE_MEM`, off | shadow | enforce, default off): the lifecycle mode plus the resolved connection, null (NOT_CONFIGURED) when the mode is off or no credential is present. Resolved by `claudeMemSettingsFromEnv` below over `planes/claude-mem.ts`. */
+	claudeMem: ClaudeMemSettings;
 	// phase-117a:begin (v117 phase 117A, memory health scorecard and canary golden set; both off by default)
 	/** `SUBSTRATE_MEMORY_HEALTH=on` (default off): the per-bank memory health scorecard (MF27). Off reads nothing. */
 	memoryHealth: boolean;
@@ -1604,6 +1607,18 @@ subgraphLibrary: boolean;
 	/** `SUBSTRATE_CANARY_GOLDEN_FILE`: the operator's golden set the canary reads (MF28). Unset or blank is no run; an unusable file is a skipped run. */
 	canaryGoldenFile: string | null;
 	// phase-117a:end
+}
+
+/** The claude-mem plane's config section: the parsed lifecycle mode, and the connection when one is configured. */
+export interface ClaudeMemSettings {
+	mode: ClaudeMemMode;
+	/** Null is NOT_CONFIGURED: the mode is off, or an engaged mode has no credential present. */
+	config: ClaudeMemConfig | null;
+}
+
+/** Resolve the claude-mem section from env alone: the mode via `parseClaudeMemMode`, the connection via `claudeMemFromEnv` (which itself refuses an off mode or a missing credential, fail-closed). */
+export function claudeMemSettingsFromEnv(env: Record<string, string | undefined>): ClaudeMemSettings {
+	return { mode: parseClaudeMemMode(env.SUBSTRATE_CLAUDE_MEM), config: claudeMemFromEnv(env) };
 }
 
 /** The knobs behind `SUBSTRATE_SLO_NOTIFY*` and `SUBSTRATE_SLO_WEBHOOK_URL` (uplift-3 N2). */
@@ -2554,6 +2569,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-117c:begin
 		lessons: parseLessonsMode(env.SUBSTRATE_LESSONS),
 		// phase-117c:end
+		claudeMem: claudeMemSettingsFromEnv(env),
 		// phase-117a:begin (v117 phase 117A; off by default)
 		memoryHealth: envFlag(env.SUBSTRATE_MEMORY_HEALTH),
 		canaryGolden: envFlag(env.SUBSTRATE_CANARY_GOLDEN),
