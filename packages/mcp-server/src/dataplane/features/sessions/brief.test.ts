@@ -18,8 +18,7 @@ function world(sql?: unknown) {
 	const h = harness({ now: time.now, ...(sql === undefined ? {} : { sql: sql as never }) });
 	const serve = async (value: ServedBrief) => {
 		time.advance(1);
-		noteBriefServed({ features: h.features, lock: h.lock } as never, value);
-		await Bun.sleep(5);
+		await noteBriefServed({ features: h.features, lock: h.lock } as never, value);
 	};
 	return { h, serve };
 }

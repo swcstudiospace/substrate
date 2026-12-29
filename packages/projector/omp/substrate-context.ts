@@ -34,7 +34,8 @@ export interface RestoredMessage {
 }
 
 export interface OmpPi {
-	on(event: "message_end", handler: (event: MessageEndEvent, ctx?: OmpContext) => void): void;
+	// `unknown`, not `void`: Omp awaits what a handler returns, and the rehydration handlers below are async.
+	on(event: "message_end", handler: (event: MessageEndEvent, ctx?: OmpContext) => unknown): void;
 	on(event: "session_start" | "session_switch" | "session_compact" | "session_shutdown", handler: (event: unknown, ctx?: OmpContext) => unknown): void;
 	on(event: "before_agent_start", handler: (event: unknown, ctx?: OmpContext) => Promise<RestoredMessage | undefined>): void;
 }
