@@ -31,6 +31,8 @@ export function fakeDelta() {
 	const faults: { send: boolean; invite: boolean } = { send: false, invite: false };
 	/** The account the server is signed in as; null when the CLI cannot say. */
 	const server: { account: string | null } = { account: "user_server" };
+	/** The account's organizations, as `org list` prints them; a test may replace the list. */
+	const orgs: { list: Array<{ id: string; current?: boolean }> } = { list: [{ id: "org-personal", current: false }, { id: "org-current", current: true }] };
 	const ok = (...lines: unknown[]) => ({ code: 0, stdout: `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`, stderr: "delta: progress\n" });
 	const refuse = (code: string) => ({ code: 1, stdout: JSON.stringify({ error: { code, message: `refused: ${code}` } }, null, 2), stderr: "" });
 	const flag = (args: readonly string[], name: string) => args[args.indexOf(name) + 1] ?? "";
@@ -38,7 +40,7 @@ export function fakeDelta() {
 		calls.push({ args: [...args], stdin: options.stdin });
 		const [noun, verb, id = ""] = args;
 		if (noun === "auth") return server.account === null ? refuse("signed_out") : { code: 0, stdout: JSON.stringify({ status: "signed_in", account: { account_id: server.account, login: "server" } }, null, 2), stderr: "" };
-		if (noun === "org") return { code: 0, stdout: JSON.stringify({ organizations: [{ id: "org-personal", current: false }, { id: "org-current", current: true }] }, null, 2), stderr: "" };
+		if (noun === "org") return { code: 0, stdout: JSON.stringify({ organizations: orgs.list }, null, 2), stderr: "" };
 		if (verb === "create") {
 			// The real CLI refuses a visibility without the organization that owns the thread.
 			if (args.includes("--visibility") && !args.includes("--organization")) return { code: 2, stdout: "", stderr: "error: the following required arguments were not provided: --organization <ORG_ID>" };
@@ -102,5 +104,5 @@ export function fakeDelta() {
 		}
 		return refuse("unknown_command");
 	};
-	return { run, calls, byExternal, byId, faults, server };
+	return { run, calls, byExternal, byId, faults, server, orgs };
 }
