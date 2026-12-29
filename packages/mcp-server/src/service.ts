@@ -552,7 +552,8 @@ import { SESSION_ID_RE as MESSAGE_SESSION_ID_RE } from "./planning/presence.ts";
 import { buildReceipts, MESSAGE_DELIVERED_ACTION, MESSAGE_KINDS, MESSAGE_QUEUED_ACTION, MESSAGE_READ_ACTION, MessageIndex, receiptBody, type MessageMeta } from "./steering-messaging.ts";
 // phase-F11:end
 import { DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundary, LiveSessionBoundaryError, liveSessionNotFound, SESSION_BINDING_INPUT, STEERING_ACKNOWLEDGE_INPUT, STEERING_LIST_INPUT, STEERING_QUEUE_INPUT, type LiveCallFailure, type LiveSessionAuditPort, type LiveSessionInvocation, type PreparedLiveCall, type PreparedLiveDispatch, type SteeringWiring } from "./planning/steering-tools.ts";
-import { SteeringInbox, steeringRecordsFromEntries, type SteeringHistorySink } from "./planning/steering.ts";
+import { SteeringInbox, steeringRecordsFromEntries, type SteeringHistorySink, type SteeringRecord } from "./planning/steering.ts";
+import { steeringQueuedMessage } from "./planning/steering-current.ts";
 import { DEFAULT_STEERING_RESTORE_LIMIT, DEFAULT_STEERING_RESTORE_MAX_PAGES, STEERING_RESTORE_DEADLINE_MS, STEERING_RESTORE_TIMEOUT_CODE, restoreSteeringInboxPaged, type SteeringAuditSink, type SteeringRestoreStop } from "./planning/steering-store.ts";
 import { LiveSessionStatePort, STEERING_SESSION_ENDED_ACTION, steeringSessionEvent } from "./planning/session-state.ts";
 import { SteeringExpirySweeper, SteeringHintAnnouncer, steeringNoticeFor, type SessionStatePort, type SteeringAcknowledgeReply, type SteeringNotice } from "./planning/steering-delivery.ts";
@@ -8944,7 +8945,21 @@ export class Substrate {
 		const record = this.steering.inbox?.get(directiveId) ?? null;
 		if (record === null) return;
 		this.steeringWaiters.notify(record.directive.targetSessionId);
+		this.publishSteeringQueued(record);
 		await this.steeringHints.announce(record.directive);
+	}
+
+	/**
+	 * The `live-steering` event current (ADR 0037), through the outbox and only when one is wired. Not awaited: an outbox that
+	 * cannot take the row costs the announcement, never the queue, whose durable record is the steering audit.
+	 */
+	private publishSteeringQueued(record: SteeringRecord): void {
+		const outbox = this.fabricOutbox;
+		if (outbox === null) return;
+		const note = steeringQueuedMessage(record);
+		void outbox
+			.transaction((tx) => outbox.enqueue(tx, note))
+			.catch((cause) => process.stderr.write(`[substrate] steering current not enqueued: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`));
 	}
 
 	/**
