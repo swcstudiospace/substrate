@@ -73,6 +73,8 @@ describe("claudeMemFromEnv", () => {
 	test("an off-provider host configures nothing (hosted cloud only)", () => {
 		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "https://example.com/api/mcp" })).toBeNull();
 		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "https://cmem.ai/api/mcp" })).not.toBeNull();
+		// The FQDN spelling with a trailing root dot is the same host.
+		expect(claudeMemFromEnv({ SUBSTRATE_CLAUDE_MEM: "shadow", CLAUDE_MEM_ACCESS_TOKEN: "t", CLAUDE_MEM_URL: "https://cmem.ai./api/mcp" })).not.toBeNull();
 	});
 
 	test("explicit URL and OAuth fields are honoured and trimmed", () => {
@@ -178,6 +180,16 @@ describe("capture sanitization", () => {
 		const call = fake.requests.find((request) => request.tool === "save_memory");
 		expect(JSON.stringify(call?.args)).not.toContain(secret);
 		expect(JSON.stringify(call?.args)).toContain("[REDACTED]");
+	});
+
+	test("keys are sanitized too, and a Date keeps its ISO shape", async () => {
+		const fake = new ClaudeMemFake();
+		const secret = `ghp_${"b".repeat(36)}`;
+		const reply = await saveMemory(CONFIG, { [secret]: "value", at: new Date("2026-12-29T00:00:00.000Z") } as Record<string, unknown>, { fetchImpl: fake.fetch });
+		expect(reply.ok).toBe(true);
+		const call = fake.requests.find((request) => request.tool === "save_memory");
+		expect(JSON.stringify(call?.args)).not.toContain(secret);
+		expect(JSON.stringify(call?.args)).toContain("2026-12-29T00:00:00.000Z");
 	});
 });
 

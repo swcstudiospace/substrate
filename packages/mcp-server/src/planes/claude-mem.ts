@@ -80,7 +80,8 @@ export function claudeMemFromEnv(env: Record<string, string | undefined> = proce
 	if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) return null;
 	// Hosted cloud only: off-loopback, the bearer goes to the provider's own
 	// host and nowhere else — a plausible-but-wrong host must not receive it.
-	if (!loopback && parsed.hostname !== "cmem.ai") return null;
+	// A trailing root dot is the same host spelled as an FQDN.
+	if (!loopback && parsed.hostname.replace(/\.$/, "") !== "cmem.ai") return null;
 	return {
 		url: rawUrl.replace(/\/+$/, ""),
 		mode,
@@ -382,8 +383,17 @@ function sanitizeCapture(value: unknown, depth = 0): unknown {
 	}
 	if (value !== null && typeof value === "object") {
 		if (depth >= 3) return {};
+		// Non-plain values keep the shape JSON.stringify would give them:
+		// a Date travels as its ISO string, a toJSON value as its JSON form.
+		if (value instanceof Date) return value.toISOString();
+		const toJSON = (value as { toJSON?: unknown }).toJSON;
+		if (typeof toJSON === "function") return sanitizeCapture((toJSON as () => unknown).call(value), depth + 1);
 		const out: Record<string, unknown> = {};
-		for (const [key, entry] of Object.entries(value).slice(0, MAX_CAPTURE_KEYS)) out[key] = sanitizeCapture(entry, depth + 1);
+		for (const [key, entry] of Object.entries(value).slice(0, MAX_CAPTURE_KEYS)) {
+			// Keys are strings too: a credential or control characters in a
+			// key get the same redaction, strip and cap as in a value.
+			out[redact(key).replace(CONTROL_CHARS, "").slice(0, 200)] = sanitizeCapture(entry, depth + 1);
+		}
 		return out;
 	}
 	return value;
@@ -401,11 +411,15 @@ function itemOf(raw: unknown, kind: ClaudeMemItem["provenance"]["kind"]): Claude
 	const id = textOrNull(record.id, 200) ?? textOrNull(record.memory_id, 200);
 	if (!id) return null;
 	const text = textOrNull(record.text, 8_000) ?? textOrNull(record.content, 8_000) ?? textOrNull(record.title, 8_000) ?? "";
+	const project = textOrNull(record.project, 200);
+	const createdAt = textOrNull(record.created_at, 64) ?? textOrNull(record.createdAt, 64);
 	return {
 		provenance: { plane: "claude-mem", kind, id },
 		text: providerText(text),
-		project: textOrNull(record.project, 200),
-		createdAt: textOrNull(record.created_at, 64) ?? textOrNull(record.createdAt, 64),
+		// Every provider string is untrusted: project and timestamps get the
+		// same redaction and control-character strip as the text.
+		project: project === null ? null : providerText(project),
+		createdAt: createdAt === null ? null : providerText(createdAt),
 	};
 }
 
