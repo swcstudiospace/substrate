@@ -189,10 +189,11 @@ Its settings are in `/etc/substrate/delta-runner.env`, read by `substrate-delta-
 
 **How a turn starts.** `delta thread create --start` needs Delta's own agent to be mid-turn on the sending thread, which a thread the resident
 records is not, so it is refused. A message sent to a subthread does start a turn. For each notice the resident makes a new private parent thread,
-attaches the worktree of the repository's anchor thread, records a turn on it, forks a subthread, sends the prompt from the parent to the subthread
-and reads the subthread's answer. The parent is new every time because a finished subthread reports back into its parent, so a shared one would carry
+attaches the worktree of the repository's anchor thread, records a turn on it, forks a subthread, detaches the worktree from the parent, sends the
+prompt from the parent to the subthread and reads the subthread's answer. The parent is new every time because a finished subthread reports back into its parent, so a shared one would carry
 one task's words into the next turn. The turn runs on the Delta account's default agent and model; there is no setting for it (`SUBSTRATE_DELTA_RUNNER_MODEL`, if still set, is ignored and the resident says so at start). When the subthread
 finishes, Delta also gives the parent a short turn on that report, so one notice costs two model turns, and both threads stay in the account.
+That turn reads words the subthread took from the room, with no repository attached, inside the same sandbox.
 
 **What starts a turn.** Only a queued notice whose body is exactly the server's wording for the notice's own `author`, from a surface in
 `WAKE_FROM`, on a graph no guest owns. A huddle must be active, and gets at most two turns from the resident. The "closed huddle" notice starts

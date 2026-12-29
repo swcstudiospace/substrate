@@ -268,6 +268,8 @@ export function createTurns(config: DeltaResidentConfig, deps: Pick<DeltaResiden
 		await state(1, { state: "running" });
 		try {
 			const child = threadId(await run(["thread", "fork", parent, "--subthread"]));
+			// The subthread has its own copy now. The parent's later turn on its report gets no repository; a failed detach sends nothing.
+			for (const worktree of checkouts) await run(["worktree", "detach", worktree, "--thread", parent]);
 			const sent = await run(["thread", "send", child, "--from", parent], { stdin: text, timeoutMs: config.turnTimeoutMs });
 			const wake = sent.map((line) => line.wake).find(isRec);
 			if (wake?.status !== "answering") {

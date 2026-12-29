@@ -75,6 +75,11 @@ export function fakeDelta() {
 			worktrees.set(to, [...(worktrees.get(to) ?? []), id]);
 			return ok({ operation: "attached" });
 		}
+		if (noun === "worktree" && verb === "detach") {
+			const to = flag(args, "--thread");
+			worktrees.set(to, (worktrees.get(to) ?? []).filter((worktree) => worktree !== id));
+			return ok({ operation: "detached" });
+		}
 		if (verb === "fork") {
 			if (!byId.has(id) || !args.includes("--subthread")) return refuse("unavailable");
 			const child: FakeThread = { id: `turn-${forks.length + 1}`, next: 1, turn: null, delivered: [], typed: [], name: "Fork" };

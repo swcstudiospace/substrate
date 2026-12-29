@@ -134,13 +134,18 @@ describe("a turn", () => {
 		expect(w.posts).toEqual([]);
 	});
 
-	test("each turn is a subthread of its own parent, which holds the anchor's worktree, and a message starts it", async () => {
+	test("each turn is a subthread of its own parent, which gives up the anchor's worktree once forked, and a message starts it", async () => {
 		const w = world();
 		await w.deliver(directive(roomNotice(GRAPH, "omp")), directive(roomNotice(GRAPH, "codex"), "codex"));
 		const forked = w.delta.calls.filter((call) => call.args[1] === "fork").map((call) => call.args[2] ?? "");
 		expect(forked).toHaveLength(2);
 		expect(new Set(forked).size).toBe(2);
-		for (const parent of forked) expect(w.delta.worktrees.get(parent)).toEqual(["wt-anchor"]);
+		for (const parent of forked) {
+			const steps = w.delta.calls.filter((call) => call.args.includes(parent)).map((call) => call.args.slice(0, 2).join(" "));
+			expect(steps.indexOf("worktree attach")).toBeLessThan(steps.indexOf("thread fork"));
+			expect(steps.indexOf("thread fork")).toBeLessThan(steps.indexOf("worktree detach"));
+			expect(w.delta.worktrees.get(parent)).toEqual([]);
+		}
 		expect(forked).not.toContain(w.delta.byExternal.get(`anchor:${REPO}`)?.id);
 		expect(w.delta.calls.some((call) => call.args.includes("--start"))).toBe(false);
 		expect(w.posts).toHaveLength(2);
