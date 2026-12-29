@@ -93,6 +93,18 @@ docker exec -e SUPERSET_CONFIG_PATH=/app/pythonpath/superset_config.py -e SUPERS
 
 Add `-e SUPERSET_WAREHOUSE_URI` only if that Superset has the Databend driver and can reach the warehouse. The bootstrap also creates or resets the `substrate_*` roles there; it leaves other dashboards alone. Give a user `substrate_operator` to read `memory-fabric`.
 
+**Save `substrate_service` first.** On the live instance that role also holds permissions granted by hand (88 on
+2026-12-29, 8 of them XR-100 datasets), and the bootstrap takes them back. Save them before the run and add them back after:
+
+```bash
+q() { docker exec -i continuum-superset-pg sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At'; }
+# before the bootstrap
+echo "select pvr.permission_view_id from ab_permission_view_role pvr join ab_role r on r.id = pvr.role_id where r.name = 'substrate_service';" | q > substrate_service.perms
+# after the bootstrap
+vals=$(awk 'NF{printf "%s(%d)", sep, $1; sep=","}' substrate_service.perms)
+echo "insert into ab_permission_view_role (id, permission_view_id, role_id) select nextval('ab_permission_view_role_id_seq'), v.pv, r.id from (values $vals) v(pv) cross join ab_role r where r.name = 'substrate_service' and not exists (select 1 from ab_permission_view_role x where x.permission_view_id = v.pv and x.role_id = r.id);" | q
+```
+
 The compose twin runs on a bridge network, where `127.0.0.1` is the container itself: give it URIs that reach the servers from there.
 
 ## Who sees what

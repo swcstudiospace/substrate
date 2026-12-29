@@ -5,25 +5,25 @@ milestone_name: Consolidated data mesh
 current_phase: 167
 current_phase_name: Optimise ClickHouse and Redpanda; memory-fabric dashboard
 status: verifying
-stopped_at: v1.24 phases 167-171 built; every phase human_needed on owner steps
-last_updated: "2026-12-29T17:30:00.000Z"
+stopped_at: v1.24 applied live; phase 170 passed, 167-169 and 171 human_needed
+last_updated: "2026-12-29T22:45:00.000Z"
 last_activity: 2026-12-29
-last_activity_desc: v1.24 build, verification and gap closure (substrate#680)
-state_head: 77a0ebf4ae03ee406fa51e52b985e736b20a8a98
+last_activity_desc: v1.24 live apply and live checks
+state_head: 971a65ee15b8fdfa765dd0306f0c222e444e309a
 progress:
   total_phases: 5
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 5
   completed_plans: 5
-  percent: 0
+  percent: 20
 ---
 
 # State
 
 ## Current status of v1.24 Consolidated data mesh (2026-12-29)
 
-Phases 167-171 are built and delivered by substrate#680; every VERIFICATION reads `human_needed`, so none is complete
-and nothing is verified live. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
+Phases 167-171 are built and delivered by substrate#680. Phase 170 passed its live check; 167-169 and 171 read
+`human_needed` on the items below. Plan: [milestones/v1.24-consolidated-data-mesh.md](milestones/v1.24-consolidated-data-mesh.md).
 Plane: project SUBSTRATE, plan key `dm-v124`.
 
 - Owner decision (2026-12-29): ClickHouse and Redpanda stay (Langfuse needs ClickHouse) and are tuned instead of removed.
@@ -31,20 +31,20 @@ Plane: project SUBSTRATE, plan key `dm-v124`.
 - Goal-backward verification found gaps in 168-171 (Claude Code Task tools, receipt dedup for Omp names, unowned
   datasets, unpeekable nudges and others); all were closed before the merge.
 
-Owner steps, none applied yet:
+Applied live on 2026-12-29 (owner approved everything; release `6503ecdd`, which holds #680):
 
-1. Deploy a release holding #680.
-2. ClickHouse: install `substrate-prod-clickhouse.service`, restart, drop the old log tables
-   ([runbook](../docs/runbooks/clickhouse-telemetry.md)). Live idle CPU was 87-160% before this.
-3. Tool telemetry: create `substrate_tool_events` and the `fabric-telemetry.tool` topic, then
-   `SUBSTRATE_TOOL_TELEMETRY=on` and `SUBSTRATE_TELEMETRY_SINK=on`.
-4. Dashboard: `superset_reader` users on both ClickHouse servers, then `bootstrap.py` on `continuum-superset`
-   ([runbook](../docs/runbooks/superset-twin.md)).
-5. Flags: `SUBSTRATE_PRESENCE`, `SUBSTRATE_CONTEXT_WINDOW`, `SUBSTRATE_SESSION_SHADOW`, `SUBSTRATE_NUDGES`
-   (`shadow`, then `on`), `SUBSTRATE_TOOL_RECEIPTS`; add `substrate` to
-   `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`.
-6. Hosts: link `packages/projector/omp/substrate-mesh.ts` into `~/.omp/agent/extensions`; run
-   `substrate session hook-install claude-code --write`; set `ULTRATHINK_HOST` on each harness host.
+- ClickHouse tuned and old system logs dropped: CPU 108-220% -> 7-10%, memory 1.2 GiB -> about 170 MiB.
+- Tool telemetry on: `substrate_tool_events`, topic `fabric-telemetry.tool`.
+- Flags in `/etc/substrate/v124.env` through drop-in `substrate-mcp.service.d/50-v124.conf` (delete both and restart to
+  turn off): presence, context window, session shadow, tool receipts, `SUBSTRATE_NUDGES=shadow`, `substrate` as a
+  steering agent principal.
+- `memory-fabric` (ten charts) in `continuum-superset`; reader passwords in `/etc/substrate/superset-reader.env`.
+- Hosts: omp `substrate-mesh.ts` linked; `~/.local/bin/substrate` and the Claude Code todo and nudge hooks installed
+  (the `Stop` turn-checkpoint hook was left out).
+
+Still the owner's: session-shadow grants (`context_peek` answers not-found until one exists); `SUBSTRATE_NUDGES=on`;
+a `substrate_operator` user for the dashboard; a real Claude Code task check (the host's OAuth session expired); the
+45-minute drift check; the per-harness single-receipt and sweep-duration checks.
 
 ## Current status of v1.23 Continuum data plane v2 (2026-12-29)
 

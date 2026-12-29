@@ -14,15 +14,9 @@ re_verification:
   gaps_remaining: []
   regressions: []
 human_verification:
-  - test: "Install substrate-prod-clickhouse.service from the release, restart, run the runbook's drop statements and its Verify queries"
-    expected: "Container healthy; no dropped log table comes back; CPU far below 87-157% and memory under 2 GiB; settings read 4, 8, 0, 0; substrate_recall_events keeps its rows"
-    why_human: "Production host change; the XML is only checked by ClickHouse when it starts"
-  - test: "Create substrate_tool_events and fabric-telemetry.tool, set SUBSTRATE_TOOL_TELEMETRY=on and SUBSTRATE_TELEMETRY_SINK=on, restart, call one MCP tool"
-    expected: "One row with surface, tool name, outcome and latency; analytics.tools.published and sink.inserted rise"
-    why_human: "Flag, topic and table are the owner's; needs the live broker and ClickHouse"
-  - test: "Create the two superset_reader users and run bootstrap.py on continuum-superset with both URIs; open memory-fabric as a substrate_operator user"
-    expected: "Databases import and all seven ClickHouse charts query without error"
-    why_human: "Needs the live Superset (4.1.1), both ClickHouse servers and the Langfuse observations schema"
+  - test: "Give a Superset user the substrate_operator role and open memory-fabric in the browser"
+    expected: "All ten charts render"
+    why_human: "Assigning a role to a person is the owner's; the chart queries themselves already run (see Live checks)"
 covered_files: [".planning/phases/167-optimise-telemetry-stores/167-01-PLAN.md", ".planning/phases/167-optimise-telemetry-stores/167-01-SUMMARY.md", "docs/runbooks/clickhouse-telemetry.md"]
 covered_digest: "v4:sha256:92bc439cf672940809f9b7e47e90a698227f7930a716fe18e8861c5f163f8342"
 ---
@@ -53,3 +47,13 @@ Paths are under `packages/mcp-server/src` unless they start with `infra/`, `docs
 - Closed: `docs/runbooks/clickhouse-telemetry.md:89` has the `SUBSTRATE_TOOL_TELEMETRY` Flags row and `:189` (Rollback) turns it
   off with the sink and recall flags. Documentation only; no test pins it.
 - The one sink takes 100 records per 5 s for both topics (`recall-telemetry.ts:126`, `extra-planes-analytics.ts:88`), about 20 events/s. Above that rate, lag grows; watch the 1000-record lag limit after enabling.
+
+## Live checks (2026-12-29, owner-approved apply, release 6503ecdd)
+
+- ClickHouse unit installed (1.5 CPUs, 2 GiB), logs dropped: CPU 108-220% -> 7-10%, memory 1.2 GiB -> 165-181 MiB; the
+  runbook's Verify query reads 4, 8, 0, 0; `substrate_recall_events` kept its 287 rows.
+- `substrate_tool_events` and `fabric-telemetry.tool` created, `SUBSTRATE_TOOL_TELEMETRY=on`: MCP calls from omp and muse
+  produce rows with surface, tool, outcome and latency.
+- `memory-fabric` imported into `continuum-superset` (4.1.1) with all three databases; all ten charts' queries run
+  through Superset's query engine. The bootstrap reset the hand-granted `substrate_service` role; its 81 removed
+  permissions were restored from a snapshot (runbook warning added).

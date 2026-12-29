@@ -1691,13 +1691,13 @@ devnet. The data plane is on for all surfaces in production since 2026-12-29.
 
 ## v1.24 Consolidated data mesh (Phases 167–171)
 
-Requirement ids `DM-167-NN`, `AW-168-NN`, `NG-169-NN`, `MS-170-NN`, `BD-171-NN`. Built and verified 2026-12-29 (substrate#680);
-every phase reads `human_needed`: what is open is owner steps (deploy, flags, host installs, live checks), listed in STATE.
+Requirement ids `DM-167-NN`, `AW-168-NN`, `NG-169-NN`, `MS-170-NN`, `BD-171-NN`. Built and verified 2026-12-29 (substrate#680)
+and applied live the same day; 170 passed, the others read `human_needed` on the owner items listed in STATE.
 
 - [ ] Phase 167: [Optimise ClickHouse and Redpanda; memory-fabric dashboard](phases/167-optimise-telemetry-stores/CONTEXT.md) ([human_needed](phases/167-optimise-telemetry-stores/167-VERIFICATION.md), 5/5; [167-01-SUMMARY](phases/167-optimise-telemetry-stores/167-01-SUMMARY.md))
 - [ ] Phase 168: [Agent awareness](phases/168-agent-awareness/CONTEXT.md) ([human_needed](phases/168-agent-awareness/168-VERIFICATION.md), 4/4; [168-01-SUMMARY](phases/168-agent-awareness/168-01-SUMMARY.md))
 - [ ] Phase 169: [Tool nudges into sessions](phases/169-tool-nudges/CONTEXT.md) ([human_needed](phases/169-tool-nudges/169-VERIFICATION.md), 4/4; [169-01-SUMMARY](phases/169-tool-nudges/169-01-SUMMARY.md))
-- [ ] Phase 170: [Data mesh registry and Continuum rules](phases/170-data-mesh-registry/CONTEXT.md) ([human_needed](phases/170-data-mesh-registry/170-VERIFICATION.md), 2/2; [170-01-SUMMARY](phases/170-data-mesh-registry/170-01-SUMMARY.md))
+- [x] Phase 170: [Data mesh registry and Continuum rules](phases/170-data-mesh-registry/CONTEXT.md) ([passed](phases/170-data-mesh-registry/170-VERIFICATION.md), 2/2; [170-01-SUMMARY](phases/170-data-mesh-registry/170-01-SUMMARY.md))
 - [ ] Phase 171: [Backlog debt from v1.23](phases/171-v123-backlog-debt/CONTEXT.md) ([human_needed](phases/171-v123-backlog-debt/171-VERIFICATION.md), 3/3; [171-01-SUMMARY](phases/171-v123-backlog-debt/171-01-SUMMARY.md))
 
 ## Progress
@@ -1835,5 +1835,5 @@ every phase reads `human_needed`: what is open is owner steps (deploy, flags, ho
 | 167. Optimise ClickHouse and Redpanda; memory-fabric dashboard | v1.24 | 1/1 | Built (#680); human_needed 5/5 | - |
 | 168. Agent awareness | v1.24 | 1/1 | Built (#680); human_needed 4/4 | - |
 | 169. Tool nudges into sessions | v1.24 | 1/1 | Built (#680); human_needed 4/4 | - |
-| 170. Data mesh registry and Continuum rules | v1.24 | 1/1 | Built (#680); human_needed 2/2 | - |
+| 170. Data mesh registry and Continuum rules | v1.24 | 1/1 | Built (#680); passed 2/2, live | 2026-12-29 |
 | 171. Backlog debt from v1.23 | v1.24 | 1/1 | Built (#680); human_needed 3/3 | - |

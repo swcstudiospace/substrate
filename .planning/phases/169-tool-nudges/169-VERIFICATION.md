@@ -15,9 +15,9 @@ re_verification:
   gaps_remaining: []
   regressions: []
 human_verification:
-  - test: "Deploy, set SUBSTRATE_NUDGES=shadow then on, install the omp symlink and the Claude Code hooks, and prompt once in each host"
+  - test: "After watching shadow results, set SUBSTRATE_NUDGES=on and prompt once in each host"
     expected: "The nudge text is in the model's context; calling the nudged tool within 10 minutes raises substrate.nudge.total{outcome=followed,mode=on}"
-    why_human: "Flags, deploy and host installs are the owner's; live hosts were not touched"
+    why_human: "Turning advice on for every session is the owner's call; the apply left nudges in shadow"
 ---
 
 # Phase 169: Tool nudges into sessions — Verification
@@ -57,3 +57,8 @@ Earlier warnings also addressed: the metric has a `mode` label, `next_action` ta
 - The registry cost warning is closed: `shadow.ts` `followJudge` takes one registry snapshot per nudge request and
   judges every candidate against it (`v124-wiring.service.test.ts` pins one read with two presence-only peers ahead).
 - Gates on the fixed tree: 614 targeted tests pass, `tsc --noEmit` exit 0, Biome exit 0.
+
+## Live checks (2026-12-29, owner-approved apply)
+
+- `SUBSTRATE_NUDGES=shadow`: `next_action` answers `{mode: "shadow", nudges: []}`; the Claude `nudges` hook runs and
+  adds nothing. The omp extension is linked and registers its `before_agent_start` handler.
