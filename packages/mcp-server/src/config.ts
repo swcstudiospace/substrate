@@ -495,11 +495,15 @@ export function andaCognitionFromEnv(env: Record<string, string | undefined> = p
 /** The substrate's Anda reach, or null when `ANDA_NEXUS_URL` is unset. A bad number falls back to its default, never a crash. */
 export function andaFromEnv(env: Record<string, string | undefined> = process.env): AndaConfig | null {
 	const url = andaUrl(env.ANDA_NEXUS_URL);
-	if (url === null) return null;
-	const apiKey = env.ANDA_API_KEY?.trim();
 	const modeRaw = env.SUBSTRATE_ANDA?.trim().toLowerCase() ?? "";
 	const mode: AndaMode = modeRaw === "shadow" || modeRaw === "enforce" ? modeRaw : "off";
 	const brainUrl = andaUrl(env.ANDA_BRAIN_URL);
+	if (url === null) {
+		// ANDA_BRAIN_URL used to stand in for the Nexus: a host that still relies on that must hear it.
+		if (mode !== "off" && brainUrl !== null) process.stderr.write("[substrate] warning: the Anda Nexus is off: ANDA_NEXUS_URL is unset, and ANDA_BRAIN_URL no longer stands in for it\n");
+		return null;
+	}
+	const apiKey = env.ANDA_API_KEY?.trim();
 	const brainMode = env.SUBSTRATE_ANDA_BRAIN?.trim().toLowerCase() ?? "";
 	return {
 		url,
@@ -1784,6 +1788,8 @@ export function readSoonAnchor(env: Record<string, string | undefined>): SoonAnc
 	const problems: string[] = [];
 	try {
 		assertDevnetRpcUrl(rpcUrl);
+		// The witness chain is this host's own; signed memos go nowhere else.
+		if (!isLoopbackHost(new URL(rpcUrl).hostname)) problems.push("SUBSTRATE_SOON_RPC_URL refused: it must be a loopback address");
 	} catch (cause) {
 		problems.push(`SUBSTRATE_SOON_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
 	}
@@ -2939,12 +2945,12 @@ export interface FabricDataplaneSettings {
 	consumerLagCooldownMs: number;
 }
 
-const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
+const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
 
-/** A loopback NATS host, by the same rule `db-endpoints.ts` classifies: `localhost`, `[::1]` or a `127.x.x.x` address. */
-function isNatsLoopbackHost(hostname: string): boolean {
+/** A loopback host, by the same rule `db-endpoints.ts` classifies: `localhost`, `[::1]` or a `127.x.x.x` address. */
+function isLoopbackHost(hostname: string): boolean {
 	const host = hostname.toLowerCase();
-	return host === "localhost" || host === "[::1]" || host === "::1" || NATS_LOOPBACK_IPV4.test(host);
+	return host === "localhost" || host === "[::1]" || host === "::1" || LOOPBACK_IPV4.test(host);
 }
 
 /**
@@ -2957,7 +2963,7 @@ function natsUrlFrom(raw: string | undefined): string | null {
 	try {
 		const url = new URL(trimmed);
 		if (url.hostname === "" || (url.protocol !== "nats:" && url.protocol !== "tls:")) return null;
-		if (url.protocol === "nats:" && !isNatsLoopbackHost(url.hostname)) return null;
+		if (url.protocol === "nats:" && !isLoopbackHost(url.hostname)) return null;
 		return trimmed;
 	} catch {
 		return null;

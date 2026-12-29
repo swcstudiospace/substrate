@@ -220,7 +220,7 @@ and `SUBSTRATE_DELTA_WATCH` off. The script checks these and changes none of the
 2. Make a root-owned mirror per repository: `git clone --mirror <url> /opt/delta-runner/mirrors/<owner>/<name>.git`. The runner clones and fetches
    from it, holds no Git credential and cannot push. Root updates it with `git -C <mirror> remote update`.
 3. Write `/etc/substrate/delta-runner.env` with the settings above, leaving `SUBSTRATE_DELTA_RUNNER` unset.
-4. `infra/vps/enable-delta-runner.sh`, from a clone root owns. On its first run it stops at the sign-in:
+4. `sudo /opt/agent-substrate/current/infra/vps/enable-delta-runner.sh`. On its first run it stops at the sign-in:
    `sudo -u substrate-runner env HOME=/var/lib/substrate-runner /opt/delta-runner/bin/delta auth login --no-browser`, approve the code, run it again.
 5. Probe before turning it on: start a turn from an anchor thread the script printed, asking it to run `id -un; hostname`. It must answer
    `substrate-runner` on this host; if it runs elsewhere or nowhere, stop here. From inside a turn, check that `/etc/substrate`, `127.0.0.1:7410`,

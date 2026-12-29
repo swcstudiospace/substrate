@@ -32,6 +32,7 @@ import {
 	loadConfig,
 	parseRedisUrl,
 	railwayHostingFromEnv,
+	readSoonAnchor,
 	surfaceForToken,
 	teiFromEnv,
 } from "./config.ts";
@@ -944,5 +945,14 @@ describe("SUBSTRATE_FRESHNESS_LINEAR_TEAM", () => {
 	test("a configured team id is kept, trimmed, and never throws boot", () => {
 		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1" }).freshnessLinearTeam).toBe("team-1");
 		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "  team-1  " }).freshnessLinearTeam).toBe("team-1");
+	});
+});
+
+describe("readSoonAnchor", () => {
+	const GENESIS = "11111111111111111111111111111111";
+
+	test("takes only a loopback RPC", () => {
+		expect(readSoonAnchor({ SUBSTRATE_SOON_ANCHOR: "on", SUBSTRATE_SOON_GENESIS: GENESIS })?.problem).toBeNull();
+		expect(readSoonAnchor({ SUBSTRATE_SOON_ANCHOR: "on", SUBSTRATE_SOON_GENESIS: GENESIS, SUBSTRATE_SOON_RPC_URL: "https://rpc.example.org" })?.problem).toContain("loopback");
 	});
 });

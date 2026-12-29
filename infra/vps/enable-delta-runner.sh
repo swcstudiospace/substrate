@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Set up the Delta runner resident on this host (docs/delta-rooms.md#the-runner-resident). Run as root, from a clone root owns.
+# Set up the Delta runner resident on this host (docs/delta-rooms.md#the-runner-resident). Run as root from the release:
+# /opt/agent-substrate/current/infra/vps/enable-delta-runner.sh
 #
-# It deploys the clone's commit when the pinned release predates the `delta` surface, creates the unprivileged substrate-runner user, turns off its
+# It needs the pinned release to have the `delta` surface. It creates the unprivileged substrate-runner user, turns off its
 # lingering and masks its user manager so nothing of it runs outside the units, installs and
 # starts the sandboxed runner and the resident's unit, creates each allowlisted repository's checkout and anchor thread, mints the `delta` token
 # (server side in the env file, resident side in a root-only credential file), adds `delta` to the rooms surfaces and the steering agent principals,
@@ -21,7 +22,6 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
-REPO=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)
 ENV_FILE="${SUBSTRATE_ENV_FILE:-/etc/substrate/substrate.env}"
 RUNNER_ENV="${SUBSTRATE_DELTA_RUNNER_ENV_FILE:-/etc/substrate/delta-runner.env}"
 TOKEN_FILE="${SUBSTRATE_DELTA_TOKEN_FILE:-/etc/substrate/delta-runner.token}"
@@ -188,30 +188,6 @@ release_has_delta() {
 	grep -q '^[[:space:]]*"delta",' "$RELEASE_ROOT/current/$TYPES_PATH" 2>/dev/null
 }
 
-# Deploy exactly the commit this script came from. The clone must belong to the
-# user running the script, so root runs no git config, hook or script that
-# another account can write.
-deploy_clone() {
-	local sha tag existing bun_bin
-	[[ -O $REPO && -O $REPO/.git && -O $SCRIPT_DIR/deploy-release.sh ]] ||
-		die "the release needs deploying and $REPO is not a clone this user owns"
-	sha=$(git -C "$REPO" rev-parse --verify 'HEAD^{commit}') || die "$REPO has no commit to deploy"
-	git -C "$REPO" show "$sha:$TYPES_PATH" | grep -q '^[[:space:]]*"delta",' ||
-		die "$sha does not have the delta surface; clone main after it merges"
-	tag="release-$(date -u +%Y%m%d)-${sha:0:8}"
-	if existing=$(git -C "$REPO" rev-parse -q --verify "refs/tags/$tag^{commit}"); then
-		[[ $existing == "$sha" ]] || die "tag $tag already names $existing, not $sha"
-	else
-		git -C "$REPO" tag "$tag" "$sha" || die "could not tag $sha as $tag"
-	fi
-	bun_bin=$(sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$UNIT_FILE" 2>/dev/null | head -n 1) || bun_bin=""
-	if [[ -n $bun_bin && -x $bun_bin ]]; then PATH="$(dirname -- "$bun_bin"):$PATH"; fi
-	say "deploying $tag (the release is older than the delta surface)"
-	SUBSTRATE_REPO="$REPO" SUBSTRATE_MAIN_REF=origin/main SUBSTRATE_RELEASE_ROOT="$RELEASE_ROOT" \
-		SUBSTRATE_DEPLOY_PREFLIGHT=enforce bash "$SCRIPT_DIR/deploy-release.sh" "$tag" ||
-		die "deploy failed; the env file was not touched"
-}
-
 restart_and_check() {
 	local deadline left
 	systemctl restart "$UNIT" || return 1
@@ -302,8 +278,7 @@ print(json.dumps(scopes, separators=(",", ":")))
 fi
 
 if [[ $mode != remove ]]; then
-	if ! release_has_delta; then deploy_clone; fi
-	release_has_delta || die "the current release still lacks the delta surface"
+	release_has_delta || die "the current release lacks the delta surface; deploy main first"
 
 	if ! id -u "$RUNNER" >/dev/null 2>&1; then
 		useradd --system --user-group --home-dir "$RUNNER_HOME" --create-home --shell /usr/sbin/nologin "$RUNNER" || die "cannot create $RUNNER"

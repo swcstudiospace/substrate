@@ -11,6 +11,7 @@ import type { EventInput, SubstrateEvent } from "../../../types.ts";
 import { event } from "../../fixtures.testkit.ts";
 import { type Actor, type FeatureId, type TestHarness, type TestHarnessOptions, WRITER_FIELD, type Writer } from "../../engine/types.ts";
 import { testHarness } from "../../engine/testing.ts";
+import { divergencesOffThread } from "./audit-verify.ts";
 import type { LedgerPorts } from "./common.ts";
 import { ledgerModules } from "./index.ts";
 
@@ -145,7 +146,7 @@ export class World {
 			}
 			return new Response(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }));
 		};
-		return { runner, fetch: rpc as typeof fetch, env: {}, log: (line) => this.logs.push(line), blobs: () => store, snark: null, ...over };
+		return { runner, fetch: rpc as typeof fetch, env: {}, log: (line) => this.logs.push(line), blobs: () => store, auditDivergences: divergencesOffThread, snark: null, ...over };
 	}
 
 	/** A harness over the named features only, with this world as its ledger. */
