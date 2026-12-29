@@ -100,7 +100,7 @@ is verified live.
 | CDP-158-02 | Phase 158 | Built, human_needed |
 | CDP-158-03 | Phase 158 | Built, human_needed |
 | CDP-158-04 | Phase 158 | Built, human_needed |
-| CDP-158-05 | Phase 158 | Built, human_needed |
+| CDP-158-05 | Phase 158 | Built, human_needed (Swarm part in swarm#276, not merged) |
 | CDP-158-06 | Phase 158 | Built, human_needed |
 | CDP-159-01 | Phase 159 | Built, human_needed |
 | CDP-159-02 | Phase 159 | Built, human_needed |
@@ -118,10 +118,10 @@ is verified live.
 | CDP-161-04 | Phase 161 | Built, human_needed |
 | CDP-161-05 | Phase 161 | Built, human_needed |
 | CDP-161-06 | Phase 161 | Built, human_needed |
-| CDP-162-01 | Phase 162 | Built, human_needed |
+| CDP-162-01 | Phase 162 | Built, human_needed (Swarm part in swarm#276, not merged) |
 | CDP-162-02 | Phase 162 | Built, human_needed |
-| CDP-162-03 | Phase 162 | Built, human_needed |
-| CDP-162-04 | Phase 162 | Built, human_needed |
+| CDP-162-03 | Phase 162 | Built, human_needed (Swarm part in swarm#276, not merged) |
+| CDP-162-04 | Phase 162 | Built, human_needed (Swarm part in swarm#276, not merged) |
 | CDP-162-05 | Phase 162 | Built, human_needed |
 | CDP-163-01 | Phase 163 | Built, human_needed |
 | CDP-163-02 | Phase 163 | Built, human_needed |
