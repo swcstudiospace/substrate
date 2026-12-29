@@ -1,4 +1,5 @@
 /** CF-STEERING-05: the exactly-once export outbox. The exporter drives it; a claim it never finishes times out. */
+import type { SQL } from "bun";
 import { z } from "zod";
 import type { SteeringOutboxRow } from "../../catalogue/steering.ts";
 import { action, creation, feature, query, type FeatureDeps, type FeatureModule } from "../../engine/types.ts";
@@ -16,21 +17,43 @@ export interface ExportedCommand {
 	state: string;
 }
 
-export type OutboxData = SteeringOutboxRow & { command: ExportedCommand | null; claimedAt: string | null; claimId: string | null };
+/** A finished dispatch: ids, state and the outcome's reference and hash. */
+export interface ExportedDispatch {
+	dispatchId: string;
+	sessionId: string;
+	surface: string;
+	state: string;
+	outcomeRef: string;
+	outcomeHash: string;
+}
+
+export type OutboxData = SteeringOutboxRow & { command: ExportedCommand | null; dispatch: ExportedDispatch | null; claimedAt: string | null; claimId: string | null };
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
+
+/**
+ * The durable fact of one export. `at` is when the record was made, which a retry reads back unchanged, so writing it
+ * twice keeps one row per request id.
+ */
+async function writeFact(sql: SQL, data: OutboxData, at: string): Promise<void> {
+	await sql`
+		insert into live_facts (request_id, kind, at, payload)
+		values (${data.requestId}, ${data.kind}, ${at}::timestamptz, ${JSON.stringify(data.command ?? data.dispatch ?? {})}::text::jsonb)
+		on conflict do nothing`;
+}
 
 const lapsed = (deps: FeatureDeps, data: OutboxData): boolean => data.claimedAt !== null && deps.now().getTime() - Date.parse(data.claimedAt) >= EXPORT_CLAIM_TIMEOUT_MS;
 
 export const exportOutbox = feature<OutboxData>({
 	id: OUTBOX,
-	create: creation<OutboxData, { request_id: number; payload_hash: string; kind: OutboxData["kind"]; command?: ExportedCommand | undefined }>({
+	create: creation<OutboxData, { request_id: number; payload_hash: string; kind: OutboxData["kind"]; command?: ExportedCommand | undefined; dispatch?: ExportedDispatch | undefined }>({
 		role: "operator",
 		input: z.object({
 			request_id: z.number().int().nonnegative(),
 			payload_hash: hash,
-			kind: z.enum(["directive", "ack", "presence"]),
+			kind: z.enum(["directive", "ack", "presence", "dispatch"]),
 			command: z.object({ commandId: z.string().max(200), targetSessionId: z.string().max(200), commandKind: z.string().max(40), state: z.string().max(40) }).optional(),
+			dispatch: z.object({ dispatchId: z.string().max(200), sessionId: z.string().max(200), surface: z.string().max(40), state: z.string().max(40), outcomeRef: z.string().max(600), outcomeHash: z.string().max(80) }).optional(),
 		}),
 		key: (input) => `${input.request_id}:${input.payload_hash}`,
 		data: ({ input }) => ({
@@ -38,6 +61,7 @@ export const exportOutbox = feature<OutboxData>({
 			kind: input.kind,
 			payloadHash: input.payload_hash,
 			command: input.command ?? null,
+			dispatch: input.dispatch ?? null,
 			attempts: 0,
 			state: "pending",
 			claimedAt: null,
@@ -57,7 +81,13 @@ export const exportOutbox = feature<OutboxData>({
 			to: "done",
 			role: "operator",
 			input: z.object({ payload_hash: hash }),
-			guard: ({ record, input }) => (input.payload_hash === record.data.payloadHash ? null : "the committed payload is not the claimed one"),
+			// The fact is written before the move, not as its effect: a write that fails leaves the row claimed to be retried,
+			// never `done` with nothing kept.
+			guard: async ({ deps, record, input }) => {
+				if (input.payload_hash !== record.data.payloadHash) return "the committed payload is not the claimed one";
+				if (deps.sql !== null) await writeFact(deps.sql, record.data, record.createdAt);
+				return null;
+			},
 			data: ({ record }) => ({ ...record.data, state: "done", claimedAt: null }),
 			event: "steering.exported",
 		}),

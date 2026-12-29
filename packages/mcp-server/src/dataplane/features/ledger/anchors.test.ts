@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { HOUR_MS, hourIso } from "@substrate/ledger";
 import { HOUR0, OPERATOR, PERIOD, World } from "./testkit.ts";
 
@@ -16,6 +19,30 @@ describe("CF-LEDGER-06", () => {
 		expect(record?.state).toBe("misconfigured");
 		const health = await harness.query(OPERATOR, "CF-LEDGER-06", "health");
 		expect(health.ok && health.result).toMatchObject({ status: "degraded", legs: [{ chain: "solana-devnet", status: "landed" }, { chain: "evm", status: "misconfigured" }] });
+	});
+
+	test("Given auto with no pinned genesis, then health reports the evm leg waiting and why, without using it.", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "evm-genesis-"));
+		try {
+			const genesisFile = join(directory, "genesis.json");
+			const env = { SUBSTRATE_EVM_ANCHOR: "auto", SUBSTRATE_EVM_ANCHOR_NETWORK: "expchain", SUBSTRATE_EVM_ANCHOR_ADDRESS: `0x${"1".repeat(40)}`, SUBSTRATE_EVM_GENESIS_FILE: genesisFile };
+			const world = new World();
+			const harness = world.start(["CF-LEDGER-06"], { env, ports: { env } });
+			world.add();
+			world.anchor();
+			await harness.sweep();
+			expect(await harness.features.get("CF-LEDGER-06", `${PERIOD}:evm`)).toBeNull();
+			const health = await harness.query(OPERATOR, "CF-LEDGER-06", "health");
+			expect(health.ok && health.result).toMatchObject({
+				status: "ok",
+				legs: [{ chain: "solana-devnet", status: "landed" }, { chain: "evm", status: "waiting", lastError: expect.stringContaining("expchain genesis is not pinned yet") }],
+			});
+			writeFileSync(genesisFile, JSON.stringify({ chain_id: 18880, genesis_hash: `0x${"a".repeat(64)}` }));
+			const pinned = await harness.query(OPERATOR, "CF-LEDGER-06", "health");
+			expect(pinned.ok && pinned.result).toMatchObject({ legs: [{}, { chain: "evm", status: "waiting", lastError: expect.stringContaining("next start") }] });
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 
 	test("Given a toggle typo, then startup reports the unrecognised value.", async () => {

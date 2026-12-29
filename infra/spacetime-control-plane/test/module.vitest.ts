@@ -25,6 +25,9 @@ import spacetimedb, {
 } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
 
+const REF = 'ledger://events/e1';
+const HASH = `sha256:${'a'.repeat(64)}`;
+
 const harness = createModuleTestHarness(spacetimedb, moduleExports);
 const auth = TestAuth.internal();
 type Ctx = Parameters<Parameters<typeof harness.withReducerTx>[1]>[0];
@@ -63,15 +66,15 @@ test('session + dispatch lifecycle reducers enforce the transition table', () =>
 
   // HITL round trip: running -> hitl_wait -> running, and the question is
   // enqueued on the seam in the same flow.
-  tx((ctx) => askHitl(ctx, { dispatch_id: 'd1', question: 'Allow write?' }));
+  tx((ctx) => askHitl(ctx, { dispatch_id: 'd1', question_ref: REF, question_hash: HASH }));
   assert.equal(d()?.state, 'hitl_wait');
-  assert.equal(d()?.hitl_question, 'Allow write?');
+  assert.deepEqual(JSON.parse(d()?.hitl_question ?? ''), { ref: REF, hash: HASH });
   const seamKinds = tx((ctx) => [...ctx.db.cpSeamRequest.iter()].map((r) => r.kind));
   assert.ok(seamKinds.includes('hitl.question'));
   tx((ctx) => answerHitl(ctx, { dispatch_id: 'd1' }));
   assert.equal(d()?.state, 'running');
 
-  tx((ctx) => completeDispatch(ctx, { dispatch_id: 'd1', outcome: 'done' }));
+  tx((ctx) => completeDispatch(ctx, { dispatch_id: 'd1', outcome_ref: REF, outcome_hash: HASH }));
   assert.equal(d()?.state, 'completed');
   // Terminal is terminal: no further transitions.
   assert.throws(() => tx((ctx) => claimDispatch(ctx, { dispatch_id: 'd1', claimed_by: 'seat-2' })));
@@ -97,7 +100,8 @@ test('steering: issue enqueues a plane.publish seam request; decide is one-shot'
       command_id: 'c1',
       target_session_id: 's1',
       kind: 'pause',
-      payload: '{}',
+      payload_ref: REF,
+      payload_hash: HASH,
     }),
   );
   const row = tx((ctx) => ctx.db.cpSteeringCommand.command_id.find('c1'));

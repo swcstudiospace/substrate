@@ -38,7 +38,7 @@ export interface LiveDirectiveRow {
 }
 export interface SteeringOutboxRow {
 	requestId: number;
-	kind: "directive" | "ack" | "presence";
+	kind: "directive" | "ack" | "presence" | "dispatch";
 	payloadHash: string;
 	attempts: number;
 	state: "pending" | "dispatched" | "done" | "failed";
@@ -170,7 +170,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-02"],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-02",
@@ -199,7 +199,7 @@ export const STEERING_FEATURES = [
 		dependsOn: [],
 		phase: 156,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-03",
@@ -227,7 +227,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-02"],
 		phase: 161,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-04",
@@ -254,8 +254,8 @@ export const STEERING_FEATURES = [
 		],
 		dependsOn: ["CF-STEERING-02"],
 		phase: 163,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-05",
@@ -272,7 +272,7 @@ export const STEERING_FEATURES = [
 			"failed->pending when an operator replays",
 		],
 		store: "spacetime:cp_seam_request",
-		derived: ["timescale:steering_history"],
+		derived: ["timescale:live_facts"],
 		idempotencyKey: "(request_id, payload_hash)",
 		events: ["steering.exported", "steering.export.failed"],
 		authz: "exporter writer identity only",
@@ -284,7 +284,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-04"],
 		phase: 163,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-06",
@@ -313,7 +313,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-02", "CF-LEDGER-01"],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-07",
@@ -340,8 +340,8 @@ export const STEERING_FEATURES = [
 		],
 		dependsOn: ["CF-STEERING-06"],
 		phase: 162,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-08",
@@ -369,7 +369,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-LEDGER-01", "CF-STEERING-06"],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-09",
@@ -396,7 +396,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-02"],
 		phase: 156,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-10",
@@ -423,8 +423,8 @@ export const STEERING_FEATURES = [
 		],
 		dependsOn: ["CF-STEERING-02"],
 		phase: 162,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-11",
@@ -452,7 +452,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-02", "CF-STEERING-15"],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-12",
@@ -480,7 +480,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-09"],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-13",
@@ -508,7 +508,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-09"],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-14",
@@ -535,8 +535,8 @@ export const STEERING_FEATURES = [
 		],
 		dependsOn: ["CF-STEERING-02", "CF-LEDGER-01"],
 		phase: 162,
-		priority: "P2",
-		status: "catalogued",
+		priority: "P1",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-15",
@@ -565,7 +565,7 @@ export const STEERING_FEATURES = [
 		dependsOn: [],
 		phase: 163,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-16",
@@ -593,7 +593,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-15", "CF-LEDGER-01"],
 		phase: 163,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-17",
@@ -621,7 +621,7 @@ export const STEERING_FEATURES = [
 		dependsOn: ["CF-STEERING-07", "CF-STEERING-10"],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-STEERING-18",
@@ -648,7 +648,7 @@ export const STEERING_FEATURES = [
 		],
 		dependsOn: ["CF-STEERING-02"],
 		phase: 160,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<SteeringTypes>[];

@@ -164,6 +164,16 @@ Only once every day that a TTL would expire has a verified manifest is `SUBSTRAT
 
 Rollback: `systemctl disable --now substrate-index-archive.timer`, remove the unit files and drop-in, `daemon-reload`. Snapshots already written are left alone; the code never deletes one.
 
+### Steering exporter
+
+`substrate-steering-exporter.service` moves the SpacetimeDB control plane's `steering.export` seam rows (steering changes and finished dispatches) into the `live_facts` hypertable through CF-STEERING-05, once per request id. It needs the control-plane module published and `SUBSTRATE_DATAPLANE=on` on the server; do not install it before then. `deploy-release.sh` restarts it only while it is active.
+
+1. Create `/etc/substrate/substrate-steering-exporter.env` (root-owned, mode 0600) with `SUBSTRATE_URL`, `SUBSTRATE_TOKEN` (an operator surface token), `SUBSTRATE_SPACETIME_CONTROL_DB` and `SUBSTRATE_SPACETIME_EXPORTER_TOKEN` (an identity granted with `grant_operator`).
+2. `cp infra/vps/substrate-steering-exporter.service /etc/systemd/system/`, `install -m 0644 -D infra/vps/substrate-steering-exporter.service.d/40-on-failure.conf /etc/systemd/system/substrate-steering-exporter.service.d/40-on-failure.conf`, `systemctl daemon-reload`.
+3. `systemctl enable --now substrate-steering-exporter.service`, then `journalctl -u substrate-steering-exporter`.
+
+Rollback: `systemctl disable --now substrate-steering-exporter.service`. Unexported rows stay in the module.
+
 ### Redpanda (recall telemetry)
 
 `substrate-prod-redpanda.service` runs one Redpanda broker (2 GiB, no extra swap, 1.5 CPUs, volume `substrate-prod-redpanda-data`) with the HTTP Proxy on `127.0.0.1:28082` and the admin API on `127.0.0.1:29644`. The owner redeployed it on 2026-12-28. It holds derived analytics copies only (recall telemetry on its way to ClickHouse `substrate_recall_events`), never the queue (NATS) or the ledger. Installing is an operator step.

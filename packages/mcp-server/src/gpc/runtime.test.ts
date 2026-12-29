@@ -43,6 +43,7 @@ function world(mode: "shadow" | "enforce" = "enforce") {
 	const spans: SpanRecord[] = [];
 	const logs: string[] = [];
 	const alerts: string[] = [];
+	const langfuse = { ok: true };
 	const runtime = new GpcRuntime({
 		mode,
 		history: async () => ({ transitions: [...history], truncated: false }),
@@ -50,7 +51,8 @@ function world(mode: "shadow" | "enforce" = "enforce") {
 		ledger: createGpcLedger(createDatabendClient(DATABEND, { fetch: databend.fetch }), DATABEND.database),
 		flow: flow.flow,
 		exportSpans: async (batch) => {
-			spans.push(...batch);
+			if (langfuse.ok) spans.push(...batch);
+			return { ok: langfuse.ok };
 		},
 		log: (line) => logs.push(line),
 		alert: (graph, node, store) => alerts.push(`${graph}/${node}:${store}`),
@@ -60,7 +62,7 @@ function world(mode: "shadow" | "enforce" = "enforce") {
 		runtime.noteStored("g1");
 		await runtime.idle();
 	};
-	return { runtime, history, receipts, databend, flow, spans, logs, alerts, store };
+	return { runtime, history, receipts, databend, flow, spans, langfuse, logs, alerts, store };
 }
 
 describe("enforce", () => {
@@ -230,6 +232,19 @@ describe("recording", () => {
 		expect(settled).toBe(false);
 		release();
 		await w.runtime.idle();
+	});
+
+	test("an export answered ok:false is counted and offered again on the next sync", async () => {
+		const w = world("shadow");
+		w.langfuse.ok = false;
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_BLOCKED"));
+		expect(w.runtime.stats().export_failed).toBe(1);
+		w.langfuse.ok = true;
+		w.runtime.noteStored("g1");
+		await w.runtime.idle();
+		expect(w.spans.map((span) => span.attributes["gpc.ended_by"])).toEqual(["BLOCK"]);
+		expect(w.runtime.stats().export_failed).toBe(1);
 	});
 
 	test("a ledger outage leaves the graph pending, reported lagging, and the next sync records everything", async () => {

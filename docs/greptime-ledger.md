@@ -385,6 +385,11 @@ unchanged; the server honours a client `ts` exactly as it always has.
 | `accept` | A valid key is stored in the event's payload under the reserved key `_ik`. | only a replay-marked request that carries a key; every other request costs zero extra reads |
 | `enforce` | As `accept`. | every request that carries a key |
 
+A `tool.receipt` event with a session is the exception to `off` (and, with
+`SUBSTRATE_TOOL_RECEIPTS=on`, to every row above): the server keys it `tcr:<receipt id>` and
+stores that as `_ik`. With receipts off it is looked up only when the request is a marked
+replay, so a capture spool that re-sends a receipt whose reply was lost stores one event.
+
 Under `accept` and `enforce` any payload `_ik` the caller wrote is stripped first and
 never trusted. `_ik` is appended as the payload's **last** key after redaction and the
 size cap, so it is inside the hashed event (no schema change, no `ALTER`: the
@@ -491,7 +496,8 @@ reports the same hash; until then it keeps waiting. An endpoint that later repor
 another genesis than the pin is refused and the job exits 1. To accept a reset
 network, delete the pin file. The server makes no request at boot: before a pin
 exists it treats chain B as off at quorum 1 and answers it `unverified` at quorum
-2, and it sees a new pin after a restart.
+2, and it sees a new pin after a restart. At quorum 1 the `CF-LEDGER-06` health
+query reports the EVM leg `waiting` with the reason, not `disabled`.
 
 **Trust.** Chain B reads are not proven: an RPC endpoint is taken at its word for
 the transaction and its receipt. So at quorum 1 an `anchored` from one endpoint

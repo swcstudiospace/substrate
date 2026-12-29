@@ -1358,7 +1358,7 @@ describe("append-mode enforcement", () => {
 			},
 			planeRoster: [
 				{ name: "greptime", state: "up", breaker: "closed" },
-				...(["index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "redpanda", "clickhouse", "superset", "iceberg"] as const).map((name) => ({ name, state: "off" as const })),
+				...(["index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "redpanda", "clickhouse", "superset", "iceberg", "spacetime"] as const).map((name) => ({ name, state: "off" as const })),
 			],
 			databend: { configured: false, ok: null, breaker: closed("databend"), lastErrorAt: null, version: null, latencyMs: null },
 			anda: { configured: false, ok: null, breaker: closed("anda"), lastErrorAt: null, version: null, latencyMs: null, lifecycle: "unconfigured", operations: { success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 } },
@@ -1374,14 +1374,14 @@ describe("append-mode enforcement", () => {
 		});
 	});
 
-	test("healthz.planeRoster lists all 13 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
+	test("healthz.planeRoster lists all 14 planes: an unconfigured one is off, a configured one with an open breaker is down", async () => {
 		const { greptime } = ledger(false);
 		const lightragFetch = async (): Promise<Response> => {
 			throw new Error("connect ECONNREFUSED lightrag.test");
 		};
 		const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.test", LIGHTRAG_API_KEY: "k", SUBSTRATE_BREAKER_FAILURES: "1" }), { index: null, greptime: greptime as never, lightragFetch });
 		const { planeRoster } = await substrate.health();
-		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "redpanda", "clickhouse", "superset", "iceberg"]);
+		expect(planeRoster.map((row) => row.name)).toEqual(["greptime", "index", "cache", "hindsight", "lightrag", "tei", "anda", "databend", "nats", "redpanda", "clickhouse", "superset", "iceberg", "spacetime"]);
 		expect(planeRoster.map((row) => row.name as string)).not.toContain("qdrant");
 		expect(planeRoster.find((row) => row.name === "lightrag")).toEqual({ name: "lightrag", state: "down", breaker: "open" });
 	});

@@ -280,6 +280,7 @@ export const REGISTRY_EXEMPT: readonly { name: string; reason: string }[] = [
 	{ name: "WATCHDOG_USEC", reason: "set by systemd from WatchdogSec; never configured" },
 	{ name: "WATCHDOG_PID", reason: "set by systemd; never configured" },
 	{ name: "CLAUDE_ENV_FILE", reason: "set by the Claude Code harness for its hooks; the session-start hook appends the trace export to it" },
+	{ name: "GROK_HOOK_EVENT", reason: "set by Grok Build for its hooks; read only to label a capture as grok-build's" },
 	{ name: "TRACEPARENT", reason: "the W3C trace context a parent process passes down; never configured" },
 	{ name: "SERVICE_RESULT", reason: "set by systemd on OnFailure units; read by substrate-alert, never configured" },
 	{ name: "MONITOR_SERVICE_RESULT", reason: "set by systemd for the monitor unit; never configured" },
@@ -953,7 +954,6 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_PLANNING_BASELINE_DIR", kind: "path", plane: "index", default: "none", allowed: "absolute directory path", unset: "the observer baseline stays in memory: the first scan after a restart is a baseline, so a change made while the process was down is not published", readBy: "mcp-server/planning/baseline-store.ts", documented: true },
 	{ name: "SUBSTRATE_PLANNING_LIVENESS_INTERVAL_MS", kind: "number", plane: "index", default: "0", allowed: "whole milliseconds 0..3600000 (0 refreshes on every scan; the interval never exceeds a third of the presence window; not an integer or out of range: refused with a typed error naming the variable)", unset: "0: a quiet checkout refreshes its presence record on every scan, so a long-idle session stays active while its process runs", readBy: "mcp-server/planning/observer.ts", documented: true },
 	{ name: "SUBSTRATE_CONTEXT_MATRIX_WRITE", kind: "toggle", plane: "index", default: "off", allowed: "on", unset: "off: gates Context Matrix candidate writes (insertContextCandidate and acceptContextCandidate); off by default, so insertContextCandidate returns disabled and acceptContextCandidate returns false with no query", readBy: "mcp-server/index-store.ts", documented: false, status: "unread" },
-	{ name: "SUBSTRATE_LOOP_CLOCK", kind: "toggle", plane: "index", default: "off", allowed: "1 | true | yes | on (case- and space-insensitive); anything else is off", unset: "off. No runtime effect today either way: insertClockEvent has no production caller and nothing applies the loop_transitions DDL at boot, so no transition is written", readBy: "mcp-server/loop-clock-write.ts", documented: false, doc: "docs/config-reference.md" },
 
 	// ── cache ─────────────────────────────────────────────────────────────────
 	{ name: "DRAGONFLY_URL", kind: "string", plane: "cache", default: "none", allowed: "loopback redis URL", unset: "no cache; a non-loopback URL is refused with a boot warning", readBy: "mcp-server/config.ts", documented: true, doc: "docs/data-planes.md" },

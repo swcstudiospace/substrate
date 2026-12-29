@@ -19,6 +19,7 @@ import { guestMcpRefusal } from "./guest-tenants.ts";
 import { clientAddress, elevated, guestMeterRefusal, identityContext, throttledRefusal } from "./dataplane/hooks/identity.ts";
 import { IDENTITY } from "./dataplane/features/identity/index.ts";
 import { DOCS_MAX_BODY_BYTES, auditRest, readBody, rememberClaim, send, sendBudgetRefusal, sendJson, stderrCause } from "./http-io.ts";
+import type { ServerReceipts } from "./dataplane/server-receipts.ts";
 
 /**
  * What an elevation has to name for one call. The data plane's generic tools reach every feature, so naming the tool would
@@ -98,6 +99,8 @@ class StatelessHttpTransport implements Transport {
 	onerror?: (error: Error) => void;
 	onmessage?: <T extends JSONRPCMessage>(message: T, extra?: MessageExtraInfo) => void;
 	readonly inner = new StreamableHTTPServerTransport({});
+	/** Told of each reply as it is sent: the request id, and whether the call failed. */
+	onreply?: (id: unknown, failed: boolean) => void;
 
 	constructor() {
 		this.inner.onclose = () => this.onclose?.();
@@ -110,12 +113,22 @@ class StatelessHttpTransport implements Transport {
 	}
 
 	send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
+		if (this.onreply !== undefined) {
+			if ("error" in message) this.onreply(message.id, true);
+			else if ("result" in message) this.onreply(message.id, message.result["isError"] === true);
+		}
 		return this.inner.send(message, options);
 	}
 
 	close(): Promise<void> {
 		return this.inner.close();
 	}
+}
+
+/** CDP-158-04: a refused batch ran nothing, and each of its calls is received as denied. */
+function offerDenied(receipts: ServerReceipts | null, caller: McpCaller, calls: McpToolCall[]): void {
+	if (receipts === null || caller.surface === null || isGuestSurface(caller.surface)) return;
+	for (const call of calls) receipts.offer({ surface: caller.surface, call, outcome: "denied", startedAt: Date.now(), durationMs: 0 });
 }
 
 /**
@@ -211,11 +224,11 @@ export async function handleMcp(
 		const batch = prepared.batch;
 		const audited = await settleLiveStep(res, body, () => substrate.auditPreparedBatch(batch, calls, "mcp"));
 		if (audited === undefined) return;
-		if (!audited.ok) { sendJson(res, 200, auditRefusal(body, audited.denials)); return; }
+		if (!audited.ok) { offerDenied(substrate.serverReceipts, caller, calls); sendJson(res, 200, auditRefusal(body, audited.denials)); return; }
 		preparedLiveDispatch = audited.dispatch;
 	} else {
 		const { denials } = await auditToolCalls(observability, caller.surface, calls);
-		if (denials.size > 0) { sendJson(res, 200, auditRefusal(body, denials)); return; }
+		if (denials.size > 0) { offerDenied(substrate.serverReceipts, caller, calls); sendJson(res, 200, auditRefusal(body, denials)); return; }
 	}
 	// CF-IDENTITY-07: operator for this request only when every call in it is elevated; a mixed batch is not split.
 	const dispatched = !caller.isOperator && (await elevated(substrate.dataplane, caller.surface, calls.map(elevationOperation))) ? { ...caller, isOperator: true } : caller;
@@ -230,5 +243,15 @@ export async function handleMcp(
 		void server.close();
 	});
 	await server.connect(transport);
+	const receipts = substrate.serverReceipts;
+	const surface = caller.surface;
+	if (receipts !== null && surface !== null && !isGuestSurface(surface)) {
+		const startedAt = Date.now();
+		const started = performance.now();
+		transport.onreply = (id, failed) => {
+			const call = calls.find((candidate) => candidate.id === id);
+			if (call !== undefined) receipts.offer({ surface, call, outcome: failed ? "error" : "ok", startedAt, durationMs: performance.now() - started });
+		};
+	}
 	await measureToolDispatch(observability, caller.surface, calls, () => transport.inner.handleRequest(req, res, body));
 }

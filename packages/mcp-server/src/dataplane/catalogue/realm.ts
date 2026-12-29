@@ -300,7 +300,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-02",
@@ -333,7 +333,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-03",
@@ -362,7 +362,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-04",
@@ -391,7 +391,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-05",
@@ -420,7 +420,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-06",
@@ -451,7 +451,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-07",
@@ -480,7 +480,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-08",
@@ -508,7 +508,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 159,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-09",
@@ -540,7 +540,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 162,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-10",
@@ -569,7 +569,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 161,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-11",
@@ -598,7 +598,7 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-REALM-12",
@@ -628,6 +628,6 @@ export const REALM_FEATURES = [
 		dependsOn: [],
 		phase: 165,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<RealmTypes>[];

@@ -4,12 +4,16 @@
   "type": "module",
   "description": "SpacetimeDB module for the live board: a derived mirror of agent presence and huddle messages.",
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "verify": "bun install --frozen-lockfile && bun run typecheck && bun run test"
   },
   "dependencies": {
     "spacetimedb": "2.19.0"
   },
   "devDependencies": {
-    "typescript": "5.9.3"
+    "@types/node": "26.6.12",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
   }
 }

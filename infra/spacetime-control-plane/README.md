@@ -39,11 +39,20 @@ A client whose identity the server has bound to its session reads `my_live_direc
 `operator_session_liveness` and `operator_session_tail`. The server reads `live_steering_commands` and
 `live_board_sessions` only when `SUBSTRATE_SPACETIME_CONTROL=readwrite` (ADR 0030 amendment).
 
-## Steering export
+## References, not words
 
-`issue_steering` and `decide_steering` also queue a `steering.export` seam row. The drain never sends it: the exporter
+`issue_steering` takes `payload_ref` and `payload_hash`, `ask_hitl` takes `question_ref` and `question_hash`,
+`complete_dispatch` takes `outcome_ref` and `outcome_hash`, and `fail_dispatch` takes `reason_ref` and `reason_hash`. A
+reference is a `scheme://` URI into the data plane and a hash is `sha256:<64 hex>`; anything else is refused. The columns
+(`payload`, `hitl_question`, `outcome`) hold the pair as JSON, so publishing needs no column change.
+
+## Durable export
+
+`issue_steering`, `decide_steering`, `complete_dispatch`, `fail_dispatch` and `cancel_dispatch` also queue a
+`steering.export` seam row. The drain never sends it: the exporter
 (`packages/mcp-server/src/planes/spacetime-exporter-run.ts`) claims it with `claim_seam_export`, writes it durably
-through CF-STEERING-05 and calls `complete_seam_export`. After five failed attempts the row stays `failed` until
+through CF-STEERING-05 (which keeps it in the `live_facts` hypertable) and calls `complete_seam_export`. The exporter
+installs as `infra/vps/substrate-steering-exporter.service`. After five failed attempts the row stays `failed` until
 `replay_seam_export`.
 
 ## Delivery

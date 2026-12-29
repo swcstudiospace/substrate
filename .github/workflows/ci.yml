@@ -139,6 +139,9 @@ jobs:
       - name: SpacetimeDB control-plane module (install, typecheck, reducer and access tests)
         run: bun run --cwd infra/spacetime-control-plane verify
 
+      - name: SpacetimeDB live board module (install, typecheck, reducer tests)
+        run: bun run --cwd infra/spacetime-live-board verify
+
       - name: Install uv (pinned release, checksum-verified)
         uses: ./.github/actions/install-uv
 

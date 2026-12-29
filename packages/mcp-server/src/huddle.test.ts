@@ -381,6 +381,28 @@ describe("the huddle tools", () => {
 		expect(ledger.byAction(ROOM_POST_ACTION)).toHaveLength(3);
 	});
 
+	test("with the board down a huddle still reaches the ledger, and the mirror is marked stale", async () => {
+		const sent: string[] = [];
+		const spacetimeFetch = async (url: string): Promise<Response> => {
+			sent.push(url.slice(url.lastIndexOf("/") + 1));
+			throw new Error("connect ECONNREFUSED board.test");
+		};
+		const config = loadConfig({ ...env, SUBSTRATE_SPACETIME: "on", SUBSTRATE_SPACETIME_DB: "board", SUBSTRATE_SPACETIME_TOKEN: "t" });
+		const substrate = new Substrate(config, { index: null, greptime: new FakeLedger() as unknown as GreptimeClient, steering: { history: null, liveSessions: null }, deltaRun: fakeDelta().run, spacetimeFetch });
+		const opened = await substrate.huddleOpen("omp", { graph_id: GRAPH, question: "q", surfaces: ["muse"], turns: 1 });
+		expect(opened.status).toBe(200);
+		const id = opened.body["huddle_id"];
+		expect((await substrate.huddleSay("muse", { graph_id: GRAPH, huddle_id: id, text: "turn" })).status).toBe(200);
+		expect((await substrate.huddleSay("omp", { graph_id: GRAPH, huddle_id: id, text: "one too many" })).status).toBe(409);
+		expect((await substrate.huddleStatus("omp", { graph_id: GRAPH })).body["huddle"]).toMatchObject({ huddle_id: id, state: "held", turns: 1 });
+		await substrate.spacetime?.drain();
+		// The hold the ledger recorded is mirrored too (CDP-163-01).
+		expect(sent).toEqual(["huddle_open", "huddle_post", "huddle_hold"]);
+		const board = (await substrate.health()).planeRoster.find((row) => row.name === "spacetime");
+		expect(board).toMatchObject({ state: "down" });
+		expect(board?.staleSince).toBeString();
+	});
+
 	test("the live board gets an open task's words, and none of a task whose memory scope is registered", async () => {
 		const mirrored = async (over: Record<string, string>) => {
 			const reducers: string[] = [];

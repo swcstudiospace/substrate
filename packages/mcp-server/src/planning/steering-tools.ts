@@ -195,6 +195,8 @@ export interface SteeringWiring {
  readonly durable?: SteeringDurableReplies | null;
  /** CF-RECALL-17: closes a derived attention item for its owner; null when nothing serves it. */
  readonly closeAttention?: (caller: SteeringCaller, input: SteeringAcknowledgeInput) => Promise<SteeringAcknowledgeReply | null>;
+ /** CDP-160-04: queued directives `steering_list` handed to `caller` for the session `owner` holds. */
+ readonly noteDelivered?: (caller: string | null, owner: string, sessionId: string, directives: readonly ListedSteeringDirective[]) => void;
 }
 export type SteeringWriteResult = { status: "queued"; directive_id: string; target_session_id: string; queued_at_ms: number; sequence?: number } | { status: "acknowledged"; directive_id: string; outcome: SteeringOutcome; confirmed: boolean; sequence?: number } | LiveCallFailure | { status: "refused"; error: SteeringError } | { status: "misconfigured"; errors: SteeringConfigError[] } | { status: "not-configured" };
 export interface ListedSteeringDirective { id: string; author_principal_id: string; priority: string; action: string; body: string; plan_ref: { phase: string; plan: string } | null; conflicts_with_active_plan: boolean; created_at_ms: number; state: "queued" | "acknowledged"; outcome: SteeringOutcome | null; confirmed: boolean; queued_at_ms: number; acknowledged_at_ms: number | null; reason: SteeringAckReason | null }
@@ -389,6 +391,7 @@ export async function listSteering(wiring: SteeringWiring, caller: SteeringCalle
    const { directive } = record; return { id: directive.id, author_principal_id: directive.author.principalId, priority: directive.priority, action: directive.action, body: directive.body, plan_ref: directive.planRef ?? null, conflicts_with_active_plan: directive.conflictsWithActivePlan, created_at_ms: directive.createdAtMs, queued_at_ms: record.queuedAtMs, state: record.state, outcome: record.state === "acknowledged" ? record.outcome : null, confirmed: record.state === "acknowledged" && record.confirmed, acknowledged_at_ms: record.state === "acknowledged" ? record.acknowledgedAtMs : null, reason: record.state === "acknowledged" ? record.reason ?? null : null };
   });
   await wiring.boundary.recheck(prepared);
+  wiring.noteDelivered?.(checked.access.caller.surface, checked.snapshot.ownerSurface, checked.access.sessionId, directives.filter(directive => directive.state === "queued"));
   return { status: "listed", target_session_id: checked.access.sessionId, directives, session_state: { status: "held", state: checked.snapshot.session.state } };
  }, dispatch); } catch (cause) { if (cause instanceof LiveSessionBoundaryError) return cause.refusal; throw cause; }
 }

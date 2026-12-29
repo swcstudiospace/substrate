@@ -158,6 +158,11 @@ function warn(cause: unknown): void {
 
 const instances = new WeakMap<SubstrateConfig, ContextWindow>();
 
+/** Replaces one config's window, so a test can give the real doors an in-process store. */
+export function useContextWindow(config: SubstrateConfig, window: ContextWindow): void {
+	instances.set(config, window);
+}
+
 /** One per config, so both doors and every MCP request share one Dragonfly connection. */
 export function contextWindowFor(config: SubstrateConfig): ContextWindow {
 	let instance = instances.get(config);

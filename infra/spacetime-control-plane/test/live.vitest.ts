@@ -33,6 +33,9 @@ import spacetimedb, {
 } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
 
+const REF = 'ledger://events/e1';
+const HASH = `sha256:${'a'.repeat(64)}`;
+
 const harness = createModuleTestHarness(spacetimedb, moduleExports);
 const owner = TestAuth.internal();
 const caller = (sub: string, connection: bigint) =>
@@ -64,7 +67,7 @@ test('a live writer publishes but cannot issue commands; other callers cannot pu
   assert.throws(() => as(client, (ctx) => publishLiveDirective(ctx, directive('d0', 's0'))), /not a live writer/);
   as(writer, (ctx) => publishLiveDirective(ctx, directive('d0', 's0')));
   assert.throws(
-    () => as(writer, (ctx) => issueSteering(ctx, { command_id: 'x', target_session_id: 's0', kind: 'pause', payload: '{}' })),
+    () => as(writer, (ctx) => issueSteering(ctx, { command_id: 'x', target_session_id: 's0', kind: 'pause', payload_ref: REF, payload_hash: HASH })),
     /not an operator/,
   );
 });
@@ -137,7 +140,7 @@ const exportsNow = () => operatorSeamExports(harness.viewContext(owner));
 
 test('a command and its decision each queue an export the drain never sends', () => {
   tx((ctx) => registerSession(ctx, { session_id: 's-x', principal: 'p', surface: 'omp' }));
-  tx((ctx) => issueSteering(ctx, { command_id: 'c-x', target_session_id: 's-x', kind: 'pause', payload: '{"secret":"body"}' }));
+  tx((ctx) => issueSteering(ctx, { command_id: 'c-x', target_session_id: 's-x', kind: 'pause', payload_ref: 'ledger://events/secret', payload_hash: HASH }));
   tx((ctx) => decideSteering(ctx, { command_id: 'c-x', decision: 'applied' }));
   const payloads = exportsNow().map((row) => JSON.parse(row.payload));
   assert.deepEqual(payloads.map((payload) => [payload.export, payload.state]), [

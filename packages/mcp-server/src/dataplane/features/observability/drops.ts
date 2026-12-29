@@ -36,7 +36,9 @@ function postgresTarget(deps: FeatureDeps): ReceiptTarget | null {
 	if (sql === null) return null;
 	const store = new PostgresToolReceiptStore(sql);
 	return {
-		insert: (receipt) => store.insert(receipt),
+		insert: async (receipt) => {
+			await store.insert(receipt);
+		},
 		missing: async (ids) => {
 			if (ids.length === 0) return [];
 			const rows = (await sql`select receipt_id from tool_call_receipts where receipt_id in ${sql([...ids])}`) as Array<{ receipt_id: string }>;

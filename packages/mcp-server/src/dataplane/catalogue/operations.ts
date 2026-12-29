@@ -219,8 +219,8 @@ export const OPERATIONS_FEATURES = [
 		],
 		dependsOn: [],
 		phase: 166,
-		priority: "P1",
-		status: "catalogued",
+		priority: "P0",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-02",
@@ -252,7 +252,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-03",
@@ -282,7 +282,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: ["CF-SUBSTRATE-09", "CF-OPERATIONS-01"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-04",
@@ -310,7 +310,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: ["CF-OPERATIONS-01"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-05",
@@ -340,7 +340,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: ["CF-OPERATIONS-01"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-06",
@@ -367,7 +367,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-07",
@@ -398,7 +398,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-08",
@@ -428,7 +428,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-09",
@@ -461,7 +461,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-10",
@@ -492,7 +492,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-11",
@@ -522,7 +522,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-12",
@@ -553,7 +553,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-13",
@@ -583,7 +583,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: ["CF-OPERATIONS-12"],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-14",
@@ -613,7 +613,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: ["CF-OPERATIONS-12"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-15",
@@ -644,7 +644,7 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: ["CF-OPERATIONS-12", "CF-OPERATIONS-13"],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-OPERATIONS-16",
@@ -674,6 +674,6 @@ export const OPERATIONS_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<OperationsTypes>[];

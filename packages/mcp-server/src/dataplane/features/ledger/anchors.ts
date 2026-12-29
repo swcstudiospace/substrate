@@ -4,6 +4,7 @@
 import { createEvmRpc, hourEnd, hourIso, isClosed, parseMemo } from "@substrate/ledger";
 import { z } from "zod";
 import { ANCHOR_LOOKBACK_MS, MAX_HOURS_PER_RUN } from "../../../anchor.ts";
+import { readEvmAnchor } from "../../../config.ts";
 import { evmToggleWarning, EVM_RPC_TIMEOUT_MS } from "../../../evm-anchor.ts";
 import { INGEST_LAG_MS } from "../../../greptime.ts";
 import { ANCHOR_REANCHOR_ACTION } from "../../../reanchor-plan.ts";
@@ -27,6 +28,21 @@ function legConfig(deps: FeatureDeps, chain: Chain): { enabled: boolean; problem
 	if (chain === "evm") return { enabled: deps.config.evmAnchor !== null, problem: deps.config.evmAnchor?.problem ?? null };
 	const solana = deps.config.solana;
 	return { enabled: solana.pubkey !== null || solana.keypairPath !== null, problem: solana.problem };
+}
+
+/**
+ * `auto` at quorum 1 with no genesis pinned at boot is absent from `config.evmAnchor`, which reads as off. This says what
+ * the leg waits for; null when chain B really is off. The leg stays disabled: no records, no part in verification.
+ */
+function heldEvmLeg(env: LedgerPorts["env"]): { status: "waiting" | "misconfigured"; lastError: string } | null {
+	const evm = readEvmAnchor(env);
+	if (evm?.auto === undefined) return null;
+	if (evm.problem !== null) return { status: "misconfigured", lastError: evm.problem };
+	const lastError =
+		evm.genesisHash === null
+			? `${evm.network} genesis is not pinned yet: SUBSTRATE_EVM_ANCHOR=auto waits until the anchor job reaches an RPC endpoint of chain id ${evm.chainId} and the explorer's block 0 agrees`
+			: `${evm.network} genesis is pinned: this server uses the leg from its next start`;
+	return { status: "waiting", lastError };
 }
 
 async function landing(deps: FeatureDeps, data: LegData): Promise<{ memo: string; tx: string } | null> {
@@ -163,6 +179,8 @@ export function chainLegs(ports: LedgerPorts): FeatureModule {
 					const records = await allRecords<LegData>(context, "CF-LEDGER-06");
 					const legs = CHAINS.map((chain) => {
 						const config = legConfig(deps, chain);
+						const held = chain === "evm" && !config.enabled ? heldEvmLeg(ports.env) : null;
+						if (held !== null) return { chain, ...held };
 						const latest = records.filter((record) => record.data.chain === chain).toSorted((a, b) => b.data.periodStartMs - a.data.periodStartMs)[0];
 						const status = !config.enabled ? "disabled" : config.problem !== null ? "misconfigured" : (latest?.state ?? "pending");
 						return { chain, status, lastError: config.problem ?? latest?.data.lastError ?? null };

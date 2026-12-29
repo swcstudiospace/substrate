@@ -311,6 +311,7 @@ describe("repo units", () => {
 			"substrate-replay.service",
 			"substrate-skills-bridge.service",
 			"substrate-skills-sync.service",
+			"substrate-steering-exporter.service",
 			"substrate-zk.service",
 		]);
 		for (const unit of units) {

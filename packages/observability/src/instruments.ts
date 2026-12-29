@@ -47,7 +47,15 @@ export const METRIC = {
 	briefRecall: "substrate.brief.recall",
 	recallPrefetch: "substrate.recall.prefetch",
 	eventsReplay: "substrate.events.replay",
+	receiptsCaptured: "substrate.receipts.captured",
+	receiptsDuplicate: "substrate.receipts.duplicate",
+	receiptsRefused: "substrate.receipts.refused",
+	receiptsDropped: "substrate.receipts.dropped",
 } as const;
+
+/** What became of one captured tool receipt; each has its own `substrate.receipts.<result>` counter. */
+export const RECEIPT_RESULTS = ["captured", "duplicate", "refused", "dropped"] as const;
+export type ReceiptResult = (typeof RECEIPT_RESULTS)[number];
 
 /**
  * What a brief was answered with (uplift-3 N7). `complete`: every source
@@ -318,6 +326,7 @@ export class SubstrateInstruments {
 	readonly docsDuration: Histogram;
 	readonly memoryExpired: Counter;
 	readonly eventsReplay: Counter;
+	readonly receipts: Readonly<Record<ReceiptResult, Counter>>;
 	readonly briefResult: Counter;
 	readonly briefProfileBytesSaved: Counter;
 	readonly briefProfile: Counter;
@@ -397,6 +406,13 @@ export class SubstrateInstruments {
 			description: "POST /events refusals by reason (auth|validation|attribution|graph_id).",
 			unit: "{event}",
 		});
+		const receipts = (name: string, description: string): Counter => registry.counter(name, { description, unit: "{receipt}" });
+		this.receipts = {
+			captured: receipts(METRIC.receiptsCaptured, "Tool receipts written as a new row, by surface."),
+			duplicate: receipts(METRIC.receiptsDuplicate, "Tool receipts whose row was already held, by surface."),
+			refused: receipts(METRIC.receiptsRefused, "Tool receipt events that make no receipt (invalid capture or no session), by surface."),
+			dropped: receipts(METRIC.receiptsDropped, "Tool receipts lost to a full queue or a failed write, by surface."),
+		};
 		this.eventsReplay = registry.counter(METRIC.eventsReplay, {
 			description:
 				"POST /events idempotency outcomes by result (deduplicated|appended|refused|lookup_failed): a replay (or a keyed request under enforce) that took the lookup, or a request refused on the idempotency rules. Silent while SUBSTRATE_EVENT_IDEMPOTENCY is off.",
@@ -572,6 +588,11 @@ export class SubstrateInstruments {
 	/** One refused `POST /events`. The reason is the closed set in `EVENT_REFUSAL_REASONS`. */
 	recordEventRefusal(sample: { reason: EventRefusalReason }): void {
 		this.eventsRefused.add(1, { reason: sample.reason });
+	}
+
+	/** One captured tool receipt and what became of it. */
+	recordReceipt(sample: { surface: string; result: ReceiptResult }): void {
+		this.receipts[sample.result].add(1, cleanAttributes({ surface: sample.surface }));
 	}
 
 	/** One replay or keyed `POST /events` and what became of it. The result is the closed set in `EVENT_REPLAY_RESULTS`. */

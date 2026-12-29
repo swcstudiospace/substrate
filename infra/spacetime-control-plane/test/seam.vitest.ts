@@ -28,6 +28,9 @@ import spacetimedb, {
 } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
 
+const REF = 'ledger://events/e1';
+const HASH = `sha256:${'a'.repeat(64)}`;
+
 const harness = createModuleTestHarness(spacetimedb, moduleExports);
 const auth = TestAuth.internal();
 type Ctx = Parameters<Parameters<typeof harness.withReducerTx>[1]>[0];
@@ -78,7 +81,7 @@ test('delivery carries the owner-set bearer token and the request id', () => {
 
 test('a rejected steering command is never sent', () => {
   session('s-steer');
-  tx((ctx) => issueSteering(ctx, { command_id: 'c-rejected', target_session_id: 's-steer', kind: 'note', payload: '{}' }));
+  tx((ctx) => issueSteering(ctx, { command_id: 'c-rejected', target_session_id: 's-steer', kind: 'note', payload_ref: REF, payload_hash: HASH }));
   tx((ctx) => decideSteering(ctx, { command_id: 'c-rejected', decision: 'rejected' }));
   assert.equal(drain().length, 0);
   assert.equal(rowWith('c-rejected').state, 'failed');
@@ -90,10 +93,10 @@ test("a cancelled dispatch's question is never sent, and it keeps no open questi
   dispatch('d-hitl', 's-hitl');
   tx((ctx) => claimDispatch(ctx, { dispatch_id: 'd-hitl', claimed_by: 'seat' }));
   tx((ctx) => startDispatch(ctx, { dispatch_id: 'd-hitl' }));
-  tx((ctx) => askHitl(ctx, { dispatch_id: 'd-hitl', question: 'ship it?' }));
+  tx((ctx) => askHitl(ctx, { dispatch_id: 'd-hitl', question_ref: 'ledger://events/ship', question_hash: HASH }));
   tx((ctx) => cancelDispatch(ctx, { dispatch_id: 'd-hitl' }));
   assert.equal(drain().length, 0);
-  assert.equal(rowWith('ship it?').state, 'failed');
+  assert.equal(rowWith('ledger://events/ship').state, 'failed');
   const row = tx((ctx) => ctx.db.cpDispatch.dispatch_id.find('d-hitl'));
   assert.equal(row?.hitl_question, '');
   assert.equal(row?.outcome, 'cancelled');
@@ -135,7 +138,7 @@ test('work needs an open session on the same surface', () => {
   tx((ctx) => closeSession(ctx, { session_id: 's-open' }));
   assert.throws(() => dispatch('d-closed', 's-open'), /is closed/);
   assert.throws(
-    () => tx((ctx) => issueSteering(ctx, { command_id: 'c-closed', target_session_id: 's-open', kind: 'note', payload: '{}' })),
+    () => tx((ctx) => issueSteering(ctx, { command_id: 'c-closed', target_session_id: 's-open', kind: 'note', payload_ref: REF, payload_hash: HASH })),
     /is closed/,
   );
 });
@@ -160,9 +163,9 @@ test('a question, outcome or reason cannot be empty, and a rebind restarts bound
   dispatch('d-empty', 's-empty');
   tx((ctx) => claimDispatch(ctx, { dispatch_id: 'd-empty', claimed_by: 'seat' }));
   tx((ctx) => startDispatch(ctx, { dispatch_id: 'd-empty' }));
-  assert.throws(() => tx((ctx) => askHitl(ctx, { dispatch_id: 'd-empty', question: '' })), /cannot be empty/);
-  assert.throws(() => tx((ctx) => completeDispatch(ctx, { dispatch_id: 'd-empty', outcome: '' })), /needs an outcome/);
-  assert.throws(() => tx((ctx) => failDispatch(ctx, { dispatch_id: 'd-empty', reason: '' })), /needs a reason/);
+  assert.throws(() => tx((ctx) => askHitl(ctx, { dispatch_id: 'd-empty', question_ref: '', question_hash: HASH })), /needs a reference/);
+  assert.throws(() => tx((ctx) => completeDispatch(ctx, { dispatch_id: 'd-empty', outcome_ref: 'all went well', outcome_hash: HASH })), /needs a reference/);
+  assert.throws(() => tx((ctx) => failDispatch(ctx, { dispatch_id: 'd-empty', reason_ref: REF, reason_hash: 'it broke' })), /needs a sha256/);
   const bind = () => tx((ctx) => bindConnector(ctx, { binding_id: 'b-time', connector: 'duet', source: 'duet', external_id: 'e', thread_id: 't' }));
   const boundAt = () => tx((ctx) => ctx.db.cpConnectorBinding.binding_id.find('b-time'))?.bound_at.microsSinceUnixEpoch;
   bind();

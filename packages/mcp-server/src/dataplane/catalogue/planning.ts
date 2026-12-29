@@ -293,7 +293,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-02",
@@ -317,7 +317,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-03",
@@ -341,7 +341,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-04",
@@ -365,7 +365,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-05",
@@ -389,7 +389,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-06",
@@ -413,7 +413,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-07",
@@ -437,7 +437,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-08",
@@ -461,7 +461,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-09",
@@ -485,7 +485,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: ["CF-PLANNING-08"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-10",
@@ -509,7 +509,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-11",
@@ -533,7 +533,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: ["CF-PLANNING-10"],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-12",
@@ -557,7 +557,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-13",
@@ -581,7 +581,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P0",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-14",
@@ -605,7 +605,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-15",
@@ -629,7 +629,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-16",
@@ -653,7 +653,7 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P1",
-		status: "catalogued",
+		status: "built",
 	},
 	{
 		id: "CF-PLANNING-17",
@@ -677,6 +677,6 @@ export const PLANNING_FEATURES = [
 		dependsOn: [],
 		phase: 166,
 		priority: "P2",
-		status: "catalogued",
+		status: "built",
 	},
 ] as const satisfies readonly FeatureSpec<PlanningTypes>[];

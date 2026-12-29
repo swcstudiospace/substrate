@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../event.ts";
+import { SERVED_TOOL_NAMES } from "../tool-names.ts";
 
 /** The toolkit members whose tool calls get a memory bank of their own. */
 export const CONTINUUM_MEMBERS = ["ultrathink", "substrate", "swarm", "realm", "core"] as const;
@@ -14,6 +15,12 @@ export type ToolOutcome = (typeof TOOL_OUTCOMES)[number];
 
 /** The `payload.action` of a `tool.call` event whose payload carries a {@link ToolCallCapture}. */
 export const TOOL_RECEIPT_ACTION = "tool.receipt";
+
+/** Ends the summary of a receipt the server made itself, so coverage does not count it as a harness's. */
+export const SERVER_RECEIPT_MARK = " (server capture)";
+
+/** Request header of a capture or collector's own post: the server makes no receipt for that request. */
+export const REPORT_HEADER = "x-substrate-report";
 
 /** Bounds on what a harness may report; a capture over any of them is refused. */
 export const CAPTURE_LIMITS = { id: 200, tool: 200, summary: 1000, argsKeys: 64, key: 100, durationMs: 7 * 24 * 60 * 60 * 1000 } as const;
@@ -60,7 +67,15 @@ const MEMBER_PREFIXES: ReadonlyArray<readonly [ContinuumMember, readonly string[
 
 /** The toolkit member a tool belongs to, or null for a harness's own tool. */
 export function memberForTool(tool: string): ContinuumMember | null {
-	const name = tool.toLowerCase();
+	let name = tool.toLowerCase();
+	// Cursor reports an MCP tool as `MCP:<tool>`, without its server: the tool's own name has to tell.
+	if (name.startsWith("mcp:")) {
+		name = name.slice(4);
+		if (SERVED_TOOL_NAMES.includes(name)) return "substrate";
+		if (name.startsWith("plane_")) return "ultrathink";
+	}
+	// Grok reports it as `server__tool`, without the `mcp__` mount prefix.
+	if (!name.startsWith("mcp__") && name.includes("__")) name = `mcp__${name}`;
 	for (const [member, prefixes] of MEMBER_PREFIXES) {
 		if (prefixes.some((prefix) => name.startsWith(prefix))) return member;
 	}
@@ -112,9 +127,10 @@ export function mutatingTool(tool: string): boolean {
 	return !READ_ONLY_TOOLS.has(own.replace(/^_+/, "").toLowerCase());
 }
 
+/** The argument names a capture reports, within what `parseToolCallCapture` accepts: no empty name, none over the bound. */
 export function argsKeys(args: unknown): string[] {
 	if (args === null || typeof args !== "object" || Array.isArray(args)) return [];
-	return Object.keys(args).sort().slice(0, CAPTURE_LIMITS.argsKeys).map((key) => key.slice(0, CAPTURE_LIMITS.key));
+	return Object.keys(args).filter((key) => key !== "").sort().slice(0, CAPTURE_LIMITS.argsKeys).map((key) => key.slice(0, CAPTURE_LIMITS.key));
 }
 
 export type ParsedCapture = { ok: true; value: ToolCallCapture } | { ok: false; problem: string };
