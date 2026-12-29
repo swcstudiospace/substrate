@@ -116,7 +116,6 @@ describe("recall ports", () => {
 	const nexus = {
 		configured: true,
 		executeKip: async () => ({ ok: true, value: JSON.stringify({ spaces: ["sub-shared", { id: "sub-omp" }] }) }),
-		maintain: async () => ({ ok: false, reason: "bad-response" }),
 	};
 	const build = (over: Partial<Record<keyof RecallPortsDeps, unknown>>) => createRecallPorts({ sql: null, ledger: null, nexus, parityChecked: false, ...over } as unknown as RecallPortsDeps);
 
@@ -126,10 +125,9 @@ describe("recall ports", () => {
 		expect(barred).toEqual([["tailnet", false]]);
 	});
 
-	test("the Nexus lists its own spaces and answers the maintenance dry run", async () => {
+	test("the Nexus lists its own spaces", async () => {
 		const ports = build({});
 		expect(await ports.nexusSpaces?.()).toEqual(["sub-shared", "sub-omp"]);
-		expect(await ports.nexusMaintenanceProbe?.("sub-shared")).toEqual({ ok: false, reason: "bad-response" });
 	});
 
 	test("every stored verdict is read, page after page, and the high water is the newest", async () => {

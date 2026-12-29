@@ -222,6 +222,11 @@
       "space": "sub-corpus"
     },
     {
+      "surface": "delta",
+      "bank": "sub-delta",
+      "space": "sub-delta"
+    },
+    {
       "surface": "substrate",
       "bank": "sub-substrate",
       "space": "sub-substrate"

@@ -276,6 +276,8 @@ export interface HttpServerOptions {
 	streamIdleMs?: number;
 	/** `/events/stream` slow-consumer cap; production uses `STREAM_MAX_BACKLOG_BYTES`. */
 	streamMaxBacklogBytes?: number;
+	/** How long `close` waits for open connections before cutting them; production uses `CLOSE_GRACE_MS`. */
+	closeGraceMs?: number;
 	/** Directory the merge-trigger's local docs ingest scans; production runs from the repo root. */
 	docsIngestBaseDir?: string;
 }
@@ -295,6 +297,11 @@ const NEARDUP_MAX_BODY_BYTES = MAX_NEARDUP_ITEMS * (MAX_NEARDUP_TEXT_CHARS * 4 +
 /** How long a request may take to arrive: its headers, then the whole request. Bounds a slow client, not a response. */
 const HEADERS_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 120_000;
+/**
+ * How long `server.close` waits for requests in flight before cutting them. Longer than the Greptime statement timeout
+ * (5 s), so an event still being appended ends up stored or parked, and well inside the unit's 90 s stop timeout.
+ */
+const CLOSE_GRACE_MS = 25_000;
 
 /** Hostnames a loopback caller uses. The bound port is checked beside them. */
 const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true };
@@ -686,10 +693,18 @@ export function createHttpServer(
 	// The held long polls: their own slots, not a token of the shared budget (`admission.ts`, `LongPollSlots`).
 	const longPolls = new LongPollSlots();
 	const streams = new StreamSlots();
+	// Aborted by `server.close`: every open event stream ends then, and its client resumes from Last-Event-ID.
+	const streamShutdown = new AbortController();
 	// The configured public origin, parsed once. When it does not parse, only loopback is answered.
 	const publicOrigin = parsePublicOrigin(config.publicOrigin);
 	// XFD-41: a scope per request, so the plane calls it makes are children of its span.
-	const server = createServer((req, res) => void runInSpanScope(() => handleRequest(req, res)));
+	// Requests not yet answered or dropped: what `server.close` cuts when its grace passes.
+	const inFlight = new Set<IncomingMessage>();
+	const server = createServer((req, res) => {
+		inFlight.add(req);
+		res.on("close", () => inFlight.delete(req));
+		void runInSpanScope(() => handleRequest(req, res));
+	});
 	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		// A malformed Host or request target is the caller's error: a 400, not a throw out of this async listener,
 		// which used to take the process down. A Host that is neither loopback on the bound port nor the public
@@ -1536,7 +1551,7 @@ export function createHttpServer(
 						idleMs: options.streamIdleMs ?? STREAM_IDLE_MS,
 						batch: STREAM_BATCH,
 						maxBacklogBytes: options.streamMaxBacklogBytes ?? STREAM_MAX_BACKLOG_BYTES,
-					}, substrate.eventBus);
+					}, substrate.eventBus, streamShutdown.signal);
 				} catch (cause) {
 					// Setup failed before the stream opened, so an ordinary error response
 					// is still available — fail-open here means the caller learns the
@@ -2647,13 +2662,25 @@ export function createHttpServer(
 		leaseSweeper?.stop();
 		// A held `GET /steering/wait` would keep `close` waiting for its connection: end every waiter so none outlives the server.
 		substrate.steeringWaiters.closeAll();
+		streamShutdown.abort();
+		// `close` waits for every connection. One still open after the grace is cut, so the caller's callback (the
+		// shutdown drain in `index.ts`) runs inside systemd's stop timeout instead of being SIGKILLed with it.
+		let force: ReturnType<typeof setTimeout> | undefined;
 		// A request still in flight can finish after the timers stop. Flush once more when
 		// the server has actually closed, so its count still reaches stderr.
-		return close((err?: Error) => {
+		const closing = close((err?: Error) => {
+			clearTimeout(force);
 			anonymousLog.flush();
 			refusalLog.flush();
 			callback?.(err);
 		});
+		force = setTimeout(() => {
+			server.closeAllConnections();
+			// Bun 1.4.0: `close` drops the native server handle, so `closeAllConnections` returns without doing
+			// anything. Destroying the sockets is what ends those requests and runs the callback.
+			for (const req of inFlight) req.socket.destroy();
+		}, options.closeGraceMs ?? CLOSE_GRACE_MS);
+		return closing;
 	}) as typeof server.close;
 	return server;
 }

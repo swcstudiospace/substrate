@@ -114,7 +114,8 @@ async function andaReceipt(deps: FeatureDeps, entry: MemoryEntry): Promise<Layer
 			if (recalled.reason === "not-configured") return { ...base, reached: true, detail: "Anda is not configured" };
 			return { ...base, reached: false, detail: `Anda ${recalled.reason}` };
 		}
-		if (recalled.value.hits.some((hit) => holds(words(hit.text), text))) {
+		// Brain hits are `<type>: <name>` lines no assertion id reaches; the job reports the Brain in `notReached`.
+		if (recalled.value.hits.some((hit) => !hit.provenance?.startsWith("anda-brain:") && holds(words(hit.text), text))) {
 			return { ...base, reached: false, detail: `Anda still holds it in ${space}: retry with its assertion id` };
 		}
 	}
@@ -179,7 +180,8 @@ export function forgetModules(plane: Plane): FeatureModule[] {
 				andaAssertions: context.input.andaAssertions,
 				copies: await copiesOf(plane, context, context.input.entryIds),
 				layers: [],
-				notReached: ["claude-mem", "context-window"],
+				// The Brain keeps its own copy of every mirrored observation and has no delete.
+				notReached: ["claude-mem", "context-window", ...(context.deps.config.anda?.brain ? ["anda-brain"] : [])],
 			}),
 		}),
 		actions: {

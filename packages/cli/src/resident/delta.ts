@@ -1,0 +1,492 @@
+/**
+ * `substrate resident delta`: the Delta runner as a room and huddle resident (docs/delta-rooms.md#the-runner-resident).
+ *
+ * It holds one live steering session per allowlisted repository as surface `delta`, so the existing room and huddle notices reach it. A notice from
+ * an allowed surface starts one Delta agent turn on this host's sandboxed runner; this code, not the model, posts the turn's final answer back to the
+ * room. The model holds no Substrate credential, and nothing a peer wrote can choose a repository, a command or a recipient.
+ *
+ * Only the notice is trusted, and only as far as the server wrote it: the body must be exactly the server's wording for the directive's own `author`,
+ * so the sender is never parsed out of the text.
+ */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import {
+	createDeltaRunner,
+	deltaCommand,
+	DeltaError,
+	DELTA_ROOM_MESSAGE_MAX,
+	DELTA_ROOM_NOTICE,
+	DELTA_ROOM_READ_DEFAULT,
+	jsonObjects,
+	type DeltaRunner,
+} from "../../../mcp-server/src/delta-rooms.ts";
+import { envFlag } from "../../../mcp-server/src/env-flag.ts";
+import { guestGraphOwner } from "../../../mcp-server/src/guest-tenants.ts";
+import { isSurfaceName } from "../../../mcp-server/src/repo-scope.ts";
+import { huddleNotice, roomNotice } from "../../../mcp-server/src/room-wake.ts";
+import { isGuestSurface } from "../../../mcp-server/src/types.ts";
+import { httpCapsuleMcp, type CapsuleMcp } from "../capsule.ts";
+import { bindingRecordPath, loadBindingRecord, removeBindingRecord, saveBindingRecord, serverIdentity } from "../steer/binding-record.ts";
+import { createSteerClient, type SteerClient, type SteerDirective } from "../steer/client.ts";
+import { resolveBearer } from "../token.ts";
+import { substrateUrl } from "../worktree/deps.ts";
+
+export const DELTA_SURFACE = "delta";
+/** The producer source of the anchor threads turns are started from. */
+export const ANCHOR_SOURCE = "substrate-runner";
+/** The most turns one huddle gets from this resident. */
+export const HUDDLE_TURNS_PER_RESIDENT = 2;
+export const HANDLED_MAX = 1_000;
+/** Huddle turn counts kept, oldest dropped first. */
+const HUDDLES_MAX = 200;
+const HEARTBEAT_MS = 5 * 60_000;
+const WAIT_MS = 25_000;
+/** A long poll answered sooner than this with nothing is spaced out, so a misbehaving server cannot spin the loop. */
+const MIN_POLL_MS = 200;
+const BACKOFF_MAX_MS = 30_000;
+/** The prompt is one argv entry of `thread create`, so it is bounded well under the kernel's per-argument limit. */
+const PROMPT_MAX = 32_000;
+const COMMAND_TIMEOUT_MS = 60_000;
+const MCP_TIMEOUT_MS = 60_000;
+
+export interface DeltaResidentConfig {
+	/** `owner/name` (lower case) to the runner's checkout of it: the repository allowlist. */
+	repos: Record<string, string>;
+	wakeFrom: readonly string[];
+	model: string;
+	turnsPerDay: number;
+	turnTimeoutMs: number;
+	cli: string;
+	/** The runner user's home, where its Delta sign-in and app socket are. Only the CLI is given it: a turn can write there. */
+	runnerHome: string;
+}
+
+/** The substrate tools this resident calls. */
+export type ResidentTool = "room_read" | "huddle_status" | "room_post" | "huddle_say";
+
+export type DeltaResidentSettings = { enabled: false } | { enabled: true; config: DeltaResidentConfig } | { enabled: true; errors: string[] };
+
+const REPO_ENTRY = /^([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)=(\/.+)$/;
+
+export function parseDeltaResidentSettings(env: Record<string, string | undefined>): DeltaResidentSettings {
+	if (!envFlag(env.SUBSTRATE_DELTA_RUNNER)) return { enabled: false };
+	const errors: string[] = [];
+	const entries = (raw: string | undefined) => (raw ?? "").split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
+	const repos: Record<string, string> = {};
+	for (const entry of entries(env.SUBSTRATE_DELTA_RUNNER_REPOS)) {
+		const [, repo, path] = REPO_ENTRY.exec(entry) ?? [];
+		if (repo === undefined || path === undefined) errors.push("SUBSTRATE_DELTA_RUNNER_REPOS holds an entry that is not owner/name=/absolute/path");
+		else repos[repo.toLowerCase()] = path;
+	}
+	if (Object.keys(repos).length === 0) errors.push("SUBSTRATE_DELTA_RUNNER_REPOS names no repository");
+	const model = env.SUBSTRATE_DELTA_RUNNER_MODEL?.trim() ?? "";
+	// It goes into the CLI's argv.
+	if (model === "" || model.startsWith("-")) errors.push("SUBSTRATE_DELTA_RUNNER_MODEL is required (provider/model-id)");
+	const bounded = (name: string, raw: string | undefined, fallback: number, min: number, max: number): number => {
+		const text = raw?.trim() ?? "";
+		if (text === "") return fallback;
+		const value = Number(text);
+		if (!Number.isInteger(value) || value < min || value > max) errors.push(`${name} must be a whole number from ${min} to ${max}`);
+		return value;
+	};
+	const turnsPerDay = bounded("SUBSTRATE_DELTA_RUNNER_TURNS_PER_DAY", env.SUBSTRATE_DELTA_RUNNER_TURNS_PER_DAY, 24, 1, 1_000);
+	const turnTimeoutMs = bounded("SUBSTRATE_DELTA_RUNNER_TURN_TIMEOUT_MS", env.SUBSTRATE_DELTA_RUNNER_TURN_TIMEOUT_MS, 600_000, 10_000, 3_600_000);
+	const cli = env.SUBSTRATE_DELTA_CLI?.trim() ?? "";
+	if (!isAbsolute(cli)) errors.push("SUBSTRATE_DELTA_CLI must be the absolute path of the Delta CLI");
+	const runnerHome = env.SUBSTRATE_DELTA_RUNNER_HOME?.trim() ?? "";
+	if (!isAbsolute(runnerHome)) errors.push("SUBSTRATE_DELTA_RUNNER_HOME must be the absolute path of the runner user's home");
+	if (errors.length > 0) return { enabled: true, errors };
+	const wakeFrom = entries(env.SUBSTRATE_DELTA_RUNNER_WAKE_FROM).filter(
+		(name) => isSurfaceName(name) && name !== DELTA_SURFACE && name !== "substrate" && !isGuestSurface(name),
+	);
+	return { enabled: true, config: { repos, wakeFrom, model, turnsPerDay, turnTimeoutMs, cli, runnerHome } };
+}
+
+export interface NoticeJob {
+	directiveId: string;
+	author: string;
+	graphId: string;
+	/** Null for a plain room notice. */
+	huddleId: string | null;
+	repo: string;
+}
+
+const ROOM_BODY = /^Delta room notice: \S+ posted about (ut-[a-z0-9]+-[0-9a-f]{8})\. /;
+const HUDDLE_BODY = /^Huddle notice: \S+ posted in huddle (\S+) about (ut-[a-z0-9]+-[0-9a-f]{8}) and is waiting for your turn\. /;
+
+/** The job a directive asks for, or null when it may not start a turn. A closed huddle's notice matches neither wording. */
+export function noticeJob(directive: SteerDirective, repo: string, wakeFrom: readonly string[]): NoticeJob | null {
+	const { id, author, body } = directive;
+	if (!wakeFrom.includes(author) || author === DELTA_SURFACE || isGuestSurface(author)) return null;
+	const huddle = HUDDLE_BODY.exec(body);
+	const graphId = huddle?.[2] ?? ROOM_BODY.exec(body)?.[1];
+	const huddleId = huddle?.[1] ?? null;
+	if (graphId === undefined || guestGraphOwner(graphId) !== null) return null;
+	const written = huddleId === null ? roomNotice(graphId, author) : huddleNotice(graphId, huddleId, author);
+	return body === written ? { directiveId: id, author, graphId, huddleId, repo } : null;
+}
+
+export interface ResidentState {
+	/** Directive ids already decided on, newest last. */
+	handled: string[];
+	/** The UTC day `turns` counts. */
+	day: string;
+	turns: number;
+	huddles: Record<string, number>;
+	/** The live session held per repository, so a restart keeps its unread notices. */
+	sessions: Record<string, string>;
+}
+
+export const emptyState = (): ResidentState => ({ handled: [], day: "", turns: 0, huddles: {}, sessions: {} });
+
+export interface StateStore {
+	load: () => ResidentState;
+	save: (state: ResidentState) => void;
+}
+
+/** A missing file is a first start; one that cannot be read or parsed throws, rather than forgetting what was already answered. */
+export function fileStateStore(directory: string): StateStore {
+	const path = join(directory, "state.json");
+	return {
+		load: () => {
+			let text: string;
+			try {
+				text = readFileSync(path, "utf8");
+			} catch (cause) {
+				if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return emptyState();
+				throw cause;
+			}
+			return { ...emptyState(), ...(JSON.parse(text) as Partial<ResidentState>) };
+		},
+		save: (state) => {
+			mkdirSync(directory, { recursive: true, mode: 0o700 });
+			const next = `${path}.tmp`;
+			writeFileSync(next, JSON.stringify(state), { mode: 0o600 });
+			renameSync(next, path);
+		},
+	};
+}
+
+export interface DeltaResidentDeps {
+	client: SteerClient;
+	mcp: CapsuleMcp<ResidentTool>;
+	delta: DeltaRunner;
+	state: StateStore;
+	now: () => number;
+	log: (line: string) => void;
+	/** Aborting stops the loops and the running turn. */
+	signal: AbortSignal;
+	/** The server's URL and the private directory of the session binding records. */
+	url: string;
+	bindingDirectory: string;
+}
+
+type Rec = Record<string, unknown>;
+const isRec = (value: unknown): value is Rec => typeof value === "object" && value !== null && !Array.isArray(value);
+const why = (cause: unknown): string => (cause instanceof DeltaError ? cause.code : cause instanceof Error ? cause.message.slice(0, 300) : "error");
+
+export interface HeldSession {
+	id: string;
+	binding: string;
+}
+
+export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResidentDeps) {
+	const state = deps.state.load();
+	/** One turn at a time, across repositories. */
+	let turns: Promise<void> = Promise.resolve();
+
+	const save = () => deps.state.save(state);
+
+	async function call(tool: ResidentTool, args: Rec): Promise<Rec> {
+		const reply = await deps.mcp.call(tool, args);
+		if (!isRec(reply) || reply.ok !== true) throw new Error(`${tool} was refused${isRec(reply) && typeof reply.error === "string" ? `: ${reply.error}` : ""}`);
+		return reply;
+	}
+
+	/** The room's and the inbox's newest words, oldest first, without any guest's. */
+	async function messages(graphId: string): Promise<Array<{ from: string; text: string; at: string }>> {
+		const seen: Record<string, { from: string; text: string; at: string }> = {};
+		for (const source of ["room", "inbox"]) {
+			const reply = await call("room_read", { graph_id: graphId, source, limit: DELTA_ROOM_READ_DEFAULT });
+			for (const message of Array.isArray(reply.messages) ? reply.messages : []) {
+				if (!isRec(message) || typeof message.from !== "string" || typeof message.text !== "string" || isGuestSurface(message.from)) continue;
+				const id = typeof message.message_id === "string" ? message.message_id : `${message.from}\n${message.text}`;
+				seen[id] = { from: message.from, text: message.text, at: typeof message.sent_at === "string" ? message.sent_at : "" };
+			}
+		}
+		return Object.values(seen).sort((a, b) => a.at.localeCompare(b.at));
+	}
+
+	function prompt(job: NoticeJob, said: ReadonlyArray<{ from: string; text: string }>): string {
+		const header =
+			`You are the Delta runner resident for ${job.repo}, answering ${job.huddleId === null ? "a room message" : "a huddle"} about task ${job.graphId}. ` +
+			`Read the repository as far as you need. Your final message is posted verbatim to the room as your answer: keep it under ${DELTA_ROOM_MESSAGE_MAX} characters. ` +
+			`Do not push, publish or send anything anywhere else.\n\n${DELTA_ROOM_NOTICE}\n`;
+		// Newest first until the budget is used, then back in the order they were said.
+		const quoted: string[] = [];
+		let size = header.length;
+		for (let index = said.length - 1; index >= 0; index -= 1) {
+			const message = said[index];
+			if (message === undefined) continue;
+			const block = `\nFrom ${message.from}:\n${message.text.replace(/^/gm, "> ")}\n`;
+			if (size + block.length > PROMPT_MAX) break;
+			size += block.length;
+			quoted.push(block);
+		}
+		return header + quoted.reverse().join("");
+	}
+
+	/** Opens a turn on the repository's anchor thread, which `thread create --start` needs, and always closes it. */
+	async function start(repo: string, text: string): Promise<string> {
+		const run = (args: readonly string[], options: { stdin?: string; timeoutMs?: number } = {}) =>
+			deltaCommand(deps.delta, args, { timeoutMs: COMMAND_TIMEOUT_MS, ...options });
+		const external = `anchor:${repo}`;
+		const producer = ["--source", ANCHOR_SOURCE, "--external-id", external];
+		const threadId = (lines: readonly Rec[]): string => {
+			const id = lines.map((line) => line.thread_id).find((value): value is string => typeof value === "string" && value !== "");
+			if (id === undefined) throw new DeltaError("delta-protocol", "Delta did not return a thread id");
+			return id;
+		};
+		const anchor = threadId(await run(["thread", "create", ...producer, "--visibility", "private"]));
+		const append = (records: readonly Rec[]) =>
+			run(["thread", "append", anchor, ...producer, "--producer-name", "Substrate"], {
+				stdin: records.map((record) => `${JSON.stringify({ schemaVersion: 1, historical: false, ...record })}\n`).join(""),
+			});
+		const idle = (sequence: number, turnSequence: number, stopReason: string) =>
+			append([{ sequence, turnSequence, update: { sessionUpdate: "state_update", state: "idle", stopReason } }]);
+		const status = (await run(["thread", "status", anchor, ...producer])).map((line) => line.producer).find(isRec);
+		if (status === undefined) throw new DeltaError("delta-protocol", "Delta did not report the producer's position");
+		let next = typeof status.next_sequence === "number" && status.next_sequence >= 1 ? status.next_sequence : 1;
+		const open = isRec(status.turn) ? status.turn : null;
+		if (open !== null && open.status !== "finished" && typeof open.sequence === "number") {
+			await idle(next, open.sequence, "cancelled");
+			next += 1;
+		}
+		const turn = next;
+		try {
+			await append([
+				{ sequence: turn, turnSequence: turn, update: { sessionUpdate: "state_update", state: "running" } },
+				{ sequence: turn + 1, turnSequence: turn, update: { sessionUpdate: "agent_message", messageId: `turn-${turn}`, content: [{ type: "text", text: "Starting a turn for a Substrate room notice." }] } },
+			]);
+			return threadId(
+				await run(["thread", "create", "--prompt", text, "--start", "--from", anchor, "--model", config.model], { timeoutMs: config.turnTimeoutMs }),
+			);
+		} finally {
+			await idle(turn + 2, turn, "end_turn").catch((cause) => deps.log(`anchor turn left open (${why(cause)}); the next turn closes it`));
+		}
+	}
+
+	/** Watches `thread` until its turn is over and answers its last agent message; null, with the turn stopped, when it did not finish in time. */
+	async function answer(thread: string): Promise<string | null> {
+		const items: Record<string, { kind: string; text: string; at: number }> = {};
+		let live = false;
+		let ran = false;
+		let idle = false;
+		let done = false;
+		const spoken = () => Object.values(items).filter((item) => item.kind === "agent_message" && item.text.trim() !== "");
+		const result = await deps.delta(["thread", "watch", thread], {
+			timeoutMs: config.turnTimeoutMs,
+			signal: deps.signal,
+			take: (line) => {
+				const event = jsonObjects(line)[0];
+				if (event === undefined) return false;
+				if (event.type === "live") live = true;
+				else if (event.type === "turn") {
+					idle = event.state === "idle";
+					ran ||= event.state === "running";
+				} else if (event.type === "item" && isRec(event.item) && typeof event.item.id === "string") {
+					const { id, kind, content, created_at: at } = event.item;
+					items[id] = { kind: String(kind), text: isRec(content) && typeof content.text === "string" ? content.text : "", at: typeof at === "number" ? at : 0 };
+				} else if (event.type === "item.append" && typeof event.id === "string" && typeof event.text === "string") {
+					const item = items[event.id];
+					if (item !== undefined) item.text += event.text;
+				} else if (event.type === "remove" && typeof event.id === "string") delete items[event.id];
+				// Idle before the agent has started is not the end of the turn.
+				done = live && idle && (ran || spoken().length > 0);
+				return done;
+			},
+		});
+		if (!done) {
+			deps.log(`turn on ${thread} did not finish (${result.code === 124 ? "timed out or stopped" : `watch exited ${result.code}`}); stopping it`);
+			await deltaCommand(deps.delta, ["thread", "stop", thread], { timeoutMs: COMMAND_TIMEOUT_MS }).catch((cause) => deps.log(`thread stop failed (${why(cause)})`));
+			return null;
+		}
+		const last = spoken().reduce<{ text: string; at: number } | null>((newest, item) => (newest === null || item.at >= newest.at ? item : newest), null);
+		return last === null ? null : last.text.trim().slice(0, DELTA_ROOM_MESSAGE_MAX);
+	}
+
+	async function runJob(job: NoticeJob): Promise<void> {
+		if (deps.signal.aborted) return;
+		// Recorded before any work: a crash mid-turn never posts the same answer twice.
+		state.handled.push(job.directiveId);
+		if (state.handled.length > HANDLED_MAX) state.handled.splice(0, state.handled.length - HANDLED_MAX);
+		save();
+		const today = new Date(deps.now()).toISOString().slice(0, 10);
+		if (state.day !== today) {
+			state.day = today;
+			state.turns = 0;
+		}
+		if (state.turns >= config.turnsPerDay) return deps.log(`skipped ${job.graphId}: the day's ${config.turnsPerDay} turns are used`);
+		if (job.huddleId !== null) {
+			if ((state.huddles[job.huddleId] ?? 0) >= HUDDLE_TURNS_PER_RESIDENT) return deps.log(`skipped ${job.graphId}: huddle ${job.huddleId} has had its ${HUDDLE_TURNS_PER_RESIDENT} turns`);
+			const { huddle } = await call("huddle_status", { graph_id: job.graphId });
+			if (!isRec(huddle) || huddle.huddle_id !== job.huddleId || huddle.state !== "active") return deps.log(`skipped ${job.graphId}: huddle ${job.huddleId} is not active`);
+		}
+		const said = await messages(job.graphId);
+		if (said.length === 0) return deps.log(`skipped ${job.graphId}: nothing to read`);
+		state.turns += 1;
+		if (job.huddleId !== null) {
+			state.huddles[job.huddleId] = (state.huddles[job.huddleId] ?? 0) + 1;
+			const ids = Object.keys(state.huddles);
+			for (const id of ids.slice(0, Math.max(0, ids.length - HUDDLES_MAX))) delete state.huddles[id];
+		}
+		save();
+		const text = await answer(await start(job.repo, prompt(job, said)));
+		if (text === null || text === "") return deps.log(`no answer for ${job.graphId}; nothing posted`);
+		if (job.huddleId === null) await call("room_post", { graph_id: job.graphId, to: job.author, text });
+		else await call("huddle_say", { graph_id: job.graphId, huddle_id: job.huddleId, text });
+		deps.log(`answered ${job.graphId}`);
+	}
+
+	/** Takes one directive off the session: marked read at once (the server sends no second notice before that), then queued when it may start a turn. */
+	async function accept(directive: SteerDirective, session: HeldSession, repo: string): Promise<void> {
+		if (state.handled.includes(directive.id)) return;
+		const read = await deps.client.markRead({ sessionId: session.id, sessionBinding: session.binding, directiveId: directive.id });
+		if (!read.ok) deps.log(`mark-read failed: ${read.message}`);
+		const job = noticeJob(directive, repo, config.wakeFrom);
+		if (job === null) return;
+		turns = turns.then(() => runJob(job)).catch((cause) => deps.log(`turn for ${job.graphId} failed: ${why(cause)}`));
+	}
+
+	/** The session held before a restart when the server still knows it, else a new one. */
+	async function session(repo: string): Promise<HeldSession | null> {
+		const identity = serverIdentity(deps.url);
+		const saved = state.sessions[repo];
+		if (saved !== undefined) {
+			try {
+				const path = bindingRecordPath(identity, DELTA_SURFACE, saved, { directory: deps.bindingDirectory });
+				const record = loadBindingRecord(path, { server_identity: identity, surface: DELTA_SURFACE, session_id: saved });
+				const alive = await deps.client.heartbeat({ sessionId: saved, sessionBinding: record.session_binding });
+				if (alive.ok) return { id: saved, binding: record.session_binding };
+				// An unreachable server says nothing about the session: keep it and try again.
+				if (alive.code === "unreachable" || alive.code === "timeout" || alive.code === "server-error" || alive.code === "session-unavailable") return null;
+				removeBindingRecord(path, record);
+			} catch (cause) {
+				deps.log(`saved session of ${repo} is unusable (${why(cause)}); opening a new one`);
+			}
+		}
+		const opened = await deps.client.open({ repoId: repo });
+		if (!opened.ok) {
+			deps.log(`steer open ${repo} failed: ${opened.message}`);
+			return null;
+		}
+		const { session_id, session_binding, expires_at } = opened.value;
+		saveBindingRecord({ version: 1, server_identity: identity, surface: DELTA_SURFACE, session_id, session_binding, expires_at }, { directory: deps.bindingDirectory });
+		state.sessions[repo] = session_id;
+		save();
+		return { id: session_id, binding: session_binding };
+	}
+
+	async function listen(repo: string): Promise<void> {
+		let held: HeldSession | null = null;
+		let after: string | undefined;
+		let beat = 0;
+		let backoff = 1_000;
+		const wait = async (ms: number) => {
+			await pause(ms, undefined, { signal: deps.signal }).catch(() => undefined);
+		};
+		const retry = async () => {
+			await wait(backoff);
+			backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
+		};
+		while (!deps.signal.aborted) {
+			if (held === null) {
+				held = await session(repo);
+				if (held === null) {
+					await retry();
+					continue;
+				}
+				beat = deps.now();
+				after = undefined;
+			}
+			if (deps.now() - beat >= HEARTBEAT_MS) {
+				const alive = await deps.client.heartbeat({ sessionId: held.id, sessionBinding: held.binding });
+				if (alive.ok) beat = deps.now();
+				else if (alive.code === "session-not-found" || alive.code === "refused") {
+					held = null;
+					continue;
+				}
+			}
+			const asked = deps.now();
+			const next = await deps.client.wait({ sessionId: held.id, sessionBinding: held.binding, after, timeoutMs: WAIT_MS });
+			if (deps.signal.aborted) break;
+			if (!next.ok) {
+				deps.log(`steer wait ${repo} failed: ${next.message}`);
+				if (next.code === "session-not-found") held = null;
+				await retry();
+				continue;
+			}
+			backoff = 1_000;
+			const { directive } = next.value;
+			if (directive !== null) {
+				after = directive.id;
+				await accept(directive, held, repo);
+			} else if (deps.now() - asked < MIN_POLL_MS) await wait(MIN_POLL_MS);
+		}
+	}
+
+	return {
+		accept,
+		/** Resolves when every queued turn is over. */
+		settled: () => turns,
+		session,
+		async run(): Promise<void> {
+			await Promise.all(Object.keys(config.repos).map(listen));
+			await turns;
+		},
+	};
+}
+
+export const RESIDENT_USAGE = "usage: substrate resident delta   (settings: SUBSTRATE_DELTA_RUNNER*, docs/delta-rooms.md; exit 0 stopped or off, 1 no token, 2 usage or bad setting)\n";
+
+export async function runResident(
+	argv: readonly string[],
+	env: Record<string, string | undefined>,
+	io: { out: (text: string) => void; err: (text: string) => void; signal: AbortSignal },
+): Promise<number> {
+	if (argv.length !== 1 || argv[0] !== "delta") {
+		io.err(RESIDENT_USAGE);
+		return 2;
+	}
+	const settings = parseDeltaResidentSettings(env);
+	if (!settings.enabled) {
+		io.out("substrate resident delta: off (SUBSTRATE_DELTA_RUNNER)\n");
+		return 0;
+	}
+	if ("errors" in settings) {
+		for (const error of settings.errors) io.err(`substrate resident delta: ${error}\n`);
+		return 2;
+	}
+	const token = resolveBearer(DELTA_SURFACE, env);
+	if (token === null) {
+		io.err("substrate resident delta: no delta token (SUBSTRATE_TOKEN_FILE)\n");
+		return 1;
+	}
+	const url = substrateUrl(env);
+	// The resident's own home (the unit's state directory), which no turn can read or write.
+	const directory = env.HOME ?? "/var/lib/substrate-delta-waker";
+	const resident = createDeltaResident(settings.config, {
+		client: createSteerClient({ url, token, signalFor: (ms) => AbortSignal.any([AbortSignal.timeout(ms), io.signal]) }),
+		mcp: httpCapsuleMcp({ url, token, timeoutMs: MCP_TIMEOUT_MS }),
+		delta: createDeltaRunner(settings.config.cli, { HOME: settings.config.runnerHome }),
+		state: fileStateStore(directory),
+		now: Date.now,
+		log: (line) => io.err(`[substrate] delta resident: ${line}\n`),
+		signal: io.signal,
+		url,
+		bindingDirectory: join(directory, "live-sessions"),
+	});
+	await resident.run();
+	return 0;
+}

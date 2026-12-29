@@ -23,18 +23,15 @@ today; several cannot currently run.
 | SOON Stack (SVM rollup) | Own SVM chain | Testnet and devnet RPC names do not resolve | SVM; memo program present on SOON mainnet | Sequencer, DA, L1 settlement costs | See [ADR 0029](../adr/0029-soon-stack.md) | **No-go** |
 | SpacetimeDB Cloud | Control plane (not attestation) | No account yet | n/a | Free tier pauses after a week idle; Pro about US$25/month (third-party figures) | BSL 1.1, converts to AGPL-3.0 with linking exception | **Module vendored, not published** |
 
-The zkBridge/Expander leg is formally **parked** by [ADR 0032](../adr/0032-zkbridge-expander-leg-parked.md) (2026-12-27): no ZK claim attaches to EXPChain anchoring until one of that record's unblocking conditions is met.
+[ADR 0034](../adr/0034-zk-ledger-proofs-on-solana.md) (2026-12-29) supersedes the parking record ([ADR 0032](../adr/0032-zkbridge-expander-leg-parked.md)): the down EXPChain leg is replaced by SP1 proofs of each hourly root verified on Solana devnet. Expander and zkBridge stay unused, and no ZK claim attaches to EXPChain anchoring.
 
 ## Expander: measured
 
 The approved offline proof of one real anchored root works (verifier's own circuit, root and count from the chain;
 wrong root and tampered proof rejected). Measured on the production CPU class (no AVX2, so prove and verify under
 emulation): compile 225–241 s with 32 GB peak on each side, prove 98 minutes, verify 17 s, proof 14.7 MB for 66
-leaves whose full input is about 2 KB. Re-hashing the leaves takes microseconds. Details, versions and commands:
-[the tool's README](../../tools/expander-ledger-proof/README.md).
-
-Revisit only if a verifier must be convinced of a property of records it may not read (which also needs
-zero-knowledge, not provided here), and there is AVX2 hardware to prove on.
+leaves whose full input is about 2 KB. Re-hashing the leaves takes microseconds. The tool was removed with ADR 0034;
+it is in git history under `tools/expander-ledger-proof/`.
 
 ## SpacetimeDB
 

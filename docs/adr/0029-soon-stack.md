@@ -31,3 +31,10 @@ idempotency key, signature and confirmation written back) is not confirmed and h
 - No new chain, keys, costs or operational surface.
 - Revisit when SOON offers a reachable public test network, and a concrete need requires on-chain logic or a separate
   SVM chain. Then: confirm the data flow with the owner first, and prototype behind a flag on that test network.
+
+## Update, 2026-12-29 (owner decision)
+
+A private single-node SOON testnet now runs on this host (`infra/soon-testnet/`). The owner decided to use it rather than
+leave it idle: an operator-run second copy of the hourly anchor memo (`SUBSTRATE_SOON_ANCHOR`, off by default) and a place
+to stage the zk verifier program. There is still no public SOON rollup and no SpacetimeDB relay, devnet stays the anchor,
+and SOON never counts toward the anchor quorum: we hold its keys and its only validator.

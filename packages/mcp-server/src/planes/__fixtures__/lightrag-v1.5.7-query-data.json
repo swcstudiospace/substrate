@@ -1,0 +1,77 @@
+{
+	"status": "success",
+	"message": "Query processed successfully",
+	"data": {
+		"entities": [
+			{
+				"entity_name": "Devnet Transaction",
+				"entity_type": "data",
+				"description": "Devnet transaction requiring owner signing authorization during submit",
+				"source_id": "doc-4105ceddc71076355cce1a7e38e42477-chunk-001",
+				"file_path": ".planning__fsm-loop-contract__phases__SB-10__FIRST-ANCHOR-GATE.json",
+				"created_at": 1796646732
+			},
+			{
+				"entity_name": "Signing",
+				"entity_type": "method",
+				"description": "Owner authorization act required to sign devnet transaction for submit",
+				"source_id": "doc-d018b9a12ebd2b309d1fdbada1523919-chunk-014",
+				"file_path": ".planning__fsm-loop-contract__phases__SB-10__FIRST-ANCHOR-GATE.json",
+				"created_at": 1794845677
+			},
+			{
+				"entity_name": "Devnet Faucet",
+				"entity_type": "artifact",
+				"description": "Devnet Faucet is an airdrop funding service used to fund the anchor keypair on devnet",
+				"source_id": "doc-595cb84f67a80c6590daca17e8d8bc69-chunk-001",
+				"file_path": "corpus:swcstudiospace%2Fagent-substrate:.planning%2FLEDGER_SVM_AUDIT.md@8709dfea5fff.planning-other.2.1a1f966b11bc048f3815db0f9a62b32e37d4041e",
+				"created_at": 1796585108
+			},
+			{
+				"entity_name": "Anchoring",
+				"entity_type": "method",
+				"description": "Anchoring is a process emitting memo-only transactions on devnet testnet only with no mainnet use",
+				"source_id": "doc-595cb84f67a80c6590daca17e8d8bc69-chunk-001",
+				"file_path": "corpus:swcstudiospace%2Fagent-substrate:.planning%2FLEDGER_SVM_AUDIT.md@8709dfea5fff.planning-other.2.1a1f966b11bc048f3815db0f9a62b32e37d4041e<SEP>corpus:swcstudiospace%2Fagent-substrate:docs%2Frunbooks%2Floop-reanchor.md@278807818f4b.runbook.1.f97b86a3e6cd553b8acdc2fb3b52f434d5e94e38",
+				"created_at": 1796585108
+			}
+		],
+		"relationships": [
+			{
+				"src_id": "Owner",
+				"tgt_id": "Signing",
+				"description": "Owner performs signing as the act to authorize submission",
+				"keywords": "authorizes,performs",
+				"weight": 1.0,
+				"source_id": "doc-4105ceddc71076355cce1a7e38e42477-chunk-001",
+				"file_path": ".planning__fsm-loop-contract__phases__SB-10__FIRST-ANCHOR-GATE.json",
+				"created_at": 1796696410
+			},
+			{
+				"src_id": "Devnet Transaction",
+				"tgt_id": "Signing",
+				"description": "Signing signs Devnet Transaction to authorize submission",
+				"keywords": "authorizes,signs",
+				"weight": 1.0,
+				"source_id": "doc-4105ceddc71076355cce1a7e38e42477-chunk-001",
+				"file_path": ".planning__fsm-loop-contract__phases__SB-10__FIRST-ANCHOR-GATE.json",
+				"created_at": 1796696411
+			},
+			{
+				"src_id": "Devnet Transaction",
+				"tgt_id": "Owner",
+				"description": "Owner authorizes Devnet Transaction through signing act",
+				"keywords": "authorizes",
+				"weight": 1.0,
+				"source_id": "doc-4105ceddc71076355cce1a7e38e42477-chunk-001",
+				"file_path": ".planning__fsm-loop-contract__phases__SB-10__FIRST-ANCHOR-GATE.json",
+				"created_at": 1796696411
+			}
+		],
+		"chunks": [],
+		"references": []
+	},
+	"metadata": {
+		"query_mode": "hybrid"
+	}
+}

@@ -2,6 +2,36 @@
 
 Shipped changes, newest first. Each entry names the switch or command an operator uses. Commit hashes give the detail.
 
+## 2026-12-29
+
+### Zero-knowledge proofs of hourly ledger roots on Solana devnet
+
+- `SUBSTRATE_ZK_PROOF=on` (default off), with `SUBSTRATE_ZK_PROGRAM_ID` and `SUBSTRATE_ZK_PROVER`: `substrate-zk.timer` proves each anchored hour's root with SP1 and verifies it on devnet; `checkpoint_verify` reports `zk`. Setup: `docs/dataplane/ledger-proofs.md` (ADR 0034).
+- This replaces the EXPchain leg: set `SUBSTRATE_EVM_ANCHOR=off`. `tools/expander-ledger-proof` is removed.
+
+### SOON testnet as an operator-run witness
+
+- `SUBSTRATE_SOON_ANCHOR=on` (default off) with `SUBSTRATE_SOON_GENESIS`: the anchor job mirrors each devnet memo to the private SOON testnet and `checkpoint_verify` reports `soon`. It never changes `status`.
+- An existing SOON chain needs one genesis regeneration to load the Memo program (`infra/soon-testnet/README.md`).
+
+### Anda Brain is wired beside the Nexus
+
+- `SUBSTRATE_ANDA_BRAIN=shadow|enforce` with `ANDA_BRAIN_URL` mirrors Nexus observations into the Brain; `enforce` also serves its probe hits in recall. Off by default. `/healthz` shows `anda.brain`.
+- `SUBSTRATE_ANDA_SLEEP=on` now runs Brain maintenance and records real settlement counts; without a Brain it registers no job, instead of recording a refusal every time.
+- `ANDA_BRAIN_URL` no longer stands in for `ANDA_NEXUS_URL`: a host that set only `ANDA_BRAIN_URL` for the Nexus must rename it.
+- Formation is no longer withheld because the Nexus has no settlement. See `docs/anda-brain.md` §3.6.
+
+### The Delta runner is a room and huddle resident
+
+- New surface `delta` and `substrate resident delta`: a room or huddle notice from a surface in `SUBSTRATE_DELTA_RUNNER_WAKE_FROM` starts one Delta agent turn on a sandboxed, unprivileged runner, and the answer is posted back. Off until `SUBSTRATE_DELTA_RUNNER=on`; set up with `infra/vps/enable-delta-runner.sh` (`docs/delta-rooms.md`).
+- `substrate-delta-app.service` keeps root's Delta app online for rooms and huddles and replaces the root runner `delta-runner-substrate.service`.
+
+### LightRAG returns as a knowledge graph beside the docs index (ADR 0035)
+
+- `SUBSTRATE_DOCS_GRAPH=on` (default off): `docs_search` with `graph: true` returns `graph_context` (entities and relations), and a relational or causal `memory_search` carries `related` lines. No language model is called to read.
+- `SUBSTRATE_DOCS_GRAPH_FEED=on` (default off): `packages/mcp-server/src/docs-graph-feed-run.ts` (`substrate-doc-graph-feed.timer`) sends changed pages to LightRAG. Run it once with `--seed` first; set `LIGHTRAG_EXTRACT_PROBE_URL` and `_MODEL`.
+- `infra/vps/substrate-prod-lightrag.service` is shipped again and reads `/etc/substrate/lightrag.env`. `infra/vps/remove-lightrag.sh` is deleted.
+
 ## 2026-12-28
 
 ### Continuum data plane: 200 more features (phase 166)

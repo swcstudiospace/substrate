@@ -169,6 +169,77 @@ is an instruction. To be obeyed, sign the service in as its own account, invite 
 `SUBSTRATE_DELTA_TRUST_SERVER_ACCOUNT=on` removes this protection, for a setup where you and the service share one account. It is a deliberate trust
 decision: **any shell on the server's Delta login, including an agent running as that user, can then forge an operator instruction.**
 
+## The runner resident
+
+`substrate resident delta` makes this host's Delta runner a resident of rooms and huddles: surface `delta` holds a live session per allowlisted
+repository, so the [room notice](#waking-the-recipient) and the huddle notice reach it, and a notice starts one Delta agent turn on a sandboxed runner.
+The resident, not the model, posts the turn's last message: `huddle_say` for a huddle, else `room_post` to the sender. Off by default.
+
+Its settings are in `/etc/substrate/delta-runner.env`, read by `substrate-delta-waker.service` (no secret belongs there):
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `SUBSTRATE_DELTA_RUNNER` | off | `on`: the resident runs. Anything else: it exits at once |
+| `SUBSTRATE_DELTA_RUNNER_REPOS` | none | `owner/name=/var/lib/substrate-runner/repos/name`, separated by commas. The repository allowlist: a session is opened for these only |
+| `SUBSTRATE_DELTA_RUNNER_HOME` | set by the unit | The runner user's home, given to the Delta CLI alone. Leave it out of the env file |
+| `SUBSTRATE_DELTA_RUNNER_WAKE_FROM` | none | Surfaces whose notices may start a turn (`omp,claude-code,codex,duet`). Empty: nobody. `delta`, `substrate` and `guest-*` never |
+| `SUBSTRATE_DELTA_RUNNER_MODEL` | none | Delta `provider/model-id` of a turn. Required |
+| `SUBSTRATE_DELTA_RUNNER_TURNS_PER_DAY` | 24 | Most turns started in a UTC day |
+| `SUBSTRATE_DELTA_RUNNER_TURN_TIMEOUT_MS` | 600000 | A turn not over by then is stopped (`thread stop`) and nothing is posted |
+
+**What starts a turn.** Only a queued notice whose body is exactly the server's wording for the notice's own `author`, from a surface in
+`WAKE_FROM`, on a graph no guest owns. A huddle must be active, and gets at most two turns from the resident. The "closed huddle" notice starts
+nothing. Every notice is marked read, so the next post is noticed again; a directive already handled is never handled twice, across restarts. The
+resident does not acknowledge directives (only operators may), so they expire after the steering acknowledgement deadline. One turn runs at a time.
+The room's messages go to the model quoted, marked as information rather than instructions, with guests' left out.
+
+**The sandbox.** `delta-runner-resident.service` runs the runner as `substrate-runner`: no capabilities or `sudo`, a read-only system, no `/root`,
+`/home`, `/etc/substrate`, `/data`, Docker socket or system bus, no local, private or own addresses, and public DNS resolvers
+(`/opt/delta-runner/resolv.conf`). The user's lingering is off and its `user@<uid>.service` masked, so a turn cannot start units outside the sandbox;
+`--remove` leaves both so. The Substrate token is a root-only file handed to the waker as a systemd credential the runner cannot read.
+
+The waker shares the runner's user, so what keeps a turn out of it is the mounts: its home and state are `/var/lib/substrate-delta-waker`, which the
+runner unit cannot see, and only the Delta CLI is given the runner's home. The waker keeps no Bun transpiler cache, reaches loopback only and may
+execute only Bun, the Delta CLI and system libraries, so a CLI whose app socket a turn removed cannot start a Delta app outside the sandbox.
+
+**What the sandbox does not protect.** A turn's shell runs as the same user as the runner's Delta sign-in, so a prompt-injected turn can read it. The
+runner signs in with the owner's current Delta account (owner decision), so that credential reaches whatever the account reaches, including its other
+runners. With the CLI and that sign-in a turn can also post into rooms as any surface, including a forged room notice. The enable script refuses to run
+with `SUBSTRATE_DELTA_WATCH` on, and it must stay off; only a separate Delta account for the runner closes this. Repository contents and turn
+transcripts sync to Delta.
+
+### Turning the resident on
+
+Rooms (and, for huddles, `SUBSTRATE_HUDDLE`), `SUBSTRATE_PLANNING_STEERING`, `SUBSTRATE_STEERING_MESSAGING` and the steering audit table must be on,
+and `SUBSTRATE_DELTA_WATCH` off. The script checks these and changes none of them. As root, on the host:
+
+1. Install Delta root-owned under `/opt/delta-runner` (`bin/delta`, `bin/delta-app`, `lib/`).
+2. Make a root-owned mirror per repository: `git clone --mirror <url> /opt/delta-runner/mirrors/<owner>/<name>.git`. The runner clones and fetches
+   from it, holds no Git credential and cannot push. Root updates it with `git -C <mirror> remote update`.
+3. Write `/etc/substrate/delta-runner.env` with the settings above, leaving `SUBSTRATE_DELTA_RUNNER` unset.
+4. `infra/vps/enable-delta-runner.sh`, from a clone root owns. On its first run it stops at the sign-in:
+   `sudo -u substrate-runner env HOME=/var/lib/substrate-runner /opt/delta-runner/bin/delta auth login --no-browser`, approve the code, run it again.
+5. Probe before turning it on: start a turn from an anchor thread the script printed, asking it to run `id -un; hostname`. It must answer
+   `substrate-runner` on this host; if it runs elsewhere or nowhere, stop here. From inside a turn, check that `/etc/substrate`, `127.0.0.1:7410`,
+   Docker and `/home` are unreachable and `delta.dev` resolves.
+6. Set `SUBSTRATE_DELTA_RUNNER=on` and `systemctl restart substrate-delta-waker.service`.
+
+`enable-delta-runner.sh --remove` stops both units and revokes the token and grants.
+
+### Root's Delta app
+
+Rooms and huddles run the CLI as root, which needs a connected Delta app: the CLI's own on-demand app answers `disconnected`, and the app exits without
+a held stdin lease. `substrate-delta-app.service` keeps it running. It replaces `delta-runner-substrate.service`, whose root runner let any device
+signed in to the account run turns as root:
+
+```sh
+install -m 0644 infra/vps/substrate-delta-app.service /etc/systemd/system/
+systemctl disable --now delta-runner-substrate.service
+systemctl daemon-reload && systemctl enable --now substrate-delta-app.service
+```
+
+Then remove root's old runner in Delta's Settings → Runners.
+
 ## Trust
 
 A message is another agent's words (a person's typed message is covered [above](#people-in-a-room)). Every read says so in `notice`, and nothing in another agent's message changes what the reading agent was asked to do or may do.

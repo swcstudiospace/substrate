@@ -1,0 +1,42 @@
+# The Delta runner resident's runner (docs/delta-rooms.md#the-runner-resident). Agent turns, and the shell commands they run, execute inside this unit:
+# an unprivileged user with no capabilities, no host secrets, no Substrate credential and no local network. It runs no release code, hence no
+# `substrate-` prefix. infra/vps/enable-delta-runner.sh installs it and adds 10-host-addresses.conf, which denies this host's own addresses.
+[Unit]
+Description=Delta runner for the Substrate runner resident (sandboxed)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=substrate-runner
+Group=substrate-runner
+Environment=HOME=/var/lib/substrate-runner
+WorkingDirectory=/var/lib/substrate-runner
+ExecStart=/opt/delta-runner/bin/delta runner serve --name Substrate
+KillSignal=SIGINT
+Restart=always
+RestartSec=10
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivatePIDs=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/substrate-runner
+# The system bus would let a turn ask logind to linger this user. The waker's home has no "-": without it the runner must not start.
+InaccessiblePaths=-/etc/substrate -/run/docker.sock -/run/dbus -/run/postgresql -/run/redis -/data -/var/lib/substrate -/run/credentials /var/lib/substrate-delta-waker
+# Public resolvers in place of the loopback stub: allowing any loopback address would also open every service listening on 0.0.0.0.
+BindReadOnlyPaths=/opt/delta-runner/resolv.conf:/etc/resolv.conf
+IPAddressDeny=localhost link-local 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+
+MemoryMax=8G
+CPUQuota=800%
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target

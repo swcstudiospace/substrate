@@ -16,6 +16,10 @@
  * `auto`, chain B is skipped with one `waiting:` line until an endpoint
  * answers; a genesis that no longer matches the pinned one is refused.
  *
+ * With `SUBSTRATE_SOON_ANCHOR` on, the SOON witness runs last. Like chain B, a
+ * refused configuration or genesis makes the run exit 1; a send or read failure
+ * leaves the exit code alone.
+ *
  * With `SUBSTRATE_NATS` not off the job also publishes one `fabric.ledger.anchor.*`
  * envelope per hour (XFD-66), straight to the plane: it holds no outbox, so an
  * envelope the broker did not take is logged and lost, and the anchors row stays
@@ -30,11 +34,14 @@ import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
 import { startNatsPlane } from "./planes/nats.ts";
 import { PlaneBreaker } from "./planes/plane-kit.ts";
 import { Substrate } from "./service.ts";
+import { runSoonAnchorJob } from "./soon-anchor.ts";
 
 /** Devnet reads: one slow call each, three tries, room to breathe between. */
 const RPC_TIMEOUT_MS = 15_000;
 const RPC_ATTEMPTS = 3;
 const RPC_BACKOFF_MS = 2_000;
+/** The SOON chain is on loopback: a slow answer means it is down. */
+const SOON_RPC_TIMEOUT_MS = 5_000;
 
 function exitUsage(message: string): never {
 	process.stderr.write(`${message}\n${ANCHOR_USAGE}`);
@@ -116,6 +123,27 @@ if (evm !== null && flags.dryRun !== true) {
 		}
 	} catch {
 		process.stderr.write("[anchor-evm] job failed before completing\n");
+	}
+}
+// The SOON witness (SUBSTRATE_SOON_ANCHOR) mirrors chain A's rows onto our own chain.
+const soon = config.soonAnchor;
+if (soon !== null && flags.dryRun !== true) {
+	try {
+		if (soon.problem !== null) {
+			process.stderr.write(`[anchor-soon] not usable: ${soon.problem}\n`);
+			exitCode ||= 1;
+		} else {
+			const mirrored = await runSoonAnchorJob({
+				ledger: greptime,
+				rpc: createRpc({ url: soon.rpcUrl, timeoutMs: SOON_RPC_TIMEOUT_MS, attempts: 2, backoffMs: 500 }),
+				runner: execFileRunner,
+				config: soon,
+				env: { cli, keypairPath, pubkey },
+			});
+			if (mirrored.refused) exitCode ||= 1;
+		}
+	} catch {
+		process.stderr.write("[anchor-soon] job failed before completing\n");
 	}
 }
 process.exit(exitCode);
