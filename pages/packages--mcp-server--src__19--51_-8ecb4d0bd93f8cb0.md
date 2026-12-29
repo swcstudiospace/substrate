@@ -1,35 +1,35 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (19/51)","sourcesHash":"0cc2ed481be66109b7a1976880e0f81c5d2e2ad9bd23b1187f584b41aa79cf90","sourceSha":"a3ca0bece40bc04d64bf9be3e91187023b8aa1f8","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (19/51)","sourcesHash":"07a51ab2b9d509c3b4228546ce03960ec2cd9889560e2a7abcebd9db2b927b11","sourceSha":"2e168771ed03f36187a080ff64730a5858cc56e0","sources":["packages/mcp-server/src/flag-registry.ts"]} -->
 # packages/mcp-server/src (19/51)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src/flag-registry.ts` contains the tail of a flag registry and helpers for looking up registered names and detecting unregistered environment reads.
+This part of `packages/mcp-server/src/flag-registry.ts` is the continuation of a registry of environment-variable specifications and the lookup helpers that query that registry.
 
 ## Interface
 
-The visible source exports four functions:
+The visible portion of `packages/mcp-server/src/flag-registry.ts` continues the `FLAGS` array and exports `registeredNames()`, `unregisteredSettings(env)`, `flagByName(name)`, `policyFlags()`, and `findUnregistered(reads)`; it also defines the non-exported `FLAG_INDEX` map.
 
-- `registeredNames(): ReadonlySet<​string>` — builds a `Set` from every `FLAGS` entry's `name` plus every member of every entry in `FLAG_FAMILIES`.
-- `unregisteredSettings(env: Readonly<​Record<​string, string | undefined>>): string[]` — returns keys of `env` that start with `SUBSTRATE_`, are not in `registeredNames()`, and are not named by any `REGISTRY_EXEMPT` entry.
-- `flagByName(name: string): FlagSpec | undefined` — returns `FLAG_INDEX.get(name)`, where `FLAG_INDEX` is a non-exported `Map` built from `FLAGS`.
-- `policyFlags(): FlagSpec[]` — returns, in registry order, the `FLAGS` entries whose `policy` field is not `undefined`.
-- `findUnregistered(reads: readonly EnvRead[]): EnvRead[]` — returns the subset of `reads` that are neither exempt nor registered, distinguishing literal names from template prefixes.
+Each visible registry row is an object literal with fields such as `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`, with optional `doc`, `policy`, and `status` fields. Rows in this portion have `kind` values including `mode`, `number`, `toggle`, `path`, `secret-ref`, `string`, and `list`, and `plane` values spanning `index`, `server`, `brief`, `cache`, `recall`, `docs`, `warehouse`, `admission`, `observability`, `vps`, `host`, `clients`, and `harness`. Some rows carry a `policy` object with `safe`, `enforcing`, `step`, `rollback`, `evidence`, and sometimes `manual` fields; `evidence` items where present are objects with `id`, `stat`, optional `numerator` and `denominator`, `comparator`, `threshold`, `unit`, `minSamples`, `window`, `needs`, `rationale`, and `proposed`.
 
-The visible registry entries are object literals with fields such as `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented`, with optional `doc`, `policy`, and `status` fields. Entries in this part span planes including `index`, `cache`, `brief`, `recall`, `docs`, `warehouse`, `admission`, `observability`, `vps`, `host`, `clients`, and `harness`.
+`readBy` values are strings naming other files, for example `mcp-server/index-sweep.ts`, `mcp-server/config.ts`, `mcp-server/ledger-settings.ts`, `observability/config.ts`, and `scripts/verify.ts`.
 
 ## Contracts
 
-`registeredNames()` deduplicates through a `Set`, so duplicate flag names or duplicate family members collapse to one entry. `FLAG_INDEX` is constructed with `new Map(FLAGS.map(...))`, so if two entries shared a name, the later one would be the value returned by `flagByName()` while `registeredNames()` would still contain the name once. `flagByName()` performs an exact-name `Map` lookup and returns `undefined` for unknown names; it does not throw in the visible code.
+`registeredNames()` returns a `ReadonlySet<​string>` built by adding every `FLAGS` row `name` and then every member of every entry in `FLAG_FAMILIES`. `unregisteredSettings(env)` returns the keys of `env` that start with `SUBSTRATE_`, are not in that set, and do not match any `REGISTRY_EXEMPT` entry by `name`; it returns names only.
 
-`unregisteredSettings()` filters only on the `SUBSTRATE_` prefix, registered membership, and exemption by exact `entry.name`; it returns names only and does not inspect values beyond key enumeration. `findUnregistered()` first drops any read whose `name` matches a `REGISTRY_EXEMPT` name, then for `form === "template"` checks the name against the set of `FLAG_FAMILIES` prefixes, and for other forms checks it against `registeredNames()`. Neither function validates `kind`, `allowed`, `default`, or `unset` values; in the visible code those fields are carried as data and are not parsed. A `policy` object, when present, is data containing fields such as `safe`, `enforcing`, `step`, `rollback`, `evidence`, and `manual`; the only behaviour the visible code derives from it is inclusion in `policyFlags()`.
+`flagByName(name)` returns `FLAG_INDEX.get(name)`, where `FLAG_INDEX` is a `ReadonlyMap` constructed from `FLAGS` as `[flag.name, flag]` pairs, so an unknown name yields `undefined`. `policyFlags()` returns the `FLAGS` rows whose `policy` is not `undefined`, in array order.
+
+`findUnregistered(reads)` excludes reads whose `name` is in `REGISTRY_EXEMPT`, then keeps a read when its form is `template` and its `name` is not among the `FLAG_FAMILIES` prefixes, or when its form is not `template` and its `name` is not in `registeredNames()`.
+
+The visible code contains no parsing, clamping, or validation of environment values; `allowed`, `default`, and `unset` are stored as strings on each row.
 
 ## Connections
 
-The visible code depends on `FLAGS`, `FLAG_FAMILIES` (using each family's `members` and `prefix`), `REGISTRY_EXEMPT` (using each entry's `name`), and the types `FlagSpec` and `EnvRead`, whose definitions are not in the visible part. `FLAG_INDEX` is derived locally from `FLAGS`. Registry entries carry `readBy` and `doc` strings naming consumer files and documentation paths, but the visible code does not import or call those consumers.
+The helpers depend on the `FLAGS` array, `FLAG_FAMILIES`, and `REGISTRY_EXEMPT`, and on the `FlagSpec` and `EnvRead` types; their definitions are not in the visible portion. No imports are shown in this portion.
 
 ## Review notes
 
-Check name uniqueness when adding entries, since duplicates are silently collapsed by the `Set` and overwritten in the `Map`. Check that adding a name to a family expands `registeredNames()` and template-prefix matching but does not make `flagByName()` or `policyFlags()` return it. Verify template reads use the exact family `prefix` value and that literal reads use the exact registered `name`, because both checks are exact string membership tests. Confirm exemption changes in both predicates: `unregisteredSettings()` only applies to `SUBSTRATE_`-prefixed keys, whereas `findUnregistered()` has no prefix filter and exempts by `read.name` before the template/literal branch. When editing `allowed`, `unset`, `doc`, or `policy` text, note that the visible lookup logic is unaffected except that adding or removing the `policy` field changes `policyFlags()` membership.
+When changing a row, check consistency of `name`, `kind`, `plane`, `default`, `allowed`, `unset`, `readBy`, and `documented` against the other rows, and check whether `policy.evidence` entries keep the same field shape. Note that duplicate row names would collapse to a single entry in `FLAG_INDEX` while all rows remain in `FLAGS`, and that `policyFlags()` and `registeredNames()` preserve registry order and array membership respectively. When changing `findUnregistered` or `unregisteredSettings`, check the three-way interaction between row names, family members and prefixes, and exemptions, and check the distinction between `template` reads and other reads.
 
 <!-- openwiki:generated -->
 
