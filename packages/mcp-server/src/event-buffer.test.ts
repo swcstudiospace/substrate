@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeadLetterStore, EventBuffer, type DeadLetter, type EventDelivery } from "./event-buffer.ts";
-import { normalizeEvent } from "./event.ts";
+import { normalizeEvent, verifyChain } from "./event.ts";
 import type { SubstrateEvent } from "./types.ts";
 
 const dirs: string[] = [];
@@ -426,5 +426,32 @@ describe("EventBuffer: transition ordering (GSPL Phase 1 U3)", () => {
 			}),
 		).toEqual({ status: "applied", result: 4 });
 		expect(applied).toEqual([1, 2, 3, 4]);
+	});
+});
+
+describe("EventBuffer: unsealed events", () => {
+	test("rechain seals the session's events onto the tip and the sealed values survive a reload", () => {
+		const path = join(scratch(), "buffer.jsonl");
+		const stored = eventIn("s1", "stored");
+		const buffer = new EventBuffer({ path, deadLetters: new DeadLetterStore() });
+		const a = eventIn("s1", "a");
+		const other = eventIn("s2", "other");
+		const b = eventIn("s1", "b", a.hash);
+		buffer.enqueue(a, "tip unreadable", true, true);
+		buffer.enqueue(other, "tip unreadable", true, true);
+		buffer.enqueue(b, "behind a", false);
+
+		expect(buffer.rechain(a.id, stored.hash, 4)).toBe(a);
+
+		const reloaded = new EventBuffer({ path, deadLetters: new DeadLetterStore() });
+		const first = reloaded.find((event) => event.id === a.id);
+		const second = reloaded.find((event) => event.id === b.id);
+		expect(first?.prev).toBe(stored.hash);
+		expect(second?.prev).toBe(first?.hash ?? "");
+		expect([first?.payload["_seq"], second?.payload["_seq"]]).toEqual([4, 5]);
+		expect(verifyChain([stored, first as SubstrateEvent, second as SubstrateEvent])).toEqual({ ok: true });
+		expect(reloaded.tipOf("s1")).toBe(second?.hash ?? "");
+		expect(reloaded.isUnchained(a.id)).toBe(false);
+		expect(reloaded.isUnchained(other.id)).toBe(true);
 	});
 });

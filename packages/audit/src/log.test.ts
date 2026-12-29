@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -244,6 +244,85 @@ describe("a file-backed chain", () => {
 			.split("\n")
 			.map((line) => JSON.parse(line));
 		expect(verifyAuditChain(parsed)).toEqual({ ok: true, records: 2 });
+	});
+});
+
+describe("one writer per file", () => {
+	test("a second process opening the same path cannot append, until the first is gone", async () => {
+		const path = join(temporaryDirectory(), "mcp-audit.jsonl");
+		const script =
+			`const { AuditLog } = await import(${JSON.stringify(join(import.meta.dir, "log.ts"))});` +
+			`const log = new AuditLog({ path: ${JSON.stringify(path)} });` +
+			`await log.append(${JSON.stringify(claim)});` +
+			`console.log("open"); setInterval(() => {}, 1000);`;
+		const holder = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe" });
+		try {
+			await holder.stdout.getReader().read();
+			const second = new AuditLog({ path });
+			expect(await second.open()).toMatchObject({ durable: false, records: 1 });
+			await expect(second.append(claim)).rejects.toThrow(AuditUnavailableError);
+			expect((await second.append(allowed)).written).toBe(false);
+			expect(readFileSync(path, "utf8").trim().split("\n")).toHaveLength(1);
+		} finally {
+			holder.kill();
+			await holder.exited;
+		}
+		const next = new AuditLog({ path });
+		expect(await next.open()).toMatchObject({ durable: true, records: 1 });
+	});
+
+	test("a lock that cannot be taken appends nothing to the existing chain", async () => {
+		const path = join(temporaryDirectory(), "mcp-audit.jsonl");
+		const first = new AuditLog({ path });
+		await first.append(claim);
+		const before = readFileSync(path, "utf8");
+		const checkpoint = readFileSync(`${path}.checkpoint`, "utf8");
+		rmSync(`${path}.lock`);
+		mkdirSync(`${path}.lock`);
+
+		const log = new AuditLog({ path });
+		expect(await log.open()).toMatchObject({ durable: false });
+		await expect(log.append(claim)).rejects.toThrow(AuditUnavailableError);
+		expect((await log.append(allowed)).written).toBe(false);
+		expect(readFileSync(path, "utf8")).toBe(before);
+		expect(readFileSync(`${path}.checkpoint`, "utf8")).toBe(checkpoint);
+	});
+
+	test("a writer whose lock was taken over refuses the next append", async () => {
+		const path = join(temporaryDirectory(), "mcp-audit.jsonl");
+		const first = new AuditLog({ path });
+		await first.append(claim);
+		const before = readFileSync(path, "utf8");
+		writeFileSync(`${path}.lock`, "999999999 1\n");
+
+		await expect(first.append(claim)).rejects.toThrow(AuditUnavailableError);
+		expect((await first.append(allowed)).written).toBe(false);
+		expect(first.durable).toBe(false);
+		expect(readFileSync(path, "utf8")).toBe(before);
+	});
+
+	test("a reopen in the same process leaves both instances the lock's owner", async () => {
+		const path = join(temporaryDirectory(), "mcp-audit.jsonl");
+		const first = new AuditLog({ path });
+		await first.open();
+		const second = new AuditLog({ path });
+		await second.open();
+
+		expect((await second.append(claim)).written).toBe(true);
+		const third = new AuditLog({ path });
+		await third.open();
+		expect((await second.append(claim)).written).toBe(true);
+	});
+
+	test("a dead holder's lock is taken over, leaving nothing aside", async () => {
+		const dir = temporaryDirectory();
+		const path = join(dir, "mcp-audit.jsonl");
+		// Above the kernel's largest pid, so no process can hold it.
+		writeFileSync(`${path}.lock`, "999999999 1\n");
+
+		expect(await new AuditLog({ path }).open()).toMatchObject({ durable: true });
+		expect(readdirSync(dir).sort()).toEqual(["mcp-audit.jsonl", "mcp-audit.jsonl.lock"]);
+		expect(readFileSync(`${path}.lock`, "utf8").split(" ")[0]).toBe(String(process.pid));
 	});
 });
 
@@ -1005,6 +1084,7 @@ describe("rollover by size", () => {
 			"mcp-audit.jsonl.1-2.jsonl",
 			"mcp-audit.jsonl.3-4.jsonl",
 			"mcp-audit.jsonl.checkpoint",
+			"mcp-audit.jsonl.lock",
 		]);
 		for (const name of ["mcp-audit.jsonl", "mcp-audit.jsonl.1-2.jsonl", "mcp-audit.jsonl.3-4.jsonl"]) {
 			expect(statSync(join(dir, name)).mode & 0o777).toBe(0o600);
@@ -1180,7 +1260,7 @@ describe("rollover by size", () => {
 
 		const wellFormed = (names: string[]): void => {
 			for (const name of names) {
-				if (name === "mcp-audit.jsonl" || name === "mcp-audit.jsonl.checkpoint") continue;
+				if (name === "mcp-audit.jsonl" || name === "mcp-audit.jsonl.checkpoint" || name === "mcp-audit.jsonl.lock") continue;
 				const match = /^mcp-audit\.jsonl\.(\d+)-(\d+)\.jsonl$/.exec(name);
 				expect(match).not.toBeNull();
 				expect(Number(match?.[1])).toBeLessThanOrEqual(Number(match?.[2]));
@@ -1188,7 +1268,13 @@ describe("rollover by size", () => {
 		};
 		// No roll: the file held nothing committed. The record landed after the fragment.
 		wellFormed(readdirSync(dir));
-		expect(readdirSync(dir).sort()).toEqual(["mcp-audit.jsonl", "mcp-audit.jsonl.1-2.jsonl", "mcp-audit.jsonl.3-3.jsonl", "mcp-audit.jsonl.checkpoint"]);
+		expect(readdirSync(dir).sort()).toEqual([
+			"mcp-audit.jsonl",
+			"mcp-audit.jsonl.1-2.jsonl",
+			"mcp-audit.jsonl.3-3.jsonl",
+			"mcp-audit.jsonl.checkpoint",
+			"mcp-audit.jsonl.lock",
+		]);
 		expect(readFileSync(path, "utf8")).toBe(`${fragment}\n${JSON.stringify(fourth.record)}\n`);
 		const report = await second.report();
 		expect(report).toMatchObject({ segments: 2, records: 4, firstSeq: 1, lastSeq: 4, ok: false, unparseable: 1 });
@@ -1214,7 +1300,7 @@ describe("rollover by size", () => {
 		await log.open();
 		const written: number[] = [];
 		for (let i = 0; i < 10; i++) written.push((await log.append(allowed)).record.seq);
-		expect(readdirSync(dir).sort()).toEqual(["mcp-audit.jsonl", "mcp-audit.jsonl.checkpoint"]);
+		expect(readdirSync(dir).sort()).toEqual(["mcp-audit.jsonl", "mcp-audit.jsonl.checkpoint", "mcp-audit.jsonl.lock"]);
 		// Ten records in the one file and nothing else: the file is exactly their encoded
 		// lines. (Record 10 is a byte longer than its predecessors — two seq digits — so
 		// the steady-state size is not a multiplier here, only a lower bound.)

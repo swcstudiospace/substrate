@@ -15,6 +15,7 @@
  *     replaces the layer rather than adding to it;
  *   - the plane window buckets and burn ledger samples, so the rolling hour is
  *     still an hour after a restart rather than an empty window;
+ *   - the ratio objectives' window buckets, for the same reason;
  *   - the capacity ring (`/healthz` size reads) the runway is fitted over;
  *   - the last state the notifier emitted per objective, so a restart never
  *     re-announces a breach it already announced.
@@ -37,6 +38,7 @@ import {
 	CAPACITY_RING_MAX,
 	PLANE_BUCKET_MS,
 	PLANE_WINDOW_MS,
+	SLO_WINDOW_MAX_BUCKETS,
 	type CapacitySample,
 	type PlaneCountSample,
 	type PlaneWindow,
@@ -84,6 +86,8 @@ export interface SloCheckpoint {
 	metrics: CheckpointMetric[];
 	planes: Partial<Record<PlaneName, PlaneCountSample[]>>;
 	burn: Record<string, BurnSample[]>;
+	/** The ratio objectives' window, by objective id. */
+	ratios: Record<string, PlaneCountSample[]>;
 	capacity: CapacitySample[];
 	notify: Record<string, NotifyRecord>;
 }
@@ -93,6 +97,7 @@ export interface CheckpointExtras {
 	/** Carried from the restored checkpoint, or the registry's start on a fresh process. */
 	since: string;
 	capacity?: readonly CapacitySample[];
+	ratios?: Partial<Record<string, PlaneCountSample[]>>;
 	notify?: Record<string, NotifyRecord>;
 	/** The write time, epoch ms; defaults to now. */
 	now?: number;
@@ -131,6 +136,8 @@ export function snapshotCheckpoint(
 		),
 		planes: planes.export(),
 		burn: burn.export(),
+		// `export()` already copied the buckets.
+		ratios: (extras.ratios ?? {}) as Record<string, PlaneCountSample[]>,
 		capacity: (extras.capacity ?? []).slice(-CAPACITY_RING_MAX).map((sample) => ({ ...sample })),
 		notify: Object.fromEntries(Object.entries(extras.notify ?? {}).map(([id, record]) => [id, { ...record }])),
 	};
@@ -187,6 +194,16 @@ export function restoreCheckpoint(json: string): SloCheckpoint {
 		if (samples.length > 0) burn[metric] = samples;
 	}
 
+	// Absent in a checkpoint written before the ratio window existed: an empty window.
+	const ratiosRaw = parsed.ratios ?? {};
+	if (!isRecord(ratiosRaw)) throw new CheckpointError("checkpoint ratios is not an object");
+	const ratios: Record<string, PlaneCountSample[]> = {};
+	for (const [id, raw] of Object.entries(ratiosRaw)) {
+		if (!Array.isArray(raw)) throw new CheckpointError(`checkpoint ratios.${id} is not an array`);
+		const samples = raw.map((sample, i) => narrowPlaneSample(sample, `ratios.${id}[${i}]`)).slice(-(SLO_WINDOW_MAX_BUCKETS + 1));
+		if (samples.length > 0) ratios[id] = samples;
+	}
+
 	// `capacity` and `notify` arrived with this version too, but a checkpoint
 	// may be written by the observability package alone (tests, a future
 	// tool), so their absence is an empty ring rather than a refusal.
@@ -204,7 +221,7 @@ export function restoreCheckpoint(json: string): SloCheckpoint {
 		notify[id] = { state: raw.state as NotifyState, at: raw.at };
 	}
 
-	return { v: CHECKPOINT_VERSION, epoch: parsed.epoch, writtenAt: parsed.writtenAt, since: parsed.since, metrics, planes, burn, capacity, notify };
+	return { v: CHECKPOINT_VERSION, epoch: parsed.epoch, writtenAt: parsed.writtenAt, since: parsed.since, metrics, planes, burn, ratios, capacity, notify };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

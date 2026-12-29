@@ -4,6 +4,27 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-28
 
+### Redpanda is deployed again
+
+- The owner reversed the retirement. `infra/vps/substrate-prod-redpanda.service` runs a loopback broker for recall telemetry only (`SUBSTRATE_REDPANDA=shadow`); setup and rollback are in `infra/vps/README.md`. The plane roster has 13 planes.
+
+### EVM anchoring can wait for its RPC
+
+- `SUBSTRATE_EVM_ANCHOR=auto` waits for the RPC and pins the genesis on first contact.
+
+### Fixes
+
+- `POST /corpus/ingest` works for scoped operators.
+- The document index skips linked worktrees.
+- Events are parked, not dropped, when the chain tip cannot be read.
+- The divergence sweep no longer queries missing tables.
+- The SpacetimeDB presence mirror skips closed sessions.
+- Audit custody accepts a reviewed list of known breaks (`bun scripts/audit-custody.ts breaks`), and the audit log takes a single-writer lock (`docs/mcp-audit.md`).
+
+### SLO ratio objectives are judged over a rolling window
+
+- `emit.success`, `lease.steal_rate` and `quarantine.rate` (and `admission.limited_rate`) on `GET /slo` count the last 24 hours, not every event since the checkpoint began, so an old outage stops breaching once it ages out. Each row's `detail` names the window. `SUBSTRATE_SLO_WINDOW_S` sets it; `0` restores the cumulative totals. Latency objectives are unchanged.
+
 ### Continuum data plane: the 200 catalogued features (owner request, phase 165)
 
 - A feature engine serves the catalogue through `dataplane_describe|get|act|query`. It is off until `SUBSTRATE_DATAPLANE=on`; `SUBSTRATE_DATAPLANE_SURFACES` narrows it, and `SUBSTRATE_DATAPLANE_RUNNERS` names the surfaces allowed to report CI, window and scanner results.

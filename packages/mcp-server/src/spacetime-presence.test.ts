@@ -218,6 +218,30 @@ describe("parseSessionRows", () => {
 });
 
 describe("PresenceMirror", () => {
+	test("a permanently refused session is skipped once, without wedging later sessions or starting an outage", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
+		const fakes = fakePorts();
+		const sessionB: LiveSession = { ...SESSION_A, session_id: "01bbbbbb-2222-7000-8000-000000000002" };
+		const register = fakes.spacetime.register;
+		let attemptsA = 0;
+		fakes.spacetime.register = async (id, principal, surface) => {
+			if (id === SESSION_A.session_id) {
+				attemptsA++;
+				throw new Error(`session ${id} is closed; register a new id`);
+			}
+			return register(id, principal, surface);
+		};
+		const mirror = makeMirror(dir, fakes);
+		const first = await mirror.cycle([SESSION_A, sessionB]);
+		const second = await mirror.cycle([SESSION_A, sessionB]);
+		expect(first.mirrorOk).toBe(true);
+		expect(second.mirrorOk).toBe(true);
+		expect(second.registered).toBe(1);
+		expect(fakes.spacetimeCalls.filter((c) => c === `register:${sessionB.session_id}`)).toHaveLength(2);
+		expect(attemptsA).toBe(1);
+		expect(fakes.events.map((e) => e.subject)).not.toContain("continuum.presence.mirror.fallback");
+	});
+
 	test("appear heartbeats, absence closes after 2 cycles, file record persists", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "presence-state-"));
 		const fakes = fakePorts();

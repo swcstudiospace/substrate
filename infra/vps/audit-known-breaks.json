@@ -1,0 +1,156 @@
+[
+	{
+		"kind": "torn",
+		"after": "3b64f0e4845386351a575b547300d041dbffa895ddff745dcb4e24f09907bb78",
+		"sha256": "af065c05caf9ac890fd876840c5d65c755eaa029e2417a1a2021664c80073cdc",
+		"seq": 36022,
+		"note": "partial line after seq 36022 (2026-10-21); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "e269d6c32933edb5c0223fc4d05acefd90d2e1411ecd420385d425f3e6d64585",
+		"sha256": "2572300966aaf990d9b9be06f0db3e0fe6d4ac9fbfef97616e8d4cba6092925b",
+		"seq": 42960,
+		"note": "partial line after seq 42960 (2026-10-24); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "77c2456012bc2935ec87176562b139770401a6cae6bb5795b9e2e82224be4e37",
+		"sha256": "bd5ade1fc9785c0b4a25c4cb06ce1482025a3f5e59df15590f2bb72208839220",
+		"seq": 55679,
+		"note": "partial line after seq 55679 (2026-11-04); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "d8335a8a42ab57438e10f4cf8e742a5a65aeb25ed53f385b9f9934c9bbe1709b",
+		"sha256": "cb513ea9a7ff426cd352f951024a18c2b258beee5f2ff6bc6c6126010f7cbc5e",
+		"seq": 55779,
+		"note": "partial line after seq 55779 (2026-11-04); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "5d69bf7db3f8f0734ec75a54ae7bccbe7367fc349ae0686de3e59c0c9e8e0de0",
+		"sha256": "29202380cdd9cbfa6dfae985705701f9d72aa64ffb10517cc638a2128fb9f7e8",
+		"seq": 55786,
+		"note": "partial line after seq 55786 (2026-11-04); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "c6eb598d4c7124c66b99401362178060329e03dddf7dea609d83bdfc1d593fb6",
+		"sha256": "fd2bbb65f08fdd847c38ebe3744bca1ef0f18618a0b4169214c771336163bdd2",
+		"seq": 55807,
+		"note": "partial line after seq 55807 (2026-11-04); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "4e98cf20f08977daa712768e51bb2145ea876618bac4cf559089cbf480c2a7cb",
+		"sha256": "d2f3cc22e24b23f782e9a21a3626bee4e5e147fb1053030710421fee784a2141",
+		"seq": 130626,
+		"note": "partial line after seq 130626 (2026-11-09); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "027b59773c37aa3b47abf8380cfaacd50fe3ae3c561fe60652ec9ee6979cdc88",
+		"sha256": "a2a40bb99c6a44d49eeb216549045620e8cb9fb90fb165eff71f846f30264096",
+		"seq": 248397,
+		"note": "NUL-filled line after seq 248397 (2026-12-04); consistent with an unclean stop"
+	},
+	{
+		"kind": "link",
+		"after": "027b59773c37aa3b47abf8380cfaacd50fe3ae3c561fe60652ec9ee6979cdc88",
+		"hash": "347f7ba6f3b63fdc95ab3bd659983aa3c49bfe09f902f1ba46ad6c705aff4132",
+		"seq": 248400,
+		"note": "chain link break just after the NUL line of 2026-12-04"
+	},
+	{
+		"kind": "link",
+		"after": "208bf6922f192387e6134fd3fe648f248e2c096d656b94ecab5e1a39fd305926",
+		"hash": "be41245d571ee152afd9df271e8815a03ed9eb29d47d876b2083afa8eeb21e0f",
+		"seq": 252724,
+		"note": "repeated sequence numbers 2026-12-07; consistent with a second writer"
+	},
+	{
+		"kind": "link",
+		"after": "cf0589f45c25f42a13062389108d7eb3513c6aa9f5723b74b71c32a732d5490b",
+		"hash": "ef5c3ab25c946f7fc2a8b7e4847298bcb52c82468640dc90f886096ea9184ee9",
+		"seq": 252725,
+		"note": "repeated sequence numbers 2026-12-07; consistent with a second writer"
+	},
+	{
+		"kind": "torn",
+		"after": "ac3c208a3cc499a7505ea2cbc8e77cc21d02d62e4666b86756d6b200fc6dbbfc",
+		"sha256": "86791883b4af04c963c046c00119886776309f1dcb93d51acd67232984358492",
+		"seq": 257610,
+		"note": "partial line after seq 257610 (2026-12-10); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "171422387920fd4ba66f2cfdf29a5c2657ec84890625fa1bbe15c7e5ea7e7184",
+		"sha256": "24ef64de95072f05672cb88bd50f951351e4147d70b733e40b045f6a71a3f510",
+		"seq": 267223,
+		"note": "partial line after seq 267223 (2026-12-14); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "f5be3f2e7b1e5416d403b2f9cf2663c95a13f714c6caac1d299459708a294a32",
+		"sha256": "44fdef48b2c86f72fbe3f236f55bfe065b1420cf03ab99b9ec949c688e1f4da6",
+		"seq": 268261,
+		"note": "partial line after seq 268261 (2026-12-14); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "0b56b2093b595ca5b15b34b168d9800f4ac06f8a0059c9e1b561ac7b8fc7a6c9",
+		"sha256": "13d8241ccdbb517c4de0ec3fb86983aa6dc71629f691368f780b780f6e4c59eb",
+		"seq": 268363,
+		"note": "partial line after seq 268363 (2026-12-14); cause not established"
+	},
+	{
+		"kind": "torn",
+		"after": "eb5d2dc618540bd7ac82d3386f715b0d2b0ede0b48304b97fb8d523aabbfe709",
+		"sha256": "40c304d7194f12847904a6f6d3c98c3bd0eb72a46c219cac712e48ed42af2369",
+		"seq": 302936,
+		"note": "NUL-filled line after seq 302936 (2026-12-19); consistent with an unclean stop"
+	},
+	{
+		"kind": "link",
+		"after": "eb5d2dc618540bd7ac82d3386f715b0d2b0ede0b48304b97fb8d523aabbfe709",
+		"hash": "dd2770523a4bd6176fb3cc0222a50412034e24a11b2279fafff0833a6504a949",
+		"seq": 302948,
+		"note": "chain link break just after the NUL line of 2026-12-19"
+	},
+	{
+		"kind": "link",
+		"after": "dc40b27cba5dbb10bad1d92bb0891dc2fff1d8db9b0bedaf9e5ac590199f1923",
+		"hash": "cf7d6a1362b6f202dbf798bf323ce7044a166d9f7f70785e8be43988b5926673",
+		"seq": 319025,
+		"note": "chain link break 2026-12-22, the day of the host database cutover"
+	},
+	{
+		"kind": "link",
+		"after": "84c9bea20d8a3de20c0e2bb19f21c666912a746fc12538976289019106c6a96c",
+		"hash": "26a6ebe43c0c64f9624fb19ea664d1fb0db3ddf434f6fd611ec0353a2a28185a",
+		"seq": 410475,
+		"note": "fork 2026-12-28 04:54Z: transient unit w4-fallback-instance3 ran a second writer on this log"
+	},
+	{
+		"kind": "link",
+		"after": "f1cc24425bd372bb109a59e2df3f97617d2eaed0f08894e2af30f47c7f2082e8",
+		"hash": "2d85870ff240d5ac0373a9259e003d62bb40fe6abb1dc32b7f7ffd3bc29cc231",
+		"seq": 410508,
+		"note": "fork 2026-12-28 04:54Z: transient unit w4-fallback-instance3 ran a second writer on this log"
+	},
+	{
+		"kind": "link",
+		"after": "de4e0aa7ab8e3781b7847b4d56c20aa925822584181c217292cd1b481b5bee04",
+		"hash": "6d4e205f4b7208c8e04d91ffd02ffc3aac4a541d94368cc719a8631745f67a07",
+		"seq": 410477,
+		"note": "fork 2026-12-28 04:54Z: transient unit w4-fallback-instance3 ran a second writer on this log"
+	},
+	{
+		"kind": "link",
+		"after": "6d4e205f4b7208c8e04d91ffd02ffc3aac4a541d94368cc719a8631745f67a07",
+		"hash": "7ff0c5354375f4600abdcb51d98b0504fbf9359429080655b0c4694dbd264c05",
+		"seq": 410510,
+		"note": "fork 2026-12-28 04:54Z: transient unit w4-fallback-instance3 ran a second writer on this log"
+	}
+]

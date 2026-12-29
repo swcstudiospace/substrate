@@ -302,6 +302,7 @@ describe("repo units", () => {
 			"substrate-prod-clickhouse.service",
 			"substrate-prod-databend.service",
 			"substrate-prod-dragonfly.service",
+			"substrate-prod-redpanda.service",
 			"substrate-prod-tei.service",
 			"substrate-replay.service",
 			"substrate-skills-bridge.service",

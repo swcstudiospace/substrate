@@ -34,6 +34,7 @@ import { loadSpacetimeControlSettings, type SpacetimeControlSettings } from "./p
 import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
 import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { assertDevnetRpcUrl, assertEvmRpcUrl, CAST_DEFAULT, EVM_NETWORKS, isEvmAddress, isEvmHash, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type EvmNetwork, type SignerSet } from "@substrate/ledger";
 import type { EvmAnchorConfig } from "./evm-anchor.ts";
 import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
@@ -947,7 +948,7 @@ export interface SubstrateConfig {
 		signerSet: SignerSet | null;
 		signerSetProblem: string | null;
 	};
-	/** Chain B of the two-chain anchor (`SUBSTRATE_EVM_ANCHOR`); null when it is off, and then no EVM I/O happens anywhere. */
+	/** Chain B of the two-chain anchor (`SUBSTRATE_EVM_ANCHOR`); null when it is off (or `auto` at quorum 1 with no genesis pinned yet), and then this process does no EVM I/O. */
 	evmAnchor: EvmAnchorConfig | null;
 	/**
 	 * Whole-verify devnet budget in milliseconds (D28-18).
@@ -1584,11 +1585,14 @@ function isEvmNetwork(name: string): name is EvmNetwork {
 }
 
 /**
- * Chain B of the two-chain anchor. Off (null) unless `SUBSTRATE_EVM_ANCHOR` is on. Never throws: anything refused sets
+ * Chain B of the two-chain anchor. Off (null) unless `SUBSTRATE_EVM_ANCHOR` is on or `auto`. Never throws: anything refused sets
  * `problem` (variable names and rules, never values) and chain B is then not touched. An unreadable quorum is 2, the stricter.
+ *
+ * In `auto` a network with no genesis hash yet is not a problem: `genesisHash` is the pin the anchor job wrote, else null.
  */
-function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig | null {
-	if (!envFlag(env.SUBSTRATE_EVM_ANCHOR)) return null;
+export function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig | null {
+	const isAuto = env.SUBSTRATE_EVM_ANCHOR?.trim().toLowerCase() === "auto";
+	if (!isAuto && !envFlag(env.SUBSTRATE_EVM_ANCHOR)) return null;
 	const problems: string[] = [];
 	const named = env.SUBSTRATE_EVM_ANCHOR_NETWORK?.trim().toLowerCase() || "amoy";
 	const network: EvmNetwork = isEvmNetwork(named) ? named : "amoy";
@@ -1610,9 +1614,22 @@ function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig
 			problems.push(`SUBSTRATE_EVM_WITNESS_RPC_URL refused: ${cause instanceof Error ? cause.message : String(cause)}`);
 		}
 	}
-	const genesis = env.SUBSTRATE_EVM_GENESIS?.trim().toLowerCase() || preset.genesisHash;
+	let genesis: string | null = env.SUBSTRATE_EVM_GENESIS?.trim().toLowerCase() || preset.genesisHash;
+	let auto: EvmAnchorConfig["auto"];
+	if (isAuto) {
+		const genesisFile = env.SUBSTRATE_EVM_GENESIS_FILE?.trim() || DEFAULT_EVM_GENESIS_FILE;
+		auto = { genesisFile, pinned: false };
+		if (genesis === null) {
+			try {
+				genesis = readEvmGenesisPin(genesisFile, preset.chainId);
+				auto.pinned = genesis !== null;
+			} catch {
+				problems.push(`SUBSTRATE_EVM_GENESIS_FILE is unreadable or does not hold the genesis pin of ${network}`);
+			}
+		}
+	}
 	const genesisHash = genesis !== null && isEvmHash(genesis) ? genesis : null;
-	if (genesisHash === null) problems.push(`SUBSTRATE_EVM_GENESIS must be the 0x genesis block hash of ${network}`);
+	if (genesisHash === null && (!isAuto || genesis !== null)) problems.push(`SUBSTRATE_EVM_GENESIS must be the 0x genesis block hash of ${network}`);
 	const listed = (env.SUBSTRATE_EVM_ANCHOR_ADDRESS ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry !== "");
 	if (listed.length === 0 || !listed.every(isEvmAddress)) problems.push("SUBSTRATE_EVM_ANCHOR_ADDRESS must be one or more 0x addresses, comma-separated");
 	const quorum = env.SUBSTRATE_ANCHOR_QUORUM?.trim() || "1";
@@ -1629,7 +1646,35 @@ function readEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig
 		cast: env.SUBSTRATE_EVM_CAST?.trim() || CAST_DEFAULT,
 		quorum: quorum === "1" ? 1 : 2,
 		problem: problems.length === 0 ? null : problems.join("; "),
+		...(auto === undefined ? {} : { auto }),
 	};
+}
+
+export const DEFAULT_EVM_GENESIS_FILE = "/var/lib/substrate/evm-genesis.json";
+
+/** The pinned genesis hash, or null when no pin was written yet. Throws on a file that is not this chain's pin. */
+function readEvmGenesisPin(path: string, chainId: number): string | null {
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf8");
+	} catch (cause) {
+		if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return null;
+		throw cause;
+	}
+	const pin: unknown = JSON.parse(raw);
+	if (typeof pin === "object" && pin !== null && "chain_id" in pin && pin.chain_id === chainId && "genesis_hash" in pin && typeof pin.genesis_hash === "string" && isEvmHash(pin.genesis_hash)) {
+		return pin.genesis_hash.toLowerCase();
+	}
+	throw new Error("not a genesis pin of this chain");
+}
+
+/**
+ * Chain B as a long-running process sees it at boot, with no network: `auto` with no genesis pinned yet is off at quorum 1.
+ * At quorum 2 it stays, so verification answers `unverified` instead of accepting chain A alone.
+ */
+function bootEvmAnchor(env: Record<string, string | undefined>): EvmAnchorConfig | null {
+	const evm = readEvmAnchor(env);
+	return evm?.auto !== undefined && evm.genesisHash === null && evm.problem === null && evm.quorum === 1 ? null : evm;
 }
 
 /**
@@ -2113,7 +2158,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		desktopIgnored: desktopNames.filter((name) => !isKnownDesktopSurface(name)),
 		desktopDirRejected: desktopDirRaw !== "" && !desktopDirRaw.startsWith("/") ? desktopDirRaw : null,
 		solana: readSolana(env),
-		evmAnchor: readEvmAnchor(env),
+		evmAnchor: bootEvmAnchor(env),
 		verifyTimeoutMs: Number.isFinite(Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS)) && Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS) > 0
 			? Number(env.SUBSTRATE_VERIFY_TIMEOUT_MS)
 			: 30_000,

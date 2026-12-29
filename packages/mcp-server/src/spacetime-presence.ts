@@ -354,6 +354,8 @@ export class PresenceMirror {
 	private state: MirrorState;
 	/** True once THIS process has run the startup unknown-row reconcile (or a resync, which supersedes it). */
 	private startupReconciled = false;
+	/** Ids the module refuses for good (closed; a resumed session keeps its id). */
+	private readonly refused = new Set<string>();
 
 	constructor(
 		private readonly stateDir: string,
@@ -395,6 +397,26 @@ export class PresenceMirror {
 		if (list.includes(session_id)) return;
 		if (list.length < 1024) list.push(session_id);
 		this.ports.log(`quarantining unsafe session_id from a DB row (never passed to the CLI): ${JSON.stringify(session_id)}`);
+	}
+
+	/**
+	 * Register (or heartbeat) one session. A closed row can never be
+	 * re-registered, so that refusal returns false instead of starting
+	 * an outage that would repeat for as long as the session lives.
+	 * Every other failure propagates.
+	 */
+	private async register(session: LiveSession): Promise<boolean> {
+		if (this.refused.has(session.session_id)) return false;
+		try {
+			await this.ports.spacetime.register(session.session_id, session.principal, session.surface);
+			return true;
+		} catch (cause) {
+			const reason = cause instanceof Error ? cause.message : String(cause);
+			if (!/is closed; register a new id/.test(reason)) throw cause;
+			this.refused.add(session.session_id);
+			this.ports.log(`session ${session.session_id} is not mirrored: ${reason}`);
+			return false;
+		}
 	}
 
 	private async emit(subject: string, session_id: string | null, dedupeKey: string, extra: Record<string, string | number | boolean | null> = {}): Promise<void> {
@@ -527,7 +549,7 @@ export class PresenceMirror {
 				// Resync: register every live session, close every open mirror
 				// row that has no live file record.
 				for (const session of live) {
-					await this.ports.spacetime.register(session.session_id, session.principal, session.surface);
+					if (!(await this.register(session))) continue;
 					registered++;
 					if (!this.state.known[session.session_id]?.open) {
 						const record = readFileRecord(this.stateDir, session.session_id);
@@ -588,7 +610,7 @@ export class PresenceMirror {
 			// Normal cycle: heartbeat every live session; open events for new ones.
 			for (const session of live) {
 				const isNew = !this.state.known[session.session_id]?.open;
-				await this.ports.spacetime.register(session.session_id, session.principal, session.surface);
+				if (!(await this.register(session))) continue;
 				registered++;
 				// Emit before marking open: a null PUBACK throws here with
 				// `known` unadvanced, so the resync retry re-emits OPEN.

@@ -7,15 +7,21 @@
  * a new one once the chain shows that nonce went to some other transaction, or that the transaction reverted.
  *
  * All chain I/O runs behind the chain's breaker. A failure to read is never `mismatch`.
+ *
+ * With `SUBSTRATE_EVM_ANCHOR=auto` the job runs only once `preflightAutoEvm` finds the network answering.
  */
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import {
 	assertEvmChain,
 	calldataToMemo,
 	castAddressArgv,
 	castSendArgv,
+	createEvmRpc,
 	hourEnd,
 	hourIso,
 	isClosed,
+	isEvmHash,
 	memoToCalldata,
 	merkleRootHex,
 	parseCastTxHash,
@@ -36,7 +42,7 @@ import { redact } from "./redact.ts";
 export interface EvmAnchorConfig {
 	network: EvmNetwork;
 	chainId: number;
-	/** Null only with a `problem` (expchain with no SUBSTRATE_EVM_GENESIS). */
+	/** Null only with a `problem` (expchain with no SUBSTRATE_EVM_GENESIS), or in `auto` before the genesis is pinned. */
 	genesisHash: string | null;
 	rpcUrl: string;
 	/** A second endpoint, on another host, that must agree before chain B counts without chain A. Null when unset. */
@@ -49,6 +55,8 @@ export interface EvmAnchorConfig {
 	quorum: AnchorQuorum;
 	/** Set when chain B may not be touched; names variables and rules, never values. */
 	problem: string | null;
+	/** Set only with `SUBSTRATE_EVM_ANCHOR=auto`; `pinned` when `genesisHash` came from `genesisFile`. */
+	auto?: { genesisFile: string; pinned: boolean };
 }
 
 export const EVM_RPC_TIMEOUT_MS = 8_000;
@@ -74,8 +82,80 @@ export async function guardChain<T>(breaker: PlaneBreaker, work: () => Promise<T
 
 /** The warning for a `SUBSTRATE_EVM_ANCHOR` value that is neither an on nor an off spelling; the value is never echoed. */
 export function evmToggleWarning(raw: string | undefined): string | null {
-	if (envFlag(raw) || /^(|0|false|no|off)$/i.test(raw?.trim() ?? "")) return null;
-	return "SUBSTRATE_EVM_ANCHOR is not a recognised value (on|1|true|yes or off|0|false|no): chain B anchoring is off";
+	if (envFlag(raw) || /^(|0|false|no|off|auto)$/i.test(raw?.trim() ?? "")) return null;
+	return "SUBSTRATE_EVM_ANCHOR is not a recognised value (on|1|true|yes, auto, or off|0|false|no): chain B anchoring is off";
+}
+
+/** How long `auto` waits for an endpoint (or the explorer) before leaving chain B to the next run. */
+export const EVM_PROBE_TIMEOUT_MS = 4_000;
+
+/** Where block 0 is read besides the RPC endpoint, for a network with no preset genesis hash. */
+const GENESIS_EXPLORERS: Partial<Record<EvmNetwork, string>> = { expchain: "https://expchain.polyhedra.network/blockscout-testnet/api/v2/blocks/0" };
+
+export type EvmPreflight = { state: "ready"; config: EvmAnchorConfig } | { state: "waiting" | "refused"; reason: string };
+
+async function explorerGenesis(url: string, fetchImpl: typeof fetch): Promise<string | null> {
+	try {
+		const response = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(EVM_PROBE_TIMEOUT_MS) });
+		if (!response.ok) return null;
+		const body: unknown = await response.json();
+		return typeof body === "object" && body !== null && "hash" in body && typeof body.hash === "string" && isEvmHash(body.hash) ? body.hash.toLowerCase() : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Whether chain B can be used now, for `auto`. Ready: the first of the primary and witness URLs that answers the network's
+ * chain id and passes the block-0 check, which the returned config sends to; a witness promoted this way leaves no witness.
+ * A network with no genesis hash has block 0 read from that endpoint and pinned to `genesisFile` only when the explorer
+ * reports the same hash. When no endpoint passes, a pinned hash that any of them contradicted is refused; otherwise it waits.
+ * Call only with a config that has `auto` and no `problem`.
+ */
+export async function preflightAutoEvm(config: EvmAnchorConfig, fetchImpl: typeof fetch = fetch): Promise<EvmPreflight> {
+	const { auto, chainId, network, witnessRpcUrl } = config;
+	const waiting = (reason: string): EvmPreflight => ({ state: "waiting", reason: `${network} ${reason}` });
+	const urls = witnessRpcUrl === null ? [config.rpcUrl] : [config.rpcUrl, witnessRpcUrl];
+	let failure = `no RPC endpoint answered chain id ${chainId}`;
+	let contradicted = false;
+	let published: string | null = null;
+	for (const rpcUrl of urls) {
+		const rpc = createEvmRpc({ url: rpcUrl, timeoutMs: EVM_PROBE_TIMEOUT_MS, fetchImpl });
+		if ((await rpc.chainId().catch(() => null)) !== chainId) continue;
+		const ready: EvmAnchorConfig = { ...config, rpcUrl, witnessRpcUrl: rpcUrl === witnessRpcUrl ? null : witnessRpcUrl };
+		// A configured or preset genesis is checked by the job itself before it sends.
+		if (config.genesisHash !== null && auto?.pinned !== true) return { state: "ready", config: ready };
+		const seen = await rpc.genesisHash().catch(() => null);
+		if (seen === null) {
+			failure = "block 0 could not be read";
+			continue;
+		}
+		if (config.genesisHash !== null) {
+			if (seen === config.genesisHash) return { state: "ready", config: ready };
+			contradicted = true;
+			continue;
+		}
+		const explorer = GENESIS_EXPLORERS[network];
+		published ??= explorer === undefined ? null : await explorerGenesis(explorer, fetchImpl);
+		// Without the explorer, or a file to pin to, no endpoint can pass.
+		if (published === null) return waiting("the explorer's block 0 could not be read");
+		if (published !== seen) {
+			failure = "the explorer's block 0 differs from the RPC endpoint's";
+			continue;
+		}
+		if (auto === undefined) return waiting("no genesis pin file");
+		try {
+			mkdirSync(dirname(auto.genesisFile), { recursive: true });
+			// Renamed into place: a torn pin would be refused on every later run.
+			const partial = `${auto.genesisFile}.tmp`;
+			writeFileSync(partial, `${JSON.stringify({ chain_id: chainId, genesis_hash: seen })}\n`);
+			renameSync(partial, auto.genesisFile);
+		} catch {
+			return { state: "refused", reason: "the genesis pin could not be written to SUBSTRATE_EVM_GENESIS_FILE" };
+		}
+		return { state: "ready", config: { ...ready, genesisHash: seen } };
+	}
+	return contradicted ? { state: "refused", reason: "genesis hash is not the pinned one (wrong or reset chain)" } : waiting(failure);
 }
 
 function describe(cause: unknown): string {
@@ -237,6 +317,8 @@ export async function runEvmAnchorJob(deps: EvmJobDeps): Promise<EvmJobResult> {
 			const argv = castSendArgv({ ...signer, address, memo, rpcUrl: config.rpcUrl, chainId: config.chainId, nonce });
 			const hash = await guardChain(breaker, async () => {
 				const sent = await deps.runner(argv);
+				// Not a failed job: the next run retries once the address has funds.
+				if (sent.code !== 0 && /insufficient funds/i.test(sent.stderr)) throw new Error(`insufficient balance: send testnet funds to ${address}`);
 				if (sent.code !== 0) throw new Error(`cast send exited ${String(sent.code)}: ${sent.stderr.replaceAll(config.rpcUrl, "<rpc-url>").slice(0, 200)}`);
 				return parseCastTxHash(sent.stdout);
 			});
@@ -299,7 +381,8 @@ export async function verifyEvmAnchor(deps: EvmVerifyDeps, hour: number | null, 
 	const result = (status: CheckpointVerifyStatus, ...reasons: string[]): EvmChainEvidence => ({ ...evidence, status, reasons });
 	const { genesisHash } = config;
 	// Fixed text: the detail names configuration and belongs in the boot warnings, not in a tool reply.
-	if (config.problem !== null || genesisHash === null) return result("unverified", "chain B is not usable: its configuration was refused (the server's boot warnings say why)");
+	if (config.problem !== null) return result("unverified", "chain B is not usable: its configuration was refused (the server's boot warnings say why)");
+	if (genesisHash === null) return result("unverified", "chain B is not usable yet: no genesis was pinned when this server started");
 	if (hour === null) return result("unanchored", "the event has no ingest record, so no hourly root covers it");
 	if (!isClosed(hour, nowMs, INGEST_LAG_MS)) return result("pending", `hour ${hourIso(hour)} is not closed yet`);
 	const young = nowMs < hourEnd(hour) + deps.anchorLagMs;

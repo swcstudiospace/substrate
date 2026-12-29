@@ -210,6 +210,23 @@ describe("anchor-run chain B outcome", () => {
 		expect(off.code).toBe(0);
 	}, 30_000);
 
+	test("auto with no endpoint answering logs one waiting line and leaves the exit code to the Solana leg", async () => {
+		const rpc = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("down", { status: 530 }) });
+		try {
+			const result = await runChainB({
+				...ON,
+				SUBSTRATE_EVM_ANCHOR: "auto",
+				SUBSTRATE_EVM_ANCHOR_NETWORK: "expchain",
+				SUBSTRATE_EVM_RPC_URL: rpc.url.href,
+				SUBSTRATE_EVM_GENESIS_FILE: "/nonexistent/evm-genesis.json",
+			});
+			expect(result.stderr.match(/\[anchor-evm\].*/g)).toEqual(["[anchor-evm] waiting: expchain no RPC endpoint answered chain id 18880"]);
+			expect(result.code).toBe(0);
+		} finally {
+			rpc.stop(true);
+		}
+	}, 30_000);
+
 	test("a chain B run failure is logged and does not change the exit code", async () => {
 		const result = await runChainB({ ...ON, ...KEYS }, true);
 		expect(result.stderr).toContain("[anchor-evm] amoy");

@@ -222,10 +222,12 @@ set up), `unknown` (no search since boot), `ok` or `degraded`. `served_by` is
 unauthenticated (the full reason is in the search reply). Answers read from the cache do not change it, and it never changes
 the status code.
 
-`planeRoster` lists all 12 data planes, always in this order: `greptime`, `index`,
-`cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`,
-`clickhouse`, `superset`, `iceberg` (`qdrant` and `redpanda` are retired and have
-no row). A row is `{ "name", "state" }`
+`planeRoster` lists all 13 data planes, always in this order: `greptime`, `index`,
+`cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `redpanda`,
+`clickhouse`, `superset`, `iceberg` (`qdrant` is retired and has no row;
+`redpanda` was deployed again on 2026-12-28 and holds only derived analytics
+copies, recall telemetry on its way to ClickHouse `substrate_recall_events`, never
+the queue (NATS) or the ledger). A row is `{ "name", "state" }`
 plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 
 ```json
@@ -888,9 +890,15 @@ chosen to be alarming rather than measured, and `SUBSTRATE_SLO_LEASE_STEAL` /
 
 The counters are cumulative totals — process-lifetime, and since uplift-3 N2
 across restarts too when the SLO checkpoint is on (`history.since` says how far
-back) — so an outage stays visible in `/slo` after it ends. A rolling window is
-the collector's job; an SLO that healed itself the moment the outage stopped
-would hide the outage from anyone who looked afterwards.
+back). The latency objectives are judged over those totals. The ratio objectives
+(`emit.success`, `lease.steal_rate`, `quarantine.rate`,
+`admission.limited_rate`) are judged over the **rolling window**
+`SUBSTRATE_SLO_WINDOW_S` (86400 s, sampled a minute at a time), so an outage
+stays visible for that long after it ends rather than for ever; each row's
+`detail` names the window and how much of it has been sampled. The window is
+carried in the checkpoint. Without a restored window (a fresh start, or an older
+checkpoint) it starts at boot: earlier counts are undated and are not judged.
+`0` judges the cumulative totals.
 
 ## Fail open, fail closed
 
@@ -1040,6 +1048,7 @@ substrate-specific spelling.
 | `SUBSTRATE_SLO_LEASE_STEAL` | `0.005` | Provisional. |
 | `SUBSTRATE_SLO_QUARANTINE` | `0.01` | Provisional. |
 | `SUBSTRATE_SLO_MIN_SAMPLES` | `20` | Below this an objective is `insufficient-data`. |
+| `SUBSTRATE_SLO_WINDOW_S` | `86400` | Rolling window the ratio objectives are judged over; `0` judges the cumulative totals. |
 | `SUBSTRATE_SLO_PLANE_AVAILABILITY` | `0.99` | Floor for every `plane.<name>.availability` over the rolling hour. |
 | `SUBSTRATE_SLO_RUNWAY_DAYS` | `14` | Floor for `capacity.index.runway_days`. |
 | `SUBSTRATE_INDEX_VOLUME_BYTES` | — | The index volume's size; unset leaves the runway `insufficient-data` with the reason. |
