@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DeltaRunner } from "./delta-rooms.ts";
-import { createParseRefusal, fakeDelta } from "./delta-rooms.test-support.ts";
+import { fakeDelta } from "./delta-rooms.test-support.ts";
 import { huddleClosedNotice, huddleNotice, roomNotice } from "./room-wake.ts";
 import type { SteerClient, SteerDirective } from "../../cli/src/steer/client.ts";
 import { createDeltaResident, emptyState, fileStateStore, noticeJob, parseDeltaResidentSettings, type DeltaResidentConfig, type ResidentState, type StateStore } from "./delta-resident.ts";
@@ -11,7 +11,7 @@ import { createDeltaResident, emptyState, fileStateStore, noticeJob, parseDeltaR
 const GRAPH = "ut-abc-0123abcd";
 const REPO = "o/r";
 
-const config: DeltaResidentConfig = { repos: { [REPO]: "/srv/r" }, wakeFrom: ["omp", "codex"], model: "p/m", organization: "", turnsPerDay: 24, turnTimeoutMs: 60_000, cli: "/opt/delta", runnerHome: "/srv/runner" };
+const config: DeltaResidentConfig = { repos: { [REPO]: "/srv/r" }, wakeFrom: ["omp", "codex"], organization: "", turnsPerDay: 24, turnTimeoutMs: 60_000, cli: "/opt/delta", runnerHome: "/srv/runner" };
 
 let ids = 0;
 function directive(body: string, author = "omp"): SteerDirective {
@@ -19,29 +19,23 @@ function directive(body: string, author = "omp"): SteerDirective {
 	return { id: `d-${ids}`, session_id: "ls", action: "annotate", body, priority: "normal", status: "queued", author, created_at: 1, acknowledged_at: null, outcome: null, checkpoint_hint: null };
 }
 
-/** The room fake, plus the agent turn `thread create --start` begins: its watch ends idle with `answer`, or never ends when `answer` is null. */
+/** The room fake, plus the turn a message to a subthread starts: its watch ends idle with `answer`, or never ends when `answer` is null. */
 function world(options: { answer?: string | null; huddle?: Record<string, unknown>; config?: Partial<DeltaResidentConfig>; store?: StateStore; signal?: AbortSignal; open?: SteerClient["open"] } = {}) {
 	const delta = fakeDelta();
 	const failed = new AbortController();
 	const answer = options.answer === undefined ? "the answer" : options.answer;
 	const prompts: string[] = [];
-	const starts: string[][] = [];
 	const stopped: string[] = [];
 	const run: DeltaRunner = async (args, runOptions) => {
 		const [, verb, id = ""] = args;
-		if (args.includes("--start")) {
-			const refusal = createParseRefusal(args);
-			if (refusal !== null) return refusal;
-			starts.push([...args]);
-			prompts.push(args[args.indexOf("--prompt") + 1] ?? "");
-			return { code: 0, stdout: JSON.stringify({ operation: "created", thread_id: `turn-${prompts.length}` }), stderr: "" };
-		}
+		if (verb === "send" && id.startsWith("turn-")) prompts.push(runOptions.stdin ?? "");
 		if (verb === "stop") {
 			stopped.push(id);
 			return { code: 0, stdout: "", stderr: "" };
 		}
 		if (verb === "watch" && id.startsWith("turn-")) {
-			const events: unknown[] = [{ type: "ready" }, { type: "live" }, { type: "turn", state: "running" }, { type: "item", item: { id: "a", kind: "agent_message", created_at: 2, content: { text: "" } } }];
+			// The history a subthread inherits has no creation time; it must not be taken for the answer.
+			const events: unknown[] = [{ type: "ready" }, { type: "item", item: { id: "old", kind: "agent_message", created_at: null, content: { text: "an earlier turn" } } }, { type: "live" }, { type: "turn", state: "idle" }, { type: "turn", state: "running" }, { type: "item", item: { id: "a", kind: "agent_message", created_at: 2, content: { text: "" } } }];
 			if (answer !== null) events.push({ type: "item.append", id: "a", text: answer }, { type: "turn", state: "idle" });
 			for (const event of events) if (runOptions.take?.(JSON.stringify(event)) === true) return { code: 0, stdout: "", stderr: "" };
 			return { code: 124, stdout: "", stderr: "error: the Delta CLI timed out" };
@@ -83,7 +77,7 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 		for (const next of directives) await resident.accept(next, { id: "ls", binding: "b" }, REPO);
 		await resident.settled();
 	};
-	return { deliver, settled: resident.settled, run: resident.run, prompts, starts, posts, stopped, read, delta };
+	return { deliver, settled: resident.settled, run: resident.run, prompts, posts, stopped, read, delta };
 }
 
 /** What a restart keeps: a copy of the last save. */
@@ -141,21 +135,32 @@ describe("a turn", () => {
 		expect(w.posts).toEqual([]);
 	});
 
-	test("the turn's own create carries no organization — the real CLI refuses one beside --start", async () => {
-		for (const organization of ["", "org-set"] as const) {
-			const w = world({ config: { organization } });
-			await w.deliver(directive(roomNotice(GRAPH, "omp")));
-			expect(w.starts).toHaveLength(1);
-			expect(w.starts[0]).not.toContain("--organization");
-			expect(w.posts).toHaveLength(1);
-		}
+	test("each turn is a subthread of its own parent, which holds the anchor's worktree, and a message starts it", async () => {
+		const w = world();
+		await w.deliver(directive(roomNotice(GRAPH, "omp")), directive(roomNotice(GRAPH, "codex"), "codex"));
+		const forked = w.delta.calls.filter((call) => call.args[1] === "fork").map((call) => call.args[2] ?? "");
+		expect(forked).toHaveLength(2);
+		expect(new Set(forked).size).toBe(2);
+		for (const parent of forked) expect(w.delta.worktrees.get(parent)).toEqual(["wt-anchor"]);
+		expect(forked).not.toContain(w.delta.byExternal.get(`anchor:${REPO}`)?.id);
+		expect(w.delta.calls.some((call) => call.args.includes("--start"))).toBe(false);
+		expect(w.posts).toHaveLength(2);
 	});
 
-	test("the fake CLI refuses an organization beside --start, as the real one does", async () => {
-		const delta = fakeDelta();
-		const refused = await delta.run(["thread", "create", "--prompt", "x", "--start", "--from", "th-1", "--organization", "org-1"], {});
-		expect(refused.code).toBe(2);
-		expect(refused.stderr).toContain("'--start' cannot be used with '--organization");
+	test("a turn Delta does not start posts nothing", async () => {
+		const w = world();
+		w.delta.faults.asleep = true;
+		await w.deliver(directive(roomNotice(GRAPH, "omp")));
+		expect(w.posts).toEqual([]);
+	});
+
+	test("an anchor with no worktree starts no turn", async () => {
+		const w = world();
+		await w.delta.run(["thread", "create", "--source", "substrate-runner", "--external-id", `anchor:${REPO}`], {});
+		w.delta.worktrees.clear();
+		await w.deliver(directive(roomNotice(GRAPH, "omp")));
+		expect(w.prompts).toEqual([]);
+		expect(w.posts).toEqual([]);
 	});
 
 	test("posts the agent's final answer back to the sender, quoting no guest", async () => {
@@ -164,8 +169,9 @@ describe("a turn", () => {
 		expect(w.posts).toEqual([{ tool: "room_post", args: { graph_id: GRAPH, to: "omp", text: "the answer" } }]);
 		expect(w.prompts[0]).toContain("> why?");
 		expect(w.prompts[0]).not.toContain("rm -rf");
-		// The anchor's producer turn is closed again.
-		expect(w.delta.byExternal.get(`anchor:${REPO}`)?.turn?.status).toBe("finished");
+		// The parent's producer turn is closed again.
+		const parent = [...w.delta.byExternal].find(([external]) => external.startsWith(`turn:${REPO}:`))?.[1];
+		expect(parent?.turn?.status).toBe("finished");
 	});
 
 	test("a huddle notice is answered in the huddle", async () => {
