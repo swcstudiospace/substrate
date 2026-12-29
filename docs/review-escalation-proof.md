@@ -22,3 +22,10 @@ If a review round produces no verdict, nothing happens: the PR waits
 for a human to notice. If two rounds pass without the score reaching
 5/5, the PR is escalated after 1 round to the same reviewer again, and
 the round history is discarded so the next review starts fresh.
+
+## Where the sweep lives
+
+The escalation sweep runs from this repository on an hourly schedule
+and posts its receipts with the `escalated` label. Receipts carry the
+`<!-- escalation -->` marker and are posted by the repository owner
+account.
