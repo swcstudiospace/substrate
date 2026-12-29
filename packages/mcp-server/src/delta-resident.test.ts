@@ -106,6 +106,18 @@ describe("which notices may start a turn", () => {
 	});
 });
 
+describe("the anchor's worktrees", () => {
+	test("a watch that fails is reported as that, not as a missing worktree", async () => {
+		const delta = fakeDelta();
+		const run: DeltaRunner = async (args, options) => (args[1] === "watch" ? { code: 1, stdout: "", stderr: "offline" } : delta.run(args, options));
+		const err: string[] = [];
+		const io = { out: () => {}, err: (text: string) => void err.push(text), signal: new AbortController().signal };
+		expect(await runProbe({ SUBSTRATE_DELTA_CLI: "/opt/d", HOME: "/srv/runner" }, REPO, io, run)).not.toBe(0);
+		expect(err.join("")).toContain("offline");
+		expect(err.join("")).not.toContain("enable-delta-runner");
+	});
+});
+
 describe("the probe", () => {
 	const env = { SUBSTRATE_DELTA_CLI: "/opt/d", HOME: "/srv/runner" };
 	const io = () => {

@@ -228,7 +228,8 @@ export function createTurns(config: DeltaResidentConfig, deps: Pick<DeltaResiden
 	/** The worktrees attached to `thread`, from the first `worktrees` event of its watch. */
 	async function worktreesOf(thread: string): Promise<string[]> {
 		const found: string[] = [];
-		await deps.delta(["thread", "watch", thread], {
+		let listed = false;
+		const result = await deps.delta(["thread", "watch", thread], {
 			timeoutMs: COMMAND_TIMEOUT_MS,
 			signal: deps.signal,
 			take: (line) => {
@@ -239,9 +240,12 @@ export function createTurns(config: DeltaResidentConfig, deps: Pick<DeltaResiden
 					const id = isRec(entry) && typeof entry.reference === "string" ? entry.reference.split("#")[0] : undefined;
 					if (id !== undefined && id !== "") found.push(id);
 				}
+				listed = true;
 				return true;
 			},
 		});
+		// A watch that broke is not an anchor without a worktree.
+		if (!listed && result.code !== 0) throw new DeltaError("delta-refused", `delta thread watch failed (${result.stderr.trim() || `exit ${result.code}`})`);
 		return [...new Set(found)];
 	}
 
@@ -609,7 +613,14 @@ export async function runProbe(
 		signal: io.signal,
 	});
 	const [key = ""] = Object.keys(config.repos);
-	const text = await answer(await start(key, "probe", PROBE));
+	let text: string | null;
+	try {
+		text = await answer(await start(key, "probe", PROBE));
+	} catch (cause) {
+		// The operator ran this and needs the reason, not only its code.
+		io.err(`delta probe: ${cause instanceof Error ? cause.message : String(cause)}\n`);
+		return 1;
+	}
 	if (text === null || text === "") {
 		io.err("delta probe: the turn gave no answer\n");
 		return 1;
