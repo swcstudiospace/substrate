@@ -11,6 +11,16 @@ function reply(value: unknown, isError = false) {
 	return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }], ...(isError ? { isError: true } : {}) };
 }
 
+/**
+ * Removes every registered tool that is not in `allowed`. It works on the registry itself, so a tool registered before the call is
+ * closed without anyone naming it. ADR 0036 confines anonymous steering with it.
+ */
+export function confineTools(server: McpServer, allowed: ReadonlySet<string>): void {
+	// The SDK exposes no listing of what it registered; its registry is the one place every tool is.
+	const registry: Record<string, RegisteredTool> = server["_registeredTools"];
+	for (const [name, tool] of Object.entries(registry)) if (!allowed.has(name)) tool.remove();
+}
+
 /** Leaves a guest the allowlisted tools only, each confined; none at all for a guest no tenant holds. */
 export function confineGuestTools(server: McpServer, substrate: Substrate, guests: GuestTenants, surface: GuestSurface): void {
 	const tenant = guests.tenantOf.get(surface);

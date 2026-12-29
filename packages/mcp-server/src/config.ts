@@ -68,11 +68,12 @@ import { loadCheckpointDirectory, loadPlanningSettings, planningPassSetting, typ
 import { parseSubmitMode, type SubmitMode } from "./anda/ledger-submit.ts";
 import { loadSteeringExpirySettings, loadSteeringSettings, steeringToolsRegistered, type SteeringConfigResult, type SteeringExpiryConfigResult } from "./planning/steering.ts";
 import { steeringAuditTableEnabled } from "./planning/steering-store.ts";
+import { STEERING_ANONYMOUS_ENV, STEERING_ANONYMOUS_MODES, steeringAnonymousMode, type SteeringAnonymousMode } from "./planning/steering-anonymous-mode.ts";
 import { loadBaselineDirectory, type BaselineDirectoryResult } from "./planning/baseline-store.ts";
 import { loadLivenessSettings, type LivenessConfigResult } from "./planning/observer.ts";
 import { DEFAULT_RETAIN_DRAIN_MS, DEFAULT_RETAIN_MAX_ATTEMPTS, DEFAULT_RETAIN_OUTBOX_MAX } from "./retain-outbox.ts";
 import { DEFAULT_DEAD_LETTER_MAX, DEFAULT_EVENT_BUFFER_MAX, DEFAULT_EVENT_BUFFER_MAX_ATTEMPTS } from "./event-buffer.ts";
-import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isGuestSurface, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
+import { ANONYMOUS_SURFACE, EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isGuestSurface, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
 import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
 import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
@@ -1350,6 +1351,8 @@ subgraphLibrary: boolean;
 	// phase-F11:begin
 	/** F11 (SPE-51524): agent-to-agent messaging with receipts. Off by default (`SUBSTRATE_STEERING_MESSAGING`). */
 	steeringMessaging: SteeringMessagingSettings;
+	/** ADR 0036: whether an agent with no token may take part in live steering, and from where (`SUBSTRATE_STEERING_ANONYMOUS`). */
+	steeringAnonymous: SteeringAnonymousMode;
 	// phase-F11:end
 	// phase-F24:begin
 	/** F24 (SPE-51542): phase-addressed steering directives held until the target's own seam. Off by default (`SUBSTRATE_STEERING_PHASES`). */
@@ -2020,6 +2023,13 @@ export interface DataplaneSettings {
 	readonly pinnedHindsightVersion?: string | null;
 }
 
+/** `SUBSTRATE_STEERING_ANONYMOUS`: unset is `off`; anything that is not a mode refuses boot rather than widening or silently closing the door. */
+function steeringAnonymousOrRefuse(env: Record<string, string | undefined>): SteeringAnonymousMode {
+	const mode = steeringAnonymousMode(env[STEERING_ANONYMOUS_ENV]);
+	if (mode === null) throw new ConfigError(`${STEERING_ANONYMOUS_ENV} must be one of ${STEERING_ANONYMOUS_MODES.join(" | ")}; fix it or unset it (unset is off)`);
+	return mode;
+}
+
 /** `SUBSTRATE_DATAPLANE_SURFACES`: comma separated catalogue surfaces. Unset or blank is all; an unknown name refuses boot. */
 function dataplaneSurfacesOrRefuse(raw: string | undefined): ReadonlySet<FeatureSurface> | null {
 	const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
@@ -2033,7 +2043,7 @@ function dataplaneSurfacesOrRefuse(raw: string | undefined): ReadonlySet<Feature
 /** `SUBSTRATE_DATAPLANE_RUNNERS`: comma separated surfaces. An unknown, guest or `substrate` name refuses boot. */
 function dataplaneRunnersOrRefuse(raw: string | undefined): ReadonlySet<Surface> {
 	const names = (raw ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
-	const runners = SURFACES.filter((surface) => surface !== "substrate" && !isGuestSurface(surface) && names.includes(surface));
+	const runners = SURFACES.filter((surface) => surface !== "substrate" && surface !== ANONYMOUS_SURFACE && !isGuestSurface(surface) && names.includes(surface));
 	if (runners.length !== new Set(names).size) throw new ConfigError("SUBSTRATE_DATAPLANE_RUNNERS names a surface that cannot be a runner; use surface names other than substrate and guests, or unset it");
 	return new Set(runners);
 }
@@ -2076,6 +2086,9 @@ export function tokenConfig(env: Record<string, string | undefined>): Map<string
 				`${key} names no known surface; remove it or rename it to the SUBSTRATE_TOKEN_<SURFACE> ` +
 					`of the surface its value authenticates as`,
 			);
+		}
+		if (surface === ANONYMOUS_SURFACE && value) {
+			throw new ConfigError(`${key} is not allowed: ${ANONYMOUS_SURFACE} is the surface of a caller with no token; remove it`);
 		}
 		if (!value) continue;
 		for (const entry of new Set(
@@ -2591,6 +2604,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F11:begin
 		steeringMessaging: steeringMessagingFromEnv(env),
 		// phase-F11:end
+		steeringAnonymous: steeringAnonymousOrRefuse(env),
 		// phase-F24:begin
 		steeringPhases: steeringPhasesFromEnv(env),
 		// phase-F24:end

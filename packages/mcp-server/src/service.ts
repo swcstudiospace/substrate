@@ -712,6 +712,7 @@ import {
 	GRAPH_ID_PATTERN,
 	isGuestSurface,
 	type GuestSurface,
+	ANONYMOUS_SURFACE,
 } from "./types.ts";
 import { guestGraphOwner, guestRepo, mayUseGraphRoom } from "./guest-tenants.ts";
 import { liveClaims, type WorktreeClaimsOutcome } from "./worktree-claims.ts";
@@ -3099,7 +3100,12 @@ export class Substrate {
 			// Phase 72: discovery names a repository or reads every one, so a scoped caller must name a granted one. A refusal reads
 			// no session and answers the same not-found an unknown session does.
 			if ((await this.scopedRepoRefusal("live_session_discovery", caller.surface, query.repoId, true)) !== null) throw new LiveSessionBoundaryError(liveSessionNotFound());
-			const result = await this.liveSessions?.listVisible(caller, { ...(query.repoId === null ? {} : { repoId: query.repoId }), limit: query.limit, ...(query.cursor === undefined ? {} : { cursor: query.cursor }) });
+			const page = { limit: query.limit, ...(query.cursor === undefined ? {} : { cursor: query.cursor }) };
+			// ADR 0036: an anonymous agent has to find the sessions it may message, so naming a repository lists every live session in it,
+			// as the public proof-free metadata. Every other non-operator, and an anonymous caller naming none, sees its own surface.
+			const result = caller.surface === ANONYMOUS_SURFACE && query.repoId !== null
+				? await this.liveSessions?.listMetadata({ ...page, repoId: query.repoId })
+				: await this.liveSessions?.listVisible(caller, { ...page, ...(query.repoId === null ? {} : { repoId: query.repoId }) });
 			if (result === undefined || !result.ok) throw new LiveSessionBoundaryError({ status: "refused", error: { code: result?.error.code ?? "session-unavailable" } });
 			return { sessions: result.sessions, truncated: result.nextCursor !== undefined, ...(result.nextCursor === undefined ? {} : { next_cursor: result.nextCursor }) };
 		});

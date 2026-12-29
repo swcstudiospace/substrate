@@ -6,8 +6,9 @@
  * then `duet`, then the reviewed `corpus` system surface for the corpus
  * pipeline (owner ruling 2026-12-25), exactly one reviewed system surface,
  * `substrate`, for host jobs (operator decision 2026-10-08), then `muse-agent`,
- * Muse's dedicated F2 agent surface (owner commission 2026-12-29), then the
- * 16 guest seats — 62 in order.
+ * Muse's dedicated F2 agent surface (owner commission 2026-12-29), then
+ * `anonymous`, the untokened live-steering surface (ADR 0036, owner
+ * instruction 2026-12-29), then the 16 guest seats — 63 in order.
  * A later PR that widens either enum has to edit these literals in the same
  * diff, alongside `docs/event-vocabulary.md` and the plan 17-03 baseline
  * check. Runs in plain `bun test`, so every phase's normal verification
@@ -83,6 +84,7 @@ describe("the closed event vocabulary", () => {
 			"delta",
 			"substrate",
 			"muse-agent",
+			"anonymous",
 			"guest-01",
 			"guest-02",
 			"guest-03",

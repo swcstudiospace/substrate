@@ -1,6 +1,6 @@
 # Backup drill timings (local, scratch only)
 
-Measured 2026-12-28T05:55:36.691Z on loopback Postgres (127.0.0.1:55434 (throwaway cluster, trust auth)). Archive path: existing `substrate index archive` path via `archiveIndex` (read-only import).
+Measured 2026-12-29T12:08:51.807Z on loopback Postgres (127.0.0.1:55434 (throwaway cluster, trust auth)). Archive path: existing `substrate index archive` path via `archiveIndex` (read-only import).
 Source and scratch databases were throwaway names on the scratch server; the prod mount
 `/mnt/index-archive` was never read or written. Full cycle ran green twice (D-D3: the drill RUNS).
 
@@ -9,18 +9,18 @@ Source and scratch databases were throwaway names on the scratch server; the pro
 | step | run 1 | run 2 |
 | --- | --- | --- |
 | prepare/out-dir | 0 | 0 |
-| prepare/source-db | 29 | 20 |
-| seed/record-drill-fact | 191 | 175 |
-| archive | 15 | 10 |
-| seal/unseal-fixture-key | 8 | 3 |
-| verify | 6 | 3 |
+| prepare/source-db | 38 | 24 |
+| seed/record-drill-fact | 329 | 398 |
+| archive | 25 | 13 |
+| seal/unseal-fixture-key | 10 | 4 |
+| verify | 2 | 1 |
 | sabotage/staging-copy | 3 | 2 |
 | guard/prod-refusal-proof | 0 | 0 |
-| restore/scratch | 210 | 191 |
-| smoke/counts-and-known-query | 8 | 8 |
-| restore/scratch-after-loss | 201 | 195 |
-| sabotage/scratch-row-loss-and-recovery | 390 | 366 |
-| total | 1061 | 973 |
+| restore/scratch | 392 | 343 |
+| smoke/counts-and-known-query | 9 | 8 |
+| restore/scratch-after-loss | 334 | 492 |
+| sabotage/scratch-row-loss-and-recovery | 548 | 680 |
+| total | 1690 | 1965 |
 
 ## Restored row counts (run 2)
 
@@ -43,7 +43,7 @@ Source and scratch databases were throwaway names on the scratch server; the pro
 ## Proofs
 
 - Prod-URL refusal fires before any connection: restoring into the source database is refused
-  (`refusing to restore into localhost:55434/drill_src_rmy6v5iu60: it is the configured production database`), and restoring with no production URL set is refused
+  (`refusing to restore into localhost:55434/drill_src_rmy8nxcq90: it is the configured production database`), and restoring with no production URL set is refused
   (`SUBSTRATE_PG_URL is not set, so the production database cannot be told from the scratch one; refusing to restore without that comparison`). Refusal messages carry host:port/database only, never the password.
 - Sabotage evidence: a staging copy with one `memory_entries` row deleted fails `verify-archive`
   (rowcount/hash mismatch); the pristine snapshot still verifies. A drill row deleted from the
@@ -60,4 +60,4 @@ Source and scratch databases were throwaway names on the scratch server; the pro
   `unsealSnapshot` on the destination host. The owner names the env/file the key comes from;
   this repo never holds it. Never-touch paths: `~/.ssh`, `/etc/substrate`, `$SUBSTRATE_BACKUP_KEY_FILE`.
 
-Snapshots in these runs: index-20261228T055532Z, index-20261228T055534Z.
+Snapshots in these runs: index-20261229T120846Z, index-20261229T120849Z.

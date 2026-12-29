@@ -237,6 +237,11 @@
       "space": "sub-muse-agent"
     },
     {
+      "surface": "anonymous",
+      "bank": "sub-anonymous",
+      "space": "sub-anonymous"
+    },
+    {
       "surface": "guest-01",
       "bank": "sub-guest-01",
       "space": "sub-guest-01"
