@@ -11,7 +11,7 @@ import { createDeltaResident, emptyState, fileStateStore, noticeJob, parseDeltaR
 const GRAPH = "ut-abc-0123abcd";
 const REPO = "o/r";
 
-const config: DeltaResidentConfig = { repos: { [REPO]: "/srv/r" }, wakeFrom: ["omp", "codex"], model: "p/m", turnsPerDay: 24, turnTimeoutMs: 60_000, cli: "/opt/delta", runnerHome: "/srv/runner" };
+const config: DeltaResidentConfig = { repos: { [REPO]: "/srv/r" }, wakeFrom: ["omp", "codex"], model: "p/m", organization: "", turnsPerDay: 24, turnTimeoutMs: 60_000, cli: "/opt/delta", runnerHome: "/srv/runner" };
 
 let ids = 0;
 function directive(body: string, author = "omp"): SteerDirective {
@@ -110,6 +110,16 @@ describe("which notices may start a turn", () => {
 });
 
 describe("a turn", () => {
+	test("creates the anchor in the configured organization, else the account's current one", async () => {
+		for (const [organization, expected] of [["", "org-current"], ["org-set", "org-set"]] as const) {
+			const w = world({ config: { organization } });
+			await w.deliver(directive(roomNotice(GRAPH, "omp")));
+			const anchor = w.delta.calls.find((call) => call.args[1] === "create" && call.args.includes("--visibility"));
+			expect(anchor?.args[anchor.args.indexOf("--organization") + 1]).toBe(expected);
+			expect(w.posts).toHaveLength(1);
+		}
+	});
+
 	test("posts the agent's final answer back to the sender, quoting no guest", async () => {
 		const w = world();
 		await w.deliver(directive(roomNotice(GRAPH, "omp")));

@@ -184,6 +184,7 @@ Its settings are in `/etc/substrate/delta-runner.env`, read by `substrate-delta-
 | `SUBSTRATE_DELTA_RUNNER_HOME` | set by the unit | The runner user's home, given to the Delta CLI alone. Leave it out of the env file |
 | `SUBSTRATE_DELTA_RUNNER_WAKE_FROM` | none | Surfaces whose notices may start a turn (`omp,claude-code,codex,duet`). Empty: nobody. `delta`, `substrate` and `guest-*` never |
 | `SUBSTRATE_DELTA_RUNNER_MODEL` | none | Delta `provider/model-id` of a turn. Required |
+| `SUBSTRATE_DELTA_ORG` | the account's current one | The organization the anchor thread is created in |
 | `SUBSTRATE_DELTA_RUNNER_TURNS_PER_DAY` | 24 | Most turns started in a UTC day |
 | `SUBSTRATE_DELTA_RUNNER_TURN_TIMEOUT_MS` | 600000 | A turn not over by then is stopped (`thread stop`) and nothing is posted |
 

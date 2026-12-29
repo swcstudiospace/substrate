@@ -38,7 +38,10 @@ export function fakeDelta() {
 		calls.push({ args: [...args], stdin: options.stdin });
 		const [noun, verb, id = ""] = args;
 		if (noun === "auth") return server.account === null ? refuse("signed_out") : { code: 0, stdout: JSON.stringify({ status: "signed_in", account: { account_id: server.account, login: "server" } }, null, 2), stderr: "" };
+		if (noun === "org") return { code: 0, stdout: JSON.stringify({ organizations: [{ id: "org-personal", current: false }, { id: "org-current", current: true }] }, null, 2), stderr: "" };
 		if (verb === "create") {
+			// The real CLI refuses a visibility without the organization that owns the thread.
+			if (args.includes("--visibility") && !args.includes("--organization")) return { code: 2, stdout: "", stderr: "error: the following required arguments were not provided: --organization <ORG_ID>" };
 			const external = flag(args, "--external-id");
 			let thread = byExternal.get(external);
 			if (thread === undefined) {

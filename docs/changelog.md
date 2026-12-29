@@ -4,6 +4,10 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-29
 
+### The Delta runner resident creates its anchor thread in an organization
+
+- Delta refuses `thread create --visibility` without `--organization`, so every resident turn would have failed. It now passes `SUBSTRATE_DELTA_ORG` when `delta-runner.env` sets it, and the runner account's current organization otherwise.
+
 ### The Anda Brain can require a token, and the SOON witness takes memos
 
 - `ANDA_BRAIN_TOKEN`: a Brain with `ED25519_PUBKEYS` refused every call, and `/healthz` still showed it ready. The client now sends the token and shows the Brain unreachable when it is refused.

@@ -56,6 +56,8 @@ export interface DeltaResidentConfig {
 	repos: Record<string, string>;
 	wakeFrom: readonly string[];
 	model: string;
+	/** `SUBSTRATE_DELTA_ORG`; empty takes the runner account's current organization. */
+	organization: string;
 	turnsPerDay: number;
 	turnTimeoutMs: number;
 	cli: string;
@@ -84,6 +86,8 @@ export function parseDeltaResidentSettings(env: Record<string, string | undefine
 	const model = env.SUBSTRATE_DELTA_RUNNER_MODEL?.trim() ?? "";
 	// It goes into the CLI's argv.
 	if (model === "" || model.startsWith("-")) errors.push("SUBSTRATE_DELTA_RUNNER_MODEL is required (provider/model-id)");
+	const organization = env.SUBSTRATE_DELTA_ORG?.trim() ?? "";
+	if (organization.startsWith("-")) errors.push("SUBSTRATE_DELTA_ORG must be a Delta organization id");
 	const bounded = (name: string, raw: string | undefined, fallback: number, min: number, max: number): number => {
 		const text = raw?.trim() ?? "";
 		if (text === "") return fallback;
@@ -101,7 +105,7 @@ export function parseDeltaResidentSettings(env: Record<string, string | undefine
 	const wakeFrom = entries(env.SUBSTRATE_DELTA_RUNNER_WAKE_FROM).filter(
 		(name) => isSurfaceName(name) && name !== DELTA_SURFACE && name !== "substrate" && !isGuestSurface(name),
 	);
-	return { enabled: true, config: { repos, wakeFrom, model, turnsPerDay, turnTimeoutMs, cli, runnerHome } };
+	return { enabled: true, config: { repos, wakeFrom, model, organization, turnsPerDay, turnTimeoutMs, cli, runnerHome } };
 }
 
 const NoticeJobSchema = z.object({
@@ -247,6 +251,18 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 		return header + quoted.reverse().join("");
 	}
 
+	/** Delta refuses `thread create --visibility` without an organization. */
+	async function organization(run: (args: readonly string[]) => Promise<Rec[]>): Promise<string> {
+		if (config.organization !== "") return config.organization;
+		const listed: unknown = (await run(["org", "list"])).map((line) => line.organizations).find(Array.isArray);
+		const all = Array.isArray(listed) ? listed.filter(isRec) : [];
+		const chosen = all.find((entry) => entry.current === true) ?? (all.length === 1 ? all[0] : undefined);
+		if (typeof chosen?.id !== "string" || chosen.id === "") {
+			throw new DeltaError("delta-organization", "cannot tell the runner's Delta organization; set SUBSTRATE_DELTA_ORG");
+		}
+		return chosen.id;
+	}
+
 	/** Opens a turn on the repository's anchor thread, which `thread create --start` needs, and always closes it. */
 	async function start(repo: string, text: string): Promise<string> {
 		const run = (args: readonly string[], options: { stdin?: string; timeoutMs?: number } = {}) =>
@@ -258,7 +274,8 @@ export function createDeltaResident(config: DeltaResidentConfig, deps: DeltaResi
 			if (id === undefined) throw new DeltaError("delta-protocol", "Delta did not return a thread id");
 			return id;
 		};
-		const anchor = threadId(await run(["thread", "create", ...producer, "--visibility", "private"]));
+		const owner = await organization(run);
+		const anchor = threadId(await run(["thread", "create", ...producer, "--organization", owner, "--visibility", "private"]));
 		const append = (records: readonly Rec[]) =>
 			run(["thread", "append", anchor, ...producer, "--producer-name", "Substrate"], {
 				stdin: records.map((record) => `${JSON.stringify({ schemaVersion: 1, historical: false, ...record })}\n`).join(""),
