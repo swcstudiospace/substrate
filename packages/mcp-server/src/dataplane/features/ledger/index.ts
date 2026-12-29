@@ -21,7 +21,7 @@ export function ledgerModules(ports: LedgerPorts): readonly FeatureModule[] {
 		proofs(ports),
 		subroots(send),
 		chainLegs(ports),
-		auditHeads,
+		auditHeads(ports),
 		supplements(send),
 		checkpoints(ports),
 		backlog,

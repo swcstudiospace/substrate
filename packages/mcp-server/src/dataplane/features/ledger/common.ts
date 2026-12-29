@@ -12,6 +12,7 @@ import { redact } from "../../../redact.ts";
 import type { SubstrateEvent, Surface } from "../../../types.ts";
 import { type Actor, type FeatureApi, type FeatureDeps, type FeatureFilter, type FeatureId, type FeatureRecord, type ServerContext, walkLedger, walkRecords, type Writer, writerOf } from "../../engine/types.ts";
 import { liveSessions } from "../steering/lib.ts";
+import { type CommittedHead, divergencesOffThread } from "./audit-verify.ts";
 import { externalSnark, type SnarkPort } from "./snark.ts";
 
 /** The clients of external services, faked in tests at these boundaries. */
@@ -23,6 +24,8 @@ export interface LedgerPorts {
 	log(line: string): void;
 	/** Where archived chunks and proof artefacts go, or null when no store is configured. */
 	blobs(deps: FeatureDeps): BlobStore | null;
+	/** CF-LEDGER-07: per committed head, why the audit chain at `path` no longer extends it, or null. Walks the whole chain. */
+	auditDivergences(path: string, heads: readonly CommittedHead[]): Promise<(string | null)[]>;
 	/** CF-LEDGER-11's prover and verifier; null while it is off. */
 	snark: SnarkPort | null;
 }
@@ -39,6 +42,7 @@ export function defaultPorts(): LedgerPorts {
 			const artefacts = deps.config.artefacts;
 			return artefacts.enabled && artefacts.dir !== null ? new LocalBlobStore(join(artefacts.dir, "ledger-archive")) : null;
 		},
+		auditDivergences: divergencesOffThread,
 		snark: externalSnark({ runner: execFileRunner, env: process.env, fetch }),
 	};
 }
