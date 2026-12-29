@@ -45,6 +45,7 @@ import {
 	type AuditRecordInput,
 	type AuditStats,
 	type ChainVerdict,
+	type KnownBreak,
 	type VerifyChainOptions,
 	ChainWalker,
 	MAX_IDENTIFIER,
@@ -53,7 +54,9 @@ import {
 	StatsAccumulator,
 	buildRecord,
 	isAuditRecord,
+	knownBreakKey,
 	sanitizeField,
+	sha256Hex,
 } from "./record.ts";
 
 export { NO_POSITION };
@@ -186,6 +189,43 @@ export interface BreakHooks {
 export interface VerifySegmentsOptions extends VerifyChainOptions {
 	/** Called once per pass, so what one abandoned walk used up is offered again. */
 	breaks?: () => BreakHooks;
+	/** Called once per pass for a sink of its records, so what an abandoned walk saw is dropped. */
+	visit?: () => (record: AuditRecord) => void;
+}
+
+/** The reviewed list of known breaks, beside the deploy files. */
+export const KNOWN_BREAKS_PATH = join(import.meta.dir, "../../../infra/vps/audit-known-breaks.json");
+
+/** The known-break list at `path`; no file is an empty list, anything malformed throws. */
+export function loadKnownBreaks(path: string): KnownBreak[] {
+	if (!existsSync(path)) return [];
+	const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+	const valid = (entry: Partial<Record<string, unknown>> | null): boolean =>
+		typeof entry?.after === "string" &&
+		Number.isInteger(entry.seq) &&
+		typeof entry.note === "string" &&
+		((entry.kind === "torn" && typeof entry.sha256 === "string") || (entry.kind === "link" && typeof entry.hash === "string"));
+	if (!Array.isArray(value) || !value.every(valid)) throw new Error(`${path}: not a list of known breaks`);
+	return value as KnownBreak[];
+}
+
+/** One walk's excusing of the listed breaks: each entry excuses a single break, and what was never asked for stays unused. */
+export function knownBreakPass(known: readonly KnownBreak[]): { hooks: BreakHooks; accepted: string[]; unused: () => KnownBreak[] } {
+	const unused = Map.groupBy(known, knownBreakKey);
+	const accepted: string[] = [];
+	const consume = (key: string): boolean => {
+		if (!unused.get(key)?.pop()) return false;
+		accepted.push(key);
+		return true;
+	};
+	return {
+		hooks: {
+			torn: (after, seq, line) => consume(knownBreakKey({ kind: "torn", after, sha256: sha256Hex(line), seq, note: "" })),
+			link: (after, record) => consume(knownBreakKey({ kind: "link", after, hash: record.hash, seq: record.seq, note: "" })),
+		},
+		accepted,
+		unused: () => [...unused.values()].flat(),
+	};
 }
 
 /** Every closed segment beside `path`, in chain order. A directory that cannot be read holds none. */
@@ -217,7 +257,7 @@ export function rolloverBytesFromEnv(env: Record<string, string | undefined> = p
 }
 
 /** The checkpoint file's contents. Small on purpose: it is rewritten every append. */
-interface Checkpoint {
+export interface Checkpoint {
 	seq: number;
 	hash: string;
 	ts: string;
@@ -1173,7 +1213,7 @@ export async function walkAuditFiles(
 }
 
 /** The checkpoint at `target`, or null when there is none this can trust. */
-function readCheckpointFile(target: string): Checkpoint | null {
+export function readCheckpointFile(target: string): Checkpoint | null {
 	if (!existsSync(target)) return null;
 	try {
 		const size = statSync(target).size;
@@ -1289,6 +1329,7 @@ export async function verifyAuditSegments(
 		reached = false;
 		held = false;
 		const breaks = options.breaks?.();
+		const visit = options.visit?.();
 		return {
 			walker,
 			...(breaks ? { breaks } : {}),
@@ -1297,6 +1338,7 @@ export async function verifyAuditSegments(
 					reached = true;
 					held ||= record.hash === anchor.hash;
 				}
+				visit?.(record);
 			},
 		};
 	});

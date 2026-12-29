@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuditLog } from "@substrate/audit";
 import { createRpc, HOUR_MS, merkleRootHex } from "@substrate/ledger";
 import { eventHash, sha256Hex } from "../../../event.ts";
+import { divergencesOffThread } from "./audit-verify.ts";
 import { blindCommitment } from "./privacy.ts";
 import { HOUR0, OMP, OPERATOR, PUBKEY, World } from "./testkit.ts";
 import { type Bundle, bundleDigestOf, verifyBundle } from "./verify-bundle.ts";
@@ -32,6 +33,7 @@ describe("CF-LEDGER-07", () => {
 			await harness.sweep();
 			expect((await harness.features.list("CF-LEDGER-07"))[0]?.state).toBe("anchored");
 			writeFileSync(path, readFileSync(path, "utf8").replace("graph_claim", "graph_steal"));
+			world.now += 24 * HOUR_MS;
 			await harness.sweep();
 			expect((await harness.features.list("CF-LEDGER-07"))[0]?.state).toBe("diverged");
 		});
@@ -47,6 +49,68 @@ describe("CF-LEDGER-07", () => {
 			await harness.sweep();
 			expect(await harness.features.list("CF-LEDGER-07")).toHaveLength(1);
 			expect(world.events.filter((event) => event.payload["action"] === "audit.head")).toHaveLength(1);
+		});
+	});
+
+	test("the sweep commits the checkpoint's head without reading the chain's files", async () => {
+		await withAudit(async (path) => {
+			const hash = "a".repeat(64);
+			writeFileSync(`${path}.checkpoint`, JSON.stringify({ seq: 3, hash, ts: new Date(HOUR0).toISOString() }));
+			// A directory under a segment's name: any walk of the chain throws on it.
+			mkdirSync(`${path}.1-2.jsonl`);
+			const harness = new World().start(["CF-LEDGER-07"], { config: { audit: { path } }, ports: { auditDivergences: async (_path, heads) => heads.map(() => null) } });
+			await harness.sweep();
+			expect(await harness.features.list("CF-LEDGER-07")).toMatchObject([{ state: "committed", data: { seq: 3, headHash: hash } }]);
+		});
+	});
+
+	test("sweeps walk the chain once a day, however many heads they commit", async () => {
+		await withAudit(async (path, log) => {
+			const walked: number[] = [];
+			const world = new World();
+			const harness = world.start(["CF-LEDGER-07"], {
+				config: { audit: { path } },
+				ports: {
+					auditDivergences: async (_path, heads) => {
+						walked.push(heads.length);
+						return heads.map(() => null);
+					},
+				},
+			});
+			for (let i = 0; i < 4; i++) {
+				await log.append(record);
+				await harness.sweep();
+				world.now += HOUR_MS;
+			}
+			expect(walked).toEqual([1]);
+			world.now += 24 * HOUR_MS;
+			await harness.sweep();
+			expect(walked).toEqual([1, 4]);
+		});
+	});
+
+	test("a reviewed known break does not refuse a head or diverge it", async () => {
+		await withAudit(async (path, log) => {
+			for (let i = 0; i < 3; i++) await log.append(record);
+			const [first = "", ...rest] = readFileSync(path, "utf8").split("\n");
+			const torn = '{"seq":';
+			writeFileSync(path, [first, torn, ...rest].join("\n"));
+			const { seq, hash } = JSON.parse(rest[1] ?? "") as { seq: number; hash: string };
+			const breaksPath = `${path}.breaks.json`;
+			const after = (JSON.parse(first) as { hash: string }).hash;
+			writeFileSync(breaksPath, JSON.stringify([{ kind: "torn", after, sha256: sha256Hex(torn), seq: 1, note: "test" }]));
+
+			const unlisted = new World().start(["CF-LEDGER-07"], { config: { audit: { path } } });
+			expect((await unlisted.create(OPERATOR, "CF-LEDGER-07", { seq, head_hash: hash })).ok).toBe(false);
+
+			const world = new World();
+			const harness = world.start(["CF-LEDGER-07"], { config: { audit: { path } }, ports: { auditDivergences: (file, heads) => divergencesOffThread(file, heads, breaksPath) } });
+			expect((await harness.create(OPERATOR, "CF-LEDGER-07", { seq, head_hash: hash })).ok).toBe(true);
+			world.anchor(world.now - (world.now % HOUR_MS));
+			await harness.sweep();
+			world.now += 24 * HOUR_MS;
+			await harness.sweep();
+			expect((await harness.features.list("CF-LEDGER-07"))[0]?.state).toBe("anchored");
 		});
 	});
 });

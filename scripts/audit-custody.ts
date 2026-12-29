@@ -34,11 +34,8 @@
  */
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type AuditReport, type BreakHooks, verifyAuditSegments } from "../packages/audit/src/log.ts";
+import { type AuditReport, type BreakHooks, KNOWN_BREAKS_PATH, knownBreakPass, loadKnownBreaks, verifyAuditSegments } from "../packages/audit/src/log.ts";
 import { type KnownBreak, knownBreakKey, sha256Hex } from "../packages/audit/src/record.ts";
-
-/** The reviewed list of known breaks, beside the deploy files. */
-export const KNOWN_BREAKS_PATH = join(import.meta.dir, "../infra/vps/audit-known-breaks.json");
 
 export interface ChainTip {
 	seq: number;
@@ -300,19 +297,6 @@ export function readRecordAt(auditPath: string, seq: number): ChainTip | null {
 	}
 }
 
-/** The known-break list at `path`; no file is an empty list, anything malformed throws. */
-export function loadKnownBreaks(path: string): KnownBreak[] {
-	if (!existsSync(path)) return [];
-	const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-	const valid = (entry: Partial<Record<string, unknown>> | null): boolean =>
-		typeof entry?.after === "string" &&
-		Number.isInteger(entry.seq) &&
-		typeof entry.note === "string" &&
-		((entry.kind === "torn" && typeof entry.sha256 === "string") || (entry.kind === "link" && typeof entry.hash === "string"));
-	if (!Array.isArray(value) || !value.every(valid)) throw new Error(`${path}: not a list of known breaks`);
-	return value as KnownBreak[];
-}
-
 /** The audit package's verdict over the files on disk, anchored to the checkpoint, and how the chain opens. */
 async function walkChain(
 	auditPath: string,
@@ -357,24 +341,14 @@ async function chainFailures(
 ): Promise<{ failures: string[]; accepted: string[]; anchoredBreaks: Set<string> }> {
 	const failures: string[] = [];
 	const known = loadKnownBreaks(breaksPath);
-	let unused = new Map<string, KnownBreak[]>();
-	let accepted: string[] = [];
-	/** Use up one entry under `key`; each excuses a single break. */
-	const consume = (key: string): boolean => {
-		if (!unused.get(key)?.pop()) return false;
-		accepted.push(key);
-		return true;
-	};
+	let pass = knownBreakPass(known);
 	const { report, pruned } = await walkChain(auditPath, () => {
-		unused = Map.groupBy(known, knownBreakKey);
-		accepted = [];
-		return {
-			torn: (after, seq, line) => consume(knownBreakKey({ kind: "torn", after, sha256: sha256Hex(line), seq, note: "" })),
-			link: (after, record) => consume(knownBreakKey({ kind: "link", after, hash: record.hash, seq: record.seq, note: "" })),
-		};
+		pass = knownBreakPass(known);
+		return pass.hooks;
 	});
+	const { accepted } = pass;
 	if (!report.ok) failures.push(`chain verdict not ok (${report.reason ?? "no reason given"}${report.brokenAt !== undefined ? `, broken at seq ${report.brokenAt}` : ""})`);
-	for (const entry of [...unused.values()].flat()) {
+	for (const entry of pass.unused()) {
 		// An entry older than the first record on disk went with a pruned segment.
 		if (report.firstSeq === null || entry.seq >= report.firstSeq) failures.push(`listed break not found: ${entry.kind} at seq ${entry.seq}`);
 	}
