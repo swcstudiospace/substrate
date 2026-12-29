@@ -1,39 +1,40 @@
-<!-- openwiki:v1 {"module":"packages","sourcesHash":"b5d8ac7c5e5376d5f29bbe852dc6fc3e95227b9bfcdef3874807654379bb4632","sourceSha":"b128a95d61b4f4f78008cae3ef044cf2c984f6e9","sources":["packages/continuum-kernel/src/dispatch.machine.ts","packages/continuum-kernel/src/driver.ts","packages/continuum-kernel/src/index.ts","packages/continuum-kernel/src/phase-state.machine.ts","packages/graph/src/frontier.ts","packages/miner/hermes/substrate-skill-miner-monitor.sh","packages/miner/src/substrate_miner/__init__.py","packages/miner/src/substrate_miner/__main__.py","packages/miner/src/substrate_miner/bridge.py","packages/miner/src/substrate_miner/monitor.py","packages/miner/src/substrate_miner/token.py"]} -->
+<!-- openwiki:v1 {"module":"packages","sourcesHash":"190e1a9fff76c296b086dff1c4287e15f23ad34b03275c80ef13c08505fff461","sourceSha":"5cc60aa12e9404d78ebb4df63415d4b206d71eb7","sources":["packages/continuum-kernel/src/dispatch.machine.ts","packages/continuum-kernel/src/driver.ts","packages/continuum-kernel/src/index.ts","packages/continuum-kernel/src/phase-state.machine.ts","packages/graph/src/frontier.ts"]} -->
 # packages
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase provides shared continuum state machines, projected-graph frontier classification, and the substrate miner's bridge and cron precheck.
+This code provides XState lifecycle machines for continuum phases and dispatches, a driver wrapping the phase machine, and pure functions classifying nodes in a projected loop graph.
 
 ## Interface
 
-- `packages/continuum-kernel/src/index.ts` re-exports `phaseStateMachine`, `PHASE_MACHINE_VERSION`, `PhaseContext`, `PhaseEvent`, and `PhaseTransitionRecord` from `packages/continuum-kernel/src/phase-state.machine.ts`; `dispatchMachine`, `DISPATCH_MACHINE_VERSION`, `DispatchContext`, and `DispatchEvent` from `packages/continuum-kernel/src/dispatch.machine.ts`; `createPhaseNode`, `PhaseNode`, and `PhaseState` from `packages/continuum-kernel/src/driver.ts`; and defines `KERNEL_VERSION`.
-- `packages/continuum-kernel/src/driver.ts` exports `createPhaseNode({nodeId, title, owner})`, returning `state()`, `holdOrigin()`, `gateQuestion()`, `holdReason()`, and `send(event)`.
-- `packages/graph/src/frontier.ts` exports `TERMINAL_STATES`, `frontier(graph, nowMs)`, `loopBacks(graph)`, `graphHealth(graph)`, and the types `NodeId`, `FrontierGraph`, `Blocker`, `BlockedNode`, `Frontier`, `LoopBack`, and `GraphHealth`.
-- `packages/miner/src/substrate_miner/__main__.py` provides `main(argv=None)` with required `bridge --once` and `monitor` subcommands. `packages/miner/hermes/substrate-skill-miner-monitor.sh` sets `PYTHONPATH` and execs `python3 -m substrate_miner monitor`.
-- `packages/miner/src/substrate_miner/bridge.py` exports, among others, `load_pending`, `group_by_name`, `replay`, `classify`, `ProposeClient`, `run_once`, and `drain_queue`. `packages/miner/src/substrate_miner/monitor.py` exports `monitor_output`; `packages/miner/src/substrate_miner/token.py` exports `first_line`, `resolve`, and `single_token_refusal`.
+- `packages/continuum-kernel/src/index.ts` re-exports `phaseStateMachine`, `PHASE_MACHINE_VERSION`, `PhaseContext`, `PhaseEvent`, and `PhaseTransitionRecord` from `packages/continuum-kernel/src/phase-state.machine.ts`; `dispatchMachine`, `DISPATCH_MACHINE_VERSION`, `DispatchContext`, and `DispatchEvent` from `packages/continuum-kernel/src/dispatch.machine.ts`; and `createPhaseNode`, `PhaseNode`, and `PhaseState` from `packages/continuum-kernel/src/driver.ts`. It also exports `KERNEL_VERSION = '1.0.0'`.
+- `phaseStateMachine` (`PHASE_MACHINE_VERSION = '1.1.0'`) takes input `{nodeId, title, owner}` and accepts `ACTIVATE`, `GATE`, `GATE_APPROVE`, `GATE_REJECT`, `LAND`, `HOLD`, `BLOCK`, `RESUME`, and `REPROPOSE`, each carrying `at`.
+- `dispatchMachine` (`DISPATCH_MACHINE_VERSION = '1.0.0'`) takes input `{dispatchId}` and accepts `CLAIM`, `START`, `HITL_ASK`, `HITL_ANSWER`, `COMPLETE`, `FAIL`, and `CANCEL`.
+- `createPhaseNode({nodeId, title, owner})` in `packages/continuum-kernel/src/driver.ts` returns `state()`, `holdOrigin()`, `gateQuestion()`, `holdReason()`, and `send(event)`. It is the only caller of `createActor(phaseStateMachine, ...)` shown.
+- `packages/graph/src/frontier.ts` exports `TERMINAL_STATES`, types `NodeId`, `FrontierGraph`, `Blocker`, `BlockedNode`, `Frontier`, `LoopBack`, and `GraphHealth`, and functions `frontier(graph, nowMs)`, `loopBacks(graph)`, and `graphHealth(graph)`. Internally, `frontier` and `graphHealth` call `partition`; `graphHealth` also calls `loopBacks`. No other callers are shown.
 
 ## Contracts
 
-- `packages/continuum-kernel/src/phase-state.machine.ts` starts at `proposed`; only the listed transitions apply. `LAND` requires guard `hasEvidence` (non-empty string `evidenceRef`). `held` resumes to `gated` when `holdOrigin === 'gated'`, otherwise to `active`; `REPROPOSE` returns `held` to `proposed`. `landed` is final. Each accepted transition appends a `PhaseTransitionRecord` to `history`; hold entries record `origin`, and resume/repropose clear `holdReason` and `holdOrigin`.
-- `packages/continuum-kernel/src/dispatch.machine.ts` starts at `queued` and allows `queued→claimed→running`, `running↔hitl_wait`, and terminal `completed`, `failed`, or `cancelled`. `CLAIM` sets `claimedBy`; `HITL_ASK` sets `hitlQuestion`; `HITL_ANSWER` clears it; terminal events set `outcome`, defaulting cancelled outcome to `"cancelled"`.
-- `packages/continuum-kernel/src/driver.ts` `send` returns `null` and changes nothing when `actor.getSnapshot().can(event)` is false; otherwise it sends and returns the last `history` entry or `null`.
-- `packages/graph/src/frontier.ts` classifies each node once as terminal, ready, or blocked, sorted by node id. Terminal means state trimmed/lowercased is in `TERMINAL_STATES`; missing state is non-terminal. Only `depends` edges between present nodes count, directed dependent→dependency. Unknown blockers are skipped in `partition`; blocker `ageMs` is `0` when no usable timestamp exists and is clamped at `0`. `loopBacks` sums duplicate `loopback` pairs and treats non-positive/non-finite counts as `1`.
-- `packages/miner/src/substrate_miner/bridge.py` `load_pending` returns `[]` for `pending/memory` or a non-directory, skips unreadable/non-`skills`/non-dict-payload records, and never deletes held records in the shown code. `run_once` waits until a group's newest record is `QUIET_S` old, holds invalid/multi-skill/non-library/non-foreground groups, and unlinks only on HTTP 200 with a final status or on 400; 413/oversize holds, while 401, 5xx, and transport errors keep records. `drain_queue` posts queued bodies unchanged, unlinks on final 200, moves 400/413 to `rejected/`, and keeps other failures.
-- `packages/miner/src/substrate_miner/token.py` `resolve` validates the surface against its regex before path joining and returns `None` on any unusable token file; `first_line` returns `None` for missing, non-file, empty, oversize, unreadable, or undecodable files.
+- Phase states are `proposed`, `active`, `gated`, `held`, and `landed`; `landed` is `final` and defines no outgoing transitions. Dispatch states are `queued`, `claimed`, `running`, `hitl_wait`, and final `completed`, `failed`, and `cancelled`.
+- The phase machine permits `LAND` only from `active` and only when guard `hasEvidence` sees a non-empty string `evidenceRef`. Every handled phase transition appends a `PhaseTransitionRecord` to `context.history`; actions do not remove prior entries.
+- `HOLD`, `BLOCK`, and `GATE_REJECT` set `holdOrigin` to `active` or `gated` according to the source state and record that value as `origin` on the transition into `held`. In `held`, `RESUME` targets `gated` when `holdOrigin === 'gated'`, otherwise `active`; both resume actions clear `holdReason` and `holdOrigin`. Holds from `gated` and `GATE_REJECT` do not clear `gateQuestion`; `GATE_APPROVE` and `REPROPOSE` clear it.
+- The dispatch machine permits `CLAIM` and `CANCEL` from `queued`, `START` and `CANCEL` from `claimed`, and `HITL_ASK`, `COMPLETE`, `FAIL`, and `CANCEL` from `running`. From `hitl_wait`, only `HITL_ANSWER` (to `running`, clearing `hitlQuestion`), `FAIL`, and `CANCEL` are defined. `setOutcome` stores the completion summary, failure reason, or cancel reason, defaulting a missing cancel reason to `'cancelled'`.
+- `PhaseNode.send` returns `null` without calling `actor.send` when `actor.getSnapshot().can(event)` is false; otherwise it sends the event and returns the last entry of `context.history`, or `null` if that list is empty.
+- In `packages/graph/src/frontier.ts`, a node is terminal only if its state, trimmed and lowercased, is in `TERMINAL_STATES`; a missing state is never terminal. `partition` classifies each iterated node as terminal, ready (no non-terminal direct dependencies), or blocked, and sorts output by node id. Only `depends` edges whose `from` and `to` both exist in the graph contribute dependencies. `frontier` reports each direct blocker with its state (or `null`) and `ageMs`: time from the latest `stateHistory` entry, chosen by highest `seq` then highest `wall_ts`, clamped at `0`, and `0` when no entry exists or its timestamp does not parse.
+- `loopBacks` counts only `loopback` edges, summing counts per pair and treating a non-finite or non-positive `count` as `1`; results are sorted by `from` then `to`. `graphHealth` returns `total` as `graph.nodes.length` and counts from the same partition, plus the summed loopback count.
 
 ## Connections
 
-- `packages/continuum-kernel/src/phase-state.machine.ts` and `packages/continuum-kernel/src/dispatch.machine.ts` depend only on `xstate` (`assign`, `setup`); `packages/continuum-kernel/src/driver.ts` depends on `xstate` `createActor` and the phase machine.
-- `packages/graph/src/frontier.ts` type-imports from `packages/mcp-server/src/loop-graph.ts` and otherwise uses no I/O.
-- `packages/miner/src/substrate_miner/bridge.py` depends on `httpx`, the standard library, and `token.py`; `__main__.py` lazily imports `bridge`, `token`, and `monitor`. File-system paths and `SUBSTRATE_URL` are module-level constants/environment reads in `bridge.py`.
+- `packages/continuum-kernel/src/phase-state.machine.ts` and `packages/continuum-kernel/src/dispatch.machine.ts` import `assign` and `setup` from `xstate`. `packages/continuum-kernel/src/driver.ts` imports `createActor` from `xstate` and the phase machine and its types from `packages/continuum-kernel/src/phase-state.machine.ts`.
+- `packages/graph/src/frontier.ts` imports only types (`LoopGraphDelta`, `LoopGraphNode`, `LoopStateHistoryEntry`) from `../../mcp-server/src/loop-graph.ts`, relative to that file. `FrontierGraph` is `Pick<​LoopGraphDelta, "nodes" | "edges">`.
 
 ## Review notes
 
-- Check version constants (`KERNEL_VERSION`, `PHASE_MACHINE_VERSION`, `DISPATCH_MACHINE_VERSION`) against any transition or context change, and check hardcoded `from` values in history actions against the actual source states.
-- Check new phase/dispatch events against every state's `on` map, guards, and terminal states; in `driver.ts`, check `can` gating if event shapes change.
-- Check `frontier.ts` changes for edge direction, `TERMINAL_STATES` membership, sorting, duplicate-node handling in `byId`, and the `ready + blocked + terminal` partition.
-- Check `bridge.py` changes for path allowlists in `_target`, `_checked_url` scheme/host rules, bearer resolution order, held-state persistence, and which HTTP statuses unlink, reject, hold, or keep records; check `token.py` surface validation and `monitor.py` output stability (no timestamps beyond the passed-in `today`).
+- Check that any new phase or dispatch event is handled in every state where it should be legal, and that state names hardcoded as `from`/`to` in the phase machine's record actions still match the machine's actual source and target states.
+- Check clearing behaviour for `gateQuestion`, `holdReason`, `holdOrigin`, and `hitlQuestion` on each new transition, especially paths through `held` and `hitl_wait`.
+- Check that `LAND`'s evidence guard and the `RESUME` guard ordering remain as intended if `holdOrigin` can be unset or take new values.
+- Check whether duplicate node ids matter for `packages/graph/src/frontier.ts`: `partition` and `frontier` build `byId` maps that keep the last node per id while iterating all entries in `graph.nodes`.
+- Check version constants against any behavioural change: `KERNEL_VERSION`, `PHASE_MACHINE_VERSION`, and `DISPATCH_MACHINE_VERSION` are exported separately and are not derived from each other.
 
 <!-- openwiki:generated -->
 
@@ -60,9 +61,3 @@ This part of the codebase provides shared continuum state machines, projected-gr
 - `packages/continuum-kernel/src/index.ts`
 - `packages/continuum-kernel/src/phase-state.machine.ts`
 - `packages/graph/src/frontier.ts`
-- `packages/miner/hermes/substrate-skill-miner-monitor.sh`
-- `packages/miner/src/substrate_miner/__init__.py`
-- `packages/miner/src/substrate_miner/__main__.py`
-- `packages/miner/src/substrate_miner/bridge.py`
-- `packages/miner/src/substrate_miner/monitor.py`
-- `packages/miner/src/substrate_miner/token.py`

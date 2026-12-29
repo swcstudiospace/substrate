@@ -1,35 +1,36 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src (44/50)","sourcesHash":"6004813049ab96343cb52a00e69e58352dc23f7ff7fc874ac2a54ebe80c276f7","sourceSha":"84bbdea8ee991650bc1e376679bd39b18d9a6321","sources":["packages/mcp-server/src/room-watch.ts","packages/mcp-server/src/route-policy.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src (44/50)","sourcesHash":"e8577cca6770734900eabf2bdd256a96fc5cf6e51e9089c5123f266b29f25def","sourceSha":"5cc60aa12e9404d78ebb4df63415d4b206d71eb7","sources":["packages/mcp-server/src/room-watch.ts","packages/mcp-server/src/route-policy.ts"]} -->
 # packages/mcp-server/src (44/50)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase holds a per-thread room watch bridge and the declarations that decide which REST routes and MCP tools a scoped caller may reach.
+This part of the codebase watches room threads for messages originating outside `room_post` and declares which REST routes and MCP tools scoped callers may access.
 
 ## Interface
 
-`packages/mcp-server/src/room-watch.ts` exports `ROOM_WATCH_THREADS_MAX` (32), `ROOM_WATCH_BACKOFF_MIN_MS` (1,000), `ROOM_WATCH_BACKOFF_MAX_MS` (60,000), the types `WatchedThread` (`graphId`, `threadId`, nullable `to`), `WatchedMessage` (`id`, `from`), `WatchSink` (`message`, `live`), and `RoomWatchPorts`, plus the class `RoomWatcher`. `RoomWatcher` takes a `RoomWatchPorts` in its constructor and exposes `follow(thread)` to start watching, `resume()` to re-watch recorded threads, and `stop()` to abort all held watches and await in-flight work. `RoomWatchPorts` is the boundary to the outside: `watch`, `threads`, `remember`, `seen`, `mark`, `notice`, `delay`, `log`. No caller of `RoomWatcher` is shown in the given source.
-
-`packages/mcp-server/src/route-policy.ts` exports the `Declaration` union (`{ kind: "repo-gated", by }` or `{ kind: "global", reason }`), the records `REST_ROUTE_POLICY` (keyed by route path) and `MCP_TOOL_POLICY` (keyed by tool name), and the lookup functions `restDeclaration(path)` and `toolDeclaration(tool)`, each returning a `Declaration` or `undefined`. No caller of these lookups is shown in the given source.
+- `packages/mcp-server/src/room-watch.ts` exports `ROOM_WATCH_THREADS_MAX` (`32`), `ROOM_WATCH_BACKOFF_MIN_MS` (`1_000`), `ROOM_WATCH_BACKOFF_MAX_MS` (`60_000`), the `WatchedThread`, `WatchedMessage`, `WatchSink`, and `RoomWatchPorts` interfaces, and `RoomWatcher`.
+- `RoomWatcher.follow(thread)` starts or refreshes a watch; `resume()` restores previously watched threads; `stop()` aborts all watches and awaits in-flight work. No external caller is shown in the given source.
+- `packages/mcp-server/src/route-policy.ts` exports `Declaration`, `REST_ROUTE_POLICY`, `MCP_TOOL_POLICY`, `restDeclaration(path)`, and `toolDeclaration(tool)`. The lookup functions return the matching declaration or `undefined`, using `Object.hasOwn` for the check.
 
 ## Contracts
 
-In `packages/mcp-server/src/room-watch.ts`, `hold` keeps at most `ROOM_WATCH_THREADS_MAX` entries in an insertion-ordered `Map`: re-following a held `threadId` moves it to the newest position, and overflow aborts and removes entries from the oldest end, logging each drop. `keep` reconnects a thread in a loop until its signal aborts, re-calling `remember` only while unregistered and logging when `remember` returns false while continuing to connect. Retries wait `backoff(attempt)`, which is `min(60_000, 1_000 * 2 ** attempt)`; a step that completes calls the `healthy` callback, resetting the attempt counter to 0. `resume` polls `threads()`, treating a rejected promise as null and retrying with `backoff`, and once readable holds only the first 32 entries, reversed so the newest end up last in eviction order, skipping `threadId`s already held.
-
-In `connect`, a null `seen` result throws, which `keep` catches, logs, and retries. Messages arriving before `live()` are buffered; after `live()` they go through a single chained promise so steps run one at a time in order. If a step returns false or rejects, `failed` is set, the watch's combined signal (`AbortSignal.any` of the hold signal and an internal cut signal) is aborted, later queued steps return without running, and the loop reconnects. On first `live()` for an un-baselined thread, `baseline` marks each buffered message id, then marks `null`; for a baselined thread it delivers only `unseen`, which slices the backlog after the last index whose id is in `known`. `deliver` calls `notice` once per distinct `from` in a batch, and marks each message after its notice; any false from `notice` or `mark` returns false immediately, leaving later messages in that batch unmarked.
-
-In `packages/mcp-server/src/route-policy.ts`, both lookups use `Object.hasOwn` on the policy record and return `undefined` for any name not present as an own key. `restDeclaration` first transforms the path with `routeKey` (from `./insights/route.ts`) before the lookup — the exact transformed form is shown only as a templated insight key in the given source. Policy entries are data only: `repo-gated` entries name a check in `by`, `global` entries give a `reason`, and the records themselves perform no gating.
+- `RoomWatcher` holds at most 32 threads. Re-following a held thread only moves it to most-recently-used; exceeding the cap aborts and removes the least-recently-used entries and logs each eviction.
+- `resume()` retries reading the thread list with exponential backoff until it succeeds or `stop()` aborts it, then holds the newest 32 threads oldest-first, skipping any already held.
+- Each watch loop re-registers the thread if not yet remembered, logs failures, and reconnects after `backoff(attempt)`, capped at 60 seconds; a successful step resets the attempt counter.
+- In `connect()`, a `null` ledger result throws. Messages arriving before `live()` are buffered; on `live()`, an un-baselined thread only marks the backlog and then marks the baseline with a `null` id, while a baselined thread delivers only messages after the last already-seen id.
+- Delivery runs strictly sequentially. Per batch, `notice` is called once per sender and always before `mark` for that message; any `false` from `notice`, `mark`, or a step aborts the connection via a cut signal so the work is retried on reconnect, and nothing later in the chain is marked.
+- In `packages/mcp-server/src/route-policy.ts`, a `Declaration` is either `{ kind: "repo-gated", by }` or `{ kind: "global", reason }`. This file only records declarations and returns `undefined` for undeclared names; any refusal based on that is not implemented in the given source.
 
 ## Connections
 
-`packages/mcp-server/src/room-watch.ts` has no imports in the given source; it depends only on the injected `RoomWatchPorts` and on `AbortController`, `AbortSignal.any`, and timers abstracted behind `ports.delay`. All persistence — stored threads, baselined flags, seen ids, notices — lives behind those ports, whose implementations are not shown.
-
-`packages/mcp-server/src/route-policy.ts` imports only `routeKey` from `./insights/route.ts`. Its `by` and `reason` strings name handlers and checks (for example `scopedRepoRefusal`, `scopedGraphRefusal`, `runInsight`) that are defined elsewhere and not shown, so whether each handler actually performs the named check is not verifiable from this source.
+- `RoomWatcher` depends entirely on the injected `RoomWatchPorts`: `watch`, `threads`, `remember`, `seen`, `mark`, `notice`, `delay`, and `log`, plus `AbortController`/`AbortSignal`. No other imports are shown in `packages/mcp-server/src/room-watch.ts`.
+- `packages/mcp-server/src/route-policy.ts` imports `routeKey` from `./insights/route.ts`; the line computing the lookup key is redacted in the given source, so its exact use is not described here.
 
 ## Review notes
 
-For `packages/mcp-server/src/room-watch.ts`, check the eviction loop in `hold` (it aborts from the oldest end while size exceeds the cap), the `healthy` reset placement inside `connect`'s step chain, and the notice-before-mark ordering in `deliver`, since a change there shifts which messages a reconnect replays. Verify `unseen` against a backlog whose last known id is absent (slices from 0) and against a baselined thread with an empty backlog. Check that `stop` still awaits every promise added to `running`, and that a `seen` port returning null still forces a reconnect rather than delivery.
-
-For `packages/mcp-server/src/route-policy.ts`, check that any new route path or tool name gets an entry, since an absent key makes the lookup return `undefined`; that a new templated route is handled by the `routeKey` transform rather than added as a literal key; and that each `repo-gated` entry's `by` string still names the check the handler runs, since this file does not enforce that correspondence itself.
+- Check cap and recency changes against eviction order in `hold()`, and that `stop()` still awaits every promise tracked in `running`.
+- Preserve the notice-before-mark and sequential-step ordering, per-sender dedup scope, baseline behaviour, and the `unseen()` last-known-index slicing; changes there alter duplicate-versus-lost notice behaviour across reconnects and restarts.
+- When adding a route or tool, confirm a matching key was added to the relevant policy record and that the named gating check in the `by` string corresponds to a real handler check elsewhere; this file does not verify either.
+- Verify any change to the redacted lookup-key line in `restDeclaration()` against the templated `/insights/:id` entry, since that behaviour cannot be confirmed from the given source.
 
 <!-- openwiki:generated -->
 
