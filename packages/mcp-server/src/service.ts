@@ -289,7 +289,8 @@ import { runDodGate, type DodEvidence } from "./dod-gate.ts";
 import { nodeArtifact, type NodeArtifact } from "./node-artifact.ts";
 import type { ReducedEvent } from "./memory-graph.ts";
 import { conflictKey, grantedToCaller, memoryExpiry, normalizeSubject, parseScope, visibleToCaller } from "./memory-policy.ts";
-import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallDeps, type RecallReply } from "./memory-recall.ts";
+import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type ClaudeMemRecallPort, type RecallDeps, type RecallReply } from "./memory-recall.ts";
+import { claudeMemConnectorFromConfig, claudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
 import { linkBanks, listTopology, type BankLinkInput, type BankLinkReply, type BankListReply, type BankPolicy } from "./memory-banks.ts";
 // phase-113b:begin
 import { graphContext, relatedLines, RELATED_TIMEOUT_MS, type GraphContext } from "./planes/lightrag-graph.ts";
@@ -445,7 +446,7 @@ import { publishRecordedRecall, recordedRecallOf } from "./recall-replay-produce
 import { forecastBurn, type Forecast, type SloTarget } from "./slo-forecast.ts";
 import { buildLineage, type MemoryLineage } from "./memory-lineage.ts";
 import type { AnalyticsStats } from "./extra-planes-analytics.ts";
-import { type HealthScorecard, memoryHealthScorecard } from "./memory-health.ts";
+import { claudeMemPlaneStatus, type HealthScorecard, memoryHealthScorecard } from "./memory-health.ts";
 import { indexHealthPort } from "./memory-health-port.ts";
 import { type AnomalyScanResult, newAnomalyState, runAnomalyScan } from "./anomaly-ewma.ts";
 import { anomalySeriesReader } from "./recall-telemetry.ts";
@@ -7428,17 +7429,36 @@ export class Substrate {
 	}
 
 	// phase-123b:begin
+	/** W3: the claude-mem recall leg for `recallMemories`, present only when a connection is configured; off/not-configured stays absent, so those replies are byte-identical. */
+	private claudeMemRecallPort(): ClaudeMemRecallPort | undefined {
+		const config = this.config.claudeMem.config;
+		if (config === null) return undefined;
+		return { state: claudeMemLifecycleState(this.config.claudeMem), connector: claudeMemConnectorFromConfig(config) };
+	}
+
 	/**
 	 * NF27 (MF27): the per-bank memory health scorecard. `disabled` with `SUBSTRATE_MEMORY_HEALTH` off, and then no count is read.
 	 * Banks are the configured Hindsight banks (`HINDSIGHT_BANKS`); with none configured the scorecard is empty. Each bank's read runs under a
 	 * deadline and an unreadable bank is named `unavailable`, never scored.
 	 */
-	async memoryHealth(): Promise<HealthScorecard> {
+	async memoryHealth(probeClaudeMem = false): Promise<HealthScorecard> {
 		const index = this.index;
 		if (!this.config.memoryHealth || index === null) return { state: "disabled" };
 		const banks = hindsightBanksFromEnv() ?? [];
 		const prefix = process.env.HINDSIGHT_BANK_PREFIX?.trim() || "sub-";
-		return memoryHealthScorecard(indexHealthPort(index, { bankPrefix: prefix, now: Date.now }), banks, 1500, true);
+		const card = await memoryHealthScorecard(indexHealthPort(index, { bankPrefix: prefix, now: Date.now }), banks, 1500, true);
+		if (card.state !== "ok") return card;
+		// W3: the truthful claude-mem plane reading beside the bank scorecard. Configured planes are probed with one
+		// recall-shaped connector call; an empty account reads "connected, account empty (no sync yet)", never an error.
+		const cmConfig = this.config.claudeMem.config;
+		// F-12 (review round 2): this surface takes no caller, so the probe
+		// is operator-opt-in only - by default the reading reports the
+		// configured state without touching the provider account.
+		const probe = cmConfig === null || !probeClaudeMem ? undefined : async () => {
+			const reply = await claudeMemConnectorFromConfig(cmConfig).timeline(1);
+			return reply.ok ? { ok: true as const, value: reply.value } : reply;
+		};
+		return { ...card, claude_mem: await claudeMemPlaneStatus(this.config.claudeMem, probe, 1_500) };
 	}
 
 	private anomalyState = newAnomalyState({ enabled: false });
@@ -8720,12 +8740,14 @@ export class Substrate {
 		// CF-MEMORY-27: linked banks are only counted until a clean audit of this topology exists.
 		const shadowed = this.config.bankTopology === "enforce" ? await edgesShadowed(this.dataplane) : null;
 		const load = async () => {
+			const cmPort = this.claudeMemRecallPort();
 			const decay = await recallDecayPenalty(index, this.config.recallDecay);
 			const topology = this.recallTopology(index);
 			return recallMemories(
 				{
 					config, banks, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, granted: this.memoryGrant(callerSurface),
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
+					...(cmPort === undefined ? {} : { claudeMem: cmPort }),
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
 					...(shadowed === null || topology.topology === undefined ? topology : { topology: { ...topology.topology, neighbours: async (from: readonly string[], reader: string) => ((await this.recallTopology(index).topology?.neighbours(from, reader)) ?? []).filter((edge) => !shadowed(edge)) } }),
