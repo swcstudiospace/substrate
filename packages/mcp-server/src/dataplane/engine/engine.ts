@@ -17,6 +17,7 @@ import { isGuestSurface, type EventInput, type SubstrateEvent } from "../../type
 import { FEATURES } from "../catalogue/index.ts";
 import type { FeatureSpec, FeatureSurface } from "../catalogue/spec.ts";
 import { createLocks, type Locks } from "./locks.ts";
+import { createSearchIndex, DEFAULT_SEARCH_LIMIT, searchTerms, type SearchableFeature, type SearchIndex } from "./search.ts";
 import type { FeatureStore, StoreFilter, Transition } from "./store.ts";
 import type {
 	ActionContext,
@@ -230,6 +231,8 @@ export class FeatureEngine {
 	private timers: (() => void)[] = [];
 	private stopped = false;
 	private readonly described = new Map<string, unknown>();
+	/** Built by the first search: the entries never change after construction. */
+	private searchIndex: SearchIndex<SearchableFeature> | null = null;
 	private readonly tally: FeatureEngineCounts = { effects: 0, events: 0, observers: 0, dropped: 0, sweeps: 0 };
 	private readonly locks: Locks;
 
@@ -250,8 +253,15 @@ export class FeatureEngine {
 		}
 	}
 
-	/** One feature's actions, roles and input schemas; without one, every feature's names. */
-	describe(feature?: string, surface?: string): QueryOutcome {
+	/**
+	 * One feature's actions, roles and input schemas; with `search`, the features best matching those words; without either,
+	 * every feature's names. `surface` narrows the last two.
+	 */
+	describe(feature?: string, surface?: string, search?: { readonly text: string; readonly limit?: number | undefined }): QueryOutcome {
+		if (search !== undefined) {
+			if (feature !== undefined) return refuse("dataplane.invalid-input", "give feature or search, not both");
+			return this.find(search.text, search.limit ?? DEFAULT_SEARCH_LIMIT, surface);
+		}
 		if (feature !== undefined) {
 			const entry = this.entries.get(feature);
 			return entry === undefined ? refuse("dataplane.unknown-feature", `no data plane feature ${feature}`) : { ok: true, result: this.description(entry) };
@@ -260,6 +270,25 @@ export class FeatureEngine {
 			.filter((entry) => surface === undefined || entry.spec.surface === surface)
 			.map(({ module, spec, enabled }) => ({ id: module.id, name: spec.name, surface: spec.surface, enabled, actions: Object.keys(module.actions), queries: Object.keys(module.queries ?? {}) }));
 		return { ok: true, result: { features } };
+	}
+
+	/** How many features this process serves: what a search looks through. */
+	enabledCount(): number {
+		let count = 0;
+		for (const entry of this.entries.values()) if (entry.enabled) count += 1;
+		return count;
+	}
+
+	/** Only features that run here: a match an agent cannot call is no answer. */
+	private find(text: string, limit: number, surface: string | undefined): QueryOutcome {
+		if (searchTerms(text).length === 0) return refuse("dataplane.invalid-input", "search needs at least one word saying what you want to do");
+		this.searchIndex ??= createSearchIndex(
+			[...this.entries.values()]
+				.filter((entry) => entry.enabled)
+				.map(({ module, spec }) => ({ id: module.id, name: spec.name, surface: spec.surface, problem: spec.problem, actions: Object.keys(module.actions), queries: Object.keys(module.queries ?? {}) })),
+		);
+		const found = this.searchIndex.search(text, limit, surface === undefined ? undefined : (entry) => entry.surface === surface);
+		return { ok: true, result: { matched: found.matched, features: found.features, next: found.matched === 0 ? "no match: try other words, or list a surface with `surface`" : "call dataplane_describe with `feature` for its states, roles and input schemas" } };
 	}
 
 	async get(actor: Actor, feature: string, key: string): Promise<ReadOutcome> {
