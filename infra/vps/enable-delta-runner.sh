@@ -9,6 +9,8 @@
 # restarts substrate-mcp and checks health. A failure after the env file changed puts the previous one back, and one after the resident's token
 # was written also deletes it and disables the resident's unit. No token value is ever printed.
 # It never sets SUBSTRATE_DELTA_RUNNER: turn it on by hand once a probe turn has run on this host.
+# The anchor threads are created in SUBSTRATE_DELTA_ORG when the env file sets it, and in the
+# runner's current Delta organization (delta org list) otherwise.
 #
 #   --remove    stop and disable the runner units and revoke the token and grants. The user, its files and the user manager mask stay.
 #
@@ -336,9 +338,28 @@ if [[ $mode != remove ]]; then
 	as_runner "$PREFIX/bin/delta" --json auth status 2>/dev/null | json_field account_id >/dev/null ||
 		die "the runner is not signed in. Run: sudo -u $RUNNER env HOME=$RUNNER_HOME $PREFIX/bin/delta auth login --no-browser ; approve the code, then run this again"
 
+	# Delta requires the organization on thread create: SUBSTRATE_DELTA_ORG,
+	# the setting the server reads, names it; without one, take the runner's
+	# current organization.
+	organization=$(env_get SUBSTRATE_DELTA_ORG)
+	if [[ -z $organization ]]; then
+		organization=$(as_runner "$PREFIX/bin/delta" --json org list | python3 -I -c '
+import json, sys
+try:
+    organizations = json.load(sys.stdin)["organizations"]
+    current = [org for org in organizations if org.get("current")]
+    chosen = current[0] if current else organizations[0] if len(organizations) == 1 else None
+except Exception:
+    chosen = None
+if not chosen or not isinstance(chosen.get("id"), str) or not chosen["id"]:
+    sys.exit(1)
+print(chosen["id"])
+') || die "cannot resolve the runner's Delta organization; set SUBSTRATE_DELTA_ORG in $ENV_FILE or check: sudo -u $RUNNER env HOME=$RUNNER_HOME $PREFIX/bin/delta org list"
+	fi
+
 	for index in "${!repos[@]}"; do
 		repo="${repos[$index]}"
-		anchor=$(as_runner "$PREFIX/bin/delta" --json thread create --source substrate-runner --external-id "anchor:$repo" --visibility private |
+		anchor=$(as_runner "$PREFIX/bin/delta" --json thread create --source substrate-runner --external-id "anchor:$repo" --visibility private --organization "$organization" |
 			json_field thread_id) || die "cannot create the anchor thread of $repo"
 		worktree=$(as_runner "$PREFIX/bin/delta" --json worktree create --reuse-checkout "${checkouts[$index]}" | json_field reference worktree_id) ||
 			die "cannot create the Delta worktree of $repo"
