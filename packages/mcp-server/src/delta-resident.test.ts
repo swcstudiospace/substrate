@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DeltaRunner } from "./delta-rooms.ts";
-import { fakeDelta } from "./delta-rooms.test-support.ts";
+import { createParseRefusal, fakeDelta } from "./delta-rooms.test-support.ts";
 import { huddleClosedNotice, huddleNotice, roomNotice } from "./room-wake.ts";
 import type { SteerClient, SteerDirective } from "../../cli/src/steer/client.ts";
 import { createDeltaResident, emptyState, fileStateStore, noticeJob, parseDeltaResidentSettings, type DeltaResidentConfig, type ResidentState, type StateStore } from "./delta-resident.ts";
@@ -30,6 +30,8 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 	const run: DeltaRunner = async (args, runOptions) => {
 		const [, verb, id = ""] = args;
 		if (args.includes("--start")) {
+			const refusal = createParseRefusal(args);
+			if (refusal !== null) return refusal;
 			starts.push([...args]);
 			prompts.push(args[args.indexOf("--prompt") + 1] ?? "");
 			return { code: 0, stdout: JSON.stringify({ operation: "created", thread_id: `turn-${prompts.length}` }), stderr: "" };
@@ -139,13 +141,21 @@ describe("a turn", () => {
 		expect(w.posts).toEqual([]);
 	});
 
-	test("the turn's own create names the same organization as the anchor", async () => {
-		const flag = (args: readonly string[], name: string) => args[args.indexOf(name) + 1];
-		for (const [organization, expected] of [["", "org-current"], ["org-set", "org-set"]] as const) {
+	test("the turn's own create carries no organization — the real CLI refuses one beside --start", async () => {
+		for (const organization of ["", "org-set"] as const) {
 			const w = world({ config: { organization } });
 			await w.deliver(directive(roomNotice(GRAPH, "omp")));
-			expect(flag(w.starts[0] ?? [], "--organization")).toBe(expected);
+			expect(w.starts).toHaveLength(1);
+			expect(w.starts[0]).not.toContain("--organization");
+			expect(w.posts).toHaveLength(1);
 		}
+	});
+
+	test("the fake CLI refuses an organization beside --start, as the real one does", async () => {
+		const delta = fakeDelta();
+		const refused = await delta.run(["thread", "create", "--prompt", "x", "--start", "--from", "th-1", "--organization", "org-1"], {});
+		expect(refused.code).toBe(2);
+		expect(refused.stderr).toContain("'--start' cannot be used with '--organization");
 	});
 
 	test("posts the agent's final answer back to the sender, quoting no guest", async () => {

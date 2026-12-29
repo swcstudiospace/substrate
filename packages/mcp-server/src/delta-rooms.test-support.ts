@@ -23,6 +23,15 @@ export interface FakeThread {
 /** What Delta 0.33.0 does to a message before framing it. */
 const escapeAsDelta = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
+/** What `delta` 0.33.0 refuses at parse level on a `thread create`, before anything runs; null when the invocation parses. */
+export function createParseRefusal(args: readonly string[]): { code: number; stdout: string; stderr: string } | null {
+	// The real CLI refuses a visibility without the organization that owns the thread.
+	if (args.includes("--visibility") && !args.includes("--organization")) return { code: 2, stdout: "", stderr: "error: the following required arguments were not provided: --organization <ORG_ID>" };
+	// The real CLI refuses an organization beside --start: the started thread inherits the organization of the thread it starts from.
+	if (args.includes("--start") && args.includes("--organization")) return { code: 2, stdout: "", stderr: "error: the argument '--start' cannot be used with '--organization <ORG_ID>'" };
+	return null;
+}
+
 /** A stand-in for the Delta app: threads keyed by producer id, a sequence per producer, and sends refused outside a turn. */
 export function fakeDelta() {
 	const calls: Call[] = [];
@@ -42,8 +51,8 @@ export function fakeDelta() {
 		if (noun === "auth") return server.account === null ? refuse("signed_out") : { code: 0, stdout: JSON.stringify({ status: "signed_in", account: { account_id: server.account, login: "server" } }, null, 2), stderr: "" };
 		if (noun === "org") return { code: 0, stdout: JSON.stringify({ organizations: orgs.list }, null, 2), stderr: "" };
 		if (verb === "create") {
-			// The real CLI refuses a visibility without the organization that owns the thread.
-			if (args.includes("--visibility") && !args.includes("--organization")) return { code: 2, stdout: "", stderr: "error: the following required arguments were not provided: --organization <ORG_ID>" };
+			const refusal = createParseRefusal(args);
+			if (refusal !== null) return refusal;
 			const external = flag(args, "--external-id");
 			let thread = byExternal.get(external);
 			if (thread === undefined) {
