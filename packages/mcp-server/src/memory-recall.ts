@@ -19,6 +19,7 @@ import type { RecallProvenance } from "./anchor-provenance.ts";
 import { mayFollowEdges, operatorOnlyBanks, selectNeighbours, type BankKind, type BankNeighbourRow, type Neighbour } from "./memory-banks.ts";
 import type { ClaudeMemItem } from "./planes/claude-mem.ts";
 import { recallClaudeMem, type ClaudeMemConnector, type ClaudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
+import { filterClaudeMemItemsForServing, type ClaudeMemGovernance } from "./claude-mem-governance.ts";
 import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
@@ -159,6 +160,12 @@ export interface ClaudeMemRecallPort {
 	state: ClaudeMemLifecycleState;
 	connector: ClaudeMemConnector;
 	limit?: number;
+	/**
+	 * W4.4: the governance the leg serves under (scope grants over provider
+	 * projects + the withheld-id mapping). Absent, the W3 per-surface
+	 * project filter below decides alone, byte-identical to W3.
+	 */
+	governance?: ClaudeMemGovernance;
 }
 
 /** Group Hindsight hits by their kind (`memory` when a hit carries none), preserving first-seen kind order. */
@@ -185,7 +192,12 @@ export function groupClaudeMemItems(items: readonly ClaudeMemItem[]): RecallGrou
 }
 
 /**
- * The claude-mem leg of one recall, through the lifecycle guard. Returns
+ * The claude-mem leg of one recall, through the lifecycle guard. This is
+ * the SOLE egress for claude-mem item content (W4.4, review F-3): the only
+ * other connector consumer is the memory-health probe, which reads a
+ * timeline count and surfaces only an empty/non-empty account reading.
+ * Any future path that serves items must pass them through the same
+ * governance filter this leg applies. Returns
  * null — degrade to Hindsight-only, exactly as if the plane were absent —
  * when the plane is NOT_CONFIGURED/DISABLED or the connector answers an
  * error (fail-open for recall availability). Never throws.
@@ -211,7 +223,16 @@ export async function claudeMemRecallGroups(port: ClaudeMemRecallPort | undefine
 	// not served. A project that names no surface (a repo/project name like
 	// the fixtures' "demo") makes no surface claim and is kept, as is an
 	// item naming no project.
-	const items = callerSurface === null ? out.items : out.items.filter((item) => item.project === null || item.project === callerSurface || !KNOWN_SURFACES.includes(item.project));
+	// W4.4: with governance present, the governance filter decides — scope
+	// grants over the item's project scope and the withheld-id mapping,
+	// with the W3 per-surface rule as its unregistered-scope fallback.
+	// Without it, the W3 filter stands exactly as it was.
+	const items =
+		port.governance !== undefined
+			? filterClaudeMemItemsForServing(out.items, callerSurface, port.governance)
+			: callerSurface === null
+				? out.items
+				: out.items.filter((item) => item.project === null || item.project === callerSurface || !KNOWN_SURFACES.includes(item.project));
 	return { groups: groupClaudeMemItems(items), items };
 }
 

@@ -10,7 +10,9 @@
 import { describe, expect, test } from "bun:test";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { claudeMemPlaneStatus } from "./memory-health.ts";
-import { recallMemories, type ClaudeMemRecallPort, type RecallDeps } from "./memory-recall.ts";
+import { claudeMemRecallGroups, recallMemories, type ClaudeMemRecallPort, type RecallDeps } from "./memory-recall.ts";
+import { MEMORY_SCOPE_EMPTY, type MemoryScopeConfig } from "./memory-scope.ts";
+import type { ClaudeMemItem } from "./planes/claude-mem.ts";
 import type { ClaudeMemConfig } from "./planes/claude-mem.ts";
 import { ClaudeMemFake } from "./planes/claude-mem-fake.ts";
 import { claudeMemConnectorFromConfig, type ClaudeMemConnector, type ClaudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
@@ -249,5 +251,75 @@ describe("claude-mem status reading (memory-health surface)", () => {
 		const status = await claudeMemPlaneStatus({ mode: "shadow", config: CM_CONFIG });
 		expect(status.account).toBe("unknown");
 		expect(status.probe).toBeNull();
+	});
+});
+
+describe("W4.4 governance: scope grants and withholding over the recall leg", () => {
+	function stubConnector(items: ClaudeMemItem[]): ClaudeMemConnector {
+		const reply = async (): Promise<{ ok: true; value: never[] }> => ({ ok: true, value: [] });
+		return {
+			search: async () => ({ ok: true, value: items }),
+			timeline: reply,
+			saveObservations: reply,
+			saveSessionSummary: reply,
+			saveMemory: reply,
+			sessionStart: reply,
+		} as unknown as ClaudeMemConnector;
+	}
+
+	function cmItem(id: string, project: string | null): ClaudeMemItem {
+		return { provenance: { plane: "claude-mem", kind: "observation", id }, text: `text of ${id}`, project, createdAt: null };
+	}
+
+	const ITEMS: ClaudeMemItem[] = [cmItem("obs-omp", "omp"), cmItem("obs-muse", "muse"), cmItem("obs-demo", "demo"), cmItem("obs-none", null)];
+
+	const OMP_SCOPE: MemoryScopeConfig = {
+		registry: new Map([["agent:omp", { scope: "agent:omp", kind: "agent", owner: "omp", bank: null }]]),
+		grants: [],
+	};
+
+	test("without governance the W3 per-surface rule decides alone", async () => {
+		const out = await claudeMemRecallGroups({ state: "SHADOW", connector: stubConnector(ITEMS) }, "q", 2000, "muse");
+		expect(out?.items.map((item) => item.provenance.id)).toEqual(["obs-muse", "obs-demo", "obs-none"]);
+	});
+
+	test("a registered scope without a grant is refused; a grant serves it", async () => {
+		const refused = await claudeMemRecallGroups(
+			{ state: "SHADOW", connector: stubConnector(ITEMS), governance: { scope: OMP_SCOPE, withheldIds: new Set(), withholdingBroken: false } },
+			"q",
+			2000,
+			"muse",
+		);
+		expect(refused?.items.map((item) => item.provenance.id)).toEqual(["obs-muse", "obs-demo", "obs-none"]);
+
+		const grantedScope: MemoryScopeConfig = {
+			registry: OMP_SCOPE.registry,
+			grants: [{ scope: "agent:omp", grantee: "muse", access: "read", granted_by: "test", granted_at: "2026-12-30T00:00:00Z" }],
+		};
+		const granted = await claudeMemRecallGroups(
+			{ state: "SHADOW", connector: stubConnector(ITEMS), governance: { scope: grantedScope, withheldIds: new Set(), withholdingBroken: false } },
+			"q",
+			2000,
+			"muse",
+		);
+		expect(granted?.items.map((item) => item.provenance.id)).toEqual(["obs-omp", "obs-muse", "obs-demo", "obs-none"]);
+	});
+
+	test("a withheld id is dropped before serving, and a broken mapping serves nothing", async () => {
+		const withheld = await claudeMemRecallGroups(
+			{ state: "SHADOW", connector: stubConnector(ITEMS), governance: { scope: MEMORY_SCOPE_EMPTY, withheldIds: new Set(["obs-demo"]), withholdingBroken: false } },
+			"q",
+			2000,
+			"muse",
+		);
+		expect(withheld?.items.map((item) => item.provenance.id)).toEqual(["obs-muse", "obs-none"]);
+
+		const broken = await claudeMemRecallGroups(
+			{ state: "SHADOW", connector: stubConnector(ITEMS), governance: { scope: MEMORY_SCOPE_EMPTY, withheldIds: new Set(), withholdingBroken: true } },
+			"q",
+			2000,
+			"muse",
+		);
+		expect(broken?.items).toEqual([]);
 	});
 });

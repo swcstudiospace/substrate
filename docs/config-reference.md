@@ -490,6 +490,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `CLAUDE_MEM_ACCESS_TOKEN` | secret-ref | none | OAuth access token | no credential: the claude-mem plane is NOT_CONFIGURED even when SUBSTRATE_CLAUDE_MEM is engaged | mcp-server/config.ts | no |
 | `CLAUDE_MEM_REFRESH_TOKEN` | secret-ref | none | OAuth refresh token | no refresh token is held; access-token lifetime and refresh rotation are unprobed provider behaviour | mcp-server/config.ts | no |
 | `CLAUDE_MEM_CLIENT_ID` | string | none | OAuth public client id | no client id is held | mcp-server/config.ts | no |
+| `CLAUDE_MEM_WITHHELD_IDS` | list | none | JSON array of cmem.ai provider item ids withheld from serving (the W4.4 withholding mapping) | no provider items are withheld by id; scope grants over projects and the per-surface project rule still apply | mcp-server/config.ts | no |
 
 ## Docs plane (LightRAG)
 
