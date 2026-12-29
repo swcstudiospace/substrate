@@ -71,7 +71,8 @@ export class ClaudeMemFake {
 		let id: unknown = null;
 		if (typeof init?.body === "string" && init.body.length > 0) {
 			try {
-				const parsed = JSON.parse(init.body) as Record<string, unknown>;
+				const rawParsed: unknown = JSON.parse(init.body);
+				const parsed: Record<string, unknown> = rawParsed !== null && typeof rawParsed === "object" ? Object.fromEntries(Object.entries(rawParsed)) : {};
 				rpcMethod = typeof parsed.method === "string" ? parsed.method : "";
 				id = parsed.id ?? null;
 				if (parsed.params !== null && typeof parsed.params === "object") {

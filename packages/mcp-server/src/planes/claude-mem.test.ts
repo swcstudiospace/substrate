@@ -199,7 +199,8 @@ describe("error paths never throw and never leak the credential", () => {
 
 	test("an explicit success:false receipt is not acknowledged, even with an id", async () => {
 		const stub = async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-			const parsed = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, unknown>;
+			const rawParsed: unknown = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
+			const parsed: Record<string, unknown> = rawParsed !== null && typeof rawParsed === "object" ? Object.fromEntries(Object.entries(rawParsed)) : {};
 			if (parsed.method === "initialize") return Response.json({ jsonrpc: "2.0", id: parsed.id, result: {} });
 			if (parsed.method === "notifications/initialized") return new Response(null, { status: 202 });
 			return Response.json({ jsonrpc: "2.0", id: parsed.id, result: { content: [{ type: "text", text: JSON.stringify({ id: "obs-9", success: false }) }] } });
