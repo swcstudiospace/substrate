@@ -461,6 +461,10 @@ at `off`, replays can duplicate, which is why the client checks `/healthz` first
 have been seen to dedupe. Rollback is setting the variable back to `off`: `_ik` already
 stored is ordinary payload data and nothing needs cleaning.
 
+## Zk proofs and the SOON witness (`anchors_zk`, `anchors_soon`)
+
+Both tables are created on first use, so a deployment with the feature off has neither. `anchors_zk` holds one SP1 proof per anchored hour (`SUBSTRATE_ZK_PROOF`, `docs/dataplane/ledger-proofs.md`); `anchors_soon` one row per hour and SOON genesis (`SUBSTRATE_SOON_ANCHOR`, `infra/soon-testnet/README.md`). Neither replaces the `anchors` row, which stays the record of the devnet anchor.
+
 ## Second chain: EVM testnet anchoring (`SUBSTRATE_EVM_ANCHOR`)
 
 Off by default. Off: no EVM I/O, no `anchors_evm` table, and anchoring,

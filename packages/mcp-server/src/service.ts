@@ -19,6 +19,7 @@ import {
 	IngestLagTracker,
 	PLANES,
 	PlaneRegistry,
+	CircuitBreaker,
 	gatedFetch,
 	readIngestLag,
 	type AdmissionClass,
@@ -290,6 +291,7 @@ import { conflictKey, grantedToCaller, memoryExpiry, normalizeSubject, parseScop
 import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallDeps, type RecallReply } from "./memory-recall.ts";
 import { linkBanks, listTopology, type BankLinkInput, type BankLinkReply, type BankListReply, type BankPolicy } from "./memory-banks.ts";
 // phase-113b:begin
+import { graphContext, relatedLines, RELATED_TIMEOUT_MS, type GraphContext } from "./planes/lightrag-graph.ts";
 import { buildCausalChain, CAUSAL_DEADLINE_MS, CAUSAL_MAX_ROOTS, fitBecauseUnits, renderBecauseLines, type CausalReader } from "./brief-causal.ts";
 import { BANDIT_READ_MS, classifyIntent, DEFAULT_ROUTED_LIMIT, RECALL_SOURCE_NAMES, shareLimit, staticSourceMix, type RecallIntent, type RecallSourceMix, type RecallSourceName as RankedSourceName } from "./brief-recall-intent.ts";
 // phase-113g:begin
@@ -397,7 +399,8 @@ import { ForgetUnavailableError, forgetDocumentId, planeDeleteFor } from "./memo
 import { verifyMemoryRecord, MemoryVerifyError, type MemoryVerifyResult } from "./memory-verify.ts";
 import type { QualityEvidence } from "./memory-quality.ts";
 import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenance.ts";
-import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
+import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary, type SoonPorts, type ZkPorts } from "./anchor-verify-deps.ts";
+import { createZkChain, type ZkChain } from "./zk-proof.ts";
 // phase-115m:begin
 import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
 import { ConsumerLagSweep, createConsumerLagMonitor, jetStreamConsumerReader, type ConsumerSnapshot } from "./jetstream-lag.ts";
@@ -462,6 +465,7 @@ import { EVENTS_ADMISSION } from "./dataplane/features/events/index.ts";
 import { BANK_ADMISSION } from "./dataplane/features/memory/late/index.ts";
 import { SupersetAlertBridge } from "./superset/alert-bridge.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
+import { brainOp, createBrainClient, withBrain, type BrainClient } from "./planes/anda-brain.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { DecisionEnvelope } from "./anda/decision-events.ts";
 import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
@@ -1192,6 +1196,8 @@ export const VERIFY_PENDING_MS = 3 * HOUR_MS;
 export const VERIFY_RPC_TIMEOUT_MS = 5_000;
 export const VERIFY_RPC_ATTEMPTS = 2;
 export const VERIFY_RPC_BACKOFF_MS = 200;
+/** The SOON chain is on loopback: a slow answer means it is down. */
+const SOON_VERIFY_RPC_TIMEOUT_MS = 5_000;
 
 /** The verdict of an hour whose transaction signer is not accepted: `mismatch` is a known bad signer, `unverified` leaves it open. */
 interface SignerFault {
@@ -1813,6 +1819,8 @@ export class Substrate {
 	private readonly andaFetch: FetchLike;
 	/** The Anda client: null-configured (and sending nothing) unless an Anda URL is set and `SUBSTRATE_ANDA` is not off. */
 	private readonly andaClient: NexusPort & { snapshot(): AndaSnapshot };
+	/** The Anda Brain sidecar beside the Nexus, already folded into `andaClient`; null unless `SUBSTRATE_ANDA_BRAIN` is on with a URL. */
+	private readonly andaBrain: BrainClient | null;
 	/** Databend fetch, gated on the warehouse plane's own breaker. Tests inject the fake underneath; production uses the global fetch. */
 	private readonly databendFetch: FetchLike;
 	/** The Databend warehouse client (ADR 0016): null-configured without `DATABEND_URL`, when every call answers `not-configured` and sends nothing. */
@@ -2152,6 +2160,8 @@ export class Substrate {
 			hindsightFetch?: FetchLike;
 			teiFetch?: FetchLike;
 			andaFetch?: FetchLike;
+			/** Tests inject the `fetch` under the Anda Brain client. */
+			andaBrainFetch?: FetchLike;
 			// phase-120a:begin
 			/** Tests inject the v1.18 planes (a fake `fetch` under them); production starts them through `startExtraPlanes`. */
 			extraPlanes?: ExtraPlanes;
@@ -2452,10 +2462,10 @@ export class Substrate {
 		}
 		if (andaWriteJournal !== null && andaConfig === null) {
 			process.stderr.write(
-				"[substrate] anda write journal: SUBSTRATE_ANDA_WRITE_JOURNAL is on but the Anda client is not configured (no ANDA_NEXUS_URL or ANDA_BRAIN_URL, or every Anda mode off); no write event is recorded\n",
+				"[substrate] anda write journal: SUBSTRATE_ANDA_WRITE_JOURNAL is on but the Anda client is not configured (no ANDA_NEXUS_URL, or every Anda mode off); no write event is recorded\n",
 			);
 		}
-		this.andaClient = createAndaClient(
+		const nexus = createAndaClient(
 			andaConfig === null
 				? null
 				: {
@@ -2467,6 +2477,22 @@ export class Substrate {
 					},
 			{ fetch: this.andaFetch },
 		);
+		const brainConfig = andaConfig?.brain ?? null;
+		// The Brain has its own breaker: a sidecar that is down or slow never sheds Nexus calls.
+		this.andaBrain =
+			brainConfig === null
+				? null
+				: createBrainClient(brainConfig, {
+						fetch: gatedFetch(
+							{ plane: "anda", breaker: config.breaker.enabled ? new CircuitBreaker("anda", config.breaker) : null, observe: null },
+							stores?.andaBrainFetch ?? fetch,
+							brainOp,
+						),
+					});
+		this.andaClient =
+			this.andaBrain === null || brainConfig === null
+				? nexus
+				: withBrain(nexus, this.andaBrain, brainConfig.mode, (line) => process.stderr.write(redact(`[substrate] ${line}\n`)));
 		// SUBSTRATE_ANDA_LEDGER_SUBMIT (MF18): the devnet decision submitter, built only when its mode is not off, so off
 		// boots exactly as before. A non-devnet RPC URL, or a missing signer, fails boot with a typed error.
 		const andaSubmitMode = andaConfig?.ledgerSubmitMode ?? "off";
@@ -2496,7 +2522,7 @@ export class Substrate {
 						// XFD-72: a late plane settles `timed-out` instead of holding the answer (LightRAG's own timeout is 180 s).
 						planeDeadlinesMs: RECALL_DEFAULT_PLANE_DEADLINES_MS,
 						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
-						formationGate: (space) => this.nexusAttempt("maintain", space),
+						formationGate: (space) => this.formationAllowed(space),
 						onDeferred: async (decision) => {
 							if (this.dataplane?.runs("recall")) await this.dataplane.features().create("CF-RECALL-14", decision);
 						},
@@ -2574,11 +2600,14 @@ export class Substrate {
 				});
 		// phase-121a:end
 		// phase-114a:begin
-		// v1.17 phase 114 (MF12): the Anda sleep job. Off unless SUBSTRATE_ANDA_SLEEP is on; it needs the Nexus wiring and a Greptime ledger.
+		// v1.17 phase 114 (MF12): the Anda sleep job. Off unless SUBSTRATE_ANDA_SLEEP is on; settlement is the Brain's,
+		// so it also needs the Brain, the Nexus wiring and a Greptime ledger.
 		const sleepLedger = this.greptime;
-		if (config.andaSleep && this.andaWiring !== null && sleepLedger !== null) {
+		if (config.andaSleep && this.andaBrain === null) {
+			process.stderr.write("[substrate] anda sleep: SUBSTRATE_ANDA_SLEEP is on but no Anda Brain is configured (ANDA_BRAIN_URL and SUBSTRATE_ANDA_BRAIN); no sleep job is registered\n");
+		} else if (config.andaSleep && this.andaWiring !== null && sleepLedger !== null) {
 			this.andaSleepJob = registerAndaSleepJob(true, {
-				port: { ...this.andaClient, maintain: async (space, scope) => ((await this.nexusAttempt("maintain", space)) ? this.andaClient.maintain(space, scope) : { ok: false, reason: "space-refused" }) },
+				port: this.andaClient,
 				space: SHARED_SPACE,
 				readInput: () => readAndaSleepInput({ history: sleepLedger, journalPath: formationQueueJournalPath(), deadlineMs: ANDA_SLEEP_READ_DEADLINE_MS }),
 				ledger: sleepLedger,
@@ -7752,7 +7781,10 @@ export class Substrate {
 			},
 		});
 		// phase-113b: MF10 `because` lines ride the merged answer; off, `withBecause` returns it unchanged.
-		const mergedReply = await this.withRecallId(await this.withBecause(merged), query, surface);
+		// ADR 0035: graph relations for a relational or causal query, read beside `because` so neither waits on the other.
+		const [caused, related] = await Promise.all([this.withBecause(merged), this.graphRelated(query, callerRepo)]);
+		const identified = await this.withRecallId(caused, query, surface);
+		const mergedReply = related.length === 0 ? identified : { ...identified, related };
 		// F14: an unscoped search must not carry entries or derived hits from a registered scope the
 		// caller holds no read grant for. Applied after the cache, like the recall filter, so a cached
 		// reply is judged under the grants in force now.
@@ -8189,6 +8221,26 @@ export class Substrate {
 	}
 	// phase-113b:end
 
+	/**
+	 * ADR 0035: `A —keywords→ B (source)` lines from the knowledge graph for a relational or causal query, carried as `related`
+	 * on a memory search. Off, under repository scoping (the graph spans every repository), for any other intent, or when the
+	 * caller's repository owns no dataset, there are none and no call is made. With a repository named, only relations sourced
+	 * in its datasets remain, as on recall's document leg. Fails open within {@link RELATED_TIMEOUT_MS}.
+	 */
+	private async graphRelated(query: string, repo: string | null): Promise<string[]> {
+		const lightrag = this.config.lightrag;
+		if (!this.config.docsGraph.read || lightrag === null || this.config.repoScope.enforced) return [];
+		const { intent } = classifyIntent(query);
+		if (intent !== "relational" && intent !== "causal") return [];
+		let datasets: readonly string[] | undefined;
+		if (repo !== null) {
+			// A failed read of the checkouts yields no lines rather than every repository's.
+			datasets = await this.repoRecallDatasets(repo).catch(() => []);
+			if (datasets.length === 0) return [];
+		}
+		return relatedLines(await graphContext(lightrag, query, this.lightragFetch, { timeoutMs: RELATED_TIMEOUT_MS, ...(datasets === undefined ? {} : { datasets }) }));
+	}
+
 	/** The documents leg of one composed recall: the docs plane's own query door, adapted to source hits. An unconfigured plane answers empty, never a failure. */
 	private async andaLightragHits(query: string, limit: number, repo?: string): Promise<SourceHit[]> {
 		if (this.config.docsBackend === "index") return this.indexHits(query, limit, repo);
@@ -8199,6 +8251,16 @@ export class Substrate {
 		return outcome.chunks.map((chunk): SourceHit => ({ source: "lightrag", concept: chunk.title, text: chunk.content, score: chunk.score, provenance: chunk.sourceUrl }));
 	}
 
+	/** The datasets recall reads for a caller in `repo` (`recallDatasets`), reading the checkouts' origins once. */
+	private async repoRecallDatasets(repo: string | undefined): Promise<readonly string[]> {
+		this.recallOrigins ??= datasetsByOrigin(this.config.planningCheckouts, this.docsRegistry, nodePlanningFs()).catch((cause: unknown) => {
+			// Read again at the next recall rather than keep a failure for the life of the process.
+			this.recallOrigins = null;
+			throw cause;
+		});
+		return recallDatasets(await this.knownDocsDatasets(), repo, await this.recallOrigins);
+	}
+
 	/**
 	 * The documents leg over the document index (ADR 0029), in the caller's repository when it is a dataset (`recallDatasets`). It keeps the `lightrag` source name,
 	 * which the composer's deadlines, mix weights and parity rows are keyed by. Under repository scoping it is empty: a
@@ -8207,12 +8269,7 @@ export class Substrate {
 	private async indexHits(query: string, limit: number, repo?: string): Promise<SourceHit[]> {
 		const index = this.docsIndex;
 		if (index === null || this.config.repoScope.enforced) return [];
-		this.recallOrigins ??= datasetsByOrigin(this.config.planningCheckouts, this.docsRegistry, nodePlanningFs()).catch((cause: unknown) => {
-			// Read again at the next recall rather than keep a failure for the life of the process.
-			this.recallOrigins = null;
-			throw cause;
-		});
-		const datasets = recallDatasets(await this.knownDocsDatasets(), repo, await this.recallOrigins);
+		const datasets = await this.repoRecallDatasets(repo);
 		if (datasets.length === 0) return [];
 		const answered = await index.retrieve(query, datasets, limit);
 		if (!answered.ok) throw new Error(answered.reason);
@@ -10811,11 +10868,56 @@ export class Substrate {
 		};
 	}
 
+	/** Breakers of the zk simulation and the SOON witness: they outlive the per-call ports. */
+	private readonly zkBreaker = new PlaneBreaker();
+	private readonly soonBreaker = new PlaneBreaker();
+
+	/** The zk proof check, or null when SUBSTRATE_ZK_PROOF is off. */
+	private zkPorts(): ZkPorts | null {
+		const config = this.config.zkProof;
+		const greptime = this.greptime;
+		if (config === null) return null;
+		const { programId } = config;
+		const { rpcUrl, pubkey } = this.config.solana;
+		let chain: ZkChain | null = null;
+		return {
+			programId,
+			chain: () => {
+				// Verification is blocked before this without a devnet URL; the payer of a simulation only has to exist.
+				if (programId === null || pubkey === null) throw new Error("the zk check needs SUBSTRATE_ZK_PROGRAM_ID and SOLANA_ANCHOR_PUBKEY");
+				chain ??= createZkChain({ rpcUrl, programId, payer: pubkey });
+				return chain;
+			},
+			readRow: async (hourStartMs) => (greptime === null ? null : greptime.zkAnchorForPeriod(hourStartMs)),
+			breaker: this.zkBreaker,
+		};
+	}
+
+	/** The SOON witness, or null when SUBSTRATE_SOON_ANCHOR is off. */
+	private soonPorts(): SoonPorts | null {
+		const config = this.config.soonAnchor;
+		const greptime = this.greptime;
+		if (config === null) return null;
+		let rpc: Rpc | null = null;
+		return {
+			genesis: config.genesis,
+			problem: config.problem,
+			rpc: () => {
+				rpc ??= createRpc({ url: config.rpcUrl, timeoutMs: SOON_VERIFY_RPC_TIMEOUT_MS, attempts: 1, backoffMs: 0 });
+				return rpc;
+			},
+			readRow: async (hourStartMs) => (greptime === null ? null : greptime.soonAnchorForPeriod(hourStartMs, config.genesis)),
+			breaker: this.soonBreaker,
+		};
+	}
+
 	/** The ledger and devnet reads anchor verification goes through. Built per call; the RPC client is built on first use, so an unconfigured Solana never constructs one. */
 	private anchorVerifyPorts(): AnchorVerifyPorts {
 		let rpc: Rpc | null = null;
 		return {
 			evm: this.evmPorts(),
+			zk: this.zkPorts(),
+			soon: this.soonPorts(),
 			ledger: this.greptime,
 			rowToEvent,
 			rpc: () => {
@@ -11013,7 +11115,8 @@ export class Substrate {
 				return { event_id: event.id, hash: event.hash };
 			},
 			emit: (input) => this.emit(input, { writer: input.surface }),
-			verifyAnchor: (eventId, sessionId, surface) => verifyCheckpointRef(this.anchorVerifyPorts(), eventId, { sessionId, surface }),
+			// No `soon` section: rollback discards it, and a stalled SOON RPC must not cost the anchor deadline.
+			verifyAnchor: (eventId, sessionId, surface) => verifyCheckpointRef({ ...this.anchorVerifyPorts(), soon: null }, eventId, { sessionId, surface }),
 			selectEntries: (sessionId, afterIso, untilIso, writer) => this.selectRollbackEntries(sessionId, afterIso, untilIso, writer),
 			// No index means no entries exist, so a recorded batch has nothing to name: absent, which leaves that batch ignored.
 			readEntry: async (id) => (this.index === null ? null : await this.index.readEntry(id)),
@@ -15120,7 +15223,7 @@ export class Substrate {
 	 * cached chunks and is never stored.
 	 */
 	async searchDocs(
-		input: { question?: unknown; datasets?: unknown; session_id?: unknown; steering_session_id?: unknown; steering?: unknown; repo_id?: unknown; planning_hash?: unknown; context?: unknown; probe?: unknown; cooling?: unknown },
+		input: { question?: unknown; datasets?: unknown; session_id?: unknown; steering_session_id?: unknown; steering?: unknown; repo_id?: unknown; planning_hash?: unknown; context?: unknown; probe?: unknown; cooling?: unknown; graph?: unknown },
 		callerSurface: Surface | null,
 		live?: LiveAccessOptions,
 	): Promise<SearchReply> {
@@ -15131,12 +15234,37 @@ export class Substrate {
 			const validated = DOCS_SEARCH_INPUT.parse(wire);
 			const caller = live?.caller ?? { surface: null, isOperator: false };
 			return this.executeLiveCall({ caller, tool: "docs_search", args: live?.invocationArgs ?? validated, operation: "private-read", sessionId: validated.steering_session_id, sessionBinding: live?.sessionBinding, transport: live?.transport }, async prepared => {
-				const reply = await this.searchDocsMeasured({ ...validated, probe, cooling }, callerSurface, prepared);
+				const reply = await this.searchDocsWithGraph({ ...validated, probe, cooling }, callerSurface, prepared);
 				await this.liveBoundary.recheck(prepared);
 				return reply;
 			}, live?.preparedLiveDispatch);
 		}
-		return this.searchDocsMeasured(input, callerSurface);
+		return this.searchDocsWithGraph(input, callerSurface);
+	}
+
+	/**
+	 * ADR 0035: with `graph: true` and `SUBSTRATE_DOCS_GRAPH=on`, the graph around the question is read beside the search and
+	 * attached as `graph_context`, after the cached reply, so the cache key and the stored value are unchanged. Under
+	 * repository scoping there is none, since the graph spans every repository. Named `datasets` keep only the sources of those the search reads.
+	 */
+	private async searchDocsWithGraph(
+		input: { question?: unknown; datasets?: unknown; session_id?: unknown; steering_session_id?: unknown; steering?: unknown; repo_id?: unknown; planning_hash?: unknown; context?: unknown; probe?: unknown; cooling?: unknown; graph?: unknown },
+		callerSurface: Surface | null, prepared?: PreparedLiveCall,
+	): Promise<SearchReply> {
+		const question = input.question;
+		if (input.graph !== true || !this.config.docsGraph.read || this.config.repoScope.enforced || typeof question !== "string" || question.trim() === "") {
+			return this.searchDocsMeasured(input, callerSurface, prepared);
+		}
+		const lightrag = this.config.lightrag;
+		const named = Array.isArray(input.datasets) ? input.datasets : undefined;
+		const graph: Promise<GraphContext> = lightrag === null
+			? Promise.resolve({ entities: [], relations: [], degraded: "lightrag unconfigured" })
+			: named === undefined
+				? graphContext(lightrag, question, this.lightragFetch)
+				// Only the named datasets the search itself reads: an unknown name returns no page, so no graph source.
+				: this.knownDocsDatasets().then((known) => graphContext(lightrag, question, this.lightragFetch, { datasets: known.filter((name) => named.includes(name)) }));
+		const [reply, graph_context] = await Promise.all([this.searchDocsMeasured(input, callerSurface, prepared), graph]);
+		return { ...reply, graph_context };
 	}
 
 	private async searchDocsMeasured(
@@ -19048,7 +19176,7 @@ export class Substrate {
 		// A store that throws is down. `/healthz` has to answer that; a 500 would hide the outage from the monitor.
 		const probes = this.healthProbes(timeoutMs, true);
 		const indexStore = this.index;
-		const [greptimeReading, index, hindsightOk, lightragOk, lazy, capacity, ledgerCapacity] = await Promise.all([
+		const [greptimeReading, index, hindsightOk, lightragOk, lazy, capacity, ledgerCapacity, brainReady] = await Promise.all([
 			probes.greptime,
 			probes.index,
 			probes.hindsight,
@@ -19056,6 +19184,7 @@ export class Substrate {
 			this.healthzLazyProbes(),
 			indexStore ? this.indexCapacityForHealth(indexStore) : Promise.resolve(null),
 			probes.ledgerCapacity,
+			this.andaBrainProbe(),
 		]);
 		// The jobs and archive reads run after the probes, as on main: the Greptime ping has its verdict before the ledger's
 		// coverage read asks the same breaker for a call.
@@ -19126,6 +19255,7 @@ export class Substrate {
 				latencyMs: andaSeen.lastLatencyMs,
 				lifecycle: andaSeen.lifecycle,
 				operations: { ...andaSeen.operations },
+				...(brainReady === null ? {} : { brain: brainReady ? ("ready" as const) : ("unreachable" as const) }),
 			},
 			capacity: { index: capacity, ledger: ledgerCapacity },
 			jobs: { ledger: ledgerJobs.ledger, ledgerReason: ledgerJobs.reason, ...(indexArchive !== null ? { index: indexArchive } : {}) },
@@ -19384,13 +19514,16 @@ export class Substrate {
 		};
 	}
 
-	/** CF-RECALL-15: whether to try a Nexus operation, saying why not. An unattested or unreadable one is tried as before. */
-	private async nexusAttempt(operation: "maintain", space: string): Promise<boolean> {
+	/**
+	 * CF-RECALL-15: whether to try a formation into `space`, saying why not. It follows the space's attested `recall`
+	 * answer (a space the Nexus lacks is `unprovisioned`); an unattested or unreadable one is tried as before.
+	 */
+	private async formationAllowed(space: string): Promise<boolean> {
 		if (!this.dataplane?.runs("recall")) return true;
 		const health = await this.andaClient.health();
 		if (!health.ok || health.value.version === null) return true;
-		const gate = await nexusGate(this.dataplane.serverContext(), operation, space, health.value.version).catch(() => ({ attempt: true as const }));
-		if (!gate.attempt) process.stderr.write(`[substrate] anda ${operation} not attempted: ${redact(gate.reason).slice(0, 200)}\n`);
+		const gate = await nexusGate(this.dataplane.serverContext(), "recall", space, health.value.version).catch(() => ({ attempt: true as const }));
+		if (!gate.attempt) process.stderr.write(`[substrate] anda formation not attempted: ${redact(gate.reason).slice(0, 200)}\n`);
 		return gate.attempt;
 	}
 
@@ -19944,6 +20077,20 @@ export class Substrate {
 		return verdicts;
 	}
 
+	/** The field behind `andaBrainProbe`: the last probe and when it started. */
+	private andaBrainProbeShare: { at: number; probe: Promise<boolean> } | null = null;
+
+	/** Whether the Anda Brain answers `/info`, reused for `HEALTHZ_PROBE_WINDOW_MS`; `null` without a Brain, which sends nothing. */
+	private andaBrainProbe(): Promise<boolean | null> {
+		if (this.andaBrain === null) return Promise.resolve(null);
+		const now = Date.now();
+		const share = this.andaBrainProbeShare;
+		if (share !== null && now - share.at >= 0 && now - share.at < HEALTHZ_PROBE_WINDOW_MS) return share.probe;
+		const probe = this.andaBrain.ready(HEALTH_PROBE_MS);
+		this.andaBrainProbeShare = { at: now, probe };
+		return probe;
+	}
+
 	/** The field behind `teiProbe`: the last probe and when it started. */
 	private teiProbeShare: { at: number; probe: Promise<boolean | null> } | null = null;
 
@@ -20292,7 +20439,7 @@ export interface SubstrateHealth {
 	/** The Databend warehouse's cached part (ADR 0016): configured or not, the last probe's version and latency, and its breaker. Health never probes it; `ok` is null until a probe has answered. */
 	databend: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null };
 	/** The Anda nexus's cached part (v1.15 W2), mirroring the `databend` sibling entry: configured or not, the last probe's version and latency, the nexus lifecycle (FSM state), and a copy of the client snapshot's terminal operation-outcome counts — zero-filled when unconfigured, exactly as `AndaSnapshot` returns them. Health never probes it; `ok` is null until a probe has answered. */
-	anda: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null; lifecycle: AndaSnapshot["lifecycle"]; operations: { [state: string]: number } };
+	anda: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null; lifecycle: AndaSnapshot["lifecycle"]; operations: { [state: string]: number }; brain?: "ready" | "unreachable" };
 	capacity: { index: IndexCapacity | null; ledger: LedgerCapacity | null };
 	/** Scheduled-job health (uplift-3 N6): `ledger` is `null` with `ledgerReason` set when the ledger is unconfigured, unreachable or still being read. */
 	jobs: { ledger: LedgerJobsHealth | null; ledgerReason: string | null; index?: IndexArchiveHealth };

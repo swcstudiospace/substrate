@@ -48,7 +48,6 @@ describe("not configured", () => {
 		});
 		expect(await anda.probe(SPACE, "x")).toEqual({ ok: false, reason: "not-configured" });
 		expect(await anda.attention(SPACE)).toEqual({ ok: false, reason: "not-configured" });
-		expect(await anda.maintain(SPACE, "daydream")).toEqual({ ok: false, reason: "not-configured" });
 		expect(await anda.exportDigest(SPACE)).toEqual({ ok: false, reason: "not-configured" });
 		expect(fake.requests).toHaveLength(0);
 		expect(anda.snapshot()).toEqual({ version: null, lastLatencyMs: null, lifecycle: "unconfigured", operations: { success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 } });
@@ -167,7 +166,7 @@ describe("observe and recall", () => {
 		expect(recall.value.hits[0]?.text).toBe(text);
 	});
 
-	test("probe, revise, attention and the settlement read behave as the pinned server does", async () => {
+	test("probe, revise and attention behave as the pinned server does", async () => {
 		const fake = new AndaFake();
 		const anda = provisionedClient(fake);
 		const commitmentId = fake.seedCommitment(SPACE, {
@@ -198,10 +197,6 @@ describe("observe and recall", () => {
 		expect(attention.value[0]?.kind).toBe("commitment");
 		expect(attention.value[0]?.text).toBe("ship the nexus by friday");
 		expect(attention.value[0]?.dueAt).toBe("2027-01-15T00:00:00.000Z");
-
-		// The pinned primer carries no settlement counts, so the settlement read is an honest refusal.
-		expect(await anda.maintain(SPACE, "quick")).toEqual({ ok: false, reason: "bad-response" });
-		expect(JSON.stringify(fake.requests.map((request) => request.body))).toContain("DESCRIBE PRIMER");
 	});
 
 	test("the raw escape hatch returns the primer document as JSON text", async () => {

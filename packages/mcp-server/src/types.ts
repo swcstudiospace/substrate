@@ -98,6 +98,10 @@ export const SURFACES = [
 	// operator surface, so SUBSTRATE_TOKEN_CORPUS is also carried in
 	// SUBSTRATE_OPERATOR_TOKENS. See docs/corpus-surface.md.
 	"corpus",
+	// The Delta runner resident (`delta-resident.ts`): an unprivileged
+	// surface that answers room and huddle notices with one Delta agent turn.
+	// After `corpus` so earlier positions never move. See docs/delta-rooms.md.
+	"delta",
 	// Phase 17 (2026-10-08 operator decision): host jobs (anchor, skills sync,
 	// dispatcher) emit under this reviewed system surface with payload.runtime
 	// naming the job. EVENT_KINDS is unchanged. See docs/event-vocabulary.md.

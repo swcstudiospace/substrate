@@ -79,8 +79,6 @@ export interface RecallPorts {
 		link(link: LedgerLink): Promise<void>;
 	};
 	nexusSpaces?(): Promise<readonly string[] | null>;
-	/** A dry run of a settlement: whether the nexus answers settlement counts for `space`. */
-	nexusMaintenanceProbe?(space: string): Promise<NexusProbeReply>;
 }
 
 export function ports(context: ServerContext): RecallPorts {

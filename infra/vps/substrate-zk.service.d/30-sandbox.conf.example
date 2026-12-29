@@ -1,0 +1,56 @@
+# substrate-zk.service sandbox drop-in (uplift-5 U5-2). AN EXAMPLE: the `.example` suffix keeps it out of
+# every `*.conf` reader (systemd, doctor-units.ts, doctor-runtime.ts), and nothing in this repo
+# installs it. It is operator-installed, after the transient test below.
+# See docs/runbooks/vps-hardening.md for the class rationale and the directive reasons.
+#
+# sandbox-class: A
+# exposure-ceiling: 5.0
+#
+# Writes: /data/substrate-zk only (HOME and TMPDIR: circuit artefacts, the installed prover, scratch files).
+# Reads: /opt/agent-substrate/current, the bun binary under /root and the anchor keypair.
+# Unmeasured: whether the prover writes anywhere else; a `read-only file system` error names the path.
+#
+# Test first, as a transient unit (changes no unit file). The state directory is a THROWAWAY name on purpose.
+#
+#   systemd-run --pipe --wait --collect \
+#     -p ProtectSystem=strict \
+#     -p ProtectHome=read-only \
+#     -p ProtectKernelModules=true \
+#     -p ProtectKernelLogs=true \
+#     -p ProtectClock=true \
+#     -p ProtectHostname=true \
+#     -p LockPersonality=true \
+#     -p RestrictRealtime=true \
+#     -p RestrictSUIDSGID=true \
+#     -p RestrictNamespaces=true \
+#     -p SystemCallArchitectures=native \
+#     -p 'CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE' \
+#     -p ReadWritePaths=/data/substrate-zk \
+#     -p StateDirectory=u5-sandbox-test \
+#     /bin/sh -c '/root/.local/share/reflex/bun/bin/bun --version && ! test -w /root && test -w /data/substrate-zk && test -w /var/lib/u5-sandbox-test'
+#
+# Afterwards remove the throwaway directory:
+#   rm -rf /var/lib/u5-sandbox-test
+#
+# Install (nothing below runs unless the operator runs it):
+#
+#   install -m 0644 infra/vps/substrate-zk.service.d/30-sandbox.conf.example \
+#     /etc/systemd/system/substrate-zk.service.d/30-sandbox.conf
+#   systemctl daemon-reload
+#
+# Rollback: rm /etc/systemd/system/substrate-zk.service.d/30-sandbox.conf, then `systemctl daemon-reload`.
+
+[Service]
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
+ReadWritePaths=/data/substrate-zk

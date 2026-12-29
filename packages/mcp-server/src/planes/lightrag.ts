@@ -76,7 +76,7 @@ export function isGraphMode(mode: LightragQueryMode): boolean {
  */
 export function lightragOp(method: string, url: string): string {
 	const path = url.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/\?.*$/, "");
-	if (path === "/query") return "query";
+	if (path === "/query" || path === "/query/data") return "query";
 	if (path === "/health") return "health";
 	if (path === "/documents/upload" || path === "/documents/text" || path === "/documents/texts") return "upload";
 	if (path === "/documents/scan") return "scan";

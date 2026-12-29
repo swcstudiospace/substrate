@@ -7,7 +7,7 @@ import { isOwnerOrOperator, ports, SURFACE_SCHEMA, type NexusProbeReply } from "
 
 export const CAPABILITY = "CF-RECALL-15";
 export const ATTENTION = "CF-RECALL-17";
-export const NEXUS_OPERATIONS = ["recall", "attention", "probe", "export", "forget", "maintain"] as const;
+export const NEXUS_OPERATIONS = ["recall", "attention", "probe", "export", "forget"] as const;
 type Operation = (typeof NEXUS_OPERATIONS)[number];
 
 export interface CapabilityData extends RecallNexusCapability {
@@ -30,10 +30,6 @@ async function probeOperation(context: ServerContext, operation: Operation, spac
 			const reply = await nexus.forget({ space, assertionId: "capability-probe", dryRun: true });
 			// "No such element" is a well-formed answer.
 			return !reply.ok && reply.reason === "unavailable" ? { ok: true } : reply;
-		}
-		case "maintain": {
-			const probe = ports(context).nexusMaintenanceProbe;
-			return probe === undefined ? null : probe.call(context.deps.substrate, space);
 		}
 	}
 }
@@ -120,6 +116,8 @@ export const capabilityModule = feature<CapabilityData>({
 			const known = new Map<string, { operation: Operation; space: string }>();
 			for await (const record of walkRecords<CapabilityData>(context, CAPABILITY)) {
 				const { operation, space } = record.data;
+				// A stored row of an operation that is no longer attested (settlement is the Brain's) is left as it is.
+				if (!NEXUS_OPERATIONS.includes(operation)) continue;
 				known.set(`${operation}|${space}`, { operation, space });
 				if (record.data.serverVersion !== version) await context.features.act(CAPABILITY, record.key, "reprobe");
 				else if (record.state === "unknown") await probeAll(context, record.key);

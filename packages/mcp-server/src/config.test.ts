@@ -32,6 +32,7 @@ import {
 	loadConfig,
 	parseRedisUrl,
 	railwayHostingFromEnv,
+	readSoonAnchor,
 	surfaceForToken,
 	teiFromEnv,
 	tokenConfig,
@@ -764,9 +765,11 @@ describe("Anda brain reach", () => {
 		expect(andaFromEnv({})).toBeNull();
 	});
 
-	test("ANDA_NEXUS_URL wins over ANDA_BRAIN_URL, the URL is trimmed, and the mode defaults off", () => {
-		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off", recallMode: "off", ledgerSubmitMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
-		expect(andaFromEnv({ ANDA_BRAIN_URL: "http://127.0.0.1:8300", ANDA_API_KEY: " key ", SUBSTRATE_ANDA: " SHADOW ", SUBSTRATE_ANDA_TIMEOUT_MS: "2500" })).toEqual({
+	test("the Nexus URL is trimmed, the mode defaults off, and ANDA_BRAIN_URL never stands in for it", () => {
+		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// " })).toEqual({ url: "http://127.0.0.1:8300", brain: null, timeoutMs: 4000, mode: "off", recallMode: "off", ledgerSubmitMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
+		expect(andaFromEnv({ ANDA_BRAIN_URL: "http://127.0.0.1:8300", SUBSTRATE_ANDA: "enforce", SUBSTRATE_ANDA_BRAIN: "enforce" })).toBeNull();
+		expect(andaFromEnv({ ANDA_NEXUS_URL: "http://127.0.0.1:8300", ANDA_API_KEY: " key ", SUBSTRATE_ANDA: " SHADOW ", SUBSTRATE_ANDA_TIMEOUT_MS: "2500" })).toEqual({
+			brain: null,
 			url: "http://127.0.0.1:8300",
 			apiKey: "key",
 			timeoutMs: 2500,
@@ -776,6 +779,15 @@ describe("Anda brain reach", () => {
 			ledgerSubmitMode: "off",
 			ledgerThreshold: 0.5,
 		});
+	});
+
+	test("the Brain needs its URL, its own flag and a global mode that is not off", () => {
+		const env = { ANDA_NEXUS_URL: "http://127.0.0.1:8300", ANDA_BRAIN_URL: "http://127.0.0.1:8043/", SUBSTRATE_ANDA: "enforce" };
+		expect(andaFromEnv(env)?.brain).toBeNull();
+		expect(andaFromEnv({ ...env, SUBSTRATE_ANDA_BRAIN: "on" })?.brain).toBeNull();
+		expect(andaFromEnv({ ...env, SUBSTRATE_ANDA_BRAIN: " Shadow " })?.brain).toEqual({ url: "http://127.0.0.1:8043", mode: "shadow", timeoutMs: 10_000 });
+		expect(andaFromEnv({ ...env, SUBSTRATE_ANDA_BRAIN: "enforce", SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS: "1" })?.brain).toMatchObject({ mode: "enforce", timeoutMs: 100 });
+		expect(andaFromEnv({ ...env, SUBSTRATE_ANDA: "off", SUBSTRATE_ANDA_BRAIN: "enforce" })?.brain).toBeNull();
 	});
 
 	test("feature modes follow the global mode when unset, win when named, and a bad value is off", () => {
@@ -806,7 +818,7 @@ describe("Anda brain reach", () => {
 
 	test("the chosen Anda URL is classed like a data-plane endpoint: loopback, a listed proxy or direct", () => {
 		expect(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8300" }).dbEndpoints.anda).toBe("loopback");
-		expect(loadConfig({ ANDA_BRAIN_URL: "http://anda.example.test:8300", SUBSTRATE_DB_PROXY_ALLOW: "anda.example.test:8300" }).dbEndpoints.anda).toBe("proxy");
+		expect(loadConfig({ ANDA_NEXUS_URL: "http://anda.example.test:8300", SUBSTRATE_DB_PROXY_ALLOW: "anda.example.test:8300" }).dbEndpoints.anda).toBe("proxy");
 		expect(loadConfig({ ANDA_NEXUS_URL: "http://anda.example.test:8300" }).dbEndpoints.anda).toBe("direct");
 		// The database planes' own classes are untouched by it.
 		expect(loadConfig({ ANDA_NEXUS_URL: "http://anda.example.test:8300" }).dbEndpoints.classes).toEqual({});
@@ -951,5 +963,14 @@ describe("SUBSTRATE_FRESHNESS_LINEAR_TEAM", () => {
 	test("a configured team id is kept, trimmed, and never throws boot", () => {
 		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1" }).freshnessLinearTeam).toBe("team-1");
 		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "  team-1  " }).freshnessLinearTeam).toBe("team-1");
+	});
+});
+
+describe("readSoonAnchor", () => {
+	const GENESIS = "11111111111111111111111111111111";
+
+	test("takes only a loopback RPC", () => {
+		expect(readSoonAnchor({ SUBSTRATE_SOON_ANCHOR: "on", SUBSTRATE_SOON_GENESIS: GENESIS })?.problem).toBeNull();
+		expect(readSoonAnchor({ SUBSTRATE_SOON_ANCHOR: "on", SUBSTRATE_SOON_GENESIS: GENESIS, SUBSTRATE_SOON_RPC_URL: "https://rpc.example.org" })?.problem).toContain("loopback");
 	});
 });
