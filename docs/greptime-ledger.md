@@ -385,6 +385,11 @@ unchanged; the server honours a client `ts` exactly as it always has.
 | `accept` | A valid key is stored in the event's payload under the reserved key `_ik`. | only a replay-marked request that carries a key; every other request costs zero extra reads |
 | `enforce` | As `accept`. | every request that carries a key |
 
+A `tool.receipt` event with a session is the exception to `off` (and, with
+`SUBSTRATE_TOOL_RECEIPTS=on`, to every row above): the server keys it `tcr:<receipt id>` and
+stores that as `_ik`. With receipts off it is looked up only when the request is a marked
+replay, so a capture spool that re-sends a receipt whose reply was lost stores one event.
+
 Under `accept` and `enforce` any payload `_ik` the caller wrote is stripped first and
 never trusted. `_ik` is appended as the payload's **last** key after redaction and the
 size cap, so it is inside the hashed event (no schema change, no `ALTER`: the
@@ -460,6 +465,10 @@ at `off`, replays can duplicate, which is why the client checks `/healthz` first
 `/healthz` reports it; only then enable a client spool. `enforce` is for after replays
 have been seen to dedupe. Rollback is setting the variable back to `off`: `_ik` already
 stored is ordinary payload data and nothing needs cleaning.
+
+## Zk proofs and the SOON witness (`anchors_zk`, `anchors_soon`)
+
+Both tables are created on first use, so a deployment with the feature off has neither. `anchors_zk` holds one SP1 proof per anchored hour (`SUBSTRATE_ZK_PROOF`, `docs/dataplane/ledger-proofs.md`); `anchors_soon` one row per hour and SOON genesis (`SUBSTRATE_SOON_ANCHOR`, `infra/soon-testnet/README.md`). Neither replaces the `anchors` row, which stays the record of the devnet anchor.
 
 ## Second chain: EVM testnet anchoring (`SUBSTRATE_EVM_ANCHOR`)
 

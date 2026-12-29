@@ -1,0 +1,40 @@
+[Unit]
+Description=Agent Substrate graph feed: send changed document-index pages to LightRAG (substrate-doc-graph-feed.timer; ADR 0035, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-prod-lightrag.service
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/packages/mcp-server/src/docs-graph-feed-run.ts
+
+[Service]
+# One run: at most SUBSTRATE_DOCS_GRAPH_FEED_MAX_DOCS changed pages. Does nothing unless the shared env file sets
+# SUBSTRATE_DOCS_GRAPH_FEED=on, and writes nothing while the LightRAG pipeline is busy or the extraction LLM does not
+# answer. Staged, not installed (docs/docs-search-ingest.md). Seed the ledger once before enabling the timer.
+Type=oneshot
+# Extraction takes minutes per chunk on a small local model, and the run waits for each page to settle.
+TimeoutStartSec=infinity
+Environment=HOME=/root
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun packages/mcp-server/src/docs-graph-feed-run.ts
+EnvironmentFile=/etc/substrate/substrate.env
+
+SyslogIdentifier=substrate-doc-graph-feed
+
+Slice=substrate.slice
+# A background pass: it yields CPU and IO to the server and the stores.
+Nice=15
+CPUQuota=25%
+MemoryMax=1G
+TasksMax=256
+IOSchedulingClass=idle
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# It writes no file: the ledger is in Postgres.
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

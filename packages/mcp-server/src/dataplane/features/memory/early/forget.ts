@@ -1,5 +1,6 @@
 /** CF-MEMORY-10 and 11: forgetting every copy of an entry, then probing recall until none surfaces. */
 import { z } from "zod";
+import { formationKey } from "../../../../anda/formation.ts";
 import { SHARED_SPACE, spaceForSurface } from "../../../../anda/port.ts";
 import { entryState, planDigest, planEntry, type PlanEntry } from "../../../../governed-forget.ts";
 import { isForgetMarker } from "../../../../memory-forget.ts";
@@ -30,7 +31,7 @@ interface Assertion {
 
 export interface LayerReceipt {
 	readonly entryId: string;
-	readonly layer: "index" | "anda" | "warehouse" | Copy["layer"];
+	readonly layer: "index" | "anda" | "anda-brain" | "warehouse" | Copy["layer"];
 	readonly bank?: string | undefined;
 	readonly reached: boolean;
 	readonly detail?: string | undefined;
@@ -58,7 +59,7 @@ const ASSERTIONS = z.array(z.object({ space: ID, assertionId: ID })).max(50).def
 const JOB_INPUT = z.object({ entryIds: IDS, planDigest: z.string().regex(/^[0-9a-f]{64}$/), andaAssertions: ASSERTIONS });
 const LAYER = z.object({
 	entryId: ID,
-	layer: z.enum(["index", "surface", "leaf", "area", "top", "summary", "anda", "warehouse"]),
+	layer: z.enum(["index", "surface", "leaf", "area", "top", "summary", "anda", "anda-brain", "warehouse"]),
 	bank: z.string().max(63).optional(),
 	reached: z.boolean(),
 	detail: z.string().max(300).optional(),
@@ -114,11 +115,38 @@ async function andaReceipt(deps: FeatureDeps, entry: MemoryEntry): Promise<Layer
 			if (recalled.reason === "not-configured") return { ...base, reached: true, detail: "Anda is not configured" };
 			return { ...base, reached: false, detail: `Anda ${recalled.reason}` };
 		}
-		if (recalled.value.hits.some((hit) => holds(words(hit.text), text))) {
+		// Brain hits are `<type>: <name>` lines no assertion id reaches; `brainReceipt` covers the Brain.
+		if (recalled.value.hits.some((hit) => !hit.provenance?.startsWith("anda-brain:") && holds(words(hit.text), text))) {
 			return { ...base, reached: false, detail: `Anda still holds it in ${space}: retry with its assertion id` };
 		}
 	}
 	return { ...base, reached: true };
+}
+
+/** Erase the entry's mirrored observation from the Anda Brain; undefined when no Brain is configured. */
+async function brainReceipt(deps: FeatureDeps, entry: MemoryEntry, prior: JobData["layers"]): Promise<LayerReceipt | undefined> {
+	const port = deps.substrate.andaPort();
+	if (port.forgetObservation === undefined) return undefined;
+	const base = { entryId: entry.id, layer: "anda-brain" as const };
+	const space = spaceForSurface(String(entry.writer));
+	// A writer with no space was never observed.
+	if (space === null) return { ...base, reached: true };
+	const forgotten = await port.forgetObservation({ space, text: entry.text, actor: String(entry.writer), idempotencyKey: formationKey(entry.id) });
+	// Text past the plane's bounds was never mirrored.
+	if (!forgotten.ok) return forgotten.reason === "input-refused" ? { ...base, reached: true } : { ...base, reached: false, detail: `Anda Brain ${forgotten.reason}` };
+	switch (forgotten.value.state) {
+		case "erased":
+			return { ...base, reached: true };
+		case "busy":
+			return { ...base, reached: false, detail: "the Anda Brain is still forming: retry when it is idle" };
+		case "unverified":
+			return { ...base, reached: false, detail: "the Anda Brain erased the source but may still hold what it formed from it" };
+		case "excluded": {
+			// Its outcome cannot be read back, so an earlier run's answer for this entry stands.
+			const earlier = prior.find((layer): layer is LayerReceipt => layer.entryId === entry.id && layer.layer === "anda-brain");
+			return earlier ?? { ...base, reached: true, detail: "an earlier forget excluded it; not checked again" };
+		}
+	}
 }
 
 async function warehouseReceipt(deps: FeatureDeps, entry: MemoryEntry): Promise<LayerReceipt> {
@@ -131,7 +159,7 @@ async function warehouseReceipt(deps: FeatureDeps, entry: MemoryEntry): Promise<
 	return held ? { ...base, reached: false, detail: "warehouse rows still hold the text; the substrate has no warehouse delete" } : { ...base, reached: true };
 }
 
-const SPOKEN: Readonly<Record<string, string>> = { index: "the index", anda: "Anda", warehouse: "the warehouse" };
+const SPOKEN: Readonly<Record<string, string>> = { index: "the index", anda: "Anda", "anda-brain": "the Anda Brain", warehouse: "the warehouse" };
 
 export function forgetModules(plane: Plane): FeatureModule[] {
 	/** Index mark first so serving stops, then every copy, then a read back of each layer. */
@@ -162,7 +190,11 @@ export function forgetModules(plane: Plane): FeatureModule[] {
 			if (read.ok && read.document === null) layers.push({ ...base, reached: true });
 			else layers.push({ ...base, reached: false, detail: read.ok ? "the document is still there" : read.reason });
 		}
-		for (const entry of entries.values()) layers.push(await andaReceipt(deps, entry), await warehouseReceipt(deps, entry));
+		for (const entry of entries.values()) {
+			layers.push(await andaReceipt(deps, entry), await warehouseReceipt(deps, entry));
+			const brain = await brainReceipt(deps, entry, data.layers);
+			if (brain !== undefined) layers.push(brain);
+		}
 		await context.features.act(FORGET, key, layers.every((layer) => layer.reached) ? "complete" : "incomplete", { layers });
 	};
 

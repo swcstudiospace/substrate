@@ -1,16 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { AndaFake } from "../../../anda-fake.ts";
+import { BRAIN_ENV, freshRecorder, recordingScheduler, substrateOver } from "../../../anda-sleep.test-support.ts";
 import { attentionForSteering, attentionModule, capabilityModule, nexusGate, ATTENTION, CAPABILITY } from "./nexus.ts";
 import { claude, rig } from "./testkit.ts";
 
 function attesting() {
-	const state = { version: "1.0", spaces: ["sub-shared"], maintain: { ok: false, reason: "bad-response" } as { ok: boolean; reason?: string }, refused: false, probes: 0 };
+	const state = { version: "1.0", spaces: ["sub-shared"], export: { ok: false, reason: "bad-response" } as { ok: boolean; reason?: string }, refused: false, probes: 0, maintains: 0 };
 	const reply = async () => {
 		state.probes += 1;
 		return state.refused ? { ok: false, reason: "space-refused" } : { ok: true, value: {} };
 	};
 	const rigged = rig([capabilityModule], {
-		andaPort: () => ({ health: async () => ({ ok: true, value: { version: state.version } }), recall: reply, attention: reply, probe: reply, exportDigest: reply, forget: reply }),
-		nexusMaintenanceProbe: async () => state.maintain,
+		andaPort: () => ({ health: async () => ({ ok: true, value: { version: state.version } }), recall: reply, attention: reply, probe: reply, exportDigest: async () => state.export, forget: reply, maintain: async () => {
+			state.maintains += 1;
+			return reply();
+		} }),
 		nexusSpaces: async () => state.spaces,
 	});
 	return { ...rigged, state };
@@ -18,9 +22,32 @@ function attesting() {
 
 describe("CF-RECALL-15", () => {
 	test("Given a Nexus without settlement counts, when attested, then the sleep job stops requesting maintenance and says why.", async () => {
+		const { h, state } = attesting();
+		await h.sweep();
+		const attested = await h.features.list<{ operation: string }>(CAPABILITY);
+		expect(attested.length).toBeGreaterThan(0);
+		expect(attested.map((record) => record.data.operation)).not.toContain("maintain");
+		expect(state.maintains).toBe(0);
+
+		const { scheduler, registrations } = recordingScheduler();
+		const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			substrateOver(new AndaFake(), { SUBSTRATE_ANDA_SLEEP: "on" }, scheduler, freshRecorder());
+			expect(stderr.mock.calls.map(([line]) => String(line)).join("")).toContain("no Anda Brain is configured");
+		} finally {
+			stderr.mockRestore();
+		}
+		expect(registrations).toEqual([]);
+
+		const withBrain = recordingScheduler();
+		substrateOver(new AndaFake(), { SUBSTRATE_ANDA_SLEEP: "on", ...BRAIN_ENV }, withBrain.scheduler, freshRecorder());
+		expect(withBrain.registrations).toHaveLength(1);
+	});
+
+	test("Given an operation the Nexus cannot answer, when attested, then callers are told not to try it and why.", async () => {
 		const { h, context } = attesting();
 		await h.sweep();
-		const gate = await nexusGate(context, "maintain", "sub-shared", "1.0");
+		const gate = await nexusGate(context, "export", "sub-shared", "1.0");
 		expect(gate).toMatchObject({ attempt: false, reason: expect.stringContaining("bad-response") });
 	});
 
@@ -42,10 +69,10 @@ describe("CF-RECALL-15", () => {
 		const { h, state } = attesting();
 		await h.sweep();
 		state.version = "2.0";
-		state.maintain = { ok: true };
+		state.export = { ok: true };
 		await h.sweep();
 		const records = await h.features.list<{ serverVersion: string }>(CAPABILITY);
-		expect(records.filter((record) => record.data.serverVersion === "2.0").map((record) => record.state)).toEqual(Array(6).fill("supported"));
+		expect(records.filter((record) => record.data.serverVersion === "2.0").map((record) => record.state)).toEqual(Array(5).fill("supported"));
 	});
 });
 

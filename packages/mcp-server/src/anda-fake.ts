@@ -11,7 +11,7 @@
  * The model is the pinned server's, in miniature: spaces exist only when provisioned (the default space
  * always does), an observation lands as an Evidence element, a replayed idempotency key answers the
  * original outcome, evidence refuses revision, `PURGE` is the only forget, and the primer document carries
- * content counts — never the Brain-side settlement counts, so `maintain` rehearses its honest refusal.
+ * content counts.
  *
  * The call log records bearer *presence*, never the value: a credential must not land in a test log.
  */

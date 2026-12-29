@@ -49,7 +49,9 @@ export function droppedBySurface(env: Env, sinceMs: number): Map<string, number>
 		}
 		for (const line of text.split("\n")) {
 			try {
-				const { at, surface, count } = JSON.parse(line) as { at?: unknown; surface?: unknown; count?: unknown };
+				const entry: unknown = JSON.parse(line);
+				if (typeof entry !== "object" || entry === null || !("at" in entry) || !("surface" in entry) || !("count" in entry)) continue;
+				const { at, surface, count } = entry;
 				if (typeof at !== "number" || at < sinceMs || typeof surface !== "string" || typeof count !== "number") continue;
 				dropped.set(surface, (dropped.get(surface) ?? 0) + count);
 			} catch {

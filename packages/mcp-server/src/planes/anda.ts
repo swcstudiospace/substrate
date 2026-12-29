@@ -13,10 +13,8 @@
  * a REST memory route.
  *
  * What the pinned Nexus does not offer, this client does not invent:
- * - Settlement counts are Brain-side. `maintain` is the settlement *read*: it executes `DESCRIBE PRIMER`
- *   and maps the four counts when a primer ever prints them; the pinned primer carries none of them, so
- *   against it `maintain` answers `bad-response` — the counts are never zero-filled guesses (Wave C / F4
- *   names the Brain-side settlement surface that closes this).
+ * - Settlement is the Brain's (`anda-brain.ts`, `withBrain`). The Nexus has none to run or read, so this
+ *   client's `maintain` answers `not-configured` and sends nothing.
  * - There is no read by client key. `exactRead` (MF16, off unless configured) is a point read by element
  *   id, `FIND` with an `{id}` matcher under `EVIDENCE` or `CONCEPT` as the id's kind tag says; checked
  *   against the pinned server (0.14.2), where a missing or purged element is an empty result.
@@ -37,24 +35,21 @@
  */
 import { BreakerOpenError, type PlaneFetch } from "@substrate/observability";
 import { OPERATION_STATES, transitionNexus, transitionOperation, type NexusState, type OperationEvent, type OperationState } from "../anda/fsm.ts";
-import {
-	SETTLEMENT_SCOPES,
-	type AttentionItem,
-	type ExactAssertion,
-	type ForgetInput,
-	type ForgetOutput,
-	type NexusHealth,
-	type NexusPort,
-	type NexusReason,
-	type NexusResult,
-	type ObserveInput,
-	type ObserveReceipt,
-	type RecallHit,
-	type RecallInput,
-	type RecallOutput,
-	type ReviseInput,
-	type SettlementReport,
-	type SettlementScope,
+import type {
+	AttentionItem,
+	ExactAssertion,
+	ForgetInput,
+	ForgetOutput,
+	NexusHealth,
+	NexusPort,
+	NexusReason,
+	NexusResult,
+	ObserveInput,
+	ObserveReceipt,
+	RecallHit,
+	RecallInput,
+	RecallOutput,
+	ReviseInput,
 } from "../anda/port.ts";
 import type {
 	KipErrorObject,
@@ -75,7 +70,7 @@ export interface AndaClientConfig {
 	exactRead?: boolean;
 	/**
 	 * FR-31b write attribution: when set, the client reports every settled write attempt (observe, revise,
-	 * forget (not a dry run), maintain, and every executeKip that is not a known read ({@link kipReadOnly})) to this hook after it settles, including one that threw (reported with
+	 * forget (not a dry run), and every executeKip that is not a known read ({@link kipReadOnly})) to this hook after it settles, including one that threw (reported with
 	 * the thrown cause's closed reason before the throw propagates). The hook is observational only: it is
 	 * called synchronously with the settled facts and its exceptions are swallowed, so journaling can
 	 * never change a write's outcome. Absent, nothing is reported.
@@ -85,7 +80,7 @@ export interface AndaClientConfig {
 
 /** One settled Nexus write attempt, as the client reports it to the FR-31b attribution hook. */
 export interface AndaWriteEvent {
-	method: "observe" | "revise" | "forget" | "maintain" | "executeKip";
+	method: "observe" | "revise" | "forget" | "executeKip";
 	space: string;
 	/** The observe input's actor; null for the methods whose inputs carry none. */
 	actor: string | null;
@@ -209,7 +204,7 @@ function isBreakerOpen(cause: unknown): boolean {
 }
 
 /** The closed reason for a thrown cause: the breaker's refusal and a timeout keep their names, the rest is `unavailable`. */
-function classify(cause: unknown): NexusReason {
+export function classify(cause: unknown): NexusReason {
 	if (isBreakerOpen(cause)) return "breaker-open";
 	if (isTimeout(cause)) return "timeout";
 	return "unavailable";
@@ -232,16 +227,16 @@ function validLimit(limit: number | undefined): boolean {
 	return limit === undefined || (Number.isInteger(limit) && limit > 0);
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
+export function asRecord(value: unknown): Record<string, unknown> | null {
 	return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-function stringField(record: Record<string, unknown>, key: string): string | null {
+export function stringField(record: Record<string, unknown>, key: string): string | null {
 	const value = record[key];
 	return typeof value === "string" && value !== "" ? value : null;
 }
 
-function numberField(record: Record<string, unknown>, key: string): number | null {
+export function numberField(record: Record<string, unknown>, key: string): number | null {
 	const value = record[key];
 	return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -826,55 +821,6 @@ export function createAndaClient(
 		}
 	}
 
-	async function maintain(space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> {
-		try {
-			if (config === null) return { ok: false, reason: "not-configured" };
-			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
-			if (!(SETTLEMENT_SCOPES as readonly string[]).includes(scope)) return { ok: false, reason: "input-refused" };
-			const sent = await executeOps(space, [{ language: "META", command: "DESCRIBE PRIMER" }]);
-			if (!sent.ok) return sent;
-			const op = sent.value[0];
-			if (op === undefined) return { ok: false, reason: "bad-response" };
-			const failure = opFailure(op);
-			if (failure !== null) return { ok: false, reason: failure };
-			// The primer document rides as a JSON object, or as JSON text under a `document` key. The four
-			// settlement counts are read wherever a primer prints them (the document, its contents, or a
-			// nested counts block); a primer without every count — the pinned Nexus's included — is
-			// `bad-response`, never a zero-filled report.
-			let doc = asRecord(op.result);
-			if (doc !== null && typeof doc.document === "string") {
-				try {
-					doc = asRecord(JSON.parse(doc.document));
-				} catch {
-					return { ok: false, reason: "bad-response" };
-				}
-			}
-			if (doc === null) return { ok: false, reason: "bad-response" };
-			const contents = asRecord(doc.contents);
-			const candidates = [doc, contents, contents === null ? null : asRecord(contents.counts)];
-			const keys = ["formed_since_last", "corrections", "commitments_due", "archived"] as const;
-			for (const candidate of candidates) {
-				if (candidate === null) continue;
-				const values = keys.map((key) => numberField(candidate, key));
-				if (values.every((value) => value !== null)) {
-					return {
-						ok: true,
-						value: {
-							scope,
-							formedSinceLast: values[0] ?? 0,
-							corrections: values[1] ?? 0,
-							commitmentsDue: values[2] ?? 0,
-							archived: values[3] ?? 0,
-						},
-					};
-				}
-			}
-			return { ok: false, reason: "bad-response" };
-		} catch (cause) {
-			return { ok: false, reason: classify(cause) };
-		}
-	}
-
 	async function exportDigest(space: string): Promise<NexusResult<{ digest: string; bytes: number }>> {
 		try {
 			if (config === null) return { ok: false, reason: "not-configured" };
@@ -974,8 +920,6 @@ export function createAndaClient(
 	// misclassifies still leaves a row (kind `write` when the command names a write verb anywhere, else `unclassified`).
 	const journaledForget = async (input: ForgetInput): Promise<NexusResult<ForgetOutput>> =>
 		input.dryRun ? forget(input) : journaled(() => forget(input), { method: "forget", space: input.space, actor: null, idempotencyKey: null, verb: null, namesWriteVerb: false });
-	const journaledMaintain = async (space: string, scope: SettlementScope): Promise<NexusResult<SettlementReport>> =>
-		journaled(() => maintain(space, scope), { method: "maintain", space, actor: null, idempotencyKey: null, verb: null, namesWriteVerb: false });
 	const journaledExecuteKip = async (space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>> => {
 		if (config === null || config.onWrite === undefined) return executeKip(space, command, timeoutMs);
 		const verb = kipVerb(command);
@@ -993,7 +937,7 @@ export function createAndaClient(
 		forget: journaledForget,
 		probe,
 		attention,
-		maintain: journaledMaintain,
+		maintain: async () => ({ ok: false, reason: "not-configured" }),
 		exportDigest,
 		exactRead,
 		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts } }),

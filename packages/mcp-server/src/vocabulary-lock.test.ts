@@ -80,6 +80,7 @@ describe("the closed event vocabulary", () => {
 			"swarm-a30-custody",
 			"duet",
 			"corpus",
+			"delta",
 			"substrate",
 			"muse-agent",
 			"guest-01",

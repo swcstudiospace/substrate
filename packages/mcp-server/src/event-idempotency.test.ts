@@ -1090,6 +1090,17 @@ describe("tool receipts (SUBSTRATE_TOOL_RECEIPTS)", () => {
 		expect(ledger.lookups()).toEqual([]);
 	});
 
+	test("with every flag off a spool replay of a receipt that landed stores no second event", async () => {
+		const ledger = fakeLedger();
+		const substrate = substrateWith({});
+		const sent = { ...receipt(), ts: FIRST_TS };
+		const first = await substrate.emit(sent, { gate: true, writer: "omp" });
+		const replay = await substrate.emit(sent, { gate: true, writer: "omp", replay: true });
+		expect(replay).toMatchObject({ stored: true, deduplicated: true });
+		expect(replay.event.id).toBe(first.event.id);
+		expect(ledger.rows).toHaveLength(1);
+	});
+
 	async function serve(): Promise<{ substrate: Substrate; call: (meta?: Record<string, unknown>) => Promise<void>; post: (body: EventInput) => Promise<void> }> {
 		const env = { ...RECEIPTS, SUBSTRATE_TOKEN_OMP: "omp-test-token", SUBSTRATE_HEALTHZ_CACHE_MS: "0", SUBSTRATE_LEDGER_WRITE_PROBE_S: "0" };
 		const loaded = loadConfig(env);

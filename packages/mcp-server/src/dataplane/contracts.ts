@@ -127,9 +127,10 @@ export function mutatingTool(tool: string): boolean {
 	return !READ_ONLY_TOOLS.has(own.replace(/^_+/, "").toLowerCase());
 }
 
+/** The argument names a capture reports, within what `parseToolCallCapture` accepts: no empty name, none over the bound. */
 export function argsKeys(args: unknown): string[] {
 	if (args === null || typeof args !== "object" || Array.isArray(args)) return [];
-	return Object.keys(args).sort().slice(0, CAPTURE_LIMITS.argsKeys).map((key) => key.slice(0, CAPTURE_LIMITS.key));
+	return Object.keys(args).filter((key) => key !== "").sort().slice(0, CAPTURE_LIMITS.argsKeys).map((key) => key.slice(0, CAPTURE_LIMITS.key));
 }
 
 export type ParsedCapture = { ok: true; value: ToolCallCapture } | { ok: false; problem: string };

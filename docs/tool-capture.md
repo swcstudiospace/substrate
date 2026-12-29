@@ -16,7 +16,7 @@ A report never blocks or fails the tool call: it times out after 1.5 s and the h
 
 ### What an outage keeps
 
-A report that got no answer, a `5xx` or a `429` is kept in `$XDG_STATE_HOME/substrate/dataplane/tool-receipts-spool.jsonl` (default `~/.local/state`), already redacted, and sent again after the next report the server accepts or at the end of the session. The spool is bounded like the collectors' event spool (`SUBSTRATE_EVENT_SPOOL_MAX`, `_MAX_BYTES`, `_TTL_H`, `_MAX_ATTEMPTS`, [collectors.md](collectors.md)); `SUBSTRATE_EVENT_SPOOL` itself is not needed. What is dropped instead (another `4xx`, a full or expired spool, omp's full queue) is counted by surface in `tool-capture-drops.jsonl` beside it.
+A report that got no answer, a `5xx` or a `429` is kept in `$XDG_STATE_HOME/substrate/dataplane/tool-receipts-spool.jsonl` (default `~/.local/state`), already redacted, and sent again after the next report the server accepts or at the end of the session. The spool is bounded like the collectors' event spool (`SUBSTRATE_EVENT_SPOOL_MAX`, `_MAX_BYTES`, `_TTL_H`, `_MAX_ATTEMPTS`, [collectors.md](collectors.md)); `SUBSTRATE_EVENT_SPOOL` itself is not needed. A resend of a receipt the ledger already holds stores no second event, whatever `SUBSTRATE_EVENT_IDEMPOTENCY` and `SUBSTRATE_TOOL_RECEIPTS` say ([greptime-ledger.md](greptime-ledger.md)). What is dropped instead (another `4xx`, a full or expired spool, omp's full queue) is counted by surface in `tool-capture-drops.jsonl` beside it.
 
 ### What the server does
 

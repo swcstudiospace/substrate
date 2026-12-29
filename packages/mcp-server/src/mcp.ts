@@ -665,6 +665,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"A `ckpt_id` is searched for in the newest 500 notes of `session_id` when given, else of your own surface in the last seven days; " +
 				"an older or foreign checkpoint needs its `event_id`. The reply carries `signer_set` ({source: env|pubkey, entries, rotation_notes_applied, " +
 				"rotation_issues, read_gap}): which bootstrap judged the signer, and any rotation note that was ignored or a read that was truncated. " +
+				"With the zk check on it also carries `zk` (the hour's proof against the chain memo; its `mismatch` makes `status` `mismatch`), and with " +
+				"the SOON witness on `soon` (our own operator-run chain, which never changes `status`). " +
 				"Read-only: no transaction is ever sent.",
 			inputSchema: {
 				ckpt_id: z.string().regex(/^ckpt_[0-9a-z]{26}$/).optional().describe("the checkpoint id, ckpt_ plus 26 characters of 0-9 a-z"),

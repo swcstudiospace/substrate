@@ -222,10 +222,12 @@ export function parseCapsuleArgs(argv: readonly string[]): CapsuleArgs {
 // Ports
 // ---------------------------------------------------------------------------
 
-/** The two substrate MCP tools this command calls. */
-export interface CapsuleMcp {
+/** The substrate MCP tools a capsule command calls; another caller of `httpCapsuleMcp` names its own. */
+type CapsuleTool = "memory_search" | "memory_verify";
+
+export interface CapsuleMcp<Tool extends string = CapsuleTool> {
 	/** One `tools/call`; the tool's JSON reply. Throws `CapsuleMcpError`. */
-	call(tool: "memory_search" | "memory_verify", args: Record<string, unknown>): Promise<unknown>;
+	call(tool: Tool, args: Record<string, unknown>): Promise<unknown>;
 }
 
 export type CapsuleMcpErrorKind = "unreachable" | "refused" | "invalid";
@@ -285,7 +287,7 @@ function messageOf(cause: unknown): string {
  * One JSON-RPC `tools/call` POSTed to `/mcp`, which the server answers statelessly with no handshake, as plain
  * JSON or one SSE `data:` line (as `lessons.ts` calls `memory_search`). A diagnostic never names the URL.
  */
-export function httpCapsuleMcp(connection: HttpCapsuleMcpConnection): CapsuleMcp {
+export function httpCapsuleMcp<Tool extends string = CapsuleTool>(connection: HttpCapsuleMcpConnection): CapsuleMcp<Tool> {
 	const base = connection.url.replace(/\/+$/, "");
 	const doFetch = connection.fetchImpl ?? fetch;
 	const headers = {

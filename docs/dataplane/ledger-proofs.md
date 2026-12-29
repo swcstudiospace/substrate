@@ -42,12 +42,29 @@ No transaction is sent per call. An hour is anchored after it closes; the unit f
 ## Status
 
 - Solana devnet: the last recorded read-back shows the newest anchor on 2026-11-28 (`.planning/issue-programming/cross-resource-fabric-100.md:14`). Restoring the job is a precondition for any "anchored" claim.
-- EXPchain testnet (18880): ADR 0032 records it live on 2026-12-27; on 2026-12-28 its documented RPCs returned Cloudflare 1033. A chain B failure does not change the job’s exit code, so check `anchors_evm` rows rather than unit status. EXPchain offers only a testnet; no documented on-chain Expander verifier was found.
-- SOON local node: not an anchor target.
+- EXPchain testnet (18880): replaced by the zk proofs below (ADR 0034); its documented RPCs returned Cloudflare 1033 on 2026-12-28. Set `SUBSTRATE_EVM_ANCHOR=off`.
+- SOON local node: an operator-run witness of the devnet memo (`SUBSTRATE_SOON_ANCHOR`, `infra/soon-testnet/README.md`), never part of the quorum.
 
 ## Zero knowledge
 
-**Parked (ADR 0032):** `tools/expander-ledger-proof` proves offline that a root and leaf count are the Merkle tree of the witness leaves. It is not zero-knowledge, has no on-chain verifier and is wired to nothing. Measured without AVX2: 98 minutes to prove 66 leaves, a 14.7 MB proof.
+### SP1 proof of each hourly root (`SUBSTRATE_ZK_PROOF`, ADR 0034)
+
+`substrate-zk.timer` takes the newest anchored hour of the last 72 that has no verified proof, checks that the ledger's event hashes still give the anchored root and count, proves that on this host (`tools/ledger-zk`, SP1 v6.10.0, Groth16), stores the proof in `anchors_zk` and sends it to our verifier program on devnet. The public values are `root ‖ count`; the event hashes are private input and never leave the host. A successful transaction is a verified proof.
+
+`checkpoint_verify` then carries `zk: {status, program_id, signature, reasons}`. The stored proof is simulated on devnet with the root and count of the hour's chain memo: `verified`, `pending` (no proof yet), `unverified` (configuration, RPC or unread memo) or `mismatch` (the program rejects a proof that was sent to it, or the stored proof is for another root). A rejected proof that was made for another program id, or never sent, is `unverified`. Only `mismatch` changes the top-level `status`.
+
+It does not show that the events are true or that every call was captured, and the hour is bound by the memo, not the proof.
+
+Setup, in order:
+
+1. `mkdir -p /data/substrate-zk/bin`; build the prover (`tools/ledger-zk/README.md`) and install `ledger-root-zk` there.
+2. Time `execute` and `prove` on a median and on the largest hour (`ledger-run.ts hour-leaves`). Check the Groth16 verifying key hash, then build and deploy the program.
+3. Set `SUBSTRATE_ZK_PROOF=on`, `SUBSTRATE_ZK_PROGRAM_ID` and `SUBSTRATE_ZK_PROVER=/data/substrate-zk/bin/ledger-root-zk`; install `infra/vps/substrate-zk.{service,timer}` and its drop-ins (where bun is not under `/root`, copy `substrate-zk.service.d/20-host-paths.conf.example` to `20-host-paths.conf` and set the path); `systemctl enable --now substrate-zk.timer`; restart `substrate-mcp`.
+4. Check with `checkpoint_verify` on an event of a proven hour, then make the program immutable.
+
+The anchor key pays about 5000 lamports per proof.
+
+### CF-LEDGER-11 (Poseidon batch proof)
 
 **Proposed, owner HITL:** Groth16 over BN254 with Poseidon batch commitments (`tools/ledger-snark`, CF-LEDGER-11, off while `SUBSTRATE_SNARK` is off). The offline spike below has been run. No verifier is deployed, on Solana or on an EVM, and no transaction was sent.
 

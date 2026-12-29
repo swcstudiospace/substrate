@@ -1,0 +1,34 @@
+# substrate-prod-lightrag.service — the knowledge graph beside the docs index (ADR 0035). Installing it is an operator step.
+#
+# The whole container configuration is /etc/substrate/lightrag.env (root, 0600): the LLM and embedding bindings, the
+# POSTGRES_* and LIGHTRAG_* names and LIGHTRAG_API_KEY. `docker run --env-file` keeps quotes as part of a value, so write
+# it unquoted. Write it BEFORE the first start: ExecStartPre removes a container of this name, and a container made by hand
+# holds the only copy of its environment (docs/docs-search-ingest.md, "Knowledge graph beside the index"). State lives in
+# the Postgres `lightrag` database, so the container has no volume. Without the env file the unit fails before it removes
+# anything. Host networking: LightRAG listens on 127.0.0.1:9621 (HOST/PORT in the env file) and reaches loopback services.
+#
+# Health: GET http://127.0.0.1:9621/health after the container is up.
+[Unit]
+Description=Agent Substrate — prod LightRAG service (substrate-prod-lightrag)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=docker.service network-online.target
+Wants=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/agent-substrate/current
+EnvironmentFile=/etc/substrate/lightrag.env
+ExecStartPre=-/usr/bin/docker rm -f substrate-prod-lightrag
+ExecStart=/usr/bin/docker run --name substrate-prod-lightrag --restart unless-stopped --network host --env-file /etc/substrate/lightrag.env ghcr.io/hkuds/lightrag@sha256:5bdbd524931b011df246fe20888d110cef691e6804c12cde636a2b746d7de27e
+ExecStop=/usr/bin/docker stop substrate-prod-lightrag
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+Slice=substrate.slice
+SyslogIdentifier=substrate-prod-lightrag
+
+[Install]
+WantedBy=multi-user.target

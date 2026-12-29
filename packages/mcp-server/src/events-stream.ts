@@ -113,7 +113,8 @@ function ledgerEventFrame(row: Record<string, unknown>): string {
 /**
  * Open one Server-Sent Events response: resolve the cursor, then hand the
  * response to a poll loop that writes one `id:`/`data:` frame per ledger event,
- * in (ingested_at, id) order, until the client goes away or the stream idles out.
+ * in (ingested_at, id) order, until the client goes away, the stream idles out
+ * or `shutdown` aborts (the client reconnects with Last-Event-ID and resumes).
  *
  * Everything before the response headers is setup: a failure there throws, and
  * the route answers an ordinary error — fail-open means the caller learns the
@@ -141,6 +142,7 @@ export async function openEventStream(
 	cursorId: string,
 	bounds: { pollMs: number; idleMs: number; batch: number; maxBacklogBytes: number },
 	bus: EventBus | null,
+	shutdown: AbortSignal,
 ): Promise<void> {
 	// The connection-life listeners go on before any await, because the setup
 	// reads below are the first async steps and a cursorless client can vanish
@@ -162,6 +164,11 @@ export async function openEventStream(
 			unsubscribe();
 			unsubscribe = null;
 		}
+		shutdown.removeEventListener("abort", endForShutdown);
+	};
+	const endForShutdown = (): void => {
+		res.end();
+		cleanup();
 	};
 	// Both ends of the connection's life — a normal end, a client that vanished,
 	// a socket error — land here, and the timer never outlives any of them.
@@ -210,6 +217,12 @@ export async function openEventStream(
 	});
 	// A reconnect hint an EventSource honours; custom consumers ignore it.
 	res.write("retry: 5000\n\n");
+	// A server that began closing during setup ends the stream at once: a held one would keep `close` waiting.
+	if (shutdown.aborted) {
+		endForShutdown();
+		return;
+	}
+	shutdown.addEventListener("abort", endForShutdown, { once: true });
 
 	let polling = false;
 	let wakeAgain = false;
@@ -238,6 +251,8 @@ export async function openEventStream(
 				if (positions.length === 0) return;
 				// Positions, not ids: each carries `eventTs`, which bounds the row read in time (uplift-2 R5).
 				const rows = await greptime.eventsByIds(positions);
+				// Ended while the reads were in flight: nothing may be written after the end.
+				if (closed) return;
 				const byId = new Map(rows.map((row) => [String(row.id), row]));
 				for (const position of positions) {
 					const row = byId.get(position.id);

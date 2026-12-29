@@ -24,7 +24,7 @@ export const GOLDEN_PLANES: readonly GoldenPlane[] = ["anda", "index", "hindsigh
  */
 export function remoteGoldenPlanes(env: Record<string, string | undefined>, classes: Pick<DbEndpointSettings, "anda" | "hindsight" | "lightrag">): GoldenPlane[] {
 	const urls = [
-		["anda", env.ANDA_NEXUS_URL?.trim() || env.ANDA_BRAIN_URL?.trim()],
+		["anda", env.ANDA_NEXUS_URL?.trim()],
 		["hindsight", env.HINDSIGHT_URL?.trim()],
 		["lightrag", env.SUBSTRATE_LIGHTRAG_URL?.trim() || env.LIGHTRAG_URL?.trim()],
 	] as const;

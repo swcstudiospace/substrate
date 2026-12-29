@@ -18,7 +18,9 @@ function tokenFrom(file: string): string | undefined {
 /** Reports the call on stdin as the bundle at `config` says to. Never throws. */
 export async function runMuseCapture(config: URL, deps: HookDeps & { raw?: string } = {}): Promise<boolean> {
 	try {
-		const { url, tokenFile } = JSON.parse(readFileSync(config, "utf8")) as { url?: unknown; tokenFile?: unknown };
+		const parsed: unknown = JSON.parse(readFileSync(config, "utf8"));
+		if (typeof parsed !== "object" || parsed === null || !("url" in parsed) || !("tokenFile" in parsed)) return false;
+		const { url, tokenFile } = parsed;
 		if (typeof url !== "string" || typeof tokenFile !== "string") return false;
 		const env = { ...(deps.env ?? process.env), SUBSTRATE_CAPTURE_TOOLS: "on", SUBSTRATE_URL: url, SUBSTRATE_TOKEN: tokenFrom(tokenFile) };
 		return await runHook(deps.raw ?? (await readStdin()), "muse", { cwd: process.cwd(), ...deps, env });

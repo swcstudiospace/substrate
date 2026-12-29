@@ -40,7 +40,7 @@ export interface RecallPortsDeps {
 		readonly rpcFetch: FetchLike;
 		link(link: LedgerLink): Promise<void>;
 	} | null;
-	readonly nexus: Pick<NexusPort, "configured" | "executeKip" | "maintain">;
+	readonly nexus: Pick<NexusPort, "configured" | "executeKip">;
 }
 
 /** The space ids a `LIST SPACES` answer names, or null when it cannot be read as one. */
@@ -200,11 +200,6 @@ export function createRecallPorts(deps: RecallPortsDeps): RecallPorts {
 					async nexusSpaces() {
 						const listed = await deps.nexus.executeKip(SHARED_SPACE, "LIST SPACES");
 						return listed.ok ? spaceIds(listed.value) : null;
-					},
-					// The settlement read only describes the space, so it is its own dry run.
-					async nexusMaintenanceProbe(space: string) {
-						const report = await deps.nexus.maintain(space, "daydream");
-						return report.ok ? { ok: true as const } : { ok: false as const, reason: report.reason };
 					},
 				}
 			: {}),

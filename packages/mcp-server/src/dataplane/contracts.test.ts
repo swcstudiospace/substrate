@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CAPTURE_LIMITS, memberForTool, normalizeToolName, parseToolCallCapture } from "./contracts.ts";
+import { argsKeys, CAPTURE_LIMITS, memberForTool, normalizeToolName, parseToolCallCapture } from "./contracts.ts";
 import { receiptEvent } from "./fixtures.testkit.ts";
 
 describe("memberForTool", () => {
@@ -49,6 +49,12 @@ describe("normalizeToolName", () => {
 });
 
 describe("parseToolCallCapture", () => {
+	test("accepts the key names argsKeys reports for an empty and an over-long argument name", () => {
+		const keys = argsKeys({ "": 1, path: "a", ["k".repeat(CAPTURE_LIMITS.key + 1)]: 2 });
+		expect(keys).toEqual(["k".repeat(CAPTURE_LIMITS.key), "path"]);
+		expect(parseToolCallCapture({ ...receiptEvent().payload, args_keys: keys }).ok).toBe(true);
+	});
+
 	test("refuses a duration over the limit", () => {
 		const payload = receiptEvent().payload;
 		expect(parseToolCallCapture({ ...payload, duration_ms: CAPTURE_LIMITS.durationMs }).ok).toBe(true);

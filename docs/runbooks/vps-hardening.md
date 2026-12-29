@@ -72,6 +72,7 @@ change that raises a score above it fails the test.
 | `substrate-collector-grok` | A | 5.0 | 4.7 | `/var/lib/substrate` |
 | `substrate-index-archive` | A | 5.0 | 4.7 | `/var/lib/substrate`, `/mnt/index-archive` |
 | `substrate-ledger-archive` | A | 5.0 | 4.7 | `/var/lib/substrate`, `/mnt/ledger-archive` |
+| `substrate-zk` | A | 5.0 | not measured | `/data/substrate-zk` |
 | `substrate-collector-muse` | B | 6.0 | 5.5 | `/var/lib/substrate`, `-/root/src/repos` |
 | `substrate-collector-herdr` | B | 6.0 | 5.5 | `/var/lib/substrate`, `-/root/.config/herdr` |
 | `substrate-skills-sync` | B | 6.0 | 5.5 | `/var/lib/substrate` (through `ReadWritePaths=`: the base unit has no `StateDirectory=`), the library checkout and the tool homes it projects into (list in the example) |

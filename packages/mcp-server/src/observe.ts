@@ -1043,6 +1043,9 @@ export function startRequestSpan(
 	const span = observability.tracer.startSpan(`${req.method ?? "GET"} ${route}`, {
 		kind: SPAN_KIND.server,
 		parent: traceparentOf(req),
+		// Health checks and scrapes were most of the trace store. Their spans, and the plane spans under them,
+		// are not traced; the request metrics still count them.
+		...(route === "/healthz" || route === "/metrics" ? { sampled: false } : {}),
 		attributes: {
 			"http.request.method": req.method ?? "GET",
 			"http.route": route,

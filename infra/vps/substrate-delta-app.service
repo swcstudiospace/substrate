@@ -1,0 +1,25 @@
+# Keeps root's Delta app running so substrate-mcp's room and huddle calls (SUBSTRATE_DELTA_CLI) reach a connected app: the CLI's own on-demand app
+# answers `disconnected`. It is not a runner: no other device can send turns to it. Replaces delta-runner-substrate.service (docs/delta-rooms.md).
+[Unit]
+Description=Agent Substrate — root Delta app for rooms and huddles
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=HOME=/root
+WorkingDirectory=/opt/agent-substrate/current
+# Optional; nothing has to be in it.
+EnvironmentFile=-/etc/substrate/substrate-delta-app.env
+ExecStart=/bin/bash infra/vps/delta-app-lease.sh
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+UMask=0077
+Slice=substrate.slice
+MemoryMax=4G
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

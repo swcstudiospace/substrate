@@ -44,6 +44,7 @@ export const DOCS_SEARCH_INPUT = z.object({
  question: z.string().max(64000), datasets: z.array(z.string()).max(32).optional(), session_id: z.string().max(128).optional(),
  steering_session_id: z.string().regex(SESSION_ID_RE).optional(), session_binding: SESSION_BINDING_INPUT, repo_id: z.string().max(256).optional(),
  steering: z.string().max(16000).optional(), planning_hash: z.string().max(256).optional(), context: z.boolean().optional(),
+ graph: z.boolean().optional().describe("Also return `graph_context`: knowledge-graph entities and relations for the question (needs SUBSTRATE_DOCS_GRAPH=on)."),
 }).strict();
 export const STEERING_LIST_INPUT = z.object({ session_id: z.string().regex(SESSION_ID_RE), session_binding: SESSION_BINDING_INPUT }).strict();
 export type SteeringQueueInput = z.infer<typeof STEERING_QUEUE_INPUT>;

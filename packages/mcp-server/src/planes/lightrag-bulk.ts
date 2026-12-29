@@ -510,6 +510,8 @@ async function listCorpusDocuments(context: Context): Promise<PlaneListing> {
 
 interface IdPage {
 	ids: string[];
+	/** Each id's lower-cased document status, in the order of `ids`; empty when the entry names none. */
+	statuses: string[];
 	totalPages: number;
 	totalCount: number;
 }
@@ -525,13 +527,16 @@ async function idPage(context: Context, page: number): Promise<IdPage | null> {
 	});
 	if (!answered.ok || !isRecord(answered.body) || !Array.isArray(answered.body.documents) || !isRecord(answered.body.pagination)) return null;
 	const ids: string[] = [];
+	const statuses: string[] = [];
 	for (const entry of answered.body.documents as unknown[]) {
-		if (isRecord(entry) && typeof entry.id === "string" && entry.id.length > 0) ids.push(entry.id);
+		if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.length === 0) continue;
+		ids.push(entry.id);
+		statuses.push(typeof entry.status === "string" ? entry.status.toLowerCase() : "");
 	}
 	const totalPages = typeof answered.body.pagination.total_pages === "number" ? answered.body.pagination.total_pages : 0;
 	const totalCount = typeof answered.body.pagination.total_count === "number" ? answered.body.pagination.total_count : -1;
 	if (!Number.isInteger(totalPages) || totalPages < 0 || !Number.isInteger(totalCount) || totalCount < 0) return null;
-	return { ids, totalPages, totalCount };
+	return { ids, statuses, totalPages, totalCount };
 }
 
 function brackets(page: IdPage, id: string): boolean {
@@ -545,12 +550,17 @@ function brackets(page: IdPage, id: string): boolean {
  * A point check for one id. The page that should hold it is read twice; a count that moved, or a read that failed, is
  * `unknown` rather than absence. Reaching the last page of a full listing is not this check.
  */
-async function lookupDocumentId(context: Context, id: string): Promise<"present" | "absent" | "unknown"> {
+async function lookupDocumentId(context: Context, id: string): Promise<{ status: string } | "absent" | "unknown"> {
 	const wanted = id.trim();
 	if (wanted.length === 0) return "unknown";
 	const first = await idPage(context, 1);
 	if (first === null) return "unknown";
-	if (first.ids.includes(wanted)) return "present";
+	const found = (page: IdPage): { status: string } | null => {
+		const at = page.ids.indexOf(wanted);
+		return at === -1 ? null : { status: page.statuses[at] ?? "" };
+	};
+	const onFirst = found(first);
+	if (onFirst !== null) return onFirst;
 	if (first.totalCount === 0) return "absent";
 	let lo = 1;
 	let hi = Math.max(1, first.totalPages);
@@ -559,7 +569,8 @@ async function lookupDocumentId(context: Context, id: string): Promise<"present"
 		const mid = Math.floor((lo + hi) / 2);
 		const page = mid === 1 ? first : await idPage(context, mid);
 		if (page === null || page.totalCount !== first.totalCount) return "unknown";
-		if (page.ids.includes(wanted)) return "present";
+		const held = found(page);
+		if (held !== null) return held;
 		const start = page.ids[0];
 		const end = page.ids[page.ids.length - 1];
 		if (start === undefined || end === undefined) return "unknown";
@@ -570,8 +581,22 @@ async function lookupDocumentId(context: Context, id: string): Promise<"present"
 	}
 	const again = home === 1 ? first : await idPage(context, home);
 	if (again === null || again.totalCount !== first.totalCount) return "unknown";
-	if (again.ids.includes(wanted)) return "present";
+	const held = found(again);
+	if (held !== null) return held;
 	return brackets(again, wanted) ? "absent" : "unknown";
+}
+
+/**
+ * The lower-cased status of one document id (`processed`, `failed`, `processing`, ...), found as `lookupDocument` finds
+ * it, or `absent` or `unknown`. LightRAG has no read of one document by id.
+ */
+export async function lightragDocumentStatus(
+	config: LightragConfig,
+	id: string,
+	deps: { fetch?: FetchLike; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+): Promise<string> {
+	const found = await lookupDocumentId({ config, fetchImpl: deps.fetch ?? fetch, sleep: deps.sleep ?? defaultSleep, now: deps.now ?? Date.now }, id);
+	return typeof found === "string" ? found : found.status;
 }
 
 export function createLightragBulkPlane(
@@ -624,7 +649,8 @@ export function createLightragBulkPlane(
 		},
 
 		async lookupDocument(id, options = {}) {
-			return lookupDocumentId({ config, fetchImpl: withSignal(baseFetch, options.signal), sleep, now, signal: options.signal }, id);
+			const found = await lookupDocumentId({ config, fetchImpl: withSignal(baseFetch, options.signal), sleep, now, signal: options.signal }, id);
+			return typeof found === "string" ? found : "present";
 		},
 
 		async deleteDocuments(ids) {
