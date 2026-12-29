@@ -99,9 +99,10 @@ export function diffKinds(baseline: readonly string[], current: readonly string[
  * after the baseline, then the `duet` agent surface and the `corpus` system
  * surface (corpus pipeline, owner ruling 2026-12-25), then the `delta` runner
  * resident (2026-12-29), before `substrate`.
- * After `substrate` sits exactly one more reviewed entry, `muse-agent`
- * (Muse's dedicated F2 agent surface, owner commission 2026-12-29),
- * before the guest seats. Any other vocabulary change still fails.
+ * After `substrate` sit exactly two more reviewed entries, `muse-agent`
+ * (Muse's dedicated F2 agent surface, owner commission 2026-12-29) and
+ * `anonymous` (the untokened live-steering surface, ADR 0036), before the
+ * guest seats. Any other vocabulary change still fails.
  */
 export const REVIEWED_SURFACE_ADDITIONS = [
 	"zcode",
@@ -125,7 +126,7 @@ export const REVIEWED_SURFACE_ADDITIONS = [
 	"delta",
 ] as const;
 
-/** The reviewed guest seats (docs/guest-tenants.md): the only surfaces after `muse-agent`. */
+/** The reviewed guest seats (docs/guest-tenants.md): the only surfaces after `anonymous`. */
 export const REVIEWED_SURFACE_TAIL: readonly string[] = Array.from({ length: 16 }, (_, at) => `guest-${String(at + 1).padStart(2, "0")}`);
 
 /**
@@ -133,8 +134,8 @@ export const REVIEWED_SURFACE_TAIL: readonly string[] = Array.from({ length: 16 
  * changes are the reviewed additions — `zcode` (the first reviewed entry)
  * right after `rivet-agentos` (appended when the baseline lacks that anchor),
  * the remaining reviewed additions in order after the baseline — and the reviewed
- * host-job surface `substrate`, then the reviewed `muse-agent` surface, then the
- * guest seats: empty when current equals baseline plus those, otherwise one line
+ * host-job surface `substrate`, then the reviewed `muse-agent` and `anonymous`
+ * surfaces, then the guest seats: empty when current equals baseline plus those, otherwise one line
  * per difference.
  */
 export function diffSurfaces(baseline: readonly string[], current: readonly string[], reviewed: readonly string[] = REVIEWED_SURFACE_ADDITIONS): string[] {
@@ -142,7 +143,7 @@ export function diffSurfaces(baseline: readonly string[], current: readonly stri
 	const at = baseline.indexOf("rivet-agentos");
 	const head = [...baseline];
 	if (anchored !== undefined) head.splice(at < 0 ? head.length : at + 1, 0, anchored);
-	const expected = [...head, ...appended, "substrate", "muse-agent", ...REVIEWED_SURFACE_TAIL];
+	const expected = [...head, ...appended, "substrate", "muse-agent", "anonymous", ...REVIEWED_SURFACE_TAIL];
 	const lines: string[] = [];
 	const width = Math.max(expected.length, current.length);
 	for (let i = 0; i < width; i++) {

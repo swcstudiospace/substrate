@@ -14,8 +14,9 @@ import { type McpToolCall, type Observability, auditRefusal, auditToolCalls, mea
 import { toolDeclaration } from "./route-policy.ts";
 import { refusalDigest } from "./repo-scope.ts";
 import type { Substrate } from "./service.ts";
-import { isGuestSurface } from "./types.ts";
+import { ANONYMOUS_SURFACE, isGuestSurface } from "./types.ts";
 import { guestMcpRefusal } from "./guest-tenants.ts";
+import { ANONYMOUS_STEERING_TOOLS } from "./planning/steering-anonymous.ts";
 import { clientAddress, elevated, guestMeterRefusal, identityContext, throttledRefusal } from "./dataplane/hooks/identity.ts";
 import { IDENTITY } from "./dataplane/features/identity/index.ts";
 import { DOCS_MAX_BODY_BYTES, auditRest, readBody, rememberClaim, send, sendBudgetRefusal, sendJson, stderrCause } from "./http-io.ts";
@@ -142,11 +143,22 @@ function offerDenied(receipts: ServerReceipts | null, caller: McpCaller, calls: 
  * future tool has to remember — the same reasoning as `assertAppendOnly` living in
  * the ledger client rather than at each call site.
  */
+/**
+ * ADR 0036: the caller a batch runs as. An admitted anonymous caller that is confined is always `anonymous`; one that also has the
+ * bridge's reach is `anonymous` only when every call is a steering tool, so no other call of its changes. It is never an operator.
+ */
+function anonymousSteeringCaller(caller: McpCaller, calls: McpToolCall[]): McpCaller {
+	const mode = caller.anonymousSteering;
+	if (mode === undefined || caller.surface !== null) return caller;
+	if (mode === "steering-calls" && !(calls.length > 0 && calls.every((call) => ANONYMOUS_STEERING_TOOLS.has(call.tool)))) return caller;
+	return { ...caller, surface: ANONYMOUS_SURFACE, isOperator: false };
+}
+
 export async function handleMcp(
 	req: IncomingMessage,
 	res: ServerResponse,
 	substrate: Substrate,
-	caller: McpCaller,
+	transportCaller: McpCaller,
 	observability: Observability,
 	claim: { surface: string },
 	admission: Admission,
@@ -172,6 +184,9 @@ export async function handleMcp(
 	// any member runs and before the audit, which records actions, not refusals.
 	// One request token alone would let a batch of fifty calls cost one.
 	const calls = toolCallsIn(body);
+	// ADR 0036: decided once, here, where the batch is known. Everything below (admission, the live-session boundary, the audit and
+	// the registry) sees one surface.
+	const caller = anonymousSteeringCaller(transportCaller, calls);
 	// Refused before admission and the audit, and with a reply that says why: the registry alone would answer "not found".
 	if (isGuestSurface(caller.surface)) {
 		const answer = guestMcpRefusal(body);
@@ -231,7 +246,7 @@ export async function handleMcp(
 		if (denials.size > 0) { offerDenied(substrate.serverReceipts, caller, calls); sendJson(res, 200, auditRefusal(body, denials)); return; }
 	}
 	// CF-IDENTITY-07: operator for this request only when every call in it is elevated; a mixed batch is not split.
-	const dispatched = !caller.isOperator && (await elevated(substrate.dataplane, caller.surface, calls.map(elevationOperation))) ? { ...caller, isOperator: true } : caller;
+	const dispatched = !caller.isOperator && caller.surface !== ANONYMOUS_SURFACE && (await elevated(substrate.dataplane, caller.surface, calls.map(elevationOperation))) ? { ...caller, isOperator: true } : caller;
 	const identity = identityContext(substrate.dataplane);
 	if (identity !== null) {
 		for (const call of calls) void IDENTITY.attributions.record(identity, { requestId: randomUUID(), tool: call.tool, surface: caller.surface, ...(caller.fabric === undefined ? {} : { fabric: caller.fabric }) });

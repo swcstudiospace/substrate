@@ -38,7 +38,7 @@
  */
 import { ADMISSION_CLASSES } from "@substrate/observability";
 import type { EnvRead } from "./flag-registry-scan.ts";
-import { SURFACES } from "./types.ts";
+import { ANONYMOUS_SURFACE, SURFACES } from "./types.ts";
 
 export type FlagKind = "mode" | "toggle" | "number" | "path" | "list" | "secret-ref" | "string";
 
@@ -185,10 +185,12 @@ export interface FlagFamily {
 
 const spelled = (surface: string): string => surface.toUpperCase().replace(/-/g, "_");
 
-const TOKEN_NAMES: readonly string[] = SURFACES.map((surface) => `SUBSTRATE_TOKEN_${spelled(surface)}`);
-const FABRIC_MODE_NAMES: readonly string[] = SURFACES.map((surface) => `SUBSTRATE_FABRIC_MODE_${spelled(surface)}`);
+// The anonymous surface is the caller with no token (ADR 0036), so it has no token and no fabric mode to name.
+const TOKENED_SURFACE_NAMES: readonly string[] = SURFACES.filter((surface) => surface !== ANONYMOUS_SURFACE);
+const TOKEN_NAMES: readonly string[] = TOKENED_SURFACE_NAMES.map((surface) => `SUBSTRATE_TOKEN_${spelled(surface)}`);
+const FABRIC_MODE_NAMES: readonly string[] = TOKENED_SURFACE_NAMES.map((surface) => `SUBSTRATE_FABRIC_MODE_${spelled(surface)}`);
 const CLASS_BUDGET_NAMES: readonly string[] = ADMISSION_CLASSES.flatMap((klass) => [`SUBSTRATE_BUDGET_${klass.toUpperCase()}_RPS`, `SUBSTRATE_BUDGET_${klass.toUpperCase()}_BURST`]);
-const SURFACE_BUDGET_NAMES: readonly string[] = SURFACES.flatMap((surface) =>
+const SURFACE_BUDGET_NAMES: readonly string[] = TOKENED_SURFACE_NAMES.flatMap((surface) =>
 	ADMISSION_CLASSES.flatMap((klass) => [`SUBSTRATE_BUDGET_${spelled(surface)}_${klass.toUpperCase()}_RPS`, `SUBSTRATE_BUDGET_${spelled(surface)}_${klass.toUpperCase()}_BURST`]),
 );
 const CLASS_BREAKER_NAMES: readonly string[] = ADMISSION_CLASSES.map((klass) => `SUBSTRATE_BUDGET_${klass.toUpperCase()}_BREAKER`);
@@ -349,6 +351,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_STEERING_MESSAGING", kind: "toggle", plane: "identity", default: "off", allowed: "1 | true | yes | on | off (case- and space-insensitive; anything but 1, true, yes or on is off)", unset: "off: steering_message, steering_receipts and steering_mark_read are not registered, and the steering queue and directives read are unchanged; it also needs SUBSTRATE_PLANNING_STEERING on", readBy: "mcp-server/config.ts, mcp-server/steering-messaging.ts", documented: false, doc: "docs/live-steering.md" },
 	// phase-F11:end
 	// phase-F24:begin
+	{ name: "SUBSTRATE_STEERING_ANONYMOUS", kind: "mode", plane: "identity", default: "off", allowed: "off | local | tailnet", unset: "off: live steering needs a bearer; local admits an untokened caller on this host as the anonymous surface, tailnet also a direct Tailscale peer; an unknown value refuses boot", readBy: "mcp-server/config.ts, mcp-server/planning/steering-anonymous-mode.ts, mcp-server/planning/steering.ts", documented: true, doc: "docs/live-steering.md" },
 	{ name: "SUBSTRATE_STEERING_PHASES", kind: "toggle", plane: "identity", default: "off", allowed: "1 | true | yes | on | off (case- and space-insensitive; anything but 1, true, yes or on is off)", unset: "off: steering_phase_queue, steering_phase_seam, steering_phase_list and steering_phase_cancel are not registered, and the steering queue and directives read are unchanged; it also needs SUBSTRATE_PLANNING_STEERING on", readBy: "mcp-server/config.ts, mcp-server/steering-phase.ts", documented: false, doc: "docs/steering-phase.md" },
 	{ name: "SUBSTRATE_STEERING_PHASES_TTL_S", kind: "number", plane: "identity", default: "86400", allowed: "60 to 604800 seconds", unset: "86400: a staged directive that no seam reaches expires after a day; a value outside the range is clamped", readBy: "mcp-server/config.ts, mcp-server/steering-phase.ts", documented: false, doc: "docs/steering-phase.md" },
 	// phase-F24:end

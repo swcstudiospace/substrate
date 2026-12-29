@@ -112,10 +112,17 @@ export const SURFACES = [
 	// borrowing the dual-listed human `muse` surface. The F2 record is
 	// P-SPE-31 P3 (PR #375). See docs/muse-agent-surface.md.
 	"muse-agent",
+	// The reserved surface of an agent with no token, admitted to Live Session
+	// Steering only (ADR 0036, 2026-12-29 owner instruction). It takes no token
+	// and is never an operator. See docs/live-steering.md and ADR 0036.
+	"anonymous",
 	// Guest seats, last so no earlier position moves. See docs/guest-tenants.md.
 	...GUEST_SURFACES,
 ] as const;
 export type Surface = (typeof SURFACES)[number];
+
+/** The surface an untokened live-steering caller acts as (ADR 0036). No bearer can name it. */
+export const ANONYMOUS_SURFACE = "anonymous" satisfies Surface;
 
 export function isSwarmSurface(surface: string | null | undefined): surface is SwarmSurface {
 	return typeof surface === "string" && (SWARM_SURFACES as readonly string[]).includes(surface);

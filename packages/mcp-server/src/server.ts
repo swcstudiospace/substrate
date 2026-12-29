@@ -71,6 +71,7 @@ import { Admission, isRefusal, LONG_POLL_RETRY_AFTER_S, longPollBody, LongPollSl
 import type { SteeringAcknowledgeReply } from "./planning/steering-delivery.ts";
 import { LeaseExpirySweeper, loadLeaseReapSettings } from "./lease-sweeper.ts";
 import { parseAcknowledgeBody, parseDirectivesQuery, parseQueueBody, parseSessionsQuery, parseWaitQuery, restDirective, steeringHttpStatus, steeringRetryAfterS, SteeringReadUnavailableError } from "./planning/steering-rest.ts";
+import { isAnonymousSteeringRequest } from "./planning/steering-anonymous.ts";
 import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundaryError, queueSteering, type SteeringWriteResult } from "./planning/steering-tools.ts";
 import { z, ZodError } from "zod";
 import { parseSessionContextArgs, SESSION_CONTEXT_DISABLED, SESSION_CONTEXT_DISABLED_MESSAGE } from "./session-context.ts";
@@ -125,7 +126,7 @@ import {
 } from "./skills/request.ts";
 import { PROPOSE_BATCH_MAX } from "./skills/propose.ts";
 import { approvalBodyProblem, approvalFailure, toApprovalRequest } from "./skills/registry.ts";
-import { EVENT_KINDS, isGuestSurface, SURFACES, type Surface } from "./types.ts";
+import { ANONYMOUS_SURFACE, EVENT_KINDS, isGuestSurface, SURFACES, type Surface } from "./types.ts";
 import { guestRouteRefusal } from "./guest-tenants.ts";
 import { parseClaimsQuery } from "./worktree-claims.ts";
 import { parseWorktreeListQuery, validateWorktreeReport, WORKTREE_REPORT_MAX_BYTES } from "./worktree-registry.ts";
@@ -607,9 +608,9 @@ async function auditedRest(
 }
 
 /**
- * The shared opening of a steering route (phase 67): a bearer that names a surface, and steering switched on. Answers 401 or 404
+ * The shared opening of a steering route (phase 67): a caller with a surface, and steering switched on. Answers 401 or 404
  * itself and returns false when it refuses. The anonymous bridge does not reach these routes: a directive and a session list are
- * both about who is asking.
+ * both about who is asking. An anonymous steering caller (ADR 0036) arrives with the reserved `anonymous` surface.
  */
 function steeringRouteOpen(res: ServerResponse, substrate: Substrate, surface: Surface | null): boolean {
 	if (surface === null) {
@@ -825,6 +826,10 @@ export function createHttpServer(
 			return;
 		}
 		const surface: Surface | null = fabric.surface;
+		// ADR 0036: an untokened caller on this host (or the tailnet) may be admitted to live steering, and to nothing else.
+		const anonymousSteering = surface === null && isAnonymousSteeringRequest(config.steeringAnonymous, { method: req.method ?? "GET", pathname: url.pathname, headers: req.headers, remoteAddress: req.socket.remoteAddress });
+		// The identity a steering route acts as. Admission, audit of everything else and the metrics keep `surface`.
+		const steeringSurface: Surface | null = anonymousSteering ? ANONYMOUS_SURFACE : surface;
 		// Superset's alert webhook, admitted by its own secret. It names no surface and opens no other route. It passes the public
 		// edge on purpose: the twin is another host and Superset can sign in only from the URL. A holder of that secret can publish a
 		// numbers-only alert event and nothing more; docs/runbooks/cloud-accounts.md says where to narrow who can reach the route.
@@ -923,7 +928,7 @@ export function createHttpServer(
 			!supersetWebhook &&
 			(unmappedBearer(config, authorization) ||
 				publicEdgeNeedsBearer(req.headers[PUBLIC_EDGE_HEADER], req.method, url.pathname, surface) ||
-				(!openHealth && !config.allowAnonymous && surface === null))
+				(!openHealth && !config.allowAnonymous && !anonymousSteering && surface === null))
 		) {
 			if (req.method === "POST" && url.pathname === "/events") eventRefusal = "auth";
 			const supersetTool = SUPERSET_AUDIT_TOOLS[`${req.method ?? ""} ${url.pathname}`];
@@ -2422,73 +2427,73 @@ export function createHttpServer(
 			}
 
 			// ── live steering GA (phase 67): the steering tools as REST routes, running the tools' own functions with the tools' own
-			// audit class, admission class (`ROUTE_CLASSES`) and operator rule. Each needs a bearer that names a surface, and answers
+			// audit class, admission class (`ROUTE_CLASSES`) and operator rule. Each needs a bearer that names a surface, or an admitted anonymous steering caller (ADR 0036), and answers
 			// 404 while SUBSTRATE_PLANNING_STEERING is off, as the tools are not registered then. The author of a directive is the
 			// bearer's surface and only an operator may write: no route takes an author field.
 			if (req.method === "POST" && url.pathname === "/steering/sessions") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = LIVE_SESSION_UPDATE_INPUT.omit({ session_binding: true, session_id: true, previous_state: true }).parse(JSON.parse(await readBody(req)));
-				sendJson(res, 200, await substrate.updateLiveSession({ surface, isOperator: caller.isOperator }, input, { transport: "rest" }));
+				sendJson(res, 200, await substrate.updateLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, { transport: "rest" }));
 				return;
 			}
 			if (req.method === "POST" && (url.pathname === "/steering/sessions/heartbeat" || url.pathname === "/steering/sessions/close")) {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = LIVE_SESSION_TARGET_INPUT.omit({ session_binding: true }).parse(JSON.parse(await readBody(req)));
 				const options = { sessionBinding: sessionBindingOf(req), transport: "rest" as const };
 				const result = url.pathname === "/steering/sessions/close"
-					? await substrate.closeLiveSession({ surface, isOperator: caller.isOperator }, input, options)
-					: await substrate.heartbeatLiveSession({ surface, isOperator: caller.isOperator }, input, options);
+					? await substrate.closeLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, options)
+					: await substrate.heartbeatLiveSession({ surface: steeringSurface, isOperator: caller.isOperator }, input, options);
 				sendJson(res, 200, result);
 				return;
 			}
 			if (req.method === "GET" && url.pathname === "/steering/sessions") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseSessionsQuery(url.searchParams);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
 					return;
 				}
-				sendJson(res, 200, await substrate.listLiveSessions({ surface, isOperator: caller.isOperator }, query.value));
+				sendJson(res, 200, await substrate.listLiveSessions({ surface: steeringSurface, isOperator: caller.isOperator }, query.value));
 				return;
 			}
 
 			if (req.method === "GET" && url.pathname === "/steering/directives") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseDirectivesQuery(url.searchParams);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
 					return;
 				}
-				const listed = await substrate.readLiveDirectives({ surface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req));
+				const listed = await substrate.readLiveDirectives({ surface: steeringSurface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req));
 				sendJson(res, 200, listed);
 				return;
 			}
 
 			if (req.method === "POST" && url.pathname === "/steering/queue") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = parseQueueBody(JSON.parse(await readBody(req)));
 				if (!input.ok) {
 					sendJson(res, 400, { error: input.error });
 					return;
 				}
-				const queued = await queueSteering(substrate.steering, { surface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, undefined, "rest");
+				const queued = await queueSteering(substrate.steering, { surface: steeringSurface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, undefined, "rest");
 				sendSteeringResult(res, queued);
 				return;
 			}
 
 			if (req.method === "POST" && url.pathname === "/steering/acknowledge") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const input = parseAcknowledgeBody(JSON.parse(await readBody(req)));
 				if (!input.ok) {
 					sendJson(res, 400, { error: input.error });
 					return;
 				}
-				sendSteeringResult(res, await acknowledgeSteeringWithState(substrate.steering, { surface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, substrate.sessionState, undefined, "rest"));
+				sendSteeringResult(res, await acknowledgeSteeringWithState(substrate.steering, { surface: steeringSurface, isOperator: caller.isOperator }, { ...input.value, session_binding: sessionBindingOf(req) }, substrate.sessionState, undefined, "rest"));
 				return;
 			}
 
 			if (req.method === "GET" && url.pathname === "/steering/wait") {
-				if (!steeringRouteOpen(res, substrate, surface)) return;
+				if (!steeringRouteOpen(res, substrate, steeringSurface)) return;
 				const query = parseWaitQuery(url.searchParams, config.steeringWaitMaxMs);
 				if (!query.ok) {
 					sendJson(res, 400, { error: query.error });
@@ -2505,7 +2510,7 @@ export function createHttpServer(
 					const gone = new AbortController();
 					res.on("close", () => gone.abort());
 					const { timeoutMs } = query.value;
-					const waited = await substrate.waitLiveDirectives({ surface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req), gone.signal);
+					const waited = await substrate.waitLiveDirectives({ surface: steeringSurface, isOperator: caller.isOperator }, query.value, sessionBindingOf(req), gone.signal);
 					switch (waited.status) {
 						case "directive":
 							sendJson(res, 200, { directive: restDirective(waited.record, substrate.steering.inbox?.sequenceOf(waited.record.directive.id) ?? null), wait_ms: timeoutMs });
@@ -2640,7 +2645,10 @@ export function createHttpServer(
 			}
 
 			if (url.pathname === "/mcp") {
-				await handleMcp(req, res, substrate, caller, observability, claim, admission);
+				// With the bridge off, an admitted anonymous caller reaches the steering tools and nothing else; with it on, it keeps the
+				// bridge's reach and is `anonymous` only for a request made of steering calls.
+				const mcpCaller: McpCaller = anonymousSteering ? { ...caller, anonymousSteering: config.allowAnonymous ? "steering-calls" : "confined" } : caller;
+				await handleMcp(req, res, substrate, mcpCaller, observability, claim, admission);
 				return;
 			}
 
