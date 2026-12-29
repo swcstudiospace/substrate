@@ -38,6 +38,12 @@ is consulted, so `SUBSTRATE_TOKEN_MUSE_AGENT` is also carried in
 `SUBSTRATE_OPERATOR_TOKENS` — the corpus posture
 ([corpus-surface.md](corpus-surface.md)). Operator authority is wider
 than steering; the surface holds it because the queue gate requires it.
+That breadth is an accepted, recorded trade-off of this commission, not
+an oversight: the server offers no narrower operator scope for the
+queue operation, the alternative (borrowing the human `muse` surface)
+is refused by design, and the token's exposure is bounded by the rule
+below — it exists only in the host env file and is read only on the
+host.
 The token is never handed to a client file: the Muse connector's
 helper greps the value server-side from the env file on the host, so
 the token never leaves the host.

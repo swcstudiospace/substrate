@@ -167,4 +167,30 @@ describe("enable-muse-agent.sh", () => {
 			expect(existsSync(h.log)).toBe(false);
 		}
 	});
+
+	test("repo scopes: no claude-code entry means no muse-agent entry (absent is unrestricted; an empty list would allow nothing)", () => {
+		const h = harness({
+			env: [
+				"SUBSTRATE_PLANNING_STEERING=on",
+				"SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE=on",
+				"SUBSTRATE_PLANNING_STEERING_PRINCIPALS=muse,duet",
+				"SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS=muse",
+				"SUBSTRATE_OPERATOR_TOKENS=operator-token-0000000000",
+				'SUBSTRATE_REPO_SCOPES={"codex":["swcstudiospace/agent-substrate"]}',
+				"",
+			].join("\n"),
+		});
+		expect(h.run().status).toBe(0);
+		const scopes = JSON.parse((value(h, "SUBSTRATE_REPO_SCOPES") ?? "{}").replace(/^\'|\'$/g, "")) as Record<string, string[]>;
+		expect(scopes["muse-agent"]).toBeUndefined();
+		expect(scopes.codex).toEqual(["swcstudiospace/agent-substrate"]);
+	});
+
+	test("--remove deletes the pre-remove backup once verified (it holds the revoked token)", () => {
+		const h = harness();
+		expect(h.run().status).toBe(0);
+		expect(existsSync(`${h.envFile}.bak-muse-agent`)).toBe(true);
+		expect(h.run("--remove").status).toBe(0);
+		expect(existsSync(`${h.envFile}.bak-muse-agent`)).toBe(false);
+	});
 });

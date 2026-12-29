@@ -198,7 +198,8 @@ import json, os, sys
 scopes = json.loads(os.environ["SCOPES"])
 if not isinstance(scopes, dict) or not isinstance(scopes.get("claude-code", []), list):
     sys.exit(1)
-scopes.setdefault("muse-agent", list(scopes.get("claude-code", [])))
+if "claude-code" in scopes:
+    scopes.setdefault("muse-agent", list(scopes["claude-code"]))
 print(json.dumps(scopes, separators=(",", ":")))
 ') || die "SUBSTRATE_REPO_SCOPES must be a JSON object of lists"
 fi
@@ -247,8 +248,12 @@ restart_and_check || die "substrate-mcp did not come up with the muse-agent sett
 
 trap - EXIT
 if [[ $mode == remove ]]; then
-	say "done: muse-agent's token and grants are removed"
+	# The backup holds the just-revoked token; the removal has verified,
+	# so its rollback purpose is spent. Delete it rather than leave a
+	# revoked operator credential sitting on disk.
+	rm -f "$backup"
+	say "done: muse-agent's token and grants are removed; the pre-remove backup was deleted (it held the revoked token)"
 else
 	say "done: muse-agent connected (agent grant, operator-listed for the queue gate)"
+	say "previous env file kept at $backup"
 fi
-say "previous env file kept at $backup"
