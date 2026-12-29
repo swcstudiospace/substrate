@@ -3485,6 +3485,7 @@ export class Substrate {
 						...this.dragonflyGateBriefOptions(),
 						...this.realmBriefOptions(),
 						...this.hindsightBriefOptions(),
+						...this.dataPlaneBriefOptions(request.surface),
 						...(await this.collectorBriefOptions()),
 						// The recall cap runs from this call's arrival, not from this compose: a compose that starts after a join (a waiter's own
 						// load) gets only what is left of it, so one call never waits on recall for longer than the cap in total.
@@ -3538,6 +3539,8 @@ export class Substrate {
 				...recallScopeKey(recallActive && recallMode === "enforce" ? this.config.contextualRecall.recallScope : "off"),
 				// The warehouse mode changes the rendered text under enforce, so it is in every key the text lives under. Empty otherwise, so those keys stand.
 				...(warehouseMode === "enforce" ? { warehouseBrief: "enforce" as const } : {}),
+				// The data plane pointer is part of the text whenever it has something to name. Empty otherwise, so those keys stand.
+				...this.dataPlaneBriefOptions(request.surface),
 			};
 			// Phase 67: the live session sections start now, with the brief, so they share its deadline instead of beginning after it.
 			// Empty at once with `SUBSTRATE_BRIEF_SESSIONS` off. Never rejects.
@@ -3970,6 +3973,13 @@ export class Substrate {
 		return {
 			realm: () => ({ present: existsSync(join(dir, "run", "control.sock")) }),
 		};
+	}
+
+	/** Guest surfaces have no data plane tools, so their brief never points at them. */
+	private dataPlaneBriefOptions(surface: Surface): Pick<BriefOptions, "dataPlaneFeatures"> {
+		if (this.dataplane === null || isGuestSurface(surface)) return {};
+		const features = this.dataplane.enabledCount();
+		return features > 0 ? { dataPlaneFeatures: features } : {};
 	}
 
 	/**

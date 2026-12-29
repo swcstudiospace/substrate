@@ -7,6 +7,7 @@ import { z } from "zod";
 import { json } from "../../mcp-attribution.ts";
 import { SURFACES, type Surface } from "../../types.ts";
 import type { FeatureEngine } from "./engine.ts";
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_CHARS, MAX_SEARCH_LIMIT } from "./search.ts";
 import type { Actor, Refusal } from "./types.ts";
 
 const featureArg = z.string().max(64).describe("a catalogue feature id, e.g. CF-CORE-01");
@@ -27,12 +28,18 @@ export function registerDataplaneTools(server: McpServer, engine: FeatureEngine,
 		{
 			title: "Describe data plane features",
 			description:
-				"The Continuum data plane features (ADR 0033). Without `feature`: each feature's id, name, actions and queries (narrow by `surface`). " +
-				"With `feature`: its states and, for create and every action and query, the role that may call it and the input's JSON Schema.",
-			inputSchema: { feature: featureArg.optional(), surface: z.string().max(32).optional().describe("a catalogue surface, e.g. swarm or memory") },
+				"The Continuum data plane features (ADR 0033). To find one, pass `search` with what you want to do in plain words: it answers the best matches with their actions and queries. " +
+				"With `feature`: its states and, for create and every action and query, the role that may call it and the input's JSON Schema. " +
+				"Without either: every feature's id, name, actions and queries (large; narrow by `surface`).",
+			inputSchema: {
+				feature: featureArg.optional(),
+				search: z.string().min(1).max(MAX_SEARCH_CHARS).optional().describe("what you want to do, e.g. \"approve a skill\""),
+				limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional().describe(`how many matches a search answers, ${DEFAULT_SEARCH_LIMIT} if not given`),
+				surface: z.string().max(32).optional().describe("a catalogue surface, e.g. swarm or memory"),
+			},
 			annotations: { readOnlyHint: true },
 		},
-		async ({ feature, surface }) => reply(engine.describe(feature, surface)),
+		async ({ feature, search, limit, surface }) => reply(engine.describe(feature, surface, search === undefined ? undefined : { text: search, limit })),
 	);
 	server.registerTool(
 		"dataplane_get",

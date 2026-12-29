@@ -13,6 +13,10 @@ This is a design, not a description of a running system; the phase 165 and 166 f
 | [statecharts-actors.md](statecharts-actors.md) | XState charts, actors, snapshots, shadow and conformance |
 | [live-state-analytics.md](live-state-analytics.md) | Context windows, SpacetimeDB, telemetry, lakehouse, dashboards |
 
+## Finding a feature
+
+The served features are too many to list to an agent. `dataplane_describe` takes `search`, a few plain words about the job, and answers the best matches (8, or `limit` up to 25) with their actions and queries; `surface` narrows it. Then `feature` gives one match's states, roles and input schemas. The ranking is lexical and deterministic (`engine/search.ts`): no model, store or network. Only features this process serves are offered. While `SUBSTRATE_DATAPLANE` is on, every non-guest surface's brief carries one `data-plane:` line saying how to search.
+
 ## Rules
 
 1. One authoritative writer per dataset. Every other copy is derived and rebuildable.

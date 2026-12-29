@@ -132,6 +132,12 @@ export interface BriefOptions {
 	 */
 	dragonflyGate?: () => unknown;
 	/**
+	 * Data plane pointer (ADR 0033): how many features this process serves to the asking surface. When above zero the heading
+	 * gains a `data-plane:` line saying how to find one, so an agent learns the features exist without being listed them.
+	 * Absent or zero: no line, exactly today's text.
+	 */
+	dataPlaneFeatures?: number;
+	/**
 	 * Realm daemon socket presence (D16). Sync reader over local state only.
 	 * When it reports a resolved state directory, the brief gains a `realm`
 	 * section naming socket presence. Absent, unresolved, or faulty: no
@@ -468,6 +474,12 @@ export function dragonflyGateLines(reader: (() => unknown) | undefined): string[
 	}
 }
 
+/** The heading's pointer to the data plane's feature search. Fixed for a process, so it never churns a brief's tag. */
+export function dataPlaneLines(features: number | undefined): string[] {
+	if (features === undefined || features <= 0) return [];
+	return [`data-plane: ${features} features. Find one: dataplane_describe {"search": "what you want to do"}`];
+}
+
 /**
  * D16: the realm section line from a sync reader over local state. Only a
  * reader that resolved a state directory renders; `present` must be an
@@ -790,7 +802,8 @@ export async function composeBriefSections(
 		? freshnessHeaderLines(generatedAtMs, readFreshness(options.freshness.read, options.freshness.project, generatedAtMs))
 		: [];
 	const gateLines = dragonflyGateLines(options.dragonflyGate);
-	section("heading", [headingLine, ...freshnessLines, ...gateLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text })), ...gateLines.map((text) => ({ text }))]);
+	const headingExtras = [...freshnessLines, ...gateLines, ...dataPlaneLines(options.dataPlaneFeatures)];
+	section("heading", [headingLine, ...headingExtras], [{ text: headingLine }, ...headingExtras.map((text) => ({ text }))]);
 
 	const graph: GraphView | null = graphRead !== null ? await graphRead : null;
 
