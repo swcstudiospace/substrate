@@ -16,9 +16,16 @@ const io = {
 	err: (text: string) => void process.stderr.write(text),
 	signal: stop.signal,
 };
-const [mode, repo] = process.argv.slice(2);
 
-process.exitCode = await (mode === "--probe" ? runProbe(process.env, repo ?? "", io) : runResident(process.env, io)).catch((cause: unknown) => {
+async function main(args: readonly string[]): Promise<number> {
+	if (args.length === 0) return runResident(process.env, io);
+	const [mode, repo] = args;
+	if (mode === "--probe" && repo !== undefined && args.length === 2) return runProbe(process.env, repo, io);
+	io.err("delta resident: usage: delta-resident-run.ts [--probe <owner>/<name>]\n");
+	return 2;
+}
+
+process.exitCode = await main(process.argv.slice(2)).catch((cause: unknown) => {
 	process.stderr.write(`delta resident: ${redact(String(cause))}\n`);
 	return 1;
 });

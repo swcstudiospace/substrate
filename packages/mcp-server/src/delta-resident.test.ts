@@ -34,8 +34,7 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 			return { code: 0, stdout: "", stderr: "" };
 		}
 		if (verb === "watch" && id.startsWith("turn-")) {
-			// The history a subthread inherits has no creation time; it must not be taken for the answer.
-			const events: unknown[] = [{ type: "ready" }, { type: "item", item: { id: "old", kind: "agent_message", created_at: null, content: { text: "an earlier turn" } } }, { type: "live" }, { type: "turn", state: "idle" }, { type: "turn", state: "running" }, { type: "item", item: { id: "a", kind: "agent_message", created_at: 2, content: { text: "" } } }];
+			const events: unknown[] = [{ type: "ready" }, { type: "live" }, { type: "turn", state: "running" }, { type: "item", item: { id: "a", kind: "agent_message", created_at: 2, content: { text: "" } } }];
 			if (answer !== null) events.push({ type: "item.append", id: "a", text: answer }, { type: "turn", state: "idle" });
 			for (const event of events) if (runOptions.take?.(JSON.stringify(event)) === true) return { code: 0, stdout: "", stderr: "" };
 			return { code: 124, stdout: "", stderr: "error: the Delta CLI timed out" };
@@ -152,6 +151,21 @@ describe("a turn", () => {
 		w.delta.faults.asleep = true;
 		await w.deliver(directive(roomNotice(GRAPH, "omp")));
 		expect(w.posts).toEqual([]);
+	});
+
+	test("a send that reports no wake posts nothing", async () => {
+		const w = world();
+		w.delta.faults.mute = true;
+		await w.deliver(directive(roomNotice(GRAPH, "omp")));
+		expect(w.posts).toEqual([]);
+	});
+
+	test("the parent records no message, so a subthread inherits none that could pass for its answer", async () => {
+		const w = world();
+		await w.deliver(directive(roomNotice(GRAPH, "omp")));
+		const appended = w.delta.calls.filter((call) => call.args[1] === "append").map((call) => call.stdin ?? "");
+		expect(appended.length).toBeGreaterThan(0);
+		expect(appended.join("")).not.toContain("agent_message");
 	});
 
 	test("an anchor with no worktree starts no turn", async () => {

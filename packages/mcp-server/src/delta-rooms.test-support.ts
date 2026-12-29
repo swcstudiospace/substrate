@@ -37,7 +37,7 @@ export function fakeDelta() {
 	const calls: Call[] = [];
 	const byExternal = new Map<string, FakeThread>();
 	const byId = new Map<string, FakeThread>();
-	const faults: { send: boolean; invite: boolean; asleep?: boolean } = { send: false, invite: false };
+	const faults: { send: boolean; invite: boolean; asleep?: boolean; mute?: boolean } = { send: false, invite: false };
 	/** The account the server is signed in as; null when the CLI cannot say. */
 	const server: { account: string | null } = { account: "user_server" };
 	/** The account's organizations, as `org list` prints them; a test may replace the list. */
@@ -108,7 +108,7 @@ export function fakeDelta() {
 			if (from?.turn?.status !== "running") return refuse("message_rejected");
 			if (faults.send || to === undefined) return refuse("unavailable");
 			to.delivered.push({ sender: from.name, senderId: from.id, text: options.stdin ?? "" });
-			return ok({ operation: "sent", thread_id: id, message_id: `m-${to.delivered.length}`, wake: forks.includes(id) && !faults.asleep ? { status: "answering", reason: "started_turn" } : { status: "not_answering", reason: "host_not_selected" } });
+			return ok({ operation: "sent", thread_id: id, message_id: `m-${to.delivered.length}`, wake: faults.mute ? undefined : forks.includes(id) && !faults.asleep ? { status: "answering", reason: "started_turn" } : { status: "not_answering", reason: "host_not_selected" } });
 		}
 		if (verb === "watch") {
 			const holed = byId.get(id)?.hole === true;

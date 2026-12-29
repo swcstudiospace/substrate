@@ -286,7 +286,7 @@ export function createTurns(config: DeltaResidentConfig, deps: Pick<DeltaResiden
 		let ran = false;
 		let idle = false;
 		let done = false;
-		const spoken = () => Object.values(items).filter((item) => item.kind === "agent_message" && item.at > 0 && item.text.trim() !== "");
+		const spoken = () => Object.values(items).filter((item) => item.kind === "agent_message" && item.text.trim() !== "");
 		const result = await deps.delta(["thread", "watch", thread], {
 			timeoutMs: config.turnTimeoutMs,
 			signal: deps.signal,
@@ -541,6 +541,9 @@ export async function runResident(
 		for (const error of settings.errors) io.err(`delta resident: ${error}\n`);
 		return 2;
 	}
+	if (env.SUBSTRATE_DELTA_RUNNER_MODEL?.trim()) {
+		io.err("delta resident: SUBSTRATE_DELTA_RUNNER_MODEL is ignored; a turn runs on the Delta account's default model\n");
+	}
 	const token = resolveBearer(DELTA_SURFACE, env);
 	if (token === null) {
 		io.err("delta resident: no delta token (SUBSTRATE_TOKEN_FILE)\n");
@@ -579,6 +582,10 @@ export async function runProbe(
 	repo: string,
 	io: { out: (text: string) => void; err: (text: string) => void; signal: AbortSignal },
 ): Promise<number> {
+	if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+		io.err("delta probe: usage: --probe <owner>/<name>\n");
+		return 2;
+	}
 	const settings = parseDeltaResidentSettings({
 		...env,
 		SUBSTRATE_DELTA_RUNNER: "on",
@@ -595,7 +602,8 @@ export async function runProbe(
 		log: (line) => io.err(`delta probe: ${line}\n`),
 		signal: io.signal,
 	});
-	const text = await answer(await start(repo.toLowerCase(), `probe-${Date.now()}`, PROBE));
+	const [key = ""] = Object.keys(config.repos);
+	const text = await answer(await start(key, `probe-${Date.now()}`, PROBE));
 	if (text === null || text === "") {
 		io.err("delta probe: the turn gave no answer\n");
 		return 1;

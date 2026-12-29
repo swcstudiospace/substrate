@@ -755,6 +755,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | --- | --- | --- | --- | --- | --- | --- |
 | `SUBSTRATE_DELTA_RUNNER` | toggle | off | 1 \| true \| yes \| on \| off (case- and space-insensitive; anything but 1, true, yes or on is off) | off: the resident exits 0 without opening a session. See `docs/delta-rooms.md` | mcp-server/delta-resident.ts | yes |
 | `SUBSTRATE_DELTA_RUNNER_HOME` | string | none | absolute path of the runner user's home | the resident refuses to start. See `docs/delta-rooms.md` | mcp-server/delta-resident.ts | yes |
+| `SUBSTRATE_DELTA_RUNNER_MODEL` | string | none | anything | nothing: the setting is ignored. See `docs/delta-rooms.md` | mcp-server/delta-resident.ts | yes |
 | `SUBSTRATE_DELTA_RUNNER_REPOS` | list | none | `owner/name=/absolute/checkout` entries separated by commas | the resident refuses to start. See `docs/delta-rooms.md` | mcp-server/delta-resident.ts | yes |
 | `SUBSTRATE_DELTA_RUNNER_WAKE_FROM` | list | none | surface names separated by commas; `delta`, `substrate` and `guest-*` are ignored | nobody can start a turn. See `docs/delta-rooms.md` | mcp-server/delta-resident.ts | yes |
 | `SUBSTRATE_DELTA_RUNNER_TURNS_PER_DAY` | number | 24 | whole number 1 to 1000 | 24. See `docs/delta-rooms.md` | mcp-server/delta-resident.ts | yes |
