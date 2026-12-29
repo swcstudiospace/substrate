@@ -291,7 +291,7 @@ import type { ReducedEvent } from "./memory-graph.ts";
 import { conflictKey, grantedToCaller, memoryExpiry, normalizeSubject, parseScope, visibleToCaller } from "./memory-policy.ts";
 import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type ClaudeMemRecallPort, type RecallDeps, type RecallReply } from "./memory-recall.ts";
 import { claudeMemConnectorFromConfig, claudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
-import type { ClaudeMemGovernance } from "./planes/claude-mem-governance.ts";
+import type { ClaudeMemGovernance } from "./claude-mem-governance.ts";
 import { linkBanks, listTopology, type BankLinkInput, type BankLinkReply, type BankListReply, type BankPolicy } from "./memory-banks.ts";
 // phase-113b:begin
 import { graphContext, relatedLines, RELATED_TIMEOUT_MS, type GraphContext } from "./planes/lightrag-graph.ts";

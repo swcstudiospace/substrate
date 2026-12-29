@@ -19,7 +19,7 @@ import type { RecallProvenance } from "./anchor-provenance.ts";
 import { mayFollowEdges, operatorOnlyBanks, selectNeighbours, type BankKind, type BankNeighbourRow, type Neighbour } from "./memory-banks.ts";
 import type { ClaudeMemItem } from "./planes/claude-mem.ts";
 import { recallClaudeMem, type ClaudeMemConnector, type ClaudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
-import { filterClaudeMemItemsForServing, type ClaudeMemGovernance } from "./planes/claude-mem-governance.ts";
+import { filterClaudeMemItemsForServing, type ClaudeMemGovernance } from "./claude-mem-governance.ts";
 import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
@@ -192,7 +192,12 @@ export function groupClaudeMemItems(items: readonly ClaudeMemItem[]): RecallGrou
 }
 
 /**
- * The claude-mem leg of one recall, through the lifecycle guard. Returns
+ * The claude-mem leg of one recall, through the lifecycle guard. This is
+ * the SOLE egress for claude-mem item content (W4.4, review F-3): the only
+ * other connector consumer is the memory-health probe, which reads a
+ * timeline count and surfaces only an empty/non-empty account reading.
+ * Any future path that serves items must pass them through the same
+ * governance filter this leg applies. Returns
  * null — degrade to Hindsight-only, exactly as if the plane were absent —
  * when the plane is NOT_CONFIGURED/DISABLED or the connector answers an
  * error (fail-open for recall availability). Never throws.

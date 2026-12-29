@@ -62,7 +62,7 @@ import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQu
 import { railwayFromEnv, type RailwayConfig } from "./railway.ts";
 import { hindsightBanksFromEnv } from "./planes/hindsight.ts";
 import { claudeMemFromEnv, parseClaudeMemMode, type ClaudeMemConfig, type ClaudeMemMode } from "./planes/claude-mem.ts";
-import { CLAUDE_MEM_WITHHELD_IDS_ENV, parseClaudeMemWithheldIds } from "./planes/claude-mem-governance.ts";
+import { CLAUDE_MEM_WITHHELD_IDS_ENV, parseClaudeMemWithheldIds } from "./claude-mem-governance.ts";
 import { loadRecallConfig, parseRecallScope, type RecallConfig, type RecallScope } from "./recall-snapshot.ts";
 import { DEFAULT_TANDEM_OPTIONS, parseTandemOptions, type TandemOptions } from "./tandem-recall.ts";
 import { loadCheckpointDirectory, loadPlanningSettings, planningPassSetting, type CheckpointDirectoryResult, type PlanningCheckout, type PlanningConfigResult } from "./planning/config.ts";

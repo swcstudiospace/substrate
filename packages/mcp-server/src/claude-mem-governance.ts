@@ -15,8 +15,9 @@
  *      or grant, exactly as for Hindsight. When it is not registered, the
  *      scope law's own rule applies (registering a scope is what brings it
  *      under governance) and the W3 per-surface project rule stands in its
- *      place: an item whose project names another known surface is not
- *      served to this caller.
+ *      place: an item whose project names another surface — in either the
+ *      bare spelling (`omp`) or the scoped spelling (`agent:omp`) — is
+ *      that surface's memory and is not served to anyone else.
  *   2. **Forgotten-entry withholding.** Hindsight withholding works in the
  *      substrate's index id space; the provider's ids are a different space
  *      and no provider call in the connector surface deletes or forgets an
@@ -26,6 +27,18 @@
  *      grouping, whatever its project. A mapping that is present but
  *      unparseable fails CLOSED: nothing is served, because serving
  *      unfiltered on a broken withholding list is the fail-open direction.
+ *
+ * Matching is normalized before it is compared (review F-1/F-2): withheld
+ * entries are trimmed at parse, and a project is trimmed — and, for the
+ * surface-name check, lowercased — before mapping, so a padded or
+ * case-variant spelling of a surface's name claims that surface's scope
+ * instead of slipping past both the mapping and the fallback.
+ *
+ * Sole egress: this filter is applied in `claudeMemRecallGroups`
+ * (`memory-recall.ts`), the only path that serves claude-mem item content
+ * to a caller. The one other connector consumer, the memory-health probe,
+ * reads a timeline COUNT and surfaces only an empty/non-empty account
+ * reading — no id, text or project ever leaves through it (review F-3).
  *
  * What this does NOT claim (the recorded remainder, not equivalence):
  * the provider returns no per-item grant or scope metadata beyond the
@@ -37,20 +50,27 @@
  * Exposure note (W4 record): the provider account holds no synced
  * memories today, so this filter currently guards an empty set — it is
  * built and tested now so the first synced item is served under it.
+ *
+ * This module sits beside `memory-recall.ts`, not under `planes/`:
+ * architecture rule R1 bars plane modules from importing the memory
+ * cognition modules this filter is built on.
  */
-import { authorizeMemoryScope, canonicalMemoryScope, isGovernedScope, type MemoryScopeConfig } from "../memory-scope.ts";
-import type { ParseOutcome } from "../repo-scope.ts";
-import { SURFACES, type Surface } from "../types.ts";
-import type { ClaudeMemItem } from "./claude-mem.ts";
+import { authorizeMemoryScope, canonicalMemoryScope, isGovernedScope, type MemoryScopeConfig } from "./memory-scope.ts";
+import type { ClaudeMemItem } from "./planes/claude-mem.ts";
+import type { ParseOutcome } from "./repo-scope.ts";
+import { SURFACES, type Surface } from "./types.ts";
 
 /** The env name of the withholding mapping; registered in `flag-registry.ts`, resolved by `config.ts`. */
 export const CLAUDE_MEM_WITHHELD_IDS_ENV = "CLAUDE_MEM_WITHHELD_IDS";
 
 /**
  * Parse `CLAUDE_MEM_WITHHELD_IDS`: a JSON array of provider item ids.
- * Unset or blank is an empty mapping. Every problem is reported, never
- * skipped: a silently dropped entry would serve an item the operator
- * believes withheld — the fail-open direction.
+ * Unset or blank is an empty mapping. Entries are stored TRIMMED: an
+ * entry the operator padded must still match the provider id it names —
+ * storing it raw would withhold nothing while reporting success, the
+ * fail-open direction (review F-1). Every other problem is reported,
+ * never skipped: a silently dropped entry would serve an item the
+ * operator believes withheld.
  */
 export function parseClaudeMemWithheldIds(raw: string | undefined): ParseOutcome<ReadonlySet<string>> {
 	if (raw === undefined || raw.trim() === "") return { ok: true, value: new Set<string>() };
@@ -64,7 +84,7 @@ export function parseClaudeMemWithheldIds(raw: string | undefined): ParseOutcome
 	const ids = new Set<string>();
 	for (const entry of value) {
 		if (typeof entry !== "string" || entry.trim() === "") return { ok: false, problem: `${CLAUDE_MEM_WITHHELD_IDS_ENV} entries must be non-empty provider item ids` };
-		ids.add(entry);
+		ids.add(entry.trim());
 	}
 	return { ok: true, value: ids };
 }
@@ -85,16 +105,21 @@ export interface ClaudeMemGovernance {
 
 /**
  * The memory scope a provider project maps to, or null when it maps to
- * none: a project that itself parses as a canonical scope keeps that
- * scope; a project named after a surface maps to that surface's `agent:`
- * scope (the identity default names one project per surface, after the
- * surface). Anything else — a repo name, a free-form project — names no
- * scope and makes no governance claim.
+ * none. The project is trimmed first, and the surface-name check is
+ * case-insensitive (surfaces are lowercase by definition), so a padded
+ * or case-variant spelling of a surface's name maps to that surface's
+ * scope instead of to none (review F-2). A project that itself parses
+ * as a canonical scope keeps that scope (`parseScope` applies its own
+ * per-family case rules: `agent:` ids lowercase, `repo:` ids keep case).
+ * Anything else — a repo name, a free-form project — names no scope and
+ * makes no governance claim.
  */
 export function claudeMemProjectScope(project: string): string | null {
-	const direct = canonicalMemoryScope(project);
+	const trimmed = project.trim();
+	const direct = canonicalMemoryScope(trimmed);
 	if (direct !== null) return direct;
-	if ((SURFACES as readonly string[]).includes(project)) return `agent:${project}`;
+	const lowered = trimmed.toLowerCase();
+	if ((SURFACES as readonly string[]).includes(lowered)) return `agent:${lowered}`;
 	return null;
 }
 
@@ -112,11 +137,17 @@ function asSurface(callerSurface: string | null): Surface | null {
  *      (`authorizeMemoryScope` read: owner, or a grant covering read) —
  *      a grant here can allow a cross-surface read the W3 rule would
  *      refuse, which is the point of a grant;
- *   3. otherwise the W3 per-surface project rule: a project naming
- *      another known surface is that surface's memory and is not served;
- *      a project naming no surface makes no surface claim and is served.
+ *   3. when its project maps to an UNREGISTERED `agent:` scope, the W3
+ *      per-surface rule applied to the surface the scope names: the
+ *      scoped spelling (`agent:omp`) claims that surface's identity
+ *      exactly as the bare spelling (`omp`) does, so it is served only
+ *      to that surface (review F-4);
+ *   4. otherwise the W3 per-surface project rule on the trimmed project:
+ *      a project naming another known surface is that surface's memory
+ *      and is not served; a project naming no surface makes no surface
+ *      claim and is served.
  *
- * An item naming no project passes 2–3 untouched (withholding still
+ * An item naming no project passes 2–4 untouched (withholding still
  * applies). A broken withholding mapping serves nothing.
  */
 export function filterClaudeMemItemsForServing(items: readonly ClaudeMemItem[], callerSurface: string | null, governance: ClaudeMemGovernance): ClaudeMemItem[] {
@@ -125,10 +156,12 @@ export function filterClaudeMemItemsForServing(items: readonly ClaudeMemItem[], 
 	return items.filter((item) => {
 		if (governance.withheldIds.has(item.provenance.id)) return false;
 		if (item.project === null) return true;
-		const scope = claudeMemProjectScope(item.project);
+		const project = item.project.trim();
+		const scope = claudeMemProjectScope(project);
 		if (scope !== null && isGovernedScope(governance.scope, scope)) {
 			return authorizeMemoryScope(governance.scope, surface, scope, "read").ok;
 		}
-		return item.project === callerSurface || !(SURFACES as readonly string[]).includes(item.project);
+		if (scope?.startsWith("agent:")) return scope === `agent:${callerSurface}`;
+		return project === callerSurface || !(SURFACES as readonly string[]).includes(project.toLowerCase());
 	});
 }

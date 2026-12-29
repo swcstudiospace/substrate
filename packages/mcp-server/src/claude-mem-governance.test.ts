@@ -5,9 +5,9 @@
  * integration is covered in `memory-recall-claude-mem.test.ts`.
  */
 import { describe, expect, test } from "bun:test";
-import { MEMORY_SCOPE_EMPTY, type MemoryScopeConfig } from "../memory-scope.ts";
-import type { ClaudeMemItem } from "./claude-mem.ts";
 import { claudeMemProjectScope, filterClaudeMemItemsForServing, parseClaudeMemWithheldIds, type ClaudeMemGovernance } from "./claude-mem-governance.ts";
+import { MEMORY_SCOPE_EMPTY, type MemoryScopeConfig } from "./memory-scope.ts";
+import type { ClaudeMemItem } from "./planes/claude-mem.ts";
 
 function item(id: string, project: string | null): ClaudeMemItem {
 	return { provenance: { plane: "claude-mem", kind: "observation", id }, text: `text of ${id}`, project, createdAt: null };
@@ -41,11 +41,18 @@ describe("parseClaudeMemWithheldIds", () => {
 		if (parsed.ok) expect([...parsed.value].sort()).toEqual(["obs-1", "obs-2"]);
 	});
 
+	test("entries are stored trimmed, so a padded entry still withholds its id (F-1)", () => {
+		const parsed = parseClaudeMemWithheldIds('[" obs-1 ", "obs-2"]');
+		expect(parsed.ok).toBe(true);
+		if (parsed.ok) expect([...parsed.value].sort()).toEqual(["obs-1", "obs-2"]);
+	});
+
 	test("malformed values are problems, never partial sets", () => {
 		expect(parseClaudeMemWithheldIds("not json").ok).toBe(false);
 		expect(parseClaudeMemWithheldIds('{"obs-1": true}').ok).toBe(false);
 		expect(parseClaudeMemWithheldIds('["obs-1", 42]').ok).toBe(false);
 		expect(parseClaudeMemWithheldIds('[""]').ok).toBe(false);
+		expect(parseClaudeMemWithheldIds('["   "]').ok).toBe(false);
 	});
 });
 
@@ -53,6 +60,11 @@ describe("claudeMemProjectScope", () => {
 	test("a project naming a surface maps to that surface's agent scope", () => {
 		expect(claudeMemProjectScope("omp")).toBe("agent:omp");
 		expect(claudeMemProjectScope("claude-code")).toBe("agent:claude-code");
+	});
+
+	test("padded and case-variant surface spellings map to the same scope (F-2)", () => {
+		expect(claudeMemProjectScope("OMP")).toBe("agent:omp");
+		expect(claudeMemProjectScope(" omp ")).toBe("agent:omp");
 	});
 
 	test("a project that itself parses as a scope keeps that scope", () => {
@@ -80,6 +92,19 @@ describe("filterClaudeMemItemsForServing", () => {
 	test("an unregistered project keeps the W3 per-surface rule", () => {
 		const served = filterClaudeMemItemsForServing([item("a", "muse"), item("b", "omp"), item("c", "demo"), item("d", null)], "muse", governance());
 		expect(served.map((entry) => entry.provenance.id)).toEqual(["a", "c", "d"]);
+	});
+
+	test("case-variant and padded surface spellings are the surface's memory, not everyone's (F-2)", () => {
+		const served = filterClaudeMemItemsForServing([item("a", "OMP"), item("b", " omp "), item("c", "demo")], "muse", governance());
+		expect(served.map((entry) => entry.provenance.id)).toEqual(["c"]);
+		const own = filterClaudeMemItemsForServing([item("a", "OMP")], "omp", governance());
+		expect(own.map((entry) => entry.provenance.id)).toEqual(["a"]);
+	});
+
+	test("the scoped spelling of a surface's scope is that surface's memory, registered or not (F-4)", () => {
+		const served = filterClaudeMemItemsForServing([item("a", "agent:omp"), item("b", "agent:muse")], "muse", governance());
+		expect(served.map((entry) => entry.provenance.id)).toEqual(["b"]);
+		expect(filterClaudeMemItemsForServing([item("a", "agent:omp")], null, governance())).toEqual([]);
 	});
 
 	test("a registered scope is served to its owner without a grant", () => {
