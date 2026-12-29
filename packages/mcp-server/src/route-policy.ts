@@ -77,6 +77,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	context_peek: GATED("followAccess: the target must be live in the caller's own repository-scoped registry view and shadow-granted; every refusal answers the same not-found"),
 	next_action: GATED("nextAction: the named repository must be granted to the caller's surface before any signal is read"),
 	mesh_describe: GLOBAL("static data product metadata; it holds no repository data"),
+	memory_space_describe: GLOBAL("the memory-space registry file beside the server and the bank/space names the code derives from it; configuration metadata, it holds no repository data"),
 	dataplane_describe: GLOBAL("the data plane's feature descriptions and input schemas; they hold no repository data"),
 	dataplane_get: GATED("FeatureEngine.get and list: a record's repository, and a repository named by the filter, must be granted; a listing is narrowed to granted repositories"),
 	dataplane_act: GATED("FeatureEngine.create and act: the record's repository must be granted before anything runs"),

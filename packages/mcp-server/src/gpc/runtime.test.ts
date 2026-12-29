@@ -261,3 +261,25 @@ describe("recording", () => {
 		expect(w.runtime.stats().awaiting_retry).toBe(0);
 	});
 });
+
+describe("as-of report (GAP-T02)", () => {
+	test("report with `at` folds only the transitions at or before the instant, and reads the ledger as of it too", async () => {
+		const w = world("shadow");
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_BLOCKED"));
+		await w.store(t(3, "PHASE_BLOCKED", "PHASE_EXECUTING"));
+		await w.store(t(4, "PHASE_EXECUTING", "human_needed"));
+
+		const present = await w.runtime.report("g1");
+		expect(present.as_of).toBeUndefined();
+		expect(present.nodes[0]).toMatchObject({ state: "gated", node_seq: 4, ledger: "agreed", flow: "agreed" });
+
+		const asOf = await w.runtime.report("g1", "2026-12-23T00:00:02.000Z");
+		expect(asOf.as_of).toBe("2026-12-23T00:00:02.000Z");
+		expect(asOf.nodes[0]).toMatchObject({ state: "held", node_seq: 2, ledger: "agreed", flow: "unavailable" });
+		expect(asOf.agreement).toBe("unavailable");
+
+		const beforeAll = await w.runtime.report("g1", "2026-12-22T00:00:00.000Z");
+		expect(beforeAll.nodes).toEqual([]);
+	});
+});

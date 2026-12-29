@@ -56,6 +56,7 @@ import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ACTIONS_TRIGGER_KINDS
 import { ConformanceError } from "./loop-conformance.ts";
 import { BANK_EDGE_KINDS, MAX_BANK_NAME } from "./memory-banks.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
+import { describeMemorySpacesFromEnv, spaceRegistry } from "./memory-space-registry.ts";
 import { ingestThroughRag, queryLightragThroughRag, searchThroughRag } from "./rag-flow.ts";
 import { ragMachine, withLightragNotice } from "./rag-machine.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
@@ -4212,8 +4213,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "A graph's Graph Phase Continuum state",
 			description:
 				"ADR 0028: each node's kernel state (proposed, active, gated, held, landed) folded from its stored loop transitions, the state a held node resumes to, the transitions the machine refused, " +
-				"and whether the Databend ledger and the JetStream flow agree with that history (agreed, lagging, diverged, unavailable). Answers `continuum.disabled` while SUBSTRATE_GPC is off. A read: it records, publishes, exports and alerts nothing; a lagging store is reported as lagging, not healed.",
-			inputSchema: { graph_id: z.string() },
+				"and whether the Databend ledger and the JetStream flow agree with that history (agreed, lagging, diverged, unavailable). Answers `continuum.disabled` while SUBSTRATE_GPC is off. A read: it records, publishes, exports and alerts nothing; a lagging store is reported as lagging, not healed. " +
+				"Pass `at` (an ISO 8601 instant) for the as-of view: the fold and the ledger stop at that time; the flow keeps only each node's latest message, so its leg reads `unavailable` in that view.",
+			inputSchema: { graph_id: z.string(), at: z.string().optional().describe("An ISO 8601 instant, e.g. 2026-12-30T00:00:00Z: fold the graph's history up to that time instead of to now.") },
 			annotations: { readOnlyHint: true, idempotentHint: true },
 		},
 		async (args) => {
@@ -5300,6 +5302,23 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { readOnlyHint: true },
 		},
 		async ({ product }) => json({ ok: true, products: DATA_PRODUCTS.filter((entry) => product === undefined || entry.id === product) }),
+	);
+
+	server.registerTool(
+		"memory_space_describe",
+		{
+			title: "Describe the memory-space registry",
+			description:
+				"The Hindsight bank to Anda space mapping registry (XFD-74, GAP-T01): for one `surface` or for all, the registry file's row, the bank and space the code derives today, and a per-surface drift verdict " +
+				"(match, mismatch, unmapped, duplicate, stale, unknown), with the whole file's drift report. The registry is configuration metadata; the tool reads no memory content. A read.",
+			inputSchema: { surface: z.string().max(64).optional().describe("A surface name, e.g. claude-code; omit for every surface.") },
+			annotations: { readOnlyHint: true, idempotentHint: true },
+		},
+		async ({ surface }) => {
+			const registry = spaceRegistry();
+			if (registry === null) return { ...json({ ok: false, error: "memory-space-registry.unavailable", problem: "the memory-space registry file could not be read" }), isError: true };
+			return json({ ok: true, ...describeMemorySpacesFromEnv(registry, surface) });
+		},
 	);
 
 	// ADR 0033: registered only while SUBSTRATE_DATAPLANE is on.

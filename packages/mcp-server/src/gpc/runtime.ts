@@ -63,6 +63,8 @@ export interface GpcReport {
 	truncated: boolean;
 	agreement: GpcAgreement;
 	nodes: GpcNodeReport[];
+	/** The instant an as-of report folded to (GAP-T02); absent from a present report. */
+	as_of?: string;
 }
 
 const RETRY_MS = 30_000;
@@ -392,17 +394,27 @@ export class GpcRuntime {
 	 * Each node's state from its history, and whether the ledger and the flow agree with it. Pure: a read never
 	 * repairs, publishes or records — `resync` (or the next stored transition) does. Rejects when the history cannot
 	 * be read.
+	 *
+	 * With `at` (GAP-T02) the report is the as-of view: only transitions whose `wall_ts` is at or before the
+	 * instant are folded, and the ledger is read as of the same instant (`headsAt`). Two readings have no as-of
+	 * form and say so rather than borrowing the present: the flow keeps only each node's latest message, so its
+	 * leg reads `unavailable`; and stored history refusals carry no transition time, so they are merged only
+	 * into the present view.
 	 */
-	async report(graphId: string): Promise<GpcReport> {
+	async report(graphId: string, at?: string): Promise<GpcReport> {
 		const history = await this.deps.history(graphId);
-		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
-		for (const { node_id, ...refusal } of history.refusals ?? []) {
-			const fold = folds.get(node_id);
-			if (fold !== undefined) fold.refusals.push(refusal);
-			else folds.set(node_id, { graph_id: graphId, node_id, state: "proposed", hold_origin: null, records: [], refusals: [refusal] });
+		const asOf = at !== undefined;
+		const transitions = asOf ? history.transitions.filter((transition) => transition.wall_ts <= (at as string)) : history.transitions;
+		const folds = foldGraph(graphId, transitions, await this.resolve(graphId, transitions));
+		if (!asOf) {
+			for (const { node_id, ...refusal } of history.refusals ?? []) {
+				const fold = folds.get(node_id);
+				if (fold !== undefined) fold.refusals.push(refusal);
+				else folds.set(node_id, { graph_id: graphId, node_id, state: "proposed", hold_origin: null, records: [], refusals: [refusal] });
+			}
 		}
 		// Read-only: never create the ledger's database/table from a report, and never sync, record, publish or alert here.
-		const heads = await this.deps.ledger.heads(graphId, { ensure: false });
+		const heads = asOf ? await this.deps.ledger.headsAt(graphId, at as string, { ensure: false }) : await this.deps.ledger.heads(graphId, { ensure: false });
 		// Flow heads are read concurrently, each bounded: a slow getMessage on one node must not serially stall a
 		// read-only report for every node behind it.
 		const nodes: GpcNodeReport[] = await Promise.all([...folds.values()].sort((a, b) => a.node_id.localeCompare(b.node_id)).map(async (fold) => {
@@ -410,7 +422,7 @@ export class GpcRuntime {
 			const head = heads.ok ? (heads.value.get(fold.node_id) ?? null) : "unavailable";
 			const ledger = compareHead(mine, head);
 			let flowHead: GpcStoreReading = "unavailable";
-			if (this.deps.flow !== null) {
+			if (this.deps.flow !== null && !asOf) {
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				try {
 					const timeout = new Promise<{ ok: false; reason: string }>((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), 2_000); timer.unref?.(); });
@@ -426,6 +438,6 @@ export class GpcRuntime {
 			const contradicting = ledger === "diverged" && head !== null && head !== "unavailable" ? { ledger_head: head } : {};
 			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, ...contradicting, flow, agreement: worstAgreement([ledger, flow]) };
 		}));
-		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes };
+		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes, ...(asOf ? { as_of: at as string } : {}) };
 	}
 }

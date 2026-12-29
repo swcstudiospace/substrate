@@ -29,6 +29,8 @@ export interface GpcLedger {
 	supersede(graphId: string, nodeId: string, records: readonly GpcRecord[]): Promise<GpcStoreAnswer<void>>;
 	/** `ensure: false` is the read-only form: it never creates the database or table, so a report cannot write. */
 	heads(graphId: string, options?: { readonly ensure?: boolean }): Promise<GpcStoreAnswer<Map<string, GpcHead>>>;
+	/** The heads as of a transition instant: only rows whose own transition time (`at`) is at or before it count toward a node's head. Same read-only `ensure` rule. */
+	headsAt(graphId: string, at: string, options?: { readonly ensure?: boolean }): Promise<GpcStoreAnswer<Map<string, GpcHead>>>;
 }
 
 const COLUMNS = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at", "seq"] as const;
@@ -125,23 +127,26 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		);
 		return result;
 	};
+	/** The heads query behind `heads` and `headsAt`: a null bound is the present head; a bound counts only rows at or before it. */
+	const headsQuery = async (graphId: string, atBound: string | null, options?: { readonly ensure?: boolean }): Promise<GpcStoreAnswer<Map<string, GpcHead>>> => {
+		if (options?.ensure !== false) {
+			const prepared = await ensure();
+			if (!prepared.ok) return prepared;
+		}
+		// Head by writer time, not the stored node_seq: an inserted transition renumbers the fold, so a shifted
+		// tail row keeps its old node_seq while inserted records carry fresh ones — (at, node_seq, id) then favours
+		// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
+		// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
+		const cuts = `SELECT node_id AS cut_node, max(recorded_at) AS cut FROM ${table} WHERE graph_id = ${literal(graphId)} AND event = '${SUPERSEDE}' GROUP BY node_id`;
+		const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(seq, at, source_key, id)) AS state FROM ${table} LEFT JOIN (${cuts}) AS cuts ON cut_node = node_id WHERE graph_id = ${literal(graphId)} AND event <> '${SUPERSEDE}' AND (cut IS NULL OR recorded_at >= cut)${atBound === null ? "" : ` AND at <= ${literal(atBound)}`} GROUP BY node_id`);
+		if (!rows.ok) return rows;
+		return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
+	};
 	return {
 		ensure,
 		append: (records) => chained(() => appendNow(records)),
 		supersede: (graphId, nodeId, records) => chained(() => supersedeNow(graphId, nodeId, records)),
-		async heads(graphId, options) {
-			if (options?.ensure !== false) {
-				const prepared = await ensure();
-				if (!prepared.ok) return prepared;
-			}
-			// Head by writer time, not the stored node_seq: an inserted transition renumbers the fold, so a shifted
-			// tail row keeps its old node_seq while inserted records carry fresh ones — (at, node_seq, id) then favours
-			// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
-			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
-			const cuts = `SELECT node_id AS cut_node, max(recorded_at) AS cut FROM ${table} WHERE graph_id = ${literal(graphId)} AND event = '${SUPERSEDE}' GROUP BY node_id`;
-			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, tuple(seq, at, source_key, id)) AS state FROM ${table} LEFT JOIN (${cuts}) AS cuts ON cut_node = node_id WHERE graph_id = ${literal(graphId)} AND event <> '${SUPERSEDE}' AND (cut IS NULL OR recorded_at >= cut) GROUP BY node_id`);
-			if (!rows.ok) return rows;
-			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
-		},
+		heads: (graphId, options) => headsQuery(graphId, null, options),
+		headsAt: (graphId, at, options) => headsQuery(graphId, at, options),
 	};
 }

@@ -211,6 +211,7 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"context_peek",
 	"next_action",
 	"mesh_describe",
+	"memory_space_describe", // feature-trace GAP-T01: the memory-space registry read is configuration metadata, inspection only, like mesh_describe.
 	// ADR 0033: the data plane reads move nothing.
 	"dataplane_describe",
 	"dataplane_get",
