@@ -106,6 +106,12 @@ export const SURFACES = [
 	// dispatcher) emit under this reviewed system surface with payload.runtime
 	// naming the job. EVENT_KINDS is unchanged. See docs/event-vocabulary.md.
 	"substrate",
+	// Muse's dedicated agent surface for F2 agent-authored steering
+	// (2026-12-29 owner commission): agent-listed only, never human-listed,
+	// so a Muse session can propose annotate/redirect as an agent without
+	// borrowing the dual-listed human `muse` surface. The F2 record is
+	// P-SPE-31 P3 (PR #375). See docs/muse-agent-surface.md.
+	"muse-agent",
 	// Guest seats, last so no earlier position moves. See docs/guest-tenants.md.
 	...GUEST_SURFACES,
 ] as const;

@@ -232,6 +232,11 @@
       "space": "sub-substrate"
     },
     {
+      "surface": "muse-agent",
+      "bank": "sub-muse-agent",
+      "space": "sub-muse-agent"
+    },
+    {
       "surface": "guest-01",
       "bank": "sub-guest-01",
       "space": "sub-guest-01"

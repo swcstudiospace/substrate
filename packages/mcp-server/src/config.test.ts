@@ -35,6 +35,7 @@ import {
 	readSoonAnchor,
 	surfaceForToken,
 	teiFromEnv,
+	tokenConfig,
 } from "./config.ts";
 import { ConfigError } from "./config-error.ts";
 import { loadLedgerSettings } from "./ledger-settings.ts";
@@ -46,6 +47,7 @@ const CURSOR_TOKEN = `cursor-${randomUUID()}`;
 const OPERATOR_TOKEN = `operator-${randomUUID()}`;
 const SWARM_A05_TOKEN = `swarm-a05-${randomUUID()}`;
 const HOST_JOB_TOKEN = `host-job-${randomUUID()}`;
+const AGENT_TOKEN = `muse-agent-${randomUUID()}`;
 
 describe("XFD-76 SUBSTRATE_RECALL_GREPTIME promotion gate at boot", () => {
 	test("loadConfig refuses enforce without a recorded soak row, naming SUBSTRATE_RECALL_GREPTIME", () => {
@@ -600,6 +602,22 @@ describe("a surface token's length and comparison", () => {
 		expect(isOperator(config, `Bearer ${CURSOR_TOKEN}`)).toBe(true);
 		expect(isOperator(config, `Bearer ${CURSOR_TOKEN.slice(0, -1)}`)).toBe(false);
 		expect(isOperator(config, `Bearer ${HERMES_TOKEN}`)).toBe(false);
+	});
+});
+
+describe("SUBSTRATE_TOKEN_MUSE_AGENT (the muse-agent surface, owner commission 2026-12-29)", () => {
+	test("the suffix maps the value to the muse-agent surface", () => {
+		const config = loadConfig({ SUBSTRATE_TOKEN_MUSE_AGENT: AGENT_TOKEN });
+		expect(surfaceForToken(config, `Bearer ${AGENT_TOKEN}`)).toBe("muse-agent");
+		expect(tokenConfig({ SUBSTRATE_TOKEN_MUSE_AGENT: AGENT_TOKEN }).get(AGENT_TOKEN)).toBe("muse-agent");
+	});
+
+	test("an empty value names the surface and does not refuse boot", () => {
+		expect(() => loadConfig({ SUBSTRATE_TOKEN_MUSE_AGENT: "" })).not.toThrow();
+	});
+
+	test("the same value under two surfaces still refuses boot", () => {
+		expect(() => loadConfig({ SUBSTRATE_TOKEN_MUSE: AGENT_TOKEN, SUBSTRATE_TOKEN_MUSE_AGENT: AGENT_TOKEN })).toThrow(ConfigError);
 	});
 });
 
