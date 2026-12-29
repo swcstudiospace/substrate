@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOUR_MS, hourIso } from "@substrate/ledger";
+import { SUPPLEMENT_CHECKS_PER_RUN, SUPPLEMENT_CREATES_PER_RUN } from "./supplements.ts";
 import { HOUR0, OPERATOR, PERIOD, World } from "./testkit.ts";
 
 const states = async (harness: ReturnType<World["start"]>, id: "CF-LEDGER-09" | "CF-LEDGER-10"): Promise<string[]> =>
@@ -64,6 +65,52 @@ describe("CF-LEDGER-06 warnings", () => {
 		await harness.features.create("CF-LEDGER-06", { period_start: PERIOD, chain: "solana-devnet" });
 		await harness.sweep();
 		expect((await harness.features.get("CF-LEDGER-06", `${PERIOD}:solana-devnet`))?.state).toBe("pending");
+	});
+});
+
+describe("CF-LEDGER-08 sweep bounds", () => {
+	test("a backlog of anchored hours is picked up and checked a bounded number per run", async () => {
+		const world = new World();
+		const hours = Array.from({ length: SUPPLEMENT_CHECKS_PER_RUN + 6 }, (_, at) => HOUR0 - at * HOUR_MS);
+		for (const hour of hours) {
+			world.add({}, hour);
+			world.anchor(hour);
+		}
+		const harness = world.start(["CF-LEDGER-08"]);
+		const records = () => harness.features.list("CF-LEDGER-08", { limit: 500 });
+		await harness.sweep();
+		expect(await records()).toHaveLength(SUPPLEMENT_CREATES_PER_RUN);
+		await harness.sweep();
+		await harness.sweep();
+		expect(await records()).toHaveLength(hours.length);
+
+		for (const hour of hours) world.add({}, hour + 1);
+		const supplemented = async () => (await records()).filter((record) => record.state !== "anchored").length;
+		await harness.sweep();
+		const first = await supplemented();
+		expect(first).toBeGreaterThan(0);
+		expect(first).toBeLessThanOrEqual(SUPPLEMENT_CHECKS_PER_RUN);
+		await harness.sweep();
+		await harness.sweep();
+		expect(await supplemented()).toBe(hours.length);
+	});
+
+	test("a late event in the newest hour is detected in one run despite a large backlog", async () => {
+		const world = new World();
+		const hours = Array.from({ length: SUPPLEMENT_CHECKS_PER_RUN * 3 }, (_, at) => HOUR0 - (SUPPLEMENT_CHECKS_PER_RUN * 3 - 1 - at) * HOUR_MS);
+		for (const hour of hours) {
+			world.add({}, hour);
+			world.anchor(hour);
+		}
+		const harness = world.start(["CF-LEDGER-08"]);
+		for (let run = 0; run < hours.length / SUPPLEMENT_CREATES_PER_RUN; run++) {
+			world.now += 60_000;
+			await harness.sweep();
+		}
+		world.add({}, HOUR0 + 1);
+		world.now += 60_000;
+		await harness.sweep();
+		expect((await harness.features.get("CF-LEDGER-08", hourIso(HOUR0)))?.state).toBe("supplemented");
 	});
 });
 

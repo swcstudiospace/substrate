@@ -7,10 +7,18 @@ import { z } from "zod";
 import type { HourLeaf } from "../../../greptime.ts";
 import type { CheckpointLink, SupplementRoot } from "../../catalogue/ledger.ts";
 import { action, creation, feature, type FeatureApi, type FeatureDeps, type FeatureModule, type FeatureRecord, query, type ServerContext } from "../../engine/types.ts";
+import { rotation } from "../rotation.ts";
 import { allRecords, anchoredHour, carry, leafRoot, type LedgerPorts, noInput, operatorRead, refusal, short, step, store, zHour } from "./common.ts";
 
 const MAX_HOUR_LEAVES = 20_000;
 const LOOKBACK_MS = 7 * 24 * HOUR_MS;
+/** CF-LEDGER-08 sweep bounds: a creation reads its hour's members twice, a check once. */
+export const SUPPLEMENT_CREATES_PER_RUN = 12;
+export const SUPPLEMENT_CHECKS_PER_RUN = 24;
+/** Of the checks, those spent each run on the newest anchored records: late events mostly land in recent hours. */
+const SUPPLEMENT_NEWEST_CHECKS_PER_RUN = 12;
+/** The most recently moved records read to find how far hours were picked up; an older answer only widens the read. */
+const RECENT_RECORDS = 20;
 
 /**
  * Anchored hours still to pick up: the whole lookback, and everything since the newest handled hour, so hours anchored
@@ -73,6 +81,28 @@ type HourOnly = z.infer<typeof hourOnly>;
 
 export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<string>): FeatureModule {
 	const sent = carry<Supplement>();
+	const open = rotation<SupplementData>("CF-LEDGER-08", { state: ["anchored", "late-detected", "supplemented"] }, SUPPLEMENT_CHECKS_PER_RUN - SUPPLEMENT_NEWEST_CHECKS_PER_RUN);
+	/** Hours seen to have a record, so each is looked up once. */
+	const recorded = new Set<string>();
+	/** The last hour a creation was tried for: refused hours do not hold back the ones after them. */
+	let tried = Number.NEGATIVE_INFINITY;
+	const pickUp = async (context: ServerContext): Promise<void> => {
+		const recent = await context.features.list<SupplementData>("CF-LEDGER-08", { limit: RECENT_RECORDS });
+		for (const record of recent) recorded.add(record.key);
+		const missing: number[] = [];
+		for (const row of await unhandled(context.deps, recent.map((record) => record.data.periodStartMs))) {
+			const periodMs = Date.parse(row.period_start);
+			const key = hourIso(periodMs);
+			if (recorded.has(key)) continue;
+			if ((await context.features.get("CF-LEDGER-08", key)) === null) missing.push(periodMs);
+			else recorded.add(key);
+		}
+		const from = Math.max(0, missing.findIndex((periodMs) => periodMs > tried));
+		for (const periodMs of missing.slice(from, from + SUPPLEMENT_CREATES_PER_RUN)) {
+			tried = periodMs;
+			await context.features.create("CF-LEDGER-08", { period_start: hourIso(periodMs) });
+		}
+	};
 	const advance = async (context: ServerContext, key: string, state: string): Promise<void> => {
 		if (state === "anchored" || state === "supplemented") {
 			const moved = await context.features.act("CF-LEDGER-08", key, "detect");
@@ -172,15 +202,15 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 		sweep: {
 			everySeconds: 60,
 			run: async (context) => {
-				const records = await allRecords<SupplementData>(context, "CF-LEDGER-08");
-				const known = new Set(records.map((record) => record.key));
-				for (const row of await unhandled(context.deps, records.map((record) => record.data.periodStartMs))) {
-					const key = hourIso(Date.parse(row.period_start));
-					if (!known.has(key)) await context.features.create("CF-LEDGER-08", { period_start: key });
-				}
-				for (const record of await allRecords(context, "CF-LEDGER-08", { state: ["anchored", "late-detected", "supplemented"] })) {
+				await pickUp(context);
+				// The newest page first, then the rotation through the whole backlog with the rest of the budget.
+				const newest = await context.features.list<SupplementData>("CF-LEDGER-08", { state: "anchored", limit: SUPPLEMENT_NEWEST_CHECKS_PER_RUN });
+				const checked = new Set<string>();
+				for (const record of newest) {
+					checked.add(record.key);
 					await advance(context, record.key, record.state);
 				}
+				for (const record of await open(context)) if (!checked.has(record.key)) await advance(context, record.key, record.state);
 			},
 		},
 	});

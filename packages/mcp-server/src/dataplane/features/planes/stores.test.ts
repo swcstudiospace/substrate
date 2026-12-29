@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { VerifyVerdict } from "../../../service.ts";
-import { CHAIN, chainModule } from "./chain.ts";
+import { CHAIN, CHAINS_PER_RUN, chainModule, GRAPHS_PER_RUN, VERIFY_BUDGET_MS } from "./chain.ts";
 import { DAY, fakeSql, HOUR, MINUTE, OPERATOR, read, record, SECOND, START, THIRD, world } from "./fixtures.testkit.ts";
 import type { PlanesPort } from "./port.ts";
 import { DRIFT_REPAIR, driftRepairModule } from "./repair.ts";
@@ -21,6 +21,51 @@ function chains(count: number) {
 }
 
 describe("CF-PLANES-07 chain verification", () => {
+	test("a large backlog of graphs is discovered and verified a bounded amount per run", async () => {
+		const graphs = Array.from({ length: GRAPHS_PER_RUN + 100 }, (_, at) => ({ graph_id: `g${String(at).padStart(4, "0")}`, repo: null }));
+		const checked: string[] = [];
+		const sql = fakeSql((_text, values) => graphs.filter((graph) => graph.graph_id > String(values[0])).slice(0, Number(values[1])));
+		const verdict = { ok: true, chain: { ok: true }, hours: [], missing: { count: 0, ids: [] }, uncovered: { count: 0, ids: [] } } as unknown as VerifyVerdict;
+		const w = world([chainModule], { sql, substrate: { verifyGraph: async (graphId: string) => {
+			checked.push(graphId);
+			return verdict;
+		} } });
+		const known = async (): Promise<number> => {
+			const rounds = await w.h.query(OPERATOR, CHAIN, "rounds");
+			if (!rounds.ok) throw new Error(rounds.error);
+			const { checked: done, remaining } = rounds.result as { checked: number; remaining: number };
+			return done + remaining;
+		};
+		await w.h.sweep();
+		expect(await known()).toBe(GRAPHS_PER_RUN);
+		expect(checked).toHaveLength(CHAINS_PER_RUN);
+		await w.h.sweep();
+		expect(await known()).toBe(graphs.length);
+		expect(new Set(checked).size).toBe(2 * CHAINS_PER_RUN);
+	});
+
+	test("slow verifications end a run at its time budget and the rest follow in later runs", async () => {
+		const graphs = Array.from({ length: 7 }, (_, at) => ({ graph_id: `g${at}`, repo: null }));
+		const checked: string[] = [];
+		const sql = fakeSql((_text, values) => graphs.filter((graph) => graph.graph_id > String(values[0])));
+		const verdict = { ok: true, chain: { ok: true }, hours: [], missing: { count: 0, ids: [] }, uncovered: { count: 0, ids: [] } } as unknown as VerifyVerdict;
+		const w = world([chainModule], {
+			sql,
+			substrate: {
+				verifyGraph: async (graphId: string) => {
+					checked.push(graphId);
+					w.advance(VERIFY_BUDGET_MS / 3);
+					return verdict;
+				},
+			},
+		});
+		await w.h.sweep();
+		expect(checked).toHaveLength(3);
+		await w.h.sweep();
+		await w.h.sweep();
+		expect(new Set(checked).size).toBe(graphs.length);
+	});
+
 	test("an event with no ingest record breaks the chain, and an oversized graph id stops nothing", async () => {
 		const sql = fakeSql((_text, values) => [{ graph_id: `!${"x".repeat(300)}`, repo: null }, { graph_id: "g00", repo: null }].filter((graph) => graph.graph_id > String(values[0])));
 		const verdict = { ok: false, chain: { ok: true }, hours: [], missing: { count: 0, ids: [] }, uncovered: { count: 1, ids: ["evt-9"] } } as unknown as VerifyVerdict;
