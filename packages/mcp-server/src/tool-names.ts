@@ -1,9 +1,10 @@
 /**
- * Every tool this substrate actually serves: the MCP tools `mcp.ts` registers, then the REST routes `server.ts` audits
- * under a name of their own. A leaf module, so a hook can classify a tool name without loading the server.
+ * Every tool this substrate actually serves: the MCP tools its registrars register, then the REST routes audited under a
+ * name of their own. A leaf module, so a hook can classify a tool name without loading the server. `tool-names.test.ts`
+ * derives the set from the registrars and fails on drift.
  */
 export const SERVED_TOOL_NAMES: readonly string[] = [
-	// MCP tools, as `mcp.ts` registers them.
+	// MCP tools, as the registrars register them.
 	"memory_brief",
 	"memory_write",
 	"memory_search",
@@ -116,6 +117,9 @@ export const SERVED_TOOL_NAMES: readonly string[] = [
 	"session_context",
 	"context_append",
 	"context_window",
+	"context_peek",
+	"next_action",
+	"mesh_describe",
 	"dataplane_describe",
 	"dataplane_get",
 	"dataplane_act",
@@ -187,6 +191,47 @@ export const SERVED_TOOL_NAMES: readonly string[] = [
 	"cross_repo_fanout",
 	"cross_repo_status",
 	"cross_repo_compensate",
+	"memory_feedback",
+	"memory_receipt_verify",
+	"graph_frontier",
+	"graph_node_history",
+	"graph_blocked_by",
+	"graph_health",
+	"graph_trace",
+	"graph_node_trace",
+	"graph_replay",
+	"train_citation",
+	"contract_registry",
+	"htil_ask",
+	"htil_answer",
+	"htil_queue",
+	"actions_work_order_open",
+	"actions_work_order_claim",
+	"actions_work_order_complete",
+	"actions_work_order_fail",
+	"actions_queue",
+	"corpus_graphs",
+	"corpus_similar",
+	"corpus_history",
+	"corpus_rollups",
+	"conformance_submit",
+	"conformance_evaluate",
+	"conformance_verdicts",
+	"conformance_corpus",
+	"repo_scope_status",
+	"memory_scope_status",
+	"memory_scope_grant",
+	"room_open",
+	"room_post",
+	"room_read",
+	"huddle_open",
+	"huddle_say",
+	"huddle_close",
+	"huddle_status",
+	"docs_lightrag_query",
+	"docs_rag_state",
+	"migration_health",
+	"session_registry",
 	// REST routes, as `server.ts` audits them. A route audited under a tool's own name
 	// (`/memory` as `memory_write`) is covered by that name above and not repeated.
 	"brief",

@@ -1,0 +1,220 @@
+/** v1.24 behind the server's real doors: the work board and nudge routes, `context_peek`, `next_action` and the drift pass. No network. */
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { AddressInfo } from "node:net";
+import { loadConfig, type SubstrateConfig } from "./config.ts";
+import { MemoryContextStore } from "./context-window/store.ts";
+import { ContextWindow, useContextWindow } from "./context-window/tool.ts";
+import type { GreptimeClient } from "./greptime.ts";
+import { createMcpServer } from "./mcp.ts";
+import { createObservability, type Observability } from "./observe.ts";
+import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
+import { STEERING_AGENT_PRINCIPALS_ENV, type SteeringHistorySink } from "./planning/steering.ts";
+import { createHttpServer } from "./server.ts";
+import { Substrate } from "./service.ts";
+import { FakeLedger } from "./session-rollback.testkit.ts";
+import type { EventInput, Surface } from "./types.ts";
+
+const REPO = "acme/app";
+// Generated per run: a literal token value in a tracked file trips the secret lock.
+const OMP_TOKEN = `tok-omp-${crypto.randomUUID()}`;
+
+const closers: Array<() => unknown> = [];
+afterEach(async () => {
+	for (const close of closers.splice(0).reverse()) await close();
+});
+
+interface World {
+	config: SubstrateConfig;
+	substrate: Substrate;
+	observability: Observability;
+}
+
+async function world(env: Record<string, string> = {}, stores: ConstructorParameters<typeof Substrate>[1] = {}): Promise<World> {
+	const config = loadConfig({ SUBSTRATE_TOKEN_OMP: OMP_TOKEN, ...env });
+	const observability = createObservability(config, {});
+	await observability.start();
+	closers.push(() => observability.stop());
+	const substrate = new Substrate(config, { index: null, greptime: new FakeLedger() as unknown as GreptimeClient, ...stores }, observability.observer);
+	return { config, substrate, observability };
+}
+
+async function mcp(substrate: Substrate, surface: Surface) {
+	const [near, far] = InMemoryTransport.createLinkedPair();
+	const server = createMcpServer(substrate, surface);
+	await server.connect(far);
+	const client = new Client({ name: "v124-wiring", version: "1" });
+	await client.connect(near);
+	closers.push(async () => {
+		await client.close();
+		await server.close();
+	});
+	return async (name: string, args: Record<string, unknown>) => {
+		const reply = await client.callTool({ name, arguments: args });
+		const [first] = reply.content as Array<{ text: string }>;
+		return { isError: reply.isError === true, body: JSON.parse(first?.text ?? "null") as Record<string, unknown> };
+	};
+}
+
+async function http(w: World) {
+	const server = createHttpServer(w.substrate, w.config, w.observability);
+	const listening = Promise.withResolvers<void>();
+	server.listen(0, "127.0.0.1", listening.resolve);
+	await listening.promise;
+	closers.push(async () => {
+		const closed = Promise.withResolvers<void>();
+		server.close(() => closed.resolve());
+		server.closeAllConnections();
+		await closed.promise;
+	});
+	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	return async (path: string, body: unknown, token: string | null = OMP_TOKEN) => {
+		const reply = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body), signal: AbortSignal.timeout(4_000) });
+		return { status: reply.status, body: (await reply.json()) as Record<string, unknown> };
+	};
+}
+
+const board = { repo: REPO, session_id: "s1", items: [{ id: "a", text: "write the tests", status: "in_progress" }] };
+
+describe("POST /presence/publish and /nudges", () => {
+	test("without a surface both answer 401; switched off, publish refuses and nudges compute nothing", async () => {
+		const post = await http(await world());
+		expect((await post("/presence/publish", board, null)).status).toBe(401);
+		expect((await post("/nudges", { session_id: "s1", repo: REPO }, null)).status).toBe(401);
+		const publish = await post("/presence/publish", board);
+		expect(publish.status).toBe(503);
+		expect(publish.body).toMatchObject({ error: "presence.disabled" });
+		expect(await post("/nudges", { session_id: "s1", repo: REPO })).toEqual({ status: 200, body: { ok: true, mode: "off", nudges: [] } });
+	});
+
+	test("a published board answers ok and presence_who returns its items and state", async () => {
+		const w = await world({ SUBSTRATE_PRESENCE: "on" });
+		const post = await http(w);
+		expect(await post("/presence/publish", board)).toEqual({ status: 200, body: { ok: true } });
+		const who = await w.substrate.presenceWho("muse", { repo: REPO });
+		expect((who.body.holders as unknown[])[0]).toMatchObject({ session_id: "s1", state: "active", items: [{ id: "a", text: "write the tests", status: "in_progress" }] });
+		expect((await post("/presence/publish", { ...board, items: [{ id: "a", text: "x", status: "later" }] })).status).toBe(400);
+	});
+
+	test("clear retracts the board, and a restarted server stays degraded past the base ttl", async () => {
+		const w = await world({ SUBSTRATE_PRESENCE: "on" });
+		const post = await http(w);
+		await post("/presence/publish", board);
+		expect(await post("/presence/publish", { session_id: "s1", repo: REPO, clear: true })).toEqual({ status: 200, body: { ok: true } });
+		w.substrate.sessionRegistrySnapshot = (async () => ({ ok: true, snapshot: { degraded: false, conflicts: [], as_of: new Date().toISOString(), entries: [] } })) as unknown as Substrate["sessionRegistrySnapshot"];
+		const after = Date.now() + (w.config.presence.ttlS + 60) * 1000;
+		setSystemTime(new Date(after));
+		closers.push(() => setSystemTime());
+		expect((await w.substrate.presenceWho("muse", { repo: REPO })).body).toMatchObject({ holders: [], degraded: true });
+	});
+});
+
+describe("member receipts", () => {
+	test("only an authenticated writer's receipt is held", async () => {
+		const { substrate } = await world({ SUBSTRATE_TOOL_RECEIPTS: "on" });
+		const receipt = (callId: string): EventInput => ({
+			surface: "omp",
+			kind: "tool.call",
+			session_id: "ultrathink:p-1",
+			summary: "ultrathink_plan ok",
+			payload: { action: "tool.receipt", call_id: callId, tool: "ultrathink_plan", outcome: "ok", started_at: new Date().toISOString(), duration_ms: 3, args_digest: "0".repeat(64), args_keys: [] },
+		});
+		expect((await substrate.emit(receipt("own-1"), { gate: true })).warning ?? "").not.toContain("held");
+		expect((await substrate.emit(receipt("own-2"), { gate: true, writer: "omp" })).warning).toContain("held");
+		await substrate.dataPlaneIdle();
+	});
+});
+
+describe("next_action", () => {
+	test("off and shadow return no nudges; on returns them, and a recall call retires the recall nudge", async () => {
+		for (const mode of ["off", "shadow"]) {
+			const call = await mcp((await world({ SUBSTRATE_NUDGES: mode })).substrate, "omp");
+			expect((await call("next_action", { session_id: "s1", repo: REPO })).body).toEqual({ ok: true, mode, nudges: [] });
+		}
+		const w = await world({ SUBSTRATE_NUDGES: "on" });
+		const call = await mcp(w.substrate, "omp");
+		const tools = async () => ((await call("next_action", { session_id: "s1", repo: REPO })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools()).toEqual(["memory_brief"]);
+		w.substrate.observeToolCall("omp", "memory_brief");
+		expect(await tools()).toEqual([]);
+	});
+});
+
+describe("context_peek", () => {
+	test("a granted surface reads the live session's output; an unknown session is not-found", async () => {
+		const w = await world({
+			SUBSTRATE_CONTEXT_WINDOW: "on",
+			SUBSTRATE_SESSION_SHADOW: "on",
+			SUBSTRATE_DATAPLANE: "on",
+			SUBSTRATE_SHADOW_GRANTS: JSON.stringify([{ target_surface: "omp", grantee: "muse", repo: REPO, granted_by: "operator", granted_at: "2026-01-01T00:00:00.000Z" }]),
+		});
+		const window = new ContextWindow(true, new MemoryContextStore());
+		useContextWindow(w.config, window);
+		await window.append("omp", { session_id: "s1", text: "compiling the parser" });
+		w.substrate.sessionRegistrySnapshot = (async () => ({ ok: true, snapshot: { degraded: false, conflicts: [], as_of: new Date().toISOString(), entries: [{ session_id: "s1", surface: "omp", repo: REPO }] } })) as unknown as Substrate["sessionRegistrySnapshot"];
+		const call = await mcp(w.substrate, "muse");
+		const peek = await call("context_peek", { target_session_id: "s1" });
+		expect(peek.isError).toBe(false);
+		expect(peek.body).toMatchObject({ ok: true, surface: "omp", untrusted: true, items: [{ text: "compiling the parser" }] });
+		const missing = await call("context_peek", { target_session_id: "s2" });
+		expect(missing.isError).toBe(true);
+		expect(missing.body).toMatchObject({ reason: "context-peek.not-found" });
+	});
+});
+
+describe("work drift", () => {
+	test("a stalled item is annotated once per window, and only in a session its publisher holds", async () => {
+		const authority = createTestLiveSessionAuthority({ nowMs: Date.now() });
+		const target = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const { substrate } = await world(
+			{ SUBSTRATE_PRESENCE: "on", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "substrate" },
+			{ steering: { history, liveSessions: authority } },
+		);
+		const publish = (surface: Surface) => substrate.presencePublish(surface, { ...board, session_id: target.sessionId });
+		await publish("muse");
+		// Another surface naming the same session id must not get its text into that session.
+		await publish("omp");
+		const later = Date.now() + 46 * 60_000;
+		expect(await substrate.runWorkDrift(Date.now())).toBe(0);
+		expect(await substrate.runWorkDrift(later)).toBe(1);
+		expect(await substrate.runWorkDrift(later + 60_000)).toBe(0);
+		expect(substrate.steering.inbox?.queuedFor(target.sessionId).map(({ record }) => [record.directive.action, record.directive.author.principalId])).toEqual([["annotate", "substrate"]]);
+	});
+
+	test("a board under a host session id is steered through its handle, and /nudges sees the unread directive", async () => {
+		const authority = createTestLiveSessionAuthority({ nowMs: Date.now() });
+		const target = await issueLiveSession(authority, { caller: { surface: "omp", isOperator: false }, repoId: REPO });
+		const history: SteeringHistorySink = { append: async () => undefined };
+		const w = await world(
+			{ SUBSTRATE_PRESENCE: "on", SUBSTRATE_NUDGES: "on", SUBSTRATE_PLANNING_STEERING: "on", SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "claude-code", [STEERING_AGENT_PRINCIPALS_ENV]: "substrate" },
+			{ steering: { history, liveSessions: authority } },
+		);
+		const post = await http(w);
+		const later = Date.now() + 46 * 60_000;
+		// Without a handle nothing is queued, and the item stays due for the pass after the handle arrives.
+		await post("/presence/publish", board);
+		expect(await w.substrate.runWorkDrift(later)).toBe(0);
+		await post("/presence/publish", { ...board, steering_session_id: target.sessionId });
+		expect(await w.substrate.runWorkDrift(later)).toBe(1);
+		expect(w.substrate.steering.inbox?.queuedFor(target.sessionId)).toHaveLength(1);
+		const tools = async (body: Record<string, unknown>) => ((await post("/nudges", { repo: REPO, ...body })).body.nudges as Array<{ tool: string }>).map((nudge) => nudge.tool);
+		expect(await tools({ session_id: "s1" })).toContain("steering_list");
+		expect(await tools({ session_id: "s9", steering_session_id: target.sessionId })).toContain("steering_list");
+	});
+
+	test("nothing is registered while presence or steering is off", async () => {
+		const { substrate } = await world();
+		let registered = 0;
+		const timers = {
+			setInterval: () => {
+				registered += 1;
+				return { unref: () => undefined };
+			},
+			clearInterval: () => undefined,
+		};
+		expect(substrate.startWorkDrift({ timers })).toBe(false);
+		expect(registered).toBe(0);
+	});
+});

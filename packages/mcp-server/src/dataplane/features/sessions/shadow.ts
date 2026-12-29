@@ -141,13 +141,13 @@ type FollowInput = z.infer<typeof FollowInput>;
 
 export const followKey = (observer: Surface, target: string): string => `${observer}|${keyPart(target)}`;
 
-interface Access {
+export interface Access {
 	readonly targetSurface: Surface;
 	readonly repo: string;
 }
 
 /** The shadow read's gates: shadowing on, the target live in a granted repository, the grant in force. Throws when the registry cannot answer. */
-async function followAccess(context: ServerContext, observer: Surface, target: string): Promise<Access | null> {
+export async function followAccess(context: ServerContext, observer: Surface, target: string): Promise<Access | null> {
 	const { substrate, config } = context.deps;
 	if (!config.sessionShadow.enabled) return null;
 	const registry = await substrate.sessionRegistrySnapshot({ repo: null }, observer);
@@ -207,7 +207,7 @@ async function beyondWindow(context: ServerContext, sessionId: string, cursor: s
 }
 
 /** Tells the watched session it is observed; false when the note was not stored, so nothing may be read. */
-async function noteObserved(context: ServerContext, observer: Surface, target: string, access: Access): Promise<boolean> {
+export async function noteObserved(context: ServerContext, observer: Surface, target: string, access: Access): Promise<boolean> {
 	if (observer === access.targetSurface) return true;
 	const now = context.deps.now().getTime();
 	// One note per five minutes, whether or not the ledger deduplicates idempotency keys.

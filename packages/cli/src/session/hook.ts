@@ -1,5 +1,5 @@
 /**
- * `substrate session hook <turn|plan-step|steering|baseline|context|room>`: the entry point a host hook calls to take an
+ * `substrate session hook <turn|plan-step|steering|baseline|context|room|todo|nudges>`: the entry point a host hook calls to take an
  * automatic checkpoint (v1.6, phase 61, success criterion 3), and (v1.7, phase 67) to print the live-context digest.
  *
  * The host (Claude Code's `Stop` hook, a git post-commit script, a GSD or Swarm runner) pipes a JSON envelope
@@ -30,11 +30,17 @@
  * remembered in `steering-consumed.ts`, and a server that cannot answer leaves the plain steering checkpoint. `context`
  * is not a checkpoint: it returns the live-context digest as bounded text, which the command prints and which is empty on
  * any error. `room` (v1.20 HC-21) is not one either: it turns the live session's queued Delta room notices into an instruction to
- * call `room_read`, printed in the shape the host event takes. Those two are the only stdout a hook has.
+ * call `room_read`, printed in the shape the host event takes.
+ *
+ * v1.24 (AW-168-04, NG-169-03). `todo` publishes the list of a Claude Code `TodoWrite` call as the session's work board,
+ * and on `SessionEnd` retracts it. `--steering-session` (or `steering_session_id`) goes with a publish and a nudge read;
+ * `nudges` prints the server's tool nudges as added context when it has any. Every server refusal of either is silent.
+ * `context`, `room` and `nudges` are the only stdout a hook has.
  */
 import { isAbsolute } from "node:path";
 import { transcriptRefFor } from "../../../collectors/src/transcript-ref.ts";
 import type { RandomBytes, TranscriptRef } from "../../../mcp-server/src/session-events.ts";
+import { clearWork, fetchNudgeText, publishWork, todoOf, type MeshFetch, type MeshLink, type Todo } from "../../../projector/omp/substrate-mesh.ts";
 import { type Clock, type Runner, type SnapshotPolicy, spawnRunner } from "../../../worktree-snapshot/src/index.ts";
 import {
 	type CheckpointResult,
@@ -66,8 +72,12 @@ export type HookOutcome = (
 	| { status: "checkpointed"; ckpt_id: string; seq: number; created: boolean; ledger: CheckpointResult["server"]["status"] }
 	/** The `context` trigger's digest, already bounded; the command prints it. */
 	| { status: "context"; text: string }
-	/** The `room` trigger's instruction, already in the shape its host event takes; the command prints it. */
+	/** The `room` or `nudges` trigger's text, already in the shape its host event takes; the command prints it. */
 	| { status: "notice"; text: string }
+	/** The `todo` trigger's work board reached the server. */
+	| { status: "published" }
+	/** The `todo` trigger at `SessionEnd`: the board retracted. */
+	| { status: "cleared" }
 	| { status: "skipped"; reason: string }
 	| { status: "failed"; reason: string }
 ) & { hintNote?: string; transcriptNote?: string };
@@ -102,6 +112,8 @@ export interface HookParams {
 	 * plain checkpoint, `context` prints nothing.
 	 */
 	steer?: Pick<SteerClient, "directiveListing" | "context" | "markRead"> | undefined;
+	/** The HTTP side of the `todo` and `nudges` triggers. Absent, or without a bearer: they do nothing. */
+	mesh?: { fetchImpl: MeshFetch; bearer: string | undefined; timeoutMs: number } | undefined;
 }
 
 /** Read all of the process's stdin, refusing more than `MAX_ENVELOPE_BYTES`. A terminal has no envelope: that is empty, not a wait. */
@@ -127,8 +139,10 @@ interface Envelope {
 	transcript_path?: string;
 	turn_no?: number;
 	entry_id?: string;
-	/** Claude Code's name of the event that ran the hook; the `room` trigger shapes its output by it. */
+	/** Claude Code's name of the event that ran the hook; the `room` and `nudges` triggers shape their output by it. */
 	hook_event_name?: string;
+	/** The list of a `TodoWrite` tool call (`tool_input.todos` of its `PostToolUse` envelope). */
+	todos?: Todo[];
 }
 
 /** Parse the stdin text. Empty is an empty envelope; anything that is not a JSON object, or has a mistyped field, is a reason. */
@@ -157,6 +171,10 @@ export function parseEnvelope(raw: string): Envelope | string {
 	if (typeof turnField === "number") envelope.turn_no = turnField;
 	const eventField = rec["hook_event_name"];
 	if (typeof eventField === "string" && /^[A-Za-z]{1,64}$/.test(eventField)) envelope.hook_event_name = eventField;
+	const input = rec["tool_name"] === "TodoWrite" ? rec["tool_input"] : undefined;
+	if (typeof input === "object" && input !== null && "todos" in input && Array.isArray(input.todos)) {
+		envelope.todos = (input.todos as unknown[]).map(todoOf).filter((todo): todo is Todo => todo !== null);
+	}
 	try {
 		const sessionId = text("session_id", MAX_SESSION_ID);
 		const steeringSessionId = text("steering_session_id", MAX_SESSION_ID);
@@ -285,6 +303,30 @@ async function roomOutcome(params: HookParams, envelope: Envelope, worktree: str
 	return { status: "notice", text, ...(note === undefined ? {} : { hintNote: note }) };
 }
 
+/** The `todo` and `nudges` triggers: the session's work board sent, or the server's nudges as text for the model. */
+async function meshOutcome(params: HookParams, envelope: Envelope, worktree: string, run: Runner): Promise<HookOutcome> {
+	const { mesh, trigger } = params;
+	if (mesh?.bearer === undefined) return { status: "skipped", reason: "no server token" };
+	const event = envelope.hook_event_name;
+	// Added context only: a nudge must never block a stop.
+	if (trigger === "nudges" && (event === "Stop" || event === "SubagentStop")) return { status: "skipped", reason: "nudges are not delivered at a stop" };
+	const sessionId = params.sessionId ?? envelope.session_id;
+	if (sessionId === undefined || !SESSION_ID_PATTERN.test(sessionId)) return { status: "skipped", reason: "no session id the server accepts" };
+	if (trigger === "todo" && event !== "SessionEnd" && envelope.todos === undefined) return { status: "skipped", reason: "the envelope holds no TodoWrite list" };
+	const repo = await repoSlugOfWorktree(worktree, run);
+	if (repo === undefined) return { status: "skipped", reason: "the worktree has no origin remote to name the repository" };
+	const link: MeshLink = { url: params.url, bearer: mesh.bearer, fetchImpl: mesh.fetchImpl, timeoutMs: mesh.timeoutMs };
+	if (trigger === "todo" && event === "SessionEnd") {
+		return (await clearWork(link, sessionId, repo)) ? { status: "cleared" } : { status: "skipped", reason: "the server did not retract the work board" };
+	}
+	const liveSession = params.steeringSessionId ?? envelope.steering_session_id;
+	if (envelope.todos !== undefined && trigger === "todo") {
+		return (await publishWork(link, sessionId, repo, envelope.todos, liveSession)) ? { status: "published" } : { status: "skipped", reason: "the server did not take the work board" };
+	}
+	const text = await fetchNudgeText(link, sessionId, repo, liveSession);
+	return text === null ? { status: "skipped", reason: "no nudge" } : { status: "notice", text: hostReply(event, text) };
+}
+
 /** The `context` trigger: the digest of the repository's other sessions as bounded text, or a reason it is not printed. */
 async function contextOutcome(params: HookParams, envelope: Envelope, worktree: string, run: Runner): Promise<HookOutcome> {
 	if (params.steer === undefined) return { status: "skipped", reason: "no server client" };
@@ -329,6 +371,7 @@ async function execute(params: HookParams): Promise<HookOutcome> {
 	// `context` prints a digest and takes no snapshot: it never lists checkpoints or needs a session.
 	if (params.trigger === "context") return contextOutcome(params, parsed, worktree, run);
 	if (params.trigger === "room") return roomOutcome(params, parsed, worktree, run);
+	if (params.trigger === "todo" || params.trigger === "nudges") return meshOutcome(params, parsed, worktree, run);
 	const trigger: CheckpointHookTrigger = params.trigger;
 
 	let { checkpoints } = await listLocalCheckpoints({ worktree, run, now: params.now });
@@ -503,7 +546,11 @@ export function describeOutcome(trigger: HookTrigger, outcome: HookOutcome): str
 		case "context":
 			return `substrate session hook ${trigger}: printed ${outcome.text.length} characters of context`;
 		case "notice":
-			return `substrate session hook ${trigger}: delivered a room notice${hintNote}`;
+			return `substrate session hook ${trigger}: delivered ${trigger === "nudges" ? "nudges" : "a room notice"}${hintNote}`;
+		case "published":
+			return `substrate session hook ${trigger}: published the work board`;
+		case "cleared":
+			return `substrate session hook ${trigger}: retracted the work board`;
 		case "skipped":
 			return `substrate session hook ${trigger}: skipped (${outcome.reason})${hintNote}`;
 		default:

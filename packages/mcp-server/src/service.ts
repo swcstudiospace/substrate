@@ -446,6 +446,7 @@ import { publishRecordedRecall, recordedRecallOf } from "./recall-replay-produce
 import { forecastBurn, type Forecast, type SloTarget } from "./slo-forecast.ts";
 import { buildLineage, type MemoryLineage } from "./memory-lineage.ts";
 import type { AnalyticsStats } from "./extra-planes-analytics.ts";
+import type { ToolCallReport } from "./tool-telemetry.ts";
 import { claudeMemPlaneStatus, type HealthScorecard, memoryHealthScorecard } from "./memory-health.ts";
 import { indexHealthPort } from "./memory-health-port.ts";
 import { type AnomalyScanResult, newAnomalyState, runAnomalyScan } from "./anomaly-ewma.ts";
@@ -780,7 +781,13 @@ import type { BriefDigestInput } from "./brief-sessions.ts";
 import { ObservationLog, parseShadowGrant, SHADOW_WINDOW, shadowAllowed, shadowLimit, shadowPage, type ShadowGrant } from "./session-shadow.ts";
 // phase-F13:end
 // phase-F1:begin
-import { PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PresenceBoard, normalizePresencePath, pathsOverlap, type PresenceHolder } from "./presence.ts";
+import { derivePresenceState, PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PRESENCE_MAX_ITEM_ID, PRESENCE_MAX_ITEM_TEXT, PresenceBoard, normalizePresencePath, pathsOverlap, presenceTtlS, readWorkItems, type PresenceHolder } from "./presence.ts";
+import { evaluate as evaluateWorkDrift, restoreUnqueued, type WorkDriftMemory } from "./work-drift.ts";
+import { peekContext, type Peek, type PEEK_INPUT, type PeekRefused } from "./context-window/peek.ts";
+import { followAccess, noteObserved } from "./dataplane/features/sessions/shadow.ts";
+import { NUDGE_LIMIT, proposeNudges } from "./nudges/engine.ts";
+import { NudgeLedger } from "./nudges/ledger.ts";
+import type { Nudge, NudgeSignals } from "./nudges/types.ts";
 import { productionEventBus, withholdCloudError, hostedCacheEndpoint, productionPresence } from "./service/adapters.ts";
 import { CapabilityRouter } from "./service/capability-router.ts";
 import { rowToEvent, rowToLedgerEvent, filterText, oneOf, manyOf, manyRepos, cursorOf, parseIsoBound, parseRowLimit, parseBooleanFlag, payloadPairOf, type EventQueryInput, type EventQueryResult } from "./service/event-query.ts";
@@ -1340,6 +1347,10 @@ export interface SubstrateObserver {
 	planeAudit?(record: PlaneAuditRecord): void;
 	/** Offered once at construction (XFD-42): `read` answers the breakers, the outbox depth and the sync lags. It bounds each read and does not reject. */
 	planeGauges?(source: { read(): Promise<PlaneGaugeReading> }): void;
+	/** Offered once, when tool telemetry is on and the planes have started (DM-167-02): `record` publishes one tool call's event. */
+	toolEvents?(record: (report: ToolCallReport) => void): void;
+	/** NG-169-04: one tool nudge delivered, followed or expired. */
+	nudge?(sample: { tool: string; outcome: "delivered" | "followed" | "expired" }): void;
 	/** One admission budget decision (uplift-3 N3), as `server.ts` took it. */
 	admission?(sample: { surface: string; klass: AdmissionClass; decision: AdmissionDecision }): void;
 	/** One finished docs search, end to end, cached or loaded (uplift-3 N5). */
@@ -1724,6 +1735,16 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
+	/** AW-168-03: the drift interval, what it remembers between passes, and the pass in flight. */
+	private workDriftTimer: { timers: TimerApi; handle: { unref(): unknown } } | null = null;
+	private workDriftMemory: WorkDriftMemory = new Map();
+	private workDriftPass: Promise<number> | null = null;
+	private workDriftRefusalLogged = false;
+	/** NG-169: what was delivered and not yet followed, and when each surface last recalled memory. Both are in process. */
+	private readonly nudgeLedger = new NudgeLedger();
+	private readonly recalledAtMs = new Map<string, number>();
+	/** DM-167-02: the telemetry half of the tool-call hook, set once the planes started with tool telemetry on. */
+	private toolTelemetryRecord: ((report: ToolCallReport) => void) | null = null;
 	// phase-F6:begin
 	/** F6 (SPE-51534): the capability router and its in-process claim-check counts. */
 	private readonly capabilityRouter = new CapabilityRouter(() => this.config.capabilityRouting);
@@ -2335,6 +2356,7 @@ export class Substrate {
 				)
 			: null;
 		if (this.dataplane !== null) contextWindowFor(config).plane = sessionsWindowPlane(() => this.dataplane);
+		if (config.nudges !== "off") this.hookToolCalls();
 		this.worktreeSeam = stores?.worktrees;
 		// archive-gate:begin (phase 112): SUBSTRATE_LEDGER_ARCHIVE_GATE wiring. Gate off builds nothing and the client gets {flag: "off"}.
 		const archiveGate = archiveGateWiring(
@@ -4278,6 +4300,12 @@ export class Substrate {
 			if (refused !== null) return refused;
 		}
 		// phase-G15:end
+		// BD-171-01: a member's own receipt waits for the harness's receipt of the same call, so the call is stored and routed once.
+		// Only an authenticated writer is held: the timer re-emits under the event's own surface, which would stamp an unproven claim.
+		if (options.gate === true && options.writer !== undefined && options.serverReceipt !== true && this.serverReceipts !== null) {
+			const held = this.serverReceipts.hold(input);
+			if (held !== null) return { event: unjudgedEvent(input), stored: true, ...(held === "reported" ? { deduplicated: true as const } : { warning: "member receipt held: the harness's receipt of this call replaces it, else it is appended shortly" }) };
+		}
 		const started = performance.now();
 		const idem = this.idempotencyPlan(input, options);
 		// E30: cross-resource correlation without touching the envelope or its hash schema. A
@@ -9426,6 +9454,10 @@ export class Substrate {
 		if (!anyExtraPlane(settings)) return;
 		const planes = await ExtraPlanes.start(settings, { analytics, observe: (sample) => this.observer.fabricPlaneCall?.(sample), onDriftAlert: (state) => process.stderr.write(`[substrate] embedding drift: bank ${state.bank} moved ${state.drift?.toFixed(3) ?? "?"} from its baseline\n`) });
 		this.extraPlanes = planes;
+		if (analytics.toolTelemetry) {
+			this.toolTelemetryRecord = (report) => planes.analytics.recordTool(report);
+			this.hookToolCalls();
+		}
 		const index = this.index;
 		if (!settings.vectorSync || planes.qdrant === null || index === null) return;
 		let cursor: string | null = null;
@@ -13769,7 +13801,7 @@ export class Substrate {
 	 * caller names, and one surface can never write or clear another's. Off unless `SUBSTRATE_PRESENCE` is on. The repository must be
 	 * granted to the caller under repository scope. Files and intent are redacted and bounded before they are stored.
 	 */
-	async presencePublish(callerSurface: Surface | null, input: { repo?: unknown; session_id?: unknown; files?: unknown; intent?: unknown; clear?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+	async presencePublish(callerSurface: Surface | null, input: { repo?: unknown; session_id?: unknown; steering_session_id?: unknown; files?: unknown; intent?: unknown; items?: unknown; clear?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (!this.config.presence.enabled) return { status: 503, body: { ok: false, error: "presence.disabled", problem: "presence is off: set SUBSTRATE_PRESENCE=on" } };
 		if (callerSurface === null) return { status: 401, body: { ok: false, error: "presence.unauthenticated", problem: "publishing presence needs an authenticated surface" } };
 		const invalid = (problem: string) => ({ status: 400, body: { ok: false, error: "presence.invalid", problem } });
@@ -13809,17 +13841,23 @@ export class Substrate {
 		}
 		const intentRaw = input.intent === undefined ? "" : input.intent;
 		if (typeof intentRaw !== "string" || intentRaw.length > PRESENCE_MAX_INTENT) return invalid(`intent must be text of at most ${PRESENCE_MAX_INTENT} characters`);
-		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()) }, this.config.presence.ttlS);
+		const read = readWorkItems(input.items);
+		if (!read.ok) return invalid(read.problem);
+		const handle = readSteeringHandle(input.steering_session_id);
+		if (handle === null) return invalid(STEERING_HANDLE_PROBLEM);
+		const items = read.items.map((item) => ({ ...item, id: redact(item.id).slice(0, PRESENCE_MAX_ITEM_ID), text: redact(item.text).slice(0, PRESENCE_MAX_ITEM_TEXT) }));
+		const ttlS = presenceTtlS(this.config.presence, items);
+		const outcome = board.publish(callerSurface, { repo, session_id: sessionId, files, intent: redact(intentRaw.trim()), items, ...(handle === undefined ? {} : { steering_session_id: handle }) }, ttlS);
 		if (!outcome.ok) return { status: 429, body: { ok: false, error: "presence.capacity", reason: outcome.reason, problem: "the presence board is full; retract an entry or wait for one to expire" } };
-		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS: this.config.presence.ttlS });
-		if (focus !== null) await publishFocus(focus.serverContext(), callerSurface, { repo, sessionId, files, intent: outcome.entry.intent, ttlS: this.config.presence.ttlS });
+		mirror?.publishPresence({ surface: callerSurface, sessionId, repo, files, intent: outcome.entry.intent, ttlS });
+		if (focus !== null) await publishFocus(focus.serverContext(), callerSurface, { repo, sessionId, files, intent: outcome.entry.intent, items: outcome.entry.items, ttlS });
 		return { status: 200, body: { ok: true, expires_at: outcome.entry.expires_at, published_at: outcome.entry.published_at } };
 	}
 
 	/**
 	 * `presence_who` (F1): who is working on this right now. The published board merged with the session registry, so a session that
 	 * never published still appears through its lease or worktree rows. A named repository must be granted; otherwise only granted
-	 * repositories are read. `degraded` is true when the registry could not answer, or when this process started less than one TTL
+	 * repositories are read. `degraded` is true when the registry could not answer, or when this process started less than the longest TTL
 	 * ago, because the board is in-process and a focus published before a restart is gone.
 	 */
 	async presenceWho(callerSurface: Surface | null, input: { repo?: unknown; files?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -13859,11 +13897,12 @@ export class Substrate {
 				const overlap = wanted.length === 0 ? [] : focus.files.filter((file) => wanted.some((query) => pathsOverlap(file, query)));
 				if (wanted.length > 0 && overlap.length === 0) continue;
 				seen.add(key);
-				holders.push({ ...presenceHolderBody({ surface: focus.surface, session_id: focus.sessionId, repo: focus.repo, files: focus.files, intent: focus.intent, published_at: "", expires_at: focus.expiresAt, overlap }), published_at: null });
+				const items = focus.items ?? [];
+				holders.push({ ...presenceHolderBody({ surface: focus.surface, session_id: focus.sessionId, repo: focus.repo, files: focus.files, intent: focus.intent, items, state: derivePresenceState(items, Date.now(), this.config.workDrift.stallMs), published_at: "", expires_at: focus.expiresAt, overlap }), published_at: null });
 			}
 		}
 		const registry = await this.sessionRegistrySnapshot({ repo }, callerSurface);
-		let degraded = focusDegraded || Date.now() - this.presenceStartedMs < this.config.presence.ttlS * 1000;
+		let degraded = focusDegraded || Date.now() - this.presenceStartedMs < Math.max(this.config.presence.ttlS, this.config.presence.workTtlS) * 1000;
 		if (registry.ok) {
 			degraded = degraded || registry.snapshot.degraded;
 			for (const entry of registry.snapshot.entries) {
@@ -13880,10 +13919,200 @@ export class Substrate {
 	}
 
 	private presenceBoardOf(): PresenceBoard {
-		if (this.presenceBoard === null) this.presenceBoard = new PresenceBoard();
+		if (this.presenceBoard === null) this.presenceBoard = new PresenceBoard(Date.now, this.config.workDrift.stallMs);
 		return this.presenceBoard;
 	}
 	// phase-F1:end
+
+	/**
+	 * AW-168-03: registers the drift pass on the caller's timers. Returns false, registering nothing, unless presence and
+	 * planning steering are both on with an inbox.
+	 */
+	startWorkDrift(options: { timers: TimerApi; nowMs?: (() => number) | undefined }): boolean {
+		if (!this.config.presence.enabled || !this.steering.enabled || this.steering.inbox === null) return false;
+		if (this.workDriftTimer !== null) return true;
+		const nowMs = options.nowMs ?? Date.now;
+		const handle = options.timers.setInterval(() => void this.runWorkDrift(nowMs()), WORK_DRIFT_INTERVAL_MS);
+		handle.unref();
+		this.workDriftTimer = { timers: options.timers, handle };
+		return true;
+	}
+
+	stopWorkDrift(): void {
+		this.workDriftTimer?.timers.clearInterval(this.workDriftTimer.handle);
+		this.workDriftTimer = null;
+	}
+
+	/** One drift pass: each due finding is queued as an `annotate` for its session, and only a queued one counts as steered. Single-flight, never rejects, answers how many were queued. */
+	runWorkDrift(nowMs: number = Date.now()): Promise<number> {
+		this.workDriftPass ??= this.queueWorkDrift(nowMs)
+			.catch((cause: unknown) => {
+				process.stderr.write(`[substrate] work drift pass failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+				return 0;
+			})
+			.finally(() => {
+				this.workDriftPass = null;
+			});
+		return this.workDriftPass;
+	}
+
+	private async queueWorkDrift(nowMs: number): Promise<number> {
+		if (!this.config.presence.enabled || !this.steering.enabled || this.steering.inbox === null) return 0;
+		const previous = this.workDriftMemory;
+		const { findings, memory } = evaluateWorkDrift(this.presenceBoardOf().who({}), nowMs, this.config.workDrift, previous);
+		const unqueued = new Set(findings);
+		try {
+			for (const finding of findings) {
+				// A publisher names its own session id or handle, so the directive goes only to a live session that surface really holds.
+				const targetId = finding.steering_session_id ?? finding.session_id;
+				const target = await this.liveBoundary.liveSessionIn(finding.repo, targetId);
+				if (target?.surface !== finding.surface) continue;
+				const result = await enqueueAgentMessage(this.steering, WORK_DRIFT_PRINCIPAL, { target_session_id: targetId, action: "annotate", body: finding.directive });
+				if (result.status === "queued") unqueued.delete(finding);
+				else if (!this.workDriftRefusalLogged) {
+					this.workDriftRefusalLogged = true;
+					process.stderr.write(`[substrate] work drift directive not queued: ${result.status === "refused" ? result.error.code : result.status} (the principal "${WORK_DRIFT_PRINCIPAL}" must be in SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS)\n`);
+				}
+			}
+		} finally {
+			this.workDriftMemory = restoreUnqueued(memory, previous, unqueued);
+		}
+		return findings.length - unqueued.size;
+	}
+
+	/** `context_peek` (AW-168-01): the session-shadow gate exactly as `followAccess` applies it; without the data plane there is no gate, so nothing is found. */
+	contextPeek(observer: Surface, input: z.infer<typeof PEEK_INPUT>): Promise<Peek | PeekRefused> {
+		const context = this.dataplane?.serverContext() ?? null;
+		const window = contextWindowFor(this.config);
+		return peekContext(
+			{
+				enabled: this.config.contextWindow,
+				resolveAccess: async (from, target) => (context === null ? null : followAccess(context, from, target)),
+				noteObserved: async (from, target, access) => context !== null && noteObserved(context, from, target, access),
+				read: async (surface, sessionId) => {
+					const store = window.backingStore();
+					if (store === null) throw new Error("the context window has no store");
+					const items = await store.read({ surface, sessionId });
+					// What the data plane hides from its owner is not peeked either.
+					const filtered = window.plane === null ? null : await window.plane.filter(surface, sessionId, items);
+					return filtered?.items ?? items;
+				},
+			},
+			observer,
+			input,
+		);
+	}
+
+	/** The one tool-call hook: nudge follow-through, then telemetry when it is on. */
+	private hookToolCalls(): void {
+		this.observer.toolEvents?.((report) => {
+			if (this.config.nudges !== "off" && report.outcome !== "denied") this.observeToolCall(report.surface, report.tool);
+			this.toolTelemetryRecord?.(report);
+		});
+	}
+
+	/** One served tool call: it may follow a delivered nudge, and a recall is remembered for the signals. */
+	observeToolCall(surface: string, tool: string, atMs: number = Date.now()): void {
+		if (Object.hasOwn(RECALL_TOOL_NAMES, tool)) this.recalledAtMs.set(surface, atMs);
+		const followed = this.nudgeLedger.observeCall(surface, tool, atMs);
+		if (followed !== null) this.observer.nudge?.({ tool: followed.tool, outcome: "followed" });
+	}
+
+	/**
+	 * `next_action` and `POST /nudges` (NG-169). Off computes nothing; shadow records what it would have said and answers
+	 * none; on records and answers. A nudge is advice and runs nothing.
+	 */
+	async nextAction(callerSurface: Surface | null, input: { session_id?: unknown; repo?: unknown; steering_session_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "nudges.unauthenticated", problem: "nudges need an authenticated surface" } };
+		const sessionId = typeof input.session_id === "string" ? input.session_id.trim() : "";
+		const repo = typeof input.repo === "string" ? scopeRepoId(input.repo) : "";
+		if (sessionId === "" || sessionId.length > 200 || repo === "") return { status: 400, body: { ok: false, error: "nudges.invalid", problem: "session_id (1 to 200 characters) and repo (owner/name) are required" } };
+		const handle = readSteeringHandle(input.steering_session_id);
+		if (handle === null) return { status: 400, body: { ok: false, error: "nudges.invalid", problem: STEERING_HANDLE_PROBLEM } };
+		const gate = authorizeRepo(this.config.repoScope, callerSurface, repo);
+		if (!gate.ok) {
+			const refusal = await this.repoRefusal("next_action", callerSurface, gate.reason, repo);
+			return { status: refusal.status, body: refusal.body };
+		}
+		const mode = this.config.nudges;
+		let nudges: Nudge[] = [];
+		if (mode !== "off") {
+			nudges = proposeNudges(await this.nudgeSignals(callerSurface, sessionId, repo, handle));
+			const { delivered, expired } = this.nudgeLedger.record(callerSurface, nudges, Date.now());
+			for (const entry of delivered) this.observer.nudge?.({ tool: entry.tool, outcome: "delivered" });
+			for (const entry of expired) this.observer.nudge?.({ tool: entry.tool, outcome: "expired" });
+		}
+		return { status: 200, body: { ok: true, mode, nudges: mode === "on" ? nudges.map(({ id, tool, why, args }) => ({ id, tool, why, args })) : [] } };
+	}
+
+	/** The nudge signals of one session, each from an existing accessor; a source that is off or fails contributes nothing. */
+	private async nudgeSignals(surface: Surface, sessionId: string, repo: string, steeringSessionId: string | undefined): Promise<NudgeSignals> {
+		const now = Date.now();
+		const board = this.config.presence.enabled ? this.presenceBoardOf() : null;
+		const holders = board?.who({ repo }) ?? [];
+		const own = holders.find((held) => held.surface === surface && held.session_id === sessionId);
+		const canPeek = this.config.contextWindow && this.config.sessionShadow.enabled;
+		const peers = !canPeek
+			? []
+			: holders
+					.filter((held) => held !== own)
+					.map((held) => ({ surface: held.surface, session_id: held.session_id, files: own === undefined ? [] : held.files.filter((file) => own.files.some((mine) => pathsOverlap(file, mine))) }));
+		const goal = own === undefined || own.intent === "" ? undefined : own.intent;
+		const space = spaceForSurface(surface);
+		const handle = steeringSessionId ?? own?.steering_session_id ?? (sessionId.startsWith("ls_") ? sessionId : undefined);
+		const [unreadNotices, openHandoffs, attention, entities] = await Promise.all([
+			this.unreadSteering(surface, handle ?? sessionId, repo),
+			this.openHandoffsFor(surface, sessionId, now),
+			this.attentionDirectives(surface, { nowMs: now, horizonMs: 86_400_000 }),
+			this.andaBrain === null || goal === undefined || space === null ? null : this.andaBrain.probe(space, goal, 5).catch(() => null),
+		]);
+		return {
+			sessionId,
+			steeringSessionId: handle,
+			repo,
+			unreadNotices,
+			openHandoffs,
+			peers,
+			// With presence off there is no board to publish to, so none is reported missing.
+			hasWorkBoard: board === null || (own?.items.length ?? 0) > 0,
+			recalledRecently: now - (this.recalledAtMs.get(surface) ?? -Infinity) < NUDGE_RECALL_RECENT_MS,
+			driftingItem: own?.items.find((item) => item.status === "in_progress" && now - Date.parse(item.since) >= this.config.workDrift.stallMs),
+			// Already ordered due first; only the head is passed, so that order stands.
+			andaCommitments: attention.filter((directive) => directive.kind === "commitment").slice(0, 1).map((directive) => ({ title: directive.text })),
+			andaEntities: entities?.ok === true ? entities.value.map((hit) => hit.concept) : [],
+			sessionGoal: goal,
+		};
+	}
+
+	/** Queued directives (steering and room notices) of a session the caller's surface really holds. */
+	private async unreadSteering(surface: Surface, sessionId: string, repo: string): Promise<number> {
+		const inbox = this.steering.enabled ? this.steering.inbox : null;
+		if (inbox === null) return 0;
+		const live = await this.liveBoundary.liveSessionIn(repo, sessionId);
+		return live?.surface === surface ? inbox.pendingFor(sessionId).length : 0;
+	}
+
+	/**
+	 * Verified handoffs of the last day addressed to this surface (and this session when the packet names one) with no
+	 * acknowledgement. Only under SUBSTRATE_HANDOFF_V2: without acknowledgements "open" cannot be told.
+	 */
+	private async openHandoffsFor(surface: Surface, sessionId: string, nowMs: number): Promise<Array<{ graph_id: string }>> {
+		if (!this.config.handoffV2) return [];
+		const open: Array<{ graph_id: string }> = [];
+		try {
+			const read = await this.queryEvents({ kind: "handoff", since: new Date(nowMs - 86_400_000).toISOString(), limit: 20, order: "desc", include_payload: true });
+			const events = this.config.repoScope.enforced ? rowsInGrant(read.events, this.config.repoScope, surface) : read.events;
+			for (const event of events) {
+				const packet: unknown = event.payload?.handoff;
+				if (event.graph_id === null || !isStoredHandoff(packet) || packet.to.surface !== surface || (packet.to.session_id !== null && packet.to.session_id !== sessionId) || !this.verifyHandoffPacket(packet).ok) continue;
+				if ((await this.existingHandoffAck(event.graph_id, packet.handoff_id, surface, event.id)) === null) open.push({ graph_id: event.graph_id });
+				if (open.length === NUDGE_LIMIT) break;
+			}
+		} catch {
+			return [];
+		}
+		return open;
+	}
 
 	/**
 	 * The unexpired leases among one graph's nodes (phase 68): the prune guard's question. It reads the index directly,
@@ -20652,9 +20881,24 @@ function bounded<T>(fn: () => Promise<T>, ms: number): Promise<T | null> {
 	return promise;
 }
 
+/** AW-168-03: how often the drift pass runs, and the agent principal its directives are queued under. */
+const WORK_DRIFT_INTERVAL_MS = 60_000;
+const WORK_DRIFT_PRINCIPAL = "substrate";
+
+const STEERING_HANDLE_PROBLEM = "steering_session_id must be 1 to 200 characters";
+/** The optional live-steering handle of a request: undefined when absent, null when it is not a bounded string. */
+function readSteeringHandle(raw: unknown): string | null | undefined {
+	if (raw === undefined) return undefined;
+	const handle = typeof raw === "string" ? raw.trim() : "";
+	return handle === "" || handle.length > 200 ? null : handle;
+}
+/** NG-169: the calls that count as having recalled memory, and for how long they do. */
+const RECALL_TOOL_NAMES: Readonly<Record<string, true>> = { memory_brief: true, memory_recall: true, memory_search: true };
+const NUDGE_RECALL_RECENT_MS = 30 * 60_000;
+
 // phase-F1:begin
 /** The wire shape of one published holder: its focus, tagged `source: "focus"` so a reader can tell it from a registry row. */
 function presenceHolderBody(held: PresenceHolder): Record<string, unknown> {
-	return { surface: held.surface, session_id: held.session_id, repo: held.repo, files: held.files, intent: held.intent, source: "focus", overlap: held.overlap, published_at: held.published_at, expires_at: held.expires_at };
+	return { surface: held.surface, session_id: held.session_id, repo: held.repo, files: held.files, intent: held.intent, items: held.items, state: held.state, source: "focus", overlap: held.overlap, published_at: held.published_at, expires_at: held.expires_at };
 }
 // phase-F1:end

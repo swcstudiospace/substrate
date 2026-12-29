@@ -15,6 +15,17 @@ describe("focus board", () => {
 		expect(holders).toMatchObject([{ surface: "omp", files: ["src/a.ts"] }]);
 	});
 
+	test("work items are stored with the focus, and a later publish without them drops them", async () => {
+		const time = clock();
+		const context = server(new MemoryFeatureStore(), {}, time.now).serverContext();
+		const items = [{ id: "t1", text: "port the parser", status: "in_progress" as const, since: time.at(0) }];
+		const stored = async () => (await focusHolders(context, { repo: REPO, repos: null })).holders[0]?.items;
+		await publishFocus(context, "omp", { ...publication, items });
+		expect(await stored()).toEqual(items);
+		await publishFocus(context, "omp", publication);
+		expect(await stored()).toEqual([]);
+	});
+
 	test("Given surface B uses surface A's session id, when B clears, then A's focus is unchanged.", async () => {
 		const h = harness({ now: clock().now });
 		const made = await h.create(omp, "CF-SESSIONS-04", { session_id: "shared", repo: REPO, files: ["src/a.ts"], intent: "" });
