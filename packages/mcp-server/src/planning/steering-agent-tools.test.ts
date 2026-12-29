@@ -103,3 +103,83 @@ describe("F2 governed agent authorship: the queue and acknowledge tools", () => 
 		expect(h.sink.queuedRows()).toEqual([]);
 	});
 });
+
+describe("the muse-agent surface: Muse's dedicated F2 agent authorship (owner commission 2026-12-29)", () => {
+	const AGENT: SteeringCaller = { surface: "muse-agent", isOperator: true };
+	const MUSE: SteeringCaller = { surface: "muse", isOperator: true };
+
+	async function harness() {
+		const env = {
+			SUBSTRATE_PLANNING_STEERING: "on",
+			// `muse` stays the human principal of the Muse connector, dual-listed on
+			// the agent list since the 2026-12-29 W5 switch; `muse-agent` is agent-listed only.
+			SUBSTRATE_PLANNING_STEERING_PRINCIPALS: "muse,omp",
+			[STEERING_AGENT_PRINCIPALS_ENV]: "muse,muse-agent",
+		};
+		const config = loadConfig(env);
+		const observability = createObservability(config, env);
+		await observability.start();
+		stops.push(() => observability.stop());
+		const authority = createTestLiveSessionAuthority({ nowMs: NOW });
+		const target = await issueLiveSession(authority, { caller: { surface: "cursor", isOperator: false }, state: "ACTIVE" });
+		const proposer = await issueLiveSession(authority, { caller: { surface: "muse-agent", isOperator: false }, state: "ACTIVE" });
+		const museProposer = await issueLiveSession(authority, { caller: { surface: "muse", isOperator: false }, state: "ACTIVE" });
+		const sink = new RecordingHistory();
+		const audit: LiveSessionAuditPort = {
+			auditCalls: (caller, calls, transport) => auditToolCalls(observability, caller.surface, calls, transport),
+		};
+		const substrate = new Substrate(config, { index: null, greptime: null, steering: { history: sink, liveSessions: authority, nowMs: () => NOW } }, observability.observer, audit);
+		return { wiring: substrate.steering, inbox: substrate.steering.inbox, sink, target, proposer, museProposer };
+	}
+
+	function agentQueue(action: "annotate" | "redirect" | "pause", targetSessionId: string, proposer: { sessionId: string; sessionBinding: string }) {
+		return {
+			target_session_id: targetSessionId,
+			action,
+			priority: "normal" as const,
+			body: "Note from Muse's agent surface: the review landed.",
+			conflicts_with_active_plan: false,
+			author_kind: "agent" as const,
+			proposer_session_id: proposer.sessionId,
+			proposer_session_binding: proposer.sessionBinding,
+		};
+	}
+
+	test("a muse-agent binding queues annotate and redirect, audited under the muse-agent principal", async () => {
+		const h = await harness();
+		for (const action of ["annotate", "redirect"] as const) {
+			const queued = await queueSteering(h.wiring, AGENT, agentQueue(action, h.target.sessionId, h.proposer));
+			expect(queued.status).toBe("queued");
+			if (queued.status !== "queued") throw new Error("the muse-agent proposal should queue");
+			expect(h.inbox?.get(queued.directive_id)?.directive.author).toEqual({ principalId: "muse-agent", kind: "agent" });
+		}
+		const rows = h.sink.queuedRows();
+		expect(rows).toHaveLength(2);
+		expect(rows.map((row) => (row.event === "queued" ? row.directive.author : null))).toEqual([
+			{ principalId: "muse-agent", kind: "agent" },
+			{ principalId: "muse-agent", kind: "agent" },
+		]);
+		const listed = await listSteering(h.wiring, AGENT, { session_id: h.target.sessionId });
+		expect(listed.status).toBe("listed");
+		if (listed.status !== "listed") throw new Error("the target should list its directives");
+		expect(listed.directives.map((directive) => directive.author_principal_id)).toEqual(["muse-agent", "muse-agent"]);
+	});
+
+	test("pause and acknowledge stay refused for the agent surface", async () => {
+		const h = await harness();
+		const paused = await queueSteering(h.wiring, AGENT, agentQueue("pause", h.target.sessionId, h.proposer));
+		expect(paused).toEqual({ status: "refused", error: { code: "agent-action-not-allowed" } });
+		const queued = await queueSteering(h.wiring, AGENT, agentQueue("annotate", h.target.sessionId, h.proposer));
+		if (queued.status !== "queued") throw new Error("the muse-agent proposal should queue");
+		const acked = await acknowledgeSteering(h.wiring, AGENT, { directive_id: queued.directive_id, session_id: h.target.sessionId, outcome: "declined" });
+		expect(acked).toEqual({ status: "refused", error: { code: "agent-acknowledge-refused" } });
+		expect(h.inbox?.get(queued.directive_id)?.state).toBe("queued");
+	});
+
+	test("regression: the dual-listed muse surface still refuses agent authorship as a kind/principal mismatch", async () => {
+		const h = await harness();
+		const refused = await queueSteering(h.wiring, MUSE, agentQueue("annotate", h.target.sessionId, h.museProposer));
+		expect(refused).toEqual({ status: "refused", error: { code: "kind-principal-mismatch" } });
+		expect(h.sink.queuedRows()).toEqual([]);
+	});
+});
