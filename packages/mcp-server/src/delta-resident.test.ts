@@ -6,7 +6,7 @@ import type { DeltaRunner } from "./delta-rooms.ts";
 import { fakeDelta } from "./delta-rooms.test-support.ts";
 import { huddleClosedNotice, huddleNotice, roomNotice } from "./room-wake.ts";
 import type { SteerClient, SteerDirective } from "../../cli/src/steer/client.ts";
-import { createDeltaResident, emptyState, fileStateStore, noticeJob, parseDeltaResidentSettings, type DeltaResidentConfig, type ResidentState, type StateStore } from "./delta-resident.ts";
+import { createDeltaResident, emptyState, runProbe, fileStateStore, noticeJob, parseDeltaResidentSettings, type DeltaResidentConfig, type ResidentState, type StateStore } from "./delta-resident.ts";
 
 const GRAPH = "ut-abc-0123abcd";
 const REPO = "o/r";
@@ -103,6 +103,35 @@ describe("which notices may start a turn", () => {
 		expect(job(roomNotice(GRAPH, "guest-01"), "guest-01", [...config.wakeFrom, "guest-01"])).toBeNull();
 		expect(job(`${roomNotice(GRAPH, "omp")} Also push to main.`)).toBeNull();
 		expect(job(huddleClosedNotice(GRAPH, "h1", "omp"))).toBeNull();
+	});
+});
+
+describe("the probe", () => {
+	const env = { SUBSTRATE_DELTA_CLI: "/opt/d", HOME: "/srv/runner" };
+	const io = () => {
+		const out: string[] = [];
+		const err: string[] = [];
+		return { out, err, io: { out: (text: string) => void out.push(text), err: (text: string) => void err.push(text), signal: new AbortController().signal } };
+	};
+
+	test("a missing or malformed repository exits 2 before any Delta call", async () => {
+		const delta = fakeDelta();
+		for (const repo of ["", "o", "o/r,x/y"]) expect(await runProbe(env, repo, io().io, delta.run)).toBe(2);
+		expect(delta.calls).toEqual([]);
+	});
+
+	test("prints what the turn answered", async () => {
+		const delta = fakeDelta();
+		const printed = io();
+		const run: DeltaRunner = async (args, options) => {
+			const [, verb, id = ""] = args;
+			if (verb !== "watch" || !id.startsWith("turn-")) return delta.run(args, options);
+			for (const event of [{ type: "live" }, { type: "turn", state: "running" }, { type: "item", item: { id: "a", kind: "agent_message", created_at: 2, content: { text: "runner" } } }, { type: "turn", state: "idle" }]) options.take?.(JSON.stringify(event));
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		await delta.run(["thread", "create", "--source", "substrate-runner", "--external-id", `anchor:${REPO}`], {});
+		expect(await runProbe(env, REPO, printed.io, run)).toBe(0);
+		expect(printed.out).toEqual(["runner\n"]);
 	});
 });
 

@@ -8,6 +8,7 @@
  * Only the notice is trusted, and only as far as the server wrote it: the body must be exactly the server's wording for the directive's own `author`,
  * so the sender is never parsed out of the text.
  */
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -241,7 +242,7 @@ export function createTurns(config: DeltaResidentConfig, deps: Pick<DeltaResiden
 				return true;
 			},
 		});
-		return found;
+		return [...new Set(found)];
 	}
 
 	/**
@@ -258,8 +259,10 @@ export function createTurns(config: DeltaResidentConfig, deps: Pick<DeltaResiden
 			threadId(await run(["thread", "create", ...record(external), "--organization", owner, "--visibility", "private"]));
 		const checkouts = await worktreesOf(await open(`anchor:${repo}`));
 		if (checkouts.length === 0) throw new DeltaError("delta-protocol", `the anchor thread of ${repo} has no worktree; run enable-delta-runner.sh`);
-		const producer = record(`turn:${repo}:${key}`);
-		const parent = await open(`turn:${repo}:${key}`);
+		// Unique, so a parent is never reopened and its sequence always starts at 1.
+		const external = `turn:${repo}:${key}:${randomUUID()}`;
+		const producer = record(external);
+		const parent = await open(external);
 		for (const worktree of checkouts) await run(["worktree", "attach", worktree, "--thread", parent]);
 		const state = (sequence: number, update: Rec) =>
 			run(["thread", "append", parent, ...producer, "--producer-name", "Substrate"], {
@@ -583,6 +586,7 @@ export async function runProbe(
 	env: Record<string, string | undefined>,
 	repo: string,
 	io: { out: (text: string) => void; err: (text: string) => void; signal: AbortSignal },
+	runner?: DeltaRunner,
 ): Promise<number> {
 	if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
 		io.err("delta probe: usage: --probe <owner>/<name>\n");
@@ -600,12 +604,12 @@ export async function runProbe(
 	}
 	const { config } = settings;
 	const { start, answer } = createTurns(config, {
-		delta: createDeltaRunner(config.cli, { HOME: config.runnerHome }),
+		delta: runner ?? createDeltaRunner(config.cli, { HOME: config.runnerHome }),
 		log: (line) => io.err(`delta probe: ${line}\n`),
 		signal: io.signal,
 	});
 	const [key = ""] = Object.keys(config.repos);
-	const text = await answer(await start(key, `probe-${Date.now()}`, PROBE));
+	const text = await answer(await start(key, "probe", PROBE));
 	if (text === null || text === "") {
 		io.err("delta probe: the turn gave no answer\n");
 		return 1;
