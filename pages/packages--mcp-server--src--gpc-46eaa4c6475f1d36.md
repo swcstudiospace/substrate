@@ -1,25 +1,49 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/gpc","sourcesHash":"db1fa5e9031fed60a0fbbfb6f8f6fcfcdfbc7bf35ce6b09bd047941a80a86709","sourceSha":"cc0434d147a8ff7badc3478a45aa8331e0d129ca","sources":["packages/mcp-server/src/gpc/databend.testkit.ts","packages/mcp-server/src/gpc/evidence.ts","packages/mcp-server/src/gpc/flow.ts","packages/mcp-server/src/gpc/gate.ts","packages/mcp-server/src/gpc/ledger.ts","packages/mcp-server/src/gpc/machine.ts","packages/mcp-server/src/gpc/reconcile.ts","packages/mcp-server/src/gpc/runtime.ts","packages/mcp-server/src/gpc/settings.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/gpc","sourcesHash":"3b3b63b6cde316bc178603618d5e7112777dc8607cba7de986ef746334268c00","sourceSha":"a41410f2be2970f3a86090972111dca6a08fac3c","sources":["packages/mcp-server/src/gpc/databend.testkit.ts","packages/mcp-server/src/gpc/evidence.ts","packages/mcp-server/src/gpc/flow.ts","packages/mcp-server/src/gpc/gate.ts","packages/mcp-server/src/gpc/ledger.ts","packages/mcp-server/src/gpc/machine.ts","packages/mcp-server/src/gpc/reconcile.ts","packages/mcp-server/src/gpc/runtime.ts","packages/mcp-server/src/gpc/settings.ts"]} -->
 # packages/mcp-server/src/gpc
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module folds stored `loop.transition` events through a kernel phase machine and keeps the resulting per-node records in a Databend ledger and a NATS JetStream flow.
+This module folds stored `loop.transition` events through a kernel phase machine and keeps Databend and NATS copies aligned with that fold.
 
 ## Interface
 
-`packages/mcp-server/src/gpc/machine.ts` exports `GPC_STATE_MAP`, `transitionFromPayload`, `orderTransitions`, `evidenceCandidates`, `GpcNodeFolder`, `foldNode`, `foldGraph`, and the `GpcTransition`, `GpcRecord`, `GpcRefusal`, and `GpcNodeFold` types. `packages/mcp-server/src/gpc/evidence.ts` exports `EVENT_REF`, `ReceiptEvent`, and `resolveEvidence`. `packages/mcp-server/src/gpc/gate.ts` exports `GpcJudged`, `unjudgedEvent`, `couldBeLoopTransition`, and `judgeTransition`. `packages/mcp-server/src/gpc/ledger.ts` exports `GPC_LEDGER_TABLE`, `GpcHead`, `GpcStoreAnswer`, `GpcLedger`, and `createGpcLedger`. `packages/mcp-server/src/gpc/flow.ts` exports `GPC_SUBJECT_PREFIX`, `gpcSubject`, `GpcFlow`, and `createGpcFlow`. `packages/mcp-server/src/gpc/reconcile.ts` exports `GpcAgreement`, `GpcStoreReading`, `compareHead`, and `worstAgreement`. `packages/mcp-server/src/gpc/runtime.ts` exports `GpcHistory`, `GpcRuntimeDeps`, `GpcRefused`, `GpcNodeReport`, `GpcReport`, `attemptSpans`, and `GpcRuntime`. `packages/mcp-server/src/gpc/settings.ts` exports `GpcMode`, `GpcSettings`, and `loadGpcSettings`. `packages/mcp-server/src/gpc/databend.testkit.ts` exports `fakeDatabend` for tests. Within the provided source, `GpcRuntime` calls the fold, ledger, flow, evidence, and reconcile functions; external callers are not shown.
+- `packages/mcp-server/src/gpc/machine.ts` exports `GPC_STATE_MAP`, `GpcTransition`, `GpcRecord`, `GpcRefusal`/`GpcRefusalCode`, `GpcNodeFold`, `transitionFromPayload`, `orderTransitions`, `evidenceCandidates`, `GpcNodeFolder`, `foldNode`, and `foldGraph`. `packages/mcp-server/src/gpc/runtime.ts` calls `foldGraph`, `GpcNodeFolder`, `orderTransitions`, and `evidenceCandidates`.
+- `packages/mcp-server/src/gpc/evidence.ts` exports `EVENT_REF`, `ReceiptEvent`, and `resolveEvidence`; `machine.ts` imports `EVENT_REF` and `runtime.ts` calls `resolveEvidence`.
+- `packages/mcp-server/src/gpc/ledger.ts` exports `GPC_LEDGER_TABLE`, `GpcHead`, `GpcStoreAnswer<​T>`, `GpcLedger` (`ensure`/`append`/`supersede`/`heads`), and `createGpcLedger`.
+- `packages/mcp-server/src/gpc/flow.ts` exports `GPC_SUBJECT_PREFIX`, `gpcSubject`, `GpcFlow` (`publish`/`head`), and `createGpcFlow`. `runtime.ts` consumes both stores through injected `GpcLedger` and `GpcFlow | null`.
+- `packages/mcp-server/src/gpc/gate.ts` exports `GpcJudged`, `unjudgedEvent`, `couldBeLoopTransition`, and `judgeTransition`. No caller appears in the provided sources.
+- `packages/mcp-server/src/gpc/reconcile.ts` exports `GpcAgreement`, `GpcStoreReading`, `compareHead`, and `worstAgreement`, called by `runtime.ts`.
+- `packages/mcp-server/src/gpc/runtime.ts` exports `GpcHistory`, `GpcRuntimeDeps`, `GpcRefused`, `GpcNodeReport`, `GpcReport`, `attemptSpans`, and `GpcRuntime` with `start`/`stop`/`turn`/`idle`/`idleGraph`/`stats`/`refusal`/`noteStored`/`appendHistory`/`resync`/`report`.
+- `packages/mcp-server/src/gpc/settings.ts` exports `GpcMode`, `GpcSettings`, and `loadGpcSettings`. No caller appears in the provided sources.
+- `packages/mcp-server/src/gpc/databend.testkit.ts` exports `fakeDatabend`, returning `{ fetch, rows, statements, state }`.
 
 ## Contracts
 
-`transitionFromPayload` returns `null` unless the payload has action `loop.transition`, non-empty key, graph, node, from/to states, actor, parseable `wall_ts`, an `evidence_refs` array, and a numeric `seq`. `GpcNodeFolder.apply` refuses with `unknown-state`, `state-mismatch`, `illegal-transition`, or `unresolved-evidence`; a refusal adds no records. Landing requires the `active` state and a resolved receipt, and `landed` is terminal. `orderTransitions` sorts by `seq`, `wall_ts`, then key and drops later duplicates of a key. `resolveEvidence` returns only refs whose event is in the same graph and whose action is not `loop.transition`; no valid refs means no lookup call. In `packages/mcp-server/src/gpc/gate.ts`, `judgeTransition` returns `null` for non-transitions and a `problem` result for normalization failure, an unreadable stored transition, or a graph mismatch. In `packages/mcp-server/src/gpc/ledger.ts`, appends are chained per ledger instance; an id already stored under another graph, or one id under two graphs in one batch, is an error; a failed insert succeeds only if a re-select shows every fresh id stored under its own graph. `heads` returns `count(*)` as `node_seq` and the state from `arg_max(to_state, tuple(seq, at, source_key, id))`. In `packages/mcp-server/src/gpc/flow.ts`, a missing plane returns `nats-not-wired`; `head` returns `bad-message` when the last payload lacks a numeric `node_seq` and string `to`. `GpcRuntime.report` reads ledger heads with `ensure: false` and bounds each flow-head read at 2,000 ms. `loadGpcSettings` throws `PlaneConfigError` for an unrecognized `SUBSTRATE_GPC` value, and for `enforce` without both `DATABEND_URL` and `GREPTIME_URL`.
+- `transitionFromPayload` returns non-null only for `action === "loop.transition"` with non-empty `idempotency_key`, `graph_id`, `node_id`, `from_state`, `to_state`, `actor`, parseable `wall_ts`, array `evidence_refs`, and numeric `seq`.
+- `orderTransitions` sorts by `seq`, `wall_ts`, then `key`, and drops later duplicates of a `key`.
+- `GpcNodeFolder.apply` emits refusal codes `unknown-state`, `state-mismatch`, `illegal-transition`, `unresolved-evidence`, `unrecordable`, and `graph-mismatch` via its planning path; refused transitions add no records. Landing requires current kernel state `active` and a resolved receipt; `landed` rejects further transitions. A kernel `send` returning null throws.
+- `resolveEvidence` keeps only refs matched by `EVENT_REF` whose looked-up event has the same `graph_id` and `action !== "loop.transition"`. Lookup exceptions in `GpcRuntime.resolve` yield an empty set.
+- `judgeTransition` returns null for non-transitions, otherwise judges the `normalizeEvent` output, returning a `problem` string for normalization failure, unreadable transition, or payload/`graph_id` mismatch.
+- `createGpcLedger` serializes `append`/`supersede` per instance, checks known ids by id alone, errors on cross-graph id collisions, and retries a failed insert by re-selecting. `heads` uses `count(*)` and `arg_max(to_state, tuple(seq, at, source_key, id))`, excluding `SUPERSEDE` rows before their cut. `heads(..., { ensure: false })` skips creation.
+- `createGpcFlow` returns `{ ok: false, reason: "nats-not-wired" }` when the plane callback returns null, propagates publish/head failures, and returns `bad-message` when the last payload lacks numeric `node_seq` and string `to`.
+- `compareHead` maps store readings to `agreed`/`lagging`/`diverged`/`unavailable`; `worstAgreement` orders them `agreed <​ unavailable <​ lagging <​ diverged`.
+- `GpcRuntime.refusal` refuses on ledger failure, unreadable or truncated history, or the first candidate producing a new refusal. `sync` appends all fold records, publishes from the earliest unconfirmed record, alerts once per node/store on divergence, and marks graphs failed for retry. `report` performs no appends, publishes, or alerts and reads ledger heads with `ensure: false`.
+- `loadGpcSettings` throws `PlaneConfigError` for unknown `SUBSTRATE_GPC` values and for `enforce` without `DATABEND_URL` and `GREPTIME_URL`; incomplete or non-https/non-loopback Langfuse configuration yields `langfuse: null` with a problem string.
 
 ## Connections
 
-`packages/mcp-server/src/gpc/machine.ts` depends on `createPhaseNode` from `@​continuum/kernel`. `packages/mcp-server/src/gpc/flow.ts` depends on `NatsPlane` from `../planes/nats.ts`. `packages/mcp-server/src/gpc/ledger.ts` depends on `DatabendClient` and `escapeDatabendString` from `../planes/databend.ts`. `packages/mcp-server/src/gpc/gate.ts` depends on `../event.ts` and `../types.ts`. `packages/mcp-server/src/gpc/settings.ts` depends on `PlaneConfigError` from `../planes/plane-kit.ts`. `packages/mcp-server/src/gpc/runtime.ts` also uses `node:crypto` and span types from `@​substrate/observability`.
+- `packages/mcp-server/src/gpc/machine.ts` depends on `@​continuum/kernel` (`createPhaseNode`, `PhaseEvent`, `PhaseNode`, `PhaseState`).
+- `packages/mcp-server/src/gpc/gate.ts` depends on `../event.ts` and `../types.ts`; `packages/mcp-server/src/gpc/ledger.ts` and `packages/mcp-server/src/gpc/flow.ts` depend on `../planes/databend.ts` and `../planes/nats.ts` respectively.
+- `packages/mcp-server/src/gpc/runtime.ts` depends on `node:crypto`, `@​substrate/observability`, and injected `history`, `receiptEvents`, `ledger`, `flow`, `exportSpans`, `log`, and `alert` callbacks. `packages/mcp-server/src/gpc/settings.ts` depends on `../planes/plane-kit.ts`.
+- `packages/mcp-server/src/gpc/databend.testkit.ts` pattern-matches `SELECT id`, `INSERT INTO`, and the `arg_max(...)` heads query, returning empty results otherwise and throwing when `state.down` is set.
 
 ## Review notes
 
-Check any change to record-id formation, `orderTransitions`, or the `heads` ordering tuple against inserted or replayed transitions. Check state-map additions against every branch of the internal `plan` and preamble logic, including hold origin. Check evidence changes against same-graph and non-transition receipt filtering, plus the batch-receipt path in `GpcRuntime.refusal`. Check ledger changes for cross-graph id collisions, duplicate ids in one batch, and the serialized append chain. Check flow changes for subject encoding, publish order, and the `bad-message` handling in `GpcRuntime.sync`. Check settings changes so partial Langfuse configuration yields `langfuse: null` with a problem string rather than a partial endpoint.
+- Check changes to `GPC_STATE_MAP`, `BLOCKING`/`REJECTING`, `plan`, and `preamble` together; they jointly determine kernel edges, `origin`, and resume behaviour.
+- Check any change to record id (`<​key>#<​step>`), ordering keys, or ledger `heads` ordering against `runtime.ts` publish/export deduplication by record id and span id.
+- Check SQL string construction in `ledger.ts` (`literal`, `escapeDatabendString`, database-name regex) and subject encoding in `gpcSubject` for injection or token-boundary regressions.
+- Check `couldBeLoopTransition` and `judgeTransition` for fail-closed behaviour on malformed, clone-failing, or normalization-altered inputs.
+- Check `GpcRuntime.sync` ordering: ledger append precedes span export marking and flow publish, and divergence paths must not rewrite either store.
 
 <!-- openwiki:generated -->
 
@@ -28,6 +52,8 @@ Check any change to record-id formation, `orderTransitions`, or the `heads` orde
 - `packages/mcp-server/src/config.ts`
 - `packages/mcp-server/src/dataplane/features/core/control.ts`
 - `packages/mcp-server/src/dataplane/features/core/shared.ts`
+- `packages/mcp-server/src/dataplane/features/loops/shared.ts`
+- `packages/mcp-server/src/dataplane/features/planning/gates.ts`
 
 ## Files
 
