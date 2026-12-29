@@ -18,8 +18,8 @@
  *   of its model cycle. It is refused (400) while a formation or maintenance is processing.
  * - `formation_status.maintenance_at.<scope>` is the formation id the last completed cycle of that scope covered.
  *
- * Auth is off on the pinned sidecar (no `ED25519_PUBKEYS`), so loopback is the guard and no key is sent. Every
- * method settles to a closed {@link NexusResult} and never rejects.
+ * A sidecar with `ED25519_PUBKEYS` wants a CWT signed by a listed key, sent as a bearer (`ANDA_BRAIN_TOKEN`); without
+ * keys, loopback is the only guard. Every method settles to a closed {@link NexusResult} and never rejects.
  */
 import type { PlaneFetch } from "@substrate/observability";
 import {
@@ -40,6 +40,8 @@ export interface BrainClientConfig {
 	url: string;
 	/** Per-request bound. A maintenance POST settles before it answers, so it needs seconds. */
 	timeoutMs: number;
+	/** The bearer token; never logged or returned. */
+	token?: string;
 }
 
 /** The Brain tier a space is created at: its node limit is `10^(tier+2)`. */
@@ -83,7 +85,7 @@ export interface BrainClient {
 	probe(space: string, query: string, limit: number): Promise<NexusResult<RecallHit[]>>;
 	/** Run one maintenance at `scope` and read its settlement. Never creates a space. */
 	maintain(space: string, scope: SettlementScope): Promise<NexusResult<BrainMaintenance>>;
-	/** Whether `GET /info` answers. */
+	/** Whether `GET /info` answers and the last guarded call was not refused for its credential. */
 	ready(timeoutMs: number): Promise<boolean>;
 }
 
@@ -122,15 +124,25 @@ export function createBrainClient(config: BrainClientConfig, deps: { fetch: Plan
 	const clock = deps.now ?? Date.now;
 	/** Spaces known to exist; only successes are remembered. */
 	const known: Record<string, true> = {};
+	/** Set while the Brain refuses this client's credential (no token, or an expired one). */
+	let refused = false;
 
 	async function call(path: string, body?: unknown, timeoutMs: number = config.timeoutMs): Promise<Answer> {
 		try {
 			const response = await deps.fetch(`${base}${path}`, {
 				method: body === undefined ? "GET" : "POST",
-				headers: body === undefined ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json" },
+				headers: {
+					accept: "application/json",
+					...(body === undefined ? {} : { "content-type": "application/json" }),
+					// `GET /info` is open: the token goes to guarded routes only.
+					...(config.token === undefined || path === "info" ? {} : { authorization: `Bearer ${config.token}` }),
+				},
 				...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				signal: AbortSignal.timeout(timeoutMs),
 			});
+			// 401 is the credential (none, or expired); a 403 is one space's permission and leaves the Brain usable.
+			if (response.status === 401) refused = true;
+			else if (path !== "info" && response.ok) refused = false;
 			let parsed: unknown;
 			try {
 				parsed = await response.json();
@@ -295,7 +307,7 @@ export function createBrainClient(config: BrainClientConfig, deps: { fetch: Plan
 		maintain,
 		ready: async (timeoutMs) => {
 			const answer = await call("info", undefined, timeoutMs);
-			return answer.ok && answer.status === 200;
+			return answer.ok && answer.status === 200 && !refused;
 		},
 	};
 }

@@ -41,8 +41,9 @@ data availability or fraud proofs.
   trusted. The faucet gives at most 10 SOL a request and 600 SOL a minute, and the ledger is capped at
   50 million shreds.
   `l1` and `node` sit on an internal network with no route out.
-- `setup.sh`: keys, L1 stand-ins, genesis (with the L1 block info account and program, and the SPL Memo program), then the stack.
-- `programs/fetch-memo.sh`: the SPL Memo program as deployed on Solana devnet, checked against `programs/memo.sha256`.
+- `setup.sh`: keys, L1 stand-ins, genesis (with the L1 block info account and program, and the SPL Memo programs), then the stack.
+- `programs/fetch-memo.sh`: the SPL Memo programs (`MemoSq4…`, and `Memo4…`, which the v4 Solana CLI sends to) as deployed on
+  Solana devnet, checked against `programs/memo.sha256`.
 - `programs/build.sh`: builds the L1 block info program from `soonlabs/kona-soon` at a pinned commit.
 
 ## Second witness of the hourly anchor
@@ -63,7 +64,7 @@ The job tops the anchor key up from the faucet when it holds under 1 SOL, and ba
 
 ### Regenerating an existing genesis
 
-A chain made before the Memo program was loaded has no program to send memos to. The data is test-only; move it aside
+A chain made before both Memo programs were loaded cannot take the anchor job's memos. The data is test-only; move it aside
 rather than delete it. Keys in `data/keys` are kept.
 
     docker compose stop node rpc

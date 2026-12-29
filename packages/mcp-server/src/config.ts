@@ -445,6 +445,8 @@ export interface AndaBrainConfig {
 	mode: "shadow" | "enforce";
 	/** `SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS`. */
 	timeoutMs: number;
+	/** `ANDA_BRAIN_TOKEN`: the CWT a Brain with `ED25519_PUBKEYS` requires. Sent as a bearer, never logged. */
+	token?: string;
 }
 
 /** Default per-request timeout of the Brain client, ms: a maintenance POST settles before it answers. */
@@ -505,11 +507,12 @@ export function andaFromEnv(env: Record<string, string | undefined> = process.en
 	}
 	const apiKey = env.ANDA_API_KEY?.trim();
 	const brainMode = env.SUBSTRATE_ANDA_BRAIN?.trim().toLowerCase() ?? "";
+	const brainToken = env.ANDA_BRAIN_TOKEN?.trim();
 	return {
 		url,
 		brain:
 			brainUrl !== null && mode !== "off" && (brainMode === "shadow" || brainMode === "enforce")
-				? { url: brainUrl, mode: brainMode, timeoutMs: boundedInt(env.SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS, DEFAULT_ANDA_BRAIN_TIMEOUT_MS, 100, 120_000) }
+				? { url: brainUrl, mode: brainMode, timeoutMs: boundedInt(env.SUBSTRATE_ANDA_BRAIN_TIMEOUT_MS, DEFAULT_ANDA_BRAIN_TIMEOUT_MS, 100, 120_000), ...(brainToken ? { token: brainToken } : {}) }
 				: null,
 		...(apiKey ? { apiKey } : {}),
 		timeoutMs: boundedInt(env.SUBSTRATE_ANDA_TIMEOUT_MS, DEFAULT_ANDA_TIMEOUT_MS, 100, 120_000),
