@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { SQL } from "bun";
+import { SQL } from "bun";
 import type { ManifestRow } from "../../corpus/store.ts";
+import { IndexStore } from "../../index-store.ts";
 import { type CorpusHostDeps, createCorpusHost } from "./corpus-host.ts";
 import { createRecallPorts, findDecisionMemo, type RecallPortsDeps } from "./recall-ports.ts";
 import { createHash } from "node:crypto";
@@ -102,6 +103,25 @@ describe("corpus host delete and resend", () => {
 			expect(calls).toEqual(["delete", "insert indexed text"]);
 		} finally {
 			await rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	const pgUrl = process.env.SUBSTRATE_TEST_PG_URL?.trim();
+	test.skipIf(!pgUrl)("the yield audit slice reads the manifest's real columns", async () => {
+		const index = new IndexStore(pgUrl as string);
+		const sql = new SQL(pgUrl as string);
+		const repo = `ut-audit-${process.pid}-${Date.now()}/docs`;
+		try {
+			await index.migrate();
+			await sql`insert into corpus_documents (repo, path, kind, tier, sha256, bytes, source, docs_document_id) values
+				(${repo}, 'held.md', 'doc', 1, ${"a".repeat(64)}, 1, 'fs', 'doc-held'),
+				(${repo}, 'unheld.md', 'doc', 1, ${"b".repeat(64)}, 1, 'fs', null)`;
+			const slice = await createCorpusHost({ sql } as unknown as CorpusHostDeps).auditSlice(1_000_000);
+			expect(slice.filter((found) => found.repo === repo).map((found) => [found.path, found.documentId])).toEqual([["held.md", "doc-held"]]);
+		} finally {
+			await sql`delete from corpus_documents where repo = ${repo}`.catch(() => undefined);
+			await sql.close();
+			await index.close();
 		}
 	});
 
