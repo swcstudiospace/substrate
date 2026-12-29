@@ -25,10 +25,12 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 	const failed = new AbortController();
 	const answer = options.answer === undefined ? "the answer" : options.answer;
 	const prompts: string[] = [];
+	const starts: string[][] = [];
 	const stopped: string[] = [];
 	const run: DeltaRunner = async (args, runOptions) => {
 		const [, verb, id = ""] = args;
 		if (args.includes("--start")) {
+			starts.push([...args]);
 			prompts.push(args[args.indexOf("--prompt") + 1] ?? "");
 			return { code: 0, stdout: JSON.stringify({ operation: "created", thread_id: `turn-${prompts.length}` }), stderr: "" };
 		}
@@ -79,7 +81,7 @@ function world(options: { answer?: string | null; huddle?: Record<string, unknow
 		for (const next of directives) await resident.accept(next, { id: "ls", binding: "b" }, REPO);
 		await resident.settled();
 	};
-	return { deliver, settled: resident.settled, run: resident.run, prompts, posts, stopped, read, delta };
+	return { deliver, settled: resident.settled, run: resident.run, prompts, starts, posts, stopped, read, delta };
 }
 
 /** What a restart keeps: a copy of the last save. */
@@ -117,6 +119,32 @@ describe("a turn", () => {
 			const anchor = w.delta.calls.find((call) => call.args[1] === "create" && call.args.includes("--visibility"));
 			expect(anchor?.args[anchor.args.indexOf("--organization") + 1]).toBe(expected);
 			expect(w.posts).toHaveLength(1);
+		}
+	});
+
+	test("the account's only organization is taken when none is marked current", async () => {
+		const w = world();
+		w.delta.orgs.list = [{ id: "org-only" }];
+		await w.deliver(directive(roomNotice(GRAPH, "omp")));
+		const anchor = w.delta.calls.find((call) => call.args[1] === "create");
+		expect(anchor?.args[anchor.args.indexOf("--organization") + 1]).toBe("org-only");
+		expect(w.posts).toHaveLength(1);
+	});
+
+	test("an account with no current organization and more than one starts no turn", async () => {
+		const w = world();
+		w.delta.orgs.list = [{ id: "org-a" }, { id: "org-b" }];
+		await w.deliver(directive(roomNotice(GRAPH, "omp")));
+		expect(w.prompts).toEqual([]);
+		expect(w.posts).toEqual([]);
+	});
+
+	test("the turn's own create names the same organization as the anchor", async () => {
+		const flag = (args: readonly string[], name: string) => args[args.indexOf(name) + 1];
+		for (const [organization, expected] of [["", "org-current"], ["org-set", "org-set"]] as const) {
+			const w = world({ config: { organization } });
+			await w.deliver(directive(roomNotice(GRAPH, "omp")));
+			expect(flag(w.starts[0] ?? [], "--organization")).toBe(expected);
 		}
 	});
 
@@ -231,5 +259,11 @@ describe("state and settings", () => {
 		const env = { SUBSTRATE_DELTA_RUNNER: "on", SUBSTRATE_DELTA_RUNNER_REPOS: "O/R=/x", SUBSTRATE_DELTA_RUNNER_MODEL: "p/m", SUBSTRATE_DELTA_CLI: "/opt/d", SUBSTRATE_DELTA_RUNNER_HOME: "/srv/runner", SUBSTRATE_DELTA_RUNNER_WAKE_FROM: "omp,delta,substrate,guest-01,nobody" };
 		expect(parseDeltaResidentSettings(env)).toMatchObject({ config: { repos: { "o/r": "/x" }, wakeFrom: ["omp"], turnsPerDay: 24, turnTimeoutMs: 600_000 } });
 		expect(parseDeltaResidentSettings({ ...env, SUBSTRATE_DELTA_RUNNER_TURNS_PER_DAY: "0", SUBSTRATE_DELTA_RUNNER_MODEL: "--x" })).toHaveProperty("errors");
+	});
+
+	test("the organization is SUBSTRATE_DELTA_ORG trimmed, and empty when unset", () => {
+		const env = { SUBSTRATE_DELTA_RUNNER: "on", SUBSTRATE_DELTA_RUNNER_REPOS: "O/R=/x", SUBSTRATE_DELTA_RUNNER_MODEL: "p/m", SUBSTRATE_DELTA_CLI: "/opt/d", SUBSTRATE_DELTA_RUNNER_HOME: "/srv/runner" };
+		expect(parseDeltaResidentSettings(env)).toMatchObject({ config: { organization: "" } });
+		expect(parseDeltaResidentSettings({ ...env, SUBSTRATE_DELTA_ORG: " org-9 " })).toMatchObject({ config: { organization: "org-9" } });
 	});
 });

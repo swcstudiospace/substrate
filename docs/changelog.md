@@ -4,6 +4,10 @@ Shipped changes, newest first. Each entry names the switch or command an operato
 
 ## 2026-12-29
 
+### The Delta runner resident starts its turns in the same organization
+
+- The resident's `thread create --start` passes `--organization` too, resolved exactly as the anchor's is: `SUBSTRATE_DELTA_ORG` when set, else the runner account's current organization. The anchor fix below covered only the first of the resident's two creates.
+
 ### The Delta runner resident creates its anchor thread in an organization
 
 - Delta refuses `thread create --visibility` without `--organization`, so every resident turn would have failed. It now passes `SUBSTRATE_DELTA_ORG` when `delta-runner.env` sets it, and the runner account's current organization otherwise.
