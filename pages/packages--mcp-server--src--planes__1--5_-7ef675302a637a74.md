@@ -1,41 +1,45 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/planes (1/5)","sourcesHash":"c9d9f23a2ec3309899687737e0845feacd0d345ce3b75db6f3b4ca53447ad48f","sourceSha":"2e168771ed03f36187a080ff64730a5858cc56e0","sources":["packages/mcp-server/src/planes/anda-brain.ts","packages/mcp-server/src/planes/anda-types.generated.ts","packages/mcp-server/src/planes/anda.ts","packages/mcp-server/src/planes/clickhouse.ts","packages/mcp-server/src/planes/cloud-settings.ts","packages/mcp-server/src/planes/cloud.ts","packages/mcp-server/src/planes/databend-cloud.ts","packages/mcp-server/src/planes/databend-rows.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/planes (1/5)","sourcesHash":"786955000c432e8742475646a010b3c169e06eae8c43b982e5b30847f15186cb","sourceSha":"44567369514c06bfb4c9172b4cf0995e7397d2ad","sources":["packages/mcp-server/src/planes/anda-brain.ts","packages/mcp-server/src/planes/anda-types.generated.ts","packages/mcp-server/src/planes/anda.ts","packages/mcp-server/src/planes/claude-mem-fake.ts","packages/mcp-server/src/planes/claude-mem.ts","packages/mcp-server/src/planes/clickhouse.ts","packages/mcp-server/src/planes/cloud-settings.ts","packages/mcp-server/src/planes/cloud.ts","packages/mcp-server/src/planes/databend-cloud.ts","packages/mcp-server/src/planes/databend-rows.ts"]} -->
 # packages/mcp-server/src/planes (1/5)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module implements the external data-plane clients for the Nexus/Brain memory services, ClickHouse and hosted cloud copies, and the Databend warehouse row and read paths.
+This part of the codebase implements clients, adapters, settings, and test fakes for external memory, analytics, and hosted-copy planes in `packages/mcp-server/src/planes`.
 
 ## Interface
 
-- `packages/mcp-server/src/planes/anda.ts`: `createAndaClient(config, {fetch})` returns a `NexusPort` plus `snapshot()`. Exports include `AndaClientConfig`, `AndaWriteEvent`, `AndaSnapshot`, `KIP_WRITE_VERBS`, `KIP_READ_VERBS`, `kipVerb`, `kipNamesWriteVerb`, `kipReadOnly`, `andaOp`, `classify`, `asRecord`, `stringField`, `numberField`, and the `MAX_ANDA_*_CHARS` limits.
-- `packages/mcp-server/src/planes/anda-brain.ts`: `createBrainClient(config, {fetch, now?})` returns `BrainClient` with `observe`, `forget`, `probe`, `maintain`, and `ready`. `withBrain(nexus, brain, mode, report)` wraps a `NexusPort`, overriding `observe`, `recall`, `maintain`, and `forgetObservation`. Also exports `toBrainSpace`, `brainOp`, `BrainClientConfig`, `BrainMaintenance`, `BrainForgetState`, and the `BRAIN_*` constants.
-- `packages/mcp-server/src/planes/anda-types.generated.ts`: exports only generated KIP wire types, including `KipExecuteRequest`, `KipResponse`, `KipOperation`, and `SettlementReport`.
-- `packages/mcp-server/src/planes/clickhouse.ts`: exports `ClickHousePlane`, `BatchInserter`, `ClickHousePort`, `assertReadOnlyStatement`, `assertTable`, `createClickHousePort`, `createFakeClickHousePort`, and `startClickHousePlane`.
-- `packages/mcp-server/src/planes/cloud-settings.ts`: exports `CloudPlaneSettings` and `loadCloudPlaneSettings`. `packages/mcp-server/src/planes/cloud.ts`: exports `CloudPlane`, `readPlaced`, and `CLOUD_REPROBE_MS`.
-- `packages/mcp-server/src/planes/databend-cloud.ts`: exports `databendCloudConfig` and `withWarehouseCloud`. `packages/mcp-server/src/planes/databend-rows.ts`: exports pure row helpers including `buildInsertSql`, `buildInsertSqlBatches`, `contentHashOf`, `scrubCapped`, `toIsoTimestamp`, and `eventWarehouseRow`.
+- `packages/mcp-server/src/planes/anda.ts`: `createAndaClient(config, { fetch })` returns a `NexusPort` plus `snapshot()`; exports `andaOp`, `classify`, `asRecord`, `stringField`, `numberField`, `kipVerb`, `kipReadOnly`, `kipNamesWriteVerb`, `KIP_WRITE_VERBS`, `KIP_READ_VERBS`, and text/query/command limits. Its internal `executeOps` is called by `health`, `executeKip`, `observe`, `recall`, `revise`, `forget`, `probe`, `attention`, `exportDigest`, and `exactRead`.
+- `packages/mcp-server/src/planes/anda-brain.ts`: `createBrainClient(config, { fetch, now? })` returns `BrainClient` with `observe`, `forget`, `probe`, `maintain`, `ready`; `withBrain(nexus, brain, mode, report)` wraps a `NexusPort` and calls the wrapped Nexus and Brain; exports `toBrainSpace`, `brainOp`, `BRAIN_SPACE_TIER`, `BRAIN_PROBE_TIMEOUT_MS`, `BRAIN_PROBE_LIMIT`, and `BRAIN_MIRROR_MAX_IN_FLIGHT`.
+- `packages/mcp-server/src/planes/anda-types.generated.ts`: exports generated KIP wire types such as `KipExecuteRequest`, `KipRequestEnvelope`, `KipResponse`, `KipOperationResult`, `ObserveReceipt`, `RecallHit`, `ForgetRequest`, `NexusHealth`, `SleepScope`, and `SettlementReport`.
+- `packages/mcp-server/src/planes/claude-mem.ts`: exports `parseClaudeMemMode`, `claudeMemFromEnv`, `claudeMemOp`, `memorySearch`, `timeline`, `getObservations`, `getSummaries`, `saveObservations`, `saveSessionSummary`, `saveMemory`, and `sessionStart`. `packages/mcp-server/src/planes/claude-mem-fake.ts` exports `ClaudeMemFake`, `FAKE_SESSION_ID`, and `RecordedClaudeMemRequest`.
+- `packages/mcp-server/src/planes/clickhouse.ts`: exports `ClickHousePlane`, `BatchInserter`, `ClickHouseArgumentError`, `assertReadOnlyStatement`, `assertTable`, `createFakeClickHousePort`, `createClickHousePort`, `startClickHousePlane`, and row/execution limits.
+- `packages/mcp-server/src/planes/cloud-settings.ts`, `packages/mcp-server/src/planes/cloud.ts`, and `packages/mcp-server/src/planes/databend-cloud.ts`: export `loadCloudPlaneSettings`, `CloudPlane`, `readPlaced`, `CLOUD_REPROBE_MS`, `databendCloudConfig`, and `withWarehouseCloud`. `withWarehouseCloud` calls `readPlaced`.
+- `packages/mcp-server/src/planes/databend-rows.ts`: exports `escapeSqlString`, `contentHashOf`, `shouldInsert`, `assertIdentifier`, `qualifiedTable`, `buildInsertSql`, `buildInsertSqlBatches`, `scrubCapped`, `toIsoTimestamp`, `eventWarehouseRow`, and batch/cap constants.
 
 ## Contracts
 
-- `createAndaClient` returns `not-configured` and sends nothing when `config` is null. It validates spaces against `/^[a-z0-9][a-z0-9_-]{0,79}$/`, rejects empty or over-limit text, queries, and commands, escapes interpolated KIP field values, and maps failures to the closed `NexusReason` values. Its `maintain` always returns `not-configured`; `exportDigest` returns `bad-response` even after a successful operation; `exactRead` returns `not-configured` unless `config.exactRead === true`.
-- `createBrainClient` maps spaces with `toBrainSpace` only for `/^[a-z0-9-]{1,64}$/`, converting `-` to `_`, otherwise returning `space-refused`. It caches only successfully confirmed spaces, creates a missing space after a 404 from `formation_status`, treats a 401 as setting its internal `refused` flag, and makes `ready` require a 200 from `info` plus `!refused`. `maintain` returns `absent` on 404, `busy` when processing flags are true, and `bad-response` if the latest settlement is missing, stale, or carries an error. `withBrain` drops mirrored observations at `BRAIN_MIRROR_MAX_IN_FLIGHT` and reports the drop.
-- `ClickHousePlane.insertRows` and `query` call `assertTable` or `assertReadOnlyStatement` before delegating to `PlaneCore.run`; those assertions throw `ClickHouseArgumentError`. `assertReadOnlyStatement` accepts only one `SELECT` or `WITH` statement after stripping comments and single-quoted literals. `BatchInserter.flushTable` counts dropped rows when inserts are skipped or exceed `maxBuffered`.
-- `loadCloudPlaneSettings` throws `PlaneConfigError` for malformed or disallowed URLs and for missing fallback configuration. `readPlaced` returns the local result when no plane exists, when placement does not route to the cloud store first, or when the cloud call returns a non-ok result.
-- `buildInsertSql` returns `null` for no rows and throws on invalid identifiers, non-finite numbers, empty column sets, or mismatched row keys.
+- `createAndaClient` returns `not-configured` and performs no request when `config` is null; it validates space names, non-empty inputs, limits, and command length before constructing KIP envelopes, and maps transport, HTTP, KIP, and parse failures to `NexusReason` values.
+- The Brain client maps substrate spaces through `toBrainSpace`, refuses unmappable names, caches only spaces confirmed or created successfully, sets a `refused` flag on HTTP 401, clears it on a successful non-`info` response, and returns `NexusResult` values from its public methods. `withBrain` mirrors only after a successful Nexus `observe`, drops mirroring at the in-flight bound, merges Brain probe hits only in `enforce` mode, and aggregates Brain maintenance only over listed `sub-` spaces.
+- `claudeMemFromEnv` returns null for mode `off`, a missing access token, an unparseable URL, or a non-loopback non-HTTPS URL. Claude-mem call results use `ClaudeMemResult`, cap result and ID counts, truncate item text, and preserve a three-part provenance record.
+- ClickHouse statement and table checks throw `ClickHouseArgumentError` before the plane run; `assertReadOnlyStatement` accepts one `SELECT` or `WITH` statement after stripping comments and single-quoted literals. `BatchInserter` retains failed batches up to `maxBuffered`, drops overflow or skipped batches, and increments `dropped`.
+- `loadCloudPlaneSettings` throws `PlaneConfigError` for invalid URL/mode combinations and for a `cloud-tls` index URL without `sslmode=verify-full`. `readPlaced` returns the local result when no plane exists, when routing does not select the plane, or when the cloud read does not succeed, except that it rethrows non-`CloudWriteRefused` exceptions.
+- Databend row builders throw on invalid identifiers, mismatched row key sets, invalid batch sizes, and non-finite numeric values; `toIsoTimestamp` falls back to `EPOCH_ISO` for unrecognized values.
 
 ## Connections
 
-- `packages/mcp-server/src/planes/anda.ts` depends on `../anda/port.ts`, `../anda/fsm.ts`, `./anda-types.generated.ts`, and `PlaneFetch`/`BreakerOpenError` from `@​substrate/observability`.
-- `packages/mcp-server/src/planes/anda-brain.ts` depends on `../anda/port.ts` and helpers and limits from `./anda.ts`.
-- `packages/mcp-server/src/planes/clickhouse.ts`, `packages/mcp-server/src/planes/cloud.ts`, and `packages/mcp-server/src/planes/databend-cloud.ts` depend on `./plane-kit.ts`; `cloud.ts` also uses `../dataplane-router.ts` and `../fabric/status.ts`.
-- `packages/mcp-server/src/planes/cloud-settings.ts` depends on `../db-endpoints.ts`; `packages/mcp-server/src/planes/databend-rows.ts` depends on `node:crypto` and `../redact.ts`.
+- `packages/mcp-server/src/planes/anda.ts` depends on `../anda/port.ts`, `../anda/fsm.ts`, generated types in `packages/mcp-server/src/planes/anda-types.generated.ts`, and `PlaneFetch`/`BreakerOpenError` from `@​substrate/observability`.
+- `packages/mcp-server/src/planes/anda-brain.ts` depends on `../anda/port.ts`, helpers from `packages/mcp-server/src/planes/anda.ts`, and injected `PlaneFetch`.
+- `packages/mcp-server/src/planes/claude-mem.ts` depends on `../redact.ts`; the fake imports JSON fixtures under `packages/mcp-server/src/planes/__fixtures__/`.
+- `packages/mcp-server/src/planes/clickhouse.ts`, `packages/mcp-server/src/planes/cloud.ts`, and `packages/mcp-server/src/planes/cloud-settings.ts` depend on `packages/mcp-server/src/planes/plane-kit.ts`; cloud code also depends on `../dataplane-router.ts`, `../db-endpoints.ts`, and `../fabric/status.ts`.
+- `packages/mcp-server/src/planes/databend-cloud.ts` depends on `packages/mcp-server/src/planes/cloud.ts`, `packages/mcp-server/src/planes/databend.ts`, `../config.ts`, and cloud settings types. `packages/mcp-server/src/planes/databend-rows.ts` depends on `node:crypto` and `../redact.ts`.
 
 ## Review notes
 
-- Check any change to space validation, `toBrainSpace`, or limit constants against both clients, since they use different patterns and caps.
-- Check KIP command construction for escaping and for changes to `kipVerb`, `languageFor`, or the read/write verb sets, which affect both execution and `onWrite` journaling.
-- Check `withBrain` for the mirror counter, probe timeout and limit truncation, and maintenance aggregation over only `sub-` spaces.
-- Check ClickHouse guards against the stripping logic in `stripNoise`; check warehouse changes against identifier, hashing, redaction, and batch-size handling.
-- Do not hand-edit `packages/mcp-server/src/planes/anda-types.generated.ts`; its header states it is generated.
+- Check any change to space mapping, idempotency keys, escaping, KIP language selection, write-verb classification, or `onWrite` journaling against both read and write paths in `packages/mcp-server/src/planes/anda.ts`.
+- Check Brain changes for changes to space creation caching, 401 handling, forget-state mapping, probe hit construction, settlement freshness checks, mirror backpressure, and `shadow` versus `enforce` recall behavior.
+- Check Claude-mem changes for session-header handling, SSE/JSON parsing order, HTTP-status classification, redaction, result caps, provenance kinds, and write-acknowledgement logic.
+- Check ClickHouse changes for bypasses in comment/literal stripping, forbidden-word matching, table-prefix enforcement, parameter encoding, and `BatchInserter` retention/drop accounting.
+- Check cloud changes for endpoint classification, `verify-full` enforcement, reprobe throttling, last-failure preservation, fallback behavior in `readPlaced`, and deadline/signal composition in `withWarehouseCloud`.
+- Treat `packages/mcp-server/src/planes/anda-types.generated.ts` as generated: verify that edits come from regeneration rather than manual changes.
 
 <!-- openwiki:generated -->
 
@@ -67,6 +71,8 @@ This module implements the external data-plane clients for the Nexus/Brain memor
 - `packages/mcp-server/src/planes/anda-brain.ts`
 - `packages/mcp-server/src/planes/anda-types.generated.ts`
 - `packages/mcp-server/src/planes/anda.ts`
+- `packages/mcp-server/src/planes/claude-mem-fake.ts`
+- `packages/mcp-server/src/planes/claude-mem.ts`
 - `packages/mcp-server/src/planes/clickhouse.ts`
 - `packages/mcp-server/src/planes/cloud-settings.ts`
 - `packages/mcp-server/src/planes/cloud.ts`
