@@ -4271,15 +4271,22 @@ export class Substrate {
 	}
 
 	/** `graph_continuum`: each node's kernel state from its history, and whether the ledger and the flow agree. A pure read: it never resyncs, records, publishes, exports or alerts — a lagging or diverged store is reported, and the next stored transition (or an operator-triggered sync) heals it. */
-	async graphContinuum(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+	async graphContinuum(callerSurface: Surface | null, input: { graph_id?: unknown; at?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (this.continuum === null) return { status: 503, body: { ok: false, error: "continuum.disabled", problem: "the Graph Phase Continuum is off: set SUBSTRATE_GPC=shadow or enforce" } };
 		if (typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "continuum.invalid", problem: "graph_id is required" } };
+		// GAP-T02: the optional as-of instant. Normalized to canonical ISO so the fold's string comparison
+		// against stored `wall_ts` values (which the door normalizes the same way) is exact.
+		let at: string | undefined;
+		if (input.at !== undefined) {
+			if (typeof input.at !== "string" || Number.isNaN(Date.parse(input.at))) return { status: 400, body: { ok: false, error: "continuum.invalid", problem: "at must be an ISO 8601 instant" } };
+			at = new Date(input.at).toISOString();
+		}
 		// `substrate` is the server's own reader (the planning divergence sweep); it holds no repository grants.
 		const gate = callerSurface === "substrate" ? null : await this.scopedGraphRefusal("graph_continuum", callerSurface, input.graph_id);
 		if (gate !== null) return { status: 403, body: gate.body };
 		const graphId = normalizeIdentifier(input.graph_id) ?? input.graph_id;
 		try {
-			return { status: 200, body: { ok: true, ...(await this.continuum.report(graphId)), runtime: this.continuum.stats() } };
+			return { status: 200, body: { ok: true, ...(await this.continuum.report(graphId, at)), runtime: this.continuum.stats() } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "continuum.unavailable", problem: redact(String(cause)) } };
 		}

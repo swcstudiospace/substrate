@@ -120,6 +120,7 @@ export const SERVED_TOOL_NAMES: readonly string[] = [
 	"context_peek",
 	"next_action",
 	"mesh_describe",
+	"memory_space_describe",
 	"dataplane_describe",
 	"dataplane_get",
 	"dataplane_act",

@@ -569,6 +569,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	context_peek: "read",
 	next_action: "read",
 	mesh_describe: "read",
+	memory_space_describe: "read",
 	dataplane_describe: "read",
 	dataplane_get: "read",
 	dataplane_query: "write",

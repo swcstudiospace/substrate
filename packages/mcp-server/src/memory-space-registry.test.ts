@@ -5,9 +5,12 @@ import {
 	bankForMappedSurface,
 	canAccessSpace,
 	derivedRegistry,
+	describeMemorySpaces,
 	driftReport,
 	parseSpaceRegistry,
+	readSpaceRegistry,
 	spaceForBank,
+	spaceRegistry,
 	type SpaceRegistry,
 } from "./memory-space-registry.ts";
 
@@ -185,5 +188,50 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 			if (prev === undefined) delete process.env.HINDSIGHT_BANK_PREFIX;
 			else process.env.HINDSIGHT_BANK_PREFIX = prev;
 		}
+	});
+});
+
+describe("memory_space_describe (GAP-T01)", () => {
+	test("the shipped registry describes as all match, with a clean drift report", () => {
+		const report = describeMemorySpaces(parseSpaceRegistry(registryFile), SURFACES, config);
+		expect(report.counts.registry_rows).toBe(65);
+		expect(report.drift.clean).toBe(true);
+		expect(report.surfaces).toHaveLength(65);
+		expect(report.surfaces.every((entry) => entry.verdict === "match")).toBe(true);
+		expect(report.counts.matched).toBe(65);
+	});
+
+	test("one surface narrows the answer; an unknown surface is answered, not refused", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const one = describeMemorySpaces(parsed, SURFACES, config, "muse");
+		expect(one.surfaces).toHaveLength(1);
+		expect(one.surfaces[0]).toMatchObject({ surface: "muse", verdict: "match", registry: { bank: "sub-muse", space: "sub-muse" }, derived: { bank: "sub-muse", space: "sub-muse" } });
+		const unknown = describeMemorySpaces(parsed, SURFACES, config, "no-such-surface");
+		expect(unknown.surfaces).toEqual([{ surface: "no-such-surface", registry: null, registry_rows: 0, derived: null, verdict: "unknown" }]);
+	});
+
+	test("verdicts separate mismatch, unmapped, duplicate and stale", () => {
+		const registry: SpaceRegistry = {
+			version: 1,
+			mappings: [
+				{ surface: "muse", bank: "sub-wrong", space: "sub-muse" },
+				{ surface: "omp", bank: "sub-omp", space: "sub-omp" },
+				{ surface: "omp", bank: "sub-omp", space: "sub-omp" },
+				{ surface: "retired", bank: "sub-retired", space: "sub-retired" },
+			],
+		};
+		const report = describeMemorySpaces(registry, ["muse", "omp", "cursor"], config);
+		const bySurface = new Map(report.surfaces.map((entry) => [entry.surface, entry.verdict]));
+		expect(bySurface.get("muse")).toBe("mismatch");
+		expect(bySurface.get("omp")).toBe("duplicate");
+		expect(bySurface.get("cursor")).toBe("unmapped");
+		expect(bySurface.get("retired")).toBe("stale");
+		expect(bySurface.get("shared")).toBe("unmapped");
+	});
+
+	test("the loader answers null for a missing file and the parsed rows for the shipped one", () => {
+		expect(readSpaceRegistry(new URL("./memory-space-registry.missing.json", import.meta.url))).toBeNull();
+		expect(readSpaceRegistry(new URL("./memory-space-registry.json", import.meta.url))?.mappings).toHaveLength(65);
+		expect(spaceRegistry()?.mappings).toHaveLength(65);
 	});
 });

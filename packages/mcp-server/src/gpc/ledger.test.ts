@@ -33,3 +33,19 @@ describe("ledger append-once", () => {
 		expect(databend.rows.size).toBe(2);
 	});
 });
+
+describe("ledger headsAt (GAP-T02)", () => {
+	test("heads as of an instant count only the rows at or before it", async () => {
+		const databend = fakeDatabend();
+		const ledger = createGpcLedger(createDatabendClient(DATABEND, { fetch: databend.fetch }), DATABEND.database);
+		const early = { ...record("tx-1#0", 1), at: "2026-12-23T00:00:01.000Z" };
+		const late: GpcRecord = { ...record("tx-2#0", 2), at: "2026-12-23T00:00:02.000Z", to_state: "landed" };
+		await ledger.append([early, late]);
+		const now = await ledger.heads("g1", { ensure: false });
+		expect(now.ok && now.value.get("n1")).toEqual({ node_seq: 2, state: "landed" });
+		const asOf = await ledger.headsAt("g1", "2026-12-23T00:00:01.000Z", { ensure: false });
+		expect(asOf.ok && asOf.value.get("n1")).toEqual({ node_seq: 1, state: "active" });
+		const before = await ledger.headsAt("g1", "2026-12-22T00:00:00.000Z", { ensure: false });
+		expect(before.ok && before.value.size).toBe(0);
+	});
+});
