@@ -9,7 +9,7 @@ import { canonicalJson } from "../../../event.ts";
 import { AGGREGATE_VIEWS, OPERATOR_VIEWS } from "../../../superset/roles.ts";
 import type { DashboardDrift } from "../../catalogue/lakehouse.ts";
 import { action, creation, feature, query, type FeatureDeps, type FeatureModule, type FeatureRecord, type ServerContext } from "../../engine/types.ts";
-import { F, guarded, memo, NoInput, type Ports, Unavailable } from "./shared.ts";
+import { F, guarded, memo, NoInput, type Ports, Unavailable, type Warehouse } from "./shared.ts";
 
 export interface DriftData extends DashboardDrift {
 	/** A widened role outranks a changed chart. */
@@ -55,11 +55,20 @@ async function compare(ports: Ports, deps: FeatureDeps): Promise<DriftData[]> {
 		lines: drift.filter((line) => line.startsWith(`${slug}: `)).slice(0, MAX_LINES),
 	}));
 	const warehouse = ports.warehouse(deps);
-	if (warehouse !== null) {
-		const grants = (await warehouse.rows(`SHOW GRANTS FOR ROLE ${READER_ROLE}`)).map((row) => String(row.Grants ?? row.grants ?? "")).sort();
-		found.unshift({ asset: `role:${READER_ROLE}`, repoSha256: sha([...READABLE].sort()), liveSha256: sha(grants), severity: "role", lines: roleDrift(grants).slice(0, MAX_LINES) });
-	}
+	if (warehouse !== null) found.unshift(await readerRole(warehouse));
 	return found;
+}
+
+/** The reader role against the repository. Grants that cannot be read (no such role, no privilege) are unknown: never in sync, and no reason to lose the dashboard diff. */
+async function readerRole(warehouse: Warehouse): Promise<DriftData> {
+	const role = { asset: `role:${READER_ROLE}`, repoSha256: sha([...READABLE].sort()), severity: "role" } as const;
+	try {
+		const grants = (await warehouse.rows(`SHOW GRANTS FOR ROLE ${READER_ROLE}`)).map((row) => String(row.Grants ?? row.grants ?? "")).sort();
+		return { ...role, liveSha256: sha(grants), lines: roleDrift(grants).slice(0, MAX_LINES) };
+	} catch (error) {
+		if (!(error instanceof Unavailable)) throw error;
+		return { ...role, liveSha256: null, lines: [`role ${READER_ROLE}: its grants cannot be read (${error.message})`] };
+	}
 }
 
 export function driftModules(ports: Ports): FeatureModule[] {

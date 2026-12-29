@@ -170,6 +170,18 @@ describe("CF-LAKEHOUSE-11 dashboard drift", () => {
 		expect(emitted(w.harness, "lakehouse.dashboard.drift")).toBe(1);
 	});
 
+	test("Given a reader role that cannot be read, when swept, then dashboard drift is still recorded and the role is listed as unreadable", async () => {
+		const { w, live } = twin();
+		const asset = editChart(live);
+		w.warehouse.failOnce = "SHOW GRANTS";
+		await w.harness.sweep();
+		expect((await w.harness.features.list<DriftData>(F.drift)).map((record) => [record.data.asset, record.state])).toEqual([[asset, "DRIFTED"]]);
+		w.warehouse.failOnce = "SHOW GRANTS";
+		const diff = await w.harness.query(OPERATOR, F.drift, "diff");
+		if (!diff.ok) throw new Error(diff.error);
+		expect((diff.result as DriftData[]).map((entry) => [entry.asset, entry.liveSha256 === null])).toEqual([["role:superset_reader", true], [asset, false]]);
+	});
+
 	test("Given unchanged drift on the next run, when diffed, then no new event", async () => {
 		const { w, live } = twin();
 		editChart(live);
