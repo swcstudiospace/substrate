@@ -34,6 +34,7 @@ code.
 | [0034](0034-zk-ledger-proofs-on-solana.md) | Each anchored hour's root gets an SP1 zero-knowledge proof verified on Solana devnet, replacing the down EXPchain leg; supersedes 0032 | Accepted (flag off) | Owner decision, 2026-12-29 |
 | [0035](0035-lightrag-graph-augmentation.md) | LightRAG returns as a knowledge graph beside the document index, not as a docs backend, behind `SUBSTRATE_DOCS_GRAPH` and `SUBSTRATE_DOCS_GRAPH_FEED`; amends 0029 | Accepted (flags off) | Owner decision, 2026-12-29 |
 | [0036](0036-anonymous-live-steering.md) | An untokened agent on this host or the tailnet may use Live Session Steering as the `anonymous` surface, behind `SUBSTRATE_STEERING_ANONYMOUS`; never an operator, never through the public edge | Accepted (flag off) | Owner instruction, 2026-12-29 |
+| [0037](0037-data-mesh-and-event-currents.md) | A data mesh registry and an Event Current contract: every subject, view and dataset has one owning product; consumers are pushed, and interval timers may only fall | Accepted | Owner request, 2026-12-29 |
 Superseding an ADR means a new file that says so, not an edit to the old one. A
 decision that was taken and then reversed is two records; the reasoning in the
 first is the reason the second was needed.

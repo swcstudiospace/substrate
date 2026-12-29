@@ -190,7 +190,7 @@ const TOKENED_SURFACE_NAMES: readonly string[] = SURFACES.filter((surface) => su
 const TOKEN_NAMES: readonly string[] = TOKENED_SURFACE_NAMES.map((surface) => `SUBSTRATE_TOKEN_${spelled(surface)}`);
 const FABRIC_MODE_NAMES: readonly string[] = TOKENED_SURFACE_NAMES.map((surface) => `SUBSTRATE_FABRIC_MODE_${spelled(surface)}`);
 const CLASS_BUDGET_NAMES: readonly string[] = ADMISSION_CLASSES.flatMap((klass) => [`SUBSTRATE_BUDGET_${klass.toUpperCase()}_RPS`, `SUBSTRATE_BUDGET_${klass.toUpperCase()}_BURST`]);
-const SURFACE_BUDGET_NAMES: readonly string[] = SURFACES.flatMap((surface) =>
+const SURFACE_BUDGET_NAMES: readonly string[] = TOKENED_SURFACE_NAMES.flatMap((surface) =>
 	ADMISSION_CLASSES.flatMap((klass) => [`SUBSTRATE_BUDGET_${spelled(surface)}_${klass.toUpperCase()}_RPS`, `SUBSTRATE_BUDGET_${spelled(surface)}_${klass.toUpperCase()}_BURST`]),
 );
 const CLASS_BREAKER_NAMES: readonly string[] = ADMISSION_CLASSES.map((klass) => `SUBSTRATE_BUDGET_${klass.toUpperCase()}_BREAKER`);

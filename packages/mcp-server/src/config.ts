@@ -3463,6 +3463,8 @@ export function loadAdmissionSettings(env: Record<string, string | undefined>): 
 	) as Record<AdmissionClass, BucketLimit>;
 	const overrides: AdmissionSettings["overrides"] = {};
 	for (const surface of SURFACES) {
+		// Anonymous callers draw on the one `anonymous` bucket below; a per-class override for them would never be read.
+		if (surface === ANONYMOUS_SURFACE) continue;
 		// `grok-bot` → `GROK_BOT`, the spelling `SUBSTRATE_TOKEN_*` already uses.
 		const spelled = surface.toUpperCase().replace(/-/g, "_");
 		for (const klass of ADMISSION_CLASSES) {
