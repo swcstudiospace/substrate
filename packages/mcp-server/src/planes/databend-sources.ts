@@ -454,8 +454,9 @@ export async function readAndaDecisionsSource(env: LedgerEnvRecord, limit: numbe
  * persistRun sink is wired to the ledger's recall-runs table (greptime
  * insertAndaRecallRun; read back here with the same column list as
  * recentAndaRecallRuns). Columns: run_id, query_hash, space, state,
- * hit_count, sources_used, cache, nexus, parity (JSON or null), ts. Returns
- * null when unconfigured, like readEventsSource.
+ * hit_count, sources_used, cache, nexus, parity (JSON or null), latency_ms
+ * (null on rows recorded without one), ts. Returns null when unconfigured,
+ * like readEventsSource.
  *
  * Formation has deliberately NO reader here: the formation outbox is a pure
  * in-process queue in the serving process (anda/formation.ts) with no durable
@@ -468,7 +469,7 @@ export async function readAndaRecallRunsSource(env: LedgerEnvRecord, limit: numb
 	if (!env.GREPTIME_URL?.trim()) return null;
 	const rows = await ledgerQuery(
 		env,
-		`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${limit}`,
+		`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "latency_ms", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${limit}`,
 	);
 	return toSourceRows(rows);
 }
