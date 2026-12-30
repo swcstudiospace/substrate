@@ -70,6 +70,11 @@ describe("resolveRecallBanks", () => {
 		expect(resolveRecallBanks("cursor", null, "sub-")).toEqual({ banks: ["sub-cursor"] });
 	});
 
+	test("muse recalls from sub-claude-code, the bank its memory lives in (SUBSTRATE-351)", () => {
+		expect(resolveRecallBanks("muse", ["sub-claude-code"], "sub-")).toEqual({ banks: ["sub-claude-code"] });
+		expect(resolveRecallBanks("muse", null, "sub-")).toEqual({ banks: ["sub-claude-code"] });
+	});
+
 	test("an unlisted surface is refused, never given a shared bank", () => {
 		const resolved = resolveRecallBanks("nope", null, "sub-");
 		expect("refused" in resolved).toBe(true);
