@@ -1,44 +1,44 @@
-<!-- openwiki:v1 {"module":"packages/mcp-server/src/fabric (1/3)","sourcesHash":"9e44106eea16802a2913f0ab885bfef3c0e0449acc9ef14305738c8ef6159126","sourceSha":"a8918ef7bdc15c9877e98e843889f508f05c2a76","sources":["packages/mcp-server/src/fabric/backfill.ts","packages/mcp-server/src/fabric/clock-skew.ts","packages/mcp-server/src/fabric/compliance.ts","packages/mcp-server/src/fabric/consistency-events.ts","packages/mcp-server/src/fabric/consistency-live.ts","packages/mcp-server/src/fabric/consistency-tally.ts","packages/mcp-server/src/fabric/dlq.ts","packages/mcp-server/src/fabric/dragonfly-readiness.ts","packages/mcp-server/src/fabric/envelope-consumer.ts","packages/mcp-server/src/fabric/episodic.ts","packages/mcp-server/src/fabric/fanout.ts","packages/mcp-server/src/fabric/fixtures.ts","packages/mcp-server/src/fabric/gather.ts"]} -->
+<!-- openwiki:v1 {"module":"packages/mcp-server/src/fabric (1/3)","sourcesHash":"e44eb2a1095850a4a904371a860c73ccb318f904cb7102bd4cf15cf3be2cfe3f","sourceSha":"8ad1bb637afeaebf5cd03b11477238c8b0dc414e","sources":["packages/mcp-server/src/fabric/backfill.ts","packages/mcp-server/src/fabric/clock-skew.ts","packages/mcp-server/src/fabric/compliance.ts","packages/mcp-server/src/fabric/consistency-events.ts","packages/mcp-server/src/fabric/consistency-live.ts","packages/mcp-server/src/fabric/consistency-tally.ts","packages/mcp-server/src/fabric/dlq.ts","packages/mcp-server/src/fabric/dragonfly-readiness.ts","packages/mcp-server/src/fabric/envelope-consumer.ts","packages/mcp-server/src/fabric/episodic.ts","packages/mcp-server/src/fabric/event-plane.ts","packages/mcp-server/src/fabric/fanout.ts","packages/mcp-server/src/fabric/fixtures.ts","packages/mcp-server/src/fabric/gather.ts"]} -->
 # packages/mcp-server/src/fabric (1/3)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of `packages/mcp-server/src/fabric` gathers fabric health facts, derives compliance and status reports from them, and implements consistency checks, backfill, dead-letter handling, and related plane probes.
+This part of the codebase gathers fabric status, evaluates compliance and consistency checks, and implements supporting delivery, backfill, readiness, and event-plane logic.
 
-Interface
+## Interface
 
-- `packages/mcp-server/src/fabric/gather.ts` exports `within`, `gatherOutboxRow`, `gatherArchiveRow`, `gatherLagRows`, and `gatherFabricFacts`, which fold deadline-bound source reads into `FabricFacts`.
-- `packages/mcp-server/src/fabric/compliance.ts` exports `buildFabricCompliance`, producing `PASS`/`FAIL`/`NOT_APPLICABLE` checks and counts from facts, status, and suggestions.
-- `packages/mcp-server/src/fabric/backfill.ts` exports `BACKFILL_PLANES`, batch and row limits, `BackfillPorts`, `BackfillReport`, and `runBackfill`; `packages/mcp-server/src/fabric/consistency-live.ts` provides Databend, Qdrant, and Iceberg implementations of those ports.
-- `packages/mcp-server/src/fabric/clock-skew.ts` exports `clockState`, `stampState`, and `classifyRows`; `packages/mcp-server/src/fabric/consistency-tally.ts` exports `ConsistencyTally`.
-- `packages/mcp-server/src/fabric/consistency-live.ts` also exports manifest readers, `readManifests`, `planeClocks`, `planeReaders`, presence probes, `paritySample`, and `forgottenEntries`; `packages/mcp-server/src/fabric/consistency-events.ts` exports `consistencyEvent`, `storeConsistencyEvents`, and `publishConsistencyEvents`.
-- `packages/mcp-server/src/fabric/dlq.ts` exports `fabricConsumerConfig`, `dlqSubjectFor`, `resolveMaxDeliver`, and `handleDelivery`; `packages/mcp-server/src/fabric/envelope-consumer.ts` exports `EnvelopeConsumer`, which uses `handleDelivery` to validate subjects against a registry.
-- `packages/mcp-server/src/fabric/fanout.ts` exports `FanOutPublisher`, whose `publish` records per-plane verdicts and shadow comparisons.
-- `packages/mcp-server/src/fabric/dragonfly-readiness.ts` exports readiness probes, gate-verdict accessors, `counterInvariant`, and `counterGateRefusal`; `packages/mcp-server/src/fabric/episodic.ts` exports episodic payload parsing, supersession linking, and session/graph filters; `packages/mcp-server/src/fabric/fixtures.ts` exports test fact and readiness builders.
+- `packages/mcp-server/src/fabric/backfill.ts` exports `BACKFILL_PLANES`, `BACKFILL_DEFAULT_BATCH`, `BACKFILL_DEFAULT_MAX_ROWS`, `BACKFILL_MAX_ROWS`, `BackfillPorts`, `BackfillReport`, and `runBackfill`, which pages a source through injected ports and returns row, duplicate, range, and stop-reason totals.
+- `packages/mcp-server/src/fabric/clock-skew.ts` exports `CLOCK_SKEW_THRESHOLD_MS`, `clockState`, `stampState`, and `classifyRows` for classifying plane clocks and row timestamps.
+- `packages/mcp-server/src/fabric/compliance.ts` exports `buildFabricCompliance`, which builds named `PASS`/`FAIL`/`NOT_APPLICABLE` checks and status counts from facts, status, and suggestions.
+- `packages/mcp-server/src/fabric/consistency-events.ts` exports `consistencyEvent`, `consistencyEventsOn`, `storeConsistencyEvents`, and `publishConsistencyEvents`; the latter calls the store helper when a writer is supplied.
+- `packages/mcp-server/src/fabric/consistency-live.ts` exports manifest readers, `readManifests`, `planeClocks`, `planeReaders`, presence probes, `paritySample`, `forgottenEntries`, and Databend, Qdrant, and Iceberg implementations of `BackfillPorts`.
+- `packages/mcp-server/src/fabric/consistency-tally.ts` exports `ConsistencyTally` with `observeRows`, `observeLag`, and `counts`.
+- `packages/mcp-server/src/fabric/dlq.ts` exports `resolveMaxDeliver`, `fabricConsumerConfig`, `dlqSubjectFor`, and `handleDelivery`. `packages/mcp-server/src/fabric/envelope-consumer.ts` exports `EnvelopeConsumer`, whose `drain` calls `handleDelivery` for pulled deliveries.
+- `packages/mcp-server/src/fabric/dragonfly-readiness.ts` exports readiness probes, the recorded gate verdict accessors, `makeDragonflyProbe`, `counterInvariant`, `counterGateRefusal`, and `readInfoMemory`.
+- `packages/mcp-server/src/fabric/episodic.ts` exports payload construction, episodic-event parsing, supersession linking, and session/graph filtering helpers.
+- `packages/mcp-server/src/fabric/event-plane.ts` exports promotion, stream-status, gap-detection, repair-range, schema-mode, transition-polling, and status-assembly functions.
+- `packages/mcp-server/src/fabric/fanout.ts` exports `FanOutPublisher`, exposing `publish`, per-plane verdicts, snapshots, shadow comparisons, comparison reset, and retained-ID count.
+- `packages/mcp-server/src/fabric/gather.ts` exports `within`, `gatherOutboxRow`, `gatherArchiveRow`, `gatherLagRows`, and `gatherFabricFacts`, which assembles facts from injected sources.
+- `packages/mcp-server/src/fabric/fixtures.ts` exports test fact, service, and Dragonfly readiness builders.
 
-Contracts
+## Contracts
 
-- `runBackfill` validates `batch` and `maxRows` as safe integers in range and throws `RangeError` otherwise. In dry-run mode it calls neither `write` nor `saveCursor`; in apply mode it writes fresh rows before saving the page cursor. It deduplicates by content hash against both the plane and a run-local `seen` set, stops on an empty page, repeated cursor, or port failure, and reports the stop reason in `BackfillReport`.
-- `clockState` and `stampState` return `unknown` for null or non-finite readings. `clockState` flags absolute skew above the threshold; `stampState` flags only future stamps above the threshold.
-- `buildFabricCompliance` returns `NOT_APPLICABLE` for several absent or unconfigured readings rather than `PASS`, and counts every emitted check by status.
-- `handleDelivery` acks successful handlers, naks retryable handler failures with backoff, dead-letters decode failures without retry, and naks instead of terminating when the dead-letter publish does not unambiguously land. Deliveries already on a `fabric.dlq.*` subject are terminated rather than dead-lettered again.
-- `FanOutPublisher` rejects empty plane lists, duplicate names, an `off` primary, and invalid tracking limits. It throws when an enforce plane fails or when neither the primary nor an enforce secondary accepted a publish; shadow failures are counted and reported through the callback path shown.
-- `gatherFabricFacts` isolates each source read under a deadline and converts timeouts or throws into per-source degraded facts rather than rejecting the whole gather.
+- `runBackfill` validates batch and row limits with `RangeError`; maps cursor, source, plane, and cursor-save failures to distinct stop values; treats an empty page or null next cursor as exhaustion; rejects a repeated cursor as source failure; tracks seen hashes during a run; and, in apply mode, writes before saving the cursor. Dry-run mode does not call `write` or `saveCursor`.
+- `clockState` returns `unknown` for null or non-finite readings and uses absolute difference; `stampState` only flags timestamps later than the observer by more than the threshold. A degraded plane clock marks all rows in `classifyRows`.
+- Compliance checks return `NOT_APPLICABLE` for several absent or unconfigured readings, `FAIL` for configured direct endpoints and threshold breaches, and counts are tallied from the produced checks. The redaction check compares `redact(JSON.stringify(...))` with the original serialization.
+- `handleDelivery` distinguishes JSON decode failure from handler failure, retries handler failures only below the effective delivery limit, sends decode failures directly toward dead-lettering, avoids publishing another dead letter for an already-DLQ subject, and treats only specific publish result shapes as landed. Unlanded publication leads to `nak` and `dlq-unavailable`; broker-operation failures are caught.
+- The Dragonfly probe returns verdict objects for unconfigured, unavailable, degraded, and ok states; missing INFO fields produce null metrics, while ping or write round-trip failures produce `unavailable`. Eviction comparison uses process-local baseline state.
+- `FanOutPublisher` rejects empty plane lists, duplicate names, an off primary, and invalid tracking limits. Off secondaries are skipped; enforce-secondary failure is deferred until other secondaries are attempted and then thrown; a failed shadow primary still requires an enforce acceptance for overall success.
+- `within` converts deadline expiry to `timeout` and thrown work to `failed`. `gatherFabricFacts` applies per-source deadlines and represents failed reads through null, unavailable, absent, or reason-bearing fields according to each source type.
+- Episodic parsing requires `episodic: true`, non-empty payload fields, and non-null session and graph IDs. When multiple records supersede the same predecessor, the first in input order wins.
 
-Connections
+## Connections
 
-- `packages/mcp-server/src/fabric/compliance.ts` depends on `@​substrate/audit`, `../redact.ts`, `./types.ts`, and `./status.ts`.
-- `packages/mcp-server/src/fabric/consistency-live.ts` depends on corpus, embedding, event, index, ledger, memory-forget, plane, recall, service, vector, and lakehouse modules outside this directory, plus `./backfill.ts`, `./clock-skew.ts`, `./manifest.ts`, `./presence.ts`, and `./reconcile-rows.ts`.
-- `packages/mcp-server/src/fabric/dlq.ts` depends on `@​nats-io/jetstream`, `../planes/nats.ts`, and `./subjects.ts`; `packages/mcp-server/src/fabric/envelope-consumer.ts` depends on the NATS plane, redaction, `./dlq.ts`, and `./subjects.ts`.
-- `packages/mcp-server/src/fabric/gather.ts` depends on `./types.ts`, `./status.ts`, `./lag.ts`, and `./governance.ts`; `packages/mcp-server/src/fabric/fixtures.ts` depends on `@​substrate/corpus` and `./types.ts`.
+These files depend on shared fabric types and status/lag/governance helpers, redaction and environment-flag utilities, audit and observability packages, NATS JetStream types, and plane, store, ledger, embedding, Iceberg, and Databend adapters—most extensively in `packages/mcp-server/src/fabric/consistency-live.ts` and `packages/mcp-server/src/fabric/gather.ts`.
 
-Review notes
+## Review notes
 
-- Check that any new backfill plane supplies `page`, `existing`, `write`, `loadCursor`, and `saveCursor` with cursor advancement that cannot repeat the same non-null cursor indefinitely.
-- Check that compliance evidence still contains only names, enums, counts, and resource identifiers, and that new absent readings map to `NOT_APPLICABLE` where the surrounding checks do so.
-- Check that changes to `handleDelivery` preserve the distinction between retryable handler errors and non-retryable decode errors, and that publish-result handling stays fail-closed.
-- Check that new gather sources are individually deadline-bound and cannot make `gatherFabricFacts` reject for one plane’s failure.
-- Check that Dragonfly readiness changes preserve the module-level eviction baseline and recorded gate verdict behaviour, or explicitly update tests that reset those seams.
+Check cursor advancement and write/save ordering in backfill changes; threshold boundaries and null handling in clock, compliance, and lag logic; whether new findings or report fields can carry payloads, URLs, or error text; DLQ publish-result classification and delivery-count handling; FanOut verdict and comparison accounting after failures; Dragonfly baseline and gate-verdict mutation; and whether absent, failed, and timed-out gather sources remain distinguishable.
 
 <!-- openwiki:generated -->
 
@@ -77,6 +77,7 @@ Review notes
 - `packages/mcp-server/src/fabric/dragonfly-readiness.ts`
 - `packages/mcp-server/src/fabric/envelope-consumer.ts`
 - `packages/mcp-server/src/fabric/episodic.ts`
+- `packages/mcp-server/src/fabric/event-plane.ts`
 - `packages/mcp-server/src/fabric/fanout.ts`
 - `packages/mcp-server/src/fabric/fixtures.ts`
 - `packages/mcp-server/src/fabric/gather.ts`
