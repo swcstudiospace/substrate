@@ -6,13 +6,17 @@
  * and the handler receives that transaction: a store write it makes commits with
  * the claim or not at all. A redelivery finds the claim and runs nothing.
  *
+ * A dead letter redriven onto the stream carries `redrive.<n>.<seq>.<original id>`; it is consumed under the original
+ * id, so a redrive cannot apply an effect twice.
+ *
  * A failing handler rolls its transaction back, claim included, and is retried
  * after a bounded exponential backoff (`baseDelayMs` doubling per attempt, capped
  * at `maxDelayMs`) until `maxAttempts` tries have all failed. The last failure
  * writes one dead letter in `fabric_dlq`, its error text passed through the
  * repo's redactor, and `consume` resolves `dead-lettered` rather than throwing.
- * A redelivery of a dead-lettered key tries again and, if it fails again, leaves
- * the one dead letter in place.
+ * A letter keeps the message's subject and payload as delivered when the caller
+ * passes them, so it can be published again. A redelivery of a dead-lettered key
+ * tries again and, if it fails again, updates the one dead letter.
  *
  * Effects outside the store are not rolled back. A handler that calls an
  * external system must make that call idempotent on the key itself.
@@ -33,6 +37,13 @@ export interface ConsumeResult {
 	attempts: number;
 }
 
+/** The message being applied, kept on its dead letter. */
+export interface ConsumedMessage {
+	subject: string;
+	/** Must serialise to JSON. */
+	payload: unknown;
+}
+
 export interface FabricConsumerOptions {
 	/** Epoch milliseconds, stamped on the claim and on a dead letter. Defaults to `Date.now`. */
 	clock?: () => number;
@@ -47,6 +58,14 @@ export interface FabricConsumerOptions {
 export const DEFAULT_MAX_ATTEMPTS = 5;
 export const DEFAULT_BASE_DELAY_MS = 200;
 export const DEFAULT_MAX_DELAY_MS = 5000;
+
+/** A redriven copy's id: the redrive number, the sequence that names its letter, the original id. */
+export const REDRIVE_ID = /^redrive\.(\d+)\.(\d+)\.(.*)$/s;
+
+/** The publisher's id of a message: a redriven copy answers to the original's, which is what keeps effects single. */
+export function originalMessageId(msgId: string): string {
+	return REDRIVE_ID.exec(msgId)?.[3] ?? msgId;
+}
 
 function delay(ms: number): Promise<void> {
 	const { promise, resolve } = Promise.withResolvers<void>();
@@ -73,12 +92,13 @@ export class FabricConsumer {
 		this.maxDelayMs = options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
 	}
 
-	async consume(consumer: string, dedupeKey: string, handler: Handler): Promise<ConsumeResult> {
+	async consume(consumer: string, dedupeKey: string, handler: Handler, source?: ConsumedMessage): Promise<ConsumeResult> {
+		const key = originalMessageId(dedupeKey);
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
 			try {
 				const applied = await this.store.transaction(async (tx) => {
-					if (!(await this.store.claimConsumed(tx, consumer, dedupeKey, this.clock()))) return false;
+					if (!(await this.store.claimConsumed(tx, consumer, key, this.clock()))) return false;
 					await handler(tx);
 					return true;
 				});
@@ -89,7 +109,16 @@ export class FabricConsumer {
 			}
 		}
 		const message = lastError instanceof Error ? lastError.message : String(lastError);
-		const letter = { consumer, dedupeKey, attempts: this.maxAttempts, error: redact(message), failedAt: this.clock() };
+		const payloadJson = source === undefined ? undefined : JSON.stringify(source.payload);
+		const letter = {
+			consumer,
+			dedupeKey: key,
+			attempts: this.maxAttempts,
+			error: redact(message),
+			failedAt: this.clock(),
+			...(source === undefined ? {} : { subject: source.subject }),
+			...(payloadJson === undefined ? {} : { payloadJson }),
+		};
 		await this.store.transaction((tx) => this.store.writeDeadLetter(tx, letter));
 		return { outcome: "dead-lettered", attempts: this.maxAttempts };
 	}

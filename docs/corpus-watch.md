@@ -159,7 +159,7 @@ to the nearest bound. `<state>` is `$XDG_STATE_HOME/substrate` when `XDG_STATE_H
 | `SUBSTRATE_CORPUS_WATCH_MAX` | 2000 | 10 to 20000 | most directories watched; the rest are left to the sweep |
 | `SUBSTRATE_CORPUS_SWEEP_S` | 900 | 30 to 86400 | seconds between sweeps (`--sweep-s` overrides it and must be in range) |
 
-The roots are `--root` (repeatable), else `SUBSTRATE_CORPUS_ROOTS` (colon-separated), else `/root/src/repos`; the tier and
+The roots are `--root` (repeatable), else `SUBSTRATE_CORPUS_ROOTS` (colon-separated), else `~/src/repos` (the running user home); the tier and
 size limits are `--tier` and `--max-bytes`, as for `scan`. The hook and the watcher must see the same spool: set
 `SUBSTRATE_CORPUS_SPOOL` in both environments or in neither.
 

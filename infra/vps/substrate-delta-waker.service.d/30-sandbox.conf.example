@@ -1,0 +1,50 @@
+# substrate-delta-waker.service sandbox drop-in. AN EXAMPLE: the `.example` suffix keeps it out of every `*.conf` reader.
+# See docs/runbooks/vps-hardening.md for the class rationale, the shared directive reasons and the rejected directives.
+#
+# sandbox-class: A
+# exposure-ceiling: 5.0
+#
+# Writes: its state directory /var/lib/substrate-delta-waker (state.json and the private session binding records) and, for the Delta CLI,
+# /var/lib/substrate-runner.
+# Reads: /opt/agent-substrate/current, the bun binary and the Delta CLI. enable-delta-runner.sh installs it.
+#
+# Test first, as a transient unit (changes no unit file; the properties are the drop-in's below):
+#
+#   systemd-run --pipe --wait --collect \
+#     -p ProtectSystem=strict \
+#     -p ProtectHome=read-only \
+#     -p ProtectKernelModules=true \
+#     -p ProtectKernelLogs=true \
+#     -p ProtectClock=true \
+#     -p ProtectHostname=true \
+#     -p LockPersonality=true \
+#     -p RestrictRealtime=true \
+#     -p RestrictSUIDSGID=true \
+#     -p RestrictNamespaces=true \
+#     -p SystemCallArchitectures=native \
+#     -p 'CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE' \
+#     -p ReadWritePaths=-/var/lib/substrate-runner \
+#     /bin/sh -c '/usr/local/bin/bun --version && ! test -w /root'
+#
+# Install:
+#
+#   install -d -m 0755 /etc/systemd/system/substrate-delta-waker.service.d
+#   install -m 0644 infra/vps/substrate-delta-waker.service.d/30-sandbox.conf.example /etc/systemd/system/substrate-delta-waker.service.d/30-sandbox.conf
+#   systemctl daemon-reload && systemctl restart substrate-delta-waker.service
+#
+# Rollback: rm /etc/systemd/system/substrate-delta-waker.service.d/30-sandbox.conf, then `systemctl daemon-reload` and restart the unit.
+
+[Service]
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
+ReadWritePaths=-/var/lib/substrate-runner

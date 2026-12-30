@@ -50,10 +50,31 @@ describe("planeOutageIn", () => {
 });
 
 describe("degraded reads", () => {
-	test("degradedIn reads the fail-open flag and nothing else", () => {
+	test("degradedIn reads the fail-open flag, inferring legacy/mixed-version shapes (F-108)", () => {
 		expect(degradedIn({ chunks: [], degraded: true, reason: "hindsight circuit open" })).toBe(true);
 		expect(degradedIn({ results: [], degraded: false })).toBe(false);
 		expect(degradedIn({ chunks: [] })).toBe(false);
+		expect(degradedIn({})).toBe(false);
+		expect(degradedIn([])).toBe(false);
+		// A pre-Phase-145 server fallback-serving without a boolean flag is an outage, not healthy.
+		expect(degradedIn({ chunks: [], fallback: "hindsight" })).toBe(true);
+		expect(degradedIn({ chunks: [], backend: "hindsight" })).toBe(true);
+		expect(degradedIn({ chunks: [], backend: "none" })).toBe(true);
+		expect(degradedIn({ chunks: [], degraded_datasets: [{ dataset: "d", reason: "boom" }] })).toBe(true);
+		// F-139/F-144: present-but-malformed markers fail closed only on docs-search
+		// bodies (presence of `chunks`); on unrelated shapes they are not an outage.
+		expect(degradedIn({ degraded: "true" })).toBe(false);
+		expect(degradedIn({ degraded: "false" })).toBe(false);
+		expect(degradedIn({ chunks: [], degraded: "true" })).toBe(true);
+		expect(degradedIn({ chunks: [], fallback: null })).toBe(true);
+		expect(degradedIn({ chunks: [], fallback: "other" })).toBe(true);
+		expect(degradedIn({ fallback: null })).toBe(false);
+		expect(degradedIn({ degraded_datasets: "boom" })).toBe(false);
+		expect(degradedIn({ chunks: [], degraded_datasets: { dataset: "d" } })).toBe(true);
+		expect(degradedIn({ chunks: [], degraded_datasets: "boom" })).toBe(true);
+		// F-144: an explicit `degraded: false` from a newer server wins over backend markers.
+		expect(degradedIn({ chunks: [], backend: "none", degraded: false })).toBe(false);
+		expect(degradedIn({ chunks: [], backend: "hindsight", degraded: false })).toBe(false);
 		expect(degradedIn("text")).toBe(false);
 	});
 

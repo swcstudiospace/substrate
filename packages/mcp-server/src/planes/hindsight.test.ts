@@ -69,6 +69,7 @@ describe("hindsightFromEnv", () => {
 
 	test("banks are prefix plus surface", () => {
 		expect(bankForSurface(CONFIG, "cursor")).toBe("sub-cursor");
+	expect(bankForSurface(CONFIG, "muse")).toBe("sub-claude-code");
 	});
 });
 

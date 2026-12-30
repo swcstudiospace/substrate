@@ -44,7 +44,8 @@ import {
 	type ReanchorOptions,
 	type SavedPlan,
 } from "./reanchor.ts";
-import { rowToEvent, Substrate } from "./service.ts";
+import { Substrate } from "./service.ts";
+import { rowToEvent } from "./service/event-query.ts";
 import type { Surface } from "./types.ts";
 
 /** Devnet reads and the send's read-back: one slow call each, three tries, room to breathe between (the anchor job's figures). */

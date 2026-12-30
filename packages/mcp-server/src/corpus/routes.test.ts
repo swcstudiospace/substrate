@@ -125,6 +125,22 @@ describe("the corpus gates", () => {
 		expect(harness.store.rows.size).toBe(0);
 	});
 
+	test("a scoped operator whose scope names corpus_ingest may ingest", async () => {
+		const harness = await start({ ...ON, SUBSTRATE_OPERATOR_SCOPES: "omp=corpus_ingest" });
+		const response = await post(harness, "/corpus/ingest", ingestBody);
+		expect(response.status).toBe(200);
+		expect(harness.plane.documents.size).toBe(1);
+	});
+
+	test("a scoped operator whose scope names another operation is refused 403 operator-required and nothing is ingested", async () => {
+		const harness = await start({ ...ON, SUBSTRATE_OPERATOR_SCOPES: "omp=memory_write" });
+		const response = await post(harness, "/corpus/ingest", ingestBody);
+		expect(response.status).toBe(403);
+		expect(await reasonOf(response)).toBe("operator-required");
+		expect(harness.plane.batches).toEqual([]);
+		expect(harness.store.rows.size).toBe(0);
+	});
+
 	test("with no LightRAG bulk plane the ingest answers 503 corpus.backend-unavailable and the manifest stays empty", async () => {
 		const harness = await start(ON, { plane: false });
 		const response = await post(harness, "/corpus/ingest", ingestBody);

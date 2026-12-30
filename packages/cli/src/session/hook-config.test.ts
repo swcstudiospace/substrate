@@ -7,7 +7,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTemp, makeRepo } from "../../../worktree-snapshot/src/testkit.ts";
 import { type SessionDeps, EXIT_DONE, EXIT_USAGE, parseSessionArgs, runSession } from "./command.ts";
-import { BASELINE_HOOK_COMMAND, CLAUDE_CODE_HOOK_COMMAND, CLAUDE_CODE_TIMEOUT_SECONDS, CONTEXT_HOOK_COMMAND, GIT_POST_COMMIT_HOOK_COMMAND, HOOK_CONFIG_TARGETS, ROOM_HOOK_COMMAND, STEERING_HOOK_COMMAND, ZCODE_SESSION_START_COMMAND, ZCODE_STOP_COMMAND, ZCODE_USER_PROMPT_SUBMIT_COMMAND, renderHookConfig } from "./hook-config.ts";
+import { BASELINE_HOOK_COMMAND, CLAUDE_CODE_HOOK_COMMAND, CLAUDE_CODE_TIMEOUT_SECONDS, CONTEXT_HOOK_COMMAND, GIT_POST_COMMIT_HOOK_COMMAND, HOOK_CONFIG_TARGETS, NUDGES_HOOK_COMMAND, ROOM_HOOK_COMMAND, TODO_HOOK_COMMAND, STEERING_HOOK_COMMAND, ZCODE_SESSION_START_COMMAND, ZCODE_STOP_COMMAND, ZCODE_USER_PROMPT_SUBMIT_COMMAND, renderHookConfig } from "./hook-config.ts";
 import { HOOK_TIMEOUT_MS } from "./hook.ts";
 import { HOOK_TRIGGERS, type HookTrigger } from "./trigger-policy.ts";
 import { FakeTranscript, seededRandomBytes } from "./testkit.ts";
@@ -22,6 +22,51 @@ const CLAUDE_CODE_TEXT = `{
           {
             "type": "command",
             "command": "substrate session hook turn",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "TodoWrite|TaskCreate|TaskUpdate",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "substrate session hook todo",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "substrate session hook nudges",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "substrate session hook nudges",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "substrate session hook todo",
             "timeout": 15
           }
         ]
@@ -117,7 +162,7 @@ describe("the printed text", () => {
 
 	test("there are seven targets, and the context script emits the strict additionalContext object while discarding stderr", () => {
 		expect(HOOK_CONFIG_TARGETS).toHaveLength(7);
-		expect(HOOK_TRIGGERS).toHaveLength(6);
+		expect(HOOK_TRIGGERS).toHaveLength(8);
 		const script = renderHookConfig("context");
 		expect(script).toContain(`digest=$(${CONTEXT_HOOK_COMMAND} --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null) || exit 0`);
 		expect(script).toContain(`[ -n "$digest" ] || exit 0`);
@@ -155,6 +200,8 @@ describe("the printed text", () => {
 			baseline: BASELINE_HOOK_COMMAND,
 			context: CONTEXT_HOOK_COMMAND,
 			room: ROOM_HOOK_COMMAND,
+			todo: TODO_HOOK_COMMAND,
+			nudges: NUDGES_HOOK_COMMAND,
 		};
 		const text = HOOK_CONFIG_TARGETS.map((target) => renderHookConfig(target)).join("\n");
 		for (const trigger of HOOK_TRIGGERS) {

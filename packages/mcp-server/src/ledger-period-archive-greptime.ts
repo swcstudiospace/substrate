@@ -14,7 +14,7 @@
  */
 import type { ExportCursor, ExportPage, ExportWindowQuery } from "./greptime.ts";
 import { dayStartMs, type PeriodArchivePorts, PeriodReadError } from "./ledger-period-archive.ts";
-import { rowToEvent } from "./service.ts";
+import { rowToEvent } from "./service/event-query.ts";
 import type { SubstrateEvent } from "./types.ts";
 
 const DAY_MS = 86_400_000;

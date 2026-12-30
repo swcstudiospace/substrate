@@ -56,6 +56,48 @@ changes them.
    `--backfill` sends everything claude-mem already holds for the mapped projects. Running it twice writes
    nothing new.
 
+## Which model writes the notes
+
+claude-mem can record a session and write no note at all: with its `claude` provider and a signed-out Claude
+Code, prompts are saved and nothing else happens. `claude-mem-profile.ts` points it at an Ollama server you run,
+so notes cost nothing per session and need no sign-in, and it turns off the paid fallback, usage analytics,
+self-update and cloud sync.
+
+```sh
+export SUBSTRATE_CLAUDE_MEM_LLM_URL='http://<your-ollama-host>:11434/v1'
+export SUBSTRATE_CLAUDE_MEM_LLM_MODEL='<a model that host lists>'
+bun packages/collectors/src/claude-mem-profile.ts apply --dry-run   # the settings it would change
+bun packages/collectors/src/claude-mem-profile.ts apply && claude-mem restart
+bun packages/collectors/src/claude-mem-profile.ts check             # exit 1 when something stops notes appearing
+```
+
+`apply` changes only its own keys in `settings.json` and `telemetry.json`, and keeps the settings from before the first apply in
+`settings.json.before-substrate`. `check` compares the settings, asks claude-mem's worker and the model server
+whether they answer, and fails when prompts arrived in the last 24 hours (or since the worker started, if later)
+and no note did. `CLAUDE_MEM_DATA_DIR`
+is honoured, as claude-mem itself does.
+
+The prompts and tool output of your sessions are sent to that server. Use one you control, on a network you
+trust: a plain `http` address is not encrypted by this program.
+
+## Running it as a service
+
+```sh
+bun packages/collectors/src/claude-mem-service.ts plan --repos ~/src/repos --owner <you>      # prints the map and the unit
+bun packages/collectors/src/claude-mem-service.ts install --repos ~/src/repos --owner <you>   # writes them, starts nothing
+bun packages/collectors/src/claude-mem-service.ts install --repos ~/src/repos --owner <you> --enable
+```
+
+It is a systemd user service, so it needs no root; enable lingering (`loginctl enable-linger`) if it should run
+while you are logged out. The project map comes from the folders: each git checkout directly under `--repos` with
+a github.com `origin` is mapped from its folder name. Two different repositories sharing a folder name are both
+left out. `--owner` (repeatable) keeps only that owner's repositories, so clones of other people's projects stay
+out; `install` requires it. The service runs the code in this checkout, on whatever branch it is on. Rerun `install` after adding a project; it replaces its own lines of the env file and keeps any others.
+When `~/.config/substrate/tokens` exists and the env file names no token yet, `install` adds
+`SUBSTRATE_TOKENS_DIR` for it, because a user service does not see your shell's environment. The unit reads `~/.config/substrate/claude-mem.env` and keeps
+its offsets under `~/.local/state/substrate`. Review the `plan` output first: every listed project's distilled
+notes become memory that every agent working in that repository can recall.
+
 A project added to the map later is forwarded from the rows the collector has not yet passed; run `--backfill`
 once to send its history.
 
@@ -68,7 +110,7 @@ replaced (a reinstall), the collector says so and treats it like a first run.
 
 | claude-mem | Substrate |
 | --- | --- |
-| observation (any type without `sensitive` in it) | `fact` at `repo:<owner/repo>` |
+| observation (any type without `sensitive` in it, however the word is disguised; a type that is not plain ASCII after folding, or longer than 500 characters, is withheld too) | `fact` at `repo:<owner/repo>` |
 | session summary | `fact` at `repo:<owner/repo>` |
 | `sensitive` observation, or any row of a project that is not mapped | its text is not read |
 | user prompts, raw tool output, images | never read |
@@ -108,4 +150,4 @@ if it cannot read the database.
   observation is sent once: later changes claude-mem makes to it are not.
 - Deleting a row in claude-mem, or marking it merged into another project after it was sent, changes nothing
   already forwarded. Use the substrate's governed forget for that.
-- No systemd unit ships with this.
+- The service installer is for Linux with systemd. Elsewhere, run `--watch` under your own supervisor.

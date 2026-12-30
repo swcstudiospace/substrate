@@ -7,7 +7,7 @@
  * string sent is redacted again here, the last step before it leaves the host, and capped to what the module stores.
  */
 import { redact } from "../redact.ts";
-import { bounded, PlaneConfigError, PlaneCore, type PlaneCallObserver } from "./plane-kit.ts";
+import { bounded, PlaneConfigError, PlaneCore, type PlaneCallObserver, type PlaneCallAuditor, type PlaneSnapshot } from "./plane-kit.ts";
 
 export const SPACETIME_MODES = ["off", "shadow", "on"] as const;
 export type SpacetimeMode = (typeof SPACETIME_MODES)[number];
@@ -42,73 +42,81 @@ export type SpacetimeFetch = (url: string, init: RequestInit) => Promise<Respons
 /** Applied to every string in a reducer's arguments, so no field can leave unredacted or uncapped. */
 const scrub = (_key: string, value: unknown): unknown => (typeof value === "string" ? redact(value).slice(0, SPACETIME_TEXT_MAX) : value);
 
-export class SpacetimePlane extends PlaneCore {
-	private readonly request: (path: string, init: RequestInit) => Promise<void>;
+export interface SpacetimeTarget {
+	database: string;
+	token: string;
+}
+
+/** One request to a database's HTTP API. Throws on any non-2xx status; the caller owns the response body. */
+export async function spacetimeRequest(target: SpacetimeTarget, send: SpacetimeFetch, path: string, body: string, deadlineMs: number, contentType = "application/json"): Promise<Response> {
+	const response = await send(`${SPACETIME_URL}/v1/database/${target.database}${path}`, {
+		method: "POST",
+		body,
+		headers: { authorization: `Bearer ${target.token}`, "content-type": contentType },
+		redirect: "error",
+		signal: AbortSignal.timeout(deadlineMs),
+	});
+	if (!response.ok) {
+		await response.body?.cancel().catch(() => {});
+		throw new Error(`spacetime ${response.status}`);
+	}
+	return response;
+}
+
+export interface SpacetimeWriterOptions {
+	name: string;
+	/** Null builds a plane that sends nothing. */
+	settings: (SpacetimeTarget & { mode: "shadow" | "enforce" }) | null;
+	fetch?: SpacetimeFetch | undefined;
+	deadlineMs?: number | undefined;
+	maxPending?: number | undefined;
+	observe?: PlaneCallObserver | undefined;
+	audit?: PlaneCallAuditor | undefined;
+}
+
+/** Reducer calls sent one at a time in call order, off the caller's path; past the queue bound they are dropped and counted. */
+export class SpacetimeWriter extends PlaneCore {
+	private readonly target: SpacetimeTarget | null;
+	protected readonly send: SpacetimeFetch;
+	private readonly maxPending: number;
 	private readonly report: PlaneCallObserver | null;
 	private tail: Promise<unknown> = Promise.resolve();
 	private pending = 0;
 	/** Writes discarded because too many were already waiting. */
 	dropped = 0;
+	/** When a write was first lost since one last landed; null while the mirror is not behind. */
+	private missedAt: number | null = null;
 	private closed = false;
 	/** The one shutdown, so a second close() waits for the first instead of starting another. */
 	private closing: Promise<void> | null = null;
 	/** Set once shutdown has stopped waiting: writes still queued are not sent. */
 	private abandoned = false;
 
-	constructor(options: {
-		settings: SpacetimeSettings | null;
-		fetch?: SpacetimeFetch | undefined;
-		deadlineMs?: number | undefined;
-		observe?: PlaneCallObserver | undefined;
-	}) {
+	constructor(options: SpacetimeWriterOptions) {
 		const { settings } = options;
 		const send: SpacetimeFetch = options.fetch ?? fetch;
 		const deadlineMs = options.deadlineMs ?? SPACETIME_DEADLINE_MS;
-		const request = async (path: string, init: RequestInit): Promise<void> => {
-			if (settings === null) return;
-			const response = await send(`${SPACETIME_URL}/v1/database/${settings.database}${path}`, {
-				...init,
-				headers: { authorization: `Bearer ${settings.token}`, "content-type": "application/json" },
-				redirect: "error",
-				signal: AbortSignal.timeout(deadlineMs),
-			});
-			// The status is the answer; draining the unused body is best-effort and must not turn a landed write into a failure.
-			await response.body?.cancel().catch(() => {});
-			if (!response.ok) throw new Error(`spacetime ${response.status}`);
-		};
 		super({
-			name: "spacetime",
-			// The kit's modes are off, shadow and enforce; this plane writes the same way in both of its live modes, so `on` is enforce.
-			mode: settings === null ? "off" : settings.mode === "on" ? "enforce" : "shadow",
+			name: options.name,
+			mode: settings === null ? "off" : settings.mode,
 			// The probe takes the writes' own path: the module's `ping` answers only the writer, so a refused token or an unpublished module reads as down.
-			probePort: () => request("/call/ping", { method: "POST", body: "[]" }),
+			probePort: async () => {
+				if (settings !== null) await discard(await spacetimeRequest(settings, send, "/call/ping", "[]", deadlineMs));
+			},
 			closePort: async () => {},
 			deadlineMs,
 			observe: options.observe,
+			audit: options.audit,
 		});
-		this.request = request;
+		this.target = settings;
+		this.send = send;
+		this.maxPending = options.maxPending ?? SPACETIME_MAX_PENDING;
 		this.report = options.observe ?? null;
 	}
 
-	publishPresence(focus: { surface: string; sessionId: string; repo: string; files: readonly string[]; intent: string; ttlS: number }): void {
-		this.write("presence_publish", [focus.surface, focus.sessionId, focus.repo, focus.files, focus.intent, focus.ttlS]);
-	}
-
-	clearPresence(focus: { surface: string; sessionId: string }): void {
-		this.write("presence_clear", [focus.surface, focus.sessionId]);
-	}
-
-	openHuddle(huddle: { graphId: string; huddleId: string; openedBy: string; participants: readonly string[]; question: string; ttlS: number }): void {
-		this.write("huddle_open", [huddle.graphId, huddle.huddleId, huddle.openedBy, huddle.participants, huddle.question, huddle.ttlS]);
-	}
-
-	/** One message: a huddle turn, or with an empty `huddleId` a room post. */
-	post(message: { graphId: string; huddleId: string; sender: string; recipient: string; body: string }): void {
-		this.write("huddle_post", [message.graphId, message.huddleId, message.sender, message.recipient, message.body]);
-	}
-
-	closeHuddle(huddle: { graphId: string; huddleId: string; closedBy: string; summary: string }): void {
-		this.write("huddle_close", [huddle.graphId, huddle.huddleId, huddle.closedBy, huddle.summary]);
+	/** The plane's counts, with `staleSince` while the mirror is behind: a write failed or was dropped and none has landed since. */
+	override snapshot(): PlaneSnapshot & { staleSince?: string } {
+		return { ...super.snapshot(), ...(this.missedAt === null ? {} : { staleSince: new Date(this.missedAt).toISOString() }) };
 	}
 
 	/** Settles once every write accepted so far has finished. */
@@ -130,10 +138,12 @@ export class SpacetimePlane extends PlaneCore {
 	}
 
 	/** Calls one reducer with its arguments in declaration order. Returns at once. */
-	private write(reducer: string, args: readonly unknown[]): void {
-		if (this.mode === "off" || this.closed) return;
-		if (this.pending >= SPACETIME_MAX_PENDING) {
+	protected write(reducer: string, args: readonly unknown[]): void {
+		const target = this.target;
+		if (target === null || this.closed) return;
+		if (this.pending >= this.maxPending) {
 			this.dropped += 1;
+			this.missedAt ??= Date.now();
 			try {
 				this.report?.({ plane: this.name, op: reducer, outcome: "open", durationMs: 0 });
 			} catch {
@@ -144,11 +154,61 @@ export class SpacetimePlane extends PlaneCore {
 		this.pending += 1;
 		const body = JSON.stringify(args, scrub);
 		this.tail = this.tail
-			.then(() => (this.abandoned ? undefined : this.run(() => this.request(`/call/${reducer}`, { method: "POST", body }), this.deadlineMs, reducer)))
+			.then(async () => {
+				if (this.abandoned) return;
+				const result = await this.run(async () => discard(await spacetimeRequest(target, this.send, `/call/${reducer}`, body, this.deadlineMs)), this.deadlineMs, reducer);
+				if (result.ok) this.missedAt = null;
+				else this.missedAt ??= Date.now();
+			})
 			// `run` settles every transport fault; only a throwing observer could reject, and it must not stop the writes behind it.
 			.catch(() => {})
 			.finally(() => {
 				this.pending -= 1;
 			});
+	}
+}
+
+/** The status is the answer; draining the unused body is best-effort and must not turn a landed write into a failure. */
+async function discard(response: Response): Promise<void> {
+	await response.body?.cancel().catch(() => {});
+}
+
+export class SpacetimePlane extends SpacetimeWriter {
+	constructor(options: {
+		settings: SpacetimeSettings | null;
+		fetch?: SpacetimeFetch | undefined;
+		deadlineMs?: number | undefined;
+		observe?: PlaneCallObserver | undefined;
+		audit?: PlaneCallAuditor | undefined;
+	}) {
+		const { settings, ...rest } = options;
+		// The kit's modes are off, shadow and enforce; this plane writes the same way in both of its live modes, so `on` is enforce.
+		super({ ...rest, name: "spacetime", settings: settings === null ? null : { database: settings.database, token: settings.token, mode: settings.mode === "on" ? "enforce" : "shadow" } });
+	}
+
+	publishPresence(focus: { surface: string; sessionId: string; repo: string; files: readonly string[]; intent: string; ttlS: number }): void {
+		this.write("presence_publish", [focus.surface, focus.sessionId, focus.repo, focus.files, focus.intent, focus.ttlS]);
+	}
+
+	clearPresence(focus: { surface: string; sessionId: string }): void {
+		this.write("presence_clear", [focus.surface, focus.sessionId]);
+	}
+
+	openHuddle(huddle: { graphId: string; huddleId: string; openedBy: string; participants: readonly string[]; question: string; ttlS: number }): void {
+		this.write("huddle_open", [huddle.graphId, huddle.huddleId, huddle.openedBy, huddle.participants, huddle.question, huddle.ttlS]);
+	}
+
+	/** One message: a huddle turn, or with an empty `huddleId` a room post. */
+	post(message: { graphId: string; huddleId: string; sender: string; recipient: string; body: string }): void {
+		this.write("huddle_post", [message.graphId, message.huddleId, message.sender, message.recipient, message.body]);
+	}
+
+	/** A huddle that reached its deadline or turn limit. */
+	holdHuddle(huddle: { graphId: string; huddleId: string }): void {
+		this.write("huddle_hold", [huddle.graphId, huddle.huddleId]);
+	}
+
+	closeHuddle(huddle: { graphId: string; huddleId: string; closedBy: string; summary: string }): void {
+		this.write("huddle_close", [huddle.graphId, huddle.huddleId, huddle.closedBy, huddle.summary]);
 	}
 }

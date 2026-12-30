@@ -17,8 +17,9 @@ import { sharedDeadline } from "./deadline.ts";
 import { formatDriftSnapshot, readDriftSnapshot, type DriftSnapshotDeps } from "./drift-snapshot.ts";
 import { normalizeIdentifier } from "./event.ts";
 import type { GreptimeClient } from "./greptime.ts";
-import { quote } from "./greptime.ts";
-import { leaseSnapshot, type IndexStore } from "./index-store.ts";
+import { quote } from "./sql-literal.ts";
+import { leaseSnapshot } from "./index-row-mappers.ts";
+import type { IndexStore } from "./index-store.ts";
 import { leaseState } from "./lease.ts";
 import { withContradictionMarks, type ContradictionMode } from "./memory-contradiction.ts";
 import { BRIEF_RECALL_CAP_MS, recallSection, snapshotState, type RecallSnapshot } from "./recall-snapshot.ts";
@@ -46,6 +47,10 @@ export type BriefSource = (typeof BRIEF_SOURCES)[number];
 
 /** uplift-2 R1: one deadline for every read, and a time bound on the ledger scan. */
 export interface BriefOptions {
+	/** Ledger rows the recent actions never show (CF-COLLECTORS-08). */
+	filterActions?: ((rows: Array<Record<string, unknown>>) => Promise<Array<Record<string, unknown>>>) | undefined;
+	/** Memory rows the brief never shows (CF-COLLECTORS-12). */
+	filterMemory?: ((entries: MemoryEntry[]) => MemoryEntry[]) | undefined;
 	/** Shared budget for all four reads, ms. `0` (or unset) means no deadline. */
 	budgetMs?: number;
 	/** How far back the recent-actions query may look. Default `DEFAULT_RECENT_WINDOW_DAYS`. */
@@ -126,6 +131,12 @@ export interface BriefOptions {
 	 * Absent, ok, or faulty: no line, exactly today's text.
 	 */
 	dragonflyGate?: () => unknown;
+	/**
+	 * Data plane pointer (ADR 0033): how many features this process serves to the asking surface. When above zero the heading
+	 * gains a `data-plane:` line saying how to find one, so an agent learns the features exist without being listed them.
+	 * Absent or zero: no line, exactly today's text.
+	 */
+	dataPlaneFeatures?: number;
 	/**
 	 * Realm daemon socket presence (D16). Sync reader over local state only.
 	 * When it reports a resolved state directory, the brief gains a `realm`
@@ -463,6 +474,12 @@ export function dragonflyGateLines(reader: (() => unknown) | undefined): string[
 	}
 }
 
+/** The heading's pointer to the data plane's feature search. Fixed for a process, so it never churns a brief's tag. */
+export function dataPlaneLines(features: number | undefined): string[] {
+	if (features === undefined || features <= 0) return [];
+	return [`data-plane: ${features} features. Find one: dataplane_describe {"search": "what you want to do"}`];
+}
+
 /**
  * D16: the realm section line from a sync reader over local state. Only a
  * reader that resolved a state directory renders; `present` must be an
@@ -709,8 +726,9 @@ export async function composeBriefSections(
 	const budgetMs = options.budgetMs ?? 0;
 	const windowDays = options.recentWindowDays ?? DEFAULT_RECENT_WINDOW_DAYS;
 	const sections: BriefSection[] = [];
-	const section = (id: BriefSectionId, lines: string[], items: BriefItem[], title?: string, unlisted = 0): void => {
-		sections.push({ id, lines, ...(title !== undefined ? { title } : {}), items, ...(unlisted > 0 ? { unlisted } : {}) });
+	const section = (id: BriefSectionId, lines: string[], items: BriefItem[], title?: string, unlisted = 0, memoryIds?: string[]): void => {
+		// A row without an id is left out of the receipt ids, so the sections stay decodable and cacheable.
+		sections.push({ id, lines, ...(title !== undefined ? { title } : {}), items, ...(unlisted > 0 ? { unlisted } : {}), ...(memoryIds === undefined ? {} : { memoryIds: memoryIds.filter((memoryId) => typeof memoryId === "string") }) });
 	};
 	const deadlines: Array<string | null | undefined> = [];
 	const failed = new Set<BriefSource>();
@@ -757,7 +775,10 @@ export async function composeBriefSections(
 		greptime && repo
 			? start(
 					"recent actions",
-					() => greptime.sql(recentActionsSql(repo, now() - windowDays * DAY_MS, greptime.escapesBackslashes), budgetMs > 0 ? budgetMs : undefined),
+					async () => {
+						const rows = await greptime.sql(recentActionsSql(repo, now() - windowDays * DAY_MS, greptime.escapesBackslashes, options.filterActions !== undefined), budgetMs > 0 ? budgetMs : undefined);
+						return options.filterActions === undefined ? rows : options.filterActions(rows);
+					},
 					[] as Array<Record<string, unknown>>,
 				)
 			: null;
@@ -781,7 +802,8 @@ export async function composeBriefSections(
 		? freshnessHeaderLines(generatedAtMs, readFreshness(options.freshness.read, options.freshness.project, generatedAtMs))
 		: [];
 	const gateLines = dragonflyGateLines(options.dragonflyGate);
-	section("heading", [headingLine, ...freshnessLines, ...gateLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text })), ...gateLines.map((text) => ({ text }))]);
+	const headingExtras = [...freshnessLines, ...gateLines, ...dataPlaneLines(options.dataPlaneFeatures)];
+	section("heading", [headingLine, ...headingExtras], [{ text: headingLine }, ...headingExtras.map((text) => ({ text }))]);
 
 	const graph: GraphView | null = graphRead !== null ? await graphRead : null;
 
@@ -847,7 +869,8 @@ export async function composeBriefSections(
 		}
 	}
 
-	const memory: MemoryEntry[] = withContradictionMarks(memoryRead !== null ? await memoryRead : [], options.contradictions);
+	const memoryRows = memoryRead !== null ? await memoryRead : [];
+	const memory: MemoryEntry[] = withContradictionMarks(options.filterMemory?.(memoryRows) ?? memoryRows, options.contradictions);
 	const warnings = memory.filter((entry) => entry.kind === "warning");
 	const decisions = memory.filter((entry) => entry.kind === "decision");
 	if (decisions.length > 0) {
@@ -859,7 +882,7 @@ export async function composeBriefSections(
 			lines.push(`- ${entry.text}${rest}`);
 			items.push(memoryItem(entry.text, rest));
 		}
-		section("decisions", lines, items, "Decisions in force");
+		section("decisions", lines, items, "Decisions in force", 0, decisions.slice(0, 4).map((entry) => entry.id));
 	}
 	if (warnings.length > 0) {
 		const lines = ["", "Warnings"];
@@ -869,7 +892,7 @@ export async function composeBriefSections(
 			lines.push(`- ${entry.text}${rest}`);
 			items.push(memoryItem(entry.text, rest));
 		}
-		section("warnings", lines, items, "Warnings");
+		section("warnings", lines, items, "Warnings", 0, warnings.slice(0, 4).map((entry) => entry.id));
 	}
 
 	// uplift-4 S5: the recall snapshot, from a cache read the caller injected; the brief never
@@ -984,8 +1007,8 @@ export async function composeBriefSections(
  * `backslashEscapes` is the client's dialect (`GreptimeClient.escapesBackslashes`): the repo is stored in the form that
  * dialect writes, so it is matched in that same form.
  */
-export function recentActionsSql(repo: string, sinceMs: number, backslashEscapes = true): string {
-	return `SELECT "ts", "surface", "summary", "node_id", "step" FROM "agent_events"
+export function recentActionsSql(repo: string, sinceMs: number, backslashEscapes = true, withId = false): string {
+	return `SELECT ${withId ? `"id", ` : ""}"ts", "surface", "summary", "node_id", "step" FROM "agent_events"
 				 WHERE "repo" = ${quote(normalizeIdentifier(repo) ?? repo, backslashEscapes)} AND "kind" NOT IN ('session.start','session.end')
 				 AND "ts" >= ${quote(new Date(sinceMs).toISOString(), backslashEscapes)}
 				 ORDER BY "ts" DESC LIMIT ${RECENT_ACTION_LIMIT}`;

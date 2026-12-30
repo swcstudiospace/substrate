@@ -117,7 +117,7 @@ systemctl enable --now substrate-docs-canary.timer
 
 ## 6. Turn the re-rank on
 
-**This step waits for the re-rank implementation.** Nothing in this checkout reads `SUBSTRATE_DOCS_RERANK` or `SUBSTRATE_DOCS_TELEMETRY` (`grep -rn SUBSTRATE_DOCS_RERANK packages scripts` finds no reader), so setting them changes no behaviour, and a `corpus eval` run afterwards would pass for reasons that have nothing to do with the re-rank. Do not follow the steps below, and do not record a value for it as a promotion, until that grep finds a reader in `packages/mcp-server/src`; the same way step 5 waits for the sync units.
+**The re-rank is implemented** (v1.7 phase 66; corrected 2026-12-28 — this step previously waited for an implementation that has since landed). `SUBSTRATE_DOCS_RERANK` is read in `packages/mcp-server/src/config.ts` and the behaviour is specified in `docs/data-planes.md`, so the promotion steps below apply as written.
 
 The re-rank (phase 66) is meant to prefer the current document to the one it replaced, using the authority scores, with three modes: `SUBSTRATE_DOCS_RERANK=off` (the default), `shadow` (records what it would have changed and changes nothing) and `on`. Once it exists, promote it the way [`flag-promotion.md`](flag-promotion.md) says to promote any flag, with the corpus numbers as the evidence:
 
@@ -125,9 +125,9 @@ The re-rank (phase 66) is meant to prefer the current document to the one it rep
 2. Set `SUBSTRATE_DOCS_RERANK=shadow`, restart, and let it run for the days you choose. Read what it would have changed in the retrieval telemetry (`SUBSTRATE_DOCS_TELEMETRY=on`).
 3. Change `shadow` to `on`, restart.
 
-**Check.** Not available until the re-rank is implemented (see the notice above): with no reader of the flag, a `corpus eval` that passes proves nothing about the re-rank. Offline, `bun scripts/docs-eval.ts` guards the order of its hook, on the lexical run and through the server's search code.
+**Check.** With `shadow` set, the retrieval telemetry rows carry the re-rank note (what would have moved) while answers stay unchanged; with `on`, answers carry `rerank: { applied: true, moved: n }`. Offline, `bun scripts/docs-eval.ts` guards the order of its hook, on the lexical run and through the server's search code.
 
-**Rollback.** Set the value back to `shadow` or `off` and restart (once the re-rank exists). The re-rank acts at query time and writes nothing to the manifest or the plane, so nothing is left to undo.
+**Rollback.** Set the value back to `shadow` or `off` and restart. The re-rank acts at query time and writes nothing to the manifest or the plane, so nothing is left to undo.
 
 ## 7. Read the objectives
 

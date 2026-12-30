@@ -3,7 +3,14 @@
  * this script is the custody half — it anchors chain heads off-plane and enforces segment retention
  * behind those anchors.
  *
+ * The file is never repaired. A break that has been reviewed (a torn line, or a record that does
+ * not continue the chain) is listed in infra/vps/audit-known-breaks.json (`KnownBreak[]`; no file =
+ * none) and every mode below then verifies past it. A content-hash mismatch is never excused, an
+ * entry whose line or record is gone fails, and an entry `anchor` has recorded may not be removed.
+ *
  * Modes:
+ *   breaks   Print an entry for every torn line and broken link, to be reviewed, annotated and
+ *            added to the list by hand. Writes nothing and asks no store.
  *   anchor   Verify the on-disk chain first (the same chain check `verify` runs), then record the chain
  *            head (the checkpoint's seq + hash) and every closed segment's tip (its last record's
  *            seq + hash) in Databend `substrate_audit.audit_anchors`. Custody no longer rests on the
@@ -27,7 +34,8 @@
  */
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { verifyAuditSegments } from "../packages/audit/src/log.ts";
+import { type AuditReport, type BreakHooks, KNOWN_BREAKS_PATH, knownBreakPass, loadKnownBreaks, verifyAuditSegments } from "../packages/audit/src/log.ts";
+import { type KnownBreak, knownBreakKey, sha256Hex } from "../packages/audit/src/record.ts";
 
 export interface ChainTip {
 	seq: number;
@@ -56,7 +64,6 @@ export function listSegments(auditPath: string): SegmentInfo[] {
 	return segments.sort((a, b) => a.firstSeq - b.firstSeq);
 }
 
-/** The last complete record's (seq, hash) of a chain file, read from its tail. */
 /** A JSON text parsed as a record: its fields stay unknown and every caller narrows them before use. A non-object parses to an empty record, so a caller's field checks refuse it exactly as they refuse a missing field. */
 function parseRecord(text: string): Record<string, unknown> {
 	const value: unknown = JSON.parse(text);
@@ -64,6 +71,20 @@ function parseRecord(text: string): Record<string, unknown> {
 	return value as Record<string, unknown>;
 }
 
+/** The first of `lines` that parses, or null. A torn line is the walker's finding to report, not a lookup's. */
+function firstParsed(lines: readonly string[]): Record<string, unknown> | null {
+	for (const line of lines) {
+		if (line.trim().length === 0) continue;
+		try {
+			return parseRecord(line);
+		} catch {
+			// Torn; keep looking.
+		}
+	}
+	return null;
+}
+
+/** The last complete record's (seq, hash) of a chain file, read from its tail. */
 export function readTip(path: string): ChainTip {
 	const size = statSync(path).size;
 	const window = Math.min(size, 1 << 20);
@@ -71,10 +92,8 @@ export function readTip(path: string): ChainTip {
 	try {
 		const buffer = Buffer.alloc(window);
 		readSync(fd, buffer, 0, window, size - window);
-		const lines = buffer.toString("utf8").split("\n").filter((line) => line.trim().length > 0);
-		const last = lines.at(-1);
-		if (!last) throw new Error(`${path}: no record lines`);
-		const record = parseRecord(last);
+		const record = firstParsed(buffer.toString("utf8").split("\n").reverse());
+		if (!record) throw new Error(`${path}: no record lines`);
 		if (typeof record.seq !== "number" || typeof record.hash !== "string") throw new Error(`${path}: last record has no seq/hash`);
 		return { seq: record.seq, hash: record.hash };
 	} finally {
@@ -82,21 +101,21 @@ export function readTip(path: string): ChainTip {
 	}
 }
 
-/** The first record's (seq, prev) of a chain file, read from its head; null when it does not parse as one. */
-function readOpening(path: string): { seq: number; prev: string | null } | null {
+/**
+ * The first record's (seq, prev) of a chain file, read from its head; null when it does not parse as one.
+ * `firstLine` also answers null when the file's first non-empty line is torn.
+ */
+function readOpening(path: string, firstLine = false): { seq: number; prev: string | null } | null {
 	const size = statSync(path).size;
 	const window = Math.min(size, 1 << 20);
 	const fd = openSync(path, "r");
 	try {
 		const buffer = Buffer.alloc(window);
 		readSync(fd, buffer, 0, window, 0);
-		const first = buffer.toString("utf8").split("\n").find((line) => line.trim().length > 0);
-		const record = parseRecord(first ?? "");
-		if (typeof record.seq !== "number" || (record.prev !== null && typeof record.prev !== "string")) return null;
+		const lines = buffer.toString("utf8").split("\n");
+		const record = firstParsed(firstLine ? lines.filter((line) => line.trim().length > 0).slice(0, 1) : lines);
+		if (!record || typeof record.seq !== "number" || (record.prev !== null && typeof record.prev !== "string")) return null;
 		return { seq: record.seq, prev: record.prev };
-	} catch {
-		// A torn or foreign first line is the walker's finding to report, not this lookup's.
-		return null;
 	} finally {
 		closeSync(fd);
 	}
@@ -122,6 +141,9 @@ export interface AnchorStore {
 	/** The newest anchor at or below `seq` (the head moves between an anchor run and a verify run). */
 	latestAnchorAtOrBefore(seq: number): Promise<ChainTip | null>;
 	putAnchor(tip: ChainTip, segment: string): Promise<void>;
+	/** Keys (`knownBreakKey`) of every known break an anchor run has verified past. */
+	anchoredBreaks(): Promise<string[]>;
+	putBreak(key: string): Promise<void>;
 }
 
 /** A Databend-backed anchor store (HTTP query API, basic auth), in its own database. */
@@ -148,6 +170,7 @@ export function databendAnchorStore(env: Record<string, string | undefined>): An
 			await query(
 				"CREATE TABLE IF NOT EXISTS substrate_audit.audit_anchors (seq BIGINT, hash STRING, segment STRING, anchored_at TIMESTAMP)",
 			);
+			await query("CREATE TABLE IF NOT EXISTS substrate_audit.audit_breaks (key STRING, anchored_at TIMESTAMP)");
 		},
 		async anchorFor(seq: number): Promise<string | null> {
 			const rows = await query(`SELECT hash FROM substrate_audit.audit_anchors WHERE seq = ${seq} ORDER BY anchored_at DESC LIMIT 1`);
@@ -165,6 +188,13 @@ export function databendAnchorStore(env: Record<string, string | undefined>): An
 			await query(
 				`INSERT INTO substrate_audit.audit_anchors (seq, hash, segment, anchored_at) VALUES (${tip.seq}, ${quote(tip.hash)}, ${quote(segment)}, now())`,
 			);
+		},
+		async anchoredBreaks(): Promise<string[]> {
+			const rows = await query("SELECT DISTINCT key FROM substrate_audit.audit_breaks");
+			return rows.map((row) => String(row[0]));
+		},
+		async putBreak(key: string): Promise<void> {
+			await query(`INSERT INTO substrate_audit.audit_breaks (key, anchored_at) VALUES (${quote(key)}, now())`);
 		},
 	};
 }
@@ -184,9 +214,14 @@ function segmentTip(segment: SegmentInfo): ChainTip {
  * Anchor the head and every segment tip that is not already anchored, after the on-disk chain verifies.
  * A head or tip whose seq already has an anchor with another hash is refused: the store is the reference, never overwritten.
  */
-export async function anchorChain(auditPath: string, store: AnchorStore, log: (line: string) => void): Promise<number> {
+export async function anchorChain(
+	auditPath: string,
+	store: AnchorStore,
+	log: (line: string) => void,
+	breaksPath = KNOWN_BREAKS_PATH,
+): Promise<number> {
 	await store.ensureSchema();
-	const failures = await chainFailures(auditPath, store);
+	const { failures, accepted, anchoredBreaks } = await chainFailures(auditPath, store, breaksPath);
 	if (failures.length > 0) throw new Error(`refusing to anchor an unverified chain: ${failures.join("; ")}`);
 	let written = 0;
 	const head = readCheckpoint(auditPath);
@@ -206,6 +241,11 @@ export async function anchorChain(auditPath: string, store: AnchorStore, log: (l
 			written += 1;
 			log(`anchored segment ${segment.name} tip seq ${tip.seq}`);
 		}
+	}
+	for (const key of new Set(accepted)) {
+		if (anchoredBreaks.has(key)) continue;
+		await store.putBreak(key);
+		log(`recorded known break ${key}`);
 	}
 	return written;
 }
@@ -257,29 +297,78 @@ export function readRecordAt(auditPath: string, seq: number): ChainTip | null {
 	}
 }
 
-/**
- * The on-disk chain's own failures: the audit package's verdict (anchored to the checkpoint) and, after a
- * prune, the opening record's `prev` against the pruned tip's anchor. Empty = the chain verifies.
- */
-async function chainFailures(auditPath: string, store: AnchorStore): Promise<string[]> {
-	const failures: string[] = [];
+/** The audit package's verdict over the files on disk, anchored to the checkpoint, and how the chain opens. */
+async function walkChain(
+	auditPath: string,
+	breaks: () => BreakHooks,
+): Promise<{ report: AuditReport; pruned: { seq: number; prev: string | null } | null }> {
 	const oldest = listSegments(auditPath)[0]?.path ?? auditPath;
 	const opening = existsSync(oldest) && statSync(oldest).size > 0 ? readOpening(oldest) : null;
 	// Retention pruned the chain's start: the walker cannot require genesis, so the pruned tip's anchor is the link checked instead.
-	const pruned = opening !== null && opening.seq > 1;
-	const report = await verifyAuditSegments(auditPath, `${auditPath}.checkpoint`, { genesis: !pruned });
+	const pruned = opening !== null && opening.seq > 1 ? opening : null;
+	const report = await verifyAuditSegments(auditPath, `${auditPath}.checkpoint`, { genesis: pruned === null, breaks });
+	return { report, pruned };
+}
+
+/** An entry, with an empty note for the reviewer, for every torn line and broken link on disk. Writes nothing. */
+export async function candidateBreaks(auditPath: string): Promise<KnownBreak[]> {
+	let found: KnownBreak[] = [];
+	await walkChain(auditPath, () => {
+		found = [];
+		return {
+			torn(after, seq, line) {
+				found.push({ kind: "torn", after, sha256: sha256Hex(line), seq, note: "" });
+				return true;
+			},
+			link(after, record) {
+				found.push({ kind: "link", after, hash: record.hash, seq: record.seq, note: "" });
+				return true;
+			},
+		};
+	});
+	return found;
+}
+
+/**
+ * The on-disk chain's own failures: the audit package's verdict past the listed breaks, any listed
+ * break that is no longer there or no longer listed, and, after a prune, the opening record's `prev`
+ * against the pruned tip's anchor. No failures = the chain verifies.
+ */
+async function chainFailures(
+	auditPath: string,
+	store: AnchorStore,
+	breaksPath: string,
+): Promise<{ failures: string[]; accepted: string[]; anchoredBreaks: Set<string> }> {
+	const failures: string[] = [];
+	const known = loadKnownBreaks(breaksPath);
+	let pass = knownBreakPass(known);
+	const { report, pruned } = await walkChain(auditPath, () => {
+		pass = knownBreakPass(known);
+		return pass.hooks;
+	});
+	const { accepted } = pass;
 	if (!report.ok) failures.push(`chain verdict not ok (${report.reason ?? "no reason given"}${report.brokenAt !== undefined ? `, broken at seq ${report.brokenAt}` : ""})`);
-	if (pruned) {
-		const link = await store.anchorFor(opening.seq - 1);
-		if (link === null) failures.push(`chain opens at seq ${opening.seq} but the pruned tip at seq ${opening.seq - 1} has no anchor`);
-		else if (link !== opening.prev) failures.push(`chain opens at seq ${opening.seq} with a prev that differs from the pruned tip's anchor`);
+	for (const entry of pass.unused()) {
+		// An entry older than the first record on disk went with a pruned segment.
+		if (report.firstSeq === null || entry.seq >= report.firstSeq) failures.push(`listed break not found: ${entry.kind} at seq ${entry.seq}`);
 	}
-	return failures;
+	const listed = new Set(known.map(knownBreakKey));
+	const anchoredBreaks = new Set(await store.anchoredBreaks());
+	for (const key of anchoredBreaks) {
+		if (!listed.has(key)) failures.push(`known break ${key} was anchored and is no longer listed in ${breaksPath}`);
+	}
+	if (pruned) {
+		const link = await store.anchorFor(pruned.seq - 1);
+		if (link === null) failures.push(`chain opens at seq ${pruned.seq} but the pruned tip at seq ${pruned.seq - 1} has no anchor`);
+		else if (link !== pruned.prev) failures.push(`chain opens at seq ${pruned.seq} with a prev that differs from the pruned tip's anchor`);
+	}
+	return { failures, accepted, anchoredBreaks };
 }
 
 /** Verify the on-disk chain and every anchor it should have. Returns the list of failures (empty = verified). */
-export async function verifyChain(auditPath: string, store: AnchorStore): Promise<string[]> {
-	const failures = await chainFailures(auditPath, store);
+export async function verifyChain(auditPath: string, store: AnchorStore, breaksPath = KNOWN_BREAKS_PATH): Promise<string[]> {
+	await store.ensureSchema();
+	const { failures } = await chainFailures(auditPath, store, breaksPath);
 	const segments = listSegments(auditPath);
 	const head = readCheckpoint(auditPath);
 	const headAnchor = await store.latestAnchorAtOrBefore(head.seq);
@@ -311,8 +400,10 @@ export async function pruneSegments(
 	keep: number,
 	dryRun: boolean,
 	log: (line: string) => void,
+	breaksPath = KNOWN_BREAKS_PATH,
 ): Promise<number> {
-	const failures = await chainFailures(auditPath, store);
+	await store.ensureSchema();
+	const { failures } = await chainFailures(auditPath, store, breaksPath);
 	if (failures.length > 0) throw new Error(`refusing to prune an unverified chain: ${failures.join("; ")}`);
 	const segments = listSegments(auditPath);
 	const prunable = prunableSegments(segments, keep);
@@ -320,7 +411,8 @@ export async function pruneSegments(
 	for (const [index, segment] of prunable.entries()) {
 		const tip = segmentTip(segment);
 		// The retained chain must hang from this tip: the next file continues the seq and chains `prev` to the tip hash.
-		const opening = readOpening(segments[index + 1]?.path ?? auditPath);
+		// On its first line: once this segment is gone, nothing can excuse a torn line before that record.
+		const opening = readOpening(segments[index + 1]?.path ?? auditPath, true);
 		if (opening?.seq !== tip.seq + 1 || opening.prev !== tip.hash) {
 			throw new Error(`${segment.name}: the next chain file does not open from this segment's tip; refusing to prune`);
 		}
@@ -341,8 +433,8 @@ export async function pruneSegments(
 if (import.meta.main) {
 	const [mode, ...rest] = process.argv.slice(2);
 	const dryRun = rest.includes("--dry-run");
-	if (mode !== "anchor" && mode !== "verify" && mode !== "prune") {
-		console.error("usage: audit-custody.ts anchor | verify | prune [--dry-run]");
+	if (mode !== "anchor" && mode !== "verify" && mode !== "prune" && mode !== "breaks") {
+		console.error("usage: audit-custody.ts anchor | verify | prune [--dry-run] | breaks");
 		process.exit(2);
 	}
 	const auditPath = process.env.SUBSTRATE_AUDIT_PATH ?? "/var/lib/substrate/mcp-audit.jsonl";
@@ -352,7 +444,9 @@ if (import.meta.main) {
 	const store = databendAnchorStore(process.env);
 	const log = (line: string): void => console.log(line);
 	try {
-		if (mode === "anchor") {
+		if (mode === "breaks") {
+			console.log(JSON.stringify(await candidateBreaks(auditPath), null, "\t"));
+		} else if (mode === "anchor") {
 			const written = await anchorChain(auditPath, store, log);
 			console.log(`audit custody: anchored ${written} new head(s)/tip(s)`);
 		} else if (mode === "verify") {

@@ -352,6 +352,24 @@ def test_run_once_413_holds_as_oversize_and_does_not_resend(env):
     assert line["status"] == "held" and line["reason"] == "oversize" and line["id"] == "aaaa0001"
 
 
+def test_run_once_refused_draft_the_plane_cannot_take_is_held_and_not_resent(env):
+    class Plane:
+        def create(self, *_args):
+            return {"ok": False, "code": "dataplane.invalid-input"}
+
+        def query(self, *_args):
+            return None
+
+    path = lib_patch(env)
+    client, seen = mock_client(env, reply(400, {"error": "secret-like content"}))
+    for _ in range(2):
+        run_once(client, pending_dir=env["pending"], library=env["library"], hermes_skills=env["hermes_skills"],
+                 log_path=env["log"], held_path=env["held"], now=NOW, plane=Plane())
+    assert path.exists() and len(seen) == 1
+    [line] = log_lines(env)
+    assert line["status"] == "held" and line["reason"] == "oversize"
+
+
 def test_run_once_never_sends_a_body_over_the_route_cap(env, monkeypatch):
     monkeypatch.setattr(bridge, "ROUTE_MAX_BYTES", 2_000)
     path = stage(env["pending"], "aaaa0001", {"action": "write_file", "name": "lib-skill",

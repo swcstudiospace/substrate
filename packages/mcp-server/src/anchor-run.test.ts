@@ -161,6 +161,79 @@ describe("anchor-run entry process boundary", () => {
 	});
 });
 
+describe("anchor-run chain B outcome", () => {
+	const KEYS = { SUBSTRATE_EVM_KEYSTORE: "/nonexistent/keystore", SUBSTRATE_EVM_PASSWORD_FILE: "/nonexistent/password" };
+	const ON = { SUBSTRATE_EVM_ANCHOR: "on", SUBSTRATE_EVM_ANCHOR_ADDRESS: `0x${"a".repeat(40)}` };
+
+	/** Runs the entry against an empty store, so chain A has nothing to do and succeeds; `evmStoreDown` fails chain B's statements. */
+	async function runChainB(extraEnv: Record<string, string>, evmStoreDown = false): Promise<EntryResult> {
+		const store = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: async (request) => {
+				if (evmStoreDown && (await request.text()).includes("anchors_evm")) return new Response("down", { status: 500 });
+				return Response.json({ output: [{ records: { schema: { column_schemas: [] }, rows: [] } }] });
+			},
+		});
+		try {
+			return await runEntry([], {
+				["GREPTIME_URL"]: store.url.href,
+				SOLANA_ANCHOR_KEYPAIR: "/nonexistent/keypair.json",
+				SOLANA_ANCHOR_PUBKEY: "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T",
+				...extraEnv,
+			});
+		} finally {
+			store.stop(true);
+		}
+	}
+
+	test("a refused chain B configuration exits 1 with the reason, after the Solana leg", async () => {
+		const result = await runChainB({ ...ON, ...KEYS, SUBSTRATE_EVM_ANCHOR_NETWORK: "expchain" });
+		expect(result.stdout).toContain("nothing to anchor");
+		expect(result.stderr).toContain("SUBSTRATE_EVM_GENESIS");
+		expect(result.code).toBe(1);
+	}, 30_000);
+
+	test("chain B on without a keystore exits 1 naming the settings", async () => {
+		const result = await runChainB(ON);
+		expect(result.stdout).toContain("nothing to anchor");
+		expect(result.stderr).toContain("SUBSTRATE_EVM_KEYSTORE");
+		expect(result.code).toBe(1);
+	}, 30_000);
+
+	test("an unrecognised SUBSTRATE_EVM_ANCHOR value warns and leaves the exit code alone", async () => {
+		const typo = await runChainB({ SUBSTRATE_EVM_ANCHOR: "onn" });
+		expect(typo.stderr).toContain("SUBSTRATE_EVM_ANCHOR is not a recognised value");
+		expect(typo.code).toBe(0);
+		const off = await runChainB({ SUBSTRATE_EVM_ANCHOR: "off" });
+		expect(off.stderr).not.toContain("[anchor-evm]");
+		expect(off.code).toBe(0);
+	}, 30_000);
+
+	test("auto with no endpoint answering logs one waiting line and leaves the exit code to the Solana leg", async () => {
+		const rpc = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("down", { status: 530 }) });
+		try {
+			const result = await runChainB({
+				...ON,
+				SUBSTRATE_EVM_ANCHOR: "auto",
+				SUBSTRATE_EVM_ANCHOR_NETWORK: "expchain",
+				SUBSTRATE_EVM_RPC_URL: rpc.url.href,
+				SUBSTRATE_EVM_GENESIS_FILE: "/nonexistent/evm-genesis.json",
+			});
+			expect(result.stderr.match(/\[anchor-evm\].*/g)).toEqual(["[anchor-evm] waiting: expchain no RPC endpoint answered chain id 18880"]);
+			expect(result.code).toBe(0);
+		} finally {
+			rpc.stop(true);
+		}
+	}, 30_000);
+
+	test("a chain B run failure is logged and does not change the exit code", async () => {
+		const result = await runChainB({ ...ON, ...KEYS }, true);
+		expect(result.stderr).toContain("[anchor-evm] amoy");
+		expect(result.code).toBe(0);
+	}, 30_000);
+});
+
 /**
  * A broker that speaks just enough NATS for the entry's plane start to reach its stream lookup: INFO, PONG, and an account
  * info reply. `streamRequest` resolves with the first `$JS.API.STREAM.*` subject the client sends. That request is never

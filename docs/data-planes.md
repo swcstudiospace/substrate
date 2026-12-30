@@ -5,8 +5,12 @@
 
 Notion and Linear stay the source of truth for intent; GitHub for the change. Caches and derived views are rebuildable, but the event ledger and durable coordination/security records are not disposable copies. No store alone establishes a claim of “done.”
 
-**Reconciled 2026-10-26 (milestone v1.6); statements (1) and (2) updated 2026-10-28 (Run 11, operator-run).** Four statements below are a plan or a correction, not the earlier live estate, and are marked where they occur. (1) LightRAG is deployed. On 2026-10-26 no LightRAG service existed in any Railway project (read through the Railway API); on 2026-10-28 LightRAG v1.5.7, its pgvector Postgres and the LLM bypass service were deployed to the Agent Substrate Railway project, the smoke run passed in naive mode, and production was cut over to release `5cf930a0` with `SUBSTRATE_DOCS_BACKEND=lightrag`. The earlier 2026-10-26 statement that the deploy, ingest and cutover were operator-gated (phase 46) described a plan and is superseded. Graph and hybrid retrieval wait on the operator's decision on a real LLM; until then LightRAG answers in naive mode only. The hosting decision is in [runbooks/lightrag-storage-topology.md](runbooks/lightrag-storage-topology.md). (2) LightRAG is the docs backend; retired (superseded by LightRAG) had no fallback. An unset `LIGHTRAG_URL` leaves the docs plane unconfigured: search degrades and ingest refuses. (3) The index holds no hypertables (the Index row below, measured 2026-10-13), and the desk's own tables are not in this repository. (4) GreptimeDB is the append-only event ledger, a record of what agents did and not a derived copy. [adr/0004-store-roles.md](adr/0004-store-roles.md) records each store's role. Phase 71 adds the separately retained live-session security authority described below; its implementation is not a new deployment claim.
-**Reconciled 2026-12-21 (Substrate 50 Phase 0, ADR 0024):** the `substrate-prod-*` data containers (Databend, TimescaleDB index, GreptimeDB, Dragonfly, LightRAG, Hindsight, TEI, Anda) run on the VPS, not on Railway. The Railway control-plane section below describes `railway_*` MCP tooling for the separate Railway estate; substrate plane reachability is loopback/VPS-local.
+**Reconciled 2026-10-26 (milestone v1.6); statements (1) and (2) updated 2026-10-28 (Run 11, operator-run).** Four statements below are a plan or a correction, not the earlier live estate, and are marked where they occur. (1) LightRAG is retired: the service was removed on 2026-12-24 and the document index in the substrate's Postgres replaces it ([ADR 0029](adr/0029-document-index-replaces-lightrag.md)). The 2026-10-28 deployment and cutover recorded here earlier are history. (2) The replacement docs backend is `SUBSTRATE_DOCS_BACKEND=index`; its tables are created only when that value is set (migration step 70, opt-in). With the variable unset, `lightrag` is still chosen where `LIGHTRAG_URL` is set; the client code is removed in a later change. (3) The index holds no hypertables (the Index row below, measured 2026-10-13), and the desk's own tables are not in this repository. (4) GreptimeDB is the append-only event ledger, a record of what agents did and not a derived copy. [adr/0004-store-roles.md](adr/0004-store-roles.md) records each store's role. Phase 71 adds the separately retained live-session security authority described below; its implementation is not a new deployment claim.
+**Reconciled 2026-12-21 (Substrate 50 Phase 0, ADR 0024):** the `substrate-prod-*` data containers (Databend, TimescaleDB index, GreptimeDB, Dragonfly, Hindsight, TEI, Anda) run on the VPS, not on Railway. The Railway control-plane section below describes `railway_*` MCP tooling for the separate Railway estate; substrate plane reachability is loopback/VPS-local.
+
+**Reconciled 2026-12-28, later (owner reversed the Redpanda retirement).** Redpanda is deployed again as a loopback container (HTTP Proxy `127.0.0.1:28082`, `infra/vps/substrate-prod-redpanda.service`, `SUBSTRATE_REDPANDA=shadow`), and the roster has 13 planes (14 since `spacetime` was added for CDP-163-04); only Qdrant stays retired. It holds derived analytics copies only (recall telemetry on its way to ClickHouse `substrate_recall_events`), never the queue (NATS) or the ledger. `SUBSTRATE_CDC_RELAY` stays off because nothing consumes `fabric-cdc.*`. This supersedes what the paragraph below says about Redpanda and the plane count.
+
+**Reconciled 2026-12-28 (owner request: every `/healthz.planeRoster` plane up).** The roster has 12 planes; Qdrant and Redpanda stay retired. LightRAG runs again for plane health only: documents are still served by the Postgres document index ([ADR 0029](adr/0029-document-index-replaces-lightrag.md) stands for the docs backend). ClickHouse runs as a loopback container (`127.0.0.1:28123`, `infra/vps/substrate-prod-clickhouse.service`) in `shadow` mode, which reverses ADR 0024's retirement as far as running it; nothing reads authority from it. Superset runs again (compose in `/data/continuum/superset`). Iceberg is live on the host's Polaris catalog and loopback S3 store (`SUBSTRATE_ICEBERG=enforce`). `/healthz` probes ClickHouse, Superset and Iceberg when read, and an unreachable TEI standby no longer marks TEI down.
 
 **Reconciled 2026-12-22 (v1.19 phase 138, XFD-95):** every plane below is on main today; live promotion state is as recorded in the catalogue inventory (`.planning/issue-programming/cross-resource-fabric-100.md` §1, host read-back 2026-12-21) and this document's dated sections. Planes from unmerged v1.19 phases are not listed as fact here.
 
@@ -16,16 +20,17 @@ Notion and Linear stay the source of truth for intent; GitHub for the change. Ca
 | TimescaleDB (index/coordination) | Postgres index plane | `SUBSTRATE_PG_URL` | Deployed as the index; hypertable features unused |
 | DragonflyDB (cache) | `cache.ts` behind the `SUBSTRATE_DRAGONFLY_GATE` config gate; production cache endpoint is the co-located loopback redis (see Current wiring) | `DRAGONFLY_URL`, `SUBSTRATE_DRAGONFLY_GATE`, `SUBSTRATE_CACHE` | Implemented; gate default off, so gate-dependent paths stay off |
 | Hindsight (memory/recall) | `planes/hindsight.ts` | `HINDSIGHT_URL`, `HINDSIGHT_API_KEY` | Deployed |
-| LightRAG (documents) | `planes/lightrag.ts` | `LIGHTRAG_URL`, `LIGHTRAG_API_KEY`, `SUBSTRATE_DOCS_BACKEND`, `SUBSTRATE_LIGHTRAG_QUERY_MODE` | Deployed (naive mode; graph/hybrid await an operator LLM decision) |
+| Document index (documents) | `docs-index/` | `SUBSTRATE_DOCS_BACKEND=index`, `TEI_URL` | Replaces LightRAG (ADR 0029); opt-in migration step 70 |
+| LightRAG (documents) | `planes/lightrag.ts` | `LIGHTRAG_URL`, `LIGHTRAG_API_KEY`, `SUBSTRATE_DOCS_BACKEND`, `SUBSTRATE_LIGHTRAG_QUERY_MODE` | Retired as the docs backend (ADR 0029): service removed 2026-12-24 (history); container runs again from 2026-12-28 for plane health only, documents stay on the document index |
 | TEI (embeddings) | `planes/tei.ts` behind `embed.ts` | `TEI_URL`, `TEI_API_KEY` | Read only when `TEI_URL` is set |
 | Anda (cognition) | `planes/anda.ts` | `SUBSTRATE_ANDA` | Deployed (sidecars running, 2026-12-21 read-back) — supersedes the "Not deployed" row below |
 | Databend (derived warehouse) | `planes/databend.ts` | `DATABEND_URL`, `DATABEND_USER`, `DATABEND_PASSWORD`, `SUBSTRATE_DATABEND_DB` | Deployed, derived only and fail-open (see the Databend section below) |
 | NATS JetStream (events) | `planes/nats.ts` | `SUBSTRATE_NATS`, `SUBSTRATE_NATS_URL`, `SUBSTRATE_FABRIC_OUTBOX` | Implemented default-off; no substrate broker wired yet |
 | Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | RETIRED by owner ruling 2026-12-28 (data-planes audit F-15): never deployed on Texas; `/healthz` roster entry removed; row kept as history |
-| Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | RETIRED by owner ruling 2026-12-28 (data-planes audit F-35): never adopted — JetStream is the event bus; `/healthz` roster entry removed; row kept as history |
-| ClickHouse (derived analytics) | `planes/clickhouse.ts` | `SUBSTRATE_CLICKHOUSE`, `SUBSTRATE_CLICKHOUSE_URL` | Implemented default-off; live promotion pending |
-| Superset (read-only ops views over the warehouse) | `planes/superset.ts`, `infra/superset` | `SUBSTRATE_SUPERSET`, `SUBSTRATE_SUPERSET_URL` | Implemented default-off; not deployed ([runbook](runbooks/superset-twin.md)) |
-| Iceberg on R2 (derived archive tables) | `planes/iceberg.ts`, `r2.ts` | `SUBSTRATE_ICEBERG`, `SUBSTRATE_ICEBERG_CATALOG_URL`, `SUBSTRATE_R2_ENDPOINT` | Implemented default-off; no account or bucket exists |
+| Redpanda (derived telemetry) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | Deployed again since 2026-12-28 (owner reversed the retirement) as a loopback container, `shadow` mode; recall telemetry only, never the queue (NATS) or the ledger |
+| ClickHouse (derived analytics) | `planes/clickhouse.ts` | `SUBSTRATE_CLICKHOUSE`, `SUBSTRATE_CLICKHOUSE_URL` | Running since 2026-12-28 as a loopback container, `shadow` mode; derived, never authoritative ([runbook](runbooks/clickhouse-telemetry.md)) |
+| Superset (read-only ops views over the warehouse) | `planes/superset.ts`, `infra/superset` | `SUBSTRATE_SUPERSET`, `SUBSTRATE_SUPERSET_URL` | Deployed, running again since 2026-12-28; read-only views ([runbook](runbooks/superset-twin.md)) |
+| Iceberg (derived archive tables) | `planes/iceberg.ts`, `r2.ts` | `SUBSTRATE_ICEBERG`, `SUBSTRATE_ICEBERG_CATALOG_URL`, `SUBSTRATE_R2_ENDPOINT` | Live on the host's Polaris catalog and loopback S3 store (`SUBSTRATE_ICEBERG=enforce`); derived; no R2 ([runbook](runbooks/iceberg-lakehouse.md)) |
 
 ## The six services and where they live
 
@@ -35,7 +40,7 @@ Notion and Linear stay the source of truth for intent; GitHub for the change. Ca
 | **Ultrathink** | TimescaleDB | index / coordination | `postgresql://…@<ultrathink-forwarder>:5432/<db>` |
 | **Ultrathink** | DragonflyDB | idle: not the production cache (the VPS cache is the loopback redis; see the DragonflyDB wiring row); keep, repurpose or decommission is an operator decision | `redis://…@<ultrathink-forwarder>:6379` |
 | **Agent Substrate** | Hindsight | memory / recall | `http://<agent-substrate-forwarder>:8888` |
-| **Agent Substrate** | LightRAG | documents + planning graph (live steering, .planning optimized). **Deployed 2026-10-28 (Run 11): v1.5.7 with its own pgvector Postgres and an LLM bypass service; naive-mode retrieval only until the operator decides on a real LLM for graph and hybrid modes** | `http://<agent-substrate-forwarder>:80` (the forwarder maps port 80 to the service's port 9621; placeholder host, not a machine name) |
+| **Agent Substrate** | LightRAG | **Retired 2026-12-24 (ADR 0029): the service was removed.** Documents are served by the document index in the substrate's Postgres (no knowledge graph). From 2026-12-28 a LightRAG container runs on the VPS for plane health only | none |
 | **Agent Substrate** | Anda Brain | cognitive graph memory plane. **Not deployed — operator-gated** | `http://<agent-substrate-forwarder>:<anda-port>` |
 
 The reach column is a placeholder, not a machine name. `docs/railway-tailscale.md` is the cutover note. No service keeps a public TCP proxy or public database domain after the cutover.
@@ -48,7 +53,7 @@ The reach column is a placeholder, not a machine name. `docs/railway-tailscale.m
 | **Index**: plain Postgres tables, no hypertables, continuous aggregates or Timescale policies (0 hypertables measured 2026-10-13). Graph tables `graph_index`, `graph_nodes` (leases live here: `claimed_by`, `lease_id`, `lease_expires_at`, `lease_epoch`), `graph_edges`, `graph_steps`, `graph_bindings`; governance tables `memory_entries`, `memory_writes` (idempotency ledger), `memory_reviews`, `memory_quarantine`. The desk's own tables (intake, claims, receipts, roster) are not in this repo | TimescaleDB | `substrate-mcp` only (`graph_register`, claims, `memory_write`, the governance gate); migrated on boot by `index-store.ts` | Applied by `substrate index sweep` / `substrate-index-sweep.timer` (`index-sweep.ts`; dry-run unless `SUBSTRATE_INDEX_SWEEP=apply`): terminal graphs + 90 days with their nodes/edges/steps/bindings — never while any node holds a live lease (claims do not refuse a finished graph), re-checked per node inside the delete; superseded memory versions 90 days; spent derived idempotency keys 7 days, explicit keys 30 days (exactly-once holds that long); decided reviews 30 days; quarantine rows whose content later landed 30 days. Counted but never deleted: pending reviews, unresolved quarantine. Memory `ttl` classes (`graph \| 30d \| permanent`, uplift-3 N4) are judged on every serving read by one predicate (`memoryExpiry`: `30d` at `created + 30 d`; `graph` once its graph is finished or no longer indexed; `permanent` never) under `SUBSTRATE_MEMORY_EXPIRY`: `report` (default) serves expired entries tagged `expired`, counts them in `substrate.memory.expired{mode=served}` and the sweep only counts them; `enforce` hides them from the brief and `memory_search` (operators may pass `include_expired`), counts `mode=hidden`, and lets the sweep delete them — still only under `apply`. The retain forward refuses an expired entry in both modes. Pool: `SUBSTRATE_PG_POOL_MAX` 8, `statement_timeout` 5 s, `application_name=substrate-mcp` | Treating a row as proof that work shipped; secrets |
 | **Cache**: the brief, memory search, a graph view, and the last complete brief per surface and arguments (`brief-snapshot`, served with a dated banner only while a live source is down). Rate counters are the admission buckets (uplift-3 N3): key class `budget:<surface>:<class>`, one hash per authenticated surface and class (`read`, `write`, `coordination`; untokened bridge callers share `anonymous`), stepped by one Lua `EVAL`, always with a TTL. An idempotency mirror stays a target, not a current key | DragonflyDB | `substrate-mcp` | Brief 300 s; memory search 600 s; graph view 60 s; brief snapshot `SUBSTRATE_BRIEF_SNAPSHOT_TTL_S` (3600 s, `0` = off); budget bucket: the burst's refill time, never under 1 s | Queues, locks, sessions, anything that must survive a restart. Dragonfly may carry the wake-up hints when `SUBSTRATE_EVENT_BUS=on` (see Current wiring, Event wake-up hints), and still holds no authoritative state. A Dragonfly outage returns the same answers, uncached, and admits every caller (`bypass`) |
 | **Memory**: decisions with receipt paths, environment facts, verified commands, gotchas, working preferences | Postgres index inside Timescale, and Hindsight for the desk | `substrate-mcp` writes the index (`memory_write` / `memory_search`). The desk gateway writes and reads Hindsight with its own keys when those are set | Index rows follow the governance gate; Hindsight banks are retained until replaced | Unverified claims, secrets (D-04 redaction), another surface's or seat's bank |
-| **Documents + Planning Graph**: repo docs, .planning/ (markdown with goals/deps/success for graph between folders), skills, contracts, ADRs | LightRAG is the live docs plane since 2026-10-28 (Run 11): v1.5.7 on a dedicated pgvector Postgres in the Agent Substrate project, retrieval in naive mode | `substrate-mcp` (`docs_ingest`); .planning scanner for graph hints + vector; gateway keys | Re-ingest on merge or polling hash change; hybrid /mix queries once graph modes are enabled (naive today); last-5 bookkeeping; superseded delete opt-in | Secrets, transcripts |
+| **Documents + Planning Graph**: repo docs, .planning/ (markdown with goals/deps/success for graph between folders), skills, contracts, ADRs | The document index in the substrate's Postgres (ADR 0029): full-text and vector ranking, no knowledge graph | `substrate-mcp` (`docs_ingest`); planning refresh; corpus ingest | Re-ingest on merge or polling hash change; a page is replaced whole in one transaction | Secrets, transcripts |
 | **Live-session security authority**: `live_session_bindings`, mandatory migration 42 | Postgres index | server issuance and locked authority operations only | Retain issued identities and terminal tombstones permanently; lease defaults to 3600 s, production bounds 60..86400 | Raw binding proof; cache/presence/ledger inference of owner; deletion/reuse of terminal IDs |
 
 **Phase 71 implementation, unverified/not deployed:** `live_session_bindings` is the only live identity authority, independent of every optional cache/inbox flag. It stores an immutable surface/repository, domain-separated proof hash, canonical state, SQL-time lease and terminal records. Independent 32-byte random public handle and proof are issued after commit; only issuance returns raw proof. The removed process registry/restart-cache adapter cannot grant access. `steering_sessions` remains only historical migration-37 schema, selected by `SUBSTRATE_STEERING_SESSIONS_TABLE`; its runtime reader/writer and TTL configuration were removed. Applied old SQL/history is unchanged; legacy rows are never backfilled into active authority.
@@ -96,9 +101,9 @@ The brief can carry cross-session recall from Hindsight as a `Recalled context` 
 
 ## Docs datasets
 
-The table below records the dataset names `docs_search` and `docs_ingest` still accept (`packages/mcp-server/src/docs-datasets.ts`). LightRAG keeps one workspace and sends no workspace on the wire; the names are labels.
+The table below records the dataset names `docs_search` and `docs_ingest` still accept (`packages/mcp-server/src/docs-datasets.ts`). The names are labels within one store.
 
-`docs_search` serves from LightRAG (SOTA-02, Phase 46): hybrid retrieval by default, and Hindsight context on `context: true`. The table lists the dataset names and sources.
+`docs_search` serves from the document index with `SUBSTRATE_DOCS_BACKEND=index` (ADR 0029): hybrid full-text and vector ranking, and Hindsight context on `context: true`. The table lists the dataset names and sources.
 
 | Dataset | Source | Ingest trigger |
 |---|---|---|
@@ -118,14 +123,14 @@ Claude Code · Hermes · Omp · Muse · Grok Build · Cursor      Programming De
   substrate-mcp 127.0.0.1:7410  ◀── loopback ───  desk gateway
         │ private forwarders                                         │ its own Hindsight keys
         ▼                                                            ▼
-  <ultrathink-forwarder> ── Greptime · Timescale · Dragonfly     Hindsight · LightRAG
+  <ultrathink-forwarder> ── Greptime · Timescale · Dragonfly     Hindsight
 ```
 
-Only the VPS and the operator's admin machines hold access to the forwarders (`docs/railway-tailscale.md`). Agents never receive database credentials. Grok Bots never receive the Hindsight or LightRAG keys.
+Only the VPS and the operator's admin machines hold access to the forwarders (`docs/railway-tailscale.md`). Agents never receive database credentials. Grok Bots never receive the Hindsight keys.
 
 ## Current wiring
 
-What `substrate-mcp` reads today. Hindsight is read by `substrate-mcp` `planes/hindsight.ts` since Phase 26 (the desk gateway keeps its own keys for its own paths). Documents are read by `substrate-mcp` `planes/lightrag.ts` when `LIGHTRAG_URL` is set; unset, the document index (`docs-index/`, ADR 0029) serves them.
+What `substrate-mcp` reads today. Hindsight is read by `substrate-mcp` `planes/hindsight.ts` since Phase 26 (the desk gateway keeps its own keys for its own paths). Documents are served by the document index (`docs-index/`, ADR 0029); the retired LightRAG client is still chosen if `LIGHTRAG_URL` is set and `SUBSTRATE_DOCS_BACKEND` is unset.
 
 | Store | Reader | Env var | Status |
 |---|---|---|---|
@@ -133,7 +138,7 @@ What `substrate-mcp` reads today. Hindsight is read by `substrate-mcp` `planes/h
 | TimescaleDB | `substrate-mcp` | `SUBSTRATE_PG_URL` | read |
 | DragonflyDB | `substrate-mcp` read-through cache | `DRAGONFLY_URL`; `SUBSTRATE_CACHE=0` disables; `SUBSTRATE_CACHE_CONNECT_TIMEOUT_MS` / `SUBSTRATE_CACHE_COMMAND_TIMEOUT_MS` (250 ms each) bound every connect and command | read when set; fail-open when unset, refused or `0`. Production points at co-located loopback redis after a measured 180–310 ms tailnet RTT made the Railway hop unusable (Greptile P1 disposition recorded); the 250 ms budgets are sized for that loopback hop. The Railway Dragonfly (180–310 ms RTT, 5 GB volume) is idle and unused by production; whether to keep, repurpose or decommission it is an operator decision this repo does not make (nothing here deletes or reconfigures a Railway service). The VPS cache stays redis because the generation and budget counters rely on `maxmemory-policy volatile-lru` (`infra/vps/redis-substrate.conf`): Dragonfly has no `maxmemory-policy` (eviction is `--cache_mode`, which may evict any key), so that invariant cannot be expressed there |
 | Hindsight | `substrate-mcp` `planes/hindsight.ts` (gateway keeps its own keys for its own paths) | server env `HINDSIGHT_URL`, `HINDSIGHT_API_KEY` | read by `substrate-mcp` since Phase 26; the desk's `pd-*` banks are never named here |
-| LightRAG | `substrate-mcp` `planes/lightrag.ts` (gateway keeps keys) | server env `LIGHTRAG_URL`, `LIGHTRAG_API_KEY` (sent as `X-API-Key` only), `SUBSTRATE_DOCS_BACKEND=lightrag`, `SUBSTRATE_LIGHTRAG_QUERY_MODE=naive` | read since the production cutover on 2026-10-28 (Run 11): the env above is set on the host and `/healthz` lists a closed `lightrag` plane. The client is contract-tested against upstream v1.5.7. Hosting is a dedicated pgvector Postgres in the Agent Substrate project. Graph and hybrid retrieval wait on the operator's LLM decision, so queries run in naive mode. Storage topology, preflight and upgrade design: [lightrag-storage-topology](runbooks/lightrag-storage-topology.md) |
+| Document index | `substrate-mcp` `docs-index/` | server env `SUBSTRATE_DOCS_BACKEND=index`, `TEI_URL` | replaces LightRAG (ADR 0029). Keep `SUBSTRATE_DOCS_BACKEND=index`: a `LIGHTRAG_URL` set for the LightRAG health row must not make LightRAG the docs backend |
 | TEI (embeddings) | `substrate-mcp` `planes/tei.ts`, behind `embed.ts` and the `emb` cache class | server env `TEI_URL`, `TEI_API_KEY` (bearer), `SUBSTRATE_TEI_MODEL`, `SUBSTRATE_TEI_DIM`, `SUBSTRATE_TEI_TIMEOUT_MS`, `SUBSTRATE_TEI_BATCH`, `SUBSTRATE_EMBED_CACHE`, `SUBSTRATE_EMBED_CACHE_TTL_S` | read only when `TEI_URL` is set; unset, every embed answers `not-configured` and nothing is sent. The URL must be loopback or in `SUBSTRATE_DB_PROXY_ALLOW`. The Railway TEI service is private, so the host reaches it through a forwarder; the URL as seen from the host and the model it serves are the operator's to supply. Design: [embedding-fabric](embedding-fabric.md) |
 | Anda | `substrate-mcp` `planes/anda.ts` | server env `ANDA_NEXUS_URL`/`ANDA_BRAIN_URL`, `ANDA_API_KEY`, `SUBSTRATE_ANDA` | read only when configured and mode not off; unset ⇒ unconfigured, nothing sent. Design: [anda-brain](anda-brain.md) and [ADR 0015](adr/0015-anda-cognitive-nexus.md) |
 
@@ -255,7 +260,6 @@ The DragonflyDB URL must name a loopback host or a proxy listed in `SUBSTRATE_DB
 | TimescaleDB | `substrate-mcp` | `SUBSTRATE_PG_URL` | `postgresql://…@<ultrathink-forwarder>:5432/<db>` |
 | DragonflyDB | `substrate-mcp` | `DRAGONFLY_URL` | `redis://…@<ultrathink-forwarder>:6379` |
 | Hindsight | desk gateway | gateway `HINDSIGHT_URL` | `http://<agent-substrate-forwarder>:8888` |
-| LightRAG | `substrate-mcp` | `LIGHTRAG_URL` | `http://<agent-substrate-forwarder>:80` (the forwarder maps port 80 to the service's port 9621, the LightRAG default; /query, graph endpoints, `/hybrid` once graph modes are enabled; see [lightrag-storage-topology](runbooks/lightrag-storage-topology.md)) |
 
 ## NATS event plane and outbox (Phase 112)
 
@@ -275,6 +279,8 @@ Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsB
 - The relay (`FabricRelay`) publishes pending rows. A row stays pending when its publish fails. A pass sets `drained` to true only when it resolves with zero failed publishes.
 - The served `outbox` status row is `ok` only when all four hold: the relay is running; its last pass succeeded; the pending-lag read completed within the 1500 ms deadline; and the oldest pending age is at most 60 s. Above 60 s the row is `degraded`. Any missing piece or failed read is `unknown`. The row is never `ok` without evidence.
 - The oldest pending age is `min(created_at)` over the pending rows.
+- Telemetry exports `substrate.fabric.outbox.depth` (unpublished rows) and `substrate.fabric.dlq.depth` (rows in `fabric_dlq`). Neither has a point while the outbox is off or its read fails.
+- Recall freshness (XFD-78): a repository's newest unreflected corpus change is passed to the recall composition as the `lightrag` plane's lag (also `index` when `SUBSTRATE_DOCS_BACKEND=index`). Over one day, hits from that plane are down-weighted and marked `stale`.
 
 ### Lease events
 
@@ -291,9 +297,10 @@ Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsB
 
 ## Qdrant, Redpanda and ClickHouse planes (Phase 119)
 
-> Retirement note (2026-12-28, data-planes audit F-15/F-35): Qdrant and Redpanda are retired by owner ruling —
-> their `/healthz` planeRoster entries are removed and neither plane will be promoted. ClickHouse is unaffected.
-> The configuration rows below remain as the historical record of the dormant machinery.
+> Status (2026-12-28): Qdrant is retired by owner ruling (data-planes audit F-15) and has no `/healthz` planeRoster
+> entry; its configuration rows below are the historical record. The owner reversed the Redpanda retirement (F-35) the
+> same day: Redpanda is deployed again and holds only derived analytics copies (recall telemetry on its way to
+> ClickHouse `substrate_recall_events`), never the queue (NATS) or the ledger.
 
 Three derived planes, all off by default; off changes no behavior and the fabric status output is byte-identical. None is
 authoritative. See ADR 0022.
@@ -358,10 +365,17 @@ Events added, all published straight to the NATS plane and only while `SUBSTRATE
 They do not pass through the outbox, so an envelope the broker did not take is logged or counted, not replayed. The `anchors` and
 `anda_decision_links` rows are the record.
 
+One current does pass through the outbox, and only while `SUBSTRATE_FABRIC_OUTBOX` is on with NATS:
+
+| Subject | When | Payload | Dedupe key |
+|---|---|---|---|
+| `fabric.steering.directive.queued` | a steering directive was queued | `directive_id`, `session_id`, `action`, `priority`, `author_kind`, `queued_at_ms`; never the text | `steering-queued:` and the id |
+
 ### Iceberg lakehouse over R2 (v1.19 phase 130, XFD-11 to XFD-20)
 
-ADR [0026](adr/0026-iceberg-catalog-and-writer.md), runbook [iceberg-lakehouse](runbooks/iceberg-lakehouse.md). Everything is off or unset by default, and the
-server never opens the catalog: `scripts/iceberg-lakehouse.ts` does.
+ADR [0026](adr/0026-iceberg-catalog-and-writer.md), runbook [iceberg-lakehouse](runbooks/iceberg-lakehouse.md). Everything is off or unset by default. Tables are
+written only by `scripts/iceberg-lakehouse.ts`; the server only probes the catalog for `/healthz`. The host runs it against its own Polaris catalog and S3 store, not R2
+(runbook § Turn it on against Polaris).
 
 - **Role.** Derived and rebuildable. The period archive in the bucket stays the record; a period is re-verified before its rows are written.
 - **Tables.** `ledger_periods` (one row per archived day, and room for the anchored hours of XFD-68), `ledger_events` (the hash chain, no content), `recall_events` (a query
@@ -508,10 +522,10 @@ The `steering_queue`, `steering_acknowledge` and `steering_list` MCP tools carry
 
 The corpus atlas keeps one Postgres table, `corpus_documents` (migration step 35, additive, `expand`), in the index. It is the server's record of which version of each documentation file the docs plane holds, and nothing else reads or writes it.
 
-- **Key and columns.** One row per `(repo, path)`: `kind`, `tier`, `sha256`, `bytes`, `source`, `commit_sha`, `state` (`active` or `tombstoned`), `docs_document_id` (the LightRAG document the active content lives in), `signals` (reserved, empty), `superseded_by` (migration step 38: the explicit `superseded-by` marker, a repo-relative path, or null), `manifest_seq`, and the timestamps. Indexes on `(repo, state)`, `sha256` and `docs_document_id`. Rows are never deleted: a removal is a `tombstoned` state.
+- **Key and columns.** One row per `(repo, path)`: `kind`, `tier`, `sha256`, `bytes`, `source`, `commit_sha`, `state` (`active` or `tombstoned`), `docs_document_id` (the docs-plane document the active content lives in), `signals` (reserved, empty), `superseded_by` (migration step 38: the explicit `superseded-by` marker, a repo-relative path, or null), `manifest_seq`, and the timestamps. Indexes on `(repo, state)`, `sha256` and `docs_document_id`. Rows are never deleted: a removal is a `tombstoned` state.
 - **Version.** `manifest_seq` comes from the table's own identity sequence, and every write that changes a row takes the next value, so the maximum (`manifestVersion` in a plan or status reply) only grows.
 - **Writers.** `substrate-mcp` only: `POST /corpus/ingest` and the `corpus_ingest` tool, after the plane accepted a document (and, for an `update`, with no plane write: the row's `source`, `kind`, `tier` and `commit` are refreshed when the sha256 is equal). One request runs at a time per process, in the phases tombstones, inserts, superseded deletes (`docs/runbooks/corpus-ingest.md`). `POST /corpus/plan`, `GET /corpus/status` and `corpus_status` read it. All of them answer `503 corpus.disabled` while `SUBSTRATE_CORPUS` is off (the default), so shipping a release that holds the table exposes nothing.
-- **Plane.** The ingest reaches LightRAG through the bulk plane (`planes/lightrag-bulk.ts`, `POST /documents/texts`) and no other way: the CLI sends documents to the server and never to LightRAG. Operations are in `docs/runbooks/corpus-ingest.md`; the dataset and its citations are in `docs/docs-plane.md`.
+- **Plane.** The ingest reaches the docs backend through the bulk-plane interface (`corpus/index-plane.ts` on the document index; `planes/lightrag-bulk.ts` only on the retired LightRAG backend) and no other way: the CLI sends documents to the server and never to the backend. Operations are in `docs/runbooks/corpus-ingest.md`; the dataset and its citations are in `docs/docs-plane.md`.
 ## Live steering GA (phase 67)
 
 REST steering routes require a surface bearer (anonymous is 401) and are absent while `SUBSTRATE_PLANNING_STEERING` is off. Lifecycle MCP tools `docs_steering_session`, `steering_session_heartbeat` and `steering_session_close` register independently. Owner lifecycle mutations are not operator-only; directive queue/ack remain operator-only. REST uses snake_case and ISO timestamps, strict bodies, and proof only through `X-Substrate-Session-Binding`. MCP uses optional `session_binding`.
@@ -572,7 +586,7 @@ A substrate outage never blocks a prompt. `fetchBrief` returns `""` within 1.5 s
 
 ## Databend derived warehouse (phase 107, aux plane)
 
-Databend v1.2.881 is a **derived warehouse only** (ADR [0016](adr/0016-databend-derived-warehouse.md); runbook [databend-warehouse](runbooks/databend-warehouse.md)). It holds a rebuildable copy of substrate data in database `substrate_warehouse` so cross-plane questions are one SQL read instead of fan-out. No authoritative store changes role: GreptimeDB stays the ledger, TimescaleDB stays the index/coordination store, Dragonfly stays cache-only, Hindsight and LightRAG keep their planes. Replacing GreptimeDB or TimescaleDB with Databend was rejected (HITL).
+Databend v1.2.881 is a **derived warehouse only** (ADR [0016](adr/0016-databend-derived-warehouse.md); runbook [databend-warehouse](runbooks/databend-warehouse.md)). It holds a rebuildable copy of substrate data in database `substrate_warehouse` so cross-plane questions are one SQL read instead of fan-out. No authoritative store changes role: GreptimeDB stays the ledger, TimescaleDB stays the index/coordination store, Dragonfly stays cache-only, Hindsight and the document index keep their planes. Replacing GreptimeDB or TimescaleDB with Databend was rejected (HITL).
 
 | Table | Source of truth | Content |
 |---|---|---|
@@ -580,7 +594,7 @@ Databend v1.2.881 is a **derived warehouse only** (ADR [0016](adr/0016-databend-
 | `wh_memory` | Index / Hindsight | `entry_id, subject, body, scope, kind, surface, created_at` |
 | `wh_graph_nodes` | TimescaleDB index | `graph_id, node_id, title, status, surface, updated_at` |
 | `wh_resources` | Fabric resources | `resource_kind, resource_id, name, body, source_path, updated_at` |
-| `wh_docs` | LightRAG docs plane | `dataset, doc_id, title, body, source_path, commit, updated_at` |
+| `wh_docs` | docs plane | `dataset, doc_id, title, body, source_path, commit, updated_at` |
 | `wh_anchors` | Ledger anchors | `hour_start, merkle_root, tx_ref` |
 | `wh_sync_runs` | The sync itself | `run_id, started_at, finished_at, source, rows_seen, rows_written, rows_skipped, status` |
 

@@ -45,3 +45,7 @@ Phase 0 capacity + this ADR (disk under 70%, R2 bucket reachable, memory caps) â
 - Host limits (disk, swap) return without the Phase 0 prune job and memory caps.
 - Two state authorities: XState must stay a reducer over ledger events; the Phase 6 shadow comparison guards this.
 - Unverified at decision time: whether Databend v1.2.881 can write Iceberg (it mounts catalogs for reading; otherwise the archive writer uses a separate Iceberg library), and pgvector availability in the index Postgres image.
+
+## Amendment 2026-12-28: Redpanda retirement reversed
+
+The owner reversed the Redpanda retirement above on 2026-12-28. Redpanda is deployed again (`infra/vps/substrate-prod-redpanda.service`, loopback only) and holds derived analytics copies only: recall telemetry on its way to ClickHouse `substrate_recall_events`. It is never the queue (NATS JetStream stays the one bus) or the ledger, and the CDC relay stays off.

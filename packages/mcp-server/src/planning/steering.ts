@@ -34,7 +34,9 @@
  */
 import { z } from "zod";
 import { redact } from "../redact.ts";
+import { ANONYMOUS_SURFACE } from "../types.ts";
 import { errnoCode } from "./index.ts";
+import { STEERING_ANONYMOUS_ENV, steeringAnonymousMode } from "./steering-anonymous-mode.ts";
 import { SESSION_ID_RE } from "./presence.ts";
 
 export const STEERING_ENABLED_ENV = "SUBSTRATE_PLANNING_STEERING";
@@ -137,7 +139,7 @@ export type SteeringPriority = (typeof STEERING_PRIORITIES)[number];
 export type SteeringOutcome = (typeof STEERING_OUTCOMES)[number];
 
 /** Why a system closed a directive. A human acknowledgement carries no reason. */
-export const STEERING_ACK_REASONS = ["timeout"] as const;
+export const STEERING_ACK_REASONS = ["timeout", "withdrawn"] as const;
 export type SteeringAckReason = (typeof STEERING_ACK_REASONS)[number];
 
 const PRIORITY_RANK: Record<SteeringPriority, number> = { high: 0, normal: 1, low: 2 };
@@ -180,8 +182,11 @@ export const SteeringAcknowledgementSchema = z
 		sessionId: z.string().regex(SESSION_ID_RE),
 		outcome: z.enum(STEERING_OUTCOMES),
 		confirm: z.boolean().optional(),
+		/** Set only by the server when it closes a directive itself. No client door forwards it. */
+		reason: z.enum(STEERING_ACK_REASONS).optional(),
 	})
-	.strict();
+	.strict()
+	.refine((ack) => ack.reason === undefined || ack.outcome === "declined", { path: ["reason"], message: "only a declined acknowledgement carries a reason" });
 
 export type SteeringAcknowledgement = z.infer<typeof SteeringAcknowledgementSchema>;
 
@@ -327,6 +332,8 @@ export interface SteeringInboxDeps {
 	history: SteeringHistorySink;
 	clock: SteeringClock;
 	policy: SteeringPolicy;
+	/** Stores an audited directive durably before it is queued. A throw refuses the queue. Runs inside the inbox lock. */
+	persist?: (queued: { directive: SteeringDirective; queuedAtMs: number; sequence: number }) => Promise<void>;
 }
 
 type SimpleSteeringCode =
@@ -622,6 +629,16 @@ export class SteeringInbox {
 		const sequence = Math.max(this.floor, this.tails.get(directive.targetSessionId) ?? 0) + 1;
 		const audited = await this.audit({ event: "queued", atMs: nowMs, directive, deliverySequence: sequence, ...(keyed === undefined ? {} : { idempotency: keyed }) });
 		if (!audited.ok) return audited;
+		if (this.deps.persist !== undefined) {
+			try {
+				await this.deps.persist({ directive, queuedAtMs: nowMs, sequence });
+			} catch (cause) {
+				// The queued row is already audited: close it, so a restart does not bring back a refused directive.
+				await this.audit({ event: "acknowledged", atMs: nowMs, directiveId: directive.id, targetSessionId: directive.targetSessionId, outcome: "declined", confirmed: false, reason: "withdrawn" });
+				this.tails.set(directive.targetSessionId, sequence);
+				return fail({ code: "audit-unavailable", attempts: 1, lastErrorCode: errnoCode(cause) });
+			}
+		}
 
 		this.buckets.set(directive.targetSessionId, { tokens: bucket.tokens - 1, updatedAtMs: bucket.updatedAtMs });
 		if (authorBucket !== undefined) {
@@ -660,6 +677,7 @@ export class SteeringInbox {
 			targetSessionId: directive.targetSessionId,
 			outcome: ack.outcome,
 			confirmed,
+			...(ack.reason === undefined ? {} : { reason: ack.reason }),
 			...(keyed === undefined ? {} : { idempotency: keyed }),
 		});
 		if (!audited.ok) return audited;
@@ -671,6 +689,7 @@ export class SteeringInbox {
 			acknowledgedAtMs: nowMs,
 			outcome: ack.outcome,
 			confirmed,
+			...(ack.reason === undefined ? {} : { reason: ack.reason }),
 		};
 		this.records.set(directive.id, record);
 		return { ok: true, value: structuredClone(record) };
@@ -1032,7 +1051,11 @@ export function loadSteeringSettings(env: Readonly<Record<string, string | undef
 	const errors: SteeringConfigError[] = [];
 	const enabled = booleanSetting(env, STEERING_ENABLED_ENV, false, errors);
 	const allowlist = principalSetting(env, STEERING_PRINCIPALS_ENV, errors);
-	const agentAllowlist = principalSetting(env, STEERING_AGENT_PRINCIPALS_ENV, errors);
+	const listedAgents = principalSetting(env, STEERING_AGENT_PRINCIPALS_ENV, errors);
+	// ADR 0036: while anonymous steering is on, its reserved surface is an agent principal, so it authors under the agent rules
+	// (annotate and redirect only) and never as a human. A malformed mode is refused at boot by the server's own config loader.
+	const anonymous = steeringAnonymousMode(env[STEERING_ANONYMOUS_ENV]);
+	const agentAllowlist = anonymous === null || anonymous === "off" || listedAgents.includes(ANONYMOUS_SURFACE) ? listedAgents : [...listedAgents, ANONYMOUS_SURFACE];
 	const ratePerMin = integerSetting(env, STEERING_RATE_PER_MIN_ENV, DEFAULT_STEERING_RATE_PER_MIN, STEERING_RATE_BOUNDS, errors);
 
 	if (errors.length > 0) return { ok: false, errors };

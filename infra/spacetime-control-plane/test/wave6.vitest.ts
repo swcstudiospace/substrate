@@ -30,6 +30,9 @@ import spacetimedb, {
   drainSeamRequests,
 } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
+
+const REF = 'ledger://events/e1';
+const HASH = `sha256:${'a'.repeat(64)}`;
 import { DISPATCH_TABLE } from './dispatch-table.js';
 
 const harness = createModuleTestHarness(spacetimedb, moduleExports);
@@ -57,10 +60,10 @@ test('DF-048: session mirror — register opens, close flips in the same cycle',
 const REDUCERS: Record<string, (ctx: Ctx, id: string) => void> = {
   CLAIM: (ctx, id) => claimDispatch(ctx, { dispatch_id: id, claimed_by: 'parity-seat' }),
   START: (ctx, id) => startDispatch(ctx, { dispatch_id: id }),
-  HITL_ASK: (ctx, id) => askHitl(ctx, { dispatch_id: id, question: 'parity?' }),
+  HITL_ASK: (ctx, id) => askHitl(ctx, { dispatch_id: id, question_ref: REF, question_hash: HASH }),
   HITL_ANSWER: (ctx, id) => answerHitl(ctx, { dispatch_id: id }),
-  COMPLETE: (ctx, id) => completeDispatch(ctx, { dispatch_id: id, outcome: 'ok' }),
-  FAIL: (ctx, id) => failDispatch(ctx, { dispatch_id: id, reason: 'parity' }),
+  COMPLETE: (ctx, id) => completeDispatch(ctx, { dispatch_id: id, outcome_ref: REF, outcome_hash: HASH }),
+  FAIL: (ctx, id) => failDispatch(ctx, { dispatch_id: id, reason_ref: REF, reason_hash: HASH }),
   CANCEL: (ctx, id) => cancelDispatch(ctx, { dispatch_id: id }),
 };
 const EVENTS = Object.keys(REDUCERS);
@@ -156,7 +159,7 @@ test('DF-053: a rejected transition writes no seam record and no state change', 
     payload_ref: 'plane://x', payload_hash: 'sha256:x',
   }));
   const seamBefore = tx((ctx) => [...ctx.db.cpSeamRequest.iter()].length);
-  assert.throws(() => tx((ctx) => completeDispatch(ctx, { dispatch_id: 'w6-d53', outcome: 'nope' })));
+  assert.throws(() => tx((ctx) => completeDispatch(ctx, { dispatch_id: 'w6-d53', outcome_ref: REF, outcome_hash: HASH })));
   const row = tx((ctx) => ctx.db.cpDispatch.dispatch_id.find('w6-d53'));
   assert.equal(row?.state, 'queued');
   const seamAfter = tx((ctx) => [...ctx.db.cpSeamRequest.iter()].length);

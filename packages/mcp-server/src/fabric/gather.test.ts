@@ -140,6 +140,23 @@ describe("gatherFabricFacts", () => {
 		expect(buildFabricStatus(facts).showback).toEqual([]);
 	});
 
+	test("NATS, the hosted copies and R2 get showback rows, and unmeasured traffic reads null (XFD-85)", async () => {
+		const facts = await gatherFabricFacts(
+			sources({
+				natsSnapshot: () => ({ mode: "enforce", probe: "ok", lastCall: "ok", breaker: "closed", published: 2, failed: 1, skipped: 0, otherSucceeded: 3, bytesIn: 40 }),
+				showbackReadings: () => [
+					{ plane: "dragonfly-cloud", requests: Number.NaN, bytesIn: null, bytesOut: null },
+					{ plane: "r2", requests: 5, bytesIn: 100, bytesOut: 7 },
+				],
+			}),
+		);
+		expect(facts.showback).toEqual([
+			{ plane: "nats", requests: 6, bytesIn: 40, bytesOut: null, priced: false },
+			{ plane: "dragonfly-cloud", requests: null, bytesIn: null, bytesOut: null, priced: false },
+			{ plane: "r2", requests: 5, bytesIn: 100, bytesOut: 7, priced: false },
+		]);
+	});
+
 	test("every plane that answers reports its real state", async () => {
 		const facts = await gatherFabricFacts(sources());
 		expect(facts.checkedAt).toBe(NOW);

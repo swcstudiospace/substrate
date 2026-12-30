@@ -144,7 +144,8 @@ async function pgSelect(pgUrl: string, statement: string): Promise<DatabendSourc
  * the prune permanently skipped on a count mismatch.
  */
 const MIRROR_SOURCE_FROM = {
-	memory_entries: "FROM memory_entries",
+	// A forgotten entry (`superseded_by` = `forgotten:<id>`, memory-forget.ts) never reaches the warehouse, so a sync cannot undo an erasure.
+	memory_entries: "FROM memory_entries WHERE (superseded_by IS NULL OR superseded_by NOT LIKE 'forgotten:%')",
 	graph_edges: "FROM graph_edges",
 	graph_steps: "FROM graph_steps",
 } as const;
@@ -200,6 +201,27 @@ export async function readGraphStepsSource(pgUrl: string, limit: number, offset 
 	assertLimit(limit);
 	assertOffset(offset);
 	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state ${MIRROR_SOURCE_FROM.graph_steps} ORDER BY graph_id, node_id, step LIMIT ${limit} OFFSET ${offset}`);
+}
+
+/** Whether this database has the receipt table: it exists only once `SUBSTRATE_TOOL_RECEIPTS` has migrated it. */
+export async function hasToolReceiptsSource(pgUrl: string): Promise<boolean> {
+	const [row] = await pgSelect(pgUrl, "SELECT to_regclass('tool_call_receipts') IS NOT NULL AS present");
+	return row?.present === "true";
+}
+
+/**
+ * Tool receipts in (recorded_at, receipt_id) order, from `since` on (null: all).
+ * Argument names arrive comma-joined; the arguments themselves were never stored.
+ */
+export async function readToolReceiptsSource(pgUrl: string, since: string | null, limit: number, offset = 0): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	assertOffset(offset);
+	// Re-rendered from the parsed instant, so no caller text reaches the statement.
+	const where = since === null ? "" : ` WHERE recorded_at >= '${new Date(since).toISOString()}'::timestamptz`;
+	return pgSelect(
+		pgUrl,
+		`SELECT receipt_id, call_id, tool, member, outcome, started_at, duration_ms, args_digest, array_to_string(args_keys, ',') AS args_keys, result_digest, summary, surface, session_id, repo, graph_id, node_id, event_id, event_hash, recorded_at FROM tool_call_receipts${where} ORDER BY recorded_at, receipt_id LIMIT ${limit} OFFSET ${offset}`,
+	);
 }
 
 /**
@@ -432,8 +454,9 @@ export async function readAndaDecisionsSource(env: LedgerEnvRecord, limit: numbe
  * persistRun sink is wired to the ledger's recall-runs table (greptime
  * insertAndaRecallRun; read back here with the same column list as
  * recentAndaRecallRuns). Columns: run_id, query_hash, space, state,
- * hit_count, sources_used, cache, nexus, parity (JSON or null), ts. Returns
- * null when unconfigured, like readEventsSource.
+ * hit_count, sources_used, cache, nexus, parity (JSON or null), latency_ms
+ * (null on rows recorded without one), ts. Returns null when unconfigured,
+ * like readEventsSource.
  *
  * Formation has deliberately NO reader here: the formation outbox is a pure
  * in-process queue in the serving process (anda/formation.ts) with no durable
@@ -446,7 +469,7 @@ export async function readAndaRecallRunsSource(env: LedgerEnvRecord, limit: numb
 	if (!env.GREPTIME_URL?.trim()) return null;
 	const rows = await ledgerQuery(
 		env,
-		`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${limit}`,
+		`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "latency_ms", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${limit}`,
 	);
 	return toSourceRows(rows);
 }

@@ -4,6 +4,7 @@ import { Analytics } from "./extra-planes-analytics.ts";
 import { ClickHousePlane, createFakeClickHousePort } from "./planes/clickhouse.ts";
 import { RedpandaPlane, createFakeRedpandaPort } from "./planes/redpanda.ts";
 import { RECALL_EVENTS_TABLE, buildRecallEvent } from "./recall-telemetry.ts";
+import { TOOL_EVENTS_TABLE } from "./tool-telemetry.ts";
 
 const event = (n = 0) => buildRecallEvent({ surface: "omp", query: `q${n}`, scope: undefined, entries: 1, derived: 0, degraded: false, latencyMs: 5, hybrid: "off", atMs: 1_000_000 + n });
 const settle = () => new Promise((r) => setTimeout(r, 5));
@@ -19,7 +20,7 @@ function rig(env: Record<string, string>, opts: { redpanda?: boolean; clickhouse
 
 describe("settings", () => {
 	test("all off by default, toggles are case-insensitive", () => {
-		expect(loadAnalyticsSettings({})).toEqual({ recallTelemetry: false, telemetrySink: false, embeddingDrift: false });
+		expect(loadAnalyticsSettings({})).toEqual({ recallTelemetry: false, toolTelemetry: false, telemetrySink: false, embeddingDrift: false });
 		expect(loadAnalyticsSettings({ SUBSTRATE_RECALL_TELEMETRY: " ON " }).recallTelemetry).toBe(true);
 	});
 });
@@ -52,6 +53,21 @@ describe("Analytics", () => {
 		await r.a.stop();
 		expect(r.ch.tables.get(RECALL_EVENTS_TABLE)).toHaveLength(1);
 		expect(r.a.stats().sink).toMatchObject({ enabled: true, inserted: 1 });
+	});
+	test("tool calls publish only under their own flag, and the sink then writes them", async () => {
+		const report = { surface: "omp", tool: "graph_claim", outcome: "denied", latencyMs: 0 } as const;
+		const off = rig({ SUBSTRATE_RECALL_TELEMETRY: "on" });
+		off.a.recordTool(report);
+		await settle();
+		expect(off.rp.calls).toBe(0);
+		const on = rig({ SUBSTRATE_TOOL_TELEMETRY: "on", SUBSTRATE_TELEMETRY_SINK: "on" });
+		on.a.recordTool(report);
+		await settle();
+		on.a.startSink(5);
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		await on.a.stop();
+		expect(on.ch.tables.get(TOOL_EVENTS_TABLE)).toMatchObject([{ tool: "graph_claim", outcome: "denied" }]);
+		expect(on.a.stats().tools).toMatchObject({ enabled: true, published: 1 });
 	});
 	test("the sink does not exist without both planes", () => {
 		expect(rig({ SUBSTRATE_TELEMETRY_SINK: "on" }, { clickhouse: false }).a.stats().sink.enabled).toBe(false);

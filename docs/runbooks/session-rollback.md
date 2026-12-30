@@ -49,7 +49,7 @@ substrate session checkpoints [--session ID] [--surface S] [--offline] [--json]
 substrate session rollback <ckpt|seq|previous> [--session ID] [--surface S] [--dry-run] [--force] [--offline] [--json]
 substrate session recover [--json]
 substrate session sync [--json]
-substrate session hook <turn|plan-step|steering|baseline|context|room> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]
+substrate session hook <turn|plan-step|steering|baseline|context|room|todo|nudges> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]
 substrate session hook-config <claude-code|git-post-commit|steering|baseline|context|zcode|room>
 substrate session hook-install claude-code --settings PATH [--write]
 ```
@@ -95,9 +95,11 @@ substrate session hook-config git-post-commit    # plan-step: a post-commit scri
 substrate session hook-config steering           # print-only: separate historical/live IDs and binding-file reference; no proof in script or argv
 substrate session hook-config baseline           # baseline: a script body that runs `substrate session hook baseline --surface "$SURFACE"` once at session start, in the foreground
 substrate session hook-config context            # context: a script body that runs `substrate session hook context --surface "$SURFACE"` in the foreground and keeps its stdout, the digest
-substrate session hook-install claude-code --settings ~/.claude/settings.json          # dry run: prints the Stop hook it would add; writes nothing
-substrate session hook-install claude-code --settings ~/.claude/settings.json --write  # merges the Stop hook; keeps the previous file as settings.json.substrate-backup
+substrate session hook-install claude-code --settings ~/.claude/settings.json          # dry run: prints the hooks it would add; writes nothing
+substrate session hook-install claude-code --settings ~/.claude/settings.json --write  # merges the Stop, PostToolUse(TodoWrite|TaskCreate|TaskUpdate), UserPromptSubmit, SessionStart and SessionEnd hooks; keeps the previous file as settings.json.substrate-backup
 ```
+
+The `todo` and `nudges` hooks forward `STEERING_SESSION_ID` from their environment, when it is set, as the session's live handle.
 
 - **Claude Code.** Merge the printed `hooks` object into `.claude/settings.json` (this project) or `~/.claude/settings.json` (every project); if a `Stop` list exists, add the entry to it. `substrate` must be on the PATH of the hook (otherwise replace it with `bun <checkout>/packages/cli/src/index.ts`).
 - **git.** Save the printed script as `.git/hooks/post-commit` and `chmod +x` it, or append its command line to an existing `post-commit`. The commit never waits for it. There is no envelope on stdin, so the session is the one that already has checkpoints in the worktree; add `--session ID` to the command line when there could be several.

@@ -31,6 +31,30 @@ SpacetimeDB lets any client that can reach a database call its reducers, so the 
   subscriptions, not even the owner's. Operators read dispatches and steering commands through
   `operator_dispatches` and `operator_steering_commands`.
 
+## Live steering layer
+
+`live_directive`, `session_liveness`, `session_tail` and `session_subscriber` are derived copies the server publishes;
+they hold ids, hashes and redacted summaries. The owner grants the server's writer identity with `grant_live_writer`.
+A client whose identity the server has bound to its session reads `my_live_directives`; operators subscribe to
+`operator_session_liveness` and `operator_session_tail`. The server reads `live_steering_commands` and
+`live_board_sessions` only when `SUBSTRATE_SPACETIME_CONTROL=readwrite` (ADR 0030 amendment).
+
+## References, not words
+
+`issue_steering` takes `payload_ref` and `payload_hash`, `ask_hitl` takes `question_ref` and `question_hash`,
+`complete_dispatch` takes `outcome_ref` and `outcome_hash`, and `fail_dispatch` takes `reason_ref` and `reason_hash`. A
+reference is a `scheme://` URI into the data plane and a hash is `sha256:<64 hex>`; anything else is refused. The columns
+(`payload`, `hitl_question`, `outcome`) hold the pair as JSON, so publishing needs no column change.
+
+## Durable export
+
+`issue_steering`, `decide_steering`, `complete_dispatch`, `fail_dispatch` and `cancel_dispatch` also queue a
+`steering.export` seam row. The drain never sends it: the exporter
+(`packages/mcp-server/src/planes/spacetime-exporter-run.ts`) claims it with `claim_seam_export`, writes it durably
+through CF-STEERING-05 (which keeps it in the `live_facts` hypertable) and calls `complete_seam_export`. The exporter
+installs as `infra/vps/substrate-steering-exporter.service`. After five failed attempts the row stays `failed` until
+`replay_seam_export`.
+
 ## Delivery
 
 The drain POSTs `{ request_id, kind, payload }` with `Authorization: Bearer <token>`. It delivers at least once, so

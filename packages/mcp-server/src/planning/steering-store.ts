@@ -3,7 +3,7 @@
  *
  * `SteeringInbox` appends every `queued` and `acknowledged` transition to a `SteeringHistorySink`.
  * This module is the Postgres-backed implementation of that port, over the append-only table
- * `planning_steering_audit` (migration version 33, see `index-store.ts`; version 34 adds the nullable `reason` column).
+ * `planning_steering_audit` (migration version 33, see `index-migrations.ts`; version 34 adds the nullable `reason` column).
  *
  * What it guarantees:
  * - Append-only. There is no update or delete method, and none is needed. Application-level only: a

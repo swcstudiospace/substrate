@@ -178,6 +178,21 @@ describe("docs-allmarkdown selection", () => {
 		expect(fs.reads.some((path) => path.endsWith("/link.md"))).toBe(false);
 	});
 
+	test("a linked worktree, submodule or .wt directory nested in a checkout is not walked", async () => {
+		const { fs, plan } = await planTree(
+			{
+				"/repos/alpha/README.md": "# alpha\n",
+				"/repos/alpha/.wt/feat/README.md": "# worktree copy\n",
+				"/repos/alpha/trees/feat/.git": "gitdir: /repos/alpha/.git/worktrees/feat\n",
+				"/repos/alpha/trees/feat/docs/b.md": "# feature\n",
+				"/repos/alpha/docs/a.md": "# a\n",
+			},
+			{ datasets: { alpha: "alpha" }, known: ["alpha"] },
+		);
+		expect(sentPaths(plan, "alpha")).toEqual(["README.md", "docs/a.md"]);
+		expect(fs.reads.some((path) => path.includes("/.wt/") || path.includes("/trees/"))).toBe(false);
+	});
+
 	test("dedup keeps one copy per group: a worktree's identical page is not sent again", async () => {
 		const { plan } = await planTree(
 			{

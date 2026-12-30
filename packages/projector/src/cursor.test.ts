@@ -3,7 +3,7 @@
  * does not touch the live hooks file.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -77,6 +77,23 @@ describe("cursor projector", () => {
 		);
 		expect(desired.stop?.command).toBe("bun /opt/substrate/cursor-stop.ts >/dev/null 2>&1 || true");
 		expect(result.stdout).not.toContain(CLI);
+	});
+
+	test("capture on replaces the content-free summary with the receipt hook, and off takes it out again", () => {
+		const dir = mkdtempSync(join(tmpdir(), "cursor-capture-"));
+		made.push(dir);
+		const path = join(dir, "hooks.json");
+		writeFileSync(path, `${JSON.stringify({ version: 1, hooks: {} })}\n`);
+		const hooks = () => (JSON.parse(readFileSync(path, "utf8")) as { hooks: Record<string, Array<{ command: string }>> }).hooks;
+		const capture = `SUBSTRATE_CAPTURE_TOOLS=on bun ${join(import.meta.dir, "tool-capture-hook.ts")} --surface cursor >/dev/null 2>&1 || true`;
+
+		expect(run(["--path", path], { SUBSTRATE_CAPTURE_TOOLS: "on" }).code).toBe(0);
+		expect(hooks().postToolUse?.map((entry) => entry.command)).toEqual([capture]);
+		expect(hooks().postToolUseFailure?.map((entry) => entry.command)).toEqual([capture]);
+
+		expect(run(["--path", path]).code).toBe(0);
+		expect(hooks().postToolUse?.[0]?.command).toContain("emit --kind tool.call");
+		expect(hooks().postToolUseFailure).toEqual([]);
 	});
 
 	test("with no --path the hooks file is ~/.cursor/hooks.json", () => {

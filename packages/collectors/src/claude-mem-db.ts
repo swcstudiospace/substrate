@@ -7,7 +7,7 @@
  * reaches this process whole.
  */
 import { Database } from "bun:sqlite";
-import { type FeedName, LIST_COLUMNS, MAX_FIELD_CHARS, MAX_LIST_JSON_CHARS, TEXT_COLUMNS } from "./claude-mem-map.ts";
+import { type FeedName, isSensitiveType, LIST_COLUMNS, MAX_FIELD_CHARS, MAX_LIST_JSON_CHARS, MAX_TYPE_CHARS, TEXT_COLUMNS } from "./claude-mem-map.ts";
 
 /** Every column this module reads, per table. */
 const REQUIRED: Readonly<Record<string, readonly string[]>> = {
@@ -19,7 +19,7 @@ const REQUIRED: Readonly<Record<string, readonly string[]>> = {
 
 // Every statement is a fixed string: nothing read from anywhere becomes SQL text. Names are cut at 500 characters.
 const OBSERVATION_HEADS = `SELECT t.id AS id, '1' AS rev, t.created_at_epoch AS created_at_epoch, substr(t.project, 1, 500) AS project,
-	substr(t.merged_into_project, 1, 500) AS merged_into_project, substr(t.branch, 1, 500) AS branch, substr(t.type, 1, 500) AS type,
+	substr(t.merged_into_project, 1, 500) AS merged_into_project, substr(t.branch, 1, 500) AS branch, substr(t.type, 1, ${MAX_TYPE_CHARS + 1}) AS type,
 	substr(t.memory_session_id, 1, 500) AS memory_session_id, substr(s.content_session_id, 1, 500) AS content_session_id, substr(s.platform_source, 1, 500) AS platform_source
 	FROM observations t LEFT JOIN sdk_sessions s ON s.memory_session_id = t.memory_session_id`;
 
@@ -143,7 +143,7 @@ export class ClaudeMemDb {
 	 * at each stop. It writes an observation once; a later revision of one is its own upkeep, not something new.
 	 */
 	editedRevisions(upTo: number): Map<number, string> {
-		const rows = records(this.db.query("SELECT id, CAST(sync_rev AS TEXT) AS rev FROM session_summaries WHERE id <= ? AND sync_rev <> '1' ORDER BY id").all(upTo));
+		const rows = records(this.db.query("SELECT id, CAST(sync_rev AS TEXT) AS rev FROM session_summaries WHERE id <= ? AND CAST(sync_rev AS TEXT) <> '1' ORDER BY id").all(upTo));
 		const revisions = new Map<number, string>();
 		for (const { id, rev } of rows) if (typeof id === "number" && typeof rev === "string") revisions.set(id, rev);
 		return revisions;
@@ -158,14 +158,19 @@ export class ClaudeMemDb {
 		return found;
 	}
 
-	/** Whether any observation of this session, however old, has `sensitive` anywhere in its type. No text is read. */
+	/**
+	 * Whether any observation of this session, however old, has a type that reads as `sensitive`. The test is the
+	 * mapper's own, so both layers agree on a disguised spelling; SQL's `lower` folds ASCII only. No text is read.
+	 */
 	hasSensitive(contentSessionId: string, memorySessionId: string): boolean {
-		const found = this.db
-			.query(
-				`SELECT 1 AS found FROM observations WHERE instr(lower(type), 'sensitive') > 0 AND memory_session_id IN
-					(SELECT memory_session_id FROM sdk_sessions WHERE content_session_id = ? UNION SELECT ?) LIMIT 1`,
-			)
-			.all(contentSessionId, memorySessionId);
-		return found.length > 0;
+		const types = records(
+			this.db
+				.query(
+					`SELECT DISTINCT substr(type, 1, ${MAX_TYPE_CHARS + 1}) AS type FROM observations WHERE memory_session_id IN
+						(SELECT memory_session_id FROM sdk_sessions WHERE content_session_id = ? UNION SELECT ?)`,
+				)
+				.all(contentSessionId, memorySessionId),
+		);
+		return types.some(({ type }) => typeof type === "string" && isSensitiveType(type));
 	}
 }

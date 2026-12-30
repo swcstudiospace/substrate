@@ -5,7 +5,7 @@ import {
 	steeringSessionWithoutSecrets,
 	type LiveSessionAccess, type LiveSessionAuthority, type LiveSessionCaller, type LiveSessionCloseResult,
 	type LiveSessionFailure, type LiveSessionInput, type LiveSessionIssueResult, type LiveSessionListQuery,
-	type LiveSessionListResult, type LiveSessionMetadata, type LiveSessionOperation, type LiveSessionResult,
+	type LiveSessionListResult, type LiveSessionMetadata, type LiveSessionOperation, type LiveSessionOrigin, type LiveSessionResult,
 	type LiveSessionSnapshot, type LiveSessionTransitionResult,
 } from "./steering-sessions-store.ts";
 
@@ -116,6 +116,11 @@ export class TestLiveSessionAuthority implements LiveSessionAuthority {
 	}
 	async listVisible(caller: LiveSessionCaller, query: LiveSessionListQuery): Promise<LiveSessionListResult> { return this.list(caller, query); }
 	async listMetadata(query: LiveSessionListQuery & { repoId: string; seen?: boolean }): Promise<LiveSessionListResult> { return this.list(null, query); }
+	async originOf(sessionId: string): Promise<LiveSessionOrigin> {
+		if (this.unavailable) return failed();
+		const row = this.rows.get(sessionId);
+		return row ? { ok: true, ownerSurface: row.snapshot.ownerSurface, repoId: row.snapshot.session.repo_id } : denied();
+	}
 }
 
 export function createTestLiveSessionAuthority(options: { nowMs?: number; leaseSeconds?: number } = {}): TestLiveSessionAuthority {

@@ -26,6 +26,7 @@ export type WakeReason =
 	| "not_granted" // the sender may not reach this repo, or the surface may not be told of this task
 	| "refused" // the steering queue refused the notice (detail = refusal code)
 	| "messaging_off" // steering messaging is disabled
+	| "wake_suppressed" // the task's wake chain reached its hop or repeat limit (CF-THREADS-20)
 	| "budget" // the wake ran out of its time budget, or of its ROOM_WAKE_SESSIONS_MAX sessions (detail = session-cap)
 	| "error";
 
