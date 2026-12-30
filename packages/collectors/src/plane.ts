@@ -2,8 +2,9 @@
  * The collectors' side of the data plane surface CF-COLLECTORS-01 to 17. Every call is fail-open: an unreachable or
  * switched-off data plane leaves each collector doing what it did before, and nothing here ever throws into a pass
  * for a server that did not answer. Moves go through `dataplane_act`; reports that repeat (checkpoints, snapshots,
- * attestations, brief deliveries) are ledger events the server reads. A report repeats only when it says something
- * new, or as often as the server needs to hear that nothing changed.
+ * attestations, brief deliveries) are ledger events the server reads. Collectors pass every few seconds, so no call
+ * is made per pass: it is made when it says something new, or as often as the server needs to hear that nothing
+ * changed, and one the server does not take is retried after a doubling wait.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -81,6 +82,34 @@ function memory(plane: Plane): Map<string, unknown> {
 	return known;
 }
 
+/** An unchanged call is made again this often: drift counts, session snapshots, identity names. */
+export const FORMAT_REPORT_MS = 3_600_000;
+/** The first wait after a call the server refused or did not answer; it doubles up to {@link FORMAT_REPORT_MS}. */
+export const RETRY_MS = 30_000;
+/** How long the fetched rules and identity mappings are used before an operator's change is looked for. */
+export const REFRESH_MS = 300_000;
+
+interface Said {
+	readonly says: string;
+	readonly at: number;
+	readonly wait: number;
+	readonly taken: boolean;
+}
+
+/**
+ * Makes `call`, which answers whether the server took it, unless the last one under `id` said the same and its wait
+ * is not over: `resendMs` after a taken one, the doubling retry wait after another.
+ */
+async function once(plane: Plane, id: string, says: string, now: number, call: () => Promise<boolean>, resendMs: number = FORMAT_REPORT_MS): Promise<void> {
+	const known = memory(plane);
+	const last = known.get(id) as Said | undefined;
+	const same = last !== undefined && last.says === says;
+	if (same && now - last.at < last.wait) return;
+	const taken = await call();
+	const wait = taken ? resendMs : same && !last.taken ? Math.min(last.wait * 2, FORMAT_REPORT_MS) : RETRY_MS;
+	known.set(id, { says, at: now, wait, taken });
+}
+
 /** The state of the record a create names, whether this call made it or replayed it. */
 const recordOf = (reply: Reply | null): Rec | null => (reply?.ok === true ? reply.record : null);
 
@@ -93,6 +122,8 @@ export class SourceLease {
 	private key: string | null = null;
 	private fence = 0;
 	private lost = false;
+	/** What the last call to the server settled, and until when it stands. */
+	private settled: { readonly state: LeaseState; readonly until: number } | null = null;
 
 	constructor(
 		private readonly plane: Plane,
@@ -105,9 +136,19 @@ export class SourceLease {
 	/**
 	 * Takes or renews the lease; call before each pass. `refused`: another instance holds the source, or this one
 	 * was fenced, so nothing may be emitted. `unleased`: the server did not answer, so the pass runs as before.
+	 * A held lease is renewed every third of its ttl, and a refused one asked for again once per ttl.
 	 */
-	async tick(): Promise<LeaseState> {
+	async tick(now: number = Date.now()): Promise<LeaseState> {
 		if (this.lost) return "refused";
+		if (this.settled !== null && now < this.settled.until) return this.settled.state;
+		const state = await this.renewOrAcquire();
+		const ttl = this.ttlSeconds * 1000;
+		const wait = state === "held" ? ttl / 3 : state === "refused" || this.plane.off?.() === true ? ttl : ttl / 6;
+		this.settled = { state, until: now + wait };
+		return state;
+	}
+
+	private async renewOrAcquire(): Promise<LeaseState> {
 		if (this.fence > 0 && this.key !== null) {
 			const renewed = await this.plane.act("CF-COLLECTORS-04", this.key, "renew", { instanceId: this.instanceId, fence: this.fence, ttlSeconds: this.ttlSeconds });
 			if (renewed === null) return "unleased";
@@ -125,6 +166,7 @@ export class SourceLease {
 	async release(): Promise<void> {
 		if (this.key !== null && this.fence > 0) await this.plane.act("CF-COLLECTORS-04", this.key, "release", { instanceId: this.instanceId });
 		this.fence = 0;
+		this.settled = null;
 	}
 
 	private input(): Record<string, unknown> {
@@ -157,20 +199,39 @@ export interface RescanRange {
 /** What re-sending a range did; a string says the source cannot give it. */
 export type Resent = { readonly linesRead: number; readonly keys: readonly string[]; readonly refused: number } | "missing" | "truncated";
 
+/** How often the collector looks for rescans an operator asked for. */
+export const RESCAN_POLL_MS = 60_000;
+
 /** Claims and serves this host's rescans. Offsets are never touched: `resend` only reads the range and posts it. */
-export async function serveRescans(plane: Plane, lease: SourceLease, resend: (range: RescanRange) => Promise<Resent>): Promise<void> {
-	const open = await plane.list("CF-COLLECTORS-02", { keyPrefix: `${lease.host}|${lease.collector}|`, state: ["requested", "claimed"] });
-	for (const record of open ?? []) {
+export async function serveRescans(plane: Plane, lease: SourceLease, resend: (range: RescanRange) => Promise<Resent>, now: number = Date.now()): Promise<void> {
+	const source = `${lease.host}|${lease.collector}|`;
+	const serve = async (record: Rec): Promise<boolean> => {
 		const { sourceId, fromOffset, toOffset } = record.data;
-		if (typeof sourceId !== "string" || typeof fromOffset !== "number" || typeof toOffset !== "number") continue;
+		if (typeof sourceId !== "string" || typeof fromOffset !== "number" || typeof toOffset !== "number") return false;
 		if (record.state === "requested") {
 			const claimed = await plane.act("CF-COLLECTORS-02", record.key, "claim", { instanceId: lease.instanceId });
-			if (claimed?.ok !== true) continue;
+			if (claimed?.ok !== true) return false;
 		}
 		const resent = await resend({ sourceId, fromOffset, toOffset });
-		if (typeof resent === "string") await plane.act("CF-COLLECTORS-02", record.key, "unavailable", { instanceId: lease.instanceId, problem: resent });
-		else await plane.act("CF-COLLECTORS-02", record.key, "report", { instanceId: lease.instanceId, linesRead: resent.linesRead, keys: [...resent.keys], refused: resent.refused });
-	}
+		const answer =
+			typeof resent === "string"
+				? await plane.act("CF-COLLECTORS-02", record.key, "unavailable", { instanceId: lease.instanceId, problem: resent })
+				: await plane.act("CF-COLLECTORS-02", record.key, "report", { instanceId: lease.instanceId, linesRead: resent.linesRead, keys: [...resent.keys], refused: resent.refused });
+		return answer?.ok === true;
+	};
+	await once(
+		plane,
+		`rescans|${source}`,
+		"",
+		now,
+		async () => {
+			const open = await plane.list("CF-COLLECTORS-02", { keyPrefix: source, state: ["requested", "claimed"] });
+			// A served rescan leaves these states, and an operator may ask for it again: only a refused one waits.
+			for (const record of open ?? []) await once(plane, `rescan|${record.key}`, "", now, () => serve(record), 0);
+			return open !== null;
+		},
+		RESCAN_POLL_MS,
+	);
 }
 
 // ── 03 checkpoint mirror ─────────────────────────────────────────────────────
@@ -181,14 +242,20 @@ export type Positions = Record<string, string>;
  * The positions a starting collector resumes from. With no local state the mirrored ones are fetched (the record
  * moves to regressed, then restoring); null means keep today's behaviour.
  */
-export async function restoreCheckpoint(plane: Plane, lease: SourceLease): Promise<Positions | null> {
+export async function restoreCheckpoint(plane: Plane, lease: SourceLease, now: number = Date.now()): Promise<Positions | null> {
 	const key = `${lease.host}|${lease.collector}`;
-	const found = await plane.list("CF-COLLECTORS-03", { keyPrefix: key });
-	let record = found?.find((item) => item.key === key) ?? null;
-	if (record === null || record.state === "retired") return null;
-	if (record.state === "current") record = recordOf(await plane.act("CF-COLLECTORS-03", key, "regress", { positions: {}, fresh: true })) ?? record;
-	if (record.state === "regressed") record = recordOf(await plane.act("CF-COLLECTORS-03", key, "fetch", { instanceId: lease.instanceId })) ?? record;
-	return record.state === "restoring" ? (record.data["positions"] as Positions) : null;
+	let positions: Positions | null = null;
+	await once(plane, `restore|${key}`, "", now, async () => {
+		const found = await plane.list("CF-COLLECTORS-03", { keyPrefix: key });
+		let record = found?.find((item) => item.key === key) ?? null;
+		if (record === null || record.state === "retired") return found !== null;
+		if (record.state === "current") record = recordOf(await plane.act("CF-COLLECTORS-03", key, "regress", { positions: {}, fresh: true })) ?? record;
+		if (record.state === "regressed") record = recordOf(await plane.act("CF-COLLECTORS-03", key, "fetch", { instanceId: lease.instanceId })) ?? record;
+		if (record.state !== "restoring") return false;
+		positions = record.data["positions"] as Positions;
+		return true;
+	});
+	return positions;
 }
 
 /** Below the server's payload bound (16000 bytes), past which an event loses its whole payload, action included. */
@@ -212,49 +279,91 @@ function parts(positions: Positions): Positions[] {
 	return made;
 }
 
-export async function mirrorCheckpoint(plane: Plane, lease: SourceLease, positions: Positions): Promise<void> {
+export async function mirrorCheckpoint(plane: Plane, lease: SourceLease, positions: Positions, now: number = Date.now()): Promise<void> {
 	const known = memory(plane);
 	const id = `checkpoint|${lease.host}|${lease.collector}`;
 	const last = known.get(id) as Positions | undefined;
 	const moved = last === undefined ? positions : Object.fromEntries(Object.entries(positions).filter(([source, position]) => last[source] !== position));
-	if (last === undefined) {
-		const made = await plane.create("CF-COLLECTORS-03", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, generation: 1, positions });
-		if (made?.ok !== true) return;
-		// The first positions are the record itself; the report carries every later one.
-		if (!made.replayed) {
-			known.set(id, { ...positions });
-			return;
+	if (last !== undefined && Object.keys(moved).length === 0) return;
+	const send = async (): Promise<boolean> => {
+		if (last === undefined) {
+			const made = await plane.create("CF-COLLECTORS-03", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, generation: 1, positions });
+			if (made?.ok !== true) return false;
+			// The first positions are the record itself; the report carries every later one.
+			if (!made.replayed) {
+				known.set(id, { ...positions });
+				return true;
+			}
 		}
-	} else if (Object.keys(moved).length === 0) return;
-	// All of it when it fits one event, so a restoring record sees every source; else what moved, in parts.
-	const all = parts(positions);
-	for (const part of all.length === 1 ? all : parts(moved)) {
-		if (!(await plane.report("collector.checkpoint.report", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, positions: part }))) return;
-	}
-	known.set(id, { ...positions });
+		// All of it when it fits one event, so a restoring record sees every source; else what moved, in parts.
+		const all = parts(positions);
+		for (const part of all.length === 1 ? all : parts(moved)) {
+			if (!(await plane.report("collector.checkpoint.report", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, positions: part }))) return false;
+		}
+		known.set(id, { ...positions });
+		return true;
+	};
+	// A refused create waits whatever has moved since; a report that was not taken is sent at once when more has.
+	await once(plane, `${id}|send`, last === undefined ? "create" : JSON.stringify(moved), now, send, 0);
 }
 
 // ── 05 open sessions ─────────────────────────────────────────────────────────
 
-/** Registers every listed session and sends the snapshot the server compares them against. */
-export async function reportSessions(plane: Plane, lease: SourceLease, sessions: readonly string[], known: Set<string>): Promise<void> {
+/** The server closes a session only once this many snapshots in a row omit it. */
+const SNAPSHOTS_PER_CHANGE = 3;
+
+/**
+ * Registers every listed session and sends the snapshot the server compares them against: on as many passes as the
+ * server needs to close a session when the list changes, then as a reminder.
+ */
+export async function reportSessions(plane: Plane, lease: SourceLease, sessions: readonly string[], known: Set<string>, now: number = Date.now()): Promise<void> {
 	for (const sessionId of sessions) {
 		if (known.has(sessionId)) continue;
-		const made = await plane.create("CF-COLLECTORS-05", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, sessionId });
-		if (made?.ok === true) known.add(sessionId);
+		await once(plane, `session|${sessionId}`, "", now, async () => {
+			const made = await plane.create("CF-COLLECTORS-05", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, sessionId });
+			if (made?.ok !== true) return false;
+			known.add(sessionId);
+			return true;
+		});
 	}
-	await plane.report("collector.session.snapshot", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, sessions });
+	const sent = memory(plane);
+	const id = `snapshot|${lease.host}|${lease.collector}`;
+	const listed = [...sessions].sort().join("\n");
+	const last = sent.get(id) as { listed: string; more: number } | undefined;
+	const current = last?.listed === listed ? last : { listed, more: SNAPSHOTS_PER_CHANGE - 1 };
+	sent.set(id, current);
+	await once(plane, `${id}|send`, `${current.more}|${listed}`, now, async () => {
+		const taken = await plane.report("collector.session.snapshot", { host: lease.host, collector: lease.collector, instanceId: lease.instanceId, sessions });
+		if (taken && current.more > 0) current.more -= 1;
+		return taken;
+	});
 }
 
 // ── 14 harness identities ────────────────────────────────────────────────────
 
 export type IdentitySource = "herdr-agent" | "claude-mem-platform";
 
-/** Reports names that have no mapping and returns the approved mappings, raw name to surface; null keeps the last ones. */
-export async function syncIdentities(plane: Plane, source: IdentitySource, unmapped: ReadonlyMap<string, number>): Promise<Map<string, string> | null> {
-	for (const [rawName, seenCount] of unmapped) await plane.create("CF-COLLECTORS-14", { source, rawName, seenCount });
-	const records = await plane.list("CF-COLLECTORS-14", { keyPrefix: `${source}|`, state: ["approved", "applied"] });
-	return records === null ? null : new Map(records.map((record) => [String(record.data["rawName"]), String(record.data["surface"])]));
+/** Reports names that have no mapping and returns the approved mappings, raw name to surface; null before the first answer. */
+export async function syncIdentities(plane: Plane, source: IdentitySource, unmapped: ReadonlyMap<string, number>, now: number = Date.now()): Promise<Map<string, string> | null> {
+	for (const [rawName, seenCount] of unmapped) {
+		await once(plane, `identity|${source}|${rawName}`, "", now, async () => (await plane.create("CF-COLLECTORS-14", { source, rawName, seenCount }))?.ok === true);
+	}
+	const known = memory(plane);
+	const id = `mappings|${source}`;
+	await once(
+		plane,
+		id,
+		"",
+		now,
+		async () => {
+			const records = await plane.list("CF-COLLECTORS-14", { keyPrefix: `${source}|`, state: ["approved", "applied"] });
+			if (records === null) return false;
+			known.set(`${id}|map`, new Map(records.map((record) => [String(record.data["rawName"]), String(record.data["surface"])])));
+			return true;
+		},
+		REFRESH_MS,
+	);
+	return (known.get(`${id}|map`) as Map<string, string> | undefined) ?? null;
 }
 
 // ── 15 format drift ──────────────────────────────────────────────────────────
@@ -269,14 +378,11 @@ export interface FormatRule {
 	readonly expectedFields: readonly string[];
 }
 
-/** How often the further lines of an already reported format are counted to the server. */
-export const FORMAT_REPORT_MS = 3_600_000;
-
 /** Counts what a pass could not read as expected, and applies the operator's rules. Field names only, never values. */
 export class FormatDrift {
 	private readonly seen = new Map<string, { rawType: string; problem: DriftProblem; fieldNames: Set<string>; occurrences: number }>();
-	/** When each format was last counted to the server. */
-	private readonly sentAt = new Map<string, number>();
+	/** The formats the server holds a record of; further lines are counted as reports. */
+	private readonly recorded = new Set<string>();
 	private readonly handled = new Map<string, { rule: FormatRule; lines: number; fields: Set<string> }>();
 	private rules = new Map<string, FormatRule>();
 	/** Lines a drop rule removed, over the life of the process. */
@@ -307,29 +413,47 @@ export class FormatDrift {
 	/** Sends the counts and fetches the current rules. Best effort: it never holds back a pass. */
 	async flush(plane: Plane, now: number = Date.now()): Promise<void> {
 		for (const [id, entry] of this.seen) {
-			const last = this.sentAt.get(id);
-			if (last !== undefined && now - last < FORMAT_REPORT_MS) continue;
-			const counted = { collector: this.collector, rawType: entry.rawType.slice(0, 100), problem: entry.problem, occurrences: entry.occurrences };
-			if (last === undefined) {
-				const made = await plane.create("CF-COLLECTORS-15", { ...counted, fieldNames: [...entry.fieldNames].slice(0, 100) });
-				if (made === null) continue;
-				// The record holds the first count; a record that was already there gets it as a report.
-				if (made.ok && made.replayed && !(await plane.report("collector.format.seen", counted))) continue;
-				if (made.ok) this.sentAt.set(id, now);
-			} else {
-				if (!(await plane.report("collector.format.seen", counted))) continue;
-				this.sentAt.set(id, now);
-			}
-			this.seen.delete(id);
+			await once(plane, `format|${this.collector}|${id}`, "", now, async () => {
+				const counted = { collector: this.collector, rawType: entry.rawType.slice(0, 100), problem: entry.problem, occurrences: entry.occurrences };
+				if (this.recorded.has(id)) {
+					if (!(await plane.report("collector.format.seen", counted))) return false;
+				} else {
+					const made = await plane.create("CF-COLLECTORS-15", { ...counted, fieldNames: [...entry.fieldNames].slice(0, 100) });
+					if (made?.ok !== true) return false;
+					// The record holds the first count; a record that was already there gets it as a report.
+					if (made.replayed && !(await plane.report("collector.format.seen", counted))) return false;
+					this.recorded.add(id);
+				}
+				this.seen.delete(id);
+				return true;
+			});
 		}
+		const rulesId = `rules|${this.collector}`;
 		for (const [rawType, { rule, lines, fields }] of this.handled) {
 			const failed = rule.expectedFields.some((name) => !fields.has(name));
-			if (rule.state === "ruled") await plane.act("CF-COLLECTORS-15", rule.key, "applied", { ruleVersion: rule.ruleVersion, lines });
-			if (failed) await plane.act("CF-COLLECTORS-15", rule.key, "redetect", { ruleVersion: rule.ruleVersion, fieldNames: [...fields].slice(0, 100) });
+			const move = async (action: string, input: Record<string, unknown>): Promise<boolean> => {
+				const taken = (await plane.act("CF-COLLECTORS-15", rule.key, action, input))?.ok === true;
+				// The move changed the rule's state, so the cached rules are stale.
+				if (taken) memory(plane).delete(rulesId);
+				return taken;
+			};
+			if (rule.state === "ruled") await once(plane, `applied|${rule.key}`, String(rule.ruleVersion), now, () => move("applied", { ruleVersion: rule.ruleVersion, lines }));
+			if (failed) await once(plane, `redetect|${rule.key}`, String(rule.ruleVersion), now, () => move("redetect", { ruleVersion: rule.ruleVersion, fieldNames: [...fields].slice(0, 100) }));
 			this.handled.delete(rawType);
 		}
-		const rules = (await plane.query("CF-COLLECTORS-15", "rules", { collector: this.collector })) as FormatRule[] | null | undefined;
-		if (Array.isArray(rules)) this.rules = new Map(rules.map((rule) => [rule.rawType, rule]));
+		await once(
+			plane,
+			rulesId,
+			"",
+			now,
+			async () => {
+				const rules = (await plane.query("CF-COLLECTORS-15", "rules", { collector: this.collector })) as FormatRule[] | null | undefined;
+				if (!Array.isArray(rules)) return false;
+				this.rules = new Map(rules.map((rule) => [rule.rawType, rule]));
+				return true;
+			},
+			REFRESH_MS,
+		);
 	}
 }
 
@@ -362,6 +486,8 @@ export async function submitManifest(plane: Plane, commits: readonly ManifestCom
 		if (sent.has(commit.sha)) continue;
 		const made = await plane.create("CF-COLLECTORS-07", { ...commit });
 		if (made !== null) sent.add(commit.sha);
+		// No data plane here: the next commit would be refused the same way.
+		else if (plane.off?.() === true) return;
 	}
 }
 
@@ -429,14 +555,22 @@ export async function attestHooks(plane: Plane, host: string, installs: readonly
 		}
 		const attestation = { host, hook, target, installedSha256: sha256(installedContent(hook, content)) };
 		const id = `hook|${host}|${hook}|${target}`;
-		const last = known.get(id) as { sha: string; at: number } | undefined;
-		if (last !== undefined && last.sha === attestation.installedSha256 && now - last.at < HOOK_HEARTBEAT_MS) continue;
-		if (last === undefined) {
-			const made = await plane.create("CF-COLLECTORS-16", attestation);
-			if (made?.ok !== true) continue;
-			if (made.replayed && !(await plane.report("collector.hook.attested", attestation))) continue;
-		} else if (!(await plane.report("collector.hook.attested", attestation))) continue;
-		known.set(id, { sha: attestation.installedSha256, at: now });
+		await once(
+			plane,
+			id,
+			attestation.installedSha256,
+			now,
+			async () => {
+				if (!known.has(`${id}|recorded`)) {
+					const made = await plane.create("CF-COLLECTORS-16", attestation);
+					if (made?.ok !== true) return false;
+					known.set(`${id}|recorded`, true);
+					if (!made.replayed) return true;
+				}
+				return plane.report("collector.hook.attested", attestation);
+			},
+			HOOK_HEARTBEAT_MS,
+		);
 	}
 }
 
@@ -472,7 +606,11 @@ export async function reportBrief(plane: Plane, outcome: BriefOutcome): Promise<
 				known.set(id, { says, at, recorded });
 				return;
 			}
-		} else if (made !== null) return;
+		} else if (made !== null) {
+			// Refused: asked again when the brief says something new, or at the next heartbeat.
+			known.set(id, { says, at, recorded });
+			return;
+		}
 	}
 	if (await plane.report("collector.brief.delivered", { ...outcome })) known.set(id, { says, at, recorded });
 }
