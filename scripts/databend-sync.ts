@@ -82,12 +82,12 @@
  * adds the DDL plan to the summary: every warehouse statement, compared with
  * the DDL recorded in scripts/databend-ddl.recorded.json.
  *
- *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
+ *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
-import { hasToolReceiptsSource, readToolReceiptsSource, readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration, countSourceRows } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { hasSteeringAuditSource, hasToolReceiptsSource, readSteeringAuditSource, readToolReceiptsSource, readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration, countSourceRows } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
 import { ledgerChainSql } from "../packages/mcp-server/src/planes/databend.ts";
 import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
@@ -107,7 +107,7 @@ export const DEFAULT_LIMIT = 500;
 export const DEFAULT_MAX_FILES = 500;
 export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
 
-export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "receipts" | "all";
+export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "receipts" | "steering" | "all";
 
 export interface SyncOptions {
 	target: "local" | "cloud";
@@ -159,8 +159,8 @@ export function parseSyncArgs(argv: readonly string[]): SyncOptions {
 			options.target = value;
 		} else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
-			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "receipts" || value === "all") options.source = value;
-			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|receipts|all`);
+			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "receipts" || value === "steering" || value === "all") options.source = value;
+			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all`);
 		} else if (arg === "--limit" || arg.startsWith("--limit=")) {
 			const value = arg === "--limit" ? argv[++i] : arg.slice("--limit=".length);
 			const limit = Number(value);
@@ -1528,6 +1528,112 @@ export async function syncToolReceipts(state: SyncState, limit: number, source: 
 	}
 }
 
+/**
+ * One steering audit row as a wh_events row (F7 warehouse coverage fix): the
+ * audit's transitions are the steering lifecycle wh_v_steering counts, and
+ * until this leg they never reached the warehouse — the ledger events leg
+ * carries session notes (kind `note`: the delivery module's queued summary,
+ * docs-steering state notes), never an applied/declined/timeout transition,
+ * and the ordered event log the audit store also writes has no warehouse
+ * reader. The event id is the ordered event id the audit store itself
+ * derives (`steering:<code-point length>:<directiveId>:<transition>`, see
+ * orderedEventOf in steering-store.ts), so a warehouse row and an ordered-log
+ * row name the same transition; the surface keeps the ordered log's
+ * namespaces (keyed:<surface> for a claimed idempotency surface,
+ * author:<kind> for an unkeyed queue, bare `steering` for an unkeyed
+ * acknowledgement). The acknowledgement outcome — and the timeout reason,
+ * which is what separates an expiry from a considered decline — rides in
+ * the summary, because the view's columns carry no outcome field:
+ * `steering directive acknowledged applied`, `... declined`,
+ * `... declined timeout`.
+ */
+export function steeringEventRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const directiveId = String(row.directive_id ?? "");
+	// The transition names the event kind, so it is clamped to the two
+	// transitions the audit store writes (the same closed set
+	// parseOrderedEventId accepts): anything else lands as steering.unknown
+	// rather than minting a warehouse kind from a stored string.
+	const transition = row.transition === "queued" || row.transition === "acknowledged" ? row.transition : "unknown";
+	// The outcome and reason ride in the summary text (the view has no column
+	// for them), so they are clamped to the audit's own closed vocabularies
+	// (outcomes: applied | declined; the only recorded reason is the sweeper's
+	// timeout): a value outside the set can never smuggle an outcome token
+	// into a summary a warehouse consumer parses.
+	const outcome = row.outcome === "applied" || row.outcome === "declined" ? row.outcome : "unknown";
+	const reason = row.reason === "timeout" ? "timeout" : "";
+	const summary =
+		transition === "queued"
+			? "steering directive queued"
+			: transition === "acknowledged"
+				? `steering directive acknowledged ${outcome}${reason ? ` ${reason}` : ""}`.trim()
+				: `steering directive ${transition}`;
+	const idempotencySurface = row.idempotency_surface === null || row.idempotency_surface === undefined ? "" : scrubCapped(String(row.idempotency_surface));
+	// Author kinds are the audit's closed set (human | agent); anything else
+	// falls back to the bare steering surface instead of a stored string.
+	const authorKind = row.author_kind === "human" || row.author_kind === "agent" ? row.author_kind : "";
+	return eventWarehouseRow(
+		{
+			id: `steering:${[...directiveId].length}:${directiveId}:${transition}`,
+			ts: row.recorded_at ?? null,
+			kind: `steering.${transition}`,
+			surface: idempotencySurface ? `keyed:${idempotencySurface}` : authorKind ? `author:${authorKind}` : "steering",
+			repo: "",
+			graph_id: String(row.target_session_id ?? ""),
+			summary,
+			session_id: String(row.target_session_id ?? ""),
+			actor: String(row.author_principal ?? ""),
+			hash: "",
+			prev: "",
+		},
+		ingestedAt,
+	);
+}
+
+/** The steering audit source a steering sync reads: presence plus one page, receipts-shaped. */
+export interface SteeringAuditSource {
+	present(): Promise<boolean>;
+	read(limit: number, offset: number): Promise<readonly WarehouseRow[]>;
+}
+
+/**
+ * F7: copies steering audit transitions into wh_events, oldest first, one
+ * row per (directive_id, transition). The audit is small and append-only, so
+ * each pass re-reads it whole in pages; insertRows dedupes against the
+ * content hashes the warehouse already holds, so a re-run adds nothing. A
+ * failed batch ends the run: inserting anything later would move past the
+ * rows it lost (the receipts leg's discipline).
+ */
+export async function syncSteeringAudit(state: SyncState, limit: number, source: SteeringAuditSource): Promise<void> {
+	if (!(await source.present())) {
+		state.details.steering = "skipped:no-steering-audit-table";
+		return;
+	}
+	const pageSize = Math.min(limit, INSERT_BATCH_ROWS);
+	if (!(pageSize >= 1)) {
+		state.details.steering = "skipped:invalid-limit";
+		return;
+	}
+	for (let offset = 0; ; offset += pageSize) {
+		const page = await source.read(pageSize, offset);
+		state.totals.seen += page.length;
+		const failed = state.totals.failed;
+		await insertRows(state, "steering", "wh_events", page.map((row) => steeringEventRow(row, state.ingestedAt)));
+		if (state.totals.failed > failed || page.length < pageSize) return;
+	}
+}
+
+async function syncSteering(state: SyncState, options: SyncOptions): Promise<void> {
+	const pgUrl = process.env.SUBSTRATE_PG_URL?.trim();
+	if (!pgUrl) {
+		state.details.steering = "skipped:no-substrate-pg-url";
+		return;
+	}
+	await syncSteeringAudit(state, options.limit, {
+		present: () => hasSteeringAuditSource(pgUrl),
+		read: (limit, offset) => readSteeringAuditSource(pgUrl, limit, offset),
+	});
+}
+
 async function syncReceipts(state: SyncState, options: SyncOptions): Promise<void> {
 	const pgUrl = process.env.SUBSTRATE_PG_URL?.trim();
 	if (!pgUrl) {
@@ -1897,7 +2003,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
 		return 0;
 	}
 
@@ -1946,6 +2052,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	if (options.source === "cache" || options.source === "all") runs.push({ label: "cache", run: () => syncCache(state) });
 	if (options.source === "dlq" || options.source === "all") runs.push({ label: "dlq", run: () => syncDlq(state) });
 	if (options.source === "receipts" || options.source === "all") runs.push({ label: "receipts", run: () => syncReceipts(state, options) });
+	if (options.source === "steering" || options.source === "all") runs.push({ label: "steering", run: () => syncSteering(state, options) });
 	for (const { label, run } of runs) {
 		try {
 			await run();

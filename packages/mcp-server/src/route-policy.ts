@@ -40,8 +40,8 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/repo-scope/status": GATED("repoScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registries, grants and allowlist presence only"),
 	"/events": GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
 	"/events/query": GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),
-	"/docs/search": GATED("scopedDocsRefusal: refused to a scoped caller, since the docs corpus spans every repository"),
-	"/docs/lightrag/query": GATED("scopedDocsRefusal: refused to a scoped caller, since the LightRAG corpus spans every repository"),
+	"/docs/search": GATED("scopedDocsRefusal: refused to a caller granted only some repositories, since the docs corpus spans every repository"),
+	"/docs/lightrag/query": GATED("scopedDocsRefusal: refused to a caller granted only some repositories, since the LightRAG corpus spans every repository"),
 	// insights:begin
 	"/insights": GLOBAL("the insight catalogue: ids, titles and source names; it reads no repository data"),
 	"/insights/:id": GATED("runInsight: authority first, a named repository must be granted, and each source port reads under the caller's own repository and memory-scope grants"),
@@ -184,8 +184,8 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	graph_heartbeat: GATED("scopedGraphRefusal: the graph's repository must be granted before the lease is renewed"),
 	graph_release: GATED("scopedGraphRefusal: the graph's repository must be granted before the lease is released"),
 	graph_complete: GATED("scopedGraphRefusal: the graph's repository must be granted before the node is completed"),
-	docs_search: GATED("scopedDocsRefusal: refused to a scoped caller, since the docs corpus spans every repository"),
-	docs_lightrag_query: GATED("scopedDocsRefusal: refused to a scoped caller, since the LightRAG corpus spans every repository"),
+	docs_search: GATED("scopedDocsRefusal: refused to a caller granted only some repositories, since the docs corpus spans every repository"),
+	docs_lightrag_query: GATED("scopedDocsRefusal: refused to a caller granted only some repositories, since the LightRAG corpus spans every repository"),
 	worktree_list: GATED("listWorktrees: a named repository must be granted; otherwise the store reads granted rows only"),
 	// phase-F1:begin
 	presence_publish: GATED("presencePublish: the named repository must be granted to the caller's surface; the entry is keyed by the authenticated surface"),

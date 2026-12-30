@@ -26,6 +26,7 @@ import { buildFabricCompliance } from "./fabric/compliance.ts";
 import { gatherFabricFacts } from "./fabric/gather.ts";
 import { buildFabricSuggestions } from "./fabric/optimize.ts";
 import { buildFabricStatus } from "./fabric/status.ts";
+import { eventPlaneStatus } from "./fabric/event-plane.ts";
 import { DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT } from "./greptime.ts";
 import { MAX_LEASE_TTL_SECONDS, MIN_LEASE_TTL_SECONDS } from "./lease.ts";
 import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundaryError, SESSION_BINDING_INPUT, queueSteering, STEERING_ACKNOWLEDGE_INPUT, STEERING_LIST_INPUT, STEERING_QUEUE_INPUT, listSteering, steeringFailed, type PreparedLiveDispatch, type SteeringCaller, type SteeringWriteResult } from "./planning/steering-tools.ts";
@@ -4861,7 +4862,22 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			await substrate.announceAnchorGap(status).catch(() => undefined);
 			// Additive: the ten resource rows are unchanged; consumer lag rides beside them when the registry is on.
 			const lags = substrate.config.consumers ? await substrate.consumerLags() : undefined;
-			return json(lags === undefined ? status : { ...status, consumer_lag: lags === null ? { available: false } : { available: true, ...summarizeLags(lags) } });
+			// ENH-009/ENH-012 (GAP-002): the event-plane section — the promotion gate judged from the
+			// NATS row's own evidence (an unmeasured check is named, never passed) and breaker/lag per
+			// consumer stream, beside the single NATS aggregate.
+			const nats = status.nats;
+			const event_plane = eventPlaneStatus(
+				nats?.mode ?? "off",
+				[
+					{ name: "nats-probe", ok: nats === undefined ? null : nats.state !== "unknown" },
+					{ name: "breaker-closed", ok: nats === undefined ? null : nats.breaker === "closed" },
+					{ name: "stream-lag-within-budget", ok: lags === undefined || lags === null ? null : lags.every((lag) => lag.lag_seconds !== null && lag.lag_seconds <= 60) },
+				],
+				(lags ?? []).map((lag) => ({ stream: lag.programme, subject: lag.name, breaker: nats?.breaker ?? null, lag_ms: lag.lag_seconds === null ? null : lag.lag_seconds * 1000 })),
+				60_000,
+			);
+			const withPlane = { ...status, event_plane };
+			return json(lags === undefined ? withPlane : { ...withPlane, consumer_lag: lags === null ? { available: false } : { available: true, ...summarizeLags(lags) } });
 		},
 		// phase-G17:end
 	);

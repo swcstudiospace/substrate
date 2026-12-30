@@ -211,11 +211,11 @@ export async function refreshPresence<T>(cache: CacheLike, sessionId: string, va
  * fast path checks before trusting a cached view; `loadDirectives` returns
  * the session's directives, in durable order, from the record alone.
  *
- * `loop-steering.ts` (Lane S5Directives) is absent from this tree, so this
- * module folds against this interface only and does not import any
- * steering implementation. `T` is the caller's directive payload (e.g.
- * `SteeringDirective` from `planning/steering.ts`), stored unchecked, like
- * every other hint envelope in this file.
+ * The loop-steering module (Lane S5Directives) was retired (F1-R) and its
+ * directive model folded into `planning/steering.ts`, so this module folds
+ * against this interface only and does not import any steering implementation. `T` is the caller's directive payload (e.g.
+ * `SteeringDirective` or `LoopSteeringDirective` from `planning/steering.ts`),
+ * stored unchecked, like every other hint envelope in this file.
  */
 export interface SteeringDirectiveSource<T> {
 	generation(sessionId: string): Promise<number>;

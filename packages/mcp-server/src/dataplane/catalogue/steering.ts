@@ -5,9 +5,8 @@
  */
 
 import type { LiveSessionSnapshot } from "../../planning/steering-sessions-store.ts";
-import type { SteeringDirective as PlanningDirective, SteeringRecord } from "../../planning/steering.ts";
+import type { SteeringDirective as PlanningDirective, SteeringRecord, LoopSteeringDirective as LoopDirective } from "../../planning/steering.ts";
 import type { SteeringSubscription } from "../../planning/steering-subscriptions.ts";
-import type { SteeringDirective as LoopDirective } from "../../loop-steering.ts";
 import type { MessageMeta, Receipt } from "../../steering-messaging.ts";
 
 import type { FeatureSpec } from "./spec.ts";

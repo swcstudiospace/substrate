@@ -224,6 +224,27 @@ export async function readToolReceiptsSource(pgUrl: string, since: string | null
 	);
 }
 
+/** Whether this database has the steering audit table: it exists only once the steering audit opt-in has migrated it. */
+export async function hasSteeringAuditSource(pgUrl: string): Promise<boolean> {
+	const [row] = await pgSelect(pgUrl, "SELECT to_regclass('public.planning_steering_audit') IS NOT NULL AS present");
+	return row?.present === "true";
+}
+
+/**
+ * Steering audit rows in (recorded_at, id) order, paged like the receipts
+ * read. The audit is append-only, so a full re-read each pass is safe: the
+ * warehouse dedupes on the derived event id's content hash. Only structural
+ * fields are read — never the directive body.
+ */
+export async function readSteeringAuditSource(pgUrl: string, limit: number, offset = 0): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	assertOffset(offset);
+	return pgSelect(
+		pgUrl,
+		`SELECT directive_id, transition, outcome, reason, author_principal, author_kind, target_session_id, idempotency_surface, recorded_at FROM public.planning_steering_audit ORDER BY recorded_at, id LIMIT ${limit} OFFSET ${offset}`,
+	);
+}
+
 /**
  * The row count of one mirrored source table over the same row set its read
  * selects (MIRROR_SOURCE_FROM), the completeness check a warehouse mirror

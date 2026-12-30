@@ -3,6 +3,7 @@ import { HOUR_MS } from "@substrate/ledger";
 import { sha256Hex } from "../../../event.ts";
 import { captureOf } from "../../receipts.ts";
 import { spoolTip } from "../../contracts.ts";
+import { REORDER_WINDOW_MS } from "./receipts.ts";
 import { OMP, World } from "./testkit.ts";
 
 const capture = { session_id: "s-1", call_id: "c-1", tool: "bash", outcome: "ok", started_at: "2026-12-28T10:00:00.000Z", duration_ms: 3, args_digest: sha256Hex("ls"), args_keys: ["command"] };
@@ -89,6 +90,62 @@ describe("CF-LEDGER-02", () => {
 		world.now += HOUR_MS;
 		await harness.sweep();
 		expect(await harness.features.list("CF-LEDGER-02")).toEqual([]);
+	});
+
+	test("Given the first sweep since process start, then it walks a full day of receipts.", async () => {
+		const world = new World();
+		const day = 24 * HOUR_MS;
+		world.now += 10 * day;
+		const since = world.now - day;
+		const harness = world.start(["CF-LEDGER-02"]);
+		world.receipt("c-1", { session_id: "s-boundary" }, { call_seq: 1 }, since + 1_000);
+		world.receipt("c-3", { session_id: "s-boundary" }, { call_seq: 3 }, since);
+		world.receipt("c-1", { session_id: "s-before" }, { call_seq: 1 }, since - 2_000);
+		world.receipt("c-3", { session_id: "s-before" }, { call_seq: 3 }, since - 1);
+		await harness.sweep();
+		const gaps = await harness.features.list<{ sessionId: string; fromSeq: number; toSeq: number }>("CF-LEDGER-02");
+		expect(gaps.map((gap) => [gap.data.sessionId, gap.data.fromSeq, gap.data.toSeq])).toEqual([["s-boundary", 2, 2]]);
+	});
+
+	test("Given a second sweep a minute later, then it walks from the reorder overlap and still sees a maturing gap there.", async () => {
+		const world = new World();
+		const day = 24 * HOUR_MS;
+		world.now += 20 * day;
+		const firstStart = world.now;
+		const harness = world.start(["CF-LEDGER-02"]);
+		world.receipt("c-1", {}, { call_seq: 1 }, firstStart - 200_000);
+		world.receipt("c-3", {}, { call_seq: 3 }, firstStart - REORDER_WINDOW_MS / 2);
+		await harness.sweep();
+		expect(await harness.features.list("CF-LEDGER-02")).toEqual([]);
+		world.now += 60_000;
+		await harness.sweep();
+		const gaps = await harness.features.list<{ sessionId: string; fromSeq: number; toSeq: number }>("CF-LEDGER-02");
+		expect(gaps.map((gap) => [gap.state, gap.data.fromSeq, gap.data.toSeq])).toEqual([["open", 2, 2]]);
+	});
+
+	test("Given a detect throws mid-sweep, then the next sweep re-walks from the earlier floor.", async () => {
+		const world = new World();
+		const day = 24 * HOUR_MS;
+		world.now += 30 * day;
+		const harness = world.start(["CF-LEDGER-02"]);
+		const broken = world.receipt("c-boom", { session_id: "s-boom" }, { call_seq: 1 }, world.now - 50_000);
+		const payload = broken.payload;
+		broken.action = "tool.receipt";
+		Object.defineProperty(broken, "payload", {
+			configurable: true,
+			get() {
+				throw new Error("boom");
+			},
+		});
+		world.receipt("c-1", { session_id: "s-old" }, { call_seq: 1 }, world.now - 3 * HOUR_MS);
+		world.receipt("c-3", { session_id: "s-old" }, { call_seq: 3 }, world.now - 2 * HOUR_MS);
+		await harness.sweep();
+		expect(await harness.features.list("CF-LEDGER-02")).toEqual([]);
+		Object.defineProperty(broken, "payload", { configurable: true, writable: true, value: payload });
+		world.now += 60_000;
+		await harness.sweep();
+		const gaps = await harness.features.list<{ sessionId: string; fromSeq: number; toSeq: number }>("CF-LEDGER-02");
+		expect(gaps.map((gap) => [gap.data.sessionId, gap.data.fromSeq, gap.data.toSeq])).toEqual([["s-old", 2, 2]]);
 	});
 });
 
