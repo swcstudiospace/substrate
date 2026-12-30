@@ -16,9 +16,9 @@ re_verification:
   gaps_remaining: []
   regressions: []
 human_verification:
-  - test: "Leave one in_progress item unchanged for 45 minutes in a live steering session; issue a session-shadow grant (session_shadow_grant) and context_peek another session"
-    expected: "One annotate per item per two hours; context_peek serves the other session's output and no recall across surfaces"
-    why_human: "The stall takes 45 minutes; a shadow grant is a permission only the owner gives"
+  - test: "Issue a session-shadow grant (session_shadow_grant) and context_peek another session"
+    expected: "context_peek serves the other session's output and no recall across surfaces"
+    why_human: "A shadow grant is a permission only the owner gives"
   - test: "In a real Claude Code session create two tasks, start one and delete one, then call presence_who"
     expected: "The board lists the remaining task with its subject and status"
     why_human: "[INFERENCE] the TaskCreate `tool_response.task.id` and TaskUpdate `tool_response.success` shapes the hook reads match the host; no local Claude Code transcript or SDK type file was found, and the test uses hand-written envelopes"
@@ -71,3 +71,6 @@ Paths are under `packages/mcp-server/src` unless they start with `packages/` or 
   CLI: the board appeared under `claude-code` and was retracted. The envelope shapes match `sdk-tools.d.ts` of Claude
   Code 2.1.355 (`TaskCreateOutput.task.id`, `TaskUpdateOutput.success`). A real session could not run: this host's
   Claude OAuth session has expired.
+- 2026-12-30: drift passed. An `in_progress` item left unchanged in a live omp steering session got exactly one
+  `annotate` (`bf9c19e4-1c78-43de-8e8e-478c02d3f292`) 45 min 3 s after publish, and no second one by 52 min. The
+  two-hour limit was not exercised.

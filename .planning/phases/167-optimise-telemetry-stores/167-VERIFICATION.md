@@ -50,6 +50,11 @@ Paths are under `packages/mcp-server/src` unless they start with `infra/`, `docs
 
 ## Live checks (2026-12-29, owner-approved apply, release 6503ecdd)
 
+- 2026-12-30 (release `fbec397f`): all ten chart queries pass with `force: true` and render in a browser. The warehouse
+  reader's grants, lost to `CREATE OR REPLACE VIEW` on every sync, are fixed (#693) and held across a sync run.
+- 2026-12-30: "Recall p50 and p95 by surface" and "Recall degraded rate by surface" drew nothing (one daily point per
+  series, no markers), and "Recall latency per day" was flat zero (the recall-run source read omitted `latency_ms`).
+  Both are fixed in the repository (#694) and not yet applied to production.
 - ClickHouse unit installed (1.5 CPUs, 2 GiB), logs dropped: CPU 108-220% -> 7-10%, memory 1.2 GiB -> 165-181 MiB; the
   runbook's Verify query reads 4, 8, 0, 0; `substrate_recall_events` kept its 287 rows.
 - `substrate_tool_events` and `fabric-telemetry.tool` created, `SUBSTRATE_TOOL_TELEMETRY=on`: MCP calls from omp and muse
