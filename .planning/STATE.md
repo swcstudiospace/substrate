@@ -46,8 +46,12 @@ Live checks on 2026-12-30 (release `fbec397f`):
 
 - Passed: all ten dashboard charts query and render (after #693); one drift annotate at 45 minutes; nudges delivered and
   followed on omp (`SUBSTRATE_NUDGES=on`); one receipt per call from omp, Muse and Grok with client capture on.
-- Fixed in #694, not deployed: receipts lost for buffered events, recall latency missing from the warehouse, two recall
-  charts drawing nothing, and CF-LEDGER-08 overrunning its 60 s sweep slot.
+- Fixed in #694, deployed as `faf7c469`: receipts lost for buffered events (25 of 25 parked receipts have rows now),
+  recall latency missing from the warehouse (backfilled), two recall charts drawing nothing, and CF-LEDGER-08's
+  unbounded run.
+- Open, the ledger is overloaded: it went from 600-1,200 events an hour to 14,000-17,000 from 05:00 UTC, about half one
+  CF-IDENTITY-01 note per tool call and most of the rest a server receipt per collector data-plane call. Greptime's
+  breaker opens repeatedly, parked events wait in a memory-only buffer, and the 09:00 anchor run failed.
 - GitHub Actions is locked for billing, so CI has not run; Greptile has no active review subscription.
 
 Still the owner's: a session-shadow grant (`context_peek` answers not-found until one exists); a `substrate_operator`
