@@ -4,7 +4,7 @@ A zcode session authenticates as its own `zcode` surface and reaches
 substrate tools (brief, memory, docs, planning, ledger) through the substrate
 MCP server. `zcode` is in the surface registry (`SURFACES` in
 `packages/mcp-server/src/types.ts`, `PLUGIN_SURFACES` in
-`packages/cli/src/plugins.ts`, `SUBSTRATE_TOKEN_ZCODE=` in `.env.example`).
+`packages/cli/src/plugins.ts`, `SUBSTRATE_TOKEN_ZCODE=<token> in `.env.example`).
 Background on the swarm workspace projection lives in
 [swarm-workspace.md](swarm-workspace.md).
 
@@ -35,7 +35,7 @@ run here.)
 **Chosen:** the installer merges a literal bearer header into the user-scope
 CLI config `~/.zcode/cli/config.json` under `mcp.servers["substrate-mcp"]`
 (`type: "http"`, `url: "http://127.0.0.1:7410/mcp`,
-`headers: { Authorization: "Bearer <literal>" }`, `enabled: true`) —
+`headers: { Authorization: Bearer <literal> }`, `enabled: true`) —
 strict-schema keys only, unknown keys preserved, file kept `0600`. The
 `<literal>` comes from the caller-provided token (operator-supplied at
 install). Projector safety holds: idempotent, an identical entry is a no-op,

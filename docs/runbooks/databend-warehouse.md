@@ -45,7 +45,7 @@ a non-loopback interface; exposure requires a root password first (section 9).
 ## 3. Verify
 
 ```bash
-curl -s -u "root:${DATABEND_PASSWORD:-}" -H 'content-type: application/json' \
+curl -s -u "root:$DATABEND_PASSWORD" -H 'content-type: application/json' \
   -d '{"sql":"SELECT version()"}' \
   http://127.0.0.1:18000/v1/query/
 ```
