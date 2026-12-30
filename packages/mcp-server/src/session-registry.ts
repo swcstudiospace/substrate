@@ -85,6 +85,20 @@ export interface RegistryEntry {
 	expires_at: string | null;
 	files: readonly string[];
 	files_truncated: boolean;
+	/**
+	 * ENH-001/ENH-002 (GAP-001): the binding made explicit. `"bound"` only when a held lease populates
+	 * `lease_state`, `epoch` and `expires_at`; every other entry reads `"unbound"` — an unbound session
+	 * is named as unbound, never dressed up with a fabricated lease.
+	 */
+	binding_state: "bound" | "unbound";
+	/**
+	 * ENH-002/ENH-007 (GAP-001): a dangling graph reference is labelled stale at read, never silently
+	 * nulled or passed off as healthy. `stale_node_id` names the missing node when the entry carries
+	 * one; `stale_reason` says which check failed.
+	 */
+	stale: boolean;
+	stale_node_id: string | null;
+	stale_reason: "dangling-graph" | "unknown-graph" | null;
 }
 
 /** One `(worktree, file)` pair two or more live sessions touch, with the sessions named in sorted order. */
@@ -95,11 +109,46 @@ export interface SessionConflict {
 	session_ids: readonly string[];
 }
 
+/** ENH-005 (GAP-001): one `(graph, node)` pair two or more live sessions both claim as held, with both session ids named. */
+export interface NodeConflict {
+	graph_id: string;
+	node_id: string;
+	session_ids: readonly string[];
+}
+
 export interface SessionRegistrySnapshot {
 	entries: readonly RegistryEntry[];
 	conflicts: readonly SessionConflict[];
+	/** ENH-005: graph-node binding conflicts, beside the `(worktree, file)` conflicts. */
+	node_conflicts: readonly NodeConflict[];
+	/**
+	 * ENH-003/ENH-006 (GAP-001): lease lifecycle events observed since the previous successful read of
+	 * this reader (the first successful read is the baseline and reports none). Each renewal/takeover
+	 * event is its own ledger receipt: it carries the old and new epoch.
+	 */
+	lease_events: readonly LeaseLifecycleEvent[];
 	as_of: string;
 	degraded: boolean;
+}
+
+/**
+ * ENH-003/ENH-006 (GAP-001): one lease lifecycle transition between two registry reads.
+ * `grant` — a node newly held; `renewal` — same holder, expiry moved (the receipt carries old and
+ * new epoch); `takeover` — the holder session changed (receipt carries both epochs); `expiry` — a
+ * held node no longer held. `receipted` is true exactly when the event carries both epochs a
+ * renewal/takeover receipt needs; a takeover that cannot be receipted is still named, never hidden.
+ */
+export interface LeaseLifecycleEvent {
+	kind: "grant" | "renewal" | "expiry" | "takeover";
+	session_id: string;
+	previous_session_id: string | null;
+	graph_id: string;
+	node_id: string;
+	old_epoch: number | null;
+	new_epoch: number | null;
+	old_expires_at: string | null;
+	new_expires_at: string | null;
+	receipted: boolean;
 }
 
 export interface BuildOptions {
@@ -107,6 +156,12 @@ export interface BuildOptions {
 	worktreeTtlMs?: number;
 	/** Tell the same path on two hosts apart: entries carry their `host`. */
 	byHost?: boolean;
+	/**
+	 * ENH-007 (GAP-001): when the caller can name the graphs that exist (e.g. from `corpus_graphs`),
+	 * an entry whose `graph_id` is outside the set is labelled stale with the missing node named.
+	 * Unset, only the in-read dangling check (a worktree graph no `graph_nodes` row names) applies.
+	 */
+	knownGraphIds?: ReadonlySet<string>;
 }
 
 export interface SessionRegistryStore {
@@ -193,6 +248,14 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 		if (isLiveBinding(binding, nowMs)) liveBindingsBySession.set(binding.session_id, binding);
 	}
 
+	// ENH-007: graphs any node row names at all — a worktree pointing at a graph outside this set dangles.
+	const knownGraphs = new Set<string>(rows.nodes.map((node) => node.graph_id));
+	const staleness = (graphId: string | null, nodeId: string | null): Pick<RegistryEntry, "stale" | "stale_node_id" | "stale_reason"> => {
+		if (graphId === null) return { stale: false, stale_node_id: null, stale_reason: null };
+		if (options.knownGraphIds !== undefined && !options.knownGraphIds.has(graphId)) return { stale: true, stale_node_id: nodeId, stale_reason: "unknown-graph" };
+		return { stale: false, stale_node_id: null, stale_reason: null };
+	};
+
 	const sessionIds = new Set<string>([...liveWorktreesBySession.keys(), ...heldNodesBySession.keys(), ...liveBindingsBySession.keys()]);
 	for (const sessionId of sessionIds) {
 		const binding = liveBindingsBySession.get(sessionId);
@@ -213,6 +276,10 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 				expires_at: null,
 				files: [],
 				files_truncated: false,
+				binding_state: "unbound",
+				stale: false,
+				stale_node_id: null,
+				stale_reason: null,
 			});
 			continue;
 		}
@@ -222,6 +289,9 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 			const at = options.byHost === true ? { host: worktree.host } : {};
 			const matching = nodes.filter((node) => worktree.graph_id !== null && node.graph_id === worktree.graph_id);
 			if (matching.length === 0) {
+				// ENH-002/ENH-007: a worktree graph no node row names dangles — label it stale at read
+				// instead of returning the entry as a healthy unbound one.
+				const dangling = worktree.graph_id !== null && !knownGraphs.has(worktree.graph_id);
 				emit({
 					session_id: sessionId,
 					...at,
@@ -235,6 +305,8 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 					expires_at: null,
 					files,
 					files_truncated: worktree.files_truncated,
+					binding_state: "unbound",
+					...(dangling ? { stale: true, stale_node_id: null, stale_reason: "dangling-graph" as const } : staleness(worktree.graph_id, null)),
 				});
 				continue;
 			}
@@ -252,6 +324,8 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 					expires_at: isoOrNull(node.lease_expires_at),
 					files,
 					files_truncated: worktree.files_truncated,
+					binding_state: "bound",
+					...staleness(node.graph_id, node.node_id),
 				});
 			}
 		}
@@ -272,6 +346,8 @@ export function buildSessionRegistry(rows: RegistryRows, nowMs: number, options:
 				expires_at: isoOrNull(node.lease_expires_at),
 				files: [],
 				files_truncated: false,
+				binding_state: "bound",
+				...staleness(node.graph_id, node.node_id),
 			});
 		}
 	}
@@ -309,6 +385,99 @@ export function detectSessionConflicts(entries: readonly RegistryEntry[]): Sessi
 }
 
 /**
+ * ENH-005 (GAP-001): every `(graph_id, node_id)` pair two or more distinct live sessions hold at once,
+ * sorted by `(graph_id, node_id)`. Pure and deterministic, like {@link detectSessionConflicts}: any
+ * observer of the same entries names the same binding conflicts.
+ */
+export function detectNodeConflicts(entries: readonly RegistryEntry[]): NodeConflict[] {
+	const sessionsByNode = new Map<string, { graph_id: string; node_id: string; sessions: Set<string> }>();
+	for (const entry of entries) {
+		if (entry.lease_state !== "held" || entry.graph_id === null || entry.node_id === null) continue;
+		const key = `${entry.graph_id}\0${entry.node_id}`;
+		const group = sessionsByNode.get(key);
+		if (group) group.sessions.add(entry.session_id);
+		else sessionsByNode.set(key, { graph_id: entry.graph_id, node_id: entry.node_id, sessions: new Set([entry.session_id]) });
+	}
+	return [...sessionsByNode.values()]
+		.filter((group) => group.sessions.size >= 2)
+		.map((group) => ({ graph_id: group.graph_id, node_id: group.node_id, session_ids: [...group.sessions].sort(byCodeUnit) }))
+		.sort((a, b) => byCodeUnit(a.graph_id, b.graph_id) || byCodeUnit(a.node_id, b.node_id));
+}
+
+/**
+ * ENH-003/ENH-006 (GAP-001): the lease lifecycle between two registry reads, as ledger-ready events.
+ * Held entries are keyed by `(graph_id, node_id)`. A renewal/takeover event is the receipt for that
+ * transition and carries the old and new epoch; `receipted` records whether both epochs were present
+ * to carry. A held node that vanishes reads `expiry` — surfaced as an event, so a missed emission
+ * shows up as a sequence gap downstream rather than silent state drift.
+ */
+export function leaseLifecycleEvents(previous: readonly RegistryEntry[], next: readonly RegistryEntry[]): LeaseLifecycleEvent[] {
+	const heldOf = (entries: readonly RegistryEntry[]): Map<string, RegistryEntry> => {
+		const held = new Map<string, RegistryEntry>();
+		for (const entry of entries) {
+			if (entry.lease_state !== "held" || entry.graph_id === null || entry.node_id === null) continue;
+			held.set(`${entry.graph_id}\0${entry.node_id}`, entry);
+		}
+		return held;
+	};
+	const before = heldOf(previous);
+	const after = heldOf(next);
+	const events: LeaseLifecycleEvent[] = [];
+	for (const [key, entry] of after) {
+		const prior = before.get(key);
+		if (prior === undefined) {
+			events.push({ kind: "grant", session_id: entry.session_id, previous_session_id: null, graph_id: entry.graph_id as string, node_id: entry.node_id as string, old_epoch: null, new_epoch: entry.epoch, old_expires_at: null, new_expires_at: entry.expires_at, receipted: entry.epoch !== null });
+			continue;
+		}
+		if (prior.session_id !== entry.session_id) {
+			events.push({ kind: "takeover", session_id: entry.session_id, previous_session_id: prior.session_id, graph_id: entry.graph_id as string, node_id: entry.node_id as string, old_epoch: prior.epoch, new_epoch: entry.epoch, old_expires_at: prior.expires_at, new_expires_at: entry.expires_at, receipted: prior.epoch !== null && entry.epoch !== null });
+			continue;
+		}
+		if (prior.expires_at !== entry.expires_at || prior.epoch !== entry.epoch) {
+			events.push({ kind: "renewal", session_id: entry.session_id, previous_session_id: null, graph_id: entry.graph_id as string, node_id: entry.node_id as string, old_epoch: prior.epoch, new_epoch: entry.epoch, old_expires_at: prior.expires_at, new_expires_at: entry.expires_at, receipted: prior.epoch !== null && entry.epoch !== null });
+		}
+	}
+	for (const [key, entry] of before) {
+		if (after.has(key)) continue;
+		events.push({ kind: "expiry", session_id: entry.session_id, previous_session_id: null, graph_id: entry.graph_id as string, node_id: entry.node_id as string, old_epoch: entry.epoch, new_epoch: null, old_expires_at: entry.expires_at, new_expires_at: null, receipted: entry.epoch !== null });
+	}
+	return events.sort((a, b) => byCodeUnit(a.graph_id, b.graph_id) || byCodeUnit(a.node_id, b.node_id) || byCodeUnit(a.kind, b.kind));
+}
+
+/** ENH-004/ENH-008 (GAP-001): the registry binding one session's `steering_list` read joins in. */
+export interface SteeringBinding {
+	session_id: string;
+	graph_id: string | null;
+	node_id: string | null;
+	lease_state: "held" | null;
+	/** The current lease epoch, carried inside `session_state` so consumers detect takeover between reads (ENH-008). */
+	lease_epoch: number | null;
+	binding_state: "bound" | "unbound";
+	stale: boolean;
+}
+
+/**
+ * ENH-004 (GAP-001): join a session's registry entries into the binding a steering read returns beside
+ * `session_state`. A held entry wins over an unbound one; without any entry the session is explicitly
+ * unbound, never partially joined.
+ */
+export function steeringBindingFor(entries: readonly RegistryEntry[], sessionId: string): SteeringBinding {
+	const mine = entries.filter((entry) => entry.session_id === sessionId);
+	const held = mine.find((entry) => entry.lease_state === "held");
+	const chosen = held ?? mine[0];
+	if (chosen === undefined) return { session_id: sessionId, graph_id: null, node_id: null, lease_state: null, lease_epoch: null, binding_state: "unbound", stale: false };
+	return { session_id: sessionId, graph_id: chosen.graph_id, node_id: chosen.node_id, lease_state: chosen.lease_state, lease_epoch: chosen.epoch, binding_state: chosen.binding_state, stale: chosen.stale };
+}
+
+/**
+ * ENH-008 (GAP-001): an epoch that moves backwards between two reads of the same binding is a
+ * conflict to report, not a value to accept. Null on either side cannot regress.
+ */
+export function epochRegression(previousEpoch: number | null, currentEpoch: number | null): boolean {
+	return previousEpoch !== null && currentEpoch !== null && currentEpoch < previousEpoch;
+}
+
+/**
  * Take (or re-take) the operator lease arm for one holder. Thin wrapper over the lease algebra so every
  * caller decides through `decideClaim`: a stranger's token surface renewing somebody else's hold is
  * `denied` with reason `not-holder` (`lease.ts:247`), never a second operator.
@@ -329,6 +498,7 @@ export function registryRelease(snapshot: LeaseSnapshot, request: { lease_id?: s
 /** Gate-aware reader: a store failure degrades to last-known, never to a throw. One instance per process keeps the last-known snapshot. */
 export class SessionRegistry {
 	private lastKnown: SessionRegistrySnapshot | null = null;
+	private previousEntries: readonly RegistryEntry[] | null = null;
 
 	constructor(
 		private readonly store: SessionRegistryStore,
@@ -339,12 +509,16 @@ export class SessionRegistry {
 		try {
 			const rows = await this.store.snapshot();
 			const entries = buildSessionRegistry(rows, nowMs, { byHost: this.store.perSession === true, ...this.options });
-			const snapshot: SessionRegistrySnapshot = { entries, conflicts: detectSessionConflicts(entries), as_of: new Date(nowMs).toISOString(), degraded: false };
+			// ENH-003/ENH-006: lifecycle events are the diff against the previous successful read;
+			// the first successful read is the baseline and reports none.
+			const leaseEvents = this.previousEntries === null ? [] : leaseLifecycleEvents(this.previousEntries, entries);
+			const snapshot: SessionRegistrySnapshot = { entries, conflicts: detectSessionConflicts(entries), node_conflicts: detectNodeConflicts(entries), lease_events: leaseEvents, as_of: new Date(nowMs).toISOString(), degraded: false };
 			this.lastKnown = snapshot;
+			this.previousEntries = entries;
 			return snapshot;
 		} catch {
 			if (this.lastKnown !== null) return { ...this.lastKnown, degraded: true };
-			return { entries: [], conflicts: [], as_of: new Date(nowMs).toISOString(), degraded: true };
+			return { entries: [], conflicts: [], node_conflicts: [], lease_events: [], as_of: new Date(nowMs).toISOString(), degraded: true };
 		}
 	}
 }

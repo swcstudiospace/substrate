@@ -717,7 +717,7 @@ import {
 	type WorktreeReport,
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
-import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+import { detectSessionConflicts, SessionRegistry, steeringBindingFor, type SessionRegistrySnapshot } from "./session-registry.ts";
 // phase-F21:begin
 import { buildSnapshotNote, parseSnapshotNote, resumeFrom } from "./loop-phase-checkpoint.ts";
 import { stampedTransitions, stateAsOf } from "./loop-state-as-of.ts";
@@ -2772,6 +2772,13 @@ export class Substrate {
 			boundary: this.liveBoundary,
 			idempotency: new SteeringIdempotency<SteeringAcknowledgeReply>(),
 			durable: this.steeringDurable,
+			// ENH-004/ENH-008 (GAP-001): steering_list joins the session registry beside session_state.
+			// A refused registry read answers null, and the read refuses loudly instead of going partial.
+			registryBinding: async (sessionId) => {
+				const result = await this.sessionRegistrySnapshot({ repo: null }, null);
+				if (!("snapshot" in result)) return null;
+				return steeringBindingFor(result.snapshot.entries, sessionId);
+			},
 			executeLiveCall: (invocation, effect, dispatch) => this.executeLiveCall(invocation, effect, dispatch),
 			closeAttention: async (caller, input) => {
 				const surface = caller.surface;
@@ -11820,11 +11827,11 @@ export class Substrate {
 		const withAttestation = attestation ? { attestation } : {};
 		const empty = (): { ok: true; snapshot: SessionRegistrySnapshot; attestation?: IdentityAttestation } => ({
 			ok: true,
-			snapshot: { entries: [], conflicts: [], as_of: new Date().toISOString(), degraded: false },
+			snapshot: { entries: [], conflicts: [], node_conflicts: [], lease_events: [], as_of: new Date().toISOString(), degraded: false },
 			...withAttestation,
 		});
 		if (repos !== null && repos.length === 0) return empty();
-		if (this.index === null) return { ok: true, snapshot: { entries: [], conflicts: [], as_of: new Date().toISOString(), degraded: true }, ...withAttestation };
+		if (this.index === null) return { ok: true, snapshot: { entries: [], conflicts: [], node_conflicts: [], lease_events: [], as_of: new Date().toISOString(), degraded: true }, ...withAttestation };
 		if (this.sessionRegistryReader === null) this.sessionRegistryReader = new SessionRegistry(this.index.sessionRegistry());
 		const snapshot = await this.sessionRegistryReader.current();
 		let entries = snapshot.entries;

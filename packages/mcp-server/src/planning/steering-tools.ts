@@ -16,6 +16,7 @@ import { ATTENTION_DIRECTIVE_PREFIX } from "../anda-attention.ts";
 // phase-F3:begin
 import { MEMORY_PUSH_PREFIX } from "../memory-push.ts";
 // phase-F3:end
+import { epochRegression, type SteeringBinding } from "../session-registry.ts";
 import type { SteeringDurableReplies, SteeringKeyedQueueSaved } from "./steering-store.ts";
 import type { SteeringKeyedRequest } from "./steering.ts";
 import { STEERING_ACTIONS, STEERING_BODY_MAX, STEERING_OUTCOMES, STEERING_PRIORITIES, type SteeringAckReason, type SteeringClock, type SteeringConfigError, type SteeringDirective, type SteeringError, type SteeringInbox, type SteeringOutcome } from "./steering.ts";
@@ -194,10 +195,19 @@ export interface SteeringWiring {
  readonly durable?: SteeringDurableReplies | null;
  /** CF-RECALL-17: closes a derived attention item for its owner; null when nothing serves it. */
  readonly closeAttention?: (caller: SteeringCaller, input: SteeringAcknowledgeInput) => Promise<SteeringAcknowledgeReply | null>;
+ /**
+  * ENH-004/ENH-008 (GAP-001): the session-registry join for `steering_list`. When wired, a listed read
+  * carries the session's lease epoch and graph binding; a provider that throws or answers null fails
+  * the read loudly (`registry-unavailable`) rather than returning partial state. Unset, the read is
+  * exactly as it was before the join existed.
+  */
+ readonly registryBinding?: ((sessionId: string) => Promise<SteeringBinding | null>) | undefined;
 }
 export type SteeringWriteResult = { status: "queued"; directive_id: string; target_session_id: string; queued_at_ms: number; sequence?: number } | { status: "acknowledged"; directive_id: string; outcome: SteeringOutcome; confirmed: boolean; sequence?: number } | LiveCallFailure | { status: "refused"; error: SteeringError } | { status: "misconfigured"; errors: SteeringConfigError[] } | { status: "not-configured" };
 export interface ListedSteeringDirective { id: string; author_principal_id: string; priority: string; action: string; body: string; plan_ref: { phase: string; plan: string } | null; conflicts_with_active_plan: boolean; created_at_ms: number; state: "queued" | "acknowledged"; outcome: SteeringOutcome | null; confirmed: boolean; queued_at_ms: number; acknowledged_at_ms: number | null; reason: SteeringAckReason | null }
-export type SteeringListResult = { status: "listed"; target_session_id: string; directives: ListedSteeringDirective[]; session_state: { status: "held"; state: string } } | LiveCallFailure | { status: "misconfigured"; errors: SteeringConfigError[] } | { status: "not-configured" };
+export type SteeringListResult = { status: "listed"; target_session_id: string; directives: ListedSteeringDirective[]; session_state: { status: "held"; state: string; lease_epoch?: number | null; graph_id?: string | null; node_id?: string | null }; registry_binding?: SteeringBinding; binding_conflict?: { code: "epoch-regression"; previous_epoch: number; current_epoch: number } } | LiveCallFailure | { status: "refused"; error: SteeringError } | { status: "misconfigured"; errors: SteeringConfigError[] } | { status: "not-configured" };
+/** ENH-008 (GAP-001): the last lease epoch each wiring's `steering_list` served per session, so the next read can name an epoch regression as a conflict instead of accepting it. */
+const lastLeaseEpochs = new WeakMap<SteeringWiring, Map<string, number>>();
 export function steeringFailed(result: SteeringWriteResult): boolean { return result.status !== "queued" && result.status !== "acknowledged"; }
 function settingsFailure(wiring: SteeringWiring): { status: "misconfigured"; errors: SteeringConfigError[] } | null { return wiring.settingsErrors.length ? { status: "misconfigured", errors: [...wiring.settingsErrors] } : null; }
 type QueuedReply = { reply: SteeringWriteResult; freshlyQueued: boolean };
@@ -387,8 +397,22 @@ export async function listSteering(wiring: SteeringWiring, caller: SteeringCalle
   const directives = wiring.inbox.recordsFor(checked.access.sessionId).map((record): ListedSteeringDirective => {
    const { directive } = record; return { id: directive.id, author_principal_id: directive.author.principalId, priority: directive.priority, action: directive.action, body: directive.body, plan_ref: directive.planRef ?? null, conflicts_with_active_plan: directive.conflictsWithActivePlan, created_at_ms: directive.createdAtMs, queued_at_ms: record.queuedAtMs, state: record.state, outcome: record.state === "acknowledged" ? record.outcome : null, confirmed: record.state === "acknowledged" && record.confirmed, acknowledged_at_ms: record.state === "acknowledged" ? record.acknowledgedAtMs : null, reason: record.state === "acknowledged" ? record.reason ?? null : null };
   });
+  // ENH-004/ENH-008 (GAP-001): join the registry binding in beside session_state. A wired join that
+  // fails refuses the read loudly — partial state is never returned as if it were the whole read.
+  let binding: SteeringBinding | null = null;
+  if (wiring.registryBinding !== undefined) {
+   try { binding = await wiring.registryBinding(checked.access.sessionId); }
+   catch (cause) { return { status: "refused", error: { code: "registry-unavailable", attempts: 1, lastErrorCode: errnoCode(cause) } }; }
+   if (binding === null) return { status: "refused", error: { code: "registry-unavailable", attempts: 1, lastErrorCode: "registry-binding-missing" } };
+  }
   await wiring.boundary.recheck(prepared);
-  return { status: "listed", target_session_id: checked.access.sessionId, directives, session_state: { status: "held", state: checked.snapshot.session.state } };
+  if (binding === null) return { status: "listed", target_session_id: checked.access.sessionId, directives, session_state: { status: "held", state: checked.snapshot.session.state } };
+  // ENH-008: an epoch that moved backwards since this wiring last listed the session is a conflict.
+  const epochs = lastLeaseEpochs.get(wiring) ?? new Map<string, number>();
+  const previousEpoch = binding.lease_epoch === null ? undefined : epochs.get(checked.access.sessionId);
+  const conflict = previousEpoch !== undefined && epochRegression(previousEpoch, binding.lease_epoch) ? { code: "epoch-regression" as const, previous_epoch: previousEpoch, current_epoch: binding.lease_epoch as number } : undefined;
+  if (binding.lease_epoch !== null) { epochs.set(checked.access.sessionId, binding.lease_epoch); lastLeaseEpochs.set(wiring, epochs); }
+  return { status: "listed", target_session_id: checked.access.sessionId, directives, session_state: { status: "held", state: checked.snapshot.session.state, lease_epoch: binding.lease_epoch, graph_id: binding.graph_id, node_id: binding.node_id }, registry_binding: binding, ...(conflict === undefined ? {} : { binding_conflict: conflict }) };
  }, dispatch); } catch (cause) { if (cause instanceof LiveSessionBoundaryError) return cause.refusal; throw cause; }
 }
 /**
