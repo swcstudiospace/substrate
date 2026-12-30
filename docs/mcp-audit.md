@@ -1194,3 +1194,18 @@ bounded file both rest on.
 The **digest is untouched** by any of it. Its whole job is proving that a request an
 investigator holds is the one that was allowed, byte for byte; digesting a redacted copy
 would break that for every request with a credential-shaped string anywhere in it.
+
+## Token revocation (FR-20.2)
+
+`SUBSTRATE_TOKEN_REVOCATIONS_PATH` (default `/var/lib/substrate/token-revocations.json`)
+names a governed JSON file of SHA-256 token digests — never token values. An
+entry either revokes a token (`revoked_at`) or schedules its expiry
+(`expires_at`). The server validates the file at boot (a corrupt file refuses
+the boot) and re-reads it on the auth path whenever its mtime changes, so a
+revocation refuses on the token's next request with no restart; corruption
+appearing at runtime keeps the last good set and warns. Operators revoke
+through the `operator_token_revoke` MCP tool or the break-glass CLI
+(`bun scripts/token-revoke.ts --surface <surface> --token <value>`), and read
+the store back through `operator_token_revocations`. Both writers append
+atomically (temp file + rename) and record the revocation on the ledger under
+the revoking surface, digest only.

@@ -770,6 +770,7 @@ import { ArtefactStore, BlobStoreError, parsePut } from "./artefact-store.ts";
 // phase-F16:begin
 import { buildAgentCard } from "./agent-card.ts";
 import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, sameSkillLendGrant, SKILL_LEND_DELIVERIES_PER_MINUTE, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE, type SkillLendGrant } from "./skill-lending.ts";
+import { tokenDigest, tokenRevocationStoreFor, type TokenRevocationEntry } from "./token-revocations.ts";
 // phase-F16:end
 // phase-F9:begin
 import { recordsBySurface, TRUST_RECORD_TTL_MS, type SurfaceRecord } from "./trust-weight.ts";
@@ -13644,6 +13645,33 @@ export class Substrate {
 		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "skill lending status is operator-only; nothing was described" } };
 		const grants = this.dataplane?.runs("skills") === true ? [...this.config.skillLending.seed, ...(await activeLendGrants(this.dataplane.serverContext()))] : this.skillLendGrants();
 		return { status: 200, body: { ok: true, grants, refusals: Object.fromEntries(this.skillLendRefusals) } };
+	}
+
+	/** `operator_token_revoke` (FR-20.2, SUBSTRATE-186): an operator revokes a surface token, or schedules its expiry, without a restart. The store holds the token's SHA-256 digest only; the revocation is appended to the governed file first and recorded on the ledger, and the auth path refuses the token on its next request. A revocation that cannot be stored is not recorded and does not take effect. */
+	async operatorTokenRevoke(callerSurface: Surface | null, isOperator: boolean, input: { surface?: unknown; token?: unknown; digest?: unknown; reason?: unknown; expires_at?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "token revocation is operator-only; nothing was written" } };
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "token-revocation.unauthenticated", problem: "a revocation is recorded under the revoking surface; nothing was written" } };
+		const surface = typeof input.surface === "string" && isSurfaceName(input.surface) ? input.surface : null;
+		if (surface === null) return { status: 400, body: { ok: false, error: "token-revocation.invalid", problem: "surface must name a surface; nothing was written" } };
+		const digest = typeof input.digest === "string" && /^[0-9a-f]{64}$/.test(input.digest) ? input.digest : typeof input.token === "string" && input.token.length > 0 ? tokenDigest(input.token) : null;
+		if (digest === null) return { status: 400, body: { ok: false, error: "token-revocation.invalid", problem: "a token value or its sha256 digest is required; nothing was written" } };
+		const expiresAt = typeof input.expires_at === "string" && Number.isFinite(Date.parse(input.expires_at)) ? input.expires_at : undefined;
+		if (input.expires_at !== undefined && expiresAt === undefined) return { status: 400, body: { ok: false, error: "token-revocation.invalid", problem: "expires_at must be an ISO timestamp; nothing was written" } };
+		const store = tokenRevocationStoreFor(this.config.tokenRevocationsPath);
+		const entry: TokenRevocationEntry = { digest, surface, ...(expiresAt === undefined ? { revoked_at: new Date().toISOString() } : { expires_at: expiresAt }), ...(typeof input.reason === "string" && input.reason.length > 0 ? { reason: input.reason } : {}) };
+		try {
+			store.append(entry);
+		} catch (error) {
+			return { status: 503, body: { ok: false, error: "token-revocation.unavailable", problem: `the revocation could not be stored (${error instanceof Error ? error.message : String(error)}); nothing was written` } };
+		}
+		await this.emit({ surface: callerSurface, kind: "note", summary: `token ${expiresAt === undefined ? "revoked" : "expiry scheduled"} for surface ${surface}`, payload: { action: expiresAt === undefined ? "token.revoked" : "token.expiry-scheduled", surface, digest, ...(entry.reason ? { reason: entry.reason } : {}), ...(expiresAt ? { expires_at: expiresAt } : {}) } }).catch(() => null);
+		return { status: 200, body: { ok: true, entry } };
+	}
+
+	/** `operator_token_revocations` (FR-20.2): the operator-only, read-only view of the revocation store. Digests and metadata only; never a token value. */
+	async operatorTokenRevocations(isOperator: boolean): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "the revocation list is operator-only; nothing was described" } };
+		return { status: 200, body: { ok: true, path: this.config.tokenRevocationsPath, entries: tokenRevocationStoreFor(this.config.tokenRevocationsPath).list() } };
 	}
 
 	/** CF-SKILLS-13: the grant is a durable record, requested by the server and granted by the operator. */
