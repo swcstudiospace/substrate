@@ -3,6 +3,8 @@ viz_type: echarts_timeseries_line
 params:
   viz_type: echarts_timeseries_line
   x_axis: at
+  # A series with one daily point draws no line: markers keep it visible.
+  markerEnabled: true
   time_grain_sqla: P1D
   metrics:
     - degraded_rate

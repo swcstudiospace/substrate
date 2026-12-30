@@ -15,9 +15,9 @@ re_verification:
   gaps_remaining: []
   regressions: []
 human_verification:
-  - test: "After watching shadow results, set SUBSTRATE_NUDGES=on and prompt once in each host"
+  - test: "With SUBSTRATE_NUDGES=on, prompt once in Claude Code"
     expected: "The nudge text is in the model's context; calling the nudged tool within 10 minutes raises substrate.nudge.total{outcome=followed,mode=on}"
-    why_human: "Turning advice on for every session is the owner's call; the apply left nudges in shadow"
+    why_human: "This host's Claude Code is logged out"
 ---
 
 # Phase 169: Tool nudges into sessions — Verification
@@ -62,3 +62,6 @@ Earlier warnings also addressed: the metric has a `mode` label, `next_action` ta
 
 - `SUBSTRATE_NUDGES=shadow`: `next_action` answers `{mode: "shadow", nudges: []}`; the Claude `nudges` hook runs and
   adds nothing. The omp extension is linked and registers its `before_agent_start` handler.
+- 2026-12-30, `SUBSTRATE_NUDGES=on`: omp passed. The nudge text was in a real `omp -p` session's context, and calling
+  `memory_brief` raised `substrate.nudge.total{outcome=followed,mode=on}`. Claude Code not checkable (logged out). No
+  omp session running before that check had been nudged; they likely need a restart [INFERENCE].

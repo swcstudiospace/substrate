@@ -42,9 +42,16 @@ Applied live on 2026-12-29 (owner approved everything; release `6503ecdd`, which
 - Hosts: omp `substrate-mesh.ts` linked; `~/.local/bin/substrate` and the Claude Code todo and nudge hooks installed
   (the `Stop` turn-checkpoint hook was left out).
 
-Still the owner's: session-shadow grants (`context_peek` answers not-found until one exists); `SUBSTRATE_NUDGES=on`;
-a `substrate_operator` user for the dashboard; a real Claude Code task check (the host's OAuth session expired); the
-45-minute drift check; the per-harness single-receipt and sweep-duration checks.
+Live checks on 2026-12-30 (release `fbec397f`):
+
+- Passed: all ten dashboard charts query and render (after #693); one drift annotate at 45 minutes; nudges delivered and
+  followed on omp (`SUBSTRATE_NUDGES=on`); one receipt per call from omp, Muse and Grok with client capture on.
+- Fixed in #694, not deployed: receipts lost for buffered events, recall latency missing from the warehouse, two recall
+  charts drawing nothing, and CF-LEDGER-08 overrunning its 60 s sweep slot.
+- GitHub Actions is locked for billing, so CI has not run; Greptile has no active review subscription.
+
+Still the owner's: a session-shadow grant (`context_peek` answers not-found until one exists); a `substrate_operator`
+user for the dashboard; a Claude Code login for its task and nudge checks.
 
 ## Current status of v1.23 Continuum data plane v2 (2026-12-29)
 

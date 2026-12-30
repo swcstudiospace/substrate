@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOUR_MS, hourIso } from "@substrate/ledger";
+import { SWEEP_SLOT_MS } from "../../engine/engine.ts";
 import { SUPPLEMENT_CHECKS_PER_RUN, SUPPLEMENT_CREATES_PER_RUN } from "./supplements.ts";
 import { HOUR0, OPERATOR, PERIOD, World } from "./testkit.ts";
 
@@ -94,6 +95,37 @@ describe("CF-LEDGER-08 sweep bounds", () => {
 		await harness.sweep();
 		expect(await supplemented()).toBe(hours.length);
 	});
+
+	for (const [name, leafReadMs, longestRun] of [
+		["a cold start with reads of many seconds ends each run within the sweep slot", 22_000, SWEEP_SLOT_MS],
+		["a read longer than the slot holds a run for that one item and starves no part", 80_000, 80_000],
+	] as const) {
+		test(name, async () => {
+			const world = new World();
+			const hours = Array.from({ length: 4 }, (_, at) => HOUR0 - at * HOUR_MS);
+			for (const hour of hours) {
+				world.add({}, hour);
+				world.anchor(hour);
+			}
+			const harness = world.start(["CF-LEDGER-08"]);
+			world.leafReadMs = leafReadMs;
+			const records = () => harness.features.list("CF-LEDGER-08", { limit: 500 });
+			const run = async () => {
+				const started = world.now;
+				await harness.sweep();
+				expect(world.now - started).toBeLessThanOrEqual(longestRun);
+			};
+			await run();
+			expect(await records()).toHaveLength(1);
+			// The oldest hour is picked up first: a late event in it is found while the others are still being picked up.
+			const oldest = HOUR0 - (hours.length - 1) * HOUR_MS;
+			world.add({}, oldest + 1);
+			for (let at = 0; at < 4; at++) await run();
+			expect((await harness.features.get("CF-LEDGER-08", hourIso(oldest)))?.state).not.toBe("anchored");
+			for (let at = 0; at < 8; at++) await run();
+			expect(await records()).toHaveLength(hours.length);
+		});
+	}
 
 	test("a late event in the newest hour is detected in one run despite a large backlog", async () => {
 		const world = new World();

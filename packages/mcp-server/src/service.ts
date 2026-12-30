@@ -4397,23 +4397,30 @@ export class Substrate {
 	}
 
 	/**
-	 * What follows an append, for a single emit and for each event of a batch alike: planning ingest, the docs canary, the wake-up hint, anchor formation and the loop checkpoint.
+	 * What follows an append, for a single emit and for each event of a batch alike: planning ingest, then what follows a stored event.
 	 * None of it for a guest's event: its words are a record, and never set our automation going.
 	 */
 	private afterAppend(input: EventInput, result: EmitResult): void {
 		if (isGuestSurface(input.surface)) return;
+		// Here and not in `followStored`: a parked event is planning input already, at emit time.
 		this.planningEvent(input);
-		if (result.stored) this.noteContinuum(result.event);
-		if (result.stored) this.noteDocsCanary(result.event);
-		if (result.stored) this.publishHint(result.event);
-		if (result.stored) this.noteAnchorFormation(result.event);
-		if (result.stored) this.noteDataPlane(result.event);
-		if (result.stored) this.dataplane?.observe(result.event);
+		if (result.stored) this.followStored(result.event);
+	}
+
+	/** What follows a stored event, however it landed: an append, or a delivery from the event buffer. None of it for a guest's event. */
+	private followStored(event: SubstrateEvent): void {
+		if (isGuestSurface(event.surface)) return;
+		this.noteContinuum(event);
+		this.noteDocsCanary(event);
+		this.publishHint(event);
+		this.noteAnchorFormation(event);
+		this.noteDataPlane(event);
+		this.dataplane?.observe(event);
 		// A held or suppressed row must leave the answers already cached and the briefs already saved.
-		if (result.stored && changesRecall(result.event)) void Promise.all([this.cache.bump(RECALL_GENERATION_KEY), this.cache.bump(MEMORY_GENERATION_KEY), this.cache.markForget(forgetMarkTtlS(this.config.briefSnapshotTtlS))]);
-		if (result.stored) this.noteWriter("events");
+		if (changesRecall(event)) void Promise.all([this.cache.bump(RECALL_GENERATION_KEY), this.cache.bump(MEMORY_GENERATION_KEY), this.cache.markForget(forgetMarkTtlS(this.config.briefSnapshotTtlS))]);
+		this.noteWriter("events");
 		// phase-F21:begin
-		if (result.stored && this.config.loopCheckpoint !== "off" && result.event.graph_id !== undefined && result.event.graph_id !== null && result.event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(result.event.graph_id, result.event.id);
+		if (this.config.loopCheckpoint !== "off" && event.graph_id !== undefined && event.graph_id !== null && event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(event.graph_id, event.id);
 		// phase-F21:end
 	}
 
@@ -10427,30 +10434,15 @@ export class Substrate {
 				// Ledger/history outages are transient (retry); machine refusals are deterministic — dead-letter now.
 				if (refused !== null) return refused.code === "ledger-unavailable" || refused.code === "history-unreadable" || refused.code === "history-truncated" ? { transient: `continuum: ${refused.code}: ${refused.detail}` } : { refused: `continuum: ${refused.code}: ${refused.detail}` };
 				const delivery = await write();
-				if (delivery === "delivered") {
-					this.noteDocsCanary(event);
-					this.publishHint(event);
-					this.noteContinuum(event);
-					this.observeDelivered(event);
-				}
+				if (delivery === "delivered") this.followStored(event);
 				return delivery;
 			});
 		}
 		const delivery = await write();
-		// `emit` runs these callbacks only for an append that stored, and no earlier attempt of a parked event stored. So a landed
-		// event runs them here, once: the buffer removes a delivered entry, and no later pass reaches it again.
-		if (delivery === "delivered") {
-			this.noteDocsCanary(event);
-			this.publishHint(event);
-			this.noteContinuum(event);
-			this.observeDelivered(event);
-		}
+		// `emit` follows only an append that stored, and no earlier attempt of a parked event stored. So a landed event is
+		// followed here, once: the buffer removes a delivered entry, and no later pass reaches it again.
+		if (delivery === "delivered") this.followStored(event);
 		return delivery;
-	}
-
-	/** A parked event that landed reaches the data plane's observers as a direct append does (`afterAppend`). */
-	private observeDelivered(event: SubstrateEvent): void {
-		if (!isGuestSurface(event.surface)) this.dataplane?.observe(event);
 	}
 
 	/** A stored transition is recorded by the continuum, however it landed. */

@@ -592,10 +592,9 @@ export function andaDecisionWarehouseRow(row: WarehouseRow, ingestedAt: string):
  * `worst_recall_at_k` (null when unscored) plus the `scored` marker.
  * `sources_used` rides along verbatim (the ledger stores the used sources
  * comma-joined), so the sources view can group by the exact stored value.
- * `hit_count` and `latency_ms` ride along null-safe (the ledger recall-run
- * table carries hit_count today and no latency column yet, so latency lands
- * null until the ledger stores it); neither joins the content hash, so a
- * later latency backfill never re-inserts history.
+ * `hit_count` and `latency_ms` ride along null-safe (ledger rows recorded
+ * without a latency land null); neither joins the content hash, so a latency
+ * backfill of the warehouse never re-inserts history.
  */
 export function andaRecallWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
 	const runId = String(row.run_id ?? "");

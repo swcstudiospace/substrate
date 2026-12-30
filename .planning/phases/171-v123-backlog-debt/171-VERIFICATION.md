@@ -16,12 +16,9 @@ re_verification:
   gaps_remaining: []
   regressions: []
 human_verification:
-  - test: "Deploy with SUBSTRATE_TOOL_RECEIPTS=on, set ULTRATHINK_HOST on each harness host, then make one Ultrathink, Swarm and Realm call from each instrumented harness"
-    expected: "One ledger event and one tool_call_receipts row per call"
-    why_human: "Production flag, host settings, live harness names; the swarm#276 adapter is not on this checkout's main"
-  - test: "Read the sweep durations of CF-LEDGER-08, CF-PLANES-05 and CF-PLANES-07 on the live server after a restart"
+  - test: "After deploying #694, restart the live server and read the CF-LEDGER-08, CF-PLANES-05 and CF-PLANES-07 sweeps"
     expected: "Each run ends within the 60 s slot"
-    why_human: "Work is capped by count; the time per record depends on the live stores"
+    why_human: "Needs a deploy and a restart; the server logs overruns only"
 covered_files: [".planning/phases/171-v123-backlog-debt/171-01-PLAN.md", ".planning/phases/171-v123-backlog-debt/171-01-SUMMARY.md", "packages/mcp-server/src/dataplane/contracts.test.ts", "packages/mcp-server/src/dataplane/contracts.ts", "packages/mcp-server/src/dataplane/server-receipts.test.ts", "packages/mcp-server/src/dataplane/server-receipts.ts", "packages/mcp-server/src/service.ts"]
 covered_digest: "v4:sha256:94629312768342e5525afa80828cd116b9a32d916e5e982c92a14c248a1177e8"
 ---
@@ -81,5 +78,20 @@ Paths are under `packages/mcp-server/src` unless they start with `packages/` or 
 
 - `SUBSTRATE_TOOL_RECEIPTS=on`: migration 74's table holds one server receipt per MCP call. The per-harness check
   (one receipt per call with client capture on) and the sweep durations are still open.
+
+## Live checks (2026-12-30, release `fbec397f`)
+
+- Client capture is on for omp, Muse and Grok (`~/.omp/agent/extensions/substrate-capture.ts`,
+  `~/.grok/hooks/substrate-capture*`, the Muse plugin hooks; backups `*.bak-20261230-toolcapture`). One fresh run per
+  harness wrote exactly one `tool_call_receipts` row per substrate, Ultrathink and Realm call, and per Swarm call on omp
+  (Grok and Muse have no Swarm server). The omp Realm row has no `member`: its extension registers the tool as bare
+  `status`. Cursor, Codex and Claude Code were not run.
+- Events parked on ledger timeouts landed in the ledger with no receipt row. Fixed in #694: buffered delivery runs
+  everything a direct append does.
+- CF-PLANES-05 and -07 logged no overrun. CF-LEDGER-08 ran past 60 s after the 07:57 restart: a 15,000-17,000-event
+  hour took 65-81 s to read, was read twice per creation, and the run had no budget. Fixed in #694: one read per item, a
+  35 s run budget, and hour reads four batches at a time (the 17,201-event hour: 65 s to 23.6 s on the live ledger).
+- Outside this phase, these sweeps also overran after that restart, under host load 150-280: CF-LEDGER-02, -03, -07,
+  -09, CF-CORPUS-15, CF-OPERATIONS-10, CF-GOVERNANCE-03, CF-LAKEHOUSE-07.
 
 _Verifier: Claude (gsd-verifier)_

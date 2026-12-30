@@ -19,7 +19,14 @@ export const SUPPLEMENT_CHECKS_PER_RUN = 24;
 const SUPPLEMENT_NEWEST_CHECKS_PER_RUN = 12;
 /** The most recently moved records read to find how far hours were picked up; an older answer only widens the read. */
 const RECENT_RECORDS = 20;
-/** Reading an hour's members costs seconds, so each run also stops by the clock: creations, newest checks, all checks. */
+/** Read instead by a run that remembers no record yet, so one read says which hours of the lookback have one. */
+const COLD_RECORDS = 500;
+/**
+ * Reading an hour's members costs seconds to a minute, so a run also stops by the clock: no item starts after
+ * RUN_BUDGET_MS, which leaves the rest of the engine's 60 s slot to the last one. Within it: creations, newest checks,
+ * all checks.
+ */
+const RUN_BUDGET_MS = 35_000;
 const CREATE_BUDGET_MS = 15_000;
 const NEWEST_BUDGET_MS = 10_000;
 const CHECK_BUDGET_MS = 25_000;
@@ -86,27 +93,49 @@ type HourOnly = z.infer<typeof hourOnly>;
 export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<string>): FeatureModule {
 	const sent = carry<Supplement>();
 	const open = budgetedRotation<SupplementData>("CF-LEDGER-08", { state: ["anchored", "late-detected", "supplemented"] }, SUPPLEMENT_CHECKS_PER_RUN - SUPPLEMENT_NEWEST_CHECKS_PER_RUN);
+	/** The one ledger read of each hour the sweep is working on, shared by that item's guards and data. */
+	const held = new Map<number, Promise<HourLeaf[]> | null>();
+	const leavesOf = (deps: FeatureDeps, periodMs: number): Promise<HourLeaf[]> => {
+		const shared = held.get(periodMs);
+		if (shared !== undefined && shared !== null) return shared;
+		const read = store(deps).hourLeaves(periodMs);
+		if (shared === null) held.set(periodMs, read);
+		return read;
+	};
+	const item = async (periodMs: number, work: () => Promise<unknown>): Promise<void> => {
+		held.set(periodMs, null);
+		try {
+			await work();
+		} finally {
+			held.delete(periodMs);
+		}
+	};
 	/** Hours seen to have a record, so each is looked up once. */
 	const recorded = new Set<string>();
 	/** The last hour a creation was tried for: refused hours do not hold back the ones after them. */
 	let tried = Number.NEGATIVE_INFINITY;
-	const pickUp = async (context: ServerContext): Promise<void> => {
-		const recent = await context.features.list<SupplementData>("CF-LEDGER-08", { limit: RECENT_RECORDS });
+	const pickUp = async (context: ServerContext, runExpired: () => boolean): Promise<void> => {
+		const limit = recorded.size === 0 ? COLD_RECORDS : RECENT_RECORDS;
+		const recent = await context.features.list<SupplementData>("CF-LEDGER-08", { limit });
 		for (const record of recent) recorded.add(record.key);
+		// A record moves after its hour starts, so the page holds the record of every hour after its oldest move.
+		const oldest = recent.length < limit ? undefined : recent.at(-1);
+		const listedAfter = oldest === undefined ? Number.NEGATIVE_INFINITY : Date.parse(oldest.updatedAt);
 		const missing: number[] = [];
 		for (const row of await unhandled(context.deps, recent.map((record) => record.data.periodStartMs))) {
 			const periodMs = Date.parse(row.period_start);
 			const key = hourIso(periodMs);
 			if (recorded.has(key)) continue;
-			if ((await context.features.get("CF-LEDGER-08", key)) === null) missing.push(periodMs);
+			if (periodMs > listedAfter || (await context.features.get("CF-LEDGER-08", key)) === null) missing.push(periodMs);
 			else recorded.add(key);
+			if (runExpired()) break;
 		}
 		const from = Math.max(0, missing.findIndex((periodMs) => periodMs > tried));
 		const expired = deadline(context.deps, CREATE_BUDGET_MS);
 		for (const periodMs of missing.slice(from, from + SUPPLEMENT_CREATES_PER_RUN)) {
 			tried = periodMs;
-			await context.features.create("CF-LEDGER-08", { period_start: hourIso(periodMs) });
-			if (expired()) break;
+			await item(periodMs, () => context.features.create("CF-LEDGER-08", { period_start: hourIso(periodMs) }));
+			if (expired() || runExpired()) break;
 		}
 	};
 	const advance = async (context: ServerContext, key: string, state: string): Promise<void> => {
@@ -119,6 +148,25 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 		}
 		await context.features.act("CF-LEDGER-08", key, "supplement");
 	};
+	const checkNewest = async (context: ServerContext, runExpired: () => boolean, checked: Set<string>): Promise<void> => {
+		const newest = await context.features.list<SupplementData>("CF-LEDGER-08", { state: "anchored", limit: SUPPLEMENT_NEWEST_CHECKS_PER_RUN });
+		const expired = deadline(context.deps, NEWEST_BUDGET_MS);
+		for (const record of newest) {
+			checked.add(record.key);
+			await item(record.data.periodStartMs, () => advance(context, record.key, record.state));
+			if (expired() || runExpired()) break;
+		}
+	};
+	const checkBacklog = async (context: ServerContext, runExpired: () => boolean, checked: Set<string>): Promise<void> => {
+		const expired = deadline(context.deps, CHECK_BUDGET_MS);
+		await open(context, () => expired() || runExpired(), async (record) => {
+			if (!checked.has(record.key)) await item(record.data.periodStartMs, () => advance(context, record.key, record.state));
+		});
+	};
+	// New hours, then the newest page, then the rotation through the whole backlog with the rest of the budget.
+	const parts = [pickUp, checkNewest, checkBacklog];
+	/** The part a run starts with: the first one the last run had no time for, so a slow read starves none. */
+	let first = 0;
 	return feature<SupplementData>({
 		id: "CF-LEDGER-08",
 		read: operatorRead,
@@ -132,12 +180,12 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 					const anchored = await anchoredHour(deps, periodMs);
 					if (anchored === null) return "the hour is not anchored";
 					if (anchored.memo.count > MAX_HOUR_LEAVES) return "the hour is too large to track";
-					const leaves = await store(deps).hourLeaves(periodMs);
+					const leaves = await leavesOf(deps, periodMs);
 					return leaves.length > 0 && leafRoot(leaves) === anchored.memo.rootHex ? null : "the hour's members no longer give the anchored root, so late ones cannot be told apart";
 				}),
 			data: async ({ deps, input }) => {
 				const periodStartMs = Date.parse(input.period_start);
-				const originalIds = (await store(deps).hourLeaves(periodStartMs)).map((leaf) => leaf.event_id);
+				const originalIds = (await leavesOf(deps, periodStartMs)).map((leaf) => leaf.event_id);
 				const anchored = await anchoredHour(deps, periodStartMs);
 				if (anchored === null) throw new Error("the anchor row is gone");
 				return { periodStartMs, rootHex: anchored.memo.rootHex, count: anchored.memo.count, originalIds, supplements: [] };
@@ -150,7 +198,7 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 				role: "server",
 				input: noInput,
 				guard: ({ deps, record }) =>
-					refusal(async () => (late(record.data, await store(deps).hourLeaves(record.data.periodStartMs)).length > 0 ? null : "no event is uncovered")),
+					refusal(async () => (late(record.data, await leavesOf(deps, record.data.periodStartMs)).length > 0 ? null : "no event is uncovered")),
 			}),
 			supplement: action<SupplementData, unknown>({
 				from: ["late-detected"],
@@ -161,7 +209,7 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 				guard: ({ deps, record }) =>
 					refusal(async () => {
 						const periodStartMs = record.data.periodStartMs;
-						const leaves = late(record.data, await store(deps).hourLeaves(periodStartMs));
+						const leaves = late(record.data, await leavesOf(deps, periodStartMs));
 						if (leaves.length === 0) return "no event is uncovered";
 						const supplement = record.data.supplements.length + 1;
 						const rootHex = leafRoot(leaves);
@@ -179,7 +227,7 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 				input: noInput,
 				guard: ({ deps, record }) =>
 					refusal(async () => {
-						const leaves = await store(deps).hourLeaves(record.data.periodStartMs);
+						const leaves = await leavesOf(deps, record.data.periodStartMs);
 						const original = members(leaves, record.data.originalIds);
 						if (original.length !== record.data.count || leafRoot(original) !== record.data.rootHex) return "the original root does not recompute";
 						for (const supplement of record.data.supplements) {
@@ -208,20 +256,18 @@ export function supplements(send: (deps: FeatureDeps, memo: string) => Promise<s
 		sweep: {
 			everySeconds: 60,
 			run: async (context) => {
-				await pickUp(context);
-				// The newest page first, then the rotation through the whole backlog with the rest of the budget.
-				const newest = await context.features.list<SupplementData>("CF-LEDGER-08", { state: "anchored", limit: SUPPLEMENT_NEWEST_CHECKS_PER_RUN });
+				const expired = deadline(context.deps, RUN_BUDGET_MS);
 				const checked = new Set<string>();
-				const expired = deadline(context.deps, CHECK_BUDGET_MS);
-				const newestExpired = deadline(context.deps, NEWEST_BUDGET_MS);
-				for (const record of newest) {
-					checked.add(record.key);
-					await advance(context, record.key, record.state);
-					if (newestExpired()) break;
+				const from = first;
+				first = 0;
+				for (let at = 0; at < parts.length; at++) {
+					const part = (from + at) % parts.length;
+					if (at > 0 && expired()) {
+						first = part;
+						break;
+					}
+					await parts[part]?.(context, expired, checked);
 				}
-				await open(context, expired, async (record) => {
-					if (!checked.has(record.key)) await advance(context, record.key, record.state);
-				});
 			},
 		},
 	});
