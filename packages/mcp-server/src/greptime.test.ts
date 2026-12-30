@@ -1918,6 +1918,46 @@ describe("hourLeaves", () => {
 		expect(sql.filter((s) => s.includes("SELECT DISTINCT"))).toHaveLength(0);
 	});
 
+	test("reuses one closed hour's members inside the memo window and reads them again after", async () => {
+		let now = H10 + 60 * 60_000 + INGEST_LAG_MS;
+		const { sql } = stubHour();
+		const client = new GreptimeClient(config, { clock: () => now, hourLeavesTtlMs: 60_000 });
+		const first = await client.hourLeaves(H10);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(1);
+		expect(await client.hourLeaves(H10)).toEqual(first);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(1);
+		now += 60_000;
+		await client.hourLeaves(H10);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT"))).toHaveLength(2);
+	});
+
+	test("does not reuse an hour that has not closed", async () => {
+		const now = H10 + 30 * 60_000;
+		const { sql } = stubHour();
+		const client = new GreptimeClient(config, { clock: () => now, hourLeavesTtlMs: 60_000 });
+		await client.hourLeaves(H10);
+		await client.hourLeaves(H10);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT")).length).toBe(2);
+	});
+
+	test("does not keep a failed read", async () => {
+		let fail = true;
+		const { sql } = stubFetch((statement) => {
+			if (fail && statement.includes('FROM "event_ingest"') && !statement.includes("DISTINCT")) {
+				fail = false;
+				return new Response("nope", { status: 500 });
+			}
+			if (statement.includes("SELECT DISTINCT")) return records(["event_id"], []);
+			if (statement.includes('FROM "agent_events"')) return records(["id", "hash"], [[E1, HA]]);
+			if (statement.includes('FROM "event_ingest"')) return records(["event_id", "ingested_at", "event_ts"], [[E1, TIE, E1TS]]);
+			return defaultReply(statement);
+		});
+		const client = new GreptimeClient(config, { clock: () => H10 + 60 * 60_000 + INGEST_LAG_MS, hourLeavesTtlMs: 60_000 });
+		await expect(client.hourLeaves(H10)).rejects.toThrow();
+		expect(await client.hourLeaves(H10)).toEqual([{ event_id: E1, ingested_at: TIE, hash: HA }]);
+		expect(sql.filter((s) => s.includes('FROM "event_ingest"') && !s.includes("DISTINCT")).length).toBe(2);
+	});
+
 	test("refuses to read membership when event_ingest is not append-only", async () => {
 		const { sql } = stubFetch((statement) => {
 			if (statement.includes('SHOW CREATE TABLE "event_ingest"')) {

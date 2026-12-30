@@ -287,6 +287,16 @@ what remains uncovered is a session whose real tip is a backfilled event older
 than the window *and* that this process has not yet appended to. `verify` detects
 that fork as it always has, and the window is an operator knob.
 
+**A closed hour's members are read once per memo window, not once per sweep.**
+`event_id` is not a key, so `hourLeaves` pays a scan of `event_ingest` per
+lookback batch of 500 ids, and its hash lookup a scan of `agent_events` per
+batch. The ledger sweeps recomputed the same hours every minute; on 2026-12-30
+that was about a third of the ledger's queries at GreptimeDB's 2 GiB limit. The
+client now memoises `hourLeaves` for a closed hour (its end plus the 5-minute
+ingest lag has passed) for 60 s, sharing one in-flight read, up to 16 hours at
+once. A late arrival is therefore seen up to 60 s later; an open hour is never
+memoised, and a failed read is never kept.
+
 **Two concurrent appends in one session cannot fork it (uplift-2 R5).** `prev`
 is still a read-then-write with no sequence column, but `Substrate.emit`
 serialises appends per `session_id` with a promise chain (the pattern
