@@ -30,9 +30,9 @@ and the next run re-derives the same delta.
 
 - **Writer:** `substrate-iceberg-archive.timer` (hourly, `Persistent=true`)
   → `substrate-iceberg-archive.service` → `iceberg_archive.py run`.
-- **Readers:** Databend analytical queries through the pre-registered
-  `spike_cat` REST attach (the publisher's freshness check, any seat);
-  `iceberg_archive.py verify` reports source / spike_cat / PyIceberg
+- **Readers:** Databend analytical queries through the `polaris` REST
+  catalog attach (the publisher's freshness check, any seat);
+  `iceberg_archive.py verify` reports source / polaris / PyIceberg
   counts side by side; `health` probes the catalog and emits the health
   event.
 
@@ -66,7 +66,7 @@ root 0600, assembled server-side at install; values never logged):
 | `DATABEND_URL` | `http://127.0.0.1:18000` |
 | `DATABEND_USER` / `DATABEND_PASSWORD` | — (required) |
 | `DATABEND_SOURCE` | `kanbanos_bridge.continuum_receipts` |
-| `DATABEND_CATALOG_TABLE` | `spike_cat.archive.ledger_receipts` |
+| `DATABEND_CATALOG_TABLE` | `polaris.archive.ledger_receipts` |
 | `NATS_URL` | — (required) |
 
 ## Install (estate release pattern)

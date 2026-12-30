@@ -55,6 +55,10 @@ export interface AuthorityIndexDeps {
 	store: () => CorpusStore | null;
 	/** The feedback table, or null when there is none: every document then has no feedback. */
 	reflect: () => ReflectStore | null;
+	/** Rules on feedback before it counts, e.g. drops reports a ruling rejected. */
+	adjust?: (counts: ReadonlyMap<string, FeedbackCounts>) => Promise<ReadonlyMap<string, FeedbackCounts>>;
+	/** Documents ranked as superseded although no marker says so. */
+	demoted?: () => Promise<ReadonlySet<string>>;
 	now: () => number;
 	/** The longest a lookup waits for a load, ms; {@link LOOKUP_BUDGET_MS} when omitted. A test seam. */
 	budgetMs?: number;
@@ -92,7 +96,7 @@ export class AuthorityIndex {
 	private manifestGeneration = 0;
 	/** A clear arrived while `loading` ran; one follow-up starts when that load settles. */
 	private manifestFollowUp = false;
-	private feedback: { counts: Map<string, FeedbackCounts>; loadedAt: number } | null = null;
+	private feedback: { counts: ReadonlyMap<string, FeedbackCounts>; demoted: ReadonlySet<string>; loadedAt: number } | null = null;
 	private retryFeedbackAt = 0;
 	private loadingFeedback: Promise<void> | null = null;
 	private feedbackGeneration = 0;
@@ -158,21 +162,22 @@ export class AuthorityIndex {
 		}
 		const snapshot = this.snapshot;
 		if (snapshot === null) return null;
-		const feedback = this.feedback?.counts ?? new Map<string, FeedbackCounts>();
+		const feedback: ReadonlyMap<string, FeedbackCounts> = this.feedback?.counts ?? new Map<string, FeedbackCounts>();
 		const now = this.deps.now();
 		return (key) => {
 			const row = snapshot.rows.get(key);
 			if (row === undefined) return null;
 			const counts = feedback.get(key) ?? NO_FEEDBACK;
 			const supersededBy = snapshot.superseded.get(key) ?? null;
+			const demoted = this.feedback?.demoted.has(key) === true;
 			const authority = scoreDocument({
 				tier: row.tier,
 				kind: row.kind,
 				ageDays: row.ingestedAtMs === null ? null : Math.max(0, (now - row.ingestedAtMs) / DAY_MS),
-				supersededBy,
+				supersededBy: supersededBy ?? (demoted ? key : null),
 				feedback: counts,
 			});
-			return { authority, stale: supersededBy !== null || staleByFeedback(counts), supersededBy };
+			return { authority, stale: demoted || supersededBy !== null || staleByFeedback(counts), supersededBy };
 		};
 	}
 
@@ -250,12 +255,15 @@ export class AuthorityIndex {
 		const generation = this.feedbackGeneration;
 		const started = this.deps.now();
 		if (store === null) {
-			this.feedback = { counts: new Map(), loadedAt: started };
+			this.feedback = { counts: new Map(), demoted: new Set(), loadedAt: started };
 			return;
 		}
 		try {
-			const counts = await store.feedbackCounts(FEEDBACK_MAX_KEYS);
-			if (generation === this.feedbackGeneration) this.feedback = { counts, loadedAt: started };
+			const stored = await store.feedbackCounts(FEEDBACK_MAX_KEYS);
+			// A ruling that cannot be read leaves the stored verdicts counting as they are.
+			const counts = (await this.deps.adjust?.(stored).catch(() => stored)) ?? stored;
+			const demoted = (await this.deps.demoted?.().catch(() => undefined)) ?? new Set<string>();
+			if (generation === this.feedbackGeneration) this.feedback = { counts, demoted, loadedAt: started };
 		} catch {
 			if (generation === this.feedbackGeneration) this.retryFeedbackAt = started + FEEDBACK_TTL_MS;
 		}

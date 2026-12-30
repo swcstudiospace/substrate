@@ -5,7 +5,7 @@
  * a scratch database with tools/anda-provision, spawns the deployed binary
  * (`/opt/anda-sidecar/bin/anda-cognitive-nexus-server`) on an ephemeral port with an API key, and drives
  * the real plane end to end — health, observe + idempotent replay, recall, probe, revise, forget (dry
- * and real), attention, and the two honest refusals (maintain, exportDigest).
+ * and real), attention, and the honest refusal (exportDigest).
  *
  * Where the binary or the pinned anda-db checkout is unavailable (CI, a dev laptop), the suite is an
  * explicit skip — `describe.skip`, visible as skipped in the run — never a silent pass.
@@ -218,8 +218,7 @@ describeLive("anda plane against the pinned Nexus binary (live)", () => {
 		expect(await client?.exactRead("sub-ghost", id)).toEqual({ ok: false, reason: "input-refused" });
 	});
 
-	test("maintain and exportDigest answer their honest refusals against the pinned server", async () => {
-		expect(await client?.maintain(SPACE, "quick")).toEqual({ ok: false, reason: "bad-response" });
+	test("exportDigest answers its honest refusal against the pinned server", async () => {
 		expect(await client?.exportDigest(SPACE)).toEqual({ ok: false, reason: "bad-response" });
 		const primer = await client?.executeKip(SPACE, "DESCRIBE PRIMER");
 		expect(primer?.ok).toBe(true);

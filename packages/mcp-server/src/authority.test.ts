@@ -20,7 +20,6 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import {
 	ANONYMOUS_OPERATOR_TOKEN_WARNING,
-	ConfigError,
 	configWarnings,
 	isOperator,
 	isOperatorFor,
@@ -33,7 +32,8 @@ import {
 	tokenEnvName,
 	WHITESPACE_OPERATOR_ENTRY_WARNING,
 } from "./config.ts";
-import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp.ts";
+import { ConfigError } from "./config-error.ts";
+import { attributedSurface, claimAttribution, swarmSessionRefusal } from "./mcp-attribution.ts";
 import { createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
 import { Substrate } from "./service.ts";
@@ -305,9 +305,11 @@ describe("the signed sender is the authenticated caller", () => {
 });
 
 describe("the swarm surfaces", () => {
-	test("are the swarm agents, in A01..A30 order, after the original 12, with substrate last", () => {
+	test("are the swarm agents, in A01..A30 order, after the original 12, substrate, muse-agent then anonymous at the pre-guest close", () => {
 		expect(SURFACES.slice(12, 12 + SWARM_SURFACES.length)).toEqual([...SWARM_SURFACES]);
-		expect(SURFACES.at(-GUEST_SURFACES.length - 1)).toBe("substrate");
+		expect(SURFACES.at(-GUEST_SURFACES.length - 1)).toBe("anonymous");
+		expect(SURFACES.at(-GUEST_SURFACES.length - 2)).toBe("muse-agent");
+		expect(SURFACES.at(-GUEST_SURFACES.length - 3)).toBe("substrate");
 		expect(SWARM_SURFACES[0]).toBe("swarm-a01-orch");
 		expect(SWARM_SURFACES[4]).toBe("swarm-a05-be");
 		expect(SWARM_SURFACES.at(-1)).toBe("swarm-a30-custody");
@@ -327,10 +329,12 @@ describe("the swarm surfaces", () => {
 		expect(surfaceForToken(config, "Bearer tok-substrate")).toBe("substrate");
 	});
 
-	test(".env.example lists a blank SUBSTRATE_TOKEN_* line for every one", () => {
+	test(".env.example lists a blank SUBSTRATE_TOKEN_* line for every surface that takes a token", () => {
 		const example = readFileSync(join(import.meta.dir, "..", "..", "..", ".env.example"), "utf8").split("\n");
 		for (const surface of SURFACES) {
-			expect(example).toContain(`${tokenEnvName(surface)}=`);
+			// `anonymous` is the caller with no token (ADR 0036): it must not be offered one.
+			if (surface === "anonymous") expect(example).not.toContain(`${tokenEnvName(surface)}=`);
+			else expect(example).toContain(`${tokenEnvName(surface)}=`);
 		}
 	});
 });

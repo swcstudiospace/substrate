@@ -100,7 +100,7 @@ describe("diffKinds", () => {
 
 describe("diffSurfaces", () => {
 	test("empty when current equals baseline plus substrate", () => {
-		expect(diffSurfaces(["claude-code", "cursor"], ["claude-code", "cursor", "substrate", ...REVIEWED_SURFACE_TAIL], [])).toEqual([]);
+		expect(diffSurfaces(["claude-code", "cursor"], ["claude-code", "cursor", "substrate", "muse-agent", "anonymous", ...REVIEWED_SURFACE_TAIL], [])).toEqual([]);
 	});
 
 	test("removing substrate is a surfaces diff", () => {
@@ -117,17 +117,17 @@ describe("diffSurfaces", () => {
 	});
 
 	test("the reviewed swarm additions, in order and before substrate, are accepted by default", () => {
-		expect(diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "substrate", ...REVIEWED_SURFACE_TAIL])).toEqual([]);
+		expect(diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "substrate", "muse-agent", "anonymous", ...REVIEWED_SURFACE_TAIL])).toEqual([]);
 	});
 
 	test("a reviewed addition left out is a surfaces diff at its own index", () => {
-		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate", ...REVIEWED_SURFACE_TAIL]);
+		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate", "muse-agent", "anonymous", ...REVIEWED_SURFACE_TAIL]);
 		expect(lines.length).toBeGreaterThan(0);
 		expect(lines.join("\n")).toContain("surfaces[1]");
 	});
 
 	test("an unreviewed surface beside the reviewed additions is a surfaces diff", () => {
-		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "swarm-a31-extra", "substrate", ...REVIEWED_SURFACE_TAIL]);
+		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "swarm-a31-extra", "substrate", "muse-agent", "anonymous", ...REVIEWED_SURFACE_TAIL]);
 		expect(lines.join("\n")).toContain(`surfaces[${REVIEWED_SURFACE_ADDITIONS.length + 1}]`);
 	});
 
@@ -135,7 +135,7 @@ describe("diffSurfaces", () => {
 		expect(
 			diffSurfaces(
 				["rivet-agentos", "swarm-a01-orch"],
-				["rivet-agentos", "zcode", "swarm-a01-orch", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate", ...REVIEWED_SURFACE_TAIL],
+				["rivet-agentos", "zcode", "swarm-a01-orch", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate", "muse-agent", "anonymous", ...REVIEWED_SURFACE_TAIL],
 			),
 		).toEqual([]);
 	});

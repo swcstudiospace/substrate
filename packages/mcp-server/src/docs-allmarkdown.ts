@@ -8,7 +8,8 @@
  * group of its own. Only `*.md` regular files are read. Symlinks are skipped and counted. `node_modules`, `.git`,
  * `dist`, `build` and the other excluded directory names are pruned. A directory whose name starts with `.` is not a
  * repo or a worktree: discovery skips it at both levels and counts it. Paths under `/.planning/milestones/` are
- * counted and never read. A file over {@link INGEST_PAGE_MAX_BYTES} is counted from its stat and never read.
+ * counted and never read. A directory inside a unit whose `.git` is a file (a linked worktree or a submodule) is
+ * another checkout and is not walked; `.wt` directories are pruned with the excluded names. A file over {@link INGEST_PAGE_MAX_BYTES} is counted from its stat and never read.
  *
  * Dedup is by raw-byte sha256 within one group, so a repo and its worktrees share one copy: the first copy in unit
  * order (the checkout, then worktrees by name) is kept.
@@ -45,7 +46,7 @@ import type { PlanningGraphHint } from "./types.ts";
 
 /** Directory names pruned from every walk, as the dry run prunes them. */
 export const ALL_MARKDOWN_EXCLUDED_DIRS: readonly string[] = [
-	"node_modules", ".git", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".output", ".turbo",
+	"node_modules", ".git", ".wt", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".output", ".turbo",
 	".parcel-cache", "coverage", "target", ".cache", "__pycache__", ".venv", "venv",
 ];
 
@@ -322,6 +323,8 @@ async function walkDir(fs: MarkdownFs, unit: AllMarkdownUnit, dir: string, rel: 
 		out.errors.push(errorOf(dir, "readdir", cause));
 		return;
 	}
+	// Below the unit root, a `.git` file marks a linked worktree or submodule: another checkout's copy.
+	if (rel !== "" && entries.some((entry) => entry.name === ".git" && entry.kind === "file")) return;
 	for (const entry of entries) {
 		const abs = join(dir, entry.name);
 		const path = rel === "" ? entry.name : `${rel}/${entry.name}`;
@@ -633,7 +636,7 @@ export async function planAllMarkdown(input: PlanInput): Promise<AllMarkdownPlan
 			excluded_dir_names: ALL_MARKDOWN_EXCLUDED_DIRS,
 			page_cap_bytes: INGEST_PAGE_MAX_BYTES,
 			selection:
-				"*.md regular files under each root's children (repo checkouts under the repos root; worktrees elsewhere, attributed by .git); symlinks skipped and counted; excluded directory names pruned; dot-named directories skipped at discovery and counted; /.planning/milestones/ counted, never read; files over the page cap counted from stat, never read",
+				"*.md regular files under each root's children (repo checkouts under the repos root; worktrees elsewhere, attributed by .git); symlinks skipped and counted; excluded directory names pruned; nested linked worktrees and submodules (.git file) not walked; dot-named directories skipped at discovery and counted; /.planning/milestones/ counted, never read; files over the page cap counted from stat, never read",
 			gate: "findingRules over stripped body, file:// source URL, commit, empty heading and planning-graph strings, the ingest's composition; refused pages are never sent",
 			dedup: "raw-byte sha256 within one group (checkout plus its worktrees); the first copy in unit order is sent",
 		},

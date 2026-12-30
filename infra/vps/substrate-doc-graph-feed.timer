@@ -1,0 +1,13 @@
+[Unit]
+Description=Feed changed document-index pages to LightRAG every 30 minutes (substrate-doc-graph-feed.service; opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Staged, not installed: `systemctl enable --now` is an operator step (docs/docs-search-ingest.md). Offset from the half
+# hour, where other timers fire. A run still going when the next tick comes is not started twice.
+OnCalendar=*:11/30
+Persistent=true
+Unit=substrate-doc-graph-feed.service
+
+[Install]
+WantedBy=timers.target

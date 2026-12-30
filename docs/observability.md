@@ -202,8 +202,11 @@ first command); `breaker` is `null` when `SUBSTRATE_BREAKER=0`. Hindsight and
 LightRAG are probed once each, bounded to 1 s, only when configured; the index is
 pinged with the same bound and asked for its size (`capacity.index`, `null` when
 it does not answer in time); the cache is never pinged. TEI, Anda and Databend are
-probed the same way for `planeRoster`. A TEI probe reads `/health`, then `/info`
-when `/health` answers, so it records at most one failure.
+probed the same way for `planeRoster`, and so are ClickHouse, Superset and the
+Iceberg catalog. A TEI probe reads `/health`, then `/info` when `/health` answers,
+so it records at most one failure per member. Each member has 750 ms, inside the
+1 s bound, so a standby that does not answer does not mark TEI down while another
+member does.
 
 `docs` reports how the last docs search in this process was served, without a
 probe of its own:
@@ -220,15 +223,18 @@ unauthenticated (the full reason is in the search reply). Answers read from the 
 the status code.
 
 `planeRoster` lists all 14 data planes, always in this order: `greptime`, `index`,
-`cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `qdrant`,
-`redpanda`, `clickhouse`, `superset`, `iceberg`. A row is `{ "name", "state" }`
+`cache`, `hindsight`, `lightrag`, `tei`, `anda`, `databend`, `nats`, `redpanda`,
+`clickhouse`, `superset`, `iceberg`, `spacetime` (`qdrant` is retired and has no row;
+`redpanda` was deployed again on 2026-12-28 and holds only derived analytics
+copies, recall telemetry on its way to ClickHouse `substrate_recall_events`, never
+the queue (NATS) or the ledger). A row is `{ "name", "state" }`
 plus `breaker` (`closed`, `open` or `half-open`) where the plane has one:
 
 ```json
 "planeRoster": [
   { "name": "greptime", "state": "up", "breaker": "closed" },
   { "name": "lightrag", "state": "down", "breaker": "open" },
-  { "name": "qdrant", "state": "off" }
+  { "name": "nats", "state": "off" }
 ]
 ```
 
@@ -245,10 +251,13 @@ reuses each verdict for 30 s (the fabric keeps its own 2 s window): `up` or
 `down` follows that probe, and an open breaker is `down`. `anda` with every mode
 off reads `off`; with only a recall or ledger mode on it is not probed and reads
 `unknown`. A breaker failure count below the threshold does not make a plane
-`down`. The rest report what earlier traffic left behind, so a plane nothing has
-called yet reads `unknown`. The server never opens the Iceberg catalog, so
-`iceberg` is only ever `off` or `unknown`. A row carries no URL, host or error
-text.
+`down`. `clickhouse`, `superset` and `iceberg` are probed when `/healthz` is read,
+only when configured, and read `up` or `down` from that probe. `nats` reports what
+earlier traffic left behind, so it reads `unknown` until something has called it.
+`spacetime` is the live board mirror (`SUBSTRATE_SPACETIME`): like `nats` it is not probed and reports what its last
+write left behind. While a write has failed or been dropped and none has landed since, the row also carries
+`staleSince` (ISO time of the first such loss): the board is behind the ledger.
+A row carries no URL, host or error text.
 
 ## Brief headers and the memoised `/healthz` (uplift-2 R1)
 
@@ -884,9 +893,15 @@ chosen to be alarming rather than measured, and `SUBSTRATE_SLO_LEASE_STEAL` /
 
 The counters are cumulative totals — process-lifetime, and since uplift-3 N2
 across restarts too when the SLO checkpoint is on (`history.since` says how far
-back) — so an outage stays visible in `/slo` after it ends. A rolling window is
-the collector's job; an SLO that healed itself the moment the outage stopped
-would hide the outage from anyone who looked afterwards.
+back). The latency objectives are judged over those totals. The ratio objectives
+(`emit.success`, `lease.steal_rate`, `quarantine.rate`,
+`admission.limited_rate`) are judged over the **rolling window**
+`SUBSTRATE_SLO_WINDOW_S` (86400 s, sampled a minute at a time), so an outage
+stays visible for that long after it ends rather than for ever; each row's
+`detail` names the window and how much of it has been sampled. The window is
+carried in the checkpoint. Without a restored window (a fresh start, or an older
+checkpoint) it starts at boot: earlier counts are undated and are not judged.
+`0` judges the cumulative totals.
 
 ## Fail open, fail closed
 
@@ -1036,6 +1051,7 @@ substrate-specific spelling.
 | `SUBSTRATE_SLO_LEASE_STEAL` | `0.005` | Provisional. |
 | `SUBSTRATE_SLO_QUARANTINE` | `0.01` | Provisional. |
 | `SUBSTRATE_SLO_MIN_SAMPLES` | `20` | Below this an objective is `insufficient-data`. |
+| `SUBSTRATE_SLO_WINDOW_S` | `86400` | Rolling window the ratio objectives are judged over; `0` judges the cumulative totals. |
 | `SUBSTRATE_SLO_PLANE_AVAILABILITY` | `0.99` | Floor for every `plane.<name>.availability` over the rolling hour. |
 | `SUBSTRATE_SLO_RUNWAY_DAYS` | `14` | Floor for `capacity.index.runway_days`. |
 | `SUBSTRATE_INDEX_VOLUME_BYTES` | — | The index volume's size; unset leaves the runway `insufficient-data` with the reason. |

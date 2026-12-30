@@ -4,7 +4,7 @@
  * the output shapes are exercised without a database.
  */
 import { describe, expect, test } from "bun:test";
-import { MIGRATION_STEPS } from "../../mcp-server/src/index-store.ts";
+import { MIGRATION_STEPS } from "../../mcp-server/src/index-migrations.ts";
 import { readMigrationDigests } from "../../mcp-server/src/migration-health.ts";
 import { runMigrationHealth } from "./migration-health.ts";
 

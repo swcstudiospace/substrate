@@ -44,8 +44,10 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "n
 import { join } from "node:path";
 import { isRecord } from "../../cli/src/guards.ts";
 import { resolveBearer } from "../../cli/src/token.ts";
+import { collectorHost, holdRefused, httpPlane } from "./plane.ts";
 import { redact, redactValue } from "../../mcp-server/src/redact.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
+import { REPORT_HEADER } from "../../mcp-server/src/dataplane/contracts.ts";
 import {
 	contentKey,
 	canonicalJson,
@@ -432,11 +434,14 @@ export async function postEvent(event: EventInput, opts: PostEventOptions = {}):
 		// (D20-05), so herdr posts each event under its own surface token.
 		const base = baseUrl(opts.url);
 		const token = opts.token !== undefined ? opts.token.trim() : (resolveBearer(event.surface, process.env) ?? "");
-		if (spool !== null) prepared = prepareEvent(event, { collector, idempotencyKey: opts.idempotencyKey });
+		// The data plane holds a refused body for redrive, so it is fixed and keyed like a spooled one.
+		const plane = httpPlane(event.surface);
+		if (spool !== null || plane !== null) prepared = prepareEvent(event, { collector, idempotencyKey: opts.idempotencyKey });
 		const response = await fetch(`${base}/events`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
+				[REPORT_HEADER]: "1",
 				...(token ? { authorization: `Bearer ${token}` } : {}),
 			},
 			body: prepared !== null ? prepared.body : JSON.stringify(event),
@@ -446,6 +451,7 @@ export async function postEvent(event: EventInput, opts: PostEventOptions = {}):
 		const error = await serverError(response);
 		if (response.status >= 400 && response.status < 500) {
 			recordRefusal({ event: prepared?.event ?? event, collector, source, status: response.status, error });
+			if (plane !== null && prepared !== null) await holdRefused(plane, { host: collectorHost(), collector, status: response.status, error: error ?? `http ${response.status}`, body: prepared.body });
 			return { kind: "refused", status: response.status, error };
 		}
 		return failed({ kind: "failed", status: response.status, error });

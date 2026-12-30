@@ -1,0 +1,24 @@
+slice_name: "Recall degraded rate by surface"
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: at
+  # A series with one daily point draws no line: markers keep it visible.
+  markerEnabled: true
+  time_grain_sqla: P1D
+  metrics:
+    - degraded_rate
+  groupby:
+    - surface
+  adhoc_filters:
+    - clause: WHERE
+      expressionType: SIMPLE
+      subject: at
+      operator: TEMPORAL_RANGE
+      comparator: "Last 30 days"
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: 3d4a169a-6bcf-458a-80c3-28b531dcbbd4
+dataset_uuid: 63a30f97-b5c3-4319-8a7d-5e52de2b3a80
+version: "1.0.0"

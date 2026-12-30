@@ -1,6 +1,7 @@
 /** Legacy Number() forms for port/TTL stay accepted; blank port is the ephemeral bind it always was. */
 import { describe, expect, test } from "bun:test";
-import { ConfigError, loadConfig } from "./config.ts";
+import { loadConfig } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
 import { MIN_LEASE_TTL_SECONDS } from "./lease.ts";
 
 describe("legacy numeric settings", () => {

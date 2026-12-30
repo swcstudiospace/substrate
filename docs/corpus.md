@@ -187,7 +187,7 @@ Exit codes: 0 done, 1 failed, 2 usage.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `SUBSTRATE_CORPUS_ROOTS` | colon-separated default roots when no `--root` is given | `/root/src/repos` |
+| `SUBSTRATE_CORPUS_ROOTS` | colon-separated default roots when no `--root` is given | `~/src/repos` |
 | `SUBSTRATE_CORPUS_BATCH_DOCS` | documents per ingest request (`--batch-docs` wins; at most 200, a larger value is lowered) | 20 |
 | `SUBSTRATE_CORPUS_BATCH_BYTES` | body bytes per ingest request (`--batch-bytes` wins) | 1,000,000 |
 

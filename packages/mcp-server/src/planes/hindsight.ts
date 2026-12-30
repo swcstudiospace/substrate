@@ -89,9 +89,19 @@ export function hindsightBanksFromEnv(env: Record<string, string | undefined> = 
 	return banks.length > 0 ? banks : null;
 }
 
-/** The writer's bank on retain: `HINDSIGHT_BANK_PREFIX + surface` (D26-03). Takes the prefix alone so pure derivations (the space registry) call this real definition instead of inlining it. */
+/**
+ * Surfaces whose bank is another surface's bank (SUBSTRATE-351). `muse` has no bank of its own: no
+ * `sub-muse` bank exists on Hindsight (verified against the live bank list, 2026-12-31), while the
+ * memory Muse sessions write and read lives in `sub-claude-code`. The alias lives here, at the one
+ * derivation every bank consumer shares (retain, recall, forget, consistency, the space registry),
+ * so a muse write and a muse read can never land in different banks. Every other surface keeps its
+ * own bank.
+ */
+export const BANK_SURFACE_ALIASES: Readonly<Record<string, string>> = { muse: "claude-code" };
+
+/** The writer's bank on retain: `HINDSIGHT_BANK_PREFIX + surface` (D26-03), through {@link BANK_SURFACE_ALIASES}. Takes the prefix alone so pure derivations (the space registry) call this real definition instead of inlining it. */
 export function bankForSurface(config: Pick<HindsightConfig, "bankPrefix">, surface: string): string {
-	return `${config.bankPrefix}${surface}`;
+	return `${config.bankPrefix}${BANK_SURFACE_ALIASES[surface] ?? surface}`;
 }
 
 /**

@@ -738,6 +738,7 @@ switch (command) {
 				now: () => new Date(),
 				out: (text) => process.stdout.write(text),
 				err: (text) => process.stderr.write(text),
+				link: { surface: "claude-code", env: process.env, fetchImpl: fetch },
 			}),
 		);
 		break;

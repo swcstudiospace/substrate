@@ -35,6 +35,8 @@ export interface EmbeddingServiceDeps {
 	ttlS: number;
 	/** The plane a bare client stands for when its answers carry no stamp of their own. Default `local`. The dual-plane router stamps every answer itself, so this only names a single-client wiring. */
 	clientPlane?: TeiPlane;
+	/** The cache generation of one model's vectors: 0 until one is raised. Null: unreadable, and the cache is bypassed. */
+	generation?: ((model: string) => Promise<number | null>) | undefined;
 }
 
 /**
@@ -67,8 +69,8 @@ interface StoredVector {
 const WRITE_CHUNK = 32;
 
 /** The digest an entry is keyed by: the model and the text, so one model's vectors are never read as another's. */
-export function embeddingDigest(model: string, text: string): string {
-	return createHash("sha256").update(`${model}\n${text}`).digest("hex");
+export function embeddingDigest(model: string, text: string, generation = 0): string {
+	return createHash("sha256").update(generation > 0 ? `${model}#${generation}\n${text}` : `${model}\n${text}`).digest("hex");
 }
 
 export function encodeVector(vector: Float32Array): StoredVector {
@@ -101,6 +103,13 @@ export function createEmbeddingService(deps: EmbeddingServiceDeps): EmbeddingSer
 		const unique = [...new Set(clamped)];
 		const known = client.snapshot();
 		const found = new Map<string, Float32Array>();
+		// Read once per call: entries are read and written under the generation in force when the call started.
+		const generation = known.model === null || deps.generation === undefined ? 0 : await deps.generation(known.model);
+		if (generation === null) {
+			const direct = await client.embed(texts, options);
+			if (!direct.ok) return direct;
+			return { ...direct, plane: direct.plane ?? deps.clientPlane ?? "local" };
+		}
 		if (known.model !== null && known.dim !== null) {
 			const knownModel = known.model;
 			const knownDim = known.dim;
@@ -108,7 +117,7 @@ export function createEmbeddingService(deps: EmbeddingServiceDeps): EmbeddingSer
 			const stored = await cache
 				.peekMany<StoredVector>(
 					"emb",
-					unique.map((text) => embeddingDigest(knownModel, text)),
+					unique.map((text) => embeddingDigest(knownModel, text, generation)),
 				)
 				.catch((): Array<StoredVector | null> => []);
 			unique.forEach((text, index) => {
@@ -132,7 +141,9 @@ export function createEmbeddingService(deps: EmbeddingServiceDeps): EmbeddingSer
 				const vector = fresh.vectors[index];
 				if (vector !== undefined) found.set(text, vector);
 			});
-			await store(cache, model, missing, fresh.vectors);
+			// The generation of a model not yet known at the start is read now.
+			const written = known.model === model || deps.generation === undefined ? generation : await deps.generation(model);
+			if (written !== null) await store(cache, model, written, missing, fresh.vectors);
 		}
 
 		const vectors: Float32Array[] = [];
@@ -147,14 +158,14 @@ export function createEmbeddingService(deps: EmbeddingServiceDeps): EmbeddingSer
 	}
 
 	/** Writes the fresh vectors, a chunk at a time, and stops at the first refusal: a cache that is down is not asked again by this call. */
-	async function store(cache: EmbeddingCacheStore, model: string, texts: readonly string[], vectors: readonly Float32Array[]): Promise<void> {
+	async function store(cache: EmbeddingCacheStore, model: string, generation: number, texts: readonly string[], vectors: readonly Float32Array[]): Promise<void> {
 		for (let from = 0; from < texts.length; from += WRITE_CHUNK) {
 			const writes: Array<Promise<boolean>> = [];
 			for (let index = from; index < Math.min(texts.length, from + WRITE_CHUNK); index += 1) {
 				const text = texts[index];
 				const vector = vectors[index];
 				if (text === undefined || vector === undefined) continue;
-				writes.push(cache.putEntry("emb", embeddingDigest(model, text), encodeVector(vector), deps.ttlS));
+				writes.push(cache.putEntry("emb", embeddingDigest(model, text, generation), encodeVector(vector), deps.ttlS));
 			}
 			const results = await Promise.all(writes).catch(() => [false]);
 			if (results.includes(false)) return;

@@ -154,6 +154,27 @@ export interface AnchorChains {
 	evm: EvmChainEvidence;
 }
 
+export type ZkStatus = "verified" | "pending" | "unverified" | "mismatch";
+
+/** The zk proof of the hour's root (SUBSTRATE_ZK_PROOF), checked against the root and count of the chain memo. */
+export interface ZkEvidence {
+	status: ZkStatus;
+	program_id: string | null;
+	/** The devnet transaction that verified the proof on chain; null until it was sent. */
+	signature: string | null;
+	reasons: string[];
+}
+
+/** The same hour on the SOON chain we run ourselves (SUBSTRATE_SOON_ANCHOR). A witness only: it never changes `status`. */
+export interface SoonChainEvidence {
+	status: CheckpointVerifyStatus;
+	trust: "operator-run";
+	genesis: string;
+	signature: string | null;
+	slot: number | null;
+	reasons: string[];
+}
+
 export interface CheckpointVerifyResult {
 	status: CheckpointVerifyStatus;
 	ref: string;
@@ -164,6 +185,10 @@ export interface CheckpointVerifyResult {
 	reasons: string[];
 	/** Absent unless SUBSTRATE_EVM_ANCHOR is on. */
 	chains?: AnchorChains;
+	/** Absent unless SUBSTRATE_ZK_PROOF is on. */
+	zk?: ZkEvidence;
+	/** Absent unless SUBSTRATE_SOON_ANCHOR is on. */
+	soon?: SoonChainEvidence;
 }
 
 function describeCause(cause: unknown): string {
@@ -197,6 +222,8 @@ export interface EventAnchorResult extends AnchorVerdict {
 	ref: string;
 	event: Pick<SubstrateEvent, "id" | "ts" | "kind" | "session_id">;
 	chains?: AnchorChains;
+	zk?: ZkEvidence;
+	soon?: SoonChainEvidence;
 }
 
 /**

@@ -10,8 +10,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { BreakerOpenError, CircuitBreaker, type PlaneGate, type PlaneSample } from "@substrate/observability";
 import { normalizeEvent } from "./event.ts";
 import {
-	AppendOnlyViolation,
-	assertAppendOnly,
 	chainTip,
 	COVERAGE_MAX_UNCOVERED,
 	DEFAULT_QUERY_LIMIT,
@@ -23,7 +21,6 @@ import {
 	GreptimeBreakerOpen,
 	METRIC_SAMPLES_TABLE,
 	MetricHistoryInputError,
-	GreptimeError,
 	GreptimeUnavailable,
 	HEALTH_TABLE,
 	IDEMPOTENCY_LOOKUP_LIMIT,
@@ -34,11 +31,14 @@ import {
 	MAX_QUERY_LIMIT,
 	MAX_RECENT_EVENTS,
 	queryLimit,
-	quote,
 	sqlOp,
 	ttlOf,
 } from "./greptime.ts";
-import { ConfigError, loadConfig, loadLedgerSettings, type GreptimeConfig } from "./config.ts";
+import { AppendOnlyViolation, assertAppendOnly, quote } from "./sql-literal.ts";
+import { GreptimeError } from "./greptime-errors.ts";
+import { loadConfig, type GreptimeConfig } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
+import { loadLedgerSettings } from "./ledger-settings.ts";
 import { SURFACES, type EventInput, type SubstrateEvent } from "./types.ts";
 import { MAX_METRIC_BATCH, MAX_METRIC_POINTS, METRIC_SERIES, type MetricSampleRow } from "./metrics-history.ts";
 import { defined } from "./test-support.ts";

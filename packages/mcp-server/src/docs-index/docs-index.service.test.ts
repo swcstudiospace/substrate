@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { docIndexEnabled, loadConfig, resolveDocsBackend } from "../config.ts";
 import { normalizeEvent } from "../event.ts";
-import { applicableMigrationSteps } from "../index-store.ts";
+import { applicableMigrationSteps } from "../index-migrations.ts";
 import { planningSessionId } from "../planning/checkout.ts";
 import { nodePlanningFs } from "../planning/fs.ts";
 import { memoryPlanningHashStore, type PlanningHashStore } from "../planning-hash-store.ts";
@@ -83,7 +83,7 @@ describe("the index backend", () => {
 
 		const reply = await substrate.searchDocs({ question: "replicate the warehouse" }, "claude-code");
 		expect(reply.backend).toBe("index");
-		expect(reply.degraded).toBeUndefined();
+		expect(reply.degraded).toBe(false);
 		expect(reply.chunks[0]?.source_url.endsWith("12-PLAN.md")).toBe(true);
 
 		const tool = await substrate.lightragQuery(null, { question: "lease outbox" });
@@ -98,25 +98,30 @@ describe("the index backend", () => {
 		const { substrate } = server(flaky, memoryPlanningHashStore(), async (input, init) => (embedding ? teiFetch(input, init) : new Response("busy", { status: 503 })), { SUBSTRATE_DOCS_SEARCH_BUDGET_MS: "2500" });
 		const restore = withoutHindsightEnv();
 		try {
-			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "unknown" });
+			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "unknown", degraded: false });
 
 			await substrate.searchDocs({ question: "first" }, "omp");
-			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "ok", served_by: "index", at: expect.any(String) });
+			expect((await substrate.health()).docs).toEqual({ backend: "index", state: "ok", degraded: false, served_by: "index", at: expect.any(String) });
 
 			// A search that throws does not leave the previous success standing.
 			spyOn(substrate as unknown as { searchDocsUnmeasured(): Promise<never> }, "searchDocsUnmeasured").mockRejectedValueOnce(new Error("boom"));
 			await expect(substrate.searchDocs({ question: "thrown" }, "omp")).rejects.toThrow("boom");
-			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", served_by: "none", reason: "backend-error" });
+			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", degraded: true, served_by: "none", reason: "backend-error" });
 
 			embedding = false;
 			const lexical = await substrate.searchDocs({ question: "second" }, "omp");
 			expect(lexical).toMatchObject({ backend: "index", degraded: true, reason: expect.stringMatching(/^lexical only: /) });
-			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", served_by: "index", reason: "lexical-only" });
+			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", degraded: true, served_by: "index", reason: "lexical-only" });
 
 			stalled = true;
 			const missed = await substrate.searchDocs({ question: "third" }, "omp");
 			expect(missed).toMatchObject({ backend: "none", degraded: true, reason: "deadline (2500 ms docs budget)" });
-			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", served_by: "none", reason: "timeout" });
+			expect((await substrate.health()).docs).toMatchObject({ state: "degraded", degraded: true, served_by: "none", reason: "timeout" });
+
+			// `off` after a search still carries who last served and why (F-45), but `degraded`
+			// normalizes to false while off (F-141: off is not known-degraded).
+			spyOn(substrate, "docsBackendReady").mockReturnValue(false);
+			expect((await substrate.health()).docs).toMatchObject({ backend: "index", state: "off", degraded: false, served_by: "none", reason: "timeout", at: expect.any(String) });
 		} finally {
 			restore();
 		}

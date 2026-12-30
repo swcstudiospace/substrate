@@ -1,7 +1,7 @@
 /** A plane's transport error reaches logs and health: a credential in it must not survive. */
 import { describe, expect, test } from "bun:test";
 import { DeadLetterStore } from "../event-dead-letter.ts";
-import { stderrCause } from "../server.ts";
+import { stderrCause } from "../http-io.ts";
 import { DocRefresher } from "./doc-refresh.ts";
 import { probeHealth } from "./hindsight.ts";
 import { pollParseStatus, type FetchLike } from "./lightrag.ts";
@@ -70,7 +70,7 @@ describe("plane errors are redacted", () => {
 		expect(JSON.stringify(records)).not.toContain(SECRET);
 	});
 
-	test("a caught server cause is one flattened, capped stderr line without the credential in it (server stderrCause())", () => {
+	test("a caught server cause is one flattened, capped stderr line without the credential in it (http-io stderrCause())", () => {
 		const line = stderrCause(new Error(`boom: token ${SECRET} refused\nforged log line`));
 		expect(line).not.toContain(SECRET);
 		expect(line).not.toContain("\n");

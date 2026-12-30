@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { ConfigError, loadCachePreloadSettings, loadConfig, type CachePreloadSettings } from "./config.ts";
+import { loadCachePreloadSettings, loadConfig, type CachePreloadSettings } from "./config.ts";
+import { ConfigError } from "./config-error.ts";
 import { PRELOAD_FIELD_CAP, PRELOAD_REPO_CAP, PRELOAD_WINDOW_MS, RepoAccess, requireComplete, startPreloader, type BriefShape, type PreloadTimer, type PreloadTimers } from "./preload.ts";
 import type { Surface } from "./types.ts";
 

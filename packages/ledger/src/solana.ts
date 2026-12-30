@@ -91,13 +91,13 @@ export function parseSignature(stdout: string): string {
 export type RunResult = { code: number | null; stdout: string; stderr: string };
 export type Runner = (argv: readonly string[]) => Promise<RunResult>;
 
-/** The production runner: execFile with an argv (never a shell), 120 s, 4 MiB, HOME=/root. */
-export function execFileRunner(argv: readonly string[]): Promise<RunResult> {
+/** The production runner: execFile with an argv (never a shell), 120 s unless told otherwise, 4 MiB, HOME=/root. */
+export function execFileRunner(argv: readonly string[], timeoutMs: number = RUN_TIMEOUT_MS): Promise<RunResult> {
 	const { promise, resolve } = Promise.withResolvers<RunResult>();
 	execFile(
 		argv[0] as string,
 		argv.slice(1),
-		{ timeout: RUN_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, encoding: "utf8", env: { ...process.env, HOME: "/root" } },
+		{ timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, encoding: "utf8", env: { ...process.env, HOME: "/root" } },
 		(error, stdout, stderr) => {
 			const code = error ? (typeof error.code === "number" ? error.code : null) : 0;
 			resolve({ code, stdout: String(stdout), stderr: String(stderr) });

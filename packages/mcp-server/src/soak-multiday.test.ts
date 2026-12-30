@@ -38,7 +38,7 @@ import { cleanupTemp, makeRepo, tempDir } from "../../worktree-snapshot/src/test
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
 import { DEFAULT_RAG_MACHINE_SETTINGS } from "./config.ts";
 import { type Timer, verifyConsistency } from "./consistency-verify.ts";
-import { RagStateMachine } from "./mcp.ts";
+import { RagStateMachine } from "./rag-machine.ts";
 import { type RetainDeliveryOutcome, type RetainDropCause, type RetainOutboxEntry, RetainOutbox } from "./retain-outbox.ts";
 import { FORGET_BATCH_SIZE, MAX_SAMPLE_IDS } from "./session-rollback.ts";
 import type { RandomBytes } from "./session-events.ts";

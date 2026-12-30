@@ -54,7 +54,13 @@ export interface DeadLetter {
 	attempts: number;
 	error: string;
 	failedAt: number;
+	/** Where the message came from and its body as JSON text, when the consumer was given them: what a redrive publishes. */
+	subject?: string;
+	payloadJson?: string;
 }
+
+/** A position in the dead letter list: the letter after which the next page starts. */
+export type DeadLetterCursor = Pick<DeadLetter, "failedAt" | "consumer" | "dedupeKey">;
 
 /** The storage port both modules use. Millisecond timestamps come from the caller's clock, never from the database. */
 export interface FabricStore {
@@ -82,14 +88,20 @@ export interface FabricStore {
 	recordShedDeferral?(tx: FabricTx, id: number, error: string): Promise<void>;
 	/** Records that `consumer` applied `dedupeKey`. Resolves false when it already had. */
 	claimConsumed(tx: FabricTx, consumer: string, dedupeKey: string, consumedAt: number): Promise<boolean>;
-	/** Writes one dead letter per `(consumer, dedupeKey)`; a second write for the same message is a no-op. */
+	/** Writes one dead letter per `(consumer, dedupeKey)`; a second failure of the same message replaces its attempts, error and time. */
 	writeDeadLetter(tx: FabricTx, letter: DeadLetter): Promise<void>;
+	/** Committed dead letters, oldest failure first, at most `limit`, strictly after `after`. */
+	listDeadLetters(limit: number, after?: DeadLetterCursor): Promise<DeadLetter[]>;
+	/** The committed dead letter of one message, or null. */
+	deadLetter(consumer: string, dedupeKey: string): Promise<DeadLetter | null>;
 	/** Which of these dedupe keys the outbox already holds, published or not. Rejects when the store cannot answer: the caller reads that as a failure, never as "none". */
 	existingKeys(keys: readonly string[]): Promise<Set<string>>;
 	/** The unpublished row count and the creation time of the oldest one. Rejects when the store cannot answer: the caller reads that as a failure, never as zero. */
 	pendingLag(): Promise<PendingLag>;
 	/** Pending row counts by subject, when the adapter can split the backlog (the shed gate's authoritative depth). */
 	pendingSubjectCounts?(): Promise<ReadonlyMap<string, number>>;
+	/** How many messages consumers have dead-lettered. Rejects when the store cannot answer: the caller reads that as a failure, never as zero. */
+	deadLetterCount(): Promise<number>;
 }
 
 /** The outbox's backlog: unpublished rows, and the creation time (epoch ms) of the oldest, null when none is pending. */
@@ -178,6 +190,11 @@ export class FabricOutbox {
 	/** Pending counts by subject, or null when the store cannot split the backlog. Rejects when a store that can, cannot answer. */
 	async pendingBySubject(): Promise<ReadonlyMap<string, number> | null> {
 		return this.store.pendingSubjectCounts === undefined ? null : this.store.pendingSubjectCounts();
+	}
+
+	/** How many messages consumers have dead-lettered. Rejects when the store cannot answer. */
+	deadLetterCount(): Promise<number> {
+		return this.store.deadLetterCount();
 	}
 
 	/** Which of these dedupe keys the outbox already holds (G2's sweep). Rejects when the store cannot answer. */
@@ -550,7 +567,8 @@ export class MemoryFabricStore implements FabricStore {
 	async writeDeadLetter(tx: FabricTx, letter: DeadLetter): Promise<void> {
 		const { state } = memoryTx(tx);
 		const key = JSON.stringify([letter.consumer, letter.dedupeKey]);
-		if (!state.deadLetters.has(key)) state.deadLetters.set(key, letter);
+		const held = state.deadLetters.get(key);
+		state.deadLetters.set(key, held === undefined ? letter : { ...held, attempts: letter.attempts, error: letter.error, failedAt: letter.failedAt });
 	}
 
 	async pendingSubjectCounts(): Promise<ReadonlyMap<string, number>> {
@@ -588,10 +606,51 @@ export class MemoryFabricStore implements FabricStore {
 			}));
 	}
 
+	async deadLetterCount(): Promise<number> {
+		return this.committed.deadLetters.size;
+	}
+
 	/** Committed dead letters, for tests. */
 	deadLetters(): DeadLetter[] {
 		return [...this.committed.deadLetters.values()];
 	}
+
+	async listDeadLetters(limit: number, after?: DeadLetterCursor): Promise<DeadLetter[]> {
+		return this.deadLetters()
+			.filter((letter) => after === undefined || compareDeadLetters(letter, after) > 0)
+			.sort(compareDeadLetters)
+			.slice(0, limit);
+	}
+
+	async deadLetter(consumer: string, dedupeKey: string): Promise<DeadLetter | null> {
+		return this.deadLetters().find((letter) => letter.consumer === consumer && letter.dedupeKey === dedupeKey) ?? null;
+	}
+}
+
+function compareDeadLetters(a: DeadLetterCursor, b: DeadLetterCursor): number {
+	return a.failedAt - b.failedAt || (a.consumer === b.consumer ? 0 : a.consumer < b.consumer ? -1 : 1) || (a.dedupeKey === b.dedupeKey ? 0 : a.dedupeKey < b.dedupeKey ? -1 : 1);
+}
+
+interface DeadLetterRow {
+	consumer: string;
+	dedupe_key: string;
+	attempts: number | string;
+	error: string;
+	failed_at: Date;
+	subject: string | null;
+	payload_json: string | null;
+}
+
+function deadLetterOf(row: DeadLetterRow): DeadLetter {
+	return {
+		consumer: row.consumer,
+		dedupeKey: row.dedupe_key,
+		attempts: Number(row.attempts),
+		error: row.error,
+		failedAt: row.failed_at.getTime(),
+		...(row.subject === null ? {} : { subject: row.subject }),
+		...(row.payload_json === null ? {} : { payloadJson: row.payload_json }),
+	};
 }
 
 class PgTx {
@@ -719,9 +778,29 @@ export class PostgresFabricStore implements FabricStore {
 
 	async writeDeadLetter(tx: FabricTx, letter: DeadLetter): Promise<void> {
 		await pgSql(tx)`
-			insert into fabric_dlq (consumer, dedupe_key, attempts, error, failed_at)
-			values (${letter.consumer}, ${letter.dedupeKey}, ${letter.attempts}, ${letter.error}, ${new Date(letter.failedAt)})
-			on conflict (consumer, dedupe_key) do nothing`;
+			insert into fabric_dlq (consumer, dedupe_key, attempts, error, failed_at, subject, payload)
+			values (${letter.consumer}, ${letter.dedupeKey}, ${letter.attempts}, ${letter.error}, ${new Date(letter.failedAt)}, ${letter.subject ?? null}, ${letter.payloadJson ?? null}::jsonb)
+			on conflict (consumer, dedupe_key) do update set attempts = excluded.attempts, error = excluded.error, failed_at = excluded.failed_at`;
+	}
+
+	async listDeadLetters(limit: number, after?: DeadLetterCursor): Promise<DeadLetter[]> {
+		// The cursor compares at millisecond precision, which is what the writer stores.
+		const rows = (await this.sql`
+			select consumer, dedupe_key, attempts, error, failed_at, subject, payload::text as payload_json
+			from fabric_dlq
+			where (failed_at, consumer, dedupe_key) > (${new Date(after?.failedAt ?? 0)}, ${after?.consumer ?? ""}, ${after?.dedupeKey ?? ""})
+			order by failed_at, consumer, dedupe_key
+			limit ${limit}`) as DeadLetterRow[];
+		return rows.map(deadLetterOf);
+	}
+
+	async deadLetter(consumer: string, dedupeKey: string): Promise<DeadLetter | null> {
+		const rows = (await this.sql`
+			select consumer, dedupe_key, attempts, error, failed_at, subject, payload::text as payload_json
+			from fabric_dlq
+			where consumer = ${consumer} and dedupe_key = ${dedupeKey}`) as DeadLetterRow[];
+		const row = rows[0];
+		return row === undefined ? null : deadLetterOf(row);
 	}
 
 	/**
@@ -738,6 +817,13 @@ export class PostgresFabricStore implements FabricStore {
 			where published_at is null
 			group by subject`) as Array<{ subject: string; pending: number | string }>;
 		return new Map(rows.map((row) => [row.subject, Number(row.pending)]));
+	}
+
+	async deadLetterCount(): Promise<number> {
+		const rows = (await this.sql`select count(*) as dead from fabric_dlq`) as Array<{ dead: number | string }>;
+		const row = rows[0];
+		if (row === undefined) throw new Error("dead letter count read returned no row");
+		return Number(row.dead);
 	}
 
 	async pendingLag(): Promise<PendingLag> {

@@ -50,17 +50,40 @@ Custody is `scripts/audit-custody.ts`, run daily by `substrate-audit-custody.tim
 - `prune` enforces retention — the newest `SUBSTRATE_AUDIT_RETENTION_SEGMENTS` (default 8) closed
   segments stay; a value that is not a positive integer makes `prune` refuse rather than fall
   back. `prune` runs the chain check first and writes no anchors of its own: an older segment is
-  deleted only after the next chain file is checked to open from its tip (`seq` one past it,
-  `prev` equal to the tip hash) and the tip equals the anchor an earlier `anchor` run recorded. A
+  deleted only after the next chain file is checked to open from its tip on its first line (`seq`
+  one past it, `prev` equal to the tip hash) and the tip equals the anchor an earlier `anchor` run recorded. A
   tip with no anchor, or a different one, is refused. The anchor is the link the retained chain
   hangs from. Pruning is invoked manually, never by the timer, until anchors have a full
   retention cycle of history.
+
+### Known breaks
+
+The file is evidence and is never repaired. A torn line, or a record that does not continue the
+chain, that has been reviewed is listed in `infra/vps/audit-known-breaks.json`, and `anchor`,
+`verify` and `prune` then verify past it (no file means no known breaks). To add one:
+
+1. `bun scripts/audit-custody.ts breaks` prints an entry, with an empty `note`, for every torn line
+   and broken link on disk. It writes nothing and asks no store.
+2. Review each one, write its `note`, and add it to the list by hand.
+
+An entry names hashes and a `seq`, never file names or line numbers, so it survives rollover and pruning:
+`{"kind": "torn", "after", "sha256", "seq", "note"}` or `{"kind": "link", "after", "hash", "seq",
+"note"}`. Each entry excuses one break. A content-hash mismatch is never excused, and an entry whose
+line or record is gone (other than with a pruned segment) fails. `anchor` records each accepted entry
+in Databend (`substrate_audit.audit_breaks`); an entry recorded there may not be removed from the
+list. Only the custody script reads the list: `bun run audit:verify` and the service's own verdict
+still report the break.
 
 ## The sink
 
 One JSON object per line, opened `O_APPEND`, **single writer**. `substrate-mcp` is
 the only process that writes it, which is what lets `seq` and `prev` need no
 coordination — the same property that makes `agent_events` redacted and chained.
+
+The writer enforces this with a lock, `<path>.lock`, holding its pid and process start time, taken
+before the tail is read. While another live process holds it, a second writer writes nothing: it
+reports `durable: false` with the holder's pid, so its fail-closed tools are refused. A lock whose
+holder is dead is taken over, so nothing has to be removed after a crash.
 
 A local file rather than a remote one, for reason 1 above.
 
@@ -492,13 +515,11 @@ so a caller that trusted the status shipped an unverified document as a verified
 document is still written in that case, because an operator investigating the outage needs
 it, and it says **unverified** on its face.
 
-### It is a stub, and says so
+### It is partial, and says so
 
 The bundle carries `"stub": true` and a `pending` list naming what it cannot yet
 attest to:
 
-- the Solana devnet Merkle anchor and signature over the hour containing these
-  events — **Phase 6**;
 - the per-node cross-check against the Linear issue and Notion page states —
   **Phase 2**;
 - model spend reconciled against the provider's own billing, rather than as
@@ -628,6 +649,11 @@ One JSON object per line, opened `O_APPEND`, **single writer**. `substrate-mcp` 
 the only process that writes it, which is what lets `seq` and `prev` need no
 coordination — the same property that makes `agent_events` redacted and chained.
 
+The writer enforces this with a lock, `<path>.lock`, holding its pid and process start time, taken
+before the tail is read. While another live process holds it, a second writer writes nothing: it
+reports `durable: false` with the holder's pid, so its fail-closed tools are refused. A lock whose
+holder is dead is taken over, so nothing has to be removed after a crash.
+
 A local file rather than a remote one, for reason 1 above.
 
 ```
@@ -1058,13 +1084,11 @@ so a caller that trusted the status shipped an unverified document as a verified
 document is still written in that case, because an operator investigating the outage needs
 it, and it says **unverified** on its face.
 
-### It is a stub, and says so
+### It is partial, and says so
 
 The bundle carries `"stub": true` and a `pending` list naming what it cannot yet
 attest to:
 
-- the Solana devnet Merkle anchor and signature over the hour containing these
-  events — **Phase 6**;
 - the per-node cross-check against the Linear issue and Notion page states —
   **Phase 2**;
 - model spend reconciled against the provider's own billing, rather than as

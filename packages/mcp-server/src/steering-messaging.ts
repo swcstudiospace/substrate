@@ -107,7 +107,8 @@ export function buildReceipts(events: readonly MessageEventRow[], record: Steeri
 		const held = earliest.get(kind);
 		if (held === undefined || event.ts < held) earliest.set(kind, event.ts);
 	}
-	if (record !== null && record.state === "acknowledged") {
+	// A directive the plane closed itself (a timeout or a withdrawal) is not the session's answer.
+	if (record !== null && record.state === "acknowledged" && record.reason === undefined) {
 		const kind: ReceiptKind = record.outcome === "applied" ? "applied" : "declined";
 		earliest.set(kind, new Date(record.acknowledgedAtMs).toISOString());
 	}

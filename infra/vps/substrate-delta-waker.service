@@ -1,0 +1,60 @@
+# The Delta runner resident (docs/delta-rooms.md#the-runner-resident): holds the `delta` live sessions, starts one turn per
+# accepted notice and posts the answer. It holds the Substrate token; the runner unit, which runs the turns, cannot read it. Same user as the runner
+# (it talks to that app's unix socket) and bound to it. A turn can write the runner's home, so this unit has a home of its own that the runner unit
+# cannot see, gives the runner's home to the CLI alone and may execute nothing but bun and that CLI: no Delta app starts outside the sandbox.
+[Unit]
+Description=Agent Substrate — Delta runner resident
+After=substrate-mcp.service delta-runner-resident.service
+Wants=substrate-mcp.service
+BindsTo=delta-runner-resident.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=substrate-runner
+Group=substrate-runner
+WorkingDirectory=/opt/agent-substrate/current
+# SUBSTRATE_DELTA_RUNNER* settings only; no secret.
+EnvironmentFile=-/etc/substrate/delta-runner.env
+StateDirectory=substrate-delta-waker
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/substrate-delta-waker
+Environment=SUBSTRATE_DELTA_RUNNER_HOME=/var/lib/substrate-runner
+Environment=SUBSTRATE_DELTA_CLI=/opt/delta-runner/bin/delta
+# Bun runs what it finds in its transpiler cache.
+Environment=BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+LoadCredential=token:/etc/substrate/delta-runner.token
+Environment=SUBSTRATE_TOKEN_FILE=%d/token
+ExecStart=/usr/local/bin/bun packages/mcp-server/src/delta-resident-run.ts
+# Off exits 0 and stays stopped; a bad setting exits 2 and is not retried.
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=10
+# SIGTERM to the resident alone, so it can still run `thread stop` on the turn it started.
+KillMode=mixed
+TimeoutStopSec=90
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-delta-waker
+
+Slice=substrate.slice
+MemoryMax=512M
+TasksMax=256
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+InaccessiblePaths=-/etc/substrate -/run/docker.sock -/run/dbus
+# delta-app is deliberately not listed, so a CLI whose socket is gone cannot start one here.
+NoExecPaths=/
+ExecPaths=/usr/local/bin/bun /opt/delta-runner/bin/delta -/opt/delta-runner/lib /usr/lib -/usr/lib64
+# The local server and the local Delta socket are all it needs.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

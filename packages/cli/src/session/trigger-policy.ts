@@ -37,8 +37,8 @@ export const PLAN_STEP_MIN_INTERVAL_MS = 10_000;
 /** The triggers of a host hook that take a checkpoint (`manual` and `pre-restore` have their own commands). */
 export const CHECKPOINT_HOOK_TRIGGERS = ["turn", "plan-step", "steering", "baseline"] as const;
 export type CheckpointHookTrigger = (typeof CHECKPOINT_HOOK_TRIGGERS)[number];
-/** Every trigger `substrate session hook` accepts: the checkpoint triggers, and `context` and `room`, which print text instead. */
-export const HOOK_TRIGGERS = [...CHECKPOINT_HOOK_TRIGGERS, "context", "room"] as const;
+/** Every trigger `substrate session hook` accepts: the checkpoint triggers, `context`, `room` and `nudges`, which print text instead, and `todo`, which publishes the host's todo list or retracts it at session end. */
+export const HOOK_TRIGGERS = [...CHECKPOINT_HOOK_TRIGGERS, "context", "room", "todo", "nudges"] as const;
 export type HookTrigger = (typeof HOOK_TRIGGERS)[number];
 
 /** What the policy needs to know about an existing checkpoint of the session. */

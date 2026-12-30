@@ -138,13 +138,78 @@ switch sends every document again.
 2. Fill the rest of the knowledge base: `substrate docs ingest-all` (a dry run first; it skips `.planning/milestones/`, which
    the planning refresh covers for the listed checkouts).
 3. Check `docs_search` answers with `backend: "index"` and no `degraded_datasets`.
-4. Run `infra/vps/remove-lightrag.sh --dry-run`, then without the flag, and unset the `LIGHTRAG_*` names it lists. No LightRAG
-   service is shipped any more, so returning to `lightrag` needs a server deployed by hand.
+4. Keep `LIGHTRAG_URL` and `LIGHTRAG_API_KEY` if you run LightRAG as the knowledge graph beside the index (below).
+   With `SUBSTRATE_DOCS_BACKEND=index` set, they do not change which backend serves documents.
 
 After changing the embedding model, run `substrate docs ingest-all`: a page it sends whose vectors came from another model is
 embedded again. A search compares only vectors of the model now serving, so until then older pages match by words alone.
 The corpus sweep does not notice a model change: delete the `corpus` dataset's rows from `doc_index_documents`, then run
 `substrate corpus reconcile --execute` and a sweep.
+
+## Knowledge graph beside the index
+
+LightRAG adds entities and relations next to the index's text (ADR 0035). Text, citations and commits still come from the
+index. It needs `LIGHTRAG_URL`, `LIGHTRAG_API_KEY` and `SUBSTRATE_DOCS_BACKEND=index`.
+
+### Reading (`SUBSTRATE_DOCS_GRAPH=on`)
+
+- `docs_search` (MCP or `POST /docs/search`) with `graph: true` also returns `graph_context`: up to 8 `entities`
+  (`name`, `type`, `sources`) and 12 `relations` (`from`, `to`, `keywords`, `sources`). A failure or a 2 s timeout is
+  `graph_context.degraded`; the rest of the answer is unaffected. With `datasets`, only sources of those datasets remain
+  (older plane names say no dataset and are dropped).
+- `memory_search` for a relational or causal question also returns up to 6 `related` lines, `A —keywords→ B (source)`,
+  within 1.5 s. Other questions make no graph call.
+- Neither calls a language model: the keywords are taken from the question itself.
+- Under repository scoping there is no graph, because it spans every repository.
+- A `memory_search` that names a `repo` carries only `related` lines sourced in that repository's datasets.
+
+Graph facts can be older than the page they came from: check the `sources`.
+
+### Feeding (`SUBSTRATE_DOCS_GRAPH_FEED=on`)
+
+`packages/mcp-server/src/docs-graph-feed-run.ts` sends pages of the index whose text changed to LightRAG, which extracts them with its LLM.
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `SUBSTRATE_DOCS_GRAPH_FEED_MAX_DOCS` | 20 | most pages per run, newest first |
+| `SUBSTRATE_DOCS_GRAPH_FEED_PATHS` | `.planning/,docs/adr/,docs/` | path prefixes a page must be under |
+| `LIGHTRAG_EXTRACT_PROBE_URL` | none | OpenAI-compatible `/v1` base of the extraction LLM |
+| `LIGHTRAG_EXTRACT_PROBE_MODEL` | none | the model LightRAG extracts with |
+| `LIGHTRAG_EXTRACT_PROBE_API_KEY` | none | only for a server that wants a bearer |
+
+1. Run `bun packages/mcp-server/src/docs-graph-feed-run.ts --seed` once. It marks everything indexed now as handled, so only later changes are
+   fed. A run with an empty ledger does nothing.
+2. Set `SUBSTRATE_DOCS_GRAPH_FEED=on` and the probe names, install `infra/vps/substrate-doc-graph-feed.{service,timer}` and
+   `systemctl enable --now substrate-doc-graph-feed.timer` (every 30 minutes).
+
+A run writes nothing and exits 0 while `/documents/pipeline_status` says busy or a 16-token probe of the LLM does not
+answer within 30 s. The table `doc_graph_feed` in the substrate database holds each page's outcome. A page that failed 3
+times is left until its text changes. A replaced page's old plane document is deleted after the new one is stored. Each run
+also removes up to the same number of pages the index no longer holds. A failed insert that LightRAG processed anyway is
+recorded as fed, not sent again.
+
+### Running LightRAG
+
+`infra/vps/substrate-prod-lightrag.service` runs the pinned image with `/etc/substrate/lightrag.env` (root, 0600, values
+unquoted). To move a container made by hand onto the unit, write that file from the container's environment without
+printing it, then keep the old container under another name, because the unit removes `substrate-prod-lightrag`:
+
+```sh
+( umask 077; docker inspect substrate-prod-lightrag --format '{{range .Config.Env}}{{println .}}{{end}}' \
+  | grep -E '^(POSTGRES_|LIGHTRAG_|LLM_|EMBEDDING_|MAX_|CHUNK_|HOST=|PORT=|WORKSPACE=|WHITELIST_PATHS=)' > /etc/substrate/lightrag.env )
+docker update --restart=no substrate-prod-lightrag
+docker stop substrate-prod-lightrag
+docker rename substrate-prod-lightrag substrate-prod-lightrag-pre-unit
+systemctl daemon-reload && systemctl enable --now substrate-prod-lightrag
+```
+
+For a slow extraction LLM, set in the file before the start (replacing any line of the same name): `LLM_TIMEOUT=600`,
+`EMBEDDING_TIMEOUT=300`, `MAX_ASYNC=1`, `MAX_PARALLEL_INSERT=1`, `EMBEDDING_FUNC_MAX_ASYNC=1`, `EMBEDDING_BATCH_NUM=8`,
+`MAX_GLEANING=0`, `CHUNK_SIZE=1200`.
+
+Documents that failed earlier are retried once by `POST /documents/reprocess_failed` (header `X-API-Key`). Run it when the
+extraction LLM answers and the host is quiet; watch `/documents/pipeline_status` and `POST /documents/cancel_pipeline` if
+timeouts climb. FAILED rows without content are duplicate stubs and are skipped.
 
 ## Hybrid retrieval and context augmentation
 

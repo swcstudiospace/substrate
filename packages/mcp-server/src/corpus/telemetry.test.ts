@@ -53,7 +53,7 @@ describe("the query hash and text", () => {
 describe("retrievalRowOf", () => {
 	test("keeps at most ten document keys with their scores, the best score, the count and the backend, and no citation text", () => {
 		const chunks = Array.from({ length: 12 }, (_, index) => corpusCitation(`docs/d${index}.md`, 0.9 - index / 100));
-		const row = retrievalRowOf({ surface: "omp", question: "How do plans work?", backend: "lightrag", reply: { chunks }, shadow: null });
+		const row = retrievalRowOf({ surface: "omp", question: "How do plans work?", backend: "lightrag", reply: { chunks, degraded: false }, shadow: null });
 		expect(row.returned).toHaveLength(RETRIEVAL_MAX_RETURNED);
 		expect(row.returned[0]).toEqual({ key: "acme/app:docs/d0.md", score: 0.9 });
 		expect(row).toMatchObject({ surface: "omp", backend: "lightrag", topScore: 0.9, returnedCount: 12, degraded: false, rerank: null, queryText: "How do plans work?" });
@@ -62,7 +62,7 @@ describe("retrievalRowOf", () => {
 
 	test("a citation that is not a corpus document is keyed by its source URL, cut to the key limit", () => {
 		const long = citation("plan.md", 0.4, { source_url: `https://example.com/${"p".repeat(500)}` });
-		const row = retrievalRowOf({ surface: "omp", question: "q", backend: "lightrag", reply: { chunks: [long] }, shadow: null });
+		const row = retrievalRowOf({ surface: "omp", question: "q", backend: "lightrag", reply: { chunks: [long], degraded: false }, shadow: null });
 		expect(defined(row.returned[0], "the returned key").key).toHaveLength(RETRIEVAL_KEY_CHARS);
 	});
 
@@ -72,13 +72,13 @@ describe("retrievalRowOf", () => {
 	});
 
 	test("a shadow note is stored with the order and the number of positions it would move", () => {
-		const row = retrievalRowOf({ surface: "omp", question: "q", backend: "lightrag", reply: { chunks: [corpusCitation("a.md", 0.5)] }, shadow: { mode: "shadow", order: ["acme/app:a.md"], moved: 0 } });
+		const row = retrievalRowOf({ surface: "omp", question: "q", backend: "lightrag", reply: { chunks: [corpusCitation("a.md", 0.5)], degraded: false }, shadow: { mode: "shadow", order: ["acme/app:a.md"], moved: 0 } });
 		expect(row.rerank).toEqual({ mode: "shadow", order: ["acme/app:a.md"], moved: 0 });
 	});
 });
 
 describe("RetrievalRecorder", () => {
-	const row = retrievalRowOf({ surface: "omp", question: "q", backend: "lightrag", reply: { chunks: [] }, shadow: null });
+	const row = retrievalRowOf({ surface: "omp", question: "q", backend: "lightrag", reply: { chunks: [], degraded: false }, shadow: null });
 
 	function recorder(store: ReflectStore | null, over: { writeBudgetMs?: number; maxPending?: number } = {}) {
 		const lines: string[] = [];

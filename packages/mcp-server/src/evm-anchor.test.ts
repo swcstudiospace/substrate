@@ -1,13 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { formatMemo, HOUR_MS, hourIso, memoToCalldata, merkleRootHex, type EvmRpc, type EvmTransaction, type Runner, type TransactionMemo } from "@substrate/ledger";
 import { headReadsFor } from "./anchor-divergence.ts";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
 import { divergenceSources, verifyEventRef, type AnchorLedger, type AnchorVerifyPorts } from "./anchor-verify-deps.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, readEvmAnchor } from "./config.ts";
 import { eventHash } from "./event.ts";
-import { runEvmAnchorJob, verifyEvmAnchor, type EvmAnchorConfig, type EvmVerifyDeps } from "./evm-anchor.ts";
+import { preflightAutoEvm, runEvmAnchorJob, verifyEvmAnchor, type EvmAnchorConfig, type EvmVerifyDeps } from "./evm-anchor.ts";
 import type { AnchorRow, EvmAnchorRow } from "./greptime.ts";
 import { PlaneBreaker } from "./planes/plane-kit.ts";
+import { defined } from "./test-support.ts";
 import type { SubstrateEvent } from "./types.ts";
 
 const H = Date.parse("2026-12-01T10:00:00.000Z");
@@ -66,13 +70,13 @@ class FakeRpc implements EvmRpc {
 const solanaRow: AnchorRow = { period_start: PERIOD, period_end: hourIso(H + HOUR_MS), root: "0".repeat(64), event_count: 2, memo: MEMO, tx_sig: "5".repeat(88), signer: "S", cluster: "devnet", slot: 1, anchored_at: PERIOD, stale_hashes: null };
 const intent: EvmAnchorRow = { period_start: PERIOD, chain_id: 80002, memo: MEMO, tx_hash: "", sender: ME, nonce: 5, from_block: 99, block_number: null, anchored_at: PERIOD };
 
-function job(seed: EvmAnchorRow | null = null, hours: AnchorRow[] = [solanaRow]) {
+function job(seed: EvmAnchorRow | null = null, hours: AnchorRow[] = [solanaRow], keystoreAddress = ME) {
 	const rpc = new FakeRpc();
 	const stored: EvmAnchorRow[] = seed === null ? [] : [seed];
 	const argvs: string[][] = [];
 	const runner: Runner = async (argv) => {
 		argvs.push([...argv]);
-		if (argv[1] === "wallet") return { code: 0, stdout: `${ME}\n`, stderr: "" };
+		if (argv[1] === "wallet") return { code: 0, stdout: `${keystoreAddress}\n`, stderr: "" };
 		rpc.txs.set(HASH, tx());
 		return { code: 0, stdout: `${HASH}\n`, stderr: "" };
 	};
@@ -190,13 +194,24 @@ describe("chain B job", () => {
 		expect(w.stored.at(-1)).toMatchObject({ period_start: later.period_start, block_number: 100 });
 	});
 
+	test("a keystore for another address is refused; an unreachable endpoint only fails", async () => {
+		const wrong = job(null, [solanaRow], `0x${"2".repeat(40)}`);
+		expect(await wrong.run()).toMatchObject({ failed: 1, refused: true });
+		expect(wrong.sends()).toHaveLength(0);
+		const down = job();
+		down.rpc.down = true;
+		const result = await down.run();
+		expect(result).toMatchObject({ failed: 1 });
+		expect(result.refused).toBeUndefined();
+	});
+
 	test.each([
 		["a mainnet", 137],
 		["another", 11155111],
 	])("sends nothing to %s chain id", async (_name, id) => {
 		const w = job();
 		w.rpc.id = id;
-		expect(await w.run()).toMatchObject({ failed: 1, anchored: 0 });
+		expect(await w.run()).toMatchObject({ failed: 1, anchored: 0, refused: true });
 		expect(w.sends()).toHaveLength(0);
 		expect(w.stored).toHaveLength(0);
 	});
@@ -368,5 +383,65 @@ describe("chain B config", () => {
 		expect(refused).toContain("SUBSTRATE_EVM_RPC_URL");
 		expect(refused).not.toContain("sekret");
 		expect(loadConfig({ ...on, SUBSTRATE_EVM_RPC_URL: "https://rpc.example.test/a", SUBSTRATE_EVM_WITNESS_RPC_URL: "https://rpc.example.test/b" }).evmAnchor?.problem).toContain("SUBSTRATE_EVM_WITNESS_RPC_URL");
+	});
+});
+
+describe("SUBSTRATE_EVM_ANCHOR=auto", () => {
+	const PRIMARY = "https://rpc.example.test";
+	const WITNESS = "https://witness.example.test";
+	const OTHER = `0x${"b".repeat(64)}`;
+	const genesisFile = () => join(mkdtempSync(join(tmpdir(), "evm-genesis-")), "evm-genesis.json");
+	const env = (file: string) => ({
+		SUBSTRATE_EVM_ANCHOR: "auto",
+		SUBSTRATE_EVM_ANCHOR_NETWORK: "expchain",
+		SUBSTRATE_EVM_ANCHOR_ADDRESS: ME,
+		SUBSTRATE_EVM_RPC_URL: PRIMARY,
+		SUBSTRATE_EVM_WITNESS_RPC_URL: WITNESS,
+		SUBSTRATE_EVM_GENESIS_FILE: file,
+	});
+	/** Every URL not in `up` answers HTTP 530, as do block reads of one in `blind`. `explorer` is the hash the explorer publishes; absent, it is down. */
+	const network = (up: string[], genesis = GENESIS, explorer?: string, blind: string[] = []) =>
+		(async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url === "https://expchain.polyhedra.network/blockscout-testnet/api/v2/blocks/0") return explorer === undefined ? new Response("down", { status: 530 }) : Response.json({ hash: explorer });
+			if (!up.includes(url)) return new Response("down", { status: 530 });
+			const { method } = JSON.parse(String(init?.body)) as { method: string };
+			if (method !== "eth_chainId" && blind.includes(url)) return new Response("down", { status: 530 });
+			return Response.json({ jsonrpc: "2.0", id: 1, result: method === "eth_chainId" ? "0x49c0" : { hash: genesis } });
+		}) as typeof fetch;
+	const preflight = (file: string, fetchImpl: typeof fetch) => preflightAutoEvm(defined(readEvmAnchor(env(file))), fetchImpl);
+
+	test("waits while no endpoint answers or the explorer does not confirm block 0, and pins nothing", async () => {
+		const file = genesisFile();
+		for (const fetchImpl of [network([]), network([PRIMARY]), network([PRIMARY], GENESIS, OTHER)]) {
+			expect(await preflight(file, fetchImpl)).toMatchObject({ state: "waiting" });
+		}
+		expect(() => readFileSync(file)).toThrow();
+		expect(loadConfig(env(file)).evmAnchor).toBeNull();
+	});
+
+	test("sends through the witness when only it answers, pins the confirmed genesis and refuses another one later", async () => {
+		const file = genesisFile();
+		const ready = await preflight(file, network([WITNESS], GENESIS, GENESIS));
+		expect(ready).toMatchObject({ state: "ready", config: { rpcUrl: WITNESS, witnessRpcUrl: null, genesisHash: GENESIS } });
+		expect(loadConfig(env(file)).evmAnchor).toMatchObject({ genesisHash: GENESIS, problem: null });
+		// The pin now stands alone: the explorer is not asked again.
+		expect(await preflight(file, network([PRIMARY]))).toMatchObject({ state: "ready", config: { rpcUrl: PRIMARY, witnessRpcUrl: WITNESS } });
+		expect(await preflight(file, network([PRIMARY], OTHER, OTHER))).toMatchObject({ state: "refused" });
+	});
+
+	test("sends through the witness when the primary answers the chain id but not block 0", async () => {
+		const ready = await preflight(genesisFile(), network([PRIMARY, WITNESS], GENESIS, GENESIS, [PRIMARY]));
+		expect(ready).toMatchObject({ state: "ready", config: { rpcUrl: WITNESS, witnessRpcUrl: null, genesisHash: GENESIS } });
+	});
+
+	test("at quorum 2 with no pin the server keeps chain B, so chain A alone does not verify", () => {
+		expect(loadConfig({ ...env(genesisFile()), SUBSTRATE_ANCHOR_QUORUM: "2" }).evmAnchor).toMatchObject({ genesisHash: null, problem: null, quorum: 2 });
+	});
+
+	test("a damaged pin is a problem, never a reason to pin again", () => {
+		const file = genesisFile();
+		writeFileSync(file, "{");
+		expect(readEvmAnchor(env(file))?.problem).toContain("SUBSTRATE_EVM_GENESIS_FILE");
 	});
 });

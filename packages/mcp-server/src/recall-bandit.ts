@@ -30,9 +30,10 @@
  * Deadlines. Every read on the recall path has a per-call deadline, `BANDIT_READ_DEADLINE_MS`: the Dragonfly read, the cold-start seed
  * and the snapshot read. A read that has not answered by then is a failed read, and the prior is served.
  *
- * Open item (F20 feed). `applyParityReport` has no production caller. The golden queries carry no intent label: `GoldenQuery` in
- * anda/reliability.ts has no intent field, and the only call site, anda/wiring.ts, builds its golden row without one. The feed stays
- * unwired until a golden set carries intent labels; the caller that supplies the label does not exist yet.
+ * F20 feed: wired by PR #370 (v1.17 MF8). `applyParityReport` is the golden-set canary's `onParity` handler in service.ts, so a
+ * canary run's per-intent parity feeds reach the bandit. The canary is behind `SUBSTRATE_CANARY_GOLDEN` (default off); with the
+ * canary off, no feed arrives and the mix stays where the snapshot left it. (Corrected 2026-12-28: this comment previously said
+ * the feed had no production caller, which stopped being true when #370 landed.)
  *
  * Reads and writes fail open: a failure is logged with its reason and the static mix is served.
  */

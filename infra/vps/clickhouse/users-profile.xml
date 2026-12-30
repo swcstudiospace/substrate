@@ -1,0 +1,13 @@
+<!-- users.d override, DM-167-01: the `substrate` user runs the default profile. Query profilers off (their
+     samples fed trace_log), and one query cannot take the whole node. -->
+<clickhouse>
+	<profiles>
+		<default>
+			<query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+			<query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
+			<memory_profiler_step>0</memory_profiler_step>
+			<max_threads>2</max_threads>
+			<max_memory_usage>1073741824</max_memory_usage>
+		</default>
+	</profiles>
+</clickhouse>

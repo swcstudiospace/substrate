@@ -169,6 +169,11 @@ export interface NexusPort {
 	executeKip(space: string, command: string, timeoutMs?: number): Promise<NexusResult<string>>;
 	/** Form one observation into memory. Idempotent per `input.idempotencyKey`. Never rejects. */
 	observe(input: ObserveInput): Promise<NexusResult<ObserveReceipt>>;
+	/**
+	 * Erase the copy of one observation held by a second backend (the Anda Brain); absent when there is none.
+	 * `input` must be what was observed, byte for byte. Never rejects.
+	 */
+	forgetObservation?(input: ObserveInput): Promise<NexusResult<{ state: "erased" | "unverified" | "excluded" | "busy" }>>;
 	/** Recall what the space knows about `input.query`. Never rejects. */
 	recall(input: RecallInput): Promise<NexusResult<RecallOutput>>;
 	/** Correct one assertion's text. Idempotent per `input.idempotencyKey`. Never rejects. */

@@ -302,6 +302,8 @@ export interface GovernanceDeps {
 	 * `conflict`. Absent, nothing changes. Set only by a caller that owns the namespace, such as the planning-doc co-edit (F18).
 	 */
 	versionedSubjects?: readonly string[];
+	/** The court's own writes: without it the service refuses `court:case:` and `court:precedent:` subjects (CF-GOVERNANCE-01). */
+	reservedCourt?: boolean;
 	// phase-F18:end
 	// phase-123a:begin
 	/** `SUBSTRATE_WRITE_GUARD` (NF28): shadow records each verdict; enforce refuses a flagged text as `guard.injection`. Absent is off. */

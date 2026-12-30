@@ -29,6 +29,10 @@ export interface DocsSync {
 	refused: number;
 	failed: number;
 	durationMs: number;
+	/** The reporting host, so the server watches each host's copy of a repository on its own. */
+	host?: string | undefined;
+	/** Each repository the sync covered: its mirror state, and whether it was read and planned completely. */
+	repositories?: { repo: string; mirror: "fetched" | "stale" | "absent" | "unfetched"; refreshed: boolean }[] | undefined;
 }
 
 export type Delivery = { ok: true } | { ok: false; reason: string };
@@ -56,6 +60,8 @@ export function docsSyncBody(sync: DocsSync): Record<string, unknown> {
 			refused: sync.refused,
 			failed: sync.failed,
 			duration_ms: sync.durationMs,
+			...(sync.host === undefined ? {} : { host: sync.host }),
+			...(sync.repositories === undefined ? {} : { repositories: sync.repositories }),
 		},
 	};
 }

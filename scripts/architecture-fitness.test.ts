@@ -5,8 +5,8 @@
  * a listed violation that no longer exists, so the lists only shrink.
  *
  * R1  Planes do not import cognition modules (`anda/`, `anda-*`, `memory-*`,
- *     `brief*`). The Anda plane is the cognition adapter, so it may import only
- *     the port contract and the FSM types.
+ *     `brief*`). The Anda plane (`anda.ts`, `anda-brain.ts`) is the cognition
+ *     adapter, so it may import only the port contract and the FSM types.
  * R2  The CLI does not import mcp-server internals. Existing violations are
  *     listed as debt; new ones fail.
  * R3  A source file that calls `fetch` (or an injected `fetchImpl`) bounds the
@@ -1000,7 +1000,11 @@ describe("architecture fitness", () => {
 				if (/^\.\.\/(anda\/|anda-|memory-|brief)/.test(spec)) found.push(`${relPath(file)} -> ${spec}`);
 			}
 		}
-		const allowed = ["packages/mcp-server/src/planes/anda.ts -> ../anda/fsm.ts", "packages/mcp-server/src/planes/anda.ts -> ../anda/port.ts"];
+		const allowed = [
+			"packages/mcp-server/src/planes/anda-brain.ts -> ../anda/port.ts",
+			"packages/mcp-server/src/planes/anda.ts -> ../anda/fsm.ts",
+			"packages/mcp-server/src/planes/anda.ts -> ../anda/port.ts",
+		];
 		expect(sortedUnique(found)).toEqual(sortedUnique(allowed));
 	});
 
@@ -1025,7 +1029,7 @@ describe("architecture fitness", () => {
 			"packages/cli/src/index.ts -> ../../mcp-server/src/blob-store.ts",
 			"packages/cli/src/lessons.ts -> ../../mcp-server/src/lesson-content.ts",
 			"packages/cli/src/lessons.ts -> ../../mcp-server/src/redact.ts",
-			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/index-store.ts",
+			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/index-migrations.ts",
 			"packages/cli/src/migration-health.ts -> ../../mcp-server/src/migration-health.ts",
 			"packages/cli/src/session/checkpoint.ts -> ../../../mcp-server/src/session-events.ts",
 			"packages/cli/src/session/client.ts -> ../../../mcp-server/src/redact.ts",
