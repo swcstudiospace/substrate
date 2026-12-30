@@ -52,6 +52,9 @@ import {
 	worstRecallAtK,
 	syncToolReceipts,
 	type ToolReceiptsSource,
+	steeringEventRow,
+	syncSteeringAudit,
+	type SteeringAuditSource,
 } from "./databend-sync.ts";
 import { WAREHOUSE_TABLES, WAREHOUSE_VIEWS } from "../packages/cli/src/warehouse.ts";
 import { WH_TABLES, WH_VIEWS as PLANE_WH_VIEWS } from "../packages/mcp-server/src/planes/databend.ts";
@@ -1204,5 +1207,84 @@ describe("W5-F8 deleteStaleRows (warehouse mirror delete)", () => {
 			expect(await deleteStaleRows(stateFor(dir, { config: null }), "wh_memory", "entry_id", new Set())).toBe(0);
 		});
 		expect(statements).toEqual([]);
+	});
+});
+
+describe("steering audit rows (F7 warehouse coverage)", () => {
+	const ingestedAt = "2026-12-30T00:00:00.000Z";
+	const queuedRow = {
+		directive_id: "idem-abc",
+		transition: "queued",
+		outcome: null,
+		reason: null,
+		author_principal: "muse",
+		author_kind: "human",
+		target_session_id: "ls_target",
+		idempotency_surface: null,
+		recorded_at: "2026-12-29T00:00:00.000Z",
+	};
+
+	test("a queued audit row becomes a steering.queued event under the ordered event id", () => {
+		const row = steeringEventRow(queuedRow, ingestedAt);
+		expect(row).toMatchObject({
+			event_id: "steering:8:idem-abc:queued",
+			kind: "steering.queued",
+			surface: "author:human",
+			graph_id: "ls_target",
+			session_id: "ls_target",
+			actor: "muse",
+			summary: "steering directive queued",
+			ingested_at: ingestedAt,
+		});
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("an acknowledged row carries its outcome (and timeout reason) in the summary, with the bare steering surface", () => {
+		const applied = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "applied", author_principal: null, author_kind: null }, ingestedAt);
+		expect(applied).toMatchObject({ event_id: "steering:8:idem-abc:acknowledged", kind: "steering.acknowledged", surface: "steering", actor: "", summary: "steering directive acknowledged applied" });
+		const timeout = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "declined", reason: "timeout", author_principal: null, author_kind: null }, ingestedAt);
+		expect(timeout.summary).toBe("steering directive acknowledged declined timeout");
+		const declined = steeringEventRow({ ...queuedRow, transition: "acknowledged", outcome: "declined", author_principal: null, author_kind: null }, ingestedAt);
+		expect(declined.summary).toBe("steering directive acknowledged declined");
+	});
+
+	test("the event id length prefix counts code points, and a claimed idempotency surface is keyed, never bare", () => {
+		const row = steeringEventRow({ ...queuedRow, directive_id: "x\u{1F680}y", idempotency_surface: "muse" }, ingestedAt);
+		expect(row.event_id).toBe("steering:3:x\u{1F680}y:queued");
+		expect(row.surface).toBe("keyed:muse");
+	});
+
+	test("parseSyncArgs accepts the steering source", () => {
+		expect(parseSyncArgs(["--source=steering"]).source).toBe("steering");
+		expect(parseSyncArgs(["--source", "steering"]).source).toBe("steering");
+	});
+
+	test("syncSteeringAudit writes one row per audit row in dry-run, and skips when the audit table is absent", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "databend-steering-"));
+		try {
+			const state: SyncState = {
+				config: null,
+				dryRun: true,
+				ingestedAt,
+				dlqPath: join(dir, "dlq.jsonl"),
+				totals: { seen: 0, written: 0, skipped: 0, failed: 0 },
+				details: {},
+				existingByTable: new Map(),
+			};
+			const all = [queuedRow, { ...queuedRow, transition: "acknowledged", outcome: "applied", author_principal: null, author_kind: null }];
+			const source: SteeringAuditSource = {
+				present: async () => true,
+				read: async (limit, offset) => all.slice(offset, offset + limit),
+			};
+			await syncSteeringAudit(state, 500, source);
+			expect(state.totals).toEqual({ seen: 2, written: 2, skipped: 0, failed: 0 });
+
+			const absent: SyncState = { ...state, totals: { seen: 0, written: 0, skipped: 0, failed: 0 }, details: {}, existingByTable: new Map() };
+			await syncSteeringAudit(absent, 500, { present: async () => false, read: async () => [] });
+			expect(absent.totals.seen).toBe(0);
+			expect(absent.details.steering).toBe("skipped:no-steering-audit-table");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
