@@ -319,7 +319,7 @@ describe("windowReport (GAP-T04)", () => {
 		const databend = fakeDatabend();
 		const runtime = new GpcRuntime({
 			mode: "shadow",
-			history: async () => ({ transitions: [], truncated: false, refusals: [{ code: "illegal-transition", key: "judge-1", from_state: "PHASE_QUEUED", to_state: "PHASE_AUDITED", detail: "refused at the door" }] }),
+			history: async () => ({ transitions: [], truncated: false, refusals: [{ code: "illegal-transition", key: "judge-1", node_id: "n1", from_state: "PHASE_QUEUED", to_state: "PHASE_AUDITED", detail: "refused at the door" }] }),
 			receiptEvents: async () => [],
 			ledger: createGpcLedger(createDatabendClient(DATABEND, { fetch: databend.fetch }), DATABEND.database),
 			flow: null,
