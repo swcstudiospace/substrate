@@ -25,7 +25,7 @@ export function sanitizeIndexText(text: string): string {
 		} else if (code >= 0xd800 && code <= 0xdbff) {
 			const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
 			if (next >= 0xdc00 && next <= 0xdfff) {
-				out += text[i] + text[i + 1];
+				out += text.slice(i, i + 2);
 				i += 1;
 			} else {
 				out += JSONB_UNSAFE_REPLACEMENT;
@@ -33,7 +33,7 @@ export function sanitizeIndexText(text: string): string {
 		} else if (code >= 0xdc00 && code <= 0xdfff) {
 			out += JSONB_UNSAFE_REPLACEMENT;
 		} else {
-			out += text[i];
+			out += text.charAt(i);
 		}
 	}
 	return out;

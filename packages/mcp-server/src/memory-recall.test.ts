@@ -73,6 +73,7 @@ describe("resolveRecallBanks", () => {
 	test("muse recalls from sub-claude-code, the bank its memory lives in (SUBSTRATE-351)", () => {
 		expect(resolveRecallBanks("muse", ["sub-claude-code"], "sub-")).toEqual({ banks: ["sub-claude-code"] });
 		expect(resolveRecallBanks("muse", null, "sub-")).toEqual({ banks: ["sub-claude-code"] });
+		expect(resolveRecallBanks("muse", ["sub-muse", "sub-omp"], "sub-")).toEqual({ banks: ["sub-claude-code", "sub-omp"] });
 	});
 
 	test("an unlisted surface is refused, never given a shared bank", () => {

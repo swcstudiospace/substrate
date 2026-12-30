@@ -255,7 +255,7 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 		async header(dataset, sourceUrl) {
 			const rows = (await sql`
 				select document_id, sha256, version, model from doc_index_documents
-				where dataset = ${dataset} and source_url = ${sourceUrl}`) as { document_id: string; sha256: string; version: number; model: string }[];
+				where dataset = ${sanitizeIndexText(dataset)} and source_url = ${sanitizeIndexText(sourceUrl)}`) as { document_id: string; sha256: string; version: number; model: string }[];
 			const row = rows[0];
 			return row === undefined ? null : { documentId: row.document_id, sha256: row.sha256, version: Number(row.version), model: row.model };
 		},
@@ -264,14 +264,14 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 			const rows = document.chunks.map((chunk, ordinal) => ({ ordinal, heading_path: sanitizeIndexText(chunk.headingPath), content: sanitizeIndexText(chunk.content), embedding: vectorLiteral(chunk.embedding) }));
 			await sql.begin(async (tx: SQL) => {
 				// The chunks go with their document (`on delete cascade`).
-				await tx`delete from doc_index_documents where dataset = ${document.dataset} and source_url = ${document.sourceUrl}`;
+				await tx`delete from doc_index_documents where dataset = ${sanitizeIndexText(document.dataset)} and source_url = ${sanitizeIndexText(document.sourceUrl)}`;
 				await tx`
 					insert into doc_index_documents (dataset, source_url, document_id, title, commit_sha, sha256, version, model, chunk_count, updated_at)
-					values (${document.dataset}, ${document.sourceUrl}, ${document.documentId}, ${sanitizeIndexText(document.title)}, ${document.commit}, ${document.sha256}, ${document.version}, ${document.model}, ${rows.length}, now())`;
+					values (${sanitizeIndexText(document.dataset)}, ${sanitizeIndexText(document.sourceUrl)}, ${sanitizeIndexText(document.documentId)}, ${sanitizeIndexText(document.title)}, ${sanitizeIndexText(document.commit)}, ${sanitizeIndexText(document.sha256)}, ${document.version}, ${sanitizeIndexText(document.model)}, ${rows.length}, now())`;
 				// `text::jsonb`: a bare `::jsonb` bind JSON-encodes the string a second time.
 				await tx`
 					insert into doc_index_chunks (document_id, ordinal, dataset, title, heading_path, content, embedding)
-					select ${document.documentId}, r.ordinal, ${document.dataset}, ${sanitizeIndexText(document.title)}, r.heading_path, r.content, r.embedding::vector
+					select ${sanitizeIndexText(document.documentId)}, r.ordinal, ${sanitizeIndexText(document.dataset)}, ${sanitizeIndexText(document.title)}, r.heading_path, r.content, r.embedding::vector
 					from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) as r(ordinal int, heading_path text, content text, embedding text)`;
 			});
 		},
@@ -341,11 +341,11 @@ export function bunDocIndexStore(sql: SQL): DocIndexStore {
 			if (ids.length === 0) return;
 			// One bind for any number of ids (an `in` list takes one per id, and Postgres caps a statement at 65535), and still one
 			// statement, so it removes all or none. The chunks go with their document (`on delete cascade`).
-			await sql`delete from doc_index_documents where document_id in (select jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb))`;
+			await sql`delete from doc_index_documents where document_id in (select jsonb_array_elements_text(${JSON.stringify(ids.map((id) => sanitizeIndexText(id)))}::text::jsonb))`;
 		},
 
 		async has(documentId) {
-			const rows = (await sql`select 1 from doc_index_documents where document_id = ${documentId}`) as unknown[];
+			const rows = (await sql`select 1 from doc_index_documents where document_id = ${sanitizeIndexText(documentId)}`) as unknown[];
 			return rows.length > 0;
 		},
 

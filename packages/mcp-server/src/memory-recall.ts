@@ -20,7 +20,7 @@ import { mayFollowEdges, operatorOnlyBanks, selectNeighbours, type BankKind, typ
 import type { ClaudeMemItem } from "./planes/claude-mem.ts";
 import { recallClaudeMem, type ClaudeMemConnector, type ClaudeMemLifecycleState } from "./planes/claude-mem-lifecycle.ts";
 import { filterClaudeMemItemsForServing, type ClaudeMemGovernance } from "./claude-mem-governance.ts";
-import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
+import { BANK_SURFACE_ALIASES, MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
 // phase-116c:begin
@@ -347,15 +347,6 @@ export function recencyBoostForAgeMs(ageMs: number): number {
  * the bank prefix (notably the desk's `pd-*` banks) are refused here too, so
  * even a direct caller cannot fan out past the substrate namespace.
  */
-/**
- * Surfaces whose own bank is another surface's bank (SUBSTRATE-351). `muse` retains nothing of its
- * own: no `sub-muse` bank exists on Hindsight (verified against the live bank list, 2026-12-31), so
- * an unaliased muse recall led with a bank that holds zero facts by construction, while the memory
- * Muse sessions actually wrote sits in `sub-claude-code`. The alias names the bank the surface's
- * memory lives in; every other surface keeps its own bank.
- */
-export const RECALL_BANK_SURFACE_ALIASES: Readonly<Record<string, string>> = { muse: "claude-code" };
-
 export function resolveRecallBanks(
 	callerSurface: string | null,
 	configured: readonly string[] | null | undefined,
@@ -363,8 +354,13 @@ export function resolveRecallBanks(
 ): { banks: string[] } | { refused: string } {
 	const known = callerSurface !== null && KNOWN_SURFACES.includes(callerSurface);
 	const banks: string[] = [];
-	if (known && callerSurface !== null) banks.push(`${prefix}${RECALL_BANK_SURFACE_ALIASES[callerSurface] ?? callerSurface}`);
-	for (const bank of configured ?? []) {
+	// The caller's own bank, through the shared surface alias (SUBSTRATE-351): a configured entry
+	// naming the unaliased bank is the same bank under its old name and follows the alias too.
+	const ownBank = known && callerSurface !== null ? `${prefix}${BANK_SURFACE_ALIASES[callerSurface] ?? callerSurface}` : null;
+	const unaliasedOwnBank = known && callerSurface !== null ? `${prefix}${callerSurface}` : null;
+	if (ownBank !== null) banks.push(ownBank);
+	for (const configuredBank of configured ?? []) {
+		const bank = configuredBank === unaliasedOwnBank && ownBank !== null ? ownBank : configuredBank;
 		if (!bank.startsWith(prefix)) continue;
 		if (!banks.includes(bank)) banks.push(bank);
 	}

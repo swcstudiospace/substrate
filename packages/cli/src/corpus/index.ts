@@ -119,8 +119,20 @@ export const USAGE =
  * literal `/root/src/repos` named a home only root has; on the estate's Texas host the repos live
  * under the administrator's home, so an unconfigured sweep scanned a dead path and failed every
  * repo with `git ls-files` exit 128. `--root` and `SUBSTRATE_CORPUS_ROOTS` still override it.
+ * Resolved at scan time, never frozen at module load: a process whose HOME is set or changed
+ * after import (a daemon, a test, a supervisor) scans the invoking user's home.
  */
-export const DEFAULT_ROOT = join(homedir(), "src", "repos");
+export function defaultRoot(): string {
+	return join(homedir(), "src", "repos");
+}
+
+/** The import-time value of {@link defaultRoot}; `doc-refresh` reads it as its own fallback. Resolution at scan time goes through `defaultRoot()`. */
+export const DEFAULT_ROOT = defaultRoot();
+
+/** Expand a leading `~/` against the current home; any other root is used verbatim. */
+function expandHome(root: string): string {
+	return root === "~" ? homedir() : root.startsWith("~/") ? join(homedir(), root.slice(2)) : root;
+}
 export const DEFAULT_BATCH_DOCS = 20;
 export const DEFAULT_BATCH_BYTES = 1_000_000;
 /**
@@ -184,10 +196,11 @@ interface ScanArgs {
 	allowRepos: GreptileScanOptions["allowRepos"];
 }
 
-/** `--root` values, else the colon-separated `SUBSTRATE_CORPUS_ROOTS`, else the default root. */
+/** `--root` values, else the colon-separated `SUBSTRATE_CORPUS_ROOTS`, else the default root. A leading `~/` in any root expands against the current home (env values get no shell expansion). */
 function resolveRoots(parsed: Parsed, env: Record<string, string | undefined>): string[] {
 	const configured = (env.SUBSTRATE_CORPUS_ROOTS ?? "").split(":").filter((root) => root !== "");
-	return parsed.values.get("root") ?? (configured.length > 0 ? configured : [DEFAULT_ROOT]);
+	const roots = parsed.values.get("root") ?? (configured.length > 0 ? configured : [defaultRoot()]);
+	return roots.map(expandHome);
 }
 
 /** A comma-separated list from the environment: trimmed entries, empties dropped. Unset and empty give none. */

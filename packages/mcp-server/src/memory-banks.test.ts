@@ -290,13 +290,14 @@ describe("recall along bank edges", () => {
 
 	test("enforce adds a bank only for a listed reader", async () => {
 		const store = new Store();
-		await link(store, MUSE, { from_bank: "sub-muse", to_bank: "sub-omp" });
+		// muse's bank is sub-claude-code since the SUBSTRATE-351 surface alias; the edge is muse's own.
+		await link(store, ADMIN, { from_bank: "sub-claude-code", to_bank: "sub-omp" });
 		await link(store, ADMIN, { from_bank: "sub-topic-a", to_bank: "sub-omp" });
-		const fake = fakeWith(["sub-muse", "sub-omp"]);
+		const fake = fakeWith(["sub-claude-code", "sub-omp"]);
 		const topology = { mode: "enforce" as const, neighbours: store.neighbours };
-		expect(banksOf(await recall(fake, "muse", topology))).toEqual(["sub-muse"]);
+		expect(banksOf(await recall(fake, "muse", topology))).toEqual(["sub-claude-code"]);
 		await link(store, ADMIN, { from_bank: "sub-topic-a", to_bank: "sub-omp", to_readers: ["muse"] });
-		expect(banksOf(await recall(fake, "muse", topology))).toEqual(["sub-muse", "sub-omp"]);
+		expect(banksOf(await recall(fake, "muse", topology))).toEqual(["sub-claude-code", "sub-omp"]);
 	});
 
 	test("enforce adds at most 4 banks, heaviest first, one hop", async () => {
