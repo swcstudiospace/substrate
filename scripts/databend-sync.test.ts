@@ -1261,10 +1261,12 @@ describe("steering audit rows (F7 warehouse coverage)", () => {
 		expect(bogus.summary).toBe("steering directive acknowledged unknown");
 	});
 
-	test("a transition outside queued/acknowledged is named, never mislabelled as queued", () => {
+	test("a transition outside queued/acknowledged is clamped to steering.unknown, never a stored-string kind", () => {
 		const row = steeringEventRow({ ...queuedRow, transition: "superseded" }, ingestedAt);
-		expect(row.kind).toBe("steering.superseded");
-		expect(row.summary).toBe("steering directive superseded");
+		expect(row.kind).toBe("steering.unknown");
+		expect(row.summary).toBe("steering directive unknown");
+		const oddAuthor = steeringEventRow({ ...queuedRow, author_kind: "applied", author_principal: null }, ingestedAt);
+		expect(oddAuthor.surface).toBe("steering");
 	});
 
 	test("parseSyncArgs accepts the steering source", () => {

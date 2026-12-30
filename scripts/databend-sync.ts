@@ -1549,7 +1549,11 @@ export async function syncToolReceipts(state: SyncState, limit: number, source: 
  */
 export function steeringEventRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
 	const directiveId = String(row.directive_id ?? "");
-	const transition = String(row.transition ?? "");
+	// The transition names the event kind, so it is clamped to the two
+	// transitions the audit store writes (the same closed set
+	// parseOrderedEventId accepts): anything else lands as steering.unknown
+	// rather than minting a warehouse kind from a stored string.
+	const transition = row.transition === "queued" || row.transition === "acknowledged" ? row.transition : "unknown";
 	// The outcome and reason ride in the summary text (the view has no column
 	// for them), so they are clamped to the audit's own closed vocabularies
 	// (outcomes: applied | declined; the only recorded reason is the sweeper's
@@ -1563,8 +1567,10 @@ export function steeringEventRow(row: WarehouseRow, ingestedAt: string): Warehou
 			: transition === "acknowledged"
 				? `steering directive acknowledged ${outcome}${reason ? ` ${reason}` : ""}`.trim()
 				: `steering directive ${transition}`;
-	const idempotencySurface = row.idempotency_surface === null || row.idempotency_surface === undefined ? "" : String(row.idempotency_surface);
-	const authorKind = row.author_kind === null || row.author_kind === undefined ? "" : String(row.author_kind);
+	const idempotencySurface = row.idempotency_surface === null || row.idempotency_surface === undefined ? "" : scrubCapped(String(row.idempotency_surface));
+	// Author kinds are the audit's closed set (human | agent); anything else
+	// falls back to the bare steering surface instead of a stored string.
+	const authorKind = row.author_kind === "human" || row.author_kind === "agent" ? row.author_kind : "";
 	return eventWarehouseRow(
 		{
 			id: `steering:${[...directiveId].length}:${directiveId}:${transition}`,
