@@ -1,10 +1,14 @@
-/** A fake Databend HTTP endpoint that keeps the continuum ledger's rows, so the real client and ledger run over it. */
+/**
+ * A fake Databend HTTP endpoint that keeps the continuum ledger's rows, so the real client and ledger run over it. It
+ * answers only the statement shapes the ledger is known to need from Databend and fails every other one.
+ */
 
 export function fakeDatabend() {
 	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; event: string; to_state: string; at: string; source_key: string; recorded_at: string; seq: number }>();
 	const statements: string[] = [];
 	const state = { down: false };
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
+	const fail = (sql: string) => Response.json({ state: "Failed", schema: [], data: [], error: { code: 1005, message: `unsupported statement: ${sql.slice(0, 120)}` } });
 	const fetchImpl = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		if (state.down) throw new Error("connection refused");
 		const body: unknown = JSON.parse(String(init?.body));
@@ -41,7 +45,7 @@ export function fakeDatabend() {
 			}
 			return reply(["node_id", "node_seq", "state"], [...heads].map(([node, head]) => [node, String(head.count), head.to_state]));
 		}
-		return reply([], []);
+		return fail(sql);
 	};
 	return { fetch: fetchImpl, rows, statements, state };
 }

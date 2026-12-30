@@ -4256,6 +4256,10 @@ export class Substrate {
 				const rows = await this.greptime.eventsByIds(ids, true);
 				return rows.map((row) => rowToEvent(row)).map((event) => ({ id: event.id, graph_id: event.graph_id, action: typeof event.payload?.["action"] === "string" ? event.payload["action"] : null }));
 			},
+			recentGraphs: async (after) => {
+				if (this.greptime === null) throw new Error("the ledger is not configured");
+				return this.greptime.loopTransitionGraphs(Date.now() - Substrate.CONTINUUM_RECONCILE_MS, after);
+			},
 			// The required record writes to the local warehouse only, never a hosted read copy.
 			ledger: createGpcLedger(createDatabendClient(this.config.databend, { fetch: this.databendFetch }), this.config.databend?.database),
 			flow: this.config.fabricDataplane.nats === "off" ? null : createGpcFlow(() => this.natsPlane),
@@ -5151,6 +5155,8 @@ export class Substrate {
 	private static readonly LOOP_HEALTH_PAGE = 5;
 	/** The most ledger pages one continuum fold reads; beyond it the graph's history is reported truncated. */
 	private static readonly CONTINUUM_PAGES = 40;
+	/** How far back the boot reconcile looks for graphs whose transitions may not have been recorded. */
+	private static readonly CONTINUUM_RECONCILE_MS = 7 * 24 * 3_600_000;
 
 	/** Every event of a graph, oldest first, read in keyset pages (at most five of {@link MAX_QUERY_LIMIT}); `truncated` when the graph holds more. */
 	private async graphLedgerRows(graphId: string): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
