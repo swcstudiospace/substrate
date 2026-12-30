@@ -416,8 +416,17 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		// The token decides the writer, and nothing else does — see `memoryToolWriter`.
 		// This is the one tool here where `surface` would be authorisation rather than
 		// attribution, and `POST /memory` resolves it the same way.
-		async ({ surface, ...entry }) =>
-			json(await substrate.writeMemory({ ...entry, writer: memoryToolWriter(callerSurface, surface) }, callerSurface)),
+		async ({ surface, ...entry }) => {
+			// FR-22.2: under repo scoping the write's target is gated before anything is stored:
+			// a named repo (arg or scope) must be granted, a named graph's repo must be granted,
+			// and a global write spans every repository, so it takes the all-repos gate.
+			const scopedRepo = entry.repo ?? (entry.scope.startsWith("repo:") ? entry.scope.slice("repo:".length) : undefined);
+			const writeGate = entry.scope === "global" && scopedRepo === undefined && entry.graph_id === undefined
+				? await substrate.scopedDocsRefusal("memory_write", callerSurface)
+				: await substrate.scopedWriteRefusal("memory_write", callerSurface, { repo: scopedRepo, graph_id: entry.graph_id ?? (entry.scope.startsWith("graph:") ? entry.scope.slice("graph:".length) : undefined) });
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			return json(await substrate.writeMemory({ ...entry, writer: memoryToolWriter(callerSurface, surface) }, callerSurface));
+		},
 	);
 
 	// phase-113a:begin
@@ -690,7 +699,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			},
 			annotations: { readOnlyHint: true },
 		},
-		async ({ limit, review_token }) => json(await substrate.governanceQueue({ limit, review_token })),
+		async ({ limit, review_token }) => {
+			const gate = await substrate.scopedDocsRefusal("memory_pending", callerSurface);
+			if (gate !== null) return { ...json(gate.body), isError: true };
+			return json(await substrate.governanceQueue({ limit, review_token }));
+		},
 	);
 
 	server.registerTool(
@@ -2662,6 +2675,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { readOnlyHint: true },
 		},
 		async ({ project }) => {
+			const gate = await substrate.scopedDocsRefusal("corpus_graphs", callerSurface);
+			if (gate !== null) return { ...json(gate.body), isError: true };
 			if (!substrate.index) return text("The cross-project corpus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			return json(await substrate.index.corpus().graphs({ project }));
 		},
@@ -2680,6 +2695,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { readOnlyHint: true },
 		},
 		async ({ graph_id }) => {
+			const gate = await substrate.scopedGraphRefusal("corpus_similar", callerSurface, graph_id);
+			if (gate !== null) return { ...json(gate.body), isError: true };
 			if (!substrate.index) return text("The cross-project corpus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			const result = await substrate.index.corpus().similar(graph_id);
 			if (!result) return text(`No graph ${graph_id} in the corpus index.`);
@@ -2701,6 +2718,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { readOnlyHint: true },
 		},
 		async ({ project }) => {
+			const gate = await substrate.scopedDocsRefusal("corpus_history", callerSurface);
+			if (gate !== null) return { ...json(gate.body), isError: true };
 			if (!substrate.index) return text("The cross-project corpus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			return json(
 				await substrate.index.corpus().history({ project }, async (graphId) => {
@@ -3192,7 +3211,14 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				linear_identifier: z.string().optional(),
 			},
 		},
-		async ({ linear_issue_id, linear_identifier }) => json(await substrate.findNode({ linear_issue_id, linear_identifier })),
+		async ({ linear_issue_id, linear_identifier }) => {
+			const found = await substrate.findNode({ linear_issue_id, linear_identifier });
+			if (found.found) {
+				const graphGate = await substrate.scopedGraphRefusal("graph_find", callerSurface, found.graph_id);
+				if (graphGate !== null) return json({ found: false, reason: "no registered node for that issue" });
+			}
+			return json(found);
+		},
 	);
 
 	server.registerTool(
@@ -3208,7 +3234,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				node_id: z.string(),
 			},
 		},
-		async ({ graph_id, node_id }) => json(await substrate.getIssue(graph_id, node_id)),
+		async ({ graph_id, node_id }) => {
+			const graphGate = await substrate.scopedGraphRefusal("issue_get", callerSurface, graph_id);
+			if (graphGate !== null) return { ...json(graphGate.body), isError: true };
+			return json(await substrate.getIssue(graph_id, node_id));
+		},
 	);
 
 	server.registerTool(
@@ -4066,6 +4096,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { idempotentHint: true },
 		},
 		async ({ document, verdict, session_id }) => {
+			const repoGate = await substrate.scopedRepoRefusal("docs_feedback", callerSurface, document.split(":")[0] ?? null, true);
+			if (repoGate !== null) return { ...json(repoGate.body), isError: true };
 			const reply = await substrate.docsFeedback({ document, verdict, ...(session_id === undefined ? {} : { session_id }) }, callerSurface);
 			return reply.ok ? json(reply.body) : { ...json(reply.body), isError: true };
 		},
@@ -4962,7 +4994,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			inputSchema: { checkout: z.string().optional().describe("The checkout key to read: `wt-` and 24 hex digits, as the reply names it. Omitted: every configured checkout.") },
 			annotations: { readOnlyHint: true },
 		},
-		async ({ checkout }) => json(await substrate.planning.status(checkout)),
+		async ({ checkout }) => {
+			const gate = await substrate.scopedDocsRefusal("planning_status", callerSurface);
+			if (gate !== null) return { ...json(gate.body), isError: true };
+			return json(await substrate.planning.status(checkout));
+		},
 	);
 
 	server.registerTool(
