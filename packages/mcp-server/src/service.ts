@@ -501,7 +501,7 @@ import { driftedFiles } from "./corpus/ingest.ts";
 import { corpusAnchorReply, corpusIngestRefusal, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
 import { type CrossRepoDeps, type CrossRepoOperation, type CrossRepoReply, crossRepoStatus as crossRepoOperationOf, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
-import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
+import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isGrantedAllRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
 import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, isGovernedScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
 import type { AnchorVerifier } from "./corpus/anchor.ts";
 import { CorpusRootKeeper, type RootClock } from "./corpus/root.ts";
@@ -16330,10 +16330,14 @@ export class Substrate {
 
 	/**
 	 * The docs corpus (LightRAG datasets, LightRAG and their Hindsight fallback) spans every repository, and a reply carries no
-	 * repository to filter on. Under scope it is refused to every scoped caller, unnamed or named, before any retrieval.
+	 * repository to filter on. Under scope it is refused, before any retrieval, to a caller granted only some of the registered
+	 * repositories: the refusal's own reason is that the caller is granted only some of them, so a caller granted every
+	 * registered repository is not refused (the FR-22 full-grant exemption, removed by PR #578's review rounds and restored
+	 * by the owner's ruling of 2026-12-31). The exemption is bounded by the registry: it shows the caller is granted every
+	 * repository the substrate knows, and the FR-22.1 census discipline keeps the registry covering the corpus's origins.
 	 */
 	async scopedDocsRefusal(route: string, surface: Surface | null): Promise<RepoScopeRefusal | null> {
-		return this.config.repoScope.enforced ? this.repoRefusal(route, surface, "all-repos-not-granted", "") : null;
+		return this.config.repoScope.enforced && !isGrantedAllRepos(this.config.repoScope, surface) ? this.repoRefusal(route, surface, "all-repos-not-granted", "") : null;
 	}
 
 	/**
