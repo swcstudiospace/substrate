@@ -291,23 +291,6 @@ export type TtlTable = (typeof TTL_TABLES)[number];
  */
 const IN_BATCH = 500;
 
-/**
- * Batched statements an hour read runs at once. One after another, an hour of 17,000 events took 70 statements and
- * over 60 s on a loaded ledger.
- */
-const HOUR_READ_WIDTH = 4;
-
-/** The rows of `read` over `items` in `IN_BATCH` slices, {@link HOUR_READ_WIDTH} at a time, in slice order. */
-async function hourBatches<T>(items: readonly T[], read: (batch: readonly T[]) => Promise<Array<Record<string, unknown>>>): Promise<Array<Record<string, unknown>>> {
-	const rows: Array<Record<string, unknown>> = [];
-	for (let start = 0; start < items.length; start += IN_BATCH * HOUR_READ_WIDTH) {
-		const running: Array<Promise<Array<Record<string, unknown>>>> = [];
-		for (let i = start; i < items.length && i < start + IN_BATCH * HOUR_READ_WIDTH; i += IN_BATCH) running.push(read(items.slice(i, i + IN_BATCH)));
-		for (const found of await Promise.all(running)) rows.push(...found);
-	}
-	return rows;
-}
-
 /** A TIMESTAMP cell as epoch milliseconds; NaN for null, empty or non-numeric, which `Number()` would turn into 0. */
 function epochMs(value: unknown): number {
 	return value === null || value === undefined || value === "" ? Number.NaN : Number(value);
@@ -2172,26 +2155,31 @@ export class GreptimeClient {
 			const seen = first.get(id);
 			if (!seen || ingested < seen.at) first.set(id, { at: ingested, ts });
 		}
-		const earlier = await hourBatches([...first.keys()], (batch) =>
-			this.sql(`SELECT DISTINCT "event_id" FROM "event_ingest" WHERE "ingested_at" < ${at(startMs)} AND "event_id" IN (${batch.map((id) => this.q(id)).join(", ")})`),
-		);
-		for (const row of earlier) first.delete(String(row.event_id));
+		const ids = [...first.keys()];
+		for (let i = 0; i < ids.length; i += IN_BATCH) {
+			const batch = ids.slice(i, i + IN_BATCH).map((id) => this.q(id)).join(", ");
+			const earlier = await this.sql(
+				`SELECT DISTINCT "event_id" FROM "event_ingest" WHERE "ingested_at" < ${at(startMs)} AND "event_id" IN (${batch})`,
+			);
+			for (const row of earlier) first.delete(String(row.event_id));
+		}
 		const members = [...first]
 			.map(([event_id, v]) => ({ event_id, ...v }))
 			.sort((a, b) => a.at - b.at || (a.event_id < b.event_id ? -1 : a.event_id > b.event_id ? 1 : 0));
-		const found = await hourBatches(members, (batch) =>
-			this.sql(
+		const hashes = new Map<string, string>();
+		for (let i = 0; i < members.length; i += IN_BATCH) {
+			const batch = members.slice(i, i + IN_BATCH);
+			const found = await this.sql(
 				`SELECT "id", "hash" FROM "agent_events" WHERE "ts" >= ${at(Math.min(...batch.map((m) => m.ts)))} ` +
 					`AND "ts" <= ${at(Math.max(...batch.map((m) => m.ts)))} AND "id" IN (${batch.map((m) => this.q(m.event_id)).join(", ")})`,
-			),
-		);
-		const hashes = new Map<string, string>();
-		for (const row of found) {
-			const id = String(row.id);
-			const hash = String(row.hash);
-			const prior = hashes.get(id);
-			if (prior !== undefined && prior !== hash) throw new GreptimeError(`hour member ${id} has two stored hashes`);
-			hashes.set(id, hash);
+			);
+			for (const row of found) {
+				const id = String(row.id);
+				const hash = String(row.hash);
+				const prior = hashes.get(id);
+				if (prior !== undefined && prior !== hash) throw new GreptimeError(`hour member ${id} has two stored hashes`);
+				hashes.set(id, hash);
+			}
 		}
 		return members.map(({ event_id, at: ingested_at }) => {
 			const hash = hashes.get(event_id);
