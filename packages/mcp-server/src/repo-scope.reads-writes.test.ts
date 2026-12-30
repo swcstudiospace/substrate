@@ -103,6 +103,20 @@ describe("full grant (FR-22: a surface granted every registered repository passe
 		expect(await full.scopedDocsRefusal("docs_lightrag_query", SURFACE)).toBeNull();
 	});
 
+	test("boundary: a surface granted all but one registered repository is still refused the docs gate", async () => {
+		const dirA = mkdtempSync(join(tmpdir(), "rw-a-"));
+		const dirB = mkdtempSync(join(tmpdir(), "rw-b-"));
+		const dirC = mkdtempSync(join(tmpdir(), "rw-c-"));
+		const almost = new Substrate(
+			loadConfig({
+				[REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] }, "owner/b": { checkouts: [dirB], worktrees: [] }, "owner/c": { checkouts: [dirC], worktrees: [] } }),
+				[REPO_SCOPES_ENV]: JSON.stringify({ "claude-code": ["owner/a", "owner/b"] }),
+			}),
+			{ index: null, greptime: null },
+		);
+		expect(await almost.scopedDocsRefusal("docs_search", SURFACE)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
+	});
+
 	test("boundary: an unnamed cross-repository read is refused to a fully granted surface; a named granted one passes", async () => {
 		const full = new Substrate(loadConfig(fullEnv()), { index: null, greptime: null });
 		expect(await full.scopedRepoRefusal("memory_recall", SURFACE, null, true)).toMatchObject({ status: 403, body: { error: "all-repos-not-granted" } });
