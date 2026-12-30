@@ -16,9 +16,9 @@ re_verification:
   gaps_remaining: []
   regressions: []
 human_verification:
-  - test: "After deploying #694, restart the live server and read the CF-LEDGER-08, CF-PLANES-05 and CF-PLANES-07 sweeps"
+  - test: "Once the ledger is no longer overloaded, restart the server and read the CF-LEDGER-08, CF-PLANES-05 and CF-PLANES-07 sweeps"
     expected: "Each run ends within the 60 s slot"
-    why_human: "Needs a deploy and a restart; the server logs overruns only"
+    why_human: "Since the #694 deploy CF-LEDGER-08 runs fail on the open Greptime circuit, so no successful run was timed"
 covered_files: [".planning/phases/171-v123-backlog-debt/171-01-PLAN.md", ".planning/phases/171-v123-backlog-debt/171-01-SUMMARY.md", "packages/mcp-server/src/dataplane/contracts.test.ts", "packages/mcp-server/src/dataplane/contracts.ts", "packages/mcp-server/src/dataplane/server-receipts.test.ts", "packages/mcp-server/src/dataplane/server-receipts.ts", "packages/mcp-server/src/service.ts"]
 covered_digest: "v4:sha256:94629312768342e5525afa80828cd116b9a32d916e5e982c92a14c248a1177e8"
 ---
@@ -91,6 +91,10 @@ Paths are under `packages/mcp-server/src` unless they start with `packages/` or 
 - CF-PLANES-05 and -07 logged no overrun. CF-LEDGER-08 ran past 60 s after the 07:57 restart: a 15,000-17,000-event
   hour took 65-81 s to read, was read twice per creation, and the run had no budget. Fixed in #694: one read per item, a
   35 s run budget, and hour reads four batches at a time (the 17,201-event hour: 65 s to 23.6 s on the live ledger).
+- #694 deployed as `faf7c469` at 11:13 UTC. Of 103 events parked in the ten minutes before the restart, 97 were tool
+  receipts and none had a row; of those parked after it, every receipt that had landed had its row (25 of 25). No
+  overrun of the three sweeps was logged, but CF-LEDGER-08 runs failed on the open Greptime circuit. At the 5 s
+  statement timeout the 05:00 hour read failed both times with the old code and once of twice with the new one.
 - Outside this phase, these sweeps also overran after that restart, under host load 150-280: CF-LEDGER-02, -03, -07,
   -09, CF-CORPUS-15, CF-OPERATIONS-10, CF-GOVERNANCE-03, CF-LAKEHOUSE-07.
 
