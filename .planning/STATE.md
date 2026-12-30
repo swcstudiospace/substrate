@@ -1280,3 +1280,13 @@ Default answers in force:
 - **Live changes:** additive only.
 - **Ledger:** batched Merkle roots with a per-call inclusion proof; no per-call transaction.
 - **Budget:** no new paid resources.
+
+## Substrate 200 Enhancements W4-B (PR #704, this branch)
+
+Units 1-2 (ENH-001..014: GAP-001 lease/graph binding, GAP-002 authoritative
+event plane) built on this branch. Review score 2/5 recorded on PR #704;
+round-1 fix-up pushed, findings dispositioned in the PR comments. Merge
+held under the lane's all-green-CI rule: the typecheck job is baseline-red
+on main (343 pre-existing TS errors, none in this PR's files); Bazel
+build+test green. Programme record: substrate-200-enhancements-2026-12-29
+(W4-B-BUILD-2026-12-31.md).
