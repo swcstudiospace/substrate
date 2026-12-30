@@ -6,6 +6,9 @@
 	"create table wh_resources": "e159b5868c7f282650dbb25625f997d87e3877ae074be547b188af8d7974ae43",
 	"create table wh_docs": "39da2724ee500ba34e9eddd19e00c57b82b87bdaebb4f0836beda5bd8a4c2ff7",
 	"create table wh_anchors": "5a09f3dd66df67cf5e3649cc7cd39606699e4831ad30972d05ea114cc9175acc",
+	"create table wh_docindex_documents": "d4cad3655f7d11a9806a5bd710b13cb6c31e0c864a32c6941a0978aded952256",
+	"create table wh_docindex_dataset_stats": "84a7a0ac527f3d79a933dc5e187fb581ea29223aede610ae14553aa8c97a52e5",
+	"create table wh_anchor_verifications": "ae89a3d6122902a42c4699ff86e82ee7a21a4aff10f25e3aca2712b3be5e7f6d",
 	"create table wh_sync_runs": "02d05eda52995f090c96021924ff441b3284fd4f628307066896cccfdcea1bb9",
 	"create table wh_graph_edges": "0fa05597393107e5bb4fec8bab2c8e8a28f24a4478206fe923ff0cfbe0b128dc",
 	"create table wh_graph_steps": "c7e6b55f037ce617eb1d38dc2218f164c01584bebb4d6533948608f6f3070fd2",
@@ -51,8 +54,8 @@
 	"alter view wh_v_anda_recall_trend": "390e466f59d9ef5915950a40d9c7743521a9c8eecdfa570bd2ffe853f6b1b8de",
 	"create view wh_v_ledger_chain": "0d3d6fbec9699ac5d162c96a7e50cba7b10bec794cd08a4bdc9e2dda98abdb46",
 	"alter view wh_v_ledger_chain": "9d9832879ce9d62bf7f392c9608b7ae1aba09c90bbb7a0827ce595b8ed4ef677",
-	"create view wh_v_sync_lag": "813b112d2700687245ed5f9e8f89dac6a0f4529f08d29e47d6ec551c59325720",
-	"alter view wh_v_sync_lag": "a195683f12e987b3a735fb18d94184dec78a08787720920536a556d056484361",
+	"create view wh_v_sync_lag": "39162d1d79f31d20d045017e60566c3e46f67969df0192b6f50912186ec8ac07",
+	"alter view wh_v_sync_lag": "b3a4fbfd73516d0823e1ddda12393ee55cd97c71493c3d9ce30525caff244023",
 	"create view wh_v_lease_turnover": "dc5663af122856b90e48fadd18298231e953966593f9642ece0c58f471945195",
 	"alter view wh_v_lease_turnover": "d5d59fbb867497f9b1c38d9956868ca49194ffd75bd02843d50d74b5c58ac9d5",
 	"create view wh_v_docs_provenance_gap": "172bdaa63773145d605d8f0a8fe2f2d8851697b575982972d8cefee7b6aa37e0",
@@ -94,5 +97,11 @@
 	"create view wh_v_memory_health": "a59c92936f809e84ba38c60b325be190d518eb8aedf869dd5b8a1fd0bf7e8cd6",
 	"alter view wh_v_memory_health": "e92a1a114332c56968009bd38be43d7375fced5d9e3fa4b686b1b6d025a485cf",
 	"create view wh_v_tool_calls_daily": "62a4afbf32bb132a8de8772b6254f3477049208632af38384602084d0e5f628a",
-	"alter view wh_v_tool_calls_daily": "5777c66af839d1d3eea3e43383f1e98544a5c5920b8a92d017c17b557beecae7"
+	"alter view wh_v_tool_calls_daily": "5777c66af839d1d3eea3e43383f1e98544a5c5920b8a92d017c17b557beecae7",
+	"create view wh_v_docindex_datasets": "43395d2f56e4f602ed1e082eed300f068d099ce8b4635bdb9572e841064c2b50",
+	"alter view wh_v_docindex_datasets": "9762e380c182441f4ab65e6144c5cae155c15919ac57c6527814e51404ea3256",
+	"create view wh_v_docindex_lag": "e3441295a6588ddad6edb596dbf0c5dbee0518cbfacc063712ef9eafec00c3d8",
+	"alter view wh_v_docindex_lag": "652be2afdec9e81b75d841e3617f2ce4f7d63b8d52a45ac7547791721ab99ce9",
+	"create view wh_v_anchor_verification": "117b9fd5000fb773d8cc35fdd1b0ae0e98fe52aad8d8fbec2ac6d6d042e494ce",
+	"alter view wh_v_anchor_verification": "d375dfd9e1538e9716547af43452b107c4db9aee75fd611525298c968cba17ad"
 }

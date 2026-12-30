@@ -2,8 +2,10 @@
  * Source reads for the Databend warehouse ETL (`scripts/databend-sync.ts`).
  *
  * This module is the one place outside the ledger client and the index store
- * that names the authoritative stores it reads: the Postgres memory and graph
- * tables, and the ledger's event and anchor tables. It exists so the sync
+ * that names the authoritative stores it reads: the Postgres memory, graph
+ * and document-index tables, the ledger's event and anchor tables, and the
+ * Solana RPC the anchor verification reads (a read-only status lookup; this
+ * module never submits anything to the chain). It exists so the sync
  * script itself never has to name them — the store locks reserve those names
  * for this package, and a script under `scripts/` naming them would trip the
  * lock textually even in a comment.
@@ -447,6 +449,122 @@ export async function readAnchorsSource(env: LedgerEnvRecord, limit: number): Pr
 		`SELECT "period_start", "period_end", "root", "tx_sig", "event_count", "anchored_at" FROM "anchors" ORDER BY "period_start" DESC LIMIT ${limit}`,
 	);
 	return toSourceRows(rows);
+}
+
+/**
+ * Document-index documents (ADR 0029), in (dataset, source_url) order so
+ * offset paging is stable. Columns are the index table's own (dataset,
+ * source_url, document_id, title, commit_sha, sha256, version, model,
+ * chunk_count, updated_at); the chunk text and embedding columns are
+ * deliberately not read — the warehouse mirrors document identity and
+ * shape, not the corpus the index serves. The index has no entity or
+ * relation store (ADR 0029: entity and relation counts are zero on this
+ * backend), so no reader here invents one.
+ */
+export async function readDocIndexDocumentsSource(pgUrl: string, limit: number, offset = 0): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	assertOffset(offset);
+	return pgSelect(
+		pgUrl,
+		`SELECT dataset, source_url, document_id, title, commit_sha, sha256, version, model, chunk_count, updated_at FROM doc_index_documents ORDER BY dataset, source_url LIMIT ${limit} OFFSET ${offset}`,
+	);
+}
+
+/**
+ * Document-index dataset statistics: one row per dataset, aggregated in
+ * Postgres so the chunk table is never row-copied for a rollup.
+ * chunk_count is the documents table's own per-document sum; chunk_rows
+ * counts the chunk table itself, so drift between the two reaches the
+ * warehouse instead of being hidden by it.
+ */
+export async function readDocIndexDatasetStatsSource(pgUrl: string): Promise<DatabendSourceRow[]> {
+	return pgSelect(
+		pgUrl,
+		`SELECT d.dataset AS dataset, count(*) AS document_count, coalesce(sum(d.chunk_count), 0) AS chunk_count, coalesce(c.chunk_rows, 0) AS chunk_rows, coalesce(c.total_content_chars, 0) AS total_content_chars, c.avg_chunk_chars AS avg_chunk_chars, max(d.updated_at) AS newest_doc_updated_at FROM doc_index_documents d LEFT JOIN (SELECT dataset, count(*) AS chunk_rows, sum(length(content)) AS total_content_chars, avg(length(content)) AS avg_chunk_chars FROM doc_index_chunks GROUP BY dataset) c ON c.dataset = d.dataset GROUP BY d.dataset, c.chunk_rows, c.total_content_chars, c.avg_chunk_chars ORDER BY d.dataset`,
+	);
+}
+
+/** One anchor transaction's chain status, shaped from a getSignatureStatuses value entry. */
+export interface AnchorChainStatus {
+	slot: number | null;
+	confirmationStatus: string | null;
+	err: string | null;
+}
+
+/**
+ * Shape one getSignatureStatuses value entry (null when the RPC has never
+ * seen the signature). The error, when present, is flattened to its JSON
+ * spelling so the warehouse carries the verdict's reason, never an object.
+ */
+export function anchorChainStatusOf(value: unknown): AnchorChainStatus | null {
+	if (value === null || value === undefined) return null;
+	if (!isRecordRow(value)) return null;
+	const slot = typeof value.slot === "number" && Number.isFinite(value.slot) ? value.slot : null;
+	const confirmationStatus = typeof value.confirmationStatus === "string" ? value.confirmationStatus : null;
+	const err = value.err === null || value.err === undefined ? null : JSON.stringify(value.err);
+	return { slot, confirmationStatus, err };
+}
+
+/**
+ * The warehouse verdict for one anchor: a transaction the chain reports in
+ * error never landed its anchor, however final it is; an unseen signature
+ * is not_found; anything else carries its confirmation status (processed
+ * when the RPC omits it).
+ */
+export function anchorVerdictOf(status: AnchorChainStatus | null): string {
+	if (status === null) return "not_found";
+	if (status.err !== null) return "failed";
+	return status.confirmationStatus ?? "processed";
+}
+
+/** Signatures per getSignatureStatuses call. The RPC accepts up to 256, but a
+ * history search over a 256 batch took 19.3s against the public devnet
+ * endpoint where a 64 batch answered in 37ms (measured 2026-12-31), so the
+ * verification batches at 64 and stays far inside its timeout. */
+export const ANCHOR_STATUS_BATCH = 64;
+const SOLANA_RPC_TIMEOUT_MS = 15_000;
+const SOLANA_RPC_MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Read-only chain statuses for anchor signatures, via Solana JSON-RPC
+ * getSignatureStatuses with searchTransactionHistory so finalized anchors
+ * older than the RPC's recent window still answer. Returns null when the
+ * env record carries no SOLANA_RPC_URL (a skip, not a failure); otherwise
+ * a Map with one entry per distinct signature (a null value means the RPC
+ * has never seen it). This reader only ever reads: getSignatureStatuses
+ * submits nothing.
+ */
+export async function readAnchorChainStatusesSource(env: LedgerEnvRecord, signatures: readonly string[]): Promise<Map<string, AnchorChainStatus | null> | null> {
+	const url = env.SOLANA_RPC_URL?.trim().replace(/\/+$/, "");
+	if (!url) return null;
+	const distinct = [...new Set(signatures.filter((signature) => signature !== ""))];
+	const statuses = new Map<string, AnchorChainStatus | null>();
+	for (let start = 0; start < distinct.length; start += ANCHOR_STATUS_BATCH) {
+		const batch = distinct.slice(start, start + ANCHOR_STATUS_BATCH);
+		const response = await fetch(url, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignatureStatuses", params: [batch, { searchTransactionHistory: true }] }),
+			signal: AbortSignal.timeout(SOLANA_RPC_TIMEOUT_MS),
+		});
+		const text = await readCappedText(response, SOLANA_RPC_MAX_BODY_BYTES);
+		if (!response.ok) throw new Error(`solana rpc failed (http ${response.status}): ${redact(text).slice(0, 300)}`);
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(text);
+		} catch {
+			throw new Error(`solana rpc returned non-JSON: ${redact(text).slice(0, 200)}`);
+		}
+		const body = isRecordRow(parsed) ? parsed : {};
+		if (body.error) throw new Error(`solana rpc failed: ${redact(JSON.stringify(body.error)).slice(0, 300)}`);
+		const result = isRecordRow(body.result) ? body.result : null;
+		const values = result !== null && Array.isArray(result.value) ? result.value : null;
+		if (values === null) throw new Error("solana rpc returned no value array for getSignatureStatuses");
+		batch.forEach((signature, index) => {
+			statuses.set(signature, anchorChainStatusOf(values[index] ?? null));
+		});
+	}
+	return statuses;
 }
 
 /**

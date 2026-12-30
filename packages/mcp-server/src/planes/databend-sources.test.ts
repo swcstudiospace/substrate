@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { TCPSocketListener } from "bun";
 import { andaRecallWarehouseRow } from "../../../../scripts/databend-sync.ts";
-import { bumpWarehouseGeneration, readAndaRecallRunsSource, readCacheSnapshotSource, readEventsSource, readMemorySource } from "./databend-sources.ts";
+import { anchorChainStatusOf, anchorVerdictOf, bumpWarehouseGeneration, readAnchorChainStatusesSource, readAndaRecallRunsSource, readCacheSnapshotSource, readEventsSource, readMemorySource } from "./databend-sources.ts";
 
 /** Accepts every connection and never answers. */
 let silent: TCPSocketListener<undefined>;
@@ -59,6 +59,74 @@ describe("databend source bounds", () => {
 			await expect(readEventsSource({ [["GREPTIME", "URL"].join("_")]: "http://ledger.test" }, 1)).rejects.toThrow("ledger response exceeds");
 		} finally {
 			stub.mockRestore();
+		}
+	});
+});
+
+describe("anchor chain statuses (Phase 168, D4)", () => {
+	test("anchorChainStatusOf shapes a value entry and flattens its error", () => {
+		expect(anchorChainStatusOf(null)).toBeNull();
+		expect(anchorChainStatusOf(undefined)).toBeNull();
+		expect(anchorChainStatusOf("finalized")).toBeNull();
+		expect(anchorChainStatusOf({ slot: 42, confirmationStatus: "confirmed", err: null })).toEqual({ slot: 42, confirmationStatus: "confirmed", err: null });
+		expect(anchorChainStatusOf({ slot: 43, confirmationStatus: "finalized", err: { InstructionError: [0, "Custom"] } })).toEqual({ slot: 43, confirmationStatus: "finalized", err: '{"InstructionError":[0,"Custom"]}' });
+		expect(anchorChainStatusOf({})).toEqual({ slot: null, confirmationStatus: null, err: null });
+	});
+
+	test("anchorVerdictOf: an error outranks finality, an unseen signature is not_found", () => {
+		expect(anchorVerdictOf(null)).toBe("not_found");
+		expect(anchorVerdictOf({ slot: 1, confirmationStatus: "finalized", err: '{"X":1}' })).toBe("failed");
+		expect(anchorVerdictOf({ slot: 1, confirmationStatus: "finalized", err: null })).toBe("finalized");
+		expect(anchorVerdictOf({ slot: 1, confirmationStatus: null, err: null })).toBe("processed");
+	});
+
+	test("readAnchorChainStatusesSource skips without an RPC URL and answers per signature with one batched read", async () => {
+		expect(await readAnchorChainStatusesSource({}, ["sig-a"])).toBeNull();
+		const bodies: Array<{ method?: string; params?: unknown[] }> = [];
+		const answer = async (_url: unknown, init?: RequestInit): Promise<Response> => {
+			const body = JSON.parse(String(init?.body)) as { method?: string; params?: unknown[] };
+			bodies.push(body);
+			const batch = (body.params?.[0] ?? []) as string[];
+			return Response.json({ jsonrpc: "2.0", id: 1, result: { context: { slot: 99 }, value: batch.map((sig) => (sig === "sig-missing" ? null : { slot: 99, confirmations: 10, err: null, confirmationStatus: "finalized" })) } });
+		};
+		const stub = spyOn(globalThis, "fetch").mockImplementation(Object.assign(answer, { preconnect: fetch.preconnect }));
+		try {
+			const statuses = await readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, ["sig-a", "sig-missing", "sig-a"]);
+			expect(statuses?.get("sig-a")).toEqual({ slot: 99, confirmationStatus: "finalized", err: null });
+			expect(statuses?.get("sig-missing")).toBeNull();
+			expect(statuses?.size).toBe(2);
+			expect(bodies).toHaveLength(1);
+			expect(bodies[0]?.method).toBe("getSignatureStatuses");
+			expect(bodies[0]?.params?.[1]).toEqual({ searchTransactionHistory: true });
+		} finally {
+			stub.mockRestore();
+		}
+	});
+
+	test("readAnchorChainStatusesSource batches past the RPC ceiling and surfaces RPC failures", async () => {
+		let calls = 0;
+		const answer = async (_url: unknown, init?: RequestInit): Promise<Response> => {
+			calls++;
+			const body = JSON.parse(String(init?.body)) as { params?: unknown[] };
+			const batch = (body.params?.[0] ?? []) as string[];
+			return Response.json({ jsonrpc: "2.0", id: 1, result: { context: { slot: 1 }, value: batch.map(() => null) } });
+		};
+		const stub = spyOn(globalThis, "fetch").mockImplementation(Object.assign(answer, { preconnect: fetch.preconnect }));
+		try {
+			const signatures = Array.from({ length: 257 }, (_, i) => `sig-${i}`);
+			const statuses = await readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, signatures);
+			expect(statuses?.size).toBe(257);
+			expect(calls).toBe(5);
+		} finally {
+			stub.mockRestore();
+		}
+		const failing = spyOn(globalThis, "fetch").mockImplementation(
+			Object.assign(async (): Promise<Response> => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "invalid params" } }), { preconnect: fetch.preconnect }),
+		);
+		try {
+			await expect(readAnchorChainStatusesSource({ SOLANA_RPC_URL: "http://solana.test" }, ["sig-a"])).rejects.toThrow("solana rpc failed");
+		} finally {
+			failing.mockRestore();
 		}
 	});
 });

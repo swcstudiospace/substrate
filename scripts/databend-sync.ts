@@ -53,6 +53,18 @@
  *   dlq       this script's own DLQ files (the directory and file prefix are
  *           derived from the DLQ path the writer uses, by dirname/basename
  *           only) -> wh_sync_dlq, an audit mirror kept out of prune.
+ *   docindex only with SUBSTRATE_PG_URL: the document index (ADR 0029)
+ *           documents -> wh_docindex_documents (identity and shape only:
+ *           chunk text and embeddings are not read, and chunks are not
+ *           row-mirrored — the index holds more chunks than the dedupe
+ *           hash window, so chunk shape rides per-dataset statistics
+ *           snapshots -> wh_docindex_dataset_stats instead). The index
+ *           has no entity or relation store, so none is mirrored.
+ *   anchors only when the ledger env and SOLANA_RPC_URL are set: the
+ *           anchor rows the events source mirrors, verified against the
+ *           chain — getSignatureStatuses is a read and nothing is ever
+ *           submitted — one row per observed verdict ->
+ *           wh_anchor_verifications.
  *   The anda source also mirrors the three Anda journal files (salience,
  *   formation queue, FSM transitions) and one FSM snapshot per run from the
  *   serving health endpoint; the readers live in the sources module.
@@ -82,12 +94,12 @@
  * adds the DDL plan to the summary: every warehouse statement, compared with
  * the DDL recorded in scripts/databend-ddl.recorded.json.
  *
- *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
+ *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|docindex|anchors|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
-import { hasSteeringAuditSource, hasToolReceiptsSource, readSteeringAuditSource, readToolReceiptsSource, readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration, countSourceRows } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { anchorVerdictOf, type AnchorChainStatus, hasSteeringAuditSource, hasToolReceiptsSource, readSteeringAuditSource, readToolReceiptsSource, readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readAnchorChainStatusesSource, readCacheSnapshotSource, readDlqSource, readDocIndexDatasetStatsSource, readDocIndexDocumentsSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration, countSourceRows } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
 import { ledgerChainSql } from "../packages/mcp-server/src/planes/databend.ts";
 import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
@@ -107,7 +119,7 @@ export const DEFAULT_LIMIT = 500;
 export const DEFAULT_MAX_FILES = 500;
 export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
 
-export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "receipts" | "steering" | "all";
+export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "receipts" | "steering" | "docindex" | "anchors" | "all";
 
 export interface SyncOptions {
 	target: "local" | "cloud";
@@ -159,8 +171,8 @@ export function parseSyncArgs(argv: readonly string[]): SyncOptions {
 			options.target = value;
 		} else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
-			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "receipts" || value === "steering" || value === "all") options.source = value;
-			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all`);
+			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "receipts" || value === "steering" || value === "docindex" || value === "anchors" || value === "all") options.source = value;
+			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|docindex|anchors|all`);
 		} else if (arg === "--limit" || arg.startsWith("--limit=")) {
 			const value = arg === "--limit" ? argv[++i] : arg.slice("--limit=".length);
 			const limit = Number(value);
@@ -205,7 +217,7 @@ function databendReachFromEnv(env: Record<string, string | undefined>): Pick<Dat
 /** The memory-recent view name, built in two parts so this script never spells the locked prefix. */
 export const MEMORY_RECENT_VIEW = "wh_v_memory" + "_recent";
 /** The warehouse view names, in DDL order. Mirrors WH_VIEWS in the plane client module. */
-export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health", "wh_v_tool_calls_daily"] as const;
+export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health", "wh_v_tool_calls_daily", "wh_v_docindex_datasets", "wh_v_docindex_lag", "wh_v_anchor_verification"] as const;
 
 /**
  * The SQL twin of `normalizeAssertion` (memory-contradiction.ts): lowercase, ASCII letters, digits and whitespace only,
@@ -231,6 +243,12 @@ export function buildSchemaSql(database: string): string[] {
 			"dataset STRING, doc_id STRING, title STRING, body STRING, source_path STRING, commit STRING, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_anchors:
 			"hour_start TIMESTAMP, merkle_root STRING, tx_ref STRING, period_end TIMESTAMP, event_count BIGINT, anchored_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_docindex_documents:
+			"dataset STRING, source_url STRING, document_id STRING, title STRING, commit_sha STRING, sha256 STRING, version BIGINT, model STRING, chunk_count BIGINT, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_docindex_dataset_stats:
+			"dataset STRING, document_count BIGINT, chunk_count BIGINT, chunk_rows BIGINT, total_content_chars BIGINT, avg_chunk_chars DOUBLE, newest_doc_updated_at TIMESTAMP, sampled_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_anchor_verifications:
+			"tx_ref STRING, merkle_root STRING, hour_start TIMESTAMP, verdict STRING, confirmation_status STRING, slot BIGINT, err STRING, verified_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_sync_runs:
 			"run_id STRING, started_at TIMESTAMP, finished_at TIMESTAMP, source STRING, rows_seen BIGINT, rows_written BIGINT, rows_skipped BIGINT, status STRING, content_hash STRING, ingested_at TIMESTAMP",
 		wh_graph_edges:
@@ -367,6 +385,15 @@ export function buildSchemaSql(database: string): string[] {
 		wh_v_memory_health: `WITH mem AS (SELECT scope AS bank, count(*) AS entry_count, max(created_at) AS newest_at FROM ${database}.wh_memory GROUP BY scope), pairs AS (SELECT scope AS bank, older_id AS entry_id FROM ${database}.wh_v_contradictions UNION ALL SELECT scope AS bank, newer_id AS entry_id FROM ${database}.wh_v_contradictions), contra AS (SELECT bank, count(DISTINCT entry_id) AS contradicted_entries FROM pairs GROUP BY bank) SELECT mem.bank AS bank, mem.entry_count AS entry_count, mem.newest_at AS newest_created_at, GREATEST(0, datediff('day', mem.newest_at, now())) AS staleness_days, coalesce(contra.contradicted_entries, 0) AS contradicted_entries, CASE WHEN mem.entry_count > 0 THEN CAST(coalesce(contra.contradicted_entries, 0) AS DOUBLE) / mem.entry_count ELSE NULL END AS contradiction_rate, CAST(NULL AS DOUBLE) AS hit_rate, CAST(NULL AS DOUBLE) AS utility, CAST(NULL AS DOUBLE) AS write_rejection_rate FROM mem LEFT JOIN contra ON mem.bank = contra.bank`,
 		// CDP-164-01: calls and errors per day, surface, member and tool.
 		wh_v_tool_calls_daily: `SELECT to_date(started_at) AS day, surface, member, tool, count(*) AS calls, sum(if(outcome = 'error', 1, 0)) AS errors FROM ${database}.wh_tool_call_receipts GROUP BY day, surface, member, tool`,
+		// Phase 168 (programme Phase 2, D3 re-scoped): the document index's dataset register — the newest statistics
+		// snapshot per dataset (arg_max by sampled_at, the hindsight-trend shape), and the index counterpart of
+		// wh_v_corpus_lag over the mirrored documents themselves.
+		wh_v_docindex_datasets: `SELECT dataset, arg_max(document_count, sampled_at) AS document_count, arg_max(chunk_count, sampled_at) AS chunk_count, arg_max(chunk_rows, sampled_at) AS chunk_rows, arg_max(total_content_chars, sampled_at) AS total_content_chars, arg_max(avg_chunk_chars, sampled_at) AS avg_chunk_chars, arg_max(newest_doc_updated_at, sampled_at) AS newest_doc_updated_at, max(sampled_at) AS sampled_at FROM ${database}.wh_docindex_dataset_stats GROUP BY dataset`,
+		wh_v_docindex_lag: `SELECT dataset, count(*) AS doc_count, max(updated_at) AS newest_updated_at, datediff('hour', max(updated_at), now()) AS lag_hours FROM ${database}.wh_docindex_documents GROUP BY dataset`,
+		// Phase 168 (programme Phase 2, D4): the newest chain verdict per anchor transaction — arg_max by the
+		// instant the verdict was observed, so a status change (processed -> finalized, or a late failure)
+		// supersedes the earlier observation without rewriting it.
+		wh_v_anchor_verification: `SELECT tx_ref, arg_max(merkle_root, verified_at) AS merkle_root, arg_max(hour_start, verified_at) AS hour_start, arg_max(verdict, verified_at) AS verdict, arg_max(confirmation_status, verified_at) AS confirmation_status, arg_max(slot, verified_at) AS slot, arg_max(err, verified_at) AS err, max(verified_at) AS verified_at FROM ${database}.wh_anchor_verifications GROUP BY tx_ref`,
 	};
 	return [
 		`CREATE DATABASE IF NOT EXISTS ${database}`,
@@ -867,6 +894,94 @@ export function cacheSnapshotWarehouseRow(row: WarehouseRow, ingestedAt: string)
 }
 
 /**
+ * One document-index document as a warehouse row (Phase 168, D3 re-scoped).
+ * Renames against the index table: none — the warehouse keeps the index's
+ * own column names. The hash rides the document's identity plus its
+ * version facts (sha256, version, chunk_count, updated_at): a page the
+ * index replaces whole (ADR 0029) arrives with a new sha256 and version,
+ * so a replacement is a new row and an unchanged page dedupes. The title
+ * is the only free text and is redacted and capped like every other
+ * mirrored text.
+ */
+export function docIndexDocumentWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const documentId = String(row.document_id ?? "");
+	const sha256 = String(row.sha256 ?? "");
+	const version = Number(row.version ?? 0) || 0;
+	const chunkCount = Number(row.chunk_count ?? 0) || 0;
+	const updatedAt = toIsoTimestamp(row.updated_at);
+	return {
+		dataset: scrubCapped(String(row.dataset ?? ""), 500),
+		source_url: scrubCapped(String(row.source_url ?? ""), 1000),
+		document_id: documentId,
+		title: scrubCapped(redact(String(row.title ?? "")), 1000),
+		commit_sha: String(row.commit_sha ?? ""),
+		sha256,
+		version,
+		model: String(row.model ?? ""),
+		chunk_count: chunkCount,
+		updated_at: updatedAt,
+		content_hash: contentHashOf("wh_docindex_documents", [documentId, sha256, String(version), String(chunkCount), updatedAt]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One document-index dataset statistics snapshot (Phase 168, D3 re-scoped).
+ * The reader aggregated in Postgres; this transform normalises the counts
+ * and hashes the snapshot facts with the sample instant, so every run
+ * appends one row per dataset (the wh_anda_fsm_snapshots shape) and the
+ * current register is the newest snapshot per dataset.
+ */
+export function docIndexDatasetStatsWarehouseRow(row: WarehouseRow, sampledAt: string): WarehouseRow {
+	const dataset = String(row.dataset ?? "");
+	const documentCount = Number(row.document_count ?? 0) || 0;
+	const chunkCount = Number(row.chunk_count ?? 0) || 0;
+	const chunkRows = Number(row.chunk_rows ?? 0) || 0;
+	const totalContentChars = Number(row.total_content_chars ?? 0) || 0;
+	const avgRaw = row.avg_chunk_chars;
+	const avgParsed = avgRaw === null || avgRaw === undefined || avgRaw === "" ? Number.NaN : Number(avgRaw);
+	return {
+		dataset,
+		document_count: documentCount,
+		chunk_count: chunkCount,
+		chunk_rows: chunkRows,
+		total_content_chars: totalContentChars,
+		avg_chunk_chars: Number.isFinite(avgParsed) ? avgParsed : null,
+		newest_doc_updated_at: toIsoTimestamp(row.newest_doc_updated_at),
+		sampled_at: sampledAt,
+		content_hash: contentHashOf("wh_docindex_dataset_stats", [dataset, String(documentCount), String(chunkCount), String(chunkRows), String(totalContentChars), sampledAt]),
+		ingested_at: sampledAt,
+	};
+}
+
+/**
+ * One anchor verification as a warehouse row (Phase 168, D4). The anchor
+ * row is the events source's own shape (period_start, root, tx_sig); the
+ * verdict comes from the sources module's chain read. The hash excludes
+ * the check instant: an unchanged verdict dedupes across runs, a changed
+ * verdict (processed -> finalized, a late failure) appends a new row, and
+ * wh_v_anchor_verification reads the newest observation per transaction.
+ */
+export function anchorVerificationWarehouseRow(row: WarehouseRow, status: AnchorChainStatus | null, verifiedAt: string): WarehouseRow {
+	const txRef = String(row.tx_sig ?? "");
+	const verdict = anchorVerdictOf(status);
+	const slot = status?.slot ?? null;
+	const err = status?.err === null || status?.err === undefined ? "" : scrubCapped(redact(status.err), 500);
+	return {
+		tx_ref: txRef,
+		merkle_root: String(row.root ?? ""),
+		hour_start: toIsoTimestamp(row.period_start),
+		verdict,
+		confirmation_status: status?.confirmationStatus ?? "",
+		slot,
+		err,
+		verified_at: verifiedAt,
+		content_hash: contentHashOf("wh_anchor_verifications", [txRef, verdict, slot === null ? "" : String(slot), err]),
+		ingested_at: verifiedAt,
+	};
+}
+
+/**
  * The MCP tool catalog as a plain scan of the server module's registrations: one entry per
  * registerTool name (first registration wins), with the tool's own description when it follows the
  * name as a simple string literal (first literal only, escapes collapsed, capped at 200 chars) and
@@ -905,11 +1020,15 @@ export function parseToolCatalog(text: string) {
  * catalog the warehouse exists to serve — pruning them by ingest age would delete the reference
  * data while keeping the events that describe it.
  * Cache snapshots are per-sync observations, not catalog, so they prune like events.
+ * Document-index dataset statistics are per-sync snapshots too, so wh_docindex_dataset_stats
+ * prunes with them; wh_docindex_documents is the index's document register (catalog, like
+ * wh_docs) and wh_anchor_verifications is the anchor assurance record (like wh_anchors), so
+ * neither prunes.
  * Formation dead letters are audit, so wh_anda_formation_dead is excluded too,
  * and the sync DLQ mirror is audit for the same reason: wh_sync_dlq is
  * deliberately NOT in this list.
  */
-export const PRUNE_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state", "wh_cache_snapshot"] as const;
+export const PRUNE_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state", "wh_cache_snapshot", "wh_docindex_dataset_stats"] as const;
 
 /**
  * The count and delete statements that prune one table of rows ingested more than `days` days ago:
@@ -1954,6 +2073,80 @@ async function syncDlq(state: SyncState) {
  * would be invented, so the prune summary stays empty there). A table whose count or delete fails
  * is DLQ'd and counted failed; the run continues with the next table and never throws across sync.
  */
+async function syncDocIndex(state: SyncState, options: SyncOptions): Promise<void> {
+	const pgUrl = process.env.SUBSTRATE_PG_URL?.trim();
+	if (!pgUrl) {
+		state.details.docindex = "skipped:no-pg-env";
+		return;
+	}
+	const ingestedAt = state.ingestedAt;
+	// Documents: paged in full (the register is the warehouse's corpus
+	// catalog; a newest-N window would silently drop older datasets). The
+	// page size is the run limit, the key is the document id.
+	try {
+		const documents = await readAllPages((limit, offset) => readDocIndexDocumentsSource(pgUrl, limit, offset), options.limit, (row) => String(row.document_id ?? ""));
+		const documentRows = documents.map((row) => docIndexDocumentWarehouseRow(row, ingestedAt));
+		state.totals.seen += documentRows.length;
+		await insertRows(state, "docindex", "wh_docindex_documents", documentRows);
+	} catch (cause) {
+		state.details.docindex_documents = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "docindex", table: "wh_docindex_documents", error: errorText(cause) });
+	}
+	// Statistics: one aggregate read, one snapshot row per dataset.
+	try {
+		const stats = await readDocIndexDatasetStatsSource(pgUrl);
+		const statsRows = stats.map((row) => docIndexDatasetStatsWarehouseRow(row, ingestedAt));
+		state.totals.seen += statsRows.length;
+		await insertRows(state, "docindex", "wh_docindex_dataset_stats", statsRows);
+	} catch (cause) {
+		state.details.docindex_dataset_stats = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "docindex", table: "wh_docindex_dataset_stats", error: errorText(cause) });
+	}
+}
+
+async function syncAnchorVerification(state: SyncState, options: SyncOptions): Promise<void> {
+	// The same bounded anchor read the events source mirrors; its failure
+	// is this source's own, never the events source's.
+	let anchors: Awaited<ReturnType<typeof readAnchorsSource>>;
+	try {
+		anchors = await readAnchorsSource(process.env, options.limit);
+	} catch (cause) {
+		state.details.anchor_verification = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anchors", table: "wh_anchor_verifications", error: errorText(cause) });
+		return;
+	}
+	if (anchors === null) {
+		state.details.anchor_verification = "skipped:no-ledger-env";
+		return;
+	}
+	// Anchors without a transaction reference have nothing to verify; they
+	// are counted, never sent to the RPC.
+	const withTx = anchors.filter((row) => String(row.tx_sig ?? "") !== "");
+	if (withTx.length !== anchors.length) state.details.anchor_verification_no_tx_ref = String(anchors.length - withTx.length);
+	let statuses: Awaited<ReturnType<typeof readAnchorChainStatusesSource>>;
+	try {
+		statuses = await readAnchorChainStatusesSource(
+			process.env,
+			withTx.map((row) => String(row.tx_sig ?? "")),
+		);
+	} catch (cause) {
+		state.details.anchor_verification = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anchors", table: "wh_anchor_verifications", error: errorText(cause) });
+		return;
+	}
+	if (statuses === null) {
+		state.details.anchor_verification = "skipped:no-solana-rpc-env";
+		return;
+	}
+	const rows = withTx.map((row) => anchorVerificationWarehouseRow(row, statuses.get(String(row.tx_sig ?? "")) ?? null, state.ingestedAt));
+	state.totals.seen += rows.length;
+	await insertRows(state, "anchors", "wh_anchor_verifications", rows);
+}
+
 async function runPrune(state: SyncState, options: SyncOptions) {
 	const counts: { [table: string]: number | null } = {};
 	const days = options.pruneOlderThanDays;
@@ -2003,7 +2196,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|receipts|steering|docindex|anchors|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
 		return 0;
 	}
 
@@ -2053,6 +2246,8 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	if (options.source === "dlq" || options.source === "all") runs.push({ label: "dlq", run: () => syncDlq(state) });
 	if (options.source === "receipts" || options.source === "all") runs.push({ label: "receipts", run: () => syncReceipts(state, options) });
 	if (options.source === "steering" || options.source === "all") runs.push({ label: "steering", run: () => syncSteering(state, options) });
+	if (options.source === "docindex" || options.source === "all") runs.push({ label: "docindex", run: () => syncDocIndex(state, options) });
+	if (options.source === "anchors" || options.source === "all") runs.push({ label: "anchors", run: () => syncAnchorVerification(state, options) });
 	for (const { label, run } of runs) {
 		try {
 			await run();

@@ -26,6 +26,9 @@ import {
 	buildSchemaSql,
 	buildStaleDeleteSql,
 	cacheSnapshotWarehouseRow,
+	docIndexDocumentWarehouseRow,
+	docIndexDatasetStatsWarehouseRow,
+	anchorVerificationWarehouseRow,
 	contentHashOf,
 	databendCloudConfigFromEnv,
 	databendConfigFromEnv,
@@ -147,14 +150,14 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 });
 
 describe("buildSchemaSql", () => {
-	test("creates the database, all twenty-four warehouse tables, the column ALTERs and thirty-three views idempotently", () => {
+	test("creates the database, all twenty-seven warehouse tables, the column ALTERs and thirty-six views idempotently", () => {
 		const statements = buildSchemaSql("substrate_warehouse");
 		expect(statements[0]).toBe("CREATE DATABASE IF NOT EXISTS substrate_warehouse");
-		expect(statements.length).toBe(96);
-		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots", "wh_tool_call_receipts"]) {
+		expect(statements.length).toBe(105);
+		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots", "wh_tool_call_receipts", "wh_docindex_documents", "wh_docindex_dataset_stats", "wh_anchor_verifications"]) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS substrate_warehouse.${table} (`))).toBe(true);
 		}
-		expect(WH_VIEWS).toHaveLength(33);
+		expect(WH_VIEWS).toHaveLength(36);
 		for (const view of WH_VIEWS) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE VIEW IF NOT EXISTS substrate_warehouse.${view} AS `))).toBe(true);
 			expect(statements.some((sql) => sql.startsWith(`ALTER VIEW substrate_warehouse.${view} AS `))).toBe(true);
@@ -222,6 +225,12 @@ describe("buildSchemaSql", () => {
 		expect(joined).toContain("coalesce(avg(latency_ms), 0) AS avg_latency_ms");
 		expect(joined).toContain("coalesce(avg(hit_count), 0) AS avg_hit_count");
 		expect(joined).toContain("GREATEST(0, datediff('day', mem.newest_at, now())) AS staleness_days");
+		expect(joined).toContain("dataset STRING, source_url STRING, document_id STRING, title STRING, commit_sha STRING");
+		expect(joined).toContain("total_content_chars BIGINT, avg_chunk_chars DOUBLE");
+		expect(joined).toContain("verdict STRING, confirmation_status STRING, slot BIGINT, err STRING");
+		expect(joined).toContain("arg_max(verdict, verified_at) AS verdict");
+		expect(joined).toContain("arg_max(document_count, sampled_at) AS document_count");
+		expect(joined).toContain("FROM substrate_warehouse.wh_docindex_documents GROUP BY dataset");
 		expect(joined).toContain("ADD COLUMN IF NOT EXISTS latency_ms BIGINT");
 		expect(joined).toContain("ADD COLUMN IF NOT EXISTS hit_count BIGINT");
 		const alterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_events ADD COLUMN IF NOT EXISTS hash STRING"));
@@ -571,6 +580,75 @@ describe("cache snapshot rows (W1)", () => {
 	});
 });
 
+describe("Phase 2 warehouse sources — D3 docindex rows, D4 anchor verification rows (Phase 168)", () => {
+	test("docIndexDocumentWarehouseRow maps the index's own columns and hashes the version facts", () => {
+		const row = docIndexDocumentWarehouseRow(
+			{ dataset: "agent-substrate", source_url: "docs/adr/0029.md", document_id: "doc-1", title: "ADR 0029", commit_sha: null, sha256: "abc123", version: 3, model: "bge-small-en-v1.5", chunk_count: 12, updated_at: "2026-01-01T00:00:00Z" },
+			"2026-01-02T00:00:00.000Z",
+		);
+		expect(row).toMatchObject({ dataset: "agent-substrate", document_id: "doc-1", commit_sha: "", sha256: "abc123", version: 3, chunk_count: 12, updated_at: "2026-01-01T00:00:00.000Z" });
+		// An unchanged page dedupes across runs: the hash excludes the ingest instant.
+		const again = docIndexDocumentWarehouseRow(
+			{ dataset: "agent-substrate", source_url: "docs/adr/0029.md", document_id: "doc-1", title: "ADR 0029", commit_sha: null, sha256: "abc123", version: 3, model: "bge-small-en-v1.5", chunk_count: 12, updated_at: "2026-01-01T00:00:00Z" },
+			"2026-01-03T00:00:00.000Z",
+		);
+		expect(again.content_hash).toBe(row.content_hash);
+		// A replaced page (new sha256 / version) is a new row.
+		const replaced = docIndexDocumentWarehouseRow(
+			{ dataset: "agent-substrate", source_url: "docs/adr/0029.md", document_id: "doc-1", title: "ADR 0029", commit_sha: "deadbeef", sha256: "def456", version: 4, model: "bge-small-en-v1.5", chunk_count: 13, updated_at: "2026-01-04T00:00:00Z" },
+			"2026-01-05T00:00:00.000Z",
+		);
+		expect(replaced.content_hash).not.toBe(row.content_hash);
+	});
+
+	test("docIndexDatasetStatsWarehouseRow keeps the two chunk counts apart and tolerates a null average", () => {
+		const row = docIndexDatasetStatsWarehouseRow(
+			{ dataset: "corpus", document_count: 528, chunk_count: 9000, chunk_rows: 8995, total_content_chars: 4500000, avg_chunk_chars: null, newest_doc_updated_at: "2026-01-01T00:00:00Z" },
+			"2026-01-02T00:00:00.000Z",
+		);
+		expect(row).toMatchObject({ dataset: "corpus", document_count: 528, chunk_count: 9000, chunk_rows: 8995, avg_chunk_chars: null, sampled_at: "2026-01-02T00:00:00.000Z" });
+		const withAvg = docIndexDatasetStatsWarehouseRow(
+			{ dataset: "corpus", document_count: 528, chunk_count: 9000, chunk_rows: 9000, total_content_chars: 4500000, avg_chunk_chars: "500.5", newest_doc_updated_at: "2026-01-01T00:00:00Z" },
+			"2026-01-02T00:00:00.000Z",
+		);
+		expect(withAvg.avg_chunk_chars).toBe(500.5);
+		// A new sample instant is a new snapshot row even for identical counts.
+		const later = docIndexDatasetStatsWarehouseRow(
+			{ dataset: "corpus", document_count: 528, chunk_count: 9000, chunk_rows: 8995, total_content_chars: 4500000, avg_chunk_chars: null, newest_doc_updated_at: "2026-01-01T00:00:00Z" },
+			"2026-01-02T00:15:00.000Z",
+		);
+		expect(later.content_hash).not.toBe(row.content_hash);
+	});
+
+	test("anchorVerificationWarehouseRow: an unseen signature is not_found, an errored transaction failed, a clean finalized one finalized", () => {
+		const anchor = { period_start: "2026-01-01T00:00:00Z", period_end: "2026-01-01T01:00:00Z", root: "root-1", tx_sig: "sig-1", event_count: 10, anchored_at: "2026-01-01T01:05:00Z" };
+		const unseen = anchorVerificationWarehouseRow(anchor, null, "2026-01-02T00:00:00.000Z");
+		expect(unseen).toMatchObject({ tx_ref: "sig-1", merkle_root: "root-1", verdict: "not_found", confirmation_status: "", slot: null, err: "" });
+		const failed = anchorVerificationWarehouseRow(anchor, { slot: 123, confirmationStatus: "finalized", err: '{"InstructionError":[0,"Custom"]}' }, "2026-01-02T00:00:00.000Z");
+		expect(failed).toMatchObject({ verdict: "failed", confirmation_status: "finalized", slot: 123 });
+		const finalized = anchorVerificationWarehouseRow(anchor, { slot: 124, confirmationStatus: "finalized", err: null }, "2026-01-02T00:00:00.000Z");
+		expect(finalized).toMatchObject({ verdict: "finalized", slot: 124, err: "" });
+		// The same verdict observed again later dedupes: the hash excludes the check instant.
+		const rechecked = anchorVerificationWarehouseRow(anchor, { slot: 124, confirmationStatus: "finalized", err: null }, "2026-01-02T01:00:00.000Z");
+		expect(rechecked.content_hash).toBe(finalized.content_hash);
+		// A status change appends a new row.
+		const progressed = anchorVerificationWarehouseRow(anchor, { slot: 124, confirmationStatus: "finalized", err: null }, "2026-01-02T01:00:00.000Z");
+		const earlier = anchorVerificationWarehouseRow(anchor, { slot: 124, confirmationStatus: "confirmed", err: null }, "2026-01-02T00:30:00.000Z");
+		expect(progressed.content_hash).not.toBe(earlier.content_hash);
+	});
+
+	test("parseSyncArgs accepts the docindex and anchors sources", () => {
+		expect(parseSyncArgs(["--source=docindex"]).source).toBe("docindex");
+		expect(parseSyncArgs(["--source=anchors"]).source).toBe("anchors");
+	});
+
+	test("prune keeps the document register and the anchor assurance record, prunes the statistics snapshots", () => {
+		expect(PRUNE_TABLES).toContain("wh_docindex_dataset_stats");
+		expect(PRUNE_TABLES).not.toContain("wh_docindex_documents");
+		expect(PRUNE_TABLES).not.toContain("wh_anchor_verifications");
+	});
+});
+
 describe("prune (F11)", () => {
 	test("buildPruneSql builds the count and delete for one cutoff", () => {
 		const sql = buildPruneSql("substrate_warehouse.wh_events", 30);
@@ -587,13 +665,16 @@ describe("prune (F11)", () => {
 	});
 
 	test("the prune table list is the event-ish tables only", () => {
-		expect(PRUNE_TABLES).toEqual(["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state", "wh_cache_snapshot"]);
+		expect(PRUNE_TABLES).toEqual(["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state", "wh_cache_snapshot", "wh_docindex_dataset_stats"]);
 		expect(PRUNE_TABLES).not.toContain("wh_anchors");
 		expect(PRUNE_TABLES).not.toContain("wh_resources");
 		expect(PRUNE_TABLES).not.toContain("wh_docs");
 		expect(PRUNE_TABLES).not.toContain("wh_anda_formation_dead");
 		// The DLQ mirror is an audit trail, excluded from prune like the dead letters.
 		expect(PRUNE_TABLES).not.toContain("wh_sync_dlq");
+		// Phase 168: the document register is catalog and the verification record is assurance; neither prunes.
+		expect(PRUNE_TABLES).not.toContain("wh_docindex_documents");
+		expect(PRUNE_TABLES).not.toContain("wh_anchor_verifications");
 	});
 });
 
@@ -746,8 +827,8 @@ describe("Phase 1 warehouse contract — D1 coverage drift, D2 pagination, D5 fo
 		};
 		const tables = namesOf(/CREATE TABLE IF NOT EXISTS \w+\.(\w+)/g);
 		const views = namesOf(/CREATE VIEW IF NOT EXISTS \w+\.(\w+)/g);
-		expect(tables.size).toBe(24);
-		expect(views.size).toBe(33);
+		expect(tables.size).toBe(27);
+		expect(views.size).toBe(36);
 		expect([...WH_TABLES].sort() as string[]).toEqual([...tables].sort());
 		expect([...WAREHOUSE_TABLES].sort() as string[]).toEqual([...tables].sort());
 		expect([...PLANE_WH_VIEWS].sort() as string[]).toEqual([...views].sort());

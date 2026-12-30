@@ -818,6 +818,68 @@ fabric databend/anda/hindsight `ok`, anda `lifecycle: ready` with live
 honest nulls where the anda leg returned zero hits. This supersedes §14.9's
 pending-proof status for the deployed server. F2/F3 remain default-off.
 
+## 15. Programme Phase 2 additions (Phase 168: document index source + anchor verification)
+
+Two new sync sources, landed under the Databend + Anda programme's Phase 2
+(D4 as specced; D3 re-scoped from LightRAG to the document index, ADR 0029).
+
+### 15.1 New tables
+
+- `wh_docindex_documents` — the document index's document register: one row
+  per document version (dataset, source_url, document_id, title, commit_sha,
+  sha256, version, model, chunk_count, updated_at). A page the index
+  replaces whole arrives with a new sha256/version and is a new row.
+- `wh_docindex_dataset_stats` — one statistics snapshot per dataset per run
+  (document_count, chunk_count from the documents table's own counts,
+  chunk_rows counted from the chunk table itself, total/average chunk
+  content characters, newest document update). The two chunk counts are
+  kept apart on purpose: drift between them is a finding, not a rounding.
+  Snapshots prune at 90 days with the other per-sync observations.
+- `wh_anchor_verifications` — one row per observed chain verdict for an
+  anchor transaction (tx_ref, merkle_root, hour_start, verdict,
+  confirmation_status, slot, err, verified_at). The content hash excludes
+  the check instant, so an unchanged verdict dedupes and a changed verdict
+  appends; history is never rewritten and the table does not prune.
+
+### 15.2 New views
+
+- `wh_v_docindex_datasets` — the newest statistics snapshot per dataset.
+- `wh_v_docindex_lag` — per-dataset document count, newest update and lag
+  hours over the mirrored documents (the index counterpart of
+  `wh_v_corpus_lag`, which reads the file mirror).
+- `wh_v_anchor_verification` — the newest verdict per anchor transaction.
+
+### 15.3 The docindex source
+
+`--source=docindex` (part of `--source=all`), only with `SUBSTRATE_PG_URL`.
+Documents are paged in full in (dataset, source_url) order. Chunk text and
+embedding columns are never read, and chunks are not row-mirrored: the
+index holds more chunks (235,048 at landing) than the dedupe hash window
+(`DEDUPE_LIMIT` 200,000), so a chunk mirror would silently re-insert past
+the cap on every run — chunk shape rides the documents table
+(per-document chunk_count) and the dataset statistics instead. The index
+has no entity or relation store (ADR 0029: counts are zero on this backend
+by design), so the warehouse mirrors none; the original D3 entity/relation
+shape is recorded as a gap in the phase record, not padded over.
+
+### 15.4 The anchors source (D4)
+
+`--source=anchors` (part of `--source=all`), only when the ledger env and
+`SOLANA_RPC_URL` are set. It re-reads the anchor rows the events source
+mirrors and verifies each tx_sig against the chain with
+`getSignatureStatuses` (`searchTransactionHistory: true` — without it,
+finalized anchors older than the RPC's recent window answer null and
+would be misread as missing). The call is a read; nothing is ever
+submitted. Batches are 64 signatures: a 256 batch's history search took
+19.3s against the public devnet endpoint where a 64 batch took 37ms
+(measured 2026-12-31). Verdicts: `failed` when the RPC reports a
+transaction error (an errored anchor never landed, however final),
+otherwise the confirmation status (`processed` / `confirmed` /
+`finalized`), and `not_found` when the RPC has never seen the signature.
+Anchors with an empty tx_ref are counted in the run details
+(`anchor_verification_no_tx_ref`) and never sent to the RPC. First live
+verification (2026-12-31): 489 anchors, 489 finalized.
+
 ## Hosted twin (v1.19 phase 131)
 
 `--target=cloud` points the same sync at a second, derived warehouse with its own URL and credentials. Off by default; ADR 0027.
