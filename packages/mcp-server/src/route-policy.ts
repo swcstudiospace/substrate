@@ -65,6 +65,7 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	memory_brief: GATED("scopedBriefRefusal: the named repository, and a named graph's repository, must be granted"),
 	memory_recall: GATED("scopedRepoRefusal: the named repository must be granted"),
+	recall_phase_scoped: GATED("scopedRepoRefusal: the named repository must be granted"),
 	memory_search: GATED("scopedRepoRefusal for a named repository; memoryReplyInGrant filters the entries before the reply (derived hits are not yet filtered, RS-07)"),
 	memory_verify: GATED("memoryVerify: the reader's repository must be granted before the index is read"),
 	memory_feedback: GATED("recordRecallFeedback: the writer must hold a memory write grant, and the recall id must have been issued to that writer; any other id answers unknown-recall"),
@@ -78,6 +79,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	next_action: GATED("nextAction: the named repository must be granted to the caller's surface before any signal is read"),
 	mesh_describe: GLOBAL("static data product metadata; it holds no repository data"),
 	memory_space_describe: GLOBAL("the memory-space registry file beside the server and the bank/space names the code derives from it; configuration metadata, it holds no repository data"),
+	registered_clients_describe: GLOBAL("the client registry file (infra/identity/clients.json): ids, surfaces, verbatim states and delivery kinds; configuration metadata, it holds no repository data"),
 	dataplane_describe: GLOBAL("the data plane's feature descriptions and input schemas; they hold no repository data"),
 	dataplane_get: GATED("FeatureEngine.get and list: a record's repository, and a repository named by the filter, must be granted; a listing is narrowed to granted repositories"),
 	dataplane_act: GATED("FeatureEngine.create and act: the record's repository must be granted before anything runs"),
@@ -242,6 +244,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	graph_resume: GATED("graphResume: the graph's repository must be granted (scopedGraphRefusal); ids, states, phases and transition numbers only"),
 	// phase-F21:end
 	graph_continuum: GATED("graphContinuum: the graph's repository must be granted (scopedGraphRefusal); node ids, kernel states, refused transitions and store agreement only"),
+	graph_continuum_report: GATED("graphContinuumReport: the graph's repository must be granted (scopedGraphRefusal); refusal counts by code and store agreement over a caller-named window only"),
 	// phase-F22:begin
 	fsm_contract_publish: GATED("fsmContractPublish: operator-only, refused before anything is stored"),
 	fsm_contract_status: GATED("fsmContractStatus: ids, digests and counts of a table the operator named or bound; no repository content"),

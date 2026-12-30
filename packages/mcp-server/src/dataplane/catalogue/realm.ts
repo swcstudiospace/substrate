@@ -1,6 +1,6 @@
 /**
  * Realm features of the data plane catalogue: control and review lifecycles around the sandbox.
- * Specifications only; nothing here is implemented.
+ * A catalogue entry is a specification, not an implementation; each entry's `status` says how far it got (ADR 0033).
  */
 import type { FeatureSpec } from "./spec.ts";
 

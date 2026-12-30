@@ -4292,6 +4292,32 @@ export class Substrate {
 		}
 	}
 
+	/**
+	 * `graph_continuum_report` (GAP-T04): refusal counts by code and the ledger/flow agreement state of
+	 * one graph over a caller-named window — the aggregate the `SUBSTRATE_GPC=enforce` readiness decision
+	 * reads. Gated exactly as `graph_continuum`; a pure read.
+	 */
+	async graphContinuumReport(callerSurface: Surface | null, input: { graph_id?: unknown; since?: unknown; until?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.continuum === null) return { status: 503, body: { ok: false, error: "continuum.disabled", problem: "the Graph Phase Continuum is off: set SUBSTRATE_GPC=shadow or enforce" } };
+		if (typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "continuum.invalid", problem: "graph_id is required" } };
+		const window: { since?: string; until?: string } = {};
+		for (const bound of ["since", "until"] as const) {
+			const raw = input[bound];
+			if (raw === undefined) continue;
+			if (typeof raw !== "string" || Number.isNaN(Date.parse(raw))) return { status: 400, body: { ok: false, error: "continuum.invalid", problem: `${bound} must be an ISO 8601 instant` } };
+			window[bound] = new Date(raw).toISOString();
+		}
+		if (window.since !== undefined && window.until !== undefined && window.since > window.until) return { status: 400, body: { ok: false, error: "continuum.invalid", problem: "since must not be after until" } };
+		const gate = callerSurface === "substrate" ? null : await this.scopedGraphRefusal("graph_continuum_report", callerSurface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		const graphId = normalizeIdentifier(input.graph_id) ?? input.graph_id;
+		try {
+			return { status: 200, body: { ok: true, ...(await this.continuum.windowReport(graphId, window)), runtime: this.continuum.stats() } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "continuum.unavailable", problem: redact(String(cause)) } };
+		}
+	}
+
 	/** Stops the retry timer and waits for queued records. */
 	async stopContinuum(): Promise<void> {
 		this.continuum?.stop();
@@ -8619,6 +8645,69 @@ export class Substrate {
 		if (at === null) return { state: "unknown" };
 		if (!visibleToCaller(successor.scope, successor.repo, asker)) return { state: "hidden", at };
 		return { state: "at", at };
+	}
+
+		/**
+	 * `recall_phase_scoped` (GAP-T05): the `memory_recall` path, with each hit attributed to the
+	 * continuum node that produced it where the record carries the attribution, and the hits filtered
+	 * to one phase (`landed` by default). The chain is hit → index entry → its `source_event` → the
+	 * graph that event belongs to → the node the event itself names, or the node whose transition cites
+	 * the event as a receipt that resolves. A hit with no chain is `attribution: null`; such hits are
+	 * returned only under `phase: "any"`. When the continuum, the index or the ledger is not wired,
+	 * every hit is unattributed and the reply says why — attribution never fails the recall itself.
+	 */
+	async recallPhaseScoped(input: { query?: unknown; session_id?: unknown; phase?: unknown }, callerSurface: string | null, callerRepo?: string): Promise<Record<string, unknown>> {
+		const phases = ["proposed", "active", "gated", "held", "landed", "any"] as const;
+		const phase = input.phase === undefined ? "landed" : input.phase;
+		if (typeof phase !== "string" || !(phases as readonly string[]).includes(phase)) return { ok: false, error: "recall.invalid", problem: `phase must be one of ${phases.join(", ")}` };
+		const reply = await this.recallMemories({ query: input.query, session_id: input.session_id }, callerSurface, callerRepo);
+		const continuum = this.continuum;
+		const index = this.index;
+		const greptime = this.greptime;
+		const unavailable = continuum === null ? "continuum-off" : index === null ? "index-unavailable" : greptime === null ? "ledger-unavailable" : null;
+		const reports = new Map<string, Map<string, string>>();
+		const nodeState = async (graphId: string, nodeId: string): Promise<string | null> => {
+			if (continuum === null) return null;
+			let nodes = reports.get(graphId);
+			if (nodes === undefined) {
+				const report = await continuum.report(graphId).catch(() => null);
+				nodes = new Map((report?.nodes ?? []).map((node) => [node.node_id, node.state] as const));
+				reports.set(graphId, nodes);
+			}
+			return nodes.get(nodeId) ?? null;
+		};
+		const attribute = async (hit: DerivedMemoryHit): Promise<{ graph_id: string; node_id: string; phase: string; via: string } | null> => {
+			if (continuum === null || index === null || greptime === null || hit.entry_id === undefined) return null;
+			const entry = await index.readEntry(hit.entry_id).catch(() => null);
+			const sourceEvent = entry?.source_event;
+			if (sourceEvent === undefined || sourceEvent === null) return null;
+			const rows = await greptime.eventsByIds([sourceEvent]).catch(() => []);
+			const [row] = rows;
+			if (row === undefined) return null;
+			const event = rowToEvent(row);
+			const graphId = event.graph_id;
+			if (graphId === null) return null;
+			const named = typeof event.payload?.["node_id"] === "string" ? event.payload["node_id"] : null;
+			if (named !== null) {
+				const state = await nodeState(graphId, named);
+				if (state !== null) return { graph_id: graphId, node_id: named, phase: state, via: "event-node" };
+			}
+			const cited = await continuum.attributeEvent(graphId, sourceEvent).catch(() => null);
+			return cited === null ? null : { graph_id: graphId, node_id: cited.node_id, phase: cited.state, via: cited.via };
+		};
+		const attributed = await Promise.all(reply.results.map(async (hit) => ({ ...hit, attribution: await attribute(hit) })));
+		const kept = phase === "any" ? attributed : attributed.filter((hit) => hit.attribution !== null && hit.attribution.phase === phase);
+		return {
+			ok: true,
+			phase,
+			results: kept,
+			degraded: reply.degraded,
+			notice: reply.notice,
+			...(reply.reason === undefined ? {} : { reason: reply.reason }),
+			attribution: unavailable === null ? "available" : "unavailable",
+			...(unavailable === null ? {} : { attribution_reason: unavailable }),
+			counts: { recalled: reply.results.length, attributed: attributed.filter((hit) => hit.attribution !== null).length, kept: kept.length },
+		};
 	}
 
 	/**
