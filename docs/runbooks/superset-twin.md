@@ -18,7 +18,7 @@ It holds no substrate truth. Superset's own database (users, roles, charts) sits
 ## Bring one up
 
 1. In Databend, as an admin: run `reader-grants.sql`, then the two commands in its header with a password of your own.
-2. Set `SUPERSET_SECRET_KEY`, `SUPERSET_GUEST_TOKEN_SECRET` (long random values) and `SUPERSET_WAREHOUSE_URI` (`databend://superset_reader:…@host:port/substrate_warehouse`, with `?sslmode=disable` on loopback) in the environment. Set `SUPERSET_EMBED_ORIGIN` to the substrate's public origin to allow the embedded view.
+2. Set `SUPERSET_SECRET_KEY`, `SUPERSET_GUEST_TOKEN_SECRET` (long random values) and `SUPERSET_WAREHOUSE_URI` (`databend://superset_reader@host:port/substrate_warehouse` — the reader password goes in the userinfo slot, as `superset_reader:PASSWORD@host`, using the password set in step 1 — with `?sslmode=disable` on loopback) in the environment. Set `SUPERSET_EMBED_ORIGIN` to the substrate's public origin to allow the embedded view.
 3. `docker compose -f infra/superset/compose.yaml run --rm bootstrap`, then `up -d superset`.
 4. Create the users with `superset fab create-user` in the container: one with `substrate_service` for `substrate-mcp`, and one per person with the role below. Create no `Admin` that stays.
 5. For `substrate-mcp`, set `SUBSTRATE_SUPERSET=on`, `SUBSTRATE_SUPERSET_URL`, `SUBSTRATE_SUPERSET_USER` and `SUBSTRATE_SUPERSET_PASSWORD`. Boot refuses if one is missing.
@@ -82,8 +82,9 @@ If `CREATE USER` is refused there with `ACCESS_DENIED`, the admin user lacks acc
 That container is on the host network and already has `clickhouse-connect`. Export the URIs (a password with `@`, `:` or `/` must be percent-encoded):
 
 ```bash
-export SUPERSET_CLICKHOUSE_URI='clickhousedb://superset_reader:<password>@127.0.0.1:28123/default'
-export SUPERSET_LANGFUSE_URI='clickhousedb://superset_reader:<password>@127.0.0.1:18124/default'
+# Each URI takes the superset_reader password in user:password@host form in the real value — inject it from your secret store, never commit it.
+export SUPERSET_CLICKHOUSE_URI='clickhousedb://superset_reader@127.0.0.1:28123/default'
+export SUPERSET_LANGFUSE_URI='clickhousedb://superset_reader@127.0.0.1:18124/default'
 docker exec continuum-superset rm -rf /tmp/twin
 docker cp infra/superset continuum-superset:/tmp/twin
 docker exec -e SUPERSET_CONFIG_PATH=/app/pythonpath/superset_config.py -e SUPERSET_CLICKHOUSE_URI -e SUPERSET_LANGFUSE_URI continuum-superset python /tmp/twin/bootstrap.py

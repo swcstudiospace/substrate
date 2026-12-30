@@ -71,7 +71,7 @@ settings; if it had already asked for the restart, its seats stay used.
 
 ## The guest's MCP client
 
-Each agent points at the URL with its own token:
+Each agent points at the URL with its own token, as in this example:
 
 ```json
 {

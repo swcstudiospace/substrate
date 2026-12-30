@@ -38,7 +38,7 @@ Optional: `SUBSTRATE_R2_BUDGET_ALERT=on`.
 The lock rules, with the token kept off the command line (`<account id>` as above):
 
 ```sh
-printf 'Authorization: Bearer %s' "$SUBSTRATE_R2_API_TOKEN" |
+printf '%s: Bearer %s' 'Authorization' "$SUBSTRATE_R2_API_TOKEN" |
   curl -sS -H @- "https://api.cloudflare.com/client/v4/accounts/<account id>/r2/buckets/$SUBSTRATE_LEDGER_ARCHIVE_BUCKET/lock"
 ```
 
